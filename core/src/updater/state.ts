@@ -58,7 +58,7 @@ function writeAtomic(fs: Fs, path: string, text: string) {
 /** `info`: something the owner may read but nothing needs them (nothing changed, it moved, it finished); absent = an alert, which needs an action or reports a fault. */
 // With `cause` and `episode`, an entry is an incident the kernel raises (kind `alert`) or resolves on the recovery it names (kind
 // `resolved`) for the fleet (`work/incidents.ts`); without, a notice to the owner.
-const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info", "resolved"]).optional(), cause: z.string().optional(), episode: z.string().optional(), severity: z.literal("critical").optional(), acked: z.boolean().optional() });
+export const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info", "resolved"]).optional(), cause: z.string().optional(), episode: z.string().optional(), severity: z.literal("critical").optional(), acked: z.boolean().optional() });
 export type Alert = z.infer<typeof Alert>;
 export type Incident = { cause: string; episode: string; severity?: "critical" };
 

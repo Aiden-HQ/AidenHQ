@@ -1,0 +1,139 @@
+# The host: the updater's engine and the launcher in one pod, one replica, Recreate (two never run together, so the state's
+# single writer needs no lease). It is the anchor every other tenant pod follows onto its node.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: host
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+    app.kubernetes.io/component: host
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: host
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        {{- include "core.labels" . | nindent 8 }}
+        app.kubernetes.io/component: host
+      annotations:
+        aidenhq.ai/release: {{ .Values.release.sha256 | quote }}
+        aidenhq.ai/settings: {{ .Values.settings | toJson | sha256sum | trunc 16 | quote }}
+    spec:
+      serviceAccountName: host
+      # The one pod with a Kubernetes token (projected, rotating): its Role reaches this namespace only.
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      runtimeClassName: {{ .Values.placement.runtimeClass }}
+      {{- with .Values.placement.computeClass }}
+      nodeSelector:
+        cloud.google.com/compute-class: {{ . }}
+      {{- end }}
+      {{- with .Values.placement.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The pods it renders follow it onto its node (the claims are ReadWriteOnce): a restarted host goes back to that node when
+      # it can. A node that is gone is the provisioner's to clear (docs/hosting/kubernetes.md).
+      affinity:
+        podAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: { aidenhq.ai/owner: host }
+      initContainers:
+        # Each folder's owner set explicitly (no fsGroup): root with only CHOWN and FOWNER.
+        - name: folders
+          image: {{ .Values.release.image }}
+          command: [sh, -c, "mkdir -p /data/dumps /data/launcher /data/kernel /data/volumes /data/modules && chown 10001:10001 /data/kernel && chmod 0700 /data/dumps"]
+          resources:
+            {{- toYaml .Values.host.resources | nindent 12 }}
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL], add: [CHOWN, FOWNER] }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      containers:
+        - name: host
+          image: {{ .Values.release.image }}
+          args: [host]
+          ports:
+            - { name: updater, containerPort: 8300 }
+            - { name: launcher, containerPort: 8201 }
+            - { name: boxes, containerPort: 8200 }
+          env:
+            - { name: NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }
+            - { name: AIDENHQ_HOST_IMAGE, value: {{ .Values.release.image | quote }} }
+            - { name: AIDENHQ_RELEASE_FILE, value: /run/aidenhq/release/manifest.json }
+            - { name: AIDENHQ_RELEASE_SHA256, value: {{ .Values.release.sha256 | quote }} }
+            - { name: AIDENHQ_SETTINGS_FILE, value: /run/aidenhq/release/settings.json }
+            - { name: AIDENHQ_REGISTRY, value: {{ .Values.registry.prefix | default "" | quote }} }
+            - { name: AIDENHQ_COMPUTE_CLASS, value: {{ .Values.placement.computeClass | quote }} }
+            - { name: AIDENHQ_RUNTIME_CLASS, value: {{ .Values.placement.runtimeClass | quote }} }
+            - { name: AIDENHQ_TOLERATIONS, value: {{ .Values.placement.tolerations | toJson | quote }} }
+            - { name: AIDENHQ_ORIGIN, value: "https://{{ include "core.host" . }}" }
+            - { name: AIDENHQ_APP_DOMAIN, value: {{ include "core.host" . | quote }} }
+            - { name: AIDENHQ_INPUTS_SECRET, value: {{ .Values.secrets.inputs | quote }} }
+            - { name: AIDENHQ_INSTALL_ID, value: {{ .Values.installId | quote }} }
+            - { name: AIDENHQ_PAUSED, value: {{ .Values.paused | quote }} }
+            - { name: AIDENHQ_UPDATER_KEY_FILE, value: /run/aidenhq/keys/updater }
+            - { name: AIDENHQ_LAUNCHER_KEY_FILE, value: /run/aidenhq/keys/launcher }
+            - { name: AIDENHQ_OPS_KEY_FILE, value: /run/aidenhq/inputs/ops_key }
+            - { name: AIDENHQ_MASTER_KEY_FILE, value: /run/aidenhq/master/key }
+            - { name: AIDENHQ_SECRETS, value: /run/aidenhq/files }
+            - { name: AIDENHQ_KEYS_DIR, value: /run/aidenhq/keys }
+            - { name: POSTGRES_USER, valueFrom: { secretKeyRef: { name: aidenhq-postgres, key: POSTGRES_USER } } }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: aidenhq-postgres, key: POSTGRES_PASSWORD } } }
+            - { name: POSTGRES_DB, valueFrom: { secretKeyRef: { name: aidenhq-postgres, key: POSTGRES_DB } } }
+          # Ready = the process answers: the kernel reaches this API during an upgrade. Release health is GET /release.
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8300 }
+          resources:
+            {{- toYaml .Values.host.resources | nindent 12 }}
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL], add: [CHOWN, FOWNER] }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/aidenhq }
+            - { name: files, mountPath: /run/aidenhq/files }
+            - { name: release, mountPath: /run/aidenhq/release, readOnly: true }
+            - { name: keys, mountPath: /run/aidenhq/keys }
+            - { name: master, mountPath: /run/aidenhq/master, readOnly: true }
+            - { name: inputs, mountPath: /run/aidenhq/inputs, readOnly: true }
+      volumes:
+        - { name: data, persistentVolumeClaim: { claimName: data } }
+        # The vault files a release's pods mount, projected here in memory and copied into each pod's own Secret: never on the claim.
+        - { name: files, emptyDir: { medium: Memory, sizeLimit: 16Mi } }
+        - { name: release, configMap: { name: aidenhq-release } }
+        # The host's own keys, written here from the Secret it makes once (aidenhq-host-keys).
+        - { name: keys, emptyDir: { medium: Memory, sizeLimit: 1Mi } }
+        - { name: master, secret: { secretName: aidenhq-master-key, defaultMode: 0400 } }
+        - { name: inputs, secret: { secretName: {{ .Values.secrets.inputs }}, defaultMode: 0400, items: [{ key: ops_key, path: ops_key }] } }
+---
+# `host:8300` the private updater API (the kernel's updater client, the provisioner's /release); 8201 the launcher's control
+# listener (the kernel); 8200 the box listener (boxes).
+apiVersion: v1
+kind: Service
+metadata:
+  name: host
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+    app.kubernetes.io/component: host
+spec:
+  selector:
+    app.kubernetes.io/component: host
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - { name: updater, port: 8300, targetPort: 8300 }
+    - { name: launcher, port: 8201, targetPort: 8201 }
+    - { name: boxes, port: 8200, targetPort: 8200 }

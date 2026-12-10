@@ -125,15 +125,15 @@ export async function loadBuild(state: string, b: Box): Promise<{ tag: string | 
 
 // Jobs long past their deadline: their caller has read the answer or given up. Each container and run folder goes, so a
 // caller that died mid-run leaks neither (an app network's few addresses included).
-export async function sweepJobs(rt: Pick<Runtime, "remove">, state: string, list: Box[], now: number): Promise<void> {
+export async function sweepJobs(rt: Pick<Runtime, "remove" | "networks">, state: string, list: Box[], now: number): Promise<void> {
   for (const b of list) {
     if (b.kind !== "job" || b.deadline === null || b.deadline + JOB_KEEP_MS > now) continue;
     await rt.remove(b.name);
-    await removeCanaryNetwork(b.id);
+    if (rt.networks !== false) await removeCanaryNetwork(b.id);
     rmSync(runDir(state, b.id), { recursive: true, force: true });
   }
   // A canary's network outlives nothing: once its job's container is gone, so is it.
-  await sweepCanaryNetworks(new Set(list.filter((b) => b.kind === "job").map((b) => b.id)), now);
+  if (rt.networks !== false) await sweepCanaryNetworks(new Set(list.filter((b) => b.kind === "job").map((b) => b.id)), now);
 }
 
 // The app request's fetch, bounded only by the caller's remaining budget (`timeoutMs`); `gone` ends it when the caller stops.
@@ -1413,11 +1413,13 @@ export function controlServer(cfg: Config, rt: Runtime) {
     if (mode === "purge" && (await rt.list(id)).length === 0) {
       // A purged app (a preview torn down) takes the images built for it (legacy `compose down --rmi local`).
       if (id.startsWith("app-")) await builds.prune(id.slice("app-".length), []);
-      await removeAppNetwork(appNetwork(id));
-      await removeCanaryNetwork(id);
-      for (const name of await appVolumes(id)) {
-        const v = await docker(["volume", "rm", name]);
-        if (v.exitCode !== 0) throw new Problem(500, "docker_volume_failed", v.stderr.trim());
+      if (rt.networks !== false) {
+        await removeAppNetwork(appNetwork(id));
+        await removeCanaryNetwork(id);
+        for (const name of await appVolumes(id)) {
+          const v = await docker(["volume", "rm", name]);
+          if (v.exitCode !== 0) throw new Problem(500, "docker_volume_failed", v.stderr.trim());
+        }
       }
       rmSync(runDir(cfg.state, id), { recursive: true, force: true });
     }

@@ -104,6 +104,16 @@ export const masterKeyNote = (file: string) =>
   `Your secrets are stored encrypted in the database under a master key in ${file}. Save it in your password manager now (\`sudo cat ${file}\`). A backup is the database dump plus this key: without the key, a restored database's connections, sign-ins and pasted keys cannot be read, and every connection has to be made again.`;
 
 /** The pre-upgrade dump's roles, kept beside it. */
+/** The roles the database names (its owners and grantees, their memberships and settings, to the end of each chain): what a
+ * dump records beside it so a restore can recreate them (see `dump`). */
+export const ROLES_SQL =
+  "with recursive db as (select oid from pg_database where datname = current_database()), named(oid) as (" +
+  "select d.refobjid from pg_shdepend d, db where d.refclassid = 1260 and (d.dbid = db.oid or (d.dbid = 0 and d.classid = 1262 and d.objid = db.oid)) " +
+  "union select s.setrole from pg_db_role_setting s, db where s.setdatabase = db.oid and s.setrole <> 0 " +
+  "union select v.oid from named n join pg_roles nr on nr.oid = n.oid and not nr.rolsuper join pg_auth_members m on n.oid in (m.member, m.roleid), " +
+  "lateral (select m.member = n.oid or not exists (select 1 from pg_shdepend s where s.refclassid = 1260 and s.refobjid = m.member) as kept) k, " +
+  "lateral (values (case when k.kept and m.member = n.oid then m.roleid when k.kept then m.member end), (case when k.kept then m.grantor end)) v(oid) where v.oid is not null) " +
+  "select coalesce(json_agg(r.rolname order by r.rolname), json_build_array()) from named join pg_roles r on r.oid = named.oid";
 export const rolesOf = (p: Pick<Paths, "dumps">) => join(p.dumps, "pre-upgrade.roles.sql");
 /** The old encrypted vault's units: the core's own name, and the name earlier cores and legacy gave the same view. */
 const VAULT_UNITS = ["aidenhq-core-vault.service", "aidenhq-vault.service"] as const;
@@ -992,13 +1002,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         // `pg_dump`: one created or dropped while it ran would leave a roles file the dump's grants do not match, and `restore-dump`
         // applies the roles before it drops the database. A set that moved re-dumps rather than record a pair that cannot be
         // restored together.
-        const named = "with recursive db as (select oid from pg_database where datname = current_database()), named(oid) as (" +
-          "select d.refobjid from pg_shdepend d, db where d.refclassid = 1260 and (d.dbid = db.oid or (d.dbid = 0 and d.classid = 1262 and d.objid = db.oid)) " +
-          "union select s.setrole from pg_db_role_setting s, db where s.setdatabase = db.oid and s.setrole <> 0 " +
-          "union select v.oid from named n join pg_roles nr on nr.oid = n.oid and not nr.rolsuper join pg_auth_members m on n.oid in (m.member, m.roleid), " +
-          "lateral (select m.member = n.oid or not exists (select 1 from pg_shdepend s where s.refclassid = 1260 and s.refobjid = m.member) as kept) k, " +
-          "lateral (values (case when k.kept and m.member = n.oid then m.roleid when k.kept then m.member end), (case when k.kept then m.grantor end)) v(oid) where v.oid is not null) " +
-          "select coalesce(json_agg(r.rolname order by r.rolname), json_build_array()) from named join pg_roles r on r.oid = named.oid";
+        const named = ROLES_SQL;
         const dependsOn = async () => (await inPg(`psql -v ON_ERROR_STOP=1 -U ${USER} -d ${DB} -tAc '${named}'`, "reading the roles the database names")).out;
         let roles = "";
         let keep = "";

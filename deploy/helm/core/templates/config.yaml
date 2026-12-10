@@ -1,0 +1,10 @@
+# The promoted release (its exact bytes; the host checks their sha256) and the settings seeded once.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aidenhq-release
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+data:
+  manifest.json: {{ .Values.release.manifest | quote }}
+  settings.json: {{ .Values.settings | toJson | quote }}

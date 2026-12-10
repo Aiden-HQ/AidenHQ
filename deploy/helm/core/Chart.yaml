@@ -1,0 +1,6 @@
+apiVersion: v2
+name: aidenhq-core
+description: One person's hosted AidenHQ on core (docs/hosting/kubernetes.md). The chart owns what never changes with a release; the host pod renders the rest.
+type: application
+version: 0.1.0
+appVersion: "core"

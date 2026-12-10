@@ -1,0 +1,29 @@
+handle: example
+domain: aidenhq.example.com
+release:
+  manifest: '{"release":"core-2026.12.20"}'
+  sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  image: europe-docker.pkg.dev/example-project/aidenhq/aiden-hq/aidenhq@sha256:1111111111111111111111111111111111111111111111111111111111111111
+registry:
+  prefix: europe-docker.pkg.dev/example-project/aidenhq
+placement:
+  computeClass: aiden-sandbox
+  runtimeClass: gvisor
+  tolerations:
+    - { key: sandbox.gke.io/runtime, operator: Equal, value: gvisor, effect: NoSchedule }
+storage: { className: balanced-ha-storage, data: 50Gi, pg: 20Gi }
+secrets: { inputs: aidenhq-inputs }
+settings:
+  exposure: gateway
+  login: oidc
+  oidc_issuer: https://idp.example.com
+  oidc_client_id: "0oa-example"
+  oidc_owner_subject: "00u-example"
+  oidc_redirect_uri: https://auth.aidenhq.example.com/callback
+  slack_events: http
+  primer_platform_domain: aidenhq.example.com
+paused: true
+gateway:
+  namespace: gateway-system
+  parentRefs:
+    - { name: aidenhq, namespace: gateway-system, sectionName: https }
