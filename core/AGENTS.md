@@ -218,9 +218,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   `upgrade.problem` event, kept once per fingerprint (`product-bug:upgrade-<kind>-<subject>`) per release in
   `core.upgrade_problems`. Its words are built from a closed vocabulary: official modules, connections, settings and routines
   by name, an official module's load error with quoted text taken out, and an import row's reason only as a class. An enabled
-  official module refused at load is filed; a local or third-party one is the install's own code, so the owner is told on their
-  board (one info notice naming it and its refusal), never filed. A local or third-party agent or routine is counted, never
-  named. The github module files it on the repository the release came from
+  official module refused at load is filed; a local or third-party one (or one using an official name) is the install's own
+  code, so the owner is told (one info notice naming it and its Modules page, where its loader text stays), never filed. A
+  local or third-party agent or routine is counted, never named. The github module files it on the repository the release came from
   (`github_product_issue` with `upstream`, whatever `github_product_repo` names) as its `calls.as` identity (`src/upgrade.ts`: dedupe by fingerprint, so a known issue gets a
   comment). One nobody delivered within 5 minutes (GitHub not connected, no release settled yet) reaches the owner once, as
   an info notice holding a prefilled new-issue link on the repository the release came from. A connection connected before and
