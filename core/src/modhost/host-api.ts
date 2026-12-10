@@ -361,6 +361,8 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     try {
       // One request with the prepared identity, its credential cut out of the answer and of any failure.
       const send = async (r: Awaited<ReturnType<typeof prepared>>) => {
+        // Preparing may have awaited a credential or an App mint: a request never starts once the call has ended.
+        if (call.ended || Date.now() >= call.deadline || e.ctrl.signal.aborted) refuse("the call ended");
         // A vendor's answer, or a failure, may echo the path, and with it a path token.
         const token = r.token;
         const cut = [token, ...(r.redact ?? [])].filter((v): v is string => v !== undefined && v !== "");
