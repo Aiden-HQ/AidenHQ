@@ -18,15 +18,21 @@ const detail = (): string | undefined => {
 let dirty = false;
 export const unpublished = (): boolean => dirty;
 
-export async function publish(ctx: Pick<HostApi, "host">): Promise<void> {
-  const d = detail();
-  try {
-    await ctx.host("module.health", d ? { state: "degraded", detail: d } : { state: "ok" });
-    dirty = false;
-  } catch (err) {
-    dirty = true;
-    throw err;
-  }
+// Publications are serialized and each says the state as it is when it is sent, so an older write can never land after a newer one.
+let queue: Promise<unknown> = Promise.resolve();
+export function publish(ctx: Pick<HostApi, "host">): Promise<void> {
+  const run = queue.then(async () => {
+    const d = detail();
+    try {
+      await ctx.host("module.health", d ? { state: "degraded", detail: d } : { state: "ok" });
+      dirty = false;
+    } catch (err) {
+      dirty = true;
+      throw err;
+    }
+  });
+  queue = run.catch(() => undefined);
+  return run;
 }
 
 export const setApps = (stuck: string[]): void => void (apps = stuck);

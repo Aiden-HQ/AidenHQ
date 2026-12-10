@@ -113,8 +113,9 @@ export async function listen(at: { account: string; position: string | null }, c
       // Asked again before every round: the setting, the bot and the account's mapping may all change while it waits.
       held = await claim(ctx, at.account).catch((err: unknown) => (console.error(`slack: socket mode of account ${at.account} could not check its claim`, errText(err)), undefined));
       if (!held) {
-        // Not the holder (or sockets not wanted): no delivery of the instance link can arrive, so none is outstanding.
-        await deliveryStored(ctx, "instance").catch(() => undefined);
+        // Sockets no longer wanted (HTTP delivery, no bot): the instance link can deliver nothing, so no failure of it is outstanding.
+        // Merely not holding the claim says nothing: another account's listen runs the link.
+        if ((await wanted(ctx).catch(() => "unknown")) === undefined) await deliveryStored(ctx, "instance").catch(() => undefined);
         await sleep(IDLE_MS);
         continue;
       }
