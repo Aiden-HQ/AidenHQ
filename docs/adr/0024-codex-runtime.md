@@ -22,7 +22,7 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
   provider changes, and when the tool set or the MCP catalog the thread registered differs from what the run would offer
   (a grant added or withdrawn, a connection back from down). A run that hits a tool its catalog lacks ends with no thread
   to resume, so the next run starts fresh. A thread Codex can't find reruns the turn once, fresh, on the full prompt. A task's home goes with
-  its volume (1 day after it closes, 3 idle, as legacy; at once, closed tasks first then the longest idle, while the disk has less than the updater's reserve free). The branches its computer uploaded for `code.publish` and left
+  its volume (1 hour after it closes, 3 days idle; at once, closed tasks first then the longest idle, while the disk has less than the updater's reserve free). The branches its computer uploaded for `code.publish` and left
   staged in the kernel's cache go with the volume: legacy's bundles lived in the workspace.
 - **A workspace holds the work, not what a reinstall brings back.** Every box mounts one package-cache volume
   (`aidenhq-pkg-cache`: `BUN_INSTALL_CACHE_DIR`, `npm_config_cache`), so no task keeps its own download cache. When a task closes
