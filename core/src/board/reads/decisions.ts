@@ -126,7 +126,7 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
   return {
     id,
     sentence: `${r.agent_name ?? "An agent"} wants to ${r.tool} on ${r.connection}`,
-    summary: cachedSummary(r.summary, summaryState(kind, r.d_state)),
+    summary: cachedSummary(r.summary, summaryState(kind, r.d_state, r.state)),
     decider: { kind, words: who === "owner" ? "You" : who === "reviewer" ? "The AI reviewer" : who === "code" ? "Code, with no review" : r.d_state === "pending" ? "You, when you decide" : "No one" },
     path,
     review: refusedWhy ? { note: refusedWhy } : note.success && note.data.reason ? { note: note.data.reason } : null,

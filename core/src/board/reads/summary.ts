@@ -27,8 +27,8 @@ const plain = (tool: string) => tool.replace(/[_.:-]+/g, " ").trim();
 /** The cached row: the summary and the state it was written for, with a retry time for a neutral fallback. */
 const StoredSummary = ApprovalSummary.extend({ as: z.string().optional(), retryAfter: z.string().optional() });
 
-/** The decision-dependent state a summary was written for: a decision change makes the same write need a new one. */
-export const summaryState = (kind: Explanation["decider"]["kind"], state: string | null | undefined) => `${kind}:${state ?? "none"}`;
+/** The state a summary was written for: a decision change or the write's own progress makes the same write need a new one. */
+export const summaryState = (kind: Explanation["decider"]["kind"], decision: string | null | undefined, write: string | null | undefined) => `${kind}:${decision ?? "none"}:${write ?? "none"}`;
 
 /** The stored summary when it still fits this state, else absent (a new one is generated). */
 export function cachedSummary(raw: unknown, state: string): ApprovalSummary | null {
@@ -85,9 +85,7 @@ function answerOf(text: string): ApprovalSummary | undefined {
   }
 }
 
-const bound = (text: string) => (text.length > INPUT_MAX ? text.slice(0, INPUT_MAX) : text);
-
-function summaryRequest(models: Models, x: Explanation): TurnRequest {
+function summaryRequest(models: Models, x: Explanation): TurnRequest | undefined {
   const pick = models.resolve("role:default");
   const data = [
     `Decision: ${x.decider.words}`,
@@ -103,7 +101,9 @@ function summaryRequest(models: Models, x: Explanation): TurnRequest {
   ]
     .filter(Boolean)
     .join("\n\n");
-  return { model: pick.model, effort: pick.effort, instructions: SUMMARY_INSTRUCTIONS, input: [{ role: "user", content: fence(bound(data), "the approval request") }], tools: [], affinity: "approval-summary", maxOutput: SUMMARY_TOKENS };
+  // A request that does not fit whole is not summarized: a summary of a cut request could misdescribe what is approved.
+  if (data.length > INPUT_MAX) return undefined;
+  return { model: pick.model, effort: pick.effort, instructions: SUMMARY_INSTRUCTIONS, input: [{ role: "user", content: fence(data, "the approval request") }], tools: [], affinity: "approval-summary", maxOutput: SUMMARY_TOKENS };
 }
 
 const zero = (model: string): Receipt => ({ model, tokens: { input: 0, cached: 0, output: 0 }, costUsd: 0 });
@@ -114,9 +114,13 @@ async function write(store: Store, ws: WorkspaceId, id: string, s: ApprovalSumma
 
 async function generate(store: Store, ws: WorkspaceId, x: Explanation, d: SummaryDeps): Promise<ApprovalSummary> {
   const neutral = neutralSummary(x);
-  const state = summaryState(x.decider.kind, x.row.decision?.state);
+  const state = summaryState(x.decider.kind, x.row.decision?.state, x.row.state);
   const rememberFallback = () => write(store, ws, x.id, neutral, state, new Date(Date.now() + RETRY_AFTER_MS).toISOString()).catch(() => undefined);
   const req = summaryRequest(d.models, x);
+  if (!req) {
+    await rememberFallback();
+    return neutral;
+  }
   const est = d.models.estimateUsd(req, 0.05);
   const key = `approval-summary:${x.id}:${randomUUID()}`;
   const held = await store.tx((tx) => d.billing.reserveKeyed(tx, ws, { key, component: "approval-summary", estimateUsd: est.usd }));
@@ -152,7 +156,8 @@ async function generate(store: Store, ws: WorkspaceId, x: Explanation, d: Summar
 export async function summaryFor(store: Store, ws: WorkspaceId, x: Explanation, d?: SummaryDeps): Promise<ApprovalSummary> {
   if (x.summary) return x.summary;
   if (!d) return neutralSummary(x);
-  const key = `${ws}:${x.id}`;
+  // One call per write and state: a view that opens after a decision or a write's progress gets its own summary.
+  const key = `${ws}:${x.id}:${summaryState(x.decider.kind, x.row.decision?.state, x.row.state)}`;
   const running = inFlight.get(key);
   if (running) return running;
   const neutral = neutralSummary(x);

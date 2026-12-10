@@ -434,7 +434,7 @@ describe("Home", () => {
       const m = /^\/api\/writes\/(w\d)\?full=true$/.exec(path);
       if (!m || method !== "GET") return undefined;
       const digest = m[1] === "w1" ? "sha256:9f2c" : "sha256:aaaa";
-      return answer({ id: m[1], sentence: "Do it", decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "x", tool: "t", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: false }, digest, outcome: null });
+      return answer({ id: m[1], sentence: "Do it", decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "x", tool: "t", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: false }, digest, outcome: null, row: m[1] === "w1" ? decisionRow : second });
     };
     const button = (el: ParentNode, label: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.startsWith(label))!;
     const pickBoth = async (el: HTMLElement) => {
