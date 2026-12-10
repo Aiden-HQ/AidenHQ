@@ -36,7 +36,7 @@ core() {
   sys="$(systemctl list-unit-files 'aidenhq-*' 'prune-docker*' --no-legend 2>/dev/null | awk '{print $1}' | sort | tr '\n' ' ')"
   usr="$("${UCTL[@]}" list-unit-files 'aidenhq-*' 'prune-docker*' --no-legend 2>/dev/null | awk '{print $1}' | sort | tr '\n' ' ')"
   info "system units: $sys"; info "user units: ${usr:-none}"
-  extra="$(printf '%s\n' $sys $usr | grep -v -x -E 'aidenhq-(updater|vault|core-vault|public-fw|public-fw-reload|kernel-updates|graduation-vm)\.(service|path|timer)' | tr '\n' ' ')"
+  extra="$(printf '%s\n' $sys $usr | grep -v -x -E 'aidenhq-(updater|vault|core-vault|public-fw|public-fw-reload|kernel-updates|graduation-vm|apps-node)\.(service|path|timer)' | tr '\n' ' ')"
   [ -z "${extra// /}" ] && pass "only kept units remain" || bad "legacy units remain: $extra"
   # The release's own adapters are named like legacy's `*-live` services but run an image of the release's registry namespace: not legacy.
   legacy_ctr="$(docker ps --format '{{.Names}} {{.Image}}' | grep -E '^(\S*paperclip|aidenhq-board-1|\S*-live-1|aidenhq-computer-|\S*ci-runner|app-warehouse|aidenhq-(intake|dispatch|chat-lane|ship|grading)-)' | grep -vE ' ghcr\.io/aiden-hq/(aidenhq-|ci-runner)' | awk '{print $1}' | tr '\n' ' ')"
@@ -97,6 +97,7 @@ addresses() {
   lmode="$(cat "/home/$U/aidenhq/config/exposure" 2>/dev/null)"
   case "$lmode" in
     tailscale|public) ;;
+    cloudflare) cloudflare_addresses; return ;;
     *) info "addresses: legacy's exposure is ${lmode:-unset}; the cutover carries no address for it"; return ;;
   esac
   emode="$(jq -r .mode "$U_DIR/exposure.json" 2>/dev/null)"
@@ -136,6 +137,37 @@ addresses() {
     code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "$at/ready")"
     [ "$code" = "308 $origin/ready" ] && pass "addresses: the old address $at redirects to the board" || bad "addresses: the old address $at answered '$code' (308 to $origin expected)"
   done
+  apps_node
+}
+
+# Legacy's tailnet apps node: each old app URL's loopback site sends the browser to that app's door, and the door answers at the
+# tailnet address (sslip.io names resolve to it; --resolve keeps the check off public DNS). The node itself serves those ports over
+# the tailnet: a VM off the tailnet proves the unit and the redirects, not the hop from another device.
+apps_node() {
+  local i=0 app port ip door code U_DIR=/var/lib/aidenhq/updater
+  [ "$(jq -r '(.apps // []) | length' "$U_DIR/kept.json" 2>/dev/null)" -gt 0 ] 2>/dev/null || { info "addresses: no apps node kept"; return; }
+  ip="$(jq -r .ip "$U_DIR/exposure.json")"
+  while read -r port app; do
+    door="http://$app.${ip//./-}.sslip.io:3130"
+    code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "http://127.0.0.1:$((3300 + i))/x?y=1")"
+    [ "$code" = "302 $door/x?y=1" ] && pass "addresses: the old app URL :$port of $app redirects to its door" || bad "addresses: the old app URL :$port of $app answered '$code' (302 to $door/x?y=1 expected)"
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 --resolve "$app.${ip//./-}.sslip.io:3130:$ip" "$door/")"
+    case "$code" in 200|302|303|401) pass "addresses: $app's door answers ($code)" ;; *) bad "addresses: $app's door $door answered $code" ;; esac
+    i=$((i + 1))
+  done < <(jq -r '.apps[] | "\(.port) \(.app)"' "$U_DIR/kept.json")
+  systemctl is-active --quiet aidenhq-apps-node.service && pass "addresses: the apps node runs" || bad "addresses: aidenhq-apps-node.service is not active"
+}
+
+# A cloudflare legacy keeps its tunnel and its domain: the core is on cloudflare with legacy's settings.domain, and the board answers at
+# board.<domain> over the real tunnel.
+cloudflare_addresses() {
+  local domain emode code
+  domain="$(sed -n 's/^  domain: *"\{0,1\}\([^" #]*\)"\{0,1\}.*$/\1/p' "/home/$U/aidenhq-instance/instance.yaml" | head -1)"
+  emode="$(jq -r '.mode + " " + (.domain // "")' /var/lib/aidenhq/updater/exposure.json 2>/dev/null)"
+  [ "$emode" = "cloudflare $domain" ] && pass "addresses: the core is on legacy's cloudflare domain $domain" || { bad "addresses: legacy was on cloudflare $domain, the core is on '$emode'"; return; }
+  curl -fsS --max-time 20 "https://board.$domain/ready" 2>/dev/null | grep -q aidenhq-ready && pass "addresses: the board answers at https://board.$domain over the tunnel" || bad "addresses: https://board.$domain does not answer"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "https://signin.$domain/ready")"
+  case "$code" in 200|30[1278]) pass "addresses: https://signin.$domain answers ($code)" ;; *) bad "addresses: https://signin.$domain answered $code" ;; esac
 }
 
 # Apps: the apps the dry run named as carried exist, each has a host, and every host answers through the front door (app_front is

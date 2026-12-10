@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HEADER, Paths, applyExposure, carriedAddresses, carryExposure, checked, exposureStore, keptStore, originOf, renderCaddy, renderCompose, serveOff, servedRules, withoutFront, type Served, verifyRoute, withKept, type Exec, type Exposure, type ExposureOps, type Kept, type Probe, type Reply } from "../../src/updater/index.ts";
+import { APPS_NODE_UNIT, HEADER, Paths, applyExposure, legacyAppsNode, startAppsNode, carriedAddresses, carryExposure, checked, exposureStore, keptStore, originOf, renderCaddy, renderCompose, serveOff, servedRules, withoutFront, type Served, verifyRoute, withKept, type Exec, type Exposure, type ExposureOps, type Kept, type LegacyAddresses, type LegacyAppsNode, type Probe, type Reply } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
 const NAME = "agents.tail1234.ts.net";
@@ -114,7 +114,7 @@ test("a settings push or a switch away and back resolves to the same kept addres
 
 // What the host serves at the cutover: legacy's rules, an owner's own one on 9000, and one on 8447 that is not legacy's gate.
 const RULES = [...OLD_LAYOUT.served, web(8443, "http://127.0.0.1:3121", "/old"), web(9000, "http://127.0.0.1:8080"), web(8447, "http://10.0.0.5:3130", "/x"), web(80, "http://127.0.0.1:3120")];
-function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null; addresses?: typeof OLD_LAYOUT; ok?: boolean; notes?: string[]; front?: { address: string; port: number } | null } = {}) {
+function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null; addresses?: LegacyAddresses; ok?: boolean; notes?: string[]; front?: { address: string; port: number } | null; node?: LegacyAppsNode | null; nodeFails?: string } = {}) {
   const log: string[] = [];
   let record = o.kept ?? null;
   const switched: Exposure[] = [];
@@ -126,7 +126,12 @@ function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null
     kept: { read: () => record, write: (k: Kept) => void ((record = k), log.push("keep")) },
     front: o.front ?? null,
     retire: async (pick: (r: Served) => boolean) => void log.push(`retire ${RULES.filter(pick).map((r) => `${r.port}${r.path}`).join(",")}`),
-    switch: async (_p: Exposure, next: Exposure) => (switched.push(next), o.ok === false ? { ok: false as const, hop: "tailscale: did not answer", restored: true } : { ok: true as const, url: originOf(next), notes: o.notes ?? [] }),
+    switch: async (_p: Exposure, next: Exposure) => (log.push("switch"), switched.push(next), o.ok === false ? { ok: false as const, hop: "tailscale: did not answer", restored: true } : { ok: true as const, url: originOf(next), notes: o.notes ?? [] }),
+    appsNode: async () => (o.node === undefined ? null : o.node),
+    startNode: async (n: LegacyAppsNode) => {
+      log.push(`node ${n.name}`);
+      if (o.nodeFails) throw new Error(o.nodeFails);
+    },
   };
   return { deps, log, switched, record: () => record };
 }
@@ -135,12 +140,12 @@ test("the bridge records the addresses before touching serve, turns off only the
   const c = carry();
   await carryExposure(c.deps);
   // Grafana's 8444, the owner's 9000 and a non-legacy mount on 8447 stay; legacy's door on 8447 goes (Caddy serves the door when there is one).
-  expect(c.log).toEqual(["addresses", "keep", "retire 443/,8443/,8446/,8447/,8443/old,80/"]);
+  expect(c.log).toEqual(["addresses", "keep", "retire 443/,8443/,8446/,8447/,8443/old,80/", "switch"]);
   expect(c.switched).toEqual([{ ...ts, port: 8443, redirect: [8446] }]);
   // A resume after serve was cleared reads the record, never the (now empty) rules.
   const resumed = carry({ kept: KEPT, addresses: { board: undefined as unknown as string, admin: undefined as unknown as string, served: [] } });
   await carryExposure(resumed.deps);
-  expect(resumed.log).toEqual(["retire 443/,8443/,8446/,8447/,8443/old,80/"]);
+  expect(resumed.log).toEqual(["retire 443/,8443/,8446/,8447/,8443/old,80/", "switch"]);
   expect(resumed.switched[0]).toEqual({ ...ts, port: 8443, redirect: [8446] });
 });
 
@@ -162,7 +167,7 @@ test("the carry is a no-op once the core has its route, or for a mode it does no
   const pubCarry = carry({ mode: "public", addresses: { board: "https://203.0.113.7", admin: "https://203.0.113.7:8446", served: [] } });
   await carryExposure(pubCarry.deps);
   // Public never ran tailscale serve: nothing to retire.
-  expect(pubCarry.log).toEqual(["addresses", "keep"]);
+  expect(pubCarry.log).toEqual(["addresses", "keep", "switch"]);
   expect(pubCarry.switched[0]).toEqual({ ...pub, redirect: [8446] });
   await expect(carryExposure(carry({ ok: false }).deps)).rejects.toThrow(/did not verify .*--exposure tailscale/);
   // An old address that does not redirect is answered to the caller (which tells the owner), not a failed carry.
@@ -204,3 +209,93 @@ test("the stored exposure keeps the kept fields across a read", () => {
   expect(expo.read()).toEqual({ ...ts, port: 8443, redirect: [8446] });
   expect(JSON.parse(readFileSync(join(dir, "exposure.json"), "utf8")).port).toBe(8443);
 });
+
+// Legacy's tailnet apps node: two apps on their own ports, and a pull request preview (gone with its pull request).
+const NODE: LegacyAppsNode = { name: "aidenhq-owner-apps.tail1234.ts.net", ports: [{ port: 8001, app: "roadmap" }, { port: 8002, app: "velocity" }], state: "/legacy/data/apps-edge/state" };
+
+test("a tailnet install's old app URLs are kept: the node runs before the switch, and each port redirects to its app's door", async () => {
+  const c = carry({ addresses: { ...OLD_LAYOUT, apps: NODE.ports }, node: NODE });
+  expect(await carryExposure(c.deps)).toEqual([]);
+  expect(c.record()).toEqual({ ...KEPT, apps: NODE.ports });
+  // Before the switch: a resume stops at the guard once the board moved, so the node is started where a rerun repeats it.
+  expect(c.log.slice(-2)).toEqual([`node ${NODE.name}`, "switch"]);
+  const next = c.switched[0] as Extract<Exposure, { mode: "tailscale" }>;
+  expect(next.apps).toEqual(NODE.ports);
+  const caddy = renderCaddy(next);
+  expect(caddy).toContain("http://:3300 {\n\tredir http://roadmap.100-64-0-7.sslip.io:3130{uri} 302\n}");
+  expect(caddy).toContain("http://:3301 {\n\tredir http://velocity.100-64-0-7.sslip.io:3130{uri} 302\n}");
+  // Caddy publishes each redirect site on loopback only: the node's serve reaches it there, nothing else does.
+  const compose = renderCompose(manifest(), next, { launcher: false });
+  expect(compose).toContain('"127.0.0.1:3300:3300"');
+  expect(compose).toContain('"127.0.0.1:3301:3301"');
+  expect(compose).not.toContain("100.64.0.7:3300");
+});
+
+test("a node that does not start is told, and the board still moves; a public install never gets one", async () => {
+  const c = carry({ addresses: { ...OLD_LAYOUT, apps: NODE.ports }, node: NODE, nodeFails: "tailscaled exited" });
+  expect(await carryExposure(c.deps)).toEqual(["the old app URLs do not redirect yet (tailscaled exited)"]);
+  expect(c.switched).toHaveLength(1);
+  const gone = carry({ addresses: { ...OLD_LAYOUT, apps: NODE.ports }, node: null });
+  expect(await carryExposure(gone.deps)).toEqual(["the old app URLs do not redirect: legacy's apps node was not found"]);
+  expect(carriedAddresses("public", "203.0.113.7", { board: "https://203.0.113.7", served: [], apps: NODE.ports })).toBeNull();
+  // An install with nothing but the apps node still keeps a record.
+  expect(carriedAddresses("tailscale", NAME, { board: `https://${NAME}`, served: [], apps: NODE.ports })).toEqual({ mode: "tailscale", host: NAME, redirect: [], apps: NODE.ports });
+});
+
+test("the old app URLs survive a front door on a kept port and the stored exposure; a bad one is refused", () => {
+  const e: Exposure = { ...ts, port: 8443, redirect: [8446], apps: NODE.ports };
+  expect(withoutFront(e, { address: ts.ip, port: 8443 }).exposure).toEqual({ ...ts, redirect: [8446], apps: NODE.ports });
+  const dir = mkdtempSync(join(tmpdir(), "ahq-kept-"));
+  exposureStore(dir).write(e);
+  expect(exposureStore(dir).read()).toEqual(e);
+  expect(() => checked({ ...ts, apps: [{ port: 8001, app: "Bad Name" }] })).toThrow(/not an old app URL/);
+  expect(() => checked({ ...ts, apps: [{ port: 8001, app: "a" }, { port: 8001, app: "b" }] })).toThrow(/listed twice/);
+  // The redirect sites' loopback ports are never a kept board address.
+  expect(() => checked({ ...ts, redirect: [3300] })).toThrow(/3300-3399/);
+});
+
+test("legacy's apps node is read from its serve config: apps only, previews and other upstreams left out", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-edge-"));
+  writeFileSync(join(dir, "tailscaled.state"), "{}");
+  const serve = JSON.stringify({
+    TCP: { "8001": { HTTPS: true }, "8002": { HTTPS: true }, "8003": { HTTPS: true }, "8004": { HTTPS: true } },
+    Web: {
+      "${TS_CERT_DOMAIN}:8002": { Handlers: { "/": { Proxy: "http://edge-velocity:8080" } } },
+      "${TS_CERT_DOMAIN}:8001": { Handlers: { "/": { Proxy: "http://edge-roadmap:3000" } } },
+      "${TS_CERT_DOMAIN}:8003": { Handlers: { "/": { Proxy: "http://edge-roadmap-pr-12:3000" } } },
+      "${TS_CERT_DOMAIN}:8004": { Handlers: { "/": { Proxy: "http://10.0.0.5:3000" } } },
+    },
+  });
+  expect(legacyAppsNode("https://aidenhq-owner-apps.tail1234.ts.net", serve, dir)).toEqual({ ...NODE, state: dir });
+  // No node: no base, no serve config, no identity, or nothing an app.
+  expect(legacyAppsNode(undefined, serve, dir)).toBeNull();
+  expect(legacyAppsNode("https://aidenhq-owner-apps.tail1234.ts.net", null, dir)).toBeNull();
+  expect(legacyAppsNode("https://aidenhq-owner-apps.tail1234.ts.net", serve, join(dir, "missing"))).toBeNull();
+  expect(legacyAppsNode("https://aidenhq-owner-apps.tail1234.ts.net", "not json", dir)).toBeNull();
+});
+
+test("the apps node starts over a copy of legacy's state, clears the carried serve config, and retries each serve while it comes up", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ahq-node-"));
+  const state = join(root, "legacy-state");
+  mkdirSync(join(state, "certs"), { recursive: true });
+  writeFileSync(join(state, "tailscaled.state"), "identity");
+  const calls: string[] = [];
+  let busy = 2;
+  const run: Exec = async (argv) => {
+    calls.push(argv.join(" "));
+    if (argv.includes("--https=8001") && busy-- > 0) return { code: 1, out: "", err: "no socket yet" };
+    return { code: 0, out: "", err: "" };
+  };
+  const dir = join(root, "apps-node");
+  await startAppsNode({ run, node: { ...NODE, state }, dir, unitDir: root, sleep: async () => undefined });
+  expect(readFileSync(join(dir, "tailscaled.state"), "utf8")).toBe("identity");
+  expect(existsSync(join(dir, "certs"))).toBe(true);
+  expect(readFileSync(join(root, APPS_NODE_UNIT), "utf8")).toContain(`--state=${dir}/tailscaled.state`);
+  const sock = "tailscale --socket /run/aidenhq-apps-node/tailscaled.sock serve";
+  expect(calls).toEqual(["systemctl daemon-reload", `systemctl enable --now ${APPS_NODE_UNIT}`, `${sock} reset`, ...Array(3).fill(`${sock} --bg --https=8001 http://127.0.0.1:3300`), `${sock} --bg --https=8002 http://127.0.0.1:3301`]);
+  // A rerun never copies over the node's own state.
+  writeFileSync(join(state, "tailscaled.state"), "older");
+  await startAppsNode({ run, node: { ...NODE, state }, dir, unitDir: root, sleep: async () => undefined });
+  expect(readFileSync(join(dir, "tailscaled.state"), "utf8")).toBe("identity");
+});
+

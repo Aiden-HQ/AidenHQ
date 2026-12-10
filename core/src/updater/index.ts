@@ -33,3 +33,4 @@ export { carryServices, serviceLine, servicePlans, type ServicePlan } from "./se
 export { hostSetup } from "./setup.ts";
 export { TRUSTED_WEB, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 export { checkPhases, routeWatch } from "./overdue.ts";
+export { APPS_NODE_UNIT, appsNodeUnit, appsServeArgs, legacyAppsNode, startAppsNode, type LegacyAppsNode } from "./apps-node.ts";

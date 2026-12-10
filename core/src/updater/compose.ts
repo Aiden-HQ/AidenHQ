@@ -30,8 +30,9 @@ export type Exposure =
   /** `redirect`: ports of a legacy install's own addresses (its admin listener's 8446) that answer with a redirect to the board. */
   | { mode: "public"; ip: string; redirect?: number[] | undefined }
   /** `port`: the board's https port when it is not 443 (a legacy install whose board was `https://<name>:8443`; it stays the origin,
-   * so callbacks registered with vendors, push and installed apps keep working); `redirect`: ports that answer with a redirect to it. */
-  | { mode: "tailscale"; name: string; ip: string; port?: number | undefined; redirect?: number[] | undefined }
+   * so callbacks registered with vendors, push and installed apps keep working); `redirect`: ports that answer with a redirect to it.
+   * `apps`: a legacy install's old apps-node URLs, each answering with a redirect to its app's door (apps-node.ts). */
+  | { mode: "tailscale"; name: string; ip: string; port?: number | undefined; redirect?: number[] | undefined; apps?: AppPort[] | undefined }
   /** `hosts`: the app hostnames the tunnel routes with a rule of their own (outside the domain's wildcard). `apps`: every app
    * hostname the owner shares, in-zone or not, so a module's own name can never take an app's. */
   | { mode: "cloudflare"; domain: string; hosts?: string[] | undefined; apps?: string[] | undefined };
@@ -95,6 +96,13 @@ export function keptPorts(e: Exposure): number[] {
   return [...board, ...redirectPorts(e).filter((p) => p !== 443)];
 }
 
+/** One old apps-node URL of a legacy tailnet install: the port it was served on, and its app. */
+export type AppPort = { port: number; app: string };
+/** Caddy's loopback site for the i-th old apps-node URL: the apps node's serve sends that port there. */
+export const APPS_NODE_BASE = 3300;
+export const APPS_NODE_MAX = 100;
+export const appsNodePort = (i: number): number => APPS_NODE_BASE + i;
+
 /** `e` without the kept addresses the front door (`app_front`) binds; the board's own port falls back to 443. */
 export function withoutFront(e: Exposure, front: Front | null | undefined): { exposure: Exposure; dropped: number[] } {
   if (!front || (e.mode !== "tailscale" && e.mode !== "public")) return { exposure: e, dropped: [] };
@@ -104,9 +112,10 @@ export function withoutFront(e: Exposure, front: Front | null | undefined): { ex
     const redirect = (e.redirect ?? []).filter((p) => p !== front.port);
     return { exposure: { mode: "public", ip: e.ip, ...(redirect.length ? { redirect } : {}) }, dropped: [front.port] };
   }
-  const port = e.port === front.port ? undefined : e.port;
-  const redirect = (e.redirect ?? []).filter((p) => p !== front.port);
-  return { exposure: { mode: "tailscale", name: e.name, ip: e.ip, ...(port !== undefined ? { port } : {}), ...(redirect.length ? { redirect } : {}) }, dropped: [front.port] };
+  const { port: board, redirect: was, ...rest } = e;
+  const port = board === front.port ? undefined : board;
+  const redirect = (was ?? []).filter((p) => p !== front.port);
+  return { exposure: { ...rest, ...(port !== undefined ? { port } : {}), ...(redirect.length ? { redirect } : {}) }, dropped: [front.port] };
 }
 
 /** On a LAN or a tailnet each app's door is a name of its own that resolves to the host's address there (the gate tells apps apart by
@@ -114,7 +123,7 @@ export function withoutFront(e: Exposure, front: Front | null | undefined): { ex
 const privateAppOrigin = (ip: string) => `http://{app}.${ip.replaceAll(".", "-")}.sslip.io:${APPS_PORT}`;
 
 /** The origin template the kernel names app doors by (`{app}` is the app's name): one host per app in every mode. */
-function appOriginOf(e: Exposure): string {
+export function appOriginOf(e: Exposure): string {
   switch (e.mode) {
     case "local":
       return e.lan ? privateAppOrigin(e.ip) : `http://{app}.localhost:${APPS_PORT}`;
@@ -306,7 +315,7 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyf
   // A LAN or tailnet client reaches the apps' doors on the apps' port at the host's address there, a site of its own inside Caddy
   // (the loopback 3130 keeps the updater's probe header; this one never does).
   if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`, `${e.ip}:${APPS_PORT}:${APPS_OUTSIDE_PORT}`);
-  if (e.mode === "tailscale") ports.push(`${e.ip}:${APPS_PORT}:${APPS_OUTSIDE_PORT}`);
+  if (e.mode === "tailscale") ports.push(`${e.ip}:${APPS_PORT}:${APPS_OUTSIDE_PORT}`, ...(e.apps ?? []).map((_, i) => loop(appsNodePort(i))));
   if (e.mode === "public") ports.push("443:443", ...(door ? [`${DOOR_PORT}:${DOOR_PORT}`] : []), ...keptPorts(e).map((p) => `${p}:${p}`), ...web.map((t) => `${t.port}:${t.port}`));
   if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, ...(door ? [`${e.ip}:${DOOR_PORT}:${DOOR_PORT}`] : []), ...keptPorts(e).map((p) => `${e.ip}:${p}:${p}`), ...web.map((t) => `${e.ip}:${t.port}:${t.port}`));
   const volumes = [`${paths.opt}/Caddyfile:/etc/caddy/Caddyfile:ro`, `${paths.data}/caddy:/data`];

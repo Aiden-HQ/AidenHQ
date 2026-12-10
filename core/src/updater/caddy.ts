@@ -1,7 +1,7 @@
 // The Caddyfile and cloudflared config for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
 // passes without. A leaf both the host's render and the exposure switch use.
 import { isIPv4 } from "node:net";
-import { DOOR_PORT, originOf, redirectPorts, type Exposure, type Front } from "./compose.ts";
+import { APPS_NODE_BASE, APPS_NODE_MAX, DOOR_PORT, appOriginOf, appsNodePort, originOf, redirectPorts, type AppPort, type Exposure, type Front } from "./compose.ts";
 import { TRUSTED_WEB, appOwns, type TrustedWeb } from "./trusted-web.ts";
 
 const dashes = (ip: string) => ip.replaceAll(".", "-");
@@ -40,10 +40,19 @@ export function parseFront(v: string): Front | { problem: string } {
   return { address: m[1] ?? "", port };
 }
 
-// The ports a kept legacy address can't take: the board's and the gate's loopback sites, the module door, and monitoring's Grafana site.
+// The ports a kept legacy address can't take: the board's and the gate's loopback sites, the module door, monitoring's Grafana site
+// and the old apps-node URLs' loopback sites.
 const TAKEN = new Set([3121, 3130, DOOR_PORT, 8444]);
+const appsNodeSite = (p: number) => p >= APPS_NODE_BASE && p < APPS_NODE_BASE + APPS_NODE_MAX;
 /** The reason a port can't be one of a migrated install's kept addresses, or null. */
-export const portProblem = (p: number) => (Number.isInteger(p) && (p === 443 || (p >= 1024 && p <= 65535)) && !TAKEN.has(p) ? null : `port ${p} can't be one of the board's addresses (443 or 1024-65535, not 3121, 3130, ${DOOR_PORT} or 8444)`);
+export const portProblem = (p: number) =>
+  Number.isInteger(p) && (p === 443 || (p >= 1024 && p <= 65535)) && !TAKEN.has(p) && !appsNodeSite(p)
+    ? null
+    : `port ${p} can't be one of the board's addresses (443 or 1024-65535, not 3121, 3130, ${DOOR_PORT}, 8444 or ${APPS_NODE_BASE}-${APPS_NODE_BASE + APPS_NODE_MAX - 1})`;
+
+const APP_NAME = /^[a-z][a-z0-9-]{0,39}$/;
+/** The reason an old apps-node URL can't be kept, or null: the port is the apps node's own (any), the name an app's. */
+export const appPortProblem = (a: AppPort): string | null => (Number.isInteger(a.port) && a.port >= 1 && a.port <= 65535 && APP_NAME.test(a.app) ? null : `${a.app}:${a.port} is not an old app URL`);
 
 /** The reason a kept board port or redirect list is not usable, or null. */
 function keptProblem(e: Exposure): string | null {
@@ -53,6 +62,15 @@ function keptProblem(e: Exposure): string | null {
   for (const p of [board, ...redirect]) {
     const why = portProblem(p);
     if (why) return why;
+  }
+  if (e.mode === "tailscale") {
+    const apps = e.apps ?? [];
+    if (apps.length > APPS_NODE_MAX) return `more than ${APPS_NODE_MAX} old app URLs`;
+    for (const a of apps) {
+      const why = appPortProblem(a);
+      if (why) return why;
+    }
+    if (new Set(apps.map((a) => a.port)).size !== apps.length) return "an old app URL's port is listed twice";
   }
   if (redirect.includes(board)) return `port ${board} is the board's own and can't also redirect to it`;
   if (new Set(redirect).size !== redirect.length) return "a redirect port is listed twice";
@@ -190,6 +208,14 @@ const APPS_OUTSIDE = `http://:3132 {
 const HEAD = "# written by aidenhq-updater; edits are replaced\n";
 const off = (global: string) => global.replace("auto_https disable_redirects", "auto_https off");
 
+/** An old apps-node URL (legacy's own tailnet node for apps): its port on that node is served here, and it sends the browser to the
+ * app's door, where the owner signs in. */
+const appsNodeRedirect = (a: AppPort, i: number, appOrigin: string) => `# The old apps-node URL of ${a.app} (port ${a.port}): the app's door.
+http://:${appsNodePort(i)} {
+	redir ${appOrigin.replace("{app}", a.app)}{uri} 302
+}
+`;
+
 /** A legacy address the install kept (a port the board or its admin listener once answered on): it sends the browser to the board,
  * and a Paperclip task link (`/<prefix>/issues/<identifier>`, old chat messages carry them) to that task on the board. */
 function redirectSite(host: string, origin: string, tls = ""): string {
@@ -270,7 +296,7 @@ https://${e.name}:${DOOR_PORT} {
 	import gate_outside
 	import response
 }
-` : ""}${redirectPorts(e).map((p) => redirectSite(p === 443 ? e.name : `${e.name}:${p}`, originOf(e))).join("")}${web.map((t) => site(t, `https://${e.name}:${t.port}`)).join("")}`;
+` : ""}${redirectPorts(e).map((p) => redirectSite(p === 443 ? e.name : `${e.name}:${p}`, originOf(e))).join("")}${web.map((t) => site(t, `https://${e.name}:${t.port}`)).join("")}${(e.apps ?? []).map((a, i) => appsNodeRedirect(a, i, appOriginOf(e))).join("")}`;
     case "cloudflare":
       // The tunnel reaches Caddy over the compose network: no inbound port, and the Host the visitor used is what the upstream sees.
       // The board and sign-in names go to the kernel; apps, doors and every other name under the domain go to the gate.
