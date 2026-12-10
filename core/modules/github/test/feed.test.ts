@@ -471,7 +471,7 @@ test("Ship's fleet entries are watched: an exact repo, and every live repo of an
   const ctx = { http: { fetch: gh.http }, host } as unknown as HostApi;
   const scopes = z.array(z.object({ scope: z.string() })).parse(await sourceOp("github.scopes", { account: "a" }, ctx));
   expect(scopes.map((s) => s.scope).filter((s) => s.startsWith("feed:")).sort()).toEqual(["feed:acme/exact", "feed:fleet/one", "feed:o/r"]);
-  // Until Ship's setting names github a reader, the read is refused exactly as `one()` expects: today's feeds stay.
+  // A refused read (a Ship install older than its `read_by`) is exactly what `one()` expects: the other feeds stay.
   const refused = { ...ctx, host: async (fn: string, a: { keys: string[] }) => (a.keys?.includes("ship_fleet") ? Promise.reject(new Error("module github reads only its own settings, not ship_fleet")) : host(fn, a)) } as unknown as HostApi;
   expect(z.array(z.object({ scope: z.string() })).parse(await sourceOp("github.scopes", { account: "a" }, refused)).map((s) => s.scope)).toEqual(["feed:o/r"]);
 });
