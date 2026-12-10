@@ -14,6 +14,8 @@ import { fakeHttp } from "../fakes/http-vendor.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { boardPart } from "../../src/board/index.ts";
+import { AttemptId } from "../../src/kinds/index.ts";
+import { block, createTask } from "../../src/work/index.ts";
 
 // Owner notices end to end: a `notice.owner` event becomes a `core.notices` row and is delivered through the channels'
 // `send_notice` tools as system writes, against fake vendors. The real slack and channel-push modules run unchanged
@@ -221,6 +223,40 @@ test("routine notices wait for the digest, and the owner's last channel goes fir
   expect(rows.map((r) => r.state)).toEqual(["digested", "digested", "delivered", "delivered"]);
   expect(String(rows[3]?.text)).toBe("Digest: 2 updates\n\n- Report filed.\n- A new release is out.");
   expect(paths()).toEqual(["/ch-b", "/ch-b"]);
+});
+
+// A wait on the owner: their task that agent work is blocked on. It pages once, when it first blocks, and the daily digest says what
+// is still owed; an agent's own reply wait is not the owner's.
+test("an owner task that first blocks agent work pages once, and the digest says what is still waiting on the owner", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
+  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
+  const agent = await x.agent("planner");
+  const by = { kind: "agent" as const, agent, attempt: AttemptId.parse(crypto.randomUUID()) };
+  const parent = await x.task(agent, { title: "Plan the launch" });
+  await x.settled(parent);
+  // Filed under the agent's open task: it pushes nothing (the digest counts it).
+  const ask = await x.tx((t) => createTask(t, { title: "Approve the budget", assignee: { user: x.ownerId }, parent, by, authority: "owner" }));
+  const pages = async () => (await x.events("notice.owner")).filter((e) => String(e.body.text).startsWith("Waiting on you"));
+  expect(await pages()).toHaveLength(0);
+  // The agent's task blocks on it: that is when the wait starts, and the owner is paged once, however often it is blocked again.
+  await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }));
+  expect(await pages()).toHaveLength(1);
+  await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }));
+  expect(await pages()).toHaveLength(1);
+  // An agent's own reply wait is not the owner's.
+  const other = await x.agent("other");
+  await x.tx((t) => createTask(t, { title: "Child waits on parent", assignee: { agent: other }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r2", wait: "o:reply:p", requester: { kind: "agent", agent, task: parent } } }));
+  const tomorrow = new Date();
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  tomorrow.setUTCHours(10, 0, 0, 0);
+  x.clock.offsetMs = tomorrow.getTime() - Date.now();
+  await pass(x);
+  const digest = (await notices(x)).find((r) => String(r.source).startsWith("digest:"));
+  expect(String(digest?.text)).toMatch(/Still waiting on you: 1 item, the oldest for \d+ days?/);
+  // The world is shared: what this test left waiting goes with it.
+  await x.db.owner.pool.query("delete from core.task_blockers where workspace_id = $1", [x.ws]);
+  await x.db.owner.pool.query("update core.tasks set assignee_user_id = null, assignee_agent_id = $2, status = 'cancelled', waiting_on = null where workspace_id = $1 and assignee_user_id is not null", [x.ws, agent]);
 });
 
 test("the digest says each line once, and leaves out what an alert already told the owner", async () => {
