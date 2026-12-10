@@ -360,7 +360,7 @@ connections:
           - "POST /v1/documents/[^/]+:batchUpdate"
           format: json
       docs_reply:
-        none: edits the owner's own document or file; it sends no message to a person
+        signs: content
         verify:
           routes:
           - "POST /drive/v3/files/[^/]+/comments/[^/]+/replies"
@@ -369,7 +369,7 @@ connections:
             arg: content
             at: /content
       docs_comment_create:
-        none: edits the owner's own document or file; it sends no message to a person
+        signs: content
         verify:
           routes:
           - "POST /drive/v3/files/[^/]+/comments"

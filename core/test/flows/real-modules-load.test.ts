@@ -308,7 +308,7 @@ describe("on the real modules' boot", () => {
     expect(published.map((r) => String(r.t)).sort()).toEqual(want);
     // The agent signature goes on the declared field of every message a connection sends.
     const signed = Object.fromEntries(published.filter((r) => r.signs).map((r) => [String(r.t).split(":")[0], String(r.signs)]));
-    expect(signed).toEqual({ "google_workspace.gmail_send": "body", "google_workspace.gmail_summon_reply": "text", "google_workspace.calendar_create_event": "description", "google_workspace.calendar_update_event": "description", "linear.save_comment": "body", "slack.slack_send_message": "message", "slack.slack_schedule_message": "message", "slack_bot.slack_post": "text",
+    expect(signed).toEqual({ "google_workspace.gmail_send": "body", "google_workspace.gmail_summon_reply": "text", "google_workspace.calendar_create_event": "description", "google_workspace.calendar_update_event": "description", "google_workspace.docs_reply": "content", "google_workspace.docs_comment_create": "content", "linear.save_comment": "body", "slack.slack_send_message": "message", "slack.slack_schedule_message": "message", "slack_bot.slack_post": "text",
       "slack_bot.summon_reply": "text", "slack_user.summon_reply": "text", "slack_app.post": "text",
       "slack_app.summon_reply": "text",
       "jira.addOrEditJiraIssueComment": "commentBody", "jira.createConfluenceComment": "body.value", "jira.updateConfluenceComment": "body.value",
@@ -329,4 +329,10 @@ describe("on the real modules' boot", () => {
     // A module's `optional` extras are marked on their rows: the fleet's lost-connection check reads the mark.
     expect((await h.q("select name from core.connections where optional order by name")).map((r) => String(r.name))).toContain("slack_app");
   }, 60_000);
+
+  test("the Researcher is granted the Google Doc comment tools", async () => {
+    const h = shared();
+    const granted = (await h.q("select g.connection || '.' || g.tool as t from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id where g.workspace_id = $1 and a.key = 'assistant'", [h.ws])).map((r) => String(r.t));
+    expect(granted).toEqual(expect.arrayContaining(["google_workspace.docs_comments", "google_workspace.docs_reply", "google_workspace.docs_comment_create"]));
+  });
 });
