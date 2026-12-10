@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { deliverBatch, isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { entryOf, rowAuthorKind, sameCombo, tierOf, tierStamp, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
-import { capped, openOnlyPr, verdict, waitsOn, type Facts } from "./rubric.ts";
+import { capped, openOnlyPr, UNCONFIRMED, verdict, waitsOn, type Facts } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { announce, headOf, isCall, pendingStatus, statusCall, type CallEffect } from "./status.ts";
@@ -13,7 +13,7 @@ import { DUE, startQueued, statusFor, storeTail, tickRoom, wake, type Emit } fro
 import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
-import { factsFor, pushRounds, reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
+import { expirePost, factsFor, pushRounds, reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);
@@ -200,7 +200,7 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
   if (p && !entry && e.kind === "pull_request.closed") await closeRuns(tx, p);
   if (!p || !entry) return { retargeted: false };
   // A PR reopened at the head its close cut short gets those reviews again.
-  if (e.kind === "pull_request.reopened") await tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status = 'skipped' and why in ('the PR was closed', 'the PR was merged')", [p.repo, p.number, p.head]);
+  if (e.kind === "pull_request.reopened") await tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, post_claimed_at = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status = 'skipped' and why in ('the PR was closed', 'the PR was merged')", [p.repo, p.number, p.head]);
   const closed = e.kind === "pull_request.closed" || !p.open;
   // Only a new head or an opening asks for a review; an edit or a draft toggle changes the row and nothing else.
   const moment: Moment | null = e.kind === "pull_request.synchronize" ? "push" : OPENS.has(e.kind) ? "open" : null;
@@ -274,7 +274,7 @@ async function queueRuns(tx: Tx, p: { repo: string; number: number; head: string
     const id = runId({ repo: p.repo, number: p.number, head: p.head, moment: o.moment, kind }, o.combo);
     await tx.query(
       `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued')
-       on conflict (id) do update set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where runs.status = 'skipped'`,
+       on conflict (id) do update set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, post_claimed_at = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where runs.status = 'skipped'`,
       [id, p.repo, p.number, p.head, o.moment, kind.split(":")[0], o.combo.engine, o.combo.model, o.combo.effort, o.combo.mandatory],
     );
   }
@@ -566,30 +566,31 @@ async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: st
 }
 
 const TICK = "code-review.tick";
-/** A post GitHub may have taken though it never said so: never posted again by itself (a second review would duplicate it). */
-const UNCONFIRMED = "GitHub did not confirm the post";
 /** How long after the PR's `n`th failed or unposted mandatory review the gate's reviews run again: the first at once, then 5 minutes doubling to an hour. */
 export const retryAfterMs = (n: number): number => (n <= 1 ? 0 : Math.min(60, 5 * 2 ** (n - 2)) * 60_000);
 
 /**
  * One open PR, on the tick: an opening review it is owed is queued, and a mandatory review the gate waits on that failed or was not
  * posted is run again after its backoff, as `aiden review` would. A review that failed for a system reason never stays failed.
- * Whether it queued anything.
+ * A post whose outcome never arrived is refused first, so it stops holding the gate; that combo alone is never re-run at its
+ * head, while another reviewer that failed is retried. Whether it changed anything the status follows.
  */
 async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; head: string }): Promise<boolean> {
   const queued = async () => Number((await tx.query("select count(*)::int as n from runs where repo = $1 and number = $2 and status = 'queued'", [at.repo, at.number])).rows[0]?.n);
   const before = await queued();
+  const expired = await expirePost(tx, at);
   await queueOwedOpening(tx, entry, at);
   const facts = await factsFor(tx, entry, at, at.head);
   const v = verdict(facts);
   const found = v.tier ? tierOf(entry, v.tier) : undefined;
-  // Only a combo's newest attempt at the head counts: an unconfirmed post a later attempt replaced holds nothing.
-  const unconfirmed = (await tx.query(
-    `select 1 from (select distinct on (moment, engine, model, effort) posted, why from runs where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff'
-       order by moment, engine, model, effort, created_at desc) n where posted = 'refused' and why = $4 limit 1`,
+  // A combo's newest attempt at this head whose post GitHub never confirmed may already be on the PR: it is never run again at
+  // this head, but another mandatory reviewer that failed is still retried (retrying it cannot duplicate the uncertain post).
+  const unconfirmed = new Set((await tx.query(
+    `select moment, engine, model, effort from (select distinct on (moment, engine, model, effort) moment, engine, model, effort, posted, why from runs where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff'
+       order by moment, engine, model, effort, created_at desc) n where posted = 'refused' and why = $4`,
     [at.repo, at.number, at.head, UNCONFIRMED],
-  )).rowCount > 0;
-  if (found && !unconfirmed && v.reasons.some((r) => r.code === "failed" || r.code === "not_posted" || r.code === "not_reviewed")) {
+  )).rows.map((r) => `${r.moment}|${r.engine}|${r.model}|${r.effort}`));
+  if (found && v.reasons.some((r) => r.code === "failed" || r.code === "not_posted" || r.code === "not_reviewed")) {
     const t = (await tx.query(
       // The failures since the PR's last posted mandatory review: one that landed starts the backoff over.
       `select count(*)::int as n, extract(epoch from now() - max(coalesce(ended_at, created_at))) * 1000 as age,
@@ -600,11 +601,12 @@ async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; he
     )).rows[0];
     // The PR's failure count names the run, so a replayed tick queues nothing twice and each new failure gets a new attempt.
     if (Number(t?.age ?? 0) >= retryAfterMs(Number(t?.n ?? 0))) {
-      const retries = retriesOf(found.cfg, facts, at.head);
-      await queueRuns(tx, at, retries.length ? retries : await rerunsOf(tx, found.cfg, at), `command:retry-${Number(t?.ever ?? 0)}`);
+      const retries = retriesOf(found.cfg, facts, at.head).filter((o) => !unconfirmed.has(`${o.moment}|${o.combo.engine}|${o.combo.model}|${o.combo.effort}`));
+      const again = retries.length ? retries : unconfirmed.size ? [] : await rerunsOf(tx, found.cfg, at);
+      if (again.length) await queueRuns(tx, at, again, `command:retry-${Number(t?.ever ?? 0)}`);
     }
   }
-  return (await queued()) > before;
+  return expired > 0 || (await queued()) > before;
 }
 
 /** Most effects one work pass returns (a subscriber reply holds 500; a heal adds up to 100 statuses). */

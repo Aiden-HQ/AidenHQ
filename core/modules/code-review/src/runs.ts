@@ -215,7 +215,7 @@ function failureText(result: string | undefined): string | undefined {
 /** The run's one post, owed to the first event that settles it (the claim); a later event, or a start with no event, owes none. */
 async function owedPost(ctx: HostApi, run: string, position: string): Promise<CallEffect[]> {
   if (!position) return [];
-  const claim = await ctx.db.tx(async (tx) => (await tx.query("update runs set post_position = coalesce(post_position, $2) where id = $1 returning post_position", [run, position])).rows[0]?.post_position);
+  const claim = await ctx.db.tx(async (tx) => (await tx.query("update runs set post_position = coalesce(post_position, $2), post_claimed_at = coalesce(post_claimed_at, now()) where id = $1 returning post_position", [run, position])).rows[0]?.post_position);
   return claim === position ? postOf(ctx, run, position) : [];
 }
 
