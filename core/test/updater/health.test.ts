@@ -219,3 +219,17 @@ test("a falling disk with under 6 h of samples leaves the forecast clause inert"
   for (let i = 0; i < 4; i++) await w.at(15);
   expect(w.calls).not.toContain("reclaim tight");
 });
+
+test("a sweep still running at the next disk tick does not postpone the reserve prune", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  // 19 GB free (81% used) starts the tight sweep; the next tick reads 10 GB, below the 15 GB reserve.
+  const w = setup({ free: [19e9, 10e9, 10e9, 10e9], total: 100e9, reclaim: () => held, cache: async () => undefined });
+  const sweep = w.health.tick();
+  while (!w.calls.includes("reclaim tight")) await new Promise((resolve) => setTimeout(resolve, 1));
+  await w.at(15);
+  expect(w.calls).toContain("prune");
+  expect(await w.alerts()).toContain("disk");
+  release();
+  await sweep;
+});

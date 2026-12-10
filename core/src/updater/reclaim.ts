@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { errText } from "../kinds/index.ts";
 import type { Result } from "./host.ts";
+import { pruneUnusedImages } from "./images.ts";
 
 type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 
@@ -16,7 +17,6 @@ const SWEEP_MS = 5 * 60_000;
 // `label!=aidenhq.keep` keeps every image carrying the label whatever its value: the computer image's `=true` and an app
 // build's `=1` are both a rollback target (legacy's `label!=aidenhq.keep=true` missed the latter).
 const IMAGE_PRUNE_ARGS = ["image", "prune", "-af", "--filter", "until=48h", "--filter", "label!=aidenhq.keep"] as const;
-const IMAGE_PRUNE_ARGS_NO_AGE = ["image", "prune", "-af", "--filter", "label!=aidenhq.keep"] as const;
 
 export const ReclaimState = z.object({
   last_run: z.number().int(),
@@ -141,6 +141,9 @@ export type ReclaimDeps = {
   now(): number;
   /** The disk alert's condition holds: remove stopped one-offs and unused images with no age window. */
   tight?: boolean;
+  /** The digests the current and previous release manifests name: the tight sweep keeps them as it keeps `aidenhq.keep`.
+   * Absent or empty when they could not be read, and then no image is removed. */
+  keep?: string[];
 };
 
 export type ReclaimOutcome = ReclaimState & { problems: string[] };
@@ -154,8 +157,9 @@ const listed = async (run: Run, id: string): Promise<boolean | null> => {
 
 /**
  * The reclaim's own steps: one-off containers, then images unused for 48 h. With `tight` (the disk alert's condition holds)
- * both go regardless of age. The build cache stays `host.capBuildCache`'s, run by the health loop in the same slot. Never
- * throws: each step's failure is a problem and the others still run.
+ * both go regardless of age, the images through the same manifest-aware sweep `host.prune` runs so the current and previous
+ * releases stay. The build cache stays `host.capBuildCache`'s, run by the health loop in the same slot. Never throws: each
+ * step's failure is a problem and the others still run.
  */
 export async function reclaimDocker(d: ReclaimDeps): Promise<ReclaimOutcome> {
   const started = d.now();
@@ -224,9 +228,17 @@ export async function reclaimDocker(d: ReclaimDeps): Promise<ReclaimOutcome> {
   }
 
   try {
-    const r = await d.run(["timeout", "-k", "30s", "10m", "docker", ...(d.tight ? IMAGE_PRUNE_ARGS_NO_AGE : IMAGE_PRUNE_ARGS)], { timeoutMs: 10 * 60_000 + 30_000 });
-    if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300) || `docker image prune exited ${r.code}`);
-    images = r.out.split("\n").filter((l) => /^\s*deleted:\s+\S+/.test(l)).length;
+    if (d.tight) {
+      // A manifest that could not be read is not permission to remove the rollback images: keep every image and say so.
+      if (!d.keep?.length) throw new Error("the release images could not be read, so every image was kept");
+      const out = await pruneUnusedImages(d.run, new Set(d.keep));
+      if (out.listing) throw new Error((out.listing.err || out.listing.out).trim().slice(0, 300) || `docker image ls exited ${out.listing.code}`);
+      images = out.removed;
+    } else {
+      const r = await d.run(["timeout", "-k", "30s", "10m", "docker", ...IMAGE_PRUNE_ARGS], { timeoutMs: 10 * 60_000 + 30_000 });
+      if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300) || `docker image prune exited ${r.code}`);
+      images = r.out.split("\n").filter((l) => /^\s*deleted:\s+\S+/.test(l)).length;
+    }
   } catch (e) {
     fail(d.tight ? "pruning the unused images" : "pruning the images unused for 48 h", e);
   }

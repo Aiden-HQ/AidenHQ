@@ -113,30 +113,34 @@ export function createHealth(d: HealthDeps) {
       if (t - diskAt >= DISK_MS) {
         diskAt = t;
         let disk = await d.disk();
+        // This tick's own sample: a sweep that outlasts the next tick updates its own reading rather than overwriting the
+        // newer one that tick appended (the array's last element is no longer this tick's once another tick has run).
         const sample = { at: t, free: disk.free, total: disk.total ?? 0 };
         diskSamples.push(sample);
         if (diskSamples.length > DISK_SAMPLES) diskSamples.shift();
-        if (!sweeping) {
-          if (disk.free < disk.reserve) {
-            await d.prune();
-            disk = await d.disk();
-            diskSamples[diskSamples.length - 1] = { at: t, free: disk.free, total: disk.total ?? 0 };
+        // The reserve prune runs even while a sweep from an earlier tick is still going: the updater lock makes a busy
+        // round skip rather than wait, and a long sweep must not postpone the prune a disk below the reserve needs.
+        if (disk.free < disk.reserve) {
+          await d.prune();
+          disk = await d.disk();
+          sample.free = disk.free;
+          sample.total = disk.total ?? 0;
+        }
+        if (!sweeping && diskAlerting(diskSamples, t)) {
+          // The same steps as the 4 h reclaim with no age window, plus the build cache, whether or not the reserve prune
+          // above ran; they stand in for this slot's routine runs, so those do not repeat them.
+          reclaimAt = t;
+          cacheAt = t;
+          sweeping = true;
+          try {
+            await d.reclaim?.(true).catch((e: unknown) => console.error("updater: reclaiming Docker failed", e));
+            await d.cache?.(true).catch((e: unknown) => console.error("updater: capping the build cache failed", e));
+          } finally {
+            sweeping = false;
           }
-          if (diskAlerting(diskSamples, t)) {
-            // The same steps as the 4 h reclaim with no age window, plus the build cache, whether or not the reserve prune
-            // above ran; they stand in for this slot's routine runs, so those do not repeat them.
-            reclaimAt = t;
-            cacheAt = t;
-            sweeping = true;
-            try {
-              await d.reclaim?.(true).catch((e: unknown) => console.error("updater: reclaiming Docker failed", e));
-              await d.cache?.(true).catch((e: unknown) => console.error("updater: capping the build cache failed", e));
-            } finally {
-              sweeping = false;
-            }
-            disk = await d.disk();
-            diskSamples[diskSamples.length - 1] = { at: t, free: disk.free, total: disk.total ?? 0 };
-          }
+          disk = await d.disk();
+          sample.free = disk.free;
+          sample.total = disk.total ?? 0;
         }
         const low = disk.free < disk.reserve;
         // Measured whenever the disk is crowded, so the fleet's operator reads where it goes (`usedBy`, the fleet read) whatever raised the alarm.
