@@ -58,8 +58,9 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
   }
   if (kind === "issues.reopened") {
     await q("update triage_runs set closed_reject = false where repo = $1 and number = $2", [rk, number]);
-    // A closed issue that already carried a label has no task yet: its labels are read afresh, in one read.
-    return (r.fixes || decides) && (await owe(q, position, "reopen", r.repo, number)) ? [due(position)] : [];
+    // A closed issue that already carried a label has no task yet: its labels are read afresh, in one read. A reopened
+    // unlabelled issue is triaged again, so a recurrence has an owner.
+    return (r.fixes || decides || r.triage !== "off") && (await owe(q, position, "reopen", r.repo, number)) ? [due(position)] : [];
   }
   if (kind === "issues.closed") {
     await q("delete from decisions where repo = $1 and number = $2", [rk, number]);

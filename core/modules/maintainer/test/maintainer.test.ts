@@ -59,6 +59,13 @@ test("an issue with an open task, a legacy task's plain marker included, files n
   expect(tasks(await work(h)).map((t) => t.key)).toEqual(["maintainer-build:acme/api#9"]);
 });
 
+test("a reopened issue with no trusted fix label is triaged again, so a recurrence has an owner", async () => {
+  h = await fresh();
+  const reopen = ev("issues.reopened", { number: 7 }, { resource: "acme/web" });
+  await deliver(h, [reopen]);
+  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-triage:acme/web#7", of: [reopen.position] })]);
+});
+
 test("a poison event is bounded: an unreadable timeline files nothing and is done, a failing read waits with backoff, and the rest is handled", async () => {
   h = await fresh();
   await deliver(h, [ev("issues.labeled", { number: 15, label: "agent-fix" }), ev("issues.labeled", { number: 13, label: "agent-fix" }), ev("issues.labeled", { number: 11, label: "agent-fix" })]);

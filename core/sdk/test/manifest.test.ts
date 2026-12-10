@@ -29,6 +29,9 @@ describe("manifest", () => {
   test("allowed body values apply to body formats, and a sweep is a read on a many-account connection", () => {
     const withVerify = (verify: Record<string, unknown>) => base({ connections: { demo: conn({ sends: { post: { signs: "text", verify } } }) } });
     expect(errorsOf(withVerify({ format: "json", content: { arg: "text", at: "/text" }, allowed: { "/labels": ["UNREAD"] } }))).toEqual([]);
+    // A body field may be scoped to one route: a write that creates a record with a title and only reopens it with a state.
+    expect(errorsOf(withVerify({ format: "json", routes: ["POST /v1/issues", "PATCH /v1/issues/[^/]+"], only: { body: [{ at: "state", route: "PATCH /v1/issues/[^/]+" }] } }))).toEqual([]);
+    expect(errorsOf(withVerify({ format: "json", routes: ["POST /v1/issues"], only: { body: [{ at: "state" }] } })).join()).toContain("only.body.0");
     for (const format of ["mime", "webpush"]) expect(errorsOf(withVerify({ format, content: { arg: "text", at: "text" }, allowed: { "/labels": ["UNREAD"] } })).join()).toContain("allowed");
     expect(errorsOf(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], sweep: ["post"] } }) } })).join()).toContain("sweep tool post must be a read tool");
     expect(errorsOf(base({ connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], sweep: ["list"] } }) } })).join()).toContain("accounts: many");

@@ -25,6 +25,8 @@ const ArgWhen = z.object({ arg: z.string(), in: z.array(z.union([z.string(), z.n
 const Route = z.object({ route: z.string(), when: z.union([ArgWhen, z.object({ present: z.string() }), z.object({ absent: z.string() })]).optional() });
 /** A body pointer only on requests on `route` (a tool that sends two shapes, Gmail's messages/send and its drafts/send). */
 const RoutedRaw = z.object({ at: z.string(), route: z.string() });
+/** A body field a request may carry: a bare name on every request, `{ at, route }` only on that route's requests. */
+const Field = z.union([z.string(), z.object({ at: z.string(), route: z.string() })]);
 /** A path segment (`at`: its 0-based index in the path as sent) that must be the argument itself: a delete acts on the one draft
  *  its argument names, so a plan that names another id is refused. `route` limits the pin to that route's requests. */
 const PathArg = z.object({ arg: z.string(), at: z.number().int().min(0), route: z.string().optional() });
@@ -43,7 +45,7 @@ export const Verify = z.object({
   routes: z.array(z.union([z.string(), Route])).optional(),
   via: z.object({ route: z.string(), at: z.string(), answer: z.string() }).optional(),
   // The top-level body fields and query parameters a request may carry at all.
-  only: z.object({ body: z.array(z.string()).optional(), query: z.array(z.string()).optional() }).optional(),
+  only: z.object({ body: z.array(Field).optional(), query: z.array(z.string()).optional() }).optional(),
   // A body value, when present, must be the argument or one of its items (a grant names one of the given emails). `when` names an
   // argument the pointer holds only while it is given (a draft's /id names the draft_id, and only a send that passes one).
   member: z.array(Pointer.extend({ when: z.string().optional() })).optional(),
@@ -362,7 +364,7 @@ function checkFields(v: Verify, doc: unknown, req: PlanRequest, args: Record<str
     // the one exception is a recipient the vendor resolved from the argument itself (`via`).
     if (hasRef(got) && !(name === "recipient" && viaRef(v, got, openers))) return `the ${name} (${pt.at}) may not hold a response reference`;
   }
-  if (v.only?.body && isMap(doc)) for (const k of Object.keys(doc)) if (!v.only.body.includes(k)) return `body field ${k} is not one the tool may send`;
+  if (v.only?.body && isMap(doc)) for (const k of Object.keys(doc)) if (!v.only.body.some((f) => (typeof f === "string" ? f === k : f.at === k && onRoute(f.route, req, url)))) return `body field ${k} is not one the tool may send`;
   for (const pt of v.member ?? []) {
     // A member pointer with a route binds only that route's requests (a tool that sends one of two shapes); `when` only while the argument is given.
     if (pt.route !== undefined && !onRoute(pt.route, req, url)) continue;

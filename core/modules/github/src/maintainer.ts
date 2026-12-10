@@ -259,7 +259,7 @@ export const maintainerReads: Record<string, Read> = {
     },
   ),
   github_issue_fixes: read(
-    "One maintained repo issue as the Maintainer's code reads it: state, labels, updated_at, its newest comment (whether the install's own account wrote it, its verdict marker, when), the install's own newest comment among the last 100 (`ours_last`: its verdict marker, when) and, with `prs`, the open pull requests from the repo itself (not forks) whose body says they close it. No issue text.",
+    "One maintained repo issue as the Maintainer's code reads it: state, author, whether the author is a member, labels, updated_at, its newest comment (whether the install's own account wrote it, its verdict marker, when), the install's own newest comment among the last 100 (`ours_last`: its verdict marker, when) and, with `prs`, the open pull requests from the repo itself (not forks) whose body says they close it. No issue text.",
     z.object({ repo, number: issueNo, prs: z.boolean().optional() }),
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
@@ -267,7 +267,7 @@ export const maintainerReads: Record<string, Read> = {
       if (issue.pull_request) throw new Refused(`#${a.number} is a pull request`);
       const last = await lastComment(gh, r, issue);
       const open = a.prs ? (await fixingPrs(gh, r, a.number)).prs : [];
-      return { repo: r.repo, number: a.number, state: issue.state, labels: labelNames(issue), updated_at: issue.updated_at, last: last && { ours: last.ours, marker: last.marker, at: new Date(last.at).toISOString() }, ours_last: last?.ours_last ? { marker: last.ours_last.marker, at: new Date(last.ours_last.at).toISOString() } : null, ...(a.prs ? { open_prs: open } : {}) };
+      return { repo: r.repo, number: a.number, state: issue.state, author: String(issue.user?.login ?? "").toLowerCase(), member: MEMBERS.has(String(issue.author_association ?? "").toUpperCase()), labels: labelNames(issue), updated_at: issue.updated_at, last: last && { ours: last.ours, marker: last.marker, at: new Date(last.at).toISOString() }, ours_last: last?.ours_last ? { marker: last.ours_last.marker, at: new Date(last.ours_last.at).toISOString() } : null, ...(a.prs ? { open_prs: open } : {}) };
     },
   ),
   github_pr_fixes: read(
@@ -456,7 +456,7 @@ const VerdictArgs = z.object({
   body: z.string().max(60_000).optional().describe("Set by the code"),
 });
 type VerdictIn = z.infer<typeof VerdictArgs>;
-type IssueNow = GhIssue & { comments?: number };
+type IssueNow = GhIssue & { comments?: number; user?: { login?: string } | null; author_association?: string };
 type LastComment = { ours: boolean; marker: string | null; at: number; ours_last: { marker: string | null; at: number } | null } | null;
 
 /** The issue's newest comment: whether the install's own account wrote it (the App, or the signed-in account), and its verdict marker. */

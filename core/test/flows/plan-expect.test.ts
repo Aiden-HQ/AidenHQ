@@ -33,3 +33,20 @@ test("read-backs are GETs after the plan's one write, one or many, and no write 
   expect(await check([write, write, readBack])).toContain("a plan with read-backs holds its one write, then GETs");
   expect(await check([write, readBack, write])).toContain("a plan with read-backs holds its one write, then GETs");
 });
+
+test("a body field may be allowed on one route only, so a write's create and its reopen carry different fields", async () => {
+  const scoped = {
+    format: "json" as const,
+    routes: ["POST /v1/issues", "PATCH /v1/issues/[^/]+"],
+    only: { body: [{ at: "title", route: "POST /v1/issues" }, { at: "state", route: "PATCH /v1/issues/[^/]+" }] },
+    allowed: { "/state": ["open"] },
+  };
+  const create: PlanRequest = { method: "POST", path: "/v1/issues", body: { title: "t" } };
+  const reopen: PlanRequest = { method: "PATCH", path: "/v1/issues/1", body: { state: "open" } };
+  const checkScoped = (requests: PlanRequest[]) => checkPlan(connection, { tool: { verify: scoped }, plan: { requests }, args: {}, allowHttp: false });
+  expect(await checkScoped([create])).toBeUndefined();
+  expect(await checkScoped([reopen])).toBeUndefined();
+  expect(await checkScoped([{ ...reopen, body: { state: "open", body: "arbitrary" } }])).toContain("body field body is not one the tool may send");
+  expect(await checkScoped([{ ...reopen, body: { state: "closed" } }])).toContain("/state holds a value the tool may not set");
+  expect(await checkScoped([{ ...create, body: { title: "t", state: "open" } }])).toContain("body field state is not one the tool may send");
+});

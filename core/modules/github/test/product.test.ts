@@ -128,7 +128,7 @@ test("the plan opens the issue with the scrubbed title and body and the normalis
 test("the answer says where the report went: a new issue, or an existing one it commented on (deduplicated, with its state), or comments_on", async () => {
   const args = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: EVIDENCE }, ctxOf({ terms: [] }), false);
   const { ctx } = ctxOf({ terms: [] });
-  const planned = async (gh: unknown, a: Record<string, unknown> = args) => (await issue.plan(a, { gh: gh as never, ctx })) as { requests: { path: string }[]; report: unknown };
+  const planned = async (gh: unknown, a: Record<string, unknown> = args) => (await issue.plan(a, { gh: gh as never, ctx })) as { requests: { method: string; path: string; body?: unknown }[]; report: unknown };
   // No issue carries the fingerprint: a new one is opened, and the answer says it is not a duplicate.
   const fresh = await planned({ get: async () => ({ items: [] }) });
   expect(fresh.requests[0]?.path).toBe("/repos/upstream-org/product/issues");
@@ -138,6 +138,21 @@ test("the answer says where the report went: a new issue, or an existing one it 
   const hit = await planned({ get: async () => ({ items: [closed] }) });
   expect(hit.requests[0]?.path).toBe("/repos/upstream-org/product/issues/41/comments");
   expect(hit.report).toEqual({ deduplicated: true, number: 41, state: "closed", url: closed.html_url });
+  // A completed closure is reopened after the comment, so the report reaches the work again.
+  const completed = await planned({ get: async () => ({ items: [{ ...closed, state_reason: "completed" }] }) });
+  expect(completed.requests.map((r) => [r.method, r.path])).toEqual([
+    ["POST", "/repos/upstream-org/product/issues/41/comments"],
+    ["PATCH", "/repos/upstream-org/product/issues/41"],
+  ]);
+  expect(completed.requests[1]?.body).toEqual({ state: "open" });
+  expect(completed.report).toEqual({ deduplicated: true, number: 41, state: "open", reopened: true, url: closed.html_url });
+  // A deliberate not_planned or duplicate closure (or one with no reason) is left closed: the comment alone.
+  for (const state_reason of ["not_planned", "duplicate", null]) {
+    const left = await planned({ get: async () => ({ items: [{ ...closed, state_reason }] }) });
+    expect(left.requests).toHaveLength(1);
+    expect(left.requests[0]?.path).toBe("/repos/upstream-org/product/issues/41/comments");
+    expect(left.report).toEqual({ deduplicated: true, number: 41, state: "closed", url: closed.html_url });
+  }
   // comments_on: the named open issue gets it, whatever the fingerprint.
   const named = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: EVIDENCE, comments_on: "#600" }, ctxOf({ terms: [] }), false);
   const on = await planned({ get: async () => ({ state: "open", html_url: "https://github.com/upstream-org/product/issues/600" }) }, named);
