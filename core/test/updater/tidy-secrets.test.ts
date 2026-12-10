@@ -13,6 +13,7 @@ function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: bool
   const etc = join(tmp, "etc");
   const home = join(tmp, "root");
   for (const d of [paths.opt, paths.secrets, join(paths.data, "vault.enc"), join(etc, "systemd/system/docker.service.d"), join(etc, "credstore.encrypted"), home]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(paths.data, "vault.enc", "gocryptfs.conf"), "x");
   writeFileSync(join(paths.opt, "manifest.json"), JSON.stringify(manifest({ images: { ...manifest().images, gate: `ghcr.io/aiden-hq/gate@sha256:${"9".repeat(64)}` } })));
   writeFileSync(join(paths.data, "master.key"), "k");
   const files = {
@@ -131,11 +132,19 @@ test("the old vault goes only after the release runs again on the database vault
   expect(await resumed.host.tidySecrets(async () => void resumed.log.push("backup"))).toContain("removed");
   expect(resumed.log).not.toContain("backup");
   expect(resumed.log).toContain("compose up -d --remove-orphans vault.enc=true");
+  expect(resumed.log).not.toContain("systemctl enable --now aidenhq-core-vault.service");
+  // Its Docker requirement is removed even though the view was already unmounted at the start.
+  expect(resumed.gone().dropIn).toBe(true);
   expect(existsSync(join(resumed.paths.opt, "secrets-moved.dumped"))).toBe(false);
-  // A vault unmounted by other hands, with no dump made: the dump comes first all the same.
+  // A vault unmounted before this cutover opened it, with no marker: it is mounted and taken in before the dump, so nothing it
+  // alone holds is deleted unseen.
   const bare = world({ unmounted: true });
   expect(await bare.host.tidySecrets(async () => void bare.log.push("backup"))).toContain("removed");
   expect(bare.log).toContain("backup");
+  const started = bare.log.indexOf("systemctl enable --now aidenhq-core-vault.service");
+  expect(started).toBeGreaterThan(-1);
+  expect(started).toBeLessThan(bare.log.indexOf("backup"));
+  expect(bare.gone().dropIn).toBe(true);
 });
 
 test("a vault that cannot be opened, or a release without the table, leaves everything as it was", async () => {

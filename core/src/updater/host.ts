@@ -657,13 +657,20 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           await start();
         }
       };
+      const backedUp = join(paths.opt, "secrets-moved.dumped");
+      const cipher = join(paths.data, "vault.enc");
+      // A vault never opened in this cutover is started and taken in before it can go: a run resumed after the unmount has its marker.
+      let wasMounted = await mounted();
+      if (!wasMounted && !existsSync(backedUp) && existsSync(join(cipher, "gocryptfs.conf"))) {
+        await startAgain(restore);
+        if (!(await mounted())) throw new Error(`the old vault did not mount at ${paths.secrets}`);
+        wasMounted = true;
+      }
       // Provision opens the vault, which takes in every file of the old one it has no row for: nothing of it is left only there.
-      const wasMounted = await mounted();
       if (wasMounted) await again();
       // The pre-upgrade dump predates the table: a new one, holding the secrets, replaces it before the old vault goes, so a
       // restore never brings back a database whose secrets lived only in that vault. Made again while the old vault is still
       // there (it may have taken in more); marked done, so a run resumed after the unmount skips it.
-      const backedUp = join(paths.opt, "secrets-moved.dumped");
       if (wasMounted || !existsSync(backedUp)) {
         await backup();
         writeFileSync(backedUp, "");
@@ -680,14 +687,19 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         }
         await ok(["systemctl", "daemon-reload"], "reloading systemd");
       };
+      const removeDropins = async () => {
+        const present = dropins.filter((f) => existsSync(f));
+        if (!present.length) return;
+        for (const f of present) rmSync(f, { force: true });
+        await ok(["systemctl", "daemon-reload"], "reloading systemd");
+      };
       if (await mounted()) {
         // Nothing may hold a file of the old vault's view while it goes: every service but Postgres stops, and starts again on the files
         // the vault writes. The launcher's boxes mount none of them and keep running (a stopped app stays down: `unless-stopped`).
         await stopCompose();
         try {
           // Docker no longer requires either vault (or stopping it would stop Docker), then the view goes.
-          for (const f of dropins) rmSync(f, { force: true });
-          await ok(["systemctl", "daemon-reload"], "reloading systemd");
+          await removeDropins();
           const active: string[] = [];
           for (const { name } of units) if ((await run(["systemctl", "is-active", "--quiet", name])).code === 0) active.push(name);
           if (active.length) restore = active;
@@ -733,12 +745,14 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       }
       await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${running.release} again`);
       await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
+      // Docker must not require a unit that is about to be deleted, even when the view was already unmounted at the start.
+      await removeDropins();
       // Last, so a run cut short is done again: each unit that held the view, its sealed password, the encrypted folder and its recovery key.
       for (const { name } of units) {
         const vault = name.replace(/\.service$/, "");
         for (const f of [join(etc, "systemd", "system", name), join(etc, "credstore.encrypted", vault), join(o.home ?? "/root", `${vault}-recovery.txt`)]) rmSync(f, { force: true });
       }
-      rmSync(join(paths.data, "vault.enc"), { recursive: true, force: true });
+      rmSync(cipher, { recursive: true, force: true });
       rmSync(backedUp, { force: true });
       await ok(["systemctl", "daemon-reload"], "reloading systemd");
       await resetFailed(units.map((u) => u.name));
