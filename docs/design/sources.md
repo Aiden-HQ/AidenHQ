@@ -59,6 +59,13 @@ behind or has a gap.
   its own clock, announces every item in its range that was never announced (`events.keys` dedupes; the event carries
   `recovered` and `occurred_at`), and clears only its own debt: a gap arriving during it starts the next walk. What the
   vendor can no longer serve is a `window_expired` disposition with exact bounds (`Page.lost`).
+- **Where debt comes from.** Day 0: an account's first connect owes its history window (activation less the source's history
+  days), read back announcing with `recovered` and `day0`, for Intake to judge. A scope the vendor created during a gap
+  (`ScopeDecl.created` after activation) owes from its creation; a scope only newly kept starts silent at now. An account
+  pause owes from coverage. A connector says what its own feed could not prove with `sources.gap({scopes?, from?})`. A
+  reconnect keeps activation and bumps the account's listing `epoch`: a scope listing taken before it retires nothing.
+- **Receipts.** A connection's receipts (`events.keys`) are kept back to the oldest range its sources still owe or walk, so a
+  walk never announces twice; past that they age out after 30 days like any other.
 - **Identity (C2).** An event's key is `ns/id/revision`: the vendor namespace (the account, or the event's `ns` for a
   source declaring `namespace: "event"`), the object and its transition, so push, poll, recovery and another account of
   the same namespace announce an item once.

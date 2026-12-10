@@ -11,7 +11,7 @@ import { addressedTo, agentSend, automated, calendarPart, category, ccOnly, from
 // and the one transaction; this file only maps vendor pages.
 
 // `addresses`: the agent email addresses (the setting `google_agent_addresses`, read by the caller with `settings.read`).
-export type Deps = { now: () => Date; api?: Api; listPages?: number; addresses?: (ctx: HostApi) => Promise<Address[]> };
+export type Deps = { now: () => Date; api?: Api; addresses?: (ctx: HostApi) => Promise<Address[]> };
 // The agent addresses this mailbox may send as, and when each was first covered (mail from before is never handed to its agent).
 type Reach = { mine: Address[]; starts: Record<string, number> };
 
@@ -19,8 +19,6 @@ const TEXT_MAX = 2000;
 const LABELS_MAX = 10;
 const FETCH_AT_ONCE = 8;
 const LIST_PAGE = 100;
-// The most pages one repair listing reads (legacy LIST_MAX 5000 messages): older mail in the window is reported `lost`.
-const LIST_PAGES = 50;
 const SEED_MAX = 1000;
 const HIDDEN = new Set(["DRAFT", "SPAM", "TRASH"]);
 const ICS_MAX = 200_000;
@@ -67,7 +65,6 @@ async function answer(run: () => Promise<Page>, dead: number[]): Promise<Page> {
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
-const isoSecond = (ms: number) => iso(ms).replace(/\.\d{3}Z$/, "Z");
 const gmailLink = (thread: string, account: string) => `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#all/${encodeURIComponent(thread)}`;
 const gmailScope: ScopeDecl = { scope: "mail", retire: "keep", requiredBy: ["intake", "aria"] };
 
@@ -79,7 +76,7 @@ type Label = { name: string; user: boolean };
 const emailOf = async (g: Google, GMAIL: string, state: Record<string, Json>) =>
   typeof state.email === "string" ? { email: state.email, learned: false } : { email: (await g.get(Profile, `${GMAIL}/profile`)).emailAddress.toLowerCase(), learned: true };
 
-function gmailFns(g: Google, ctx: HostApi, { now, listPages = LIST_PAGES, addresses }: Deps) {
+function gmailFns(g: Google, ctx: HostApi, { now, addresses }: Deps) {
   const GMAIL = `${g.api.gmail}/gmail/v1/users/me`;
 
   async function labelsOf(): Promise<Map<string, Label>> {
@@ -241,10 +238,10 @@ function gmailFns(g: Google, ctx: HostApi, { now, listPages = LIST_PAGES, addres
     return ids.slice(0, SEED_MAX).map((t) => ({ at, events: [{ resource: email, id: `${email}:${t}:label:seed`, object: `${email}:${t}`, kind: "label_change", labels: [aiden[1].name], bot: false, url: gmailLink(t, email), thread: t, data: { added: [aiden[1].name], removed: [] } }] }));
   }
 
-  // One page of the mail since `since` (a repair listing), newest first; page = "<n>|<Gmail page token>".
-  async function listing(email: string, since: string, page: string | undefined, known: Map<string, Label>, reach: Reach | undefined, until?: string, cap = listPages): Promise<{ items: Item[]; next?: string; lost?: { from: string; to: string } }> {
+  // One page of a history window's mail, newest first; page = "<n>|<Gmail page token>".
+  async function listing(email: string, since: string, until: string, page: string | undefined, known: Map<string, Label>, reach: Reach | undefined): Promise<{ items: Item[]; next?: string }> {
     const [n, token] = page === undefined ? [0, undefined] : [Number(page.split("|")[0]), page.split("|")[1] || undefined];
-    const q = `after:${Math.max(0, Math.floor(Date.parse(since) / 1000))}${until === undefined ? "" : ` before:${Math.ceil(Date.parse(until) / 1000)}`} -in:drafts`;
+    const q = `after:${Math.max(0, Math.floor(Date.parse(since) / 1000))} before:${Math.ceil(Date.parse(until) / 1000)} -in:drafts`;
     const r = await g.get(Listed, `${GMAIL}/messages`, { q, maxResults: LIST_PAGE, pageToken: token });
     const ids = (r.messages ?? []).map((m) => m.id).reverse();
     const got = await messages(ids);
@@ -253,13 +250,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, listPages = LIST_PAGES, addres
       const m = got.get(id);
       if (m) items.push(...(await eventsFor(email, m, known, reach)));
     }
-    const cut = r.nextPageToken !== undefined && n + 1 >= cap;
-    if (r.nextPageToken === undefined || cut) {
-      // A listing cut short names only the stretch it did not read: from the window's start to the oldest mail it did.
-      const oldest = Math.min(...[...got.values()].map((m) => Number(m.internalDate)).filter(Number.isFinite));
-      return { items, ...(cut ? { lost: { from: isoSecond(Date.parse(since)), to: isoSecond(Number.isFinite(oldest) ? oldest : now().getTime()) } } : {}) };
-    }
-    return { items, next: `${n + 1}|${r.nextPageToken}` };
+    return { items, ...(r.nextPageToken === undefined ? {} : { next: `${n + 1}|${r.nextPageToken}` }) };
   }
 
   return {
@@ -279,7 +270,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, listPages = LIST_PAGES, addres
           // A recovery walk's (or a replay's) window: the mail in it, every page, routed as the live walk routes it.
           if (!("until" in from)) throw new Error("a history read names a window");
           const { reach, patch } = await reachOf(state);
-          const r = await listing(email, from.since, from.page, await labelsOf(), reach, from.until, Number.POSITIVE_INFINITY);
+          const r = await listing(email, from.since, from.until, from.page, await labelsOf(), reach);
           const set = { ...patch, ...(learned ? { email } : {}) };
           return { items: r.items, done: r.next === undefined, ...(r.next ? { next: { kind: "token", token: "history", page: r.next } } : {}), ...(Object.keys(set).length ? { state: { set } } : {}) };
         }
