@@ -536,7 +536,9 @@ test("stale or foreign tokens get nothing", async () => {
   const agent = w.id.mintAgentToken(AttemptId.parse("run-1"), 1);
   await w.db.owner.tx((tx) => tx.query("update core.sandboxes set gen = 2"));
   for (const [method, path] of routes) {
-    for (const t of [w.token, other, agent, "garbage"]) expect((await call(method, path, w.headers(t))).status).toBe(401);
+    // A verified token whose generation is not the row's, or whose box is gone, is told its session is over; one that doesn't verify, 401.
+    for (const t of [w.token, other]) expect((await call(method, path, w.headers(t))).status).toBe(410);
+    for (const t of [agent, "garbage"]) expect((await call(method, path, w.headers(t))).status).toBe(401);
     // Without the launcher's key, nothing is even looked at.
     expect((await call(method, path, { authorization: `Bearer ${w.id.mintSandboxToken(w.sbx, 2)}` })).status).toBe(403);
   }
@@ -884,12 +886,12 @@ test("a box op asks as the attempt that holds the session, never for an untruste
   expect((await w.post("/v1/jobtools/module/Design/login", {})).status).toBe(404);
   // Without the launcher's key, with another token, untrusted, or once the work item has no live attempt: nothing is asked.
   expect((await w.post("/v1/jobtools/module/design/login", {}, { authorization: `Bearer ${w.token}` })).status).toBe(403);
-  expect((await w.post("/v1/jobtools/module/design/login", {}, w.headers(w.id.mintSandboxToken(w.sbx, 2)))).status).toBe(401);
+  expect((await w.post("/v1/jobtools/module/design/login", {}, w.headers(w.id.mintSandboxToken(w.sbx, 2)))).status).toBe(410);
   await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
   expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(403);
   await w.db.owner.tx((tx) => tx.query("delete from core.code_untrusted"));
   await w.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'exited'"));
-  expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(401);
+  expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(410);
   expect(w.asked).toHaveLength(1);
   // A session marked untrusted while the module answered gets nothing of the answer.
   await w.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'running'"));

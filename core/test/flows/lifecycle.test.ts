@@ -71,7 +71,7 @@ test("/ready is held, then held prepared, then ready", async () => {
   expect(await status("/ready")).toEqual([503, "aidenhq-held"]);
   expect(await probeReady(http.url, "prepared")).toBe(false);
   lc.markPrepared();
-  expect(await status("/ready")).toEqual([503, "aidenhq-held prepared"]);
+  expect(await status("/ready")).toEqual([503, "aidenhq-held prepared r1"]);
   expect(await probeReady(http.url, "prepared")).toBe(true);
   expect(await probeReady(http.url, "ready")).toBe(false);
   expect(await status("/live")).toEqual([200, "ok"]);

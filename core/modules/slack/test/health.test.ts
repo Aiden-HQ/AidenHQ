@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { deliveryFailed, deliveryStored, forgetDeliveries, setApps } from "../src/health.ts";
+import { deliveryFailed, deliveryRetired, deliveryStored, resetHealth, setApps } from "../src/health.ts";
 
 // A Slack delivery that was not stored is the module's degraded health, per link, until a delivery of that link commits.
 const world = () => {
@@ -9,8 +9,7 @@ const world = () => {
 };
 
 test("a delivery that was not stored degrades the module until that link's next delivery commits", async () => {
-  forgetDeliveries();
-  setApps([]);
+  resetHealth();
   const { ctx, told } = world();
   await deliveryFailed(ctx, "instance", "slack: team T1 has no signed-in account to take its events");
   expect(told.at(-1)).toMatchObject({ state: "degraded", detail: expect.stringContaining("team T1 has no signed-in account") });
@@ -19,16 +18,28 @@ test("a delivery that was not stored degrades the module until that link's next 
   await deliveryStored(ctx, "app:A1");
   expect(told).toHaveLength(1);
   await deliveryStored(ctx, "instance");
+  // This process saw the failure and the link commit again: the ok carries the evidence that closes the incident.
+  expect(told.at(-1)).toEqual({ state: "ok", evidence: "every Slack app and delivery that failed works again" });
+});
+
+test("a failed link that is retired before it commits clears the row with a bare ok: it proved no recovery", async () => {
+  resetHealth();
+  const { ctx, told } = world();
+  await deliveryFailed(ctx, "app:A1", "refused");
+  await deliveryRetired(ctx, "app:A1");
   expect(told.at(-1)).toEqual({ state: "ok" });
+  // The next outage starts afresh: its own recovery is evidence again.
+  await deliveryFailed(ctx, "instance", "refused");
+  await deliveryStored(ctx, "instance");
+  expect(told.at(-1)).toMatchObject({ state: "ok", evidence: expect.any(String) });
 });
 
 test("a broken agent app stays visible beside a delivery failure and after it clears", async () => {
-  forgetDeliveries();
+  resetHealth();
   const { ctx, told } = world();
   setApps(["ada"]);
   await deliveryFailed(ctx, "instance", "refused");
   expect(told.at(-1)).toMatchObject({ detail: expect.stringMatching(/ada.*refused/) });
   await deliveryStored(ctx, "instance");
   expect(told.at(-1)).toMatchObject({ state: "degraded", detail: expect.stringContaining("ada") });
-  setApps([]);
 });

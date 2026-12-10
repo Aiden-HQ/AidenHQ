@@ -1,8 +1,8 @@
 import { z } from "zod";
-import type { SessionSpec } from "../../launcher/protocol.ts";
+import type { ProgressFact, SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
 import { forgetSession, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
-import { clip, withArg } from "./steps.ts";
+import { clip, sameOf, withArg } from "./steps.ts";
 
 // Off on OpenRouter: ChatGPT connectors, the desktop's browser and computer, OpenAI's image tool, memories, hooks and plugins
 // fetched from marketplaces (unpinned code).
@@ -33,8 +33,59 @@ const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
 // A tool the thread's catalog lacks ends the run: the provider says it is not in the conversation, or the pinned registry answers `unsupported call: <name>`, and the next run starts a fresh thread.
 const MISSING_TOOL = /does not exist in this conversation|unsupported call: /;
 type Turn = { id?: string; status?: string; error?: { message?: string } | null };
-type Item = { type?: string; call_id?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
-type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; delta?: unknown } };
+type Item = { id?: string; type?: string; status?: string; aggregatedOutput?: string | null; exitCode?: number | null; call_id?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
+export type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; itemId?: string; delta?: unknown } };
+// A running command's output is a sign of life at most this often (the judge reads minutes, not lines).
+const BUSY_EVERY_MS = 60_000;
+// The items that are tool calls.
+const CALLS = new Set(["commandExecution", "mcpToolCall", "webSearch", "fileChange"]);
+const labelOf = (item: Item): string =>
+  item.type === "commandExecution" ? `Running ${clip(item.command, 120)}`
+  : item.type === "mcpToolCall" ? withArg(`${item.server} · ${item.tool}`, item.arguments)
+  : item.type === "webSearch" ? `Searching the web: ${clip(item.query, 120)}`
+  : `Editing ${clip((item.changes ?? []).map((c) => c.path).join(", ") || "files", 120)}`;
+// Ended in a way that is progress: a command that ran to its end (whatever its exit), an MCP call or an edit that succeeded, a search.
+const finished = (item: Item) => item.type === "webSearch" || (item.type === "commandExecution" ? item.status === "completed" || item.status === "failed" : item.status === "completed");
+
+/**
+ * The liveness facts of Codex's app-server messages (0.166.0's protocol, `codex app-server generate-ts`): a tool call that ended as
+ * progress is a step, as is an agent message; output from a command or MCP tool that has run a minute and still runs is `busy`, at
+ * most once a minute per call. A start, and a call that failed or was declined, are none.
+ */
+export function codexFacts(now: () => number = Date.now) {
+  const running = new Map<string, string>();
+  const lastBusy = new Map<string, number>();
+  return {
+    read(m: Message): ProgressFact[] {
+      const item = m.params?.item;
+      if (m.method === "item/started" && item?.id && CALLS.has(item.type ?? "")) {
+        running.set(item.id, labelOf(item));
+        // A call's output is a sign of life only once it has run a while: a quick command's output says nothing its end won't.
+        lastBusy.set(item.id, now());
+      }
+      if (m.method === "item/completed" && item) {
+        if (item.type === "agentMessage" && item.text?.trim()) return [{ line: `Said: ${clip(item.text, 120)}`, step: true }];
+        if (!CALLS.has(item.type ?? "")) return [];
+        if (item.id) {
+          running.delete(item.id);
+          lastBusy.delete(item.id);
+        }
+        if (!finished(item)) return [];
+        const line = labelOf(item);
+        return [{ line, step: true, ...(item.type === "commandExecution" ? { same: sameOf(item.command, item.exitCode, item.aggregatedOutput) } : {}) }];
+      }
+      const id = m.params?.itemId;
+      if ((m.method === "item/commandExecution/outputDelta" || m.method === "item/mcpToolCall/progress") && id) {
+        const t = now();
+        if (t - (lastBusy.get(id) ?? -Infinity) < BUSY_EVERY_MS) return [];
+        lastBusy.set(id, t);
+        return [{ line: running.get(id) ?? "a running call", busy: true }];
+      }
+      return [];
+    },
+  };
+}
+
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => (signal.aborted ? ok() : (signal.addEventListener("abort", () => ok(), { once: true }), void setTimeout(ok, ms))));
 // A function-call output's body: 0.166.0 serializes it directly as a string or content items, and an older build wrapped it in `{ success, body }`, whose `success` is never serialized.
 const ContentItem = z.looseObject({ text: z.string().optional() });
@@ -74,6 +125,7 @@ export const codex: Harness = {
     let seq = 0;
     let turnId = "";
     const step = o.step ?? o.progress;
+    const facts = codexFacts();
     // Comments handed to the turn and not yet read, and the acknowledgements in flight (a comment is read once its user message starts).
     const unread: { id: string; text: string }[] = [];
     let acks: Promise<void> = Promise.resolve();
@@ -134,6 +186,10 @@ export const codex: Harness = {
           return;
         }
         if (m.method === "item/started" && WORK_ITEMS.has(m.params?.item?.type ?? "")) steps++;
+        for (const f of facts.read(m)) {
+          if (o.fact) o.fact(f);
+          else if (f.step) step(f.line);
+        }
         if (m.id !== undefined && m.method) {
           proc.child.stdin?.write(`${JSON.stringify({ id: m.id, error: { code: -32601, message: "not supported" } })}\n`);
         } else if (m.id !== undefined) {
@@ -145,10 +201,6 @@ export const codex: Harness = {
         else if (m.method === "turn/completed" && m.params?.turn) turnDone(m.params.turn);
         else if (m.method === "error" && m.params?.error) failure = JSON.stringify(m.params.error).slice(0, 500);
         else if (m.method === "item/started" && m.params?.item?.type === "userMessage") read(m.params.item.content);
-        else if (m.method === "item/started" && m.params?.item?.type === "commandExecution" && m.params.item.command) step(`Running ${clip(m.params.item.command, 120)}`);
-        else if (m.method === "item/started" && m.params?.item?.type === "mcpToolCall") step(withArg(`${m.params.item.server} · ${m.params.item.tool}`, m.params.item.arguments));
-        else if (m.method === "item/started" && m.params?.item?.type === "webSearch" && m.params.item.query) step(`Searching the web: ${clip(m.params.item.query, 120)}`);
-        else if (m.method === "item/completed" && m.params?.item?.type === "fileChange") step(`Editing ${(m.params.item.changes ?? []).map((c) => c.path).join(", ") || "files"}`);
         else if (m.method === "item/completed" && m.params?.item?.type === "agentMessage" && m.params.item.text?.trim()) said = m.params.item.text.trim();
         else if (m.method === "item/agentMessage/delta" && typeof m.params?.delta === "string" && m.params.delta) o.delta?.(m.params.delta);
       },

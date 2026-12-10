@@ -138,9 +138,17 @@ subscribes:
         - check_run.completed
         - status
         - push
-        - github.resync
         # The code host's own merge, close or retarget, said at once.
         - codehost.pr_changed
+      resource: "*"
+  # The feed's snapshot of a repo's open PRs (at least every 15 minutes): a PR Ship holds that changed or is gone is due a round
+  # (src/subscriber.ts `onState`). State only, so a retention gap loses nothing: it moves past one itself, and the next snapshot
+  # shows what drifted. The commands stay on `github` above, which keeps every event.
+  "*":
+    handler: on_state
+    on_behind: resync
+    filter:
+      kind: [github.pr_state]
       resource: "*"
   # Ship's own events: its tick (`ticks:` above) and `ship.due` (the event handlers' ask for the work pass: the pending events that
   # read GitHub and the rounds put off, src/subscriber.ts `drainPending`, duties.ts `onTick`), and the kernel's word on one of its

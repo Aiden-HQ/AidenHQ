@@ -28,14 +28,27 @@ const Row = z.object({
   untrusted: z.boolean(),
 });
 
+/**
+ * Why a box's call is refused. `token`: the token does not verify, so no box is named and nothing may be touched. `ended`: the token
+ * names a generation that is not the row's current launching or running one (an old generation, a box already stopping). `not_live`:
+ * the current generation's work item has no live run (the reconciler stops that box on its next pass). A box told `ended` or
+ * `not_live` can never be served again: its answer is terminal.
+ */
+export type CallerRefusal = { refused: "token" | "ended" | "not_live" };
+
 // [R:core.box-token]. Provenance is read from the work item's own task, so a session row can never name a cleaner one.
-export async function verifySandboxToken(tx: Tx, token: string, read: Identity["readSandboxToken"]): Promise<SandboxCaller | undefined> {
+export async function verifySandboxToken(tx: Tx, token: string, read: Identity["readSandboxToken"]): Promise<SandboxCaller | CallerRefusal> {
   const claim = read(token);
-  return claim ? sandboxCaller(tx, claim) : undefined;
+  return claim ? resolveCaller(tx, claim) : { refused: "token" };
 }
 
 /** The box `claim` names, as its token would resolve now: a box app session (code/app-sessions.ts) re-reads it per request. */
 export async function sandboxCaller(tx: Tx, claim: { id: SandboxId; gen: number }): Promise<SandboxCaller | undefined> {
+  const c = await resolveCaller(tx, claim);
+  return "refused" in c ? undefined : c;
+}
+
+async function resolveCaller(tx: Tx, claim: { id: SandboxId; gen: number }): Promise<SandboxCaller | CallerRefusal> {
   const { rows } = await tx.query(
     `select s.workspace_id as ws, s.gen, s.kind, s.work_item, s.envelope::text as envelope,
             (s.untrusted or exists (select 1 from core.code_untrusted u where u.workspace_id = s.workspace_id and u.task_id = coalesce(wi.task_id, s.task_id))) as untrusted
@@ -43,14 +56,14 @@ export async function sandboxCaller(tx: Tx, claim: { id: SandboxId; gen: number 
      where s.id = $1 and s.state in ('launching', 'running')`,
     [claim.id],
   );
-  if (rows.length !== 1) return undefined;
+  if (rows.length !== 1) return { refused: "ended" };
   const row = Row.parse(rows[0]);
-  if (row.gen !== claim.gen) return undefined;
+  if (row.gen !== claim.gen) return { refused: "ended" };
   let ref: AttemptRef | null = null;
   if (row.kind === "session") {
-    if (row.work_item === null) return undefined;
+    if (row.work_item === null) return { refused: "not_live" };
     const owner = await itemOwner(tx, row.ws, row.work_item);
-    if (!owner.live) return undefined;
+    if (!owner.live) return { refused: "not_live" };
     ref = owner.ref;
   }
   return { ws: row.ws, sandbox: claim.id, gen: row.gen, kind: row.kind, ref, item: row.work_item, untrusted: row.untrusted, envelope: row.envelope };

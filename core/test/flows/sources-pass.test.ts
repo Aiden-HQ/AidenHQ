@@ -1215,6 +1215,7 @@ test("an ordinary live poll runs from the scheduler with no engine run, and the 
     await s.api.due();
     const released = await s.scope();
     expect(released.live_run).toBeNull();
+    expect(released.live_until).toBeNull();
     expect(released.last_error).toBe("the pass's run ended without finishing");
   }), 30_000);
 

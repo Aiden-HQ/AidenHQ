@@ -113,9 +113,10 @@ const authorizeUrl = (deps: SourcesDeps, src: LoadedSource, need: AuthNeed): str
 const HEARTBEAT_MS = 20_000;
 // Whether a scope's run (`s.live_run`) still holds the engine's lease, as a lookup by run so the view is read for one run only.
 const ALIVE = "coalesce((select l.alive from core.engine_run_liveness l where l.run = s.live_run), false)";
-// A scope whose pass is gone: an engine run with an outcome, no row or no live lease, or a direct claim past its expiry.
-const ORPHAN = `left join core.engine_runs t on s.live_until is null and t.run = s.live_run
-  where s.live_run is not null and case when s.live_until is null then t.run is null or t.outcome is not null or not ${ALIVE} else s.live_until < now() end`;
+// A scope whose pass is gone: an engine run with an outcome, no row or no live lease, or a direct claim past its expiry. An
+// engine run is looked up by its id (an index lookup per live scope), never joined to the engine's views.
+const ENGINE_RUN = "coalesce((select t.outcome is null from core.engine_runs t where t.run = s.live_run), false)";
+const ORPHAN = `where s.live_run is not null and case when s.live_until is null then not ${ENGINE_RUN} or not ${ALIVE} else s.live_until < now() end`;
 class Deadline extends Error {}
 class PassDeadline extends Deadline {}
 
@@ -782,7 +783,7 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
       // transaction closes it, so a retry the engine queues for the run cannot claim the scope behind the release.
       const free = await deps.store.tx(async (tx) => {
         const locked = await tx.query(
-          `select (t.run is not null and t.outcome is null) as retryable from core.source_scopes s ${ORPHAN}
+          `select (s.live_until is null and ${ENGINE_RUN}) as retryable from core.source_scopes s ${ORPHAN}
               and s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.scope = $4 and s.live_run = $5
             for update of s skip locked`,
           [o.workspace_id, o.source, o.account, o.scope, o.live_run],

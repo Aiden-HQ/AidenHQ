@@ -97,7 +97,9 @@ const j = (v: unknown) => (v == null ? null : JSON.stringify(v));
 export async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "source" | "account" | "scope">, s: ScopeState, o: { insert?: boolean; moduleState?: Record<string, unknown> } = {}) {
   const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.coveredTo, s.owedFrom, s.historyDays, s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.retiredAt];
   const cols = "state, retire, live_since, live, history, high_committed, covered_to, owed_from, history_days, every_ms, resync, next_at, live_run, fails, last_error, auth, retired_at";
-  const sets = cols.split(", ").map((c, i) => `${c} = $${i + 5}`).join(", ");
+  // A released claim (no `live_run`) takes its expiry with it, in the same statement.
+  const names = cols.split(", ");
+  const sets = [...names.map((c, i) => `${c} = $${i + 5}`), `live_until = case when $${names.indexOf("live_run") + 5}::text is null then null else core.source_scopes.live_until end`].join(", ");
   if (o.insert) {
     // S11 restarts a retired scope fresh: no cursor, no module state.
     await tx.query(
