@@ -490,7 +490,8 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
 // A plan session's cost, as Claude Code reported it when the box ended: a settled child of its envelope (an API-equivalent
 // estimate the plan pays; legacy engine-claude settled its hold from `total_cost_usd`). Never refused: it is already spent.
 export async function recordPlanCost(tx: Tx, env: SpendRef, costUsd: number, model: string, call?: CallRecord): Promise<void> {
-  if (!Number.isFinite(costUsd) || costUsd <= 0) return;
+  // A zero or unreported cost still leaves its outcome row (one per CLI invocation); a call with neither says nothing.
+  if (!Number.isFinite(costUsd) || costUsd < 0 || (costUsd === 0 && !call)) return;
   await tx.query(
     `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, model, parent_id, component, tokens, latency_ms, first_token_ms, outcome, http_status)
      select e.workspace_id, e.attempt_id, e.effect_key || ':plan', e.step, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $2),

@@ -93,32 +93,6 @@ function classifyOpenRouter(status: number, text: string): Classified {
 }
 
 const Generation = z.looseObject({ data: z.looseObject({ total_cost: z.number().optional() }).optional() });
-const ProviderList = z.looseObject({ data: z.array(z.looseObject({ name: z.string(), slug: z.string().min(1).max(200) })) });
-const ServedBy = z.looseObject({ data: z.looseObject({ provider_name: z.string().min(1).max(200) }) });
-
-/**
- * The upstream that served a generation, as the slug OpenRouter's `provider.ignore` takes (its Responses answers carry none;
- * its generation record gives a display name, which its provider list maps to the slug).
- * Its record appears a few seconds after the answer ends, so a missing one is asked again until `deadlineMs` passes or
- * `signal` aborts; undefined when it never says.
- */
-export async function servedBy(o: { upstream: string; key: string; generation: string; deadlineMs?: number; waitMs?: number; signal?: AbortSignal }): Promise<string | undefined> {
-  const signal = AbortSignal.any([AbortSignal.timeout(o.deadlineMs ?? 15_000), ...(o.signal ? [o.signal] : [])]);
-  for (let first = true; !signal.aborted; first = false) {
-    if (!first) await Bun.sleep(o.waitMs ?? 1000);
-    if (signal.aborted) break;
-    const res = await fetch(`${o.upstream}/generation?id=${encodeURIComponent(o.generation)}`, { headers: { authorization: `Bearer ${o.key}` }, signal }).catch(() => undefined);
-    if (!res || res.status === 404) continue;
-    if (!res.ok) return undefined;
-    const g = ServedBy.safeParse(await res.json().catch(() => undefined));
-    if (!g.success) return undefined;
-    const list = await fetch(`${o.upstream}/providers`, { headers: { authorization: `Bearer ${o.key}` }, signal }).catch(() => undefined);
-    const known = list?.ok ? ProviderList.safeParse(await list.json().catch(() => undefined)) : undefined;
-    return known?.success ? known.data.data.find((p) => p.name === g.data.data.provider_name)?.slug : undefined;
-  }
-  return undefined;
-}
-
 export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): Provider {
   const upstream = o.upstream ?? OPENROUTER;
   const key = () => o.secret.secret(OPENROUTER_KEY) ?? "";

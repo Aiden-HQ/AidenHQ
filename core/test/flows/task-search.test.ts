@@ -325,7 +325,7 @@ function summarizer(state: { on: boolean; fail: boolean }) {
     refresh: nope,
     hydrate: nope,
     account: () => "",
-    memory: { get: () => undefined, set: () => undefined },
+    memory: { get: () => undefined, set: () => undefined, clear: () => undefined },
     catalog: nope,
     close: () => undefined,
   };

@@ -70,7 +70,7 @@ const catalogModel = (m: z.infer<typeof StoredModel>): CatalogModel => ({
   ...(m.tools !== undefined ? { tools: m.tools } : {}),
   ...(m.reasoning !== undefined ? { reasoning: m.reasoning } : {}),
 });
-export const StoredCatalog = z.array(StoredModel).min(1);
+const StoredCatalog = z.array(StoredModel).min(1);
 
 /** Where the last good list of each provider and account lives, so a start has prices before its first refresh finishes. */
 export type CatalogStore = {

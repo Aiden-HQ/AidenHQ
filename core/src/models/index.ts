@@ -25,7 +25,7 @@ import {
 } from "./types.ts";
 
 export { buildRequest } from "./request.ts";
-export { createOpenRouter, OPENROUTER, OPENROUTER_KEY, OPENROUTER_PICKS, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING } from "./providers/openrouter.ts";
+export { createOpenRouter, OPENROUTER, OPENROUTER_KEY, OPENROUTER_PICKS, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING } from "./providers/openrouter.ts";
 export { createChatGPT } from "./providers/chatgpt.ts";
 export { CLIENT_ID as CHATGPT_CLIENT_ID, TOKENS as CHATGPT_TOKENS, read as readChatgptTokens, tokenSet as chatgptTokenSet, usable as chatgptUsable, TokenSet as ChatgptTokenSet } from "./providers/chatgpt-tokens.ts";
 export { createClaude, CLAUDE_PICKS, kindOf as claudeErrorKind, type BoxProcess } from "./providers/claude.ts";
@@ -144,10 +144,22 @@ type ModelsOptions = {
 };
 
 /** What the install has learned about a provider's models since its price list last refreshed, per provider and account (never a key): a model it has no route to, a model that takes no deferred tools. */
-export type Memory = { get(scope: string, model: string): string | undefined; set(scope: string, model: string, value: string): void };
-export function createMemory(): Memory & { clear(): void } {
-  const seen = new Map<string, string>();
-  return { get: (scope, model) => seen.get(`${scope}\0${model}`), set: (scope, model, value) => void seen.set(`${scope}\0${model}`, value), clear: () => seen.clear() };
+export type Memory = { get(scope: string, model: string): string | undefined; set(scope: string, model: string, value: string): void; clear(): void };
+/** An entry is forgotten after this, whatever the price list does: a model's route can come back between refreshes. */
+const MEMORY_TTL_MS = 300_000;
+export function createMemory(now: () => number = Date.now): Memory {
+  const seen = new Map<string, { value: string; expires: number }>();
+  const key = (scope: string, model: string) => `${scope}\0${model}`;
+  return {
+    get(scope, model) {
+      const e = seen.get(key(scope, model));
+      if (e && e.expires > now()) return e.value;
+      seen.delete(key(scope, model));
+      return undefined;
+    },
+    set: (scope, model, value) => void seen.set(key(scope, model), { value, expires: now() + MEMORY_TTL_MS }),
+    clear: () => seen.clear(),
+  };
 }
 
 const UNCONNECTED = new Set(["ConnectionRefused", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "FailedToOpenSocket"]);
@@ -233,6 +245,11 @@ export function createModels(o: ModelsOptions): Models {
     if (known) {
       await x.release(rec("model_unavailable"));
       throw new ModelError("model_unavailable", known, { unsent: true });
+    }
+    // Stopped before anything was sent: nothing ran, so the reservation is released at once.
+    if (x.signal.aborted) {
+      await x.release(rec("transient"));
+      throw x.signal.reason ?? new Error("the call was stopped before it was sent");
     }
     const { body, affinity } = buildRequest(r);
     const cut = new AbortController();

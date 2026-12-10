@@ -10,7 +10,7 @@ import { startHttp, type Http } from "../../src/http/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import { resultText } from "../../src/tool-text/index.ts";
 import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
-import { createChatGPT, createOpenRouter, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
+import { createChatGPT, createMemory, createOpenRouter, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope, taskSpentUsd } from "../../src/policy/index.ts";
 import { boxAppSessions } from "../../src/code/index.ts";
 import { agentRuns, gitTokenGate, codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
@@ -57,7 +57,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "cold" | "unlisted"; listWaitMs?: number; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "cold" | "unlisted"; gw?: { firstTokenMs?: number; idleMs?: number }; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -121,6 +121,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
   );
   const or = fakeServer();
   cleanup.push(() => or.stop());
+  const memory = createMemory();
   const router = createOpenRouter({ secret: { secret: () => "k" } });
   const plan = createChatGPT({ store: { secret: () => undefined, saveSecret: () => undefined }, log: () => undefined, now: Date.now });
   const id = createIdentity(db.store, vault);
@@ -152,7 +153,8 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
       resolve: (m) => (m === "role:checker" ? MODEL : m),
       // The ChatGPT plan lists its own models: the test's one under a plan price.
       price: (m, provider = "openrouter") => (provider === "claude" ? (m === MODEL ? { ...PRICE, in: 2 } : "unlisted") : provider === "chatgpt" ? (m === MODEL ? { ...PRICE, in: 3 } : "unlisted") : m === MODEL ? PRICE : (o.price?.(m) ?? "unlisted")),
-      ...(o.listWaitMs !== undefined ? { listWaitMs: o.listWaitMs } : {}),
+      memory,
+      ...o.gw,
       openrouterKey: () => "or-key",
       upstream: o.upstream ?? or.url,
       trueUp: o.trueUp ?? (async () => 0.25),
@@ -187,7 +189,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     cleanup.push(() => client.close());
     return client;
   };
-  return { db, ws, dir, sbx, id, ref, env: env.id, spec, or, http, token, headers, post, children, records, mcp, reads, asked, sessions, gate, clock, keys, local, woken: () => woken, ...ids };
+  return { db, ws, dir, sbx, id, ref, env: env.id, memory, spec, or, http, token, headers, post, children, records, mcp, reads, asked, sessions, gate, clock, keys, local, woken: () => woken, ...ids };
 }
 
 const sse = (...events: Record<string, unknown>[]): Reply => ({ events });
@@ -1452,6 +1454,128 @@ test("a call for a provider whose list never loaded fails loudly as model_unavai
   expect(Date.now() - t0).toBeLessThan(2_000);
   expect(w.or.requests).toHaveLength(0);
   expect(await w.children()).toHaveLength(0);
+});
+
+// A scripted upstream for what the fake server cannot do: comments, raw sockets, counting what arrives.
+function upstream(handler: (n: number, req: Request) => Response | Promise<Response>) {
+  const state = { n: 0 };
+  const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: (req) => handler(++state.n, req) });
+  cleanup.push(() => server.stop(true));
+  return { url: `http://127.0.0.1:${server.port}`, count: () => state.n };
+}
+const enc = new TextEncoder();
+const frame = (e: Record<string, unknown>) => enc.encode(`data: ${JSON.stringify(e)}\n\n`);
+const okStream = (gen = "gen-ok") => new Response(new ReadableStream({ start: (c) => (c.enqueue(frame({ type: "response.created", response: { id: gen } })), c.enqueue(frame({ type: "response.output_text.delta", delta: "hi" })), c.enqueue(frame({ type: "response.completed", response: { id: gen, usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } })), c.close()) }), { headers: { "content-type": "text/event-stream" } });
+
+test("a 502 and a 503 that name no generation are asked again by the gateway, honouring Retry-After; each try is its own recorded row", async () => {
+  const up = upstream((n) => (n === 1 ? new Response(JSON.stringify({ error: { message: "Bad Gateway: Unknown error" } }), { status: 502 }) : n === 2 ? new Response(JSON.stringify({ error: { message: "unavailable" } }), { status: 503, headers: { "retry-after": "1" } }) : okStream()));
+  const w = await world({ upstream: up.url });
+  const t0 = Date.now();
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(r.status).toBe(200);
+  expect(await r.text()).toContain("hi");
+  expect(up.count()).toBe(3);
+  expect(Date.now() - t0).toBeGreaterThanOrEqual(1_000);
+  const rows = await until("settled", async () => {
+    const k = await w.records();
+    return k.length === 3 && k.every((c) => c.status === "settled") ? k : undefined;
+  });
+  expect(rows.map((r) => [r.outcome, r.http_status])).toEqual([["transient", 502], ["transient", 503], ["ok", 200]]);
+  expect(rows[2]).toMatchObject({ latency_ms: expect.any(Number), first_token_ms: expect.any(Number) });
+});
+
+test("a model with no zero-data-retention route fails fast as model_unavailable, is remembered, and is asked again once the memory clears", async () => {
+  const zdr = { error: { code: 404, message: "No endpoints found matching your data policy (Zero data retention). Configure: https://openrouter.ai/settings/privacy" } };
+  const up = upstream((n) => (n === 1 ? new Response(JSON.stringify(zdr), { status: 404 }) : okStream()));
+  const w = await world({ upstream: up.url });
+  const first = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(first.status).toBe(400);
+  expect(((await first.json()) as { error: { type: string; message: string } }).error).toMatchObject({ type: "model_unavailable", message: expect.stringContaining("data policy") });
+  const again = await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true });
+  expect(((await again.json()) as { error: { type: string } }).error.type).toBe("model_unavailable");
+  expect(up.count()).toBe(1);
+  expect((await w.records()).map((r) => [r.status, r.outcome])).toEqual([["settled", "model_unavailable"]]);
+  // A price refresh (or the entry's age) forgets it: the model is tried again.
+  w.memory.clear();
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).status).toBe(200);
+  expect(up.count()).toBe(2);
+});
+
+test("a call that was sent and got no answer is ambiguous: asked once, never replayed, its hold stays", async () => {
+  const up = upstream(() => new Promise<Response>(() => undefined));
+  const w = await world({ upstream: up.url, gw: { firstTokenMs: 300 } });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(r.status).toBe(400);
+  expect(((await r.json()) as { error: { type: string } }).error.type).toBe("ambiguous");
+  await Bun.sleep(300);
+  expect(up.count()).toBe(1);
+  expect(await w.records()).toMatchObject([{ status: "reserved", outcome: "ambiguous" }]);
+});
+
+test("keep-alive comments never defeat the first-token deadline or the idle deadline", async () => {
+  // Only comments, forever: the first-token deadline passes.
+  const pings = upstream(() => new Response(new ReadableStream({ start: (c) => void setInterval(() => { try { c.enqueue(enc.encode(": OPENROUTER PROCESSING\n\n")); } catch { /* closed */ } }, 30) }), { headers: { "content-type": "text/event-stream" } }));
+  const w = await world({ upstream: pings.url, gw: { firstTokenMs: 400, idleMs: 400 } });
+  const t0 = Date.now();
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(((await r.json()) as { error: { type: string } }).error.type).toBe("ambiguous");
+  expect(Date.now() - t0).toBeLessThan(5_000);
+  expect(pings.count()).toBe(1);
+  // Output, then only comments: the stream is cut at the idle deadline, not kept alive.
+  const quiet = upstream(() => new Response(new ReadableStream({ start: (c) => { c.enqueue(frame({ type: "response.created", response: { id: "gen-q" } })); c.enqueue(frame({ type: "response.output_text.delta", delta: "hi" })); setInterval(() => { try { c.enqueue(enc.encode(": ping\n\n")); } catch { /* closed */ } }, 30); } }), { headers: { "content-type": "text/event-stream" } }));
+  const w2 = await world({ upstream: quiet.url, gw: { firstTokenMs: 400, idleMs: 400 } });
+  const r2 = await w2.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  const t1 = Date.now();
+  await r2.text().catch(() => undefined);
+  expect(Date.now() - t1).toBeLessThan(5_000);
+  expect((await until("the cut call is closed", async () => (await w2.records()).find((c) => c.status !== "reserved")))).toMatchObject({ outcome: "ambiguous", first_token_ms: expect.any(Number) });
+});
+
+test("a ChatGPT 403 is the request's, never a lost sign-in: no pause is recorded for the run", async () => {
+  const w = await world({ agent: {}, provider: "chatgpt", chatgpt: () => new Response(JSON.stringify({ error: { message: "Forbidden" } }), { status: 403 }) });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(r.status).toBe(400);
+  expect(((await r.json()) as { error: { type: string } }).error.type).toBe("request");
+  expect((await w.db.store.pool.query("select run_state from core.sandboxes where id = $1", [w.sbx])).rows[0]?.run_state ?? null).toBeNull();
+  // A 401 still is one.
+  const s = await world({ agent: {}, provider: "chatgpt", chatgpt: () => new Response(JSON.stringify({ error: { message: "expired" } }), { status: 401 }) });
+  expect(((await (await s.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).json()) as { error: { type: string } }).error.type).toBe("provider_signed_out");
+});
+
+test("healthy output is never held, and an empty tool call is still recorded as lost arguments once the answer ends", async () => {
+  let finish = () => {};
+  const gate = new Promise<void>((r) => (finish = r));
+  const up = upstream(() => new Response(new ReadableStream({ async start(c) {
+    c.enqueue(frame({ type: "response.created", response: { id: "gen-nb" } }));
+    c.enqueue(frame({ type: "response.output_item.done", item: fnCall("c1", "slack_read", "{}") }));
+    await gate;
+    c.enqueue(frame({ type: "response.completed", response: { id: "gen-nb", usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } }));
+    c.close();
+  } }), { headers: { "content-type": "text/event-stream" } }));
+  const w = await world({ upstream: up.url });
+  const tools = [{ type: "function", name: "slack_read", parameters: { type: "object", properties: { ch: { type: "string" } }, required: ["ch"] } }];
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools });
+  // The box has the call while the upstream is still open.
+  const first = await Promise.race([r.body?.getReader().read(), Bun.sleep(5_000).then(() => "held" as const)]);
+  expect(first).not.toBe("held");
+  finish();
+  const lost = await until("the lost call is recorded", async () => {
+    const q = (await w.db.store.pool.query("select body from events.log where workspace_id = $1 and kind = 'tool.args_lost'", [w.ws])).rows;
+    return q.length ? q : undefined;
+  });
+  expect(lost.map((q) => q.body)).toEqual([{ agent: "a", model: MODEL, tool: "slack_read", offered: 1 }]);
+  expect(up.count()).toBe(1);
+});
+
+test("a box that goes away while the gateway waits out a Retry-After causes no further call or child row", async () => {
+  const up = upstream(() => new Response(JSON.stringify({ error: { message: "slow down" } }), { status: 429, headers: { "retry-after": "5" } }));
+  const w = await world({ upstream: up.url });
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 400);
+  await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true }, w.headers(), stop.signal).catch(() => undefined);
+  await Bun.sleep(1_200);
+  expect(up.count()).toBe(1);
+  expect(await w.records()).toHaveLength(1);
 });
 
 // Last in the file: an account that refuses the protocol is remembered for the process.

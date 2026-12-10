@@ -55,6 +55,7 @@ export function deadlines(o: { firstMs: number; idleMs: number; cut(which: "firs
     },
     /** The first output arrived. */
     output() {
+      if (produced) return;
       produced = true;
       clearTimeout(first);
       last = Date.now();
