@@ -2137,10 +2137,15 @@ test("a fix whose run finished cleanly waits on the kernel's word, not a clock: 
   expect(await waitRow(h, 130)).toMatchObject({ wait_code: "fix_settling" });
   expect(await dueIn(h, 130)).toBeGreaterThan(2 * 60 * 60);
   // The kernel says nothing is left to wake it: the handler records it and asks for the work pass (the world runs it), whose round
-  // ends the fix and closes its task; the PR backs off before asking again.
+  // asks the kernel to close the task only while it is still unarmed. The fix stays open until that close comes back as
+  // `task.cancelled`; then the PR backs off before asking again.
   const unarmed = { position: String(pos++), kind: "task.unarmed", taskId: "t130", body: { module: "ship", agent: "a1", number: 5, item: "i1" } };
-  const ended = (await op(h, "subscriber:ship.on_task", { events: [unarmed] })) as Out[];
-  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("nothing left to carry it on") })]));
+  const asked = (await op(h, "subscriber:ship.on_task", { events: [unarmed] })) as Out[];
+  expect(asked).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], unarmed_only: true, body: expect.stringContaining("nothing left to carry it on") })]));
+  expect(await rows(h, "select ended, working, unarmed from mod_ship.fixes where number = 130")).toEqual([{ ended: false, working: false, unarmed: true }]);
+  expect(await waitRow(h, 130)).toMatchObject({ wait_code: "fix_settling" });
+  // The kernel's lock let the close through: its cancellation ends the fix, and the PR backs off to ask again.
+  await taskEvent(h, "task.cancelled", "t130");
   expect(await rows(h, "select ended, working from mod_ship.fixes where number = 130")).toEqual([{ ended: true, working: false }]);
   expect(await waitRow(h, 130)).toMatchObject({ wait_code: "fix_backoff" });
   // A re-delivery and the same word again at a new position end nothing more.

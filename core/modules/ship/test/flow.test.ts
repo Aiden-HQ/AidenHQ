@@ -239,7 +239,13 @@ test("a fix task whose run finishes with nothing armed is told to Ship by the ke
   // The Engineer's run finishes and pushes nothing, leaving nothing armed: the kernel tells Ship, and Ship closes the task.
   const told = await until("the kernel's word", async () => (await w.h.q("select body from events.log where kind = 'task.unarmed' and task_id = $1", [fix]))[0]?.body, 90_000);
   expect(told).toMatchObject({ module: "ship" });
-  await until("the fix ended", async () => ((await w.h.q("select status from core.tasks where id = $1", [fix]))[0]?.status === "cancelled" ? true : undefined), 60_000);
+  await until("the fix ended", async () => {
+    const [status, ended] = await Promise.all([
+      w.h.q("select status from core.tasks where id = $1", [fix]).then((r) => r[0]?.status),
+      w.h.db.owner.pool.query("select ended from mod_ship.fixes where task = $1", [fix]).then((r) => r.rows[0]?.ended),
+    ]);
+    return status === "cancelled" && ended === true ? true : undefined;
+  }, 60_000);
   expect((await w.h.db.owner.pool.query("select ended from mod_ship.fixes where task = $1", [fix])).rows).toEqual([{ ended: true }]);
   // Re-rounded at once: it waits out the backoff, then the CI fix is asked again (no clock was moved to get here).
   await until("the backoff", async () => ((await w.h.db.owner.pool.query("select wait_code from mod_ship.adoptions where number = 11")).rows[0]?.wait_code === "fix_backoff" ? true : undefined), 60_000);

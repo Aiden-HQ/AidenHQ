@@ -2,7 +2,7 @@ import { z } from "zod";
 import { setBySql, sourceEmpty, type Tx } from "../store/index.ts";
 import { detectorLists, type DetectorLists } from "./fleet-detector.ts";
 import type { ModuleGate } from "./subscribe.ts";
-import { unarmedSql } from "./unarmed.ts";
+import { unarmedSql } from "./unarmed-sql.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
 // wait expiry leave for a judgement. Each list names the task or routine and the fact that put it there; nothing here acts.

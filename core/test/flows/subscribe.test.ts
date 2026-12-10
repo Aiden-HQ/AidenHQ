@@ -5,7 +5,7 @@ import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
-import { assign, close, dropParked, enqueue, conversationChat, matches, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
+import { assign, close, dropParked, enqueue, conversationChat, matches, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, unarmedSql, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -146,6 +146,36 @@ test("close_marked ends the open tasks this module's subscriber filed with the m
     await s.post({ id: "c3" });
     await drained(s, sub);
     expect(await s.w.q("select 1 from core.comments where task_id = $1", [filed])).toHaveLength(1);
+  }));
+
+test("a close_marked asking only for an unarmed task reads its work again under the lock: a wake armed since the report keeps it open", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("worker");
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.flatMap((e) => ["The unarmed fix", "The fix armed since the report"].map((title) => ({ kind: "create_task", position: e.position, agent: "worker", title, markers: ["fix:u#1"] })));
+    await s.post({ id: "u1" });
+    await drained(s, sub);
+    const byTitle = async (title: string) => TaskId.parse((await s.w.q("select id from core.tasks where title = $1", [title]))[0]?.id);
+    const settled = await byTitle("The unarmed fix");
+    const armed = await byTitle("The fix armed since the report");
+    const status = async (t: TaskId) => (await s.w.q("select status from core.tasks where id = $1", [t]))[0]?.status;
+    // Both runs finish with nothing armed: the shape `task.unarmed` reports. Then a timed wake arrives on one of them.
+    await until("both are unarmed", async () => {
+      const found = await s.w.q(`select u.task from (${unarmedSql("$1", null, true)}) u where u.task = any($2::uuid[])`, [s.w.ws, [settled, armed]]);
+      return found.length === 2 ? true : undefined;
+    }, 30_000);
+    await s.w.q("insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note) values ($1, 'since-report', $2, $3, now() + interval '1 hour', '{\"kind\":\"system\"}', 'owner', 'later')", [s.w.ws, agent, armed]);
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "close_marked", position: e.position, markers: ["fix:u#1"], body: "nothing left to fix", unarmed_only: true }));
+    await s.post({ id: "u2" });
+    await drained(s, sub);
+    expect(await status(settled)).toBe("cancelled");
+    expect(await status(armed)).toBe("open");
+    expect(await s.w.q("select 1 from core.comments where task_id = $1", [armed])).toEqual([]);
+    // Without the flag the close is unconditional: the same wake no longer holds it.
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "close_marked", position: e.position, markers: ["fix:u#1"], body: "nothing left to fix" }));
+    await s.post({ id: "u3" });
+    await drained(s, sub);
+    expect(await status(armed)).toBe("cancelled");
   }));
 
 test("a module subscribed to attempt.started hears each run start with its task", () =>
