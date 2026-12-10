@@ -132,6 +132,18 @@ test("a failed docker pull keeps the end of its output, marked as truncated, and
   expect(error.detail().length).toBeGreaterThan(message.length);
 });
 
+test("a failed check's reason names the failing check from stdout's end, after the log on stderr", () => {
+  // As `aidenhq verify` fails: a vault line on stderr, the whole report on stdout, then its failed checks.
+  const checks = ["workspace", "people", "tasks", "connections", "apps", "schedules", "memory", "routines"].map((name) => ({ name, ok: name !== "tasks", detail: name === "tasks" ? "12 tasks missing: T-1, T-2" : "ok" }));
+  const out = `${JSON.stringify({ ok: false, checks: [...checks, ...checks] })}\nfailed: tasks: 12 tasks missing: T-1, T-2\n`;
+  const why = reason({ err: "vault: opened 41 secrets from /var/lib/aidenhq/vault\n", out });
+  expect(why).toStartWith("vault: opened 41 secrets");
+  expect(why).toEndWith("failed: tasks: 12 tasks missing: T-1, T-2");
+  expect(why.length).toBeLessThanOrEqual(410);
+  // One stream alone keeps its end; Docker's warnings never take the room.
+  expect(reason({ err: 'time="x" level=warning msg="orphan"\n'.repeat(20) + "Error: port is already allocated", out: "" })).toBe("Error: port is already allocated");
+});
+
 test("a digest-pinned image the host holds is not pulled; a missing one and a tagged one are", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-pull-have-"));
   const held = "docker.io/pgvector/pgvector@sha256:" + "a".repeat(64);

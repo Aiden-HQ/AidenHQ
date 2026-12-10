@@ -40,19 +40,18 @@ const withoutStack = (lines: string[]): string => {
   return lines.slice(0, end).join("\n");
 };
 
-/** The end of a failed command's output for a one-line message: docker pull progress at the start never hides the real cause. */
-export const outputTail = (r: Pick<Result, "out" | "err">, limit = 400): string => {
-  const whole = (r.err.trim() ? r.err : r.out).trim();
-  const text = withoutStack(whole.split("\n")).replace(/\s+/g, " ").trim() || whole.replace(/\s+/g, " ").trim();
-  return text.length > limit ? `…${text.slice(-limit)}` : text;
-};
-
-/** A failed step's reason with Docker's own `level=warning` lines gone (compose prints those first; a project shared with legacy lists
- *  every legacy container as an orphan): whole up to 400 characters, else its start and its end, since pg_restore puts its cause
- *  before the SQL and compose its error after the progress. */
-export const reason = (r: Pick<Result, "out" | "err">): string => {
-  const text = (r.err || r.out).split("\n").filter((l) => !/\blevel=warning\b/.test(l)).join("\n").trim();
-  return text.length <= 400 ? text : `${text.slice(0, 200)} … ${text.slice(-200)}`;
+/** A failed command's cause in one line: the end of stderr, then the end of stdout (where a check prints its verdict, after the log
+ *  on stderr), within `limit` characters. Docker's `level=warning` lines (compose prints those first; a project shared with legacy
+ *  lists every legacy container as an orphan) and stack frames go; the ends stay, since progress and logs come first. */
+export const reason = (r: Pick<Result, "out" | "err">, limit = 400): string => {
+  const flat = (s: string) => withoutStack(s.split("\n").filter((l) => !/\blevel=warning\b/.test(l))).replace(/\s+/g, " ").trim();
+  const tail = (s: string, n: number) => (s.length > n ? `…${s.slice(-n)}` : s);
+  const err = flat(r.err);
+  const out = flat(r.out);
+  if (!err || !out) return tail(err || out, limit);
+  // Each stream gets half, and what the shorter one leaves over goes to the other.
+  const half = Math.floor(limit / 2);
+  return `${tail(err, Math.max(half, limit - out.length))} | ${tail(out, Math.max(half, limit - err.length))}`;
 };
 
 /** A failed command. The message is one line (the output's end); `detail()` keeps both streams whole for the install log. */
@@ -62,7 +61,7 @@ export class CommandFailed extends Error {
   readonly out: string;
   readonly err: string;
   constructor(what: string, r: Result) {
-    super(`${what} failed (exit ${r.code}): ${outputTail(r)}`);
+    super(`${what} failed (exit ${r.code}): ${reason(r)}`);
     this.what = what;
     this.code = r.code;
     this.out = r.out.trim();
@@ -818,7 +817,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           if (r.code === 0) { failed = undefined; break; }
           failed = failure(`pulling ${image}`, r);
           if (attempt < PULL_ATTEMPTS) {
-            console.error(`updater: pulling ${image} failed (attempt ${attempt}/${PULL_ATTEMPTS}, exit ${r.code}): ${outputTail(r, 200)}; retrying`);
+            console.error(`updater: pulling ${image} failed (attempt ${attempt}/${PULL_ATTEMPTS}, exit ${r.code}): ${reason(r, 200)}; retrying`);
             await backoff(attempt);
           }
         }

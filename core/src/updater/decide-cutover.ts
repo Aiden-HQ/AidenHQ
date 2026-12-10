@@ -197,6 +197,10 @@ export const LEGACY_UNITS: readonly string[] = [
   "prune-docker.timer",
   "aidenhq-host-setup.path",
   "aidenhq-host-setup.service",
+  // The public firewall's rerender when legacy's module door file changes: that file is legacy's, and deleting it with the old checkout
+  // would render the table again without the ports the updater lets through. The boot unit stays (KEPT_UNITS).
+  "aidenhq-public-fw.path",
+  "aidenhq-public-fw-reload.service",
   "aidenhq-transcripts.path",
   "aidenhq-transcripts.service",
   "aidenhq-ci-runner@.service",
@@ -214,7 +218,7 @@ export const LEGACY_UNITS: readonly string[] = [
 
 /**
  * Units the cutover never touches: the vault and the updater (kept by phase 7); the public firewall, which filters every host
- * port and stays until an equivalent replaces it; the host's kernel updates, which no part of the new core replaces; and the
+ * port at boot and in which the updater opens the ports the core publishes (exposure.ts `syncFirewall`); the host's kernel updates, which no part of the new core replaces; and the
  * distro's graduation VM (`/usr/local/bin/aidenhq-graduation`, a release-testing host's own unit, not part of the legacy
  * install).
  */
@@ -223,9 +227,7 @@ export const KEPT_UNITS: readonly string[] = [
   "aidenhq-vault.service",
   "aidenhq-core-vault.service",
   "aidenhq-updater.service",
-  "aidenhq-public-fw.path",
   "aidenhq-public-fw.service",
-  "aidenhq-public-fw-reload.service",
   // ops/vm/kernel-updates.sh, installed by ops/vm/setup.sh: a migrated host keeps taking kernel packages from the distro's
   // -updates pocket and pruning the superseded ones.
   "aidenhq-kernel-updates.service",
