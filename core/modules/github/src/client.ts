@@ -34,14 +34,21 @@ export function parseRef(input: { url?: string | undefined; repo?: string | unde
   throw new Refused("give an issue or pull request URL (https://github.com/owner/repo/issues/12), owner/repo#12, or repo (owner/repo) and number");
 }
 
-/** A `repo` or `url` that is a pull request's or issue's address, beside a `number` that names another: refused before any read or write picks one of the two. */
-export function agree(input: unknown): void {
-  if (!isMap(input) || typeof input.number !== "number") return;
-  const a = input;
-  for (const field of [a.repo, a.url]) {
+/**
+ * A tool's arguments as the module reads them: `repo` as owner/name whatever form it was given in, and `number` taken from a pull request's or
+ * issue's address given as `repo`. An address beside a `number` that names another (in `repo` or `url`) is refused before any read or write
+ * picks one of the two.
+ */
+export function canonicalArgs(input: unknown): unknown {
+  if (!isMap(input)) return input;
+  for (const field of [input.repo, input.url]) {
     const at = numberedRef(field);
-    if (at && at.number !== a.number) throw new Refused(`the address names #${at.number} but number is ${String(a.number)}: give one`);
+    if (at && typeof input.number === "number" && at.number !== input.number) throw new Refused(`the address names #${at.number} but number is ${input.number}: give one`);
   }
+  const at = numberedRef(input.repo);
+  const repo = at?.repo ?? repoName(input.repo);
+  if (repo === undefined || (repo === input.repo && !at)) return input;
+  return { ...input, repo, ...(at && input.number === undefined ? { number: at.number } : {}) };
 }
 
 export function splitRepo(repo: string): { owner: string; name: string } {

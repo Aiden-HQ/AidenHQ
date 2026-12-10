@@ -100,8 +100,12 @@ export async function oneoff(input: unknown, ctx: HostApi) {
  * left out, every repo; `number` one PR, 0 the whole-repo reviews (audits), none the PRs'; `days` how far back (default all) and `limit` how many (30, at most 500).
  */
 export async function runsOf(input: unknown, ctx: HostApi) {
-  const repo = isMap(input) && input.repo !== undefined ? (repoName(input.repo)?.toLowerCase() ?? text(input.repo)) : "";
-  const number = isMap(input) && typeof input.number === "number" ? input.number : undefined;
+  // `repo` may be one pull request's address: then it names the PR (a `number` that disagrees is refused).
+  const at = isMap(input) ? numberedRef(input.repo) : undefined;
+  const given = isMap(input) && typeof input.number === "number" ? input.number : undefined;
+  if (at && given !== undefined && given !== at.number) throw new Error(`repo names #${at.number} but number is ${given}: give one`);
+  const repo = at ? at.repo.toLowerCase() : isMap(input) && input.repo !== undefined ? (repoName(input.repo)?.toLowerCase() ?? text(input.repo)) : "";
+  const number = given ?? at?.number;
   const days = isMap(input) && typeof input.days === "number" && input.days > 0 ? Math.min(400, Math.floor(input.days)) : null;
   const limit = isMap(input) && typeof input.limit === "number" && input.limit > 0 ? Math.min(500, Math.floor(input.limit)) : 30;
   if (repo && !REPO_NAME.test(repo)) throw new Error(`repo is a GitHub repository, for example ${REPO_EXAMPLE}`);

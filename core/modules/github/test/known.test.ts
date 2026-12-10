@@ -23,7 +23,7 @@ test("a failed read on a repo the settings don't name lists the ones they do; a 
     expect(await w.call("github_issue_read", input)).toMatchObject({ kind: "failed", error: expect.stringContaining("acmehq/product is not a repository this install names") });
   }
   // An address beside a number that names another pull request is refused, not read as one of the two.
-  expect(await w.call("github_issue_read", { repo: "https://github.com/acmehq/product/pull/7", number: 8 })).toMatchObject({ kind: "failed", error: expect.stringContaining("#7") });
+  expect(await w.call("github_issue_read", { repo: "https://github.com/acmehq/product/pull/7", number: 8 })).toMatchObject({ kind: "refused", why: expect.stringContaining("#7") });
   // A URL is the repository the read used, whatever `repo` says; a search names it with `repo:`.
   expect(await w.call("github_issue_read", { url: "https://github.com/acmehq/product/pull/7", repo: "Acme-HQ/Product" })).toMatchObject({ kind: "failed", error: expect.stringContaining("acmehq/product is not a repository this install names") });
   expect(await w.call("github_search_issues", { query: "repo:acmehq/product is:pr" })).toMatchObject({ kind: "failed", error: expect.stringContaining("acmehq/product is not a repository this install names") });

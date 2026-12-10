@@ -888,6 +888,9 @@ test("a failed run stores the engine's whole error, its request id and route inc
   // The list shows the reason's head; the run's detail keeps the whole one.
   const list = (await tool(h, "code_review_runs", { repo: REPO, number: 7, days: 30, limit: 10 })) as { ok: { runs: { id: string; why: string | null }[] } };
   expect(list.ok.runs.find((r) => r.id === run)?.why?.length ?? 0).toBeLessThanOrEqual(500);
+  // The PR's address names the PR: the same list, and a number that disagrees is refused.
+  expect(await tool(h, "code_review_runs", { repo: `https://github.com/${REPO}/pull/7/`, days: 30, limit: 10 })).toEqual(await tool(h, "code_review_runs", { repo: REPO, number: 7, days: 30, limit: 10 }));
+  expect(await tool(h, "code_review_runs", { repo: `https://github.com/${REPO}/pull/7`, number: 8 })).toMatchObject({ error: expect.stringContaining("#7") });
 });
 
 test("a failed run's whole error survives the receipt summary limit, from its result", async () => {
