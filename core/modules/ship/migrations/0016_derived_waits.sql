@@ -48,8 +48,6 @@ alter table adoptions drop column held_kind, drop column held_for, drop column h
 alter table adoptions drop constraint adoptions_state_check, add constraint adoptions_state_check check (state in ('active', 'stopped', 'closed'));
 create index adoptions_due on adoptions (next_at) where state <> 'closed';
 
--- The stuck PRs Ship raised as incidents (cause, episode): each is resolved only on observed progress.
-create table stuck (cause text primary key, episode text not null, repo text not null, number int not null);
 
 -- A conflict fix keeps the PR's own change: the files it adds and deletes when the fix was asked (`intent`); a merge that undid
 -- them is asked again at its head (`intent_head`, with what it undid, and the intent the next fix keeps).

@@ -138,13 +138,15 @@ export const shipTools = {
   ship_status: async (input: unknown, ctx: HostApi) => {
     const only = isMap(input) && typeof input.repo === "string" ? input.repo.toLowerCase() : undefined;
     const { raw, paused, fleet } = await readConfig(ctx);
-    // The PRs that need someone: stopped, held for a person (round.ts `WAITS`), or whose merge GitHub refuses. `owner` says who acts.
-    const { rows: all } = await ctx.db.query("select repo, number, state, via, refused, wait_code, wait_why, needs_handoff, at from adoptions where state <> 'closed' and ($1::text is null or repo = $1) order by at", [only ?? null]);
+    // The PRs that need someone: stopped, held for a person (round.ts `WAITS`), late past a machine wait's bound, or whose merge GitHub refuses. `owner` says who acts.
+    const { rows: all } = await ctx.db.query("select repo, number, state, via, refused, wait_code, wait_why, needs_handoff, at, (extract(epoch from now() - wait_since) * 1000)::float8 as age from adoptions where state <> 'closed' and ($1::text is null or repo = $1) order by at", [only ?? null]);
     const rows = all.flatMap((x) => {
       if (x.state === "stopped") return [{ repo: x.repo, number: x.number, state: "stopped", why: "a draft or the stop label", owner: "person" }];
       if (x.refused !== null) return [{ repo: x.repo, number: x.number, state: String(x.state), why: `GitHub refused the merge; Ship asks again, at most hourly: ${String(x.refused)}`, owner: "github" }];
       const w = isWaitCode(x.wait_code) ? waitOf(x.wait_code) : undefined;
-      return w?.hold ? [{ repo: x.repo, number: x.number, state: "held", why: String(x.wait_why ?? ""), owner: String(w.owner) }] : [];
+      if (w?.hold) return [{ repo: x.repo, number: x.number, state: "held", why: String(x.wait_why ?? ""), owner: String(w.owner) }];
+      // A machine's wait past its bound: late, said with who it waits on.
+      return w && w.bound !== null && Number(x.age) > w.bound ? [{ repo: x.repo, number: x.number, state: "late", why: String(x.wait_why ?? ""), owner: String(w.owner) }] : [];
     });
     const r = isMap(raw) && isMap(raw.repos) ? raw.repos : {};
     // Each listed repo (an entry of its own, or one of the fleet's named repos): its preset, whether it follows the defaults, and the headline settings.

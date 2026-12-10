@@ -622,18 +622,19 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, d: Decision,
   const sticky = code === "paused" || code === "off";
   const stored = await q(
     `update adoptions set wait_code = $3, wait_why = $4, wait_since = case when wait_key is distinct from $5 then now() else wait_since end, wait_key = $5, fails = 0,
-       next_at = case when $6 then null else now() + $7 * interval '1 millisecond' end where repo = $1 and number = $2 returning wait_since < now() - interval '15 minutes' as long`,
+       next_at = case when $6 then null else now() + $7 * interval '1 millisecond' end where repo = $1 and number = $2 returning (extract(epoch from now() - wait_since) * 1000)::float8 as age`,
     [repo, n, code, waiting?.why ?? null, `${f.head}:${r.generation}:${owner}`, sticky, Math.max(0, Math.round(inMs))],
   );
   // GitHub still not calling a PR mergeable that passes everything Ship checks, a quarter of an hour on: said on the PR.
-  const stale = code === "settling" && stored.rows[0]?.long === true && waiting ? { kind: "stale" as const, why: waiting.why } : undefined;
+  // A machine's wait past its bound (GitHub's merge state still stale, checks or a fix running long): said on the PR.
+  const late = w && w.bound !== null && waiting && Number(stored.rows[0]?.age) > w.bound ? { kind: "late" as const, owner: w.owner, why: waiting.why } : undefined;
   if (decided.kind === "wait" && w?.hold && r.told !== `${f.head}:${decided.code}`) {
     await q("update adoptions set told = $3 where repo = $1 and number = $2", [repo, n, `${f.head}:${decided.code}`]);
     const resumes = w.cap ? "A person lifts it, or a new hand-off resumes it." : decided.code === "fork_handoff" ? "It needs a new hand-off." : "Push a new commit to it to resume.";
     if (r.task && !w.quiet) out.push({ position: e.position, kind: "comment", task: r.task, body: `Ship holds ${url(e.repo, n)}: ${decided.why}. ${resumes}` });
     else if (!r.task && r.author && !/\[bot\]$/i.test(r.author)) out.push(call(e.position, ASSIGN, { repo: e.repo, number: n, login: r.author }));
   }
-  return [...out, ...(await note(q, e, n, r, stale ?? decided))];
+  return [...out, ...(await note(q, e, n, r, late ?? decided))];
 }
 
 function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask" }>, tries: number): Effect | undefined {
@@ -678,7 +679,7 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
  *  here, so an unchanged status posts nothing, and nothing is ever edited); a fleet PR only what holds it for a person. A note counts
  *  as said only once its post is delivered (`onOutcome`): one that failed is sent again by a later round, one still in flight is not
  *  sent twice. */
-async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "refused" | "stale"; why: string }): Promise<Effect[]> {
+async function note(q: Query, e: Ev, n: number, r: Row, d: Parameters<typeof statusLine>[0]): Promise<Effect[]> {
   const held = d.kind === "wait" && waitOf(d.code).hold === true;
   if (!member(r) && !held) return [];
   // An hourly ask after GitHub's refusal says nothing new: the refusal's own line stands until the merge or a new head, and one

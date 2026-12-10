@@ -60,8 +60,8 @@ export type Owner = "ship" | "engineer" | "github" | "checker" | "code_review" |
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 /**
- * Every wait Ship makes, with who acts on it and how long a machine's wait may last before it is stuck (health.ts reports it to the
- * Fleet Steward; Ship keeps retrying). A person's wait has no bound: the PR says what it waits on, and Ship asks a review where a
+ * Every wait Ship makes, with who acts on it and how long a machine's wait may last before it is late (the PR and `ship_status`
+ * say so; Ship keeps retrying). A person's wait has no bound: the PR says what it waits on, and Ship asks a review where a
  * person's approval is all that is left. `hold`: the PR says Ship stopped working on it, and its people are told once (`quiet`:
  * only its author is assigned, a fleet PR's task is not woken: its push would cancel an approval); `cap` words the hold as a cap.
  */
@@ -320,12 +320,15 @@ export const HELD = "Ship stopped working on this pull request: ";
 export const PAUSED = "Ship is paused on this pull request (a draft or the stop label). Take it off to resume.";
 
 /** The status note a person reads on the PR, in fixed words: what Ship is doing, coarsely, so it changes only with the state. */
-export function statusLine(d: Decision | { kind: "adopted" } | { kind: "refused" | "stale"; why: string }): string | undefined {
+/** Who a wait waits on, as a status line names them. */
+const OWNER_WORDS: Record<Owner, string> = { ship: "its own step", engineer: "the Engineer's fix", github: "GitHub", checker: "the approval check", code_review: "code review", person: "a person" };
+
+export function statusLine(d: Decision | { kind: "adopted" } | { kind: "refused"; why: string } | { kind: "late"; owner: Owner; why: string }): string | undefined {
   switch (d.kind) {
     case "refused":
       return `GitHub refused Ship's merge of this pull request: ${d.why}. Ship asks again soon, then less often (at most hourly).`;
-    case "stale":
-      return `GitHub has not said this pull request can merge, though everything Ship checks passes: ${d.why}. Ship keeps checking, at most hourly.`;
+    case "late":
+      return `Ship has waited on ${OWNER_WORDS[d.owner]} longer than expected: ${d.why}. Ship keeps checking.`;
     case "adopted":
       return "Ship is taking this pull request to merge: it fixes conflicts, red checks and review comments, and merges once everything passes. Add the `ship:stop` label to stop it.";
     case "merge":

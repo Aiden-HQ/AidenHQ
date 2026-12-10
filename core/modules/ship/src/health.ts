@@ -1,5 +1,4 @@
 import { retryAtOf, type HostApi } from "@aidenhq/core-sdk";
-import { isWaitCode, waitOf } from "./round.ts";
 import { parseEvent, prsOf } from "./events.ts";
 import { effective } from "./settings.ts";
 import { readConfig } from "./subscriber.ts";
@@ -115,46 +114,12 @@ async function refusedMerges(ctx: HostApi): Promise<State | undefined | "unknown
   return { state: "degraded", what: detail, detail };
 }
 
-/** A stuck PR as an incident: one cause per PR and wait kind, one episode per head and wait start. */
-type Stuck = { cause: string; episode: string; repo: string; number: number; title: string; body: string };
-
 /**
- * The PRs that are stuck, each raised as its own incident for the fleet's settler: a wait owned by a machine (Ship itself, the
- * Engineer's fix, GitHub, the approval checker, code review) past its bound (round.ts `WAITS`). GitHub's merge refusals stay
- * module-wide (`refusedMerges`). A person's wait is never stuck: the PR says it, and a review is asked. Each is resolved only on observed progress: its
- * wait cleared or changed, or its PR closed. Nothing is read or told while Ship is paused (a pause is no progress).
+ * The PRs whose machine-owned wait (round.ts `WAITS`) is past its bound, each to be raised as its own incident for the fleet's
+ * settler and resolved only on observed progress. Until the kernel's incident calls land, a late wait is said on the PR and in
+ * `ship_status` (subscriber.ts `finish`, tools.ts), and this tells nobody else.
  */
-async function stuckPrs(ctx: HostApi): Promise<void> {
-  const cfg = await readConfig(ctx);
-  if (cfg.paused) return;
-  const { rows } = await ctx.db.query("select repo, number, head, wait_code, wait_why, (extract(epoch from now() - wait_since) * 1000)::float8 as age, to_json(wait_since) #>> '{}' as since from adoptions where state = 'active' and wait_since is not null");
-  const now: Stuck[] = rows.flatMap((r) => {
-    const [repo, number, head] = [String(r.repo), Number(r.number), String(r.head)];
-    const at = (kind: string, episode: string, title: string, body: string): Stuck[] => [{ cause: `pr:${repo}/${number}:${kind}`.slice(0, 160), episode, repo, number, title, body: body.slice(0, 2000) }];
-    if (!effective(cfg.raw, repo, cfg.fleet)?.enabled) return [];
-    if (!isWaitCode(r.wait_code)) return [];
-    const w = waitOf(r.wait_code);
-    if (w.bound === null || Number(r.age) <= w.bound) return [];
-    return at(r.wait_code, `${head}:${String(r.since)}`, `${repo}#${number} waits on ${w.owner} past its bound`, `https://github.com/${repo}/pull/${number} waits on ${w.owner} since ${String(r.since)}: ${String(r.wait_why)}`);
-  });
-  const raised = new Map((await ctx.db.query("select cause, episode, repo, number from stuck")).rows.map((r) => [String(r.cause), r]));
-  for (const s of now) {
-    if (raised.get(s.cause)?.episode === s.episode) continue;
-    await ctx.host("incident.raise", { cause: s.cause, episode: s.episode, title: s.title, body: s.body });
-    await ctx.db.query("insert into stuck (cause, episode, repo, number) values ($1, $2, $3, $4) on conflict (cause) do update set episode = $2", [s.cause, s.episode, s.repo, s.number]);
-  }
-  const still = new Set(now.map((s) => `${s.cause} ${s.episode}`));
-  for (const [cause, r] of raised) {
-    if (still.has(`${cause} ${String(r.episode)}`)) continue;
-    // Off for its repo now: no progress was observed, so the incident stays open.
-    const repo = String(r.repo);
-    if (!effective(cfg.raw, repo, cfg.fleet)?.enabled) continue;
-    const row = (await ctx.db.query("select state, wait_code from adoptions where repo = $1 and number = $2", [repo, r.number])).rows[0];
-    const evidence = !row || row.state === "closed" ? `${repo}#${String(r.number)} closed` : `${repo}#${String(r.number)} moved on: now ${row.wait_code === null ? "acting" : `waiting on ${String(row.wait_code)}`}`;
-    await ctx.host("incident.resolve", { cause, episode: r.episode, evidence });
-    await ctx.db.query("delete from stuck where cause = $1 and episode = $2", [cause, r.episode]);
-  }
-}
+async function stuckPrs(_ctx: HostApi): Promise<void> {}
 
 /** What a pass is about: a PR (`repo#number`) or a repo. */
 export function passKey(item: unknown): string {
