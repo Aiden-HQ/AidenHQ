@@ -52,22 +52,15 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
   type Where = { phase: string; hist?: string };
   // `ended` is the phase this page finished: its coverage_repo columns are written. `set` is state kept across walks.
   const through = windowEnd ?? isoZ(now);
-  // Whether a pull request of this history walk was read partly (a list cut, or GitHub answered some nodes with errors): the
-  // walk's details are then not done. Kept in state until the walk ends.
+  // Whether a pull request of this history walk was read partly (a list at its page limit): the walk's details are then not
+  // done. Kept in state until the walk ends.
   let gap = mode === "history" && dig(state, "details_gap") === true;
-  // Whether a search page of this history walk had a node GitHub could not answer: the pull requests are then not all read.
-  let missing = mode === "history" && dig(state, "prs_gap") === true;
-  // Whether a run's jobs could not be read in this walk: its bookkeeping row is missing, so the baseline is incomplete. Each
-  // walk keeps its own, because the host reads live before a pending history walk and a live walk ending must not wipe the
-  // history walk's gap.
-  const gapKey = mode === "history" ? "jobs_gap" : "live_jobs_gap";
-  let jobsGap = dig(state, gapKey) === true;
   // Whether the baseline's pull request and commit phases landed any rows: what prs_read and commits_read say ("rows" or "empty").
   const rows = { p: mode === "history" && dig(state, "rows_p") === true, c: mode === "history" && dig(state, "rows_c") === true };
   // A history walk writes what it finished; only the live walk says how far it has read, so a history window at an older end
   // never moves the watermark back. `upper` is the run cursor's frozen upper bound.
   const covered = (phase: string, upper: string): Record<string, Json> => {
-    if (mode === "history") return phase === "p" ? { prs_from: since, ...(missing ? {} : { prs_done: true }), prs_read: rows.p ? "rows" : "empty", ...(gap ? {} : { details_done: true }) } : phase === "c" ? { commits_read: rows.c ? "rows" : "empty" } : phase === "j" && !missing && !jobsGap ? { baselined: true } : {};
+    if (mode === "history") return phase === "p" ? { prs_from: since, prs_done: true, prs_read: rows.p ? "rows" : "empty", ...(gap ? {} : { details_done: true }) } : phase === "c" ? { commits_read: rows.c ? "rows" : "empty" } : phase === "j" ? { baselined: true } : {};
     return phase === "c" ? { commits_through: through } : phase === "r" ? { releases_through: through } : phase === "d" ? { deployments_through: through } : phase === "w" ? { runs_through: upper } : {};
   };
   const out = (items: Item[], next: Cursor | undefined, done: boolean, at: Where = { phase: "p" }, o: { ended?: string; upper?: string; set?: Record<string, Json> } = {}): { page: Page } => {
@@ -75,10 +68,10 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
     const pause = gh.pause();
     const cover = o.ended ? covered(o.ended, o.upper ?? through) : undefined;
     if (cover && Object.keys(cover).length) items.push({ at: isoZ(now), table: "coverage_repo", row: { repo, ...cover } });
-    const patch: Record<string, Json> = { ...(mode === "history" ? { phase: at.phase, ...(at.hist ? { hist: { from: at.hist } } : {}), ...(gap ? { details_gap: true } : {}), ...(missing ? { prs_gap: true } : {}), ...(rows.p ? { rows_p: true } : {}), ...(rows.c ? { rows_c: true } : {}) } : top ? { top } : {}), ...(jobsGap ? { [gapKey]: true } : {}), ...o.set };
+    const patch: Record<string, Json> = { ...(mode === "history" ? { phase: at.phase, ...(at.hist ? { hist: { from: at.hist } } : {}), ...(gap ? { details_gap: true } : {}), ...(rows.p ? { rows_p: true } : {}), ...(rows.c ? { rows_c: true } : {}) } : top ? { top } : {}), ...o.set };
     // Each walk clears only its own: a live walk ending must not wipe the place a history walk saved for its next page.
     const set = done ? { ...o.set } : patch;
-    const del = done ? (mode === "history" ? ["hist", "phase", "details_gap", "prs_gap", "rows_p", "rows_c", gapKey] : ["top", gapKey]) : [];
+    const del = done ? (mode === "history" ? ["hist", "phase", "details_gap", "rows_p", "rows_c"] : ["top"]) : [];
     const keep = Object.keys(set).length || del.length ? { ...(Object.keys(set).length ? { set } : {}), ...(del.length ? { del } : {}) } : undefined;
     return { page: { items, ...(next ? { next } : {}), done, ...(keep ? { state: keep } : {}), ...(pause === undefined ? {} : { yieldMs: pause }) } };
   };
@@ -99,9 +92,20 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
     const items: Item[] = [];
     // Runs seen unfinished, read again until they complete: one that outlives the creation window never comes back through it.
     // A page reads the first REFRESH_RUNS of the list and puts those still unfinished at its end, so the rest wait their turn.
-    const prior = phase === "w" ? list(dig(state, "runs_open")).map(str) : [];
+    const before = list(dig(state, "runs_open")).map(str);
+    const prior = phase === "w" ? before : [];
     let defaultBranch: string | undefined;
     const open = new Set<string>(prior.slice(REFRESH_RUNS));
+    // Runs whose jobs this page could not read: a later pass reads them again by ID, so a run whose creation window is past
+    // is not lost (the jobs phase only lists runs created inside its window).
+    const unreadRuns = new Set<string>();
+    // A run whose jobs could not be read: a live walk keeps it for a later pass. A history walk does not move past the page
+    // (the failing page is not committed): it fails, and the host reads the same page again, so a baseline never reports
+    // itself done over jobs no read covered.
+    const unreadJobs = (row: Row): void => {
+      if (mode === "history") throw new Error(`GitHub left the jobs of ${repo}'s run ${str(row["run_id"])} unread: the history walk reads them again`);
+      unreadRuns.add(str(row["run_id"]));
+    };
     if (phase === "w") {
       const oldest = isoZ(now - RUN_DAYS * DAY_MS);
       for (const id of prior.slice(0, REFRESH_RUNS)) {
@@ -109,22 +113,27 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
         const got = await gh.read(`/repos/${repo}/actions/runs/${id}`);
         if (got.status >= 300 && got.status !== 403 && got.status !== 404) throw new Error(`GitHub GET /repos/${repo}/actions/runs/${id}: ${got.status}`);
         const row = got.status >= 300 ? undefined : runRow(repo, got.body);
-        if (!row || row["status"] === "completed" || str(row["created_at_src"]) < oldest) open.delete(id);
         if (row) items.push({ at: str(row["created_at_src"]), table: "wf_run", row });
         // A run that finished outside the creation window is out of the jobs phase's reach: its jobs are read here.
+        let unread = false;
         if (row && row["status"] === "completed" && str(row["created_at_src"]) >= isoZ(now - JOBS_DAYS * DAY_MS)) {
           defaultBranch ??= str(dig((await gh.get(`/repos/${repo}`)).body, "default_branch"));
           if (row["head_branch"] === defaultBranch) {
             const jobs = await runJobs(gh, repo, row);
             items.push(...jobs.items);
-            if (jobs.unread) jobsGap = true;
+            unread = jobs.unread;
+            if (unread) unreadJobs(row);
           }
         }
+        // An unfinished run waits for its next refresh; a completed one leaves once its jobs were read (a run whose jobs
+        // went unread keeps its place, so a later pass reads it again by ID).
+        if (!row || str(row["created_at_src"]) < oldest || (row["status"] === "completed" && !unread)) open.delete(id);
       }
     }
     const kept = () => {
-      const now_ = [...open];
-      return phase === "w" && (now_.length || prior.length) ? { set: { runs_open: now_ } } : {};
+      // The runs to read again: the unfinished ones, and the ones whose jobs this page could not read.
+      const ids = [...new Set([...open, ...unreadRuns, ...(phase === "j" ? before : [])])];
+      return (phase === "w" || phase === "j") && (ids.length || before.length) ? { set: { runs_open: ids } } : {};
     };
     let more = false;
     let listable = false;
@@ -153,7 +162,7 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
         }
         const jobs = await runJobs(gh, repo, row);
         items.push(...jobs.items);
-        if (jobs.unread) jobsGap = true;
+        if (jobs.unread) unreadJobs(row);
       }
       more = runs.length === size;
     }
@@ -208,15 +217,11 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
     r = await gh.graphql("pr_window", { q, first: size, after: c || null }, { partial: true });
     conn = dig(r.data, "search");
   }
-  // A node GitHub could not answer (null, with an error naming it) is skipped and the window marked incomplete, so the walk goes
-  // on and never reports its pull requests done.
-  // A live walk keeps its watermark at this window instead, so its next read lists the window again.
+  // A node GitHub could not answer (null, with an error naming it) leaves the page unread. A live walk keeps its watermark at
+  // this window, so its next read lists the window again. A history walk does not move past the page: it fails, and the host
+  // reads the same page again, so a baseline never reports its pull requests done over a page no read covered.
   const unread = !conn || r.errors.length > 0 || list(dig(conn, "nodes")).some((x) => !isRec(x));
-  if (unread && mode === "history") {
-    missing = true;
-    // The skipped pull request's comments, threads and files were not read either.
-    gap = true;
-  }
+  if (unread && mode === "history") throw new Error(`GitHub left a page of ${repo}'s pull requests unread: the history walk reads it again`);
   const items: Item[] = [];
   let newest = start;
   for (const first of list(dig(conn, "nodes")).filter((x) => dig(x, "__typename") === "PullRequest")) {
