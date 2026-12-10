@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { effectKey, type StepCtx } from "../../src/engine/index.ts";
 import { AttemptId, UserId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { comment, assign, type AttemptCtx } from "../../src/work/index.ts";
+import { comment, assign, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { type Decider, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
@@ -17,12 +17,18 @@ type Answer = Awaited<ReturnType<Executor["execute"]>>;
 // A fake vendor that records every call it receives, raw, and answers as told.
 function vendor(answer: (args: unknown) => Promise<Answer> = async () => ({ outcome: "delivered", result: { id: "m1" } })) {
   const calls: unknown[] = [];
-  const executor: Executor = { execute: async (c) => (calls.push(c.args), answer(c.args)) };
-  return { calls, executor };
+  // What the owning module proves about a write whose answer was lost (its `hook:status`): tests set it.
+  const proof: { now: Awaited<ReturnType<NonNullable<Executor["status"]>>> } = { now: "unsupported" };
+  const executor: Executor = { execute: async (c) => (calls.push(c.args), answer(c.args)), status: async () => proof.now };
+  return { calls, executor, proof };
 }
 
-async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean; readback?: boolean }) {
+async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean; readback?: boolean; proof?: Awaited<ReturnType<NonNullable<Executor["status"]>>> }) {
+  const proof = o.proof;
   const v = vendor(o.execute);
+  // A module that can prove its writes later answers "not yet" until it can; one with no way to prove them says so.
+  if (o.readback) v.proof.now = "unknown";
+  if (proof) v.proof.now = proof;
   let reviews = 0;
   const seen: Parameters<ReviewHook>[0][] = [];
   const review: ReviewHook = async (r) => (reviews++, seen.push(r), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
@@ -32,6 +38,8 @@ async function setup(o: { access: "write" | "destructive"; signs?: string; revie
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a: AttemptCtx) => {
+    // A run woken by the end of a wait only looks; it never sends again.
+    if (a.inputs.some((i) => (i.body as { kind?: string } | null)?.kind === "wait.ended")) return {};
     results.push(await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello there" }, ...(o.detach ? { detachDelivery: true } : {}) }));
     await a.step("after-send", async () => void (await w.mark("after-send")));
     return {};
@@ -145,36 +153,76 @@ test("ordinary comment never resumes a decision wait", async () => {
   expect(v.calls).toHaveLength(1);
 });
 
-test("an unknown delivery is resolved only by the owner", async () => {
-  const { v, task } = await setup({ access: "write", execute: async () => Promise.reject(new Error("socket hang up")) });
-  const row = await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown"));
-  await w.tx((x) => comment(x, task, { body: "did it send?", by: w.owner }));
-  await Bun.sleep(300);
-  expect(await w.marks("after-send")).toBe(0);
-  expect(await w.tx((x) => w.core.writes.resolveUnknown(x.tx, x.ws, row.id, "delivered", { user: w.ownerId }))).toEqual({ id: row.id });
-  await until("the dependent step", async () => (await w.marks("after-send")) === 1);
-  expect(v.calls).toHaveLength(1);
-  expect((await writes(task))[0].outcome).toEqual({ resolvedBy: "owner" });
-});
-
 test("an executor's unknown is recorded, never retried", async () => {
   const { v, task } = await setup({ access: "write", execute: async () => ({ outcome: "unknown", why: "timed out after sending" }) });
   await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown"));
   await Bun.sleep(500);
   expect(v.calls).toHaveLength(1);
-  expect(await w.marks("after-send")).toBe(0);
   expect(await w.events("write.unknown")).toHaveLength(1);
 });
 
-test("an unknown delivery of a tool the agent can read back returns to the agent, never to the owner", async () => {
-  const { v, task, results } = await setup({ access: "write", readback: true, execute: async () => ({ outcome: "unknown", why: "timed out after sending" }) });
+test("an unknown delivery the module cannot prove continues the run, makes no task and tells the task once", async () => {
+  const { v, task } = await setup({ access: "write", execute: async () => Promise.reject(new Error("socket hang up")) });
+  const row = await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown"));
   await until("the dependent step", async () => (await w.marks("after-send")) === 1);
-  expect(results).toEqual([{ kind: "unknown" }]);
   expect(v.calls).toHaveLength(1);
-  const [row] = await writes(task);
-  expect(row.state).toBe("unknown");
-  expect(row.wait_task).toBeNull();
   expect(await w.q("select 1 from core.tasks where workspace_id = $1 and status = 'waiting_owner'", [w.ws])).toHaveLength(0);
+  expect(await w.q("select 1 from core.tasks where workspace_id = $1 and parent_id = $2", [w.ws, task])).toHaveLength(0);
+  expect(await w.q("select 1 from core.fact_waits where workspace_id = $1", [w.ws])).toHaveLength(0);
+  expect(await w.q("select 1 from core.comments where task_id = $1 and kind = 'notice'", [task])).toHaveLength(1);
+  // The owner's word still settles it, through the same transition.
+  expect(await w.tx((x) => w.core.writes.resolveUnknown(x.tx, x.ws, row.id, "delivered", { user: w.ownerId }))).toEqual({ id: row.id });
+  expect((await writes(task))[0].outcome).toEqual({ resolvedBy: "owner" });
+});
+
+test("an inconclusive proof leaves the write unknown, sends nothing and keeps the wait armed; a later proof settles it and wakes the task once", async () => {
+  const { v, task } = await setup({ access: "write", readback: true, execute: async () => ({ outcome: "unknown", why: "timed out after sending" }) });
+  const row = await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown"));
+  await until("the run to end", async () => (await w.attempts(task)).find((r) => r.state !== "running"));
+  expect(await w.q("select 1 from core.fact_waits where workspace_id = $1 and task_id = $2 and key = $3 and ended_at is null", [w.ws, task, `write:${row.id}`])).toHaveLength(1);
+  // An inconclusive read, however often it is asked: still unknown, nothing sent, no task, no wake.
+  for (let i = 0; i < 2; i++) expect(await w.core.writes.proveUnknown(w.ws, row.id)).toBe("unknown");
+  expect(v.calls).toHaveLength(1);
+  expect((await writes(task))[0].state).toBe("unknown");
+  expect(await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'wait.ended'", [task])).toHaveLength(0);
+  expect(await w.q("select 1 from core.tasks where workspace_id = $1 and parent_id = $2", [w.ws, task])).toHaveLength(0);
+  // The module proves it: the write settles in the one transition and its waiter wakes once, however often it is proven again.
+  v.proof.now = { state: "delivered", result: { id: "m9" } };
+  expect(await w.core.writes.proveUnknown(w.ws, row.id)).toBe("delivered");
+  expect(await w.core.writes.proveUnknown(w.ws, row.id)).toBe("delivered");
+  await w.core.writes.reconcileSends();
+  const settled = (await writes(task))[0];
+  expect(settled.state).toBe("delivered");
+  expect(settled.outcome).toEqual({ id: "m9" });
+  expect(await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'wait.ended'", [task])).toHaveLength(1);
+  expect(await w.q("select 1 from core.fact_waits where workspace_id = $1 and ended_at is null", [w.ws])).toHaveLength(0);
+  await Bun.sleep(300);
+  expect(v.calls).toHaveLength(1);
+});
+
+test("a write the module proves at once returns its result and arms nothing", async () => {
+  const proofAtOnce = { state: "failed" as const, error: "not there" };
+  const { v, task, results } = await setup({ access: "write", readback: true, execute: async () => ({ outcome: "unknown", why: "lost" }), proof: proofAtOnce });
+  await done(task);
+  expect(v.calls).toHaveLength(1);
+  expect(results).toEqual([{ kind: "failed", error: "not there" }]);
+  expect((await writes(task))[0].state).toBe("failed");
+  expect(await w.q("select 1 from core.fact_waits where workspace_id = $1", [w.ws])).toHaveLength(0);
+});
+
+test("a confirm task an earlier kernel made is retired, linked by the write's id, and its write proved", async () => {
+  const { v, task } = await setup({ access: "write", execute: async () => ({ outcome: "unknown", why: "lost" }) });
+  const row = await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown"));
+  await done(task);
+  const confirm = await w.tx((x) =>
+    createTask(x, { title: "Confirm whether chat.send was delivered", assignee: { agent: row.agent_id }, parent: task, by: { kind: "agent", agent: row.agent_id, attempt: AttemptId.parse(row.attempt_id) }, authority: "external", effect: { key: "legacy-confirm", item: "legacy" }, waiting: { kind: "delivery", wait: `write:${row.id}:delivery`, write: row.id } }),
+  );
+  await w.q("update core.writes set wait_task = $2 where id = $1", [row.id, confirm]);
+  v.proof.now = { state: "delivered", result: null };
+  await w.core.writes.reconcileSends();
+  expect((await w.q("select status from core.tasks where id = $1", [confirm]))[0].status).toBe("cancelled");
+  expect((await writes(task))[0].state).toBe("delivered");
+  expect((await writes(task))[0].wait_task).toBeNull();
 });
 
 test("the digest covers the rendered request", async () => {

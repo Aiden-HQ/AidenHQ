@@ -1,0 +1,62 @@
+import { z } from "zod";
+import { AgentId, TaskId } from "../kinds/index.ts";
+import type { TaskWaits } from "../writes/index.ts";
+import { close, enqueue, taskWaits as base, type W, type WorkDeps } from "./tasks.ts";
+
+// A task waits on a fact its source will report: a module's (a deploy built, a build finished) or the write record's (a write's
+// delivery proven). The row names the waiting task, the source, a correlation key and, once ended, the outcome. The source ends it
+// with `endFactWaits`; each open row ends once and wakes its task's agent once, in the caller's transaction. A task that closed or
+// moved to another assignee meanwhile just has its row ended.
+
+/** Arms the wait (again after it ended: a PR reopened, a deploy asked again); false when this task already holds it open. */
+export async function armFactWait(w: W, task: TaskId, o: { source: string; key: string; label: string }): Promise<boolean> {
+  const r = await w.tx.query(
+    `insert into core.fact_waits (workspace_id, task_id, source, key, label) values ($1, $2, $3, $4, $5)
+     on conflict (workspace_id, task_id, source, key) do update set ended_at = null, outcome = null, armed_at = now(), label = excluded.label where core.fact_waits.ended_at is not null`,
+    [w.ws, task, o.source, o.key, o.label.slice(0, 200)],
+  );
+  return (r.rowCount ?? 0) > 0;
+}
+
+/** The facts the source reported: ends every open wait on `key`, waking each task's agent once. Answers how many ended. */
+export async function endFactWaits(w: W, o: { source: string; key: string; outcome: string }): Promise<number> {
+  const open = await w.tx.query("select task_id from core.fact_waits where workspace_id = $1 and source = $2 and key = $3 and ended_at is null order by task_id", [w.ws, o.source, o.key]);
+  const tasks = open.rows.map((r) => TaskId.parse(r.task_id));
+  // Every task lock first, in id order: an enqueue takes the event head, which a close holds while it takes its task's lock.
+  const state = new Map<string, { agent: string | null; status: string }>();
+  for (const task of tasks) {
+    const t = (await w.tx.query("select assignee_agent_id, status from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task])).rows[0];
+    state.set(task, { agent: z.string().nullable().parse(t?.assignee_agent_id ?? null), status: z.string().parse(t?.status ?? "cancelled") });
+  }
+  let ended = 0;
+  for (const task of tasks) {
+    // Ended under the lock, so a second end finds nothing open; one occurrence, one wake.
+    const done = await w.tx.query(
+      "update core.fact_waits set ended_at = now(), outcome = $5 where workspace_id = $1 and task_id = $2 and source = $3 and key = $4 and ended_at is null returning label, armed_at",
+      [w.ws, task, o.source, o.key, o.outcome],
+    );
+    if (!done.rowCount) continue;
+    ended++;
+    const t = state.get(task);
+    if (!t?.agent || t.status === "done" || t.status === "cancelled") continue;
+    const armed = z.date().parse(done.rows[0]?.armed_at);
+    await enqueue(w, {
+      agent: AgentId.parse(t.agent),
+      task,
+      key: `wait:${o.source}:${o.key}:${armed.toISOString()}`,
+      input: { sender: { kind: "system" }, authority: "external", body: { kind: "wait.ended", source: o.source, key: o.key, label: z.string().parse(done.rows[0]?.label), outcome: o.outcome } },
+    });
+  }
+  return ended;
+}
+
+/** What the write record calls on the task lifecycle: the task waits `tasks.ts` owns, and the typed waits above. */
+export function taskWaits(deps: WorkDeps): TaskWaits {
+  const at = (tx: W["tx"], ws: W["ws"]): W => ({ ...deps, tx, ws });
+  return {
+    ...base(deps),
+    arm: (tx, ws, task, o) => armFactWait(at(tx, ws), task, o),
+    end: (tx, ws, o) => endFactWaits(at(tx, ws), o),
+    retire: (tx, ws, task) => close(at(tx, ws), task, "cancelled", { kind: "system" }),
+  };
+}

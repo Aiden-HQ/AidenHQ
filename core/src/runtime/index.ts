@@ -27,6 +27,7 @@ import { attemptHandler, boxAttempt, resumeCapped, startConsumer, startScheduler
 import { consumerGate, consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
+import { bindFactWaits } from "./fact-waits.ts";
 import { bindOwnerWords } from "./owner-words.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders } from "./providers.ts";
@@ -578,6 +579,7 @@ export async function startCore(
     });
   }
   const work: WorkDeps = { ...base, engine: started.engine };
+  if (host) bindFactWaits(host, { store, ws: host.registry.ws, work });
   const w = writes;
   const sd = sourcesDeps;
   if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);

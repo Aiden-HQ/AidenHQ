@@ -541,6 +541,7 @@ export function createExecutor(d: Deps): Executor {
     const out = await d.workers.invoke(m.name, "hook:status", { connection: r.connection, tool: r.tool, args: r.args, rendered: r.rendered }, d.timeoutOf(r.connection), {
       bound: { connection: r.connection, account: r.account ?? "default" },
     });
+    if (!("ok" in out) && out.error === "no_handler") return "unsupported";
     const a = "ok" in out ? StatusAnswer.safeParse(out.value) : undefined;
     if (!a?.success) return "unknown";
     if (a.data.state !== "delivered") return a.data.state;
@@ -613,7 +614,7 @@ export function createExecutor(d: Deps): Executor {
       }
       const o = owner(w.connection);
       if (o?.c.transport.kind === "adapter" && d.adapter?.status) return d.adapter.status(w);
-      if (o?.c.transport.kind === "http" && o.m.bundle) return proven(w.effectKey, o.m);
+      if ((o?.c.transport.kind === "http" || o?.c.transport.kind === "worker") && o.m.bundle) return proven(w.effectKey, o.m);
       // A vendor MCP server cannot prove what it received.
       return "unknown";
     },

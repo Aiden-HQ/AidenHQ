@@ -987,7 +987,7 @@ async function greetEmpty(w: W, task: TaskId): Promise<boolean> {
 }
 
 // The write record's view of the task lifecycle: a decision or delivery wait is A2 on the run and a task wait; its end is A3.
-export function taskWaits(deps: WorkDeps): TaskWaits {
+export function taskWaits(deps: WorkDeps): Omit<TaskWaits, "arm" | "end" | "retire"> {
   const at = (tx: Tx, ws: WorkspaceId): W => ({ ...deps, tx, ws });
   return {
     async wait(tx, ws, task, on) {

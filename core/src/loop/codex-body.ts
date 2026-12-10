@@ -102,7 +102,7 @@ const NO_CALL_STOPPED = "**Stopped before finishing:** the run stopped after onl
 // be dropped without a word.
 const SILENT_END =
   'You are ending this run after a wake with no reply, nothing closed and nothing armed to wake you, and this task is still yours. If you are still watching something here, arm its wake now (how you work, "Waiting"), or say in a short reply what happens next; if nothing is left open, end with exactly NO_REPLY.';
-const WAKES = new Set(["reminder", "retry", "unblocked", "child.done", "child.blocked", "child.failed", "import.wake"]);
+const WAKES = new Set(["reminder", "retry", "unblocked", "child.done", "child.blocked", "child.failed", "import.wake", "wait.ended"]);
 const InputKind = z.object({ kind: z.string() });
 function isWake(n: AttemptCtx["inputs"][number], self: AttemptCtx["agent"]): boolean {
   const kind = InputKind.safeParse(n.body).data?.kind;
@@ -135,7 +135,8 @@ async function heldUnarmed(store: Pick<Store, "tx">, a: Pick<AttemptCtx, "ws" | 
          and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id)
          and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
          and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status not in ('done', 'cancelled'))
-         and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)`,
+         and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)
+         and not exists (select 1 from core.fact_waits f where f.workspace_id = t.workspace_id and f.task_id = t.id and f.ended_at is null)`,
       [a.ws, a.task, a.agent],
     ),
   );

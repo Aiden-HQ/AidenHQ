@@ -219,7 +219,7 @@ test("a finished child's check posts nothing", async () => {
   expect(w.bodies().length - before).toBe(0);
 });
 
-test("unknown delivery never parks chat", async () => {
+test("unknown delivery never parks chat and makes no confirm task", async () => {
   let vendor = 0;
   const executor: Executor = { execute: async () => (vendor++, { outcome: "unknown", why: "the connection dropped after the claim" }) };
   w = await loopWorld({ executor });
@@ -229,22 +229,15 @@ test("unknown delivery never parks chat", async () => {
   await say(w, chat, "post hello to the team");
   await w.settled(chat, 2);
   expect(textOf(w, "slack__post")).toStartWith("error: delivery_unknown:");
-  expect(textOf(w, "slack__post")).toContain("slack.post; followed up on task");
   w.replyAs(agent, { events: answer("Yes?") });
   await say(w, chat, "and now?");
   await w.settled(chat, 3);
   const write = (await w.q("select id, effect_key, wait_task, state from core.writes where workspace_id = $1", [w.ws]))[0];
-  const self = TaskId.parse(write?.wait_task);
-  expect((await w.q("select status, waiting_on->>'kind' as kind from core.tasks where id = $1", [self]))[0]).toEqual({ status: "waiting_owner", kind: "delivery" });
-
-  w.replyAs(agent, { events: calls(call("r1", "core__report", { body: "The owner confirmed the post was delivered." }), call("r2", "core__task_close", { status: "done" })) }, { events: answer("NO_REPLY") });
-  const user = w.ownerId;
-  await w.tx((x) => w?.core.writes.resolveUnknown(x.tx, x.ws, String(write?.id), "delivered", { user }) ?? Promise.resolve(undefined));
-  await w.settled(self);
-  expect((await w.comments(chat)).filter((c) => c.kind === "notice" && c.body.includes("delivered")).length).toBe(1);
+  expect(write?.state).toBe("unknown");
+  expect(write?.wait_task).toBeNull();
+  expect(await w.q("select 1 from core.tasks where workspace_id = $1 and status = 'waiting_owner'", [w.ws])).toEqual([]);
   expect((await w.attempts(chat)).length).toBe(3);
   expect(vendor).toBe(1);
-  expect((await w.q("select effect_key from core.writes where id = $1", [write?.id]))[0]?.effect_key).toBe(write?.effect_key);
 });
 
 test("a held chat write the owner approves is sent by its self-task", async () => {

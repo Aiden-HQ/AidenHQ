@@ -519,11 +519,10 @@ async function writer(o: { access: "write" | "destructive"; answer?: Answer; rev
   return { calls, agent, world: w };
 }
 
-test("detached delivery keeps the write", async () => {
+test("a detached call's unknown delivery keeps the write, makes no confirm task and leaves it to the owner's word", async () => {
   const { agent, calls, world: x } = await writer({ access: "write", answer: { outcome: "unknown", why: "socket hang up" } });
   const results: ToolResult[] = [];
   x.bodies.set(agent, async (ctx) => {
-    if (ctx.inputs.some((n) => z.object({ kind: z.literal("delivery.resolved") }).safeParse(n.body).success)) return {};
     results.push(await ctx.tool("send", { connection: "chat", tool: "send", args: { text: "hi" }, detachDelivery: true }));
     return { reply: "told the owner" };
   });
@@ -531,22 +530,16 @@ test("detached delivery keeps the write", async () => {
   await x.settled(task);
   expect((await x.attempts(task))[0]?.state).toBe("done");
   const [write] = await x.q("select * from core.writes where task_id = $1", [task]);
-  const [held] = await x.q("select id, number, status, waiting_on, parent_id from core.tasks where id = $1", [write.wait_task]);
-  expect(results).toEqual([{ kind: "refused", code: "delivery_unknown", why: `chat.send; followed up on task ${held.number}` }]);
-  expect(held).toMatchObject({ status: "waiting_owner", parent_id: task, waiting_on: { kind: "delivery", write: write.id, wait: `write:${write.id}:delivery` } });
-  expect(held.waiting_on.run).toBeUndefined();
-  expect(await x.q("select 1 from core.pending where task_id = $1", [held.id])).toEqual([]);
+  expect(results).toEqual([{ kind: "unknown" }]);
+  expect(write.wait_task).toBeNull();
   expect(write.state).toBe("unknown");
+  expect(await x.q("select 1 from core.tasks where parent_id = $1 or status = 'waiting_owner'", [task])).toEqual([]);
   const [item] = await x.q("select work_item from core.attempts where task_id = $1", [task]);
   expect(write.effect_key).toBe(effectKey(item.work_item, "send"));
   expect(calls).toHaveLength(1);
 
   expect(await x.tx((t) => x.core.writes.resolveUnknown(t.tx, t.ws, write.id, "delivered", { user: x.ownerId }))).toEqual({ id: write.id });
   expect(await x.tx((t) => x.core.writes.resolveUnknown(t.tx, t.ws, write.id, "delivered", { user: x.ownerId }))).toMatchObject({ code: "not_unknown" });
-  await x.settled(held.id);
-  expect((await x.q("select status from core.tasks where id = $1", [held.id]))[0].status).toBe("open");
-  const inputs = await x.q("select body, authority from core.inputs where task_id = $1", [held.id]);
-  expect(inputs).toEqual([{ body: { kind: "delivery.resolved", write: write.id, outcome: "delivered" }, authority: "owner" }]);
   expect(calls).toHaveLength(1);
 });
 

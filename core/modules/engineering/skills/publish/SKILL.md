@@ -78,7 +78,7 @@ A publish opens or updates a PR; it never merges. A PR Ship adopted (a fleet tas
 itself once the merge rule is met at the head you published (checks green, code review passing, GitHub able to merge), and it
 files the "Ship: fix …" tasks for the findings, red checks and conflicts its settings cover. While it has an open such task
 for the PR, only that task pushes. Until then your pushes are allowed: repair what it reports, including a blocker its
-settings do not cover. Your task also watches: end the run with `remind_at` a later time, and act on its comment. When Ship
+settings do not cover. Your task also watches: `github_wait` on the PR, end the run, and act on the comment that wakes you. When Ship
 holds the PR, its comment says what resumes it: a stall hold's new commit is yours to push; a cap or fork hold needs a person.
 Close the task when its **Done** notice says the PR merged; a comment saying it closed without merging leaves
 the task open.
@@ -88,8 +88,8 @@ Merge one yourself with `pr_merge` (`repo`, `number`, `head`: the full 40-hex he
 head) for a Dependabot PR, a notice asking you to merge by hand, a task whose PR Ship did not adopt, or a repository that
 files each change on its own (`codehost_local`'s `change_merge`). Its answer decides what comes next:
 
-- `ok`: merged, nothing to wait for; or entered the repository's merge queue, which can still drop it: end with `remind_at` a
-  later time and confirm with `pr_state` that it merged.
+- `ok`: merged, nothing to wait for; or entered the repository's merge queue: `github_wait` on the PR, end the run, and confirm
+  with `pr_state` when it wakes you.
 - `refused` with `wait: …`: the PR is not ready yet (checks running, code review pending, the queue). End with `remind_at`
   a later time and ask again then; `fail: …` names what to fix, at the head the answer names.
 - A write held for the AI reviewer or the owner returns at once and its outcome reaches the task (`task_approvals` lists
