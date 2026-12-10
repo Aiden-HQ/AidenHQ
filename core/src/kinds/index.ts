@@ -42,7 +42,8 @@ export const Actor = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("user"), user: UserId }),
   z.object({ kind: z.literal("agent"), agent: AgentId, attempt: AttemptId }),
   z.object({ kind: z.literal("connector"), connection: z.string(), externalId: z.string(), attestedOwner: z.boolean() }),
-  z.object({ kind: z.literal("schedule"), schedule: z.string() }),
+  // `standing` marks the open task an event routine's feed waits on, so a run of that routine is never taken for it.
+  z.object({ kind: z.literal("schedule"), schedule: z.string(), standing: z.boolean().optional() }),
   z.object({ kind: z.literal("system") }),
 ]);
 export type Actor = z.infer<typeof Actor>;

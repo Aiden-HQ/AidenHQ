@@ -331,12 +331,15 @@ export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
 }
 
 // A recipe schedule's open tasks already filed keep only what its tools still resolve to, once admission has settled
-// (mid-boot a provider not yet loaded would narrow them for good).
+// (mid-boot a provider not yet loaded would narrow them for good). A task the recipe's subscription adopted from another
+// routine carries no tools of its own (`tools is null`): it takes the recipe's scope whole, never an empty intersection.
 async function narrowOpen(c: Load, schedule: string, tools: string[]) {
   if (!c.settled) return;
   await c.tx.query(
-    `update core.tasks set tools = array(select t from unnest(tools) t where t = any($3)) where workspace_id = $1 and status in ('open', 'waiting_owner')
-       and created_by->>'kind' = 'schedule' and created_by->>'schedule' = $2 and tools is not null`,
+    `update core.tasks t set tools = array(select x from unnest(coalesce(t.tools, $3::text[])) x where x = any($3::text[]))
+      where t.workspace_id = $1 and t.status in ('open', 'waiting_owner') and t.created_by->>'kind' = 'schedule'
+        and (t.created_by->>'schedule' = $2::text
+          or t.id in (select s.task_id from core.subscriptions s where s.workspace_id = $1 and s.schedule_id = $2::uuid and s.task_id is not null))`,
     [c.ws, schedule, tools],
   );
 }
@@ -367,11 +370,32 @@ export async function rezoneRoutines(tx: Tx, ws: WorkspaceId, m: LoadedModule, o
   }
 }
 
+// A standing task about to lose its schedule keeps the module that filed it, so a successor routine can prove the task is
+// its predecessor's, and another module's routine with the same title and body can never adopt it.
+async function stampStandingModule(tx: Tx, ws: WorkspaceId, module: string) {
+  await tx.query(
+    `update core.tasks t set created_by = created_by || jsonb_build_object('module', $2)
+       from core.schedules sc
+      where t.workspace_id = $1 and sc.workspace_id = t.workspace_id and sc.id::text = t.created_by->>'schedule'
+        and sc.module = $2 and t.created_by->>'kind' = 'schedule' and t.created_by->>'standing' = 'true'`,
+    [ws, module],
+  );
+}
+
 async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
   const { tx, ws } = c;
   const man = m.manifest;
-  const keys: string[] = [];
-  const events: string[] = [];
+  // Retract what this revision no longer declares before the declarations are written again: a renamed or re-created
+  // routine then finds its predecessor's standing task unowned, and a re-registration carries it on instead of filing a
+  // second (`syncRoutineSubscription`).
+  const keys = Object.entries(man.routines ?? {}).flatMap(([rkey, r]) => {
+    const lines = Math.max((r.schedules ?? []).length, 1);
+    return Array.from({ length: lines }, (_, i) => (i === 0 ? `${m.name}.${rkey}` : `${m.name}.${rkey}#${i + 1}`));
+  });
+  const events = Object.entries(man.routines ?? {}).filter(([, r]) => r.event !== undefined).map(([rkey]) => `${m.name}.${rkey}`);
+  await stampStandingModule(tx, ws, m.name);
+  await tx.query("delete from core.schedules where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
+  await retractRoutineSubscriptions(tx, ws, m.name, events);
   const needs = await recipeNeeds(c, man);
   for (const [rkey, r] of Object.entries(man.routines ?? {})) {
     const at = `routine ${rkey}`;
@@ -406,7 +430,6 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     const paused = r.status === "paused" || m.tier === "third-party";
     for (const [i, line] of lines.entries()) {
       const key = i === 0 ? `${m.name}.${rkey}` : `${m.name}.${rkey}#${i + 1}`;
-      keys.push(key);
       const first = i === 0;
       const next = nextSlot(line.cron, line.tz, o.now());
       const up = await tx.query(
@@ -424,7 +447,6 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
       const row = z.object({ id: z.string(), created: z.boolean(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(up.rows[0] ?? refuse(`schedule ${key} belongs to another module`));
       if (first && event) {
         await syncRoutineSubscription(tx, ws, { routine: key, agent: AgentId.parse(agentId), filter: event.filter, schedule: row.id, ...(event.history ? { history: true } : {}) });
-        events.push(key);
       }
       const moved = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "cron" }, line.cron)) === "written" && row.cron !== line.cron;
       const rezoned = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "tz" }, line.tz)) === "written" && row.tz !== line.tz;
@@ -440,8 +462,6 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
       }
     }
   }
-  await tx.query("delete from core.schedules where workspace_id = $1 and module = $2 and not (key = any($3))", [ws, m.name, keys]);
-  await retractRoutineSubscriptions(tx, ws, m.name, events);
 }
 
 /** The module's ticks: one schedule line each, run from now when a line or zone changes, missed slots never owed. */
@@ -839,6 +859,7 @@ async function checkSkillTools(l: Load, key: string, a: AgentDecl, skills: Skill
 
 /** Retracts what a refused or removed module declared: its routines, ticks, prompts, labels and contributions; its agents stop. */
 export async function retractDeclarations(tx: Tx, ws: WorkspaceId, module: string) {
+  await stampStandingModule(tx, ws, module);
   await tx.query("delete from core.schedules where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_ticks where workspace_id = $1 and module = $2", [ws, module]);
   await tx.query("delete from core.module_prompts where workspace_id = $1 and module = $2", [ws, module]);
