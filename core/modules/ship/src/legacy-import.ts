@@ -30,9 +30,12 @@ const State = z.object({ records: z.record(z.string(), z.unknown()).default({}) 
 // A hold decides the state: a stop stays stopped and a stall is held. Otherwise a round that ended the adoption (closed, or
 // done) is closed, and anything else is still being worked. A hand-back has no row at all: the new Ship has no state for "a
 // person took it" that a reopen would not undo, and only a fresh hand-off takes the PR again, which adopts it anew.
+// Legacy's hold on GitHub's BLOCKED read is no hold here: that merge state is advisory, and the merge is asked (migration 0014).
+const STALE_BLOCKED = "blocked by a branch rule ship doesn't handle";
+const stalled = (r: z.infer<typeof Record_>) => r.hold?.kind === "stalled" && r.hold.reason !== STALE_BLOCKED;
 function stateOf(r: z.infer<typeof Record_>): "active" | "stopped" | "held" | "closed" {
   if (r.hold?.kind === "stopped") return "stopped";
-  if (r.hold?.kind === "stalled") return "held";
+  if (stalled(r)) return "held";
   const last = r.counters?.lastRound;
   return last === "closed" || last?.endsWith(":done") ? "closed" : "active";
 }
@@ -71,7 +74,7 @@ export default legacyImport("ship", async (run) => {
       const added = await q.query(
         `insert into adoptions (repo, number, state, via, head, generation, handed_by, held_why, held_kind, merge_asked, merge_asked_at, fork, task, wakes, rounds, at)
          values ($1, $2, $3, $4, $5, $6, $7, $8, case when $8::text is null then null else 'stall' end, $9, case when $9::text is null then null else now() end, $10, $11, $12, $13, $14) on conflict (repo, number) do nothing`,
-        [repo, r.number, stateOf(r), via, head, r.generation, via === "task" ? null : (r.trigger.actor ?? null), r.hold?.kind === "stalled" ? r.hold.reason : null, r.merge?.head ?? null, r.fork === true, task, r.counters?.wakes ?? 0, r.counters?.rounds ?? 0, r.trigger.at ?? new Date(0).toISOString()],
+        [repo, r.number, stateOf(r), via, head, r.generation, via === "task" ? null : (r.trigger.actor ?? null), stalled(r) ? (r.hold?.reason ?? "") : null, r.merge?.head ?? null, r.fork === true, task, r.counters?.wakes ?? 0, r.counters?.rounds ?? 0, r.trigger.at ?? new Date(0).toISOString()],
       );
       t.carried("records");
       // Already there (a re-run): its fixes went in with it.

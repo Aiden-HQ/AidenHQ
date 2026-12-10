@@ -6,7 +6,7 @@ import { useLive } from "./events";
 import { agentChange, agentsApi, enabledRev, takesChat, type BehindRow, type RosterAgent, type Scorecard, type TaskRef } from "./kernel-agents";
 import { SignInRequired } from "./kernel";
 import { SavedReceipt, useLiveSave } from "./live-save";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES, useQuery, useHome } from "./queries";
 import { FleetSkeleton, Updating } from "./Skeleton";
 import { useBuildInClaude } from "./modules/apps-platform/build-in-claude";
 import { usdShort } from "./format";
@@ -74,7 +74,7 @@ export function CrewView({ onSignIn }: { onSignIn: () => void }) {
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [ask, setAsk] = useState(false);
   const [busy, setBusy] = useState(false);
-  const home = useQuery(QUERIES.home, onSignIn).data;
+  const home = useHome(onSignIn).data;
   const claude = useBuildInClaude("teammate");
   const roster = q.data?.roster;
   const header = (sub: string) => (
@@ -140,7 +140,6 @@ export function CrewView({ onSignIn }: { onSignIn: () => void }) {
       {header(`${roster.length} agents, ${working ? `${working} working now` : "none working now"}${needing ? `, ${needing} need${needing === 1 ? "s" : ""} you` : ""}`)}
       {claude.panel}
       <FleetAttention attention={q.data!.attention} onChange={q.reload} onSignIn={onSignIn} />
-      {q.error && <div className="offline">Offline: {q.error}. Retrying…</div>}
       {platform.length > 0 && table("Platform agents", platform)}
       {mine.length > 0 ? (
         table("Your agents", mine)

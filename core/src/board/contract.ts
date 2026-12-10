@@ -338,6 +338,9 @@ export const AgentState = z.enum(["working", "queued", "waiting", "idle", "faili
 export type AgentState = z.infer<typeof AgentState>;
 export const Today = z.object({ timezone: z.string(), events: z.array(z.object({ id: Id, start: At, title: z.string(), all_day: z.boolean(), url: z.string().optional(), prep: z.string().optional() })) });
 export type Today = z.infer<typeof Today>;
+/** When the calendar was last read (null before the first read) and why the newest attempt failed (null when it did not). */
+export const TodayRead = z.object({ at: At.nullable(), error: z.string().nullable() });
+export type TodayRead = z.infer<typeof TodayRead>;
 export const GetStarted = z.object({
   phase: z.enum(["open", "done"]),
   steps: z.array(z.object({ id: z.enum(["model", "teammate", "reach"]), state: z.enum(["todo", "done", "skipped"]) })),
@@ -359,6 +362,8 @@ export const Home = z.object({
   /** Past the retention watermark `clamped` is true and `from` is that watermark: the window began earlier than the log reaches, and `total` is null. */
   since: z.object({ position: z.string(), from: z.string(), clamped: z.boolean(), total: z.number().nullable(), items: z.array(SinceItem) }),
   today: Today.optional(),
+  /** The calendar's read: left out when no module declares one. */
+  todayRead: TodayRead.optional(),
   /** Left out when no connection-status port is wired. */
   getStarted: GetStarted.optional(),
   team: z.array(z.object({ agent: FaceRef, state: AgentState })),
@@ -1119,7 +1124,7 @@ export const SigninRoutes = z.object({
 });
 
 
-// --- App sharing (the apps platform's page; the gate reads these rows, core/migrations/0078_app_gate.sql) ---
+// --- App sharing (the apps platform's page; the gate reads these rows) ---
 
 const APP_NAME = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
 // A role an app names (`blocked` is the gate's refusal); `admin` only for one person, never as the default everyone gets.

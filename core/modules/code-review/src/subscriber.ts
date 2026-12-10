@@ -26,15 +26,19 @@ type Delivered = { position: string; kind: string; body: unknown };
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string" && typeof v.kind === "string";
 
 type Pr = { repo: string; number: number; head: string; base: string | null; base_ref: string; draft: boolean; fork: boolean; author: string; association: string; own: boolean; open: boolean; merged: boolean };
+/** A head the module reviews by itself: a draft only when the entry reviews drafts, a fork only when it reviews forks automatically. */
+const autoReviews = (entry: Entry, p: { draft: boolean; fork: boolean }) => !(p.draft && !entry.drafts) && !(p.fork && entry.forks === "manual");
 // The GitHub source's event as it is logged: the repo is the event's `resource`, the login its `author`, and the PR's own facts are in
 // `data`; `author_kind` is owner (an owner, member or collaborator), agent (a PR our agents wrote) or outside. A PR is open for every
 // kind but `closed`. `agent` rests on a footer anyone can paste: only a same-repository PR (its author can push here) is own.
+/** The row facts a PR's author kind names, as `prOf` derives them: the inputs `authorKind` reads. */
+const authorFacts = (kind: unknown, fork: boolean): { association: string; own: boolean } => ({ association: kind === "owner" ? "MEMBER" : "", own: kind === "agent" && !fork });
 function prOf(body: unknown, kind: string): Pr | undefined {
   const d = isMap(body) && isMap(body.data) ? body.data : undefined;
   const repo = isMap(body) ? text(body.resource).toLowerCase() : "";
   if (!d || !repo || typeof d.number !== "number" || typeof d.head !== "string") return undefined;
   const closed = kind === "pull_request.closed";
-  return { repo, number: d.number, head: d.head, base: typeof d.base === "string" && /^[0-9a-f]{40}$/.test(d.base) ? d.base : null, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: isMap(body) ? text(body.author) : "", association: d.author_kind === "owner" ? "MEMBER" : "", own: d.author_kind === "agent" && d.fork !== true, open: !closed, merged: closed && d.merged === true };
+  return { repo, number: d.number, head: d.head, base: typeof d.base === "string" && /^[0-9a-f]{40}$/.test(d.base) ? d.base : null, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: isMap(body) ? text(body.author) : "", ...authorFacts(d.author_kind, d.fork === true), open: !closed, merged: closed && d.merged === true };
 }
 
 /** A PR's facts from its row: the inputs a head is classified by, without a live base commit. */
@@ -57,19 +61,30 @@ async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
 
 /**
  * The head's tier, read again unless it was read at this head under these rules and, `retargeted` false, against this base.
- * The update names the head it classified: a push that landed while the files were read is never overwritten with the older head's
- * tier (the push event classifies its own). Whether this head is now classified (false: a newer head took it meanwhile).
+ * The update names the head it classified and the state it read: a push that landed while the files were read is never
+ * overwritten with the older head's tier, and a classification computed from the pre-change author kind or rules never
+ * overwrites the newer one at the same head. Whether this head is now classified (false: a newer head or state took it).
  */
 async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargeted: boolean): Promise<boolean> {
   const author = authorKind(p.author, p.association, p.own, p.fork);
   const stamp = tierStamp(entry, author);
-  const row = (await tx.query("select tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
-  if (!retargeted && row?.tier_head === p.head && row.tier_config === stamp) return true;
+  const row = (await tx.query("select tier, tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
+  // A cached classification still reconciles what its tier names: a head that was ineligible when the tier was read (a draft, a manual
+  // fork) becomes eligible without a new classification, and the run retired then must gate again rather than hide behind a posted one.
+  if (!retargeted && row?.tier_head === p.head && row.tier_config === stamp) {
+    if (!(p.draft && !entry.drafts) && !(p.fork && entry.forks === "manual")) await restoreNamed(tx, entry, p, text(row.tier));
+    return true;
+  }
   const files = await filesOf(ctx, p);
   const c = files ? classify(factsOf(files, { author, base: p.base_ref, repo_class: entry.repo_class }), entry.rules) : tooMany(TOO_MANY_FILES + 1);
-  const updated = await tx.query("update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7 where repo = $1 and number = $2 and head = $6", [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, stamp]);
+  const updated = await tx.query(
+    "update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7 where repo = $1 and number = $2 and head = $6 and tier_head is not distinct from $8 and tier_config is not distinct from $9",
+    [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, stamp, row?.tier_head ?? null, row?.tier_config ?? null],
+  );
   if (!updated.rowCount) return false;
   await retireObsolete(ctx, tx, entry, p, c.tier);
+  // A draft or a manual fork is not reviewed by itself: what its tier retired is not started here either.
+  if (autoReviews(entry, p)) await restoreNamed(tx, entry, p, c.tier);
   return true;
 }
 
@@ -88,6 +103,29 @@ async function retireObsolete(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, tier: s
     await tx.query("update runs set mandatory = false where id = $1 and mandatory", [text(r.id)]);
     await skipRun(tx, text(r.id), "superseded: the tier changed");
   }
+}
+
+/**
+ * The head's retired runs the new tier names again: a failed one gates again, and one the old tier stopped runs again instead of
+ * staying stranded. A tier change and change back (a re-judged author, a retarget, a settings change) must never leave a failed
+ * push review hidden behind the spent round. The exact attempt is restored, so a later `aiden review` failure is not passed by an
+ * older automatic review of the same combo.
+ */
+async function restoreNamed(tx: Tx, entry: Entry | undefined, at: { repo: string; number: number; head: string }, tier: string): Promise<boolean> {
+  const found = entry ? tierOf(entry, tier) : undefined;
+  if (!found) return false;
+  const { rows } = await tx.query("select id, moment, engine, model, effort, status from runs where repo = $1 and number = $2 and head = $3 and not mandatory and kind <> 'oneoff' and status in ('failed', 'skipped')", [at.repo, at.number, at.head]);
+  let restored = false;
+  for (const r of rows) {
+    const moment: Moment = r.moment === "push" ? "push" : "open";
+    const named = (moment === "push" ? found.cfg.on_push : found.cfg.on_open).some((c) => c.mandatory && c.engine === r.engine && c.model === r.model && c.effort === r.effort);
+    if (!named) continue;
+    const changed = r.status === "skipped"
+      ? await tx.query("update runs set status = 'queued', mandatory = true, why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where id = $1 and status = 'skipped'", [text(r.id)])
+      : await tx.query("update runs set mandatory = true where id = $1 and status <> 'skipped' and not mandatory", [text(r.id)]);
+    restored = restored || Boolean(changed.rowCount);
+  }
+  return restored;
 }
 
 /**
@@ -195,10 +233,12 @@ const intentOf = (e: Delivered): string | null => (e.kind === "pull_request.open
  * The event path: the PR's row, a close's skipped runs, and the PR marked due for the work pass (`reviewDue`). One statement for
  * an ordinary event: the row before and after, the queued reviews of an older head skipped, and the due mark.
  */
-async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<{ retargeted: boolean }> {
+async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<{ retargeted: boolean; authorChanged: boolean }> {
   const p = prOf(e.body, e.kind);
+  // A re-judged author re-reads the tier at this head, so the head's old success must not stand until it does.
+  const authorChanged = e.kind === "pull_request.edited" && isMap(e.body) && isMap(e.body.data) && e.body.data.changed === "author";
   if (p && !entry && e.kind === "pull_request.closed") await closeRuns(tx, p);
-  if (!p || !entry) return { retargeted: false };
+  if (!p || !entry) return { retargeted: false, authorChanged: false };
   // A PR reopened at the head its close cut short gets those reviews again.
   if (e.kind === "pull_request.reopened") await tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, post_claimed_at = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status = 'skipped' and why in ('the PR was closed', 'the PR was merged')", [p.repo, p.number, p.head]);
   const closed = e.kind === "pull_request.closed" || !p.open;
@@ -237,7 +277,7 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
   );
   if (closed) await closeRuns(tx, p);
   // Only a retarget marked due gets a pending status: an overtaken head is never classified again, so it is left as it is.
-  return { retargeted: !closed && !overtaken && done.rows[0]?.retargeted === true };
+  return { retargeted: !closed && !overtaken && done.rows[0]?.retargeted === true, authorChanged: authorChanged && !closed && !overtaken };
 }
 
 /** The work pass for one due PR at its current head: the head's tier (GitHub's file list), superseded runs of older heads, and the reviews its moment asks for. */
@@ -249,7 +289,7 @@ async function reviewDue(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, d: { moment:
   // Only a new head supersedes: an edit or a draft toggle at the same head leaves its reviews running.
   if (d.moved) await supersede(tx, p, found?.cfg);
   // A draft, and a fork's PR until someone with write access asks, are classified but not reviewed.
-  if ((p.draft && !entry.drafts) || (p.fork && entry.forks === "manual")) return;
+  if (!autoReviews(entry, p)) return;
   if (!found) return;
   // A retarget keeps the reviews the PR had and adds only a mandatory opening review its new tier names that it never had (legacy).
   if (!d.moment) {
@@ -272,11 +312,13 @@ async function reviewDue(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, d: { moment:
 async function queueRuns(tx: Tx, p: { repo: string; number: number; head: string }, owedRuns: { combo: Combo; moment: Moment }[], kind: string): Promise<void> {
   for (const o of owedRuns) {
     const id = runId({ repo: p.repo, number: p.number, head: p.head, moment: o.moment, kind }, o.combo);
-    await tx.query(
+    const revived = await tx.query(
       `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued')
-       on conflict (id) do update set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, post_claimed_at = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where runs.status = 'skipped'`,
+       on conflict (id) do update set status = 'queued', mandatory = excluded.mandatory, why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, post_claimed_at = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where runs.status = 'skipped'`,
       [id, p.repo, p.number, p.head, o.moment, kind.split(":")[0], o.combo.engine, o.combo.model, o.combo.effort, o.combo.mandatory],
     );
+    // A run retired from its tier keeps its failed or posted record; a tier that names it again makes it required again.
+    if (!revived.rowCount) await tx.query("update runs set mandatory = $2 where id = $1 and status <> 'skipped' and mandatory is distinct from $2", [id, o.combo.mandatory]);
   }
 }
 
@@ -298,9 +340,9 @@ async function openPrTier(ctx: HostApi, tx: Tx, entry: Entry, repo: string, numb
 
 /**
  * A comment on a watched PR, handled by the work pass with its effects at `at` (the pass's position); `e` is the comment's own event.
- * `aiden review` on a pull request from someone with write access (an owner, member or collaborator): the head's mandatory
- * reviews run again, once for this comment. It is what a fork PR under `forks: manual` waits for and how a failed or unposted
- * review is tried again; the new run replaces the old one in the gate.
+ * `aiden review` on a pull request from someone with write access (an owner, member or collaborator) or from the install's
+ * own App bot (the fleet's GitHub tools): the head's mandatory reviews run again, once for this comment. It is what a fork PR
+ * under `forks: manual` waits for and how a failed or unposted review is tried again; the new run replaces the old one in the gate.
  */
 async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered, at: string): Promise<(Effect | CallEffect)[]> {
   const b = isMap(e.body) ? e.body : {};
@@ -317,8 +359,13 @@ async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deli
     const answered = await onAnswer(ctx, tx, entry, { repo, number: d.number, author: text(b.author), body: text(b.text) }, at);
     if (answered) return answered;
   }
-  if (!entry || entry.repo !== repo || !onPr || d.author_kind !== "owner" || typeof d.number !== "number") return [];
-  if (WHY.test(first)) return [{ position: at, kind: "create_task", agent: AGENT, markers: [`why:${e.position}`], title: `Code review question: ${repo}#${d.number}`.slice(0, 200), body: `A member asked about a review on ${repo}#${d.number} (${text(b.url)}). Read the question with github_pr_threads or github_issue_read, answer it in one short comment as your handbook says, and finish.` }];
+  if (!entry || entry.repo !== repo || !onPr || typeof d.number !== "number") return [];
+  // The App bot's comments are trusted only for the review command, and only when the source matched it to the App's exact login.
+  if (d.author_kind !== "owner" && d.app_bot !== true) return [];
+  if (WHY.test(first)) {
+    if (d.author_kind !== "owner") return [];
+    return [{ position: at, kind: "create_task", agent: AGENT, markers: [`why:${e.position}`], title: `Code review question: ${repo}#${d.number}`.slice(0, 200), body: `A member asked about a review on ${repo}#${d.number} (${text(b.url)}). Read the question with github_pr_threads or github_issue_read, answer it in one short comment as your handbook says, and finish.` }];
+  }
   if (!COMMAND.test(first)) return [];
   const got = await openPrTier(ctx, tx, entry, repo, d.number);
   if (!got) return [];
@@ -327,13 +374,13 @@ async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deli
   return statusCall(tx, entry, pr, at);
 }
 
-/** The head's mandatory reviews to run again: what failed or was refused at this head first; else the tier's opening reviews, and the push reviews once the head has had its opening one. */
+/** The head's mandatory reviews to run again: what failed, was refused or was skipped at this head first; else the tier's opening reviews, and the push reviews once the head has had its opening one. */
 async function rerunsOf(tx: Tx, cfg: TierCfg, at: { repo: string; number: number; head: string }): Promise<{ combo: Combo; moment: Moment }[]> {
   // Each combo's newest attempt at the head: one a later attempt replaced is history, not a failure.
   const failed = (await tx.query(
     `select moment, engine, model, effort from (select distinct on (moment, engine, model, effort) moment, engine, model, effort, status, posted from runs
        where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' order by moment, engine, model, effort, created_at desc) n
-     where status = 'failed' or posted = 'refused'`,
+     where status in ('failed', 'skipped') or posted = 'refused'`,
     [at.repo, at.number, at.head],
   )).rows;
   const have = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and moment = 'open' limit 1", [at.repo, at.number, at.head])).rowCount > 0;
@@ -489,10 +536,12 @@ const asWork = (x: unknown): Effect[] =>
 
 /** The PR's rows, marked due for the work pass (which sets the head's status once it has done the PR's work). */
 async function onEvent(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<CallEffect[]> {
-  const { retargeted } = await queue(tx, entry, e, overtaken);
+  const { retargeted, authorChanged } = await queue(tx, entry, e, overtaken);
   const p = prOf(e.body, e.kind);
-  // A retarget clears the head's tier: its status says so at once, so an earlier success never lets a stricter base merge early.
-  return retargeted && p ? pendingStatus(entry, p, e.position, "code review is reading the risk tier for the new base") : [];
+  // A retarget or a re-judged author clears the head's tier: its status says so at once, so an earlier success never stands while the work pass reads the stricter tier.
+  if (!p) return [];
+  if (retargeted) return pendingStatus(entry, p, e.position, "code review is reading the risk tier for the new base");
+  return authorChanged ? pendingStatus(entry, p, e.position, "code review is reading the risk tier for the new author") : [];
 }
 
 /** Whether a later event of the batch moves the same PR to another head: the diff read for this one is then the later head's, and this head is never reviewed. */
@@ -514,20 +563,26 @@ async function onResync(tx: Tx, entry: Entry | undefined, e: Delivered): Promise
   const repo = text(b.resource).toLowerCase();
   const open = isMap(b.data) && Array.isArray(b.data.open) ? b.data.open.filter(isMap) : [];
   if (!entry || !open.length) return;
-  const rows = new Map((await tx.query("select number, head, open, draft, base_ref from prs where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
+  const rows = new Map((await tx.query("select number, head, open, draft, base_ref, author, association, own from prs where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
   for (const p of open) {
     if (typeof p.number !== "number" || typeof p.head !== "string") continue;
     const row = rows.get(p.number);
+    const facts = authorFacts(p.author_kind, p.fork === true);
+    const authorMoved = row !== undefined && (row.author !== text(p.author) || row.association !== facts.association || row.own !== facts.own);
+    const baseMoved = row !== undefined && row.base_ref !== text(p.base_ref);
     const kind = !row ? "pull_request.opened"
       : row.open !== true ? "pull_request.reopened"
       : row.head !== p.head ? "pull_request.synchronize"
       : row.draft === true && p.draft !== true ? "pull_request.ready_for_review"
       : row.draft !== true && p.draft === true ? "pull_request.converted_to_draft"
-      : row.base_ref !== text(p.base_ref) ? "pull_request.edited"
+      : baseMoved ? "pull_request.edited"
+      : authorMoved ? "pull_request.edited"
       : undefined;
     if (!kind) continue;
+    // An author-only change carries the same marker the feed's own event does; a head move or retarget still wins.
+    const data = kind === "pull_request.edited" && authorMoved && !baseMoved ? { ...p, changed: "author" } : p;
     // A resync may name a thousand PRs: its retargets' statuses follow from the work pass, within a reply's effects.
-    await onEvent(tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data: p } }, false);
+    await onEvent(tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data } }, false);
     // A PR never seen opened gets its title and description as its opening event would carry them (read by the work pass): the review reads them as the PR's intent.
     if (kind === "pull_request.opened") await tx.query("update due set intent = true where repo = $1 and number = $2", [repo, p.number]);
   }
@@ -556,13 +611,17 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
 }
 
 /** The mandatory opening reviews this open head's tier names that the PR never had: a settings change adds them, and nothing else would queue them before the next push. */
-async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: string; number: number; head: string }): Promise<void> {
-  if (!entry) return;
+async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: string; number: number; head: string }): Promise<boolean> {
+  if (!entry) return false;
   const r = (await tx.query("select head, open, draft, fork, author, association, own, tier, tier_head, tier_config from prs where repo = $1 and number = $2", [at.repo, at.number])).rows[0];
-  const found = r && r.open === true && r.head === at.head && r.tier_head === at.head && r.tier_config === tierStamp(entry, rowAuthorKind(r)) ? tierOf(entry, text(r.tier)) : undefined;
-  if (!found || (r?.draft === true && !entry.drafts) || (r?.fork === true && entry.forks === "manual")) return;
+  if (!r) return false;
+  const found = r.open === true && r.head === at.head && r.tier_head === at.head && r.tier_config === tierStamp(entry, rowAuthorKind(r)) ? tierOf(entry, text(r.tier)) : undefined;
+  if (!found || !autoReviews(entry, { draft: r.draft === true, fork: r.fork === true })) return false;
+  // A settings change that names a retired review again (a `by_tier` edit is not in the tier's stamp, so the tick does not reclassify).
+  const restored = await restoreNamed(tx, entry, at, text(r.tier));
   const pr = { ...at, base: null, base_ref: "", draft: false, fork: false, author: "", association: "", own: false, open: true, merged: false };
   await queueRuns(tx, pr, (await owed(tx, found.cfg, pr, "open")).filter((o) => o.combo.mandatory), "auto");
+  return restored;
 }
 
 const TICK = "code-review.tick";
@@ -570,16 +629,16 @@ const TICK = "code-review.tick";
 export const retryAfterMs = (n: number): number => (n <= 1 ? 0 : Math.min(60, 5 * 2 ** (n - 2)) * 60_000);
 
 /**
- * One open PR, on the tick: an opening review it is owed is queued, and a mandatory review the gate waits on that failed or was not
- * posted is run again after its backoff, as `aiden review` would. A review that failed for a system reason never stays failed.
- * A post whose outcome never arrived is refused first, so it stops holding the gate; that combo alone is never re-run at its
- * head, while another reviewer that failed is retried. Whether it changed anything the status follows.
+ * One open PR, on the tick: an opening review it is owed is queued, and a mandatory review the gate waits on that failed, was not
+ * posted or was skipped is run again after its backoff, as `aiden review` would. A review that failed for a system reason never
+ * stays failed. A post whose outcome never arrived is refused first, so it stops holding the gate; that combo alone is never re-run
+ * at its head, while another reviewer that failed is retried. Whether it changed anything the status follows.
  */
 async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; head: string }): Promise<boolean> {
   const queued = async () => Number((await tx.query("select count(*)::int as n from runs where repo = $1 and number = $2 and status = 'queued'", [at.repo, at.number])).rows[0]?.n);
   const before = await queued();
   const expired = await expirePost(tx, at);
-  await queueOwedOpening(tx, entry, at);
+  const restored = await queueOwedOpening(tx, entry, at);
   const facts = await factsFor(tx, entry, at, at.head);
   const v = verdict(facts);
   const found = v.tier ? tierOf(entry, v.tier) : undefined;
@@ -592,21 +651,21 @@ async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; he
   )).rows.map((r) => `${r.moment}|${r.engine}|${r.model}|${r.effort}`));
   if (found && v.reasons.some((r) => r.code === "failed" || r.code === "not_posted" || r.code === "not_reviewed")) {
     const t = (await tx.query(
-      // The failures since the PR's last posted mandatory review: one that landed starts the backoff over.
+      // This head's failures and skips since its last posted mandatory review: one that landed starts the backoff over.
       `select count(*)::int as n, extract(epoch from now() - max(coalesce(ended_at, created_at))) * 1000 as age,
-         (select count(*)::int from runs a where a.repo = $1 and a.number = $2 and a.mandatory and a.kind <> 'oneoff' and (a.status = 'failed' or a.posted = 'refused')) as ever
-       from runs r where repo = $1 and number = $2 and mandatory and kind <> 'oneoff' and (status = 'failed' or posted = 'refused')
-         and created_at > coalesce((select max(created_at) from runs d where d.repo = r.repo and d.number = r.number and d.mandatory and d.kind <> 'oneoff' and d.status = 'done' and d.posted = 'posted'), '-infinity')`,
-      [at.repo, at.number],
+         (select count(*)::int from runs a where a.repo = $1 and a.number = $2 and a.head = $3 and a.mandatory and a.kind <> 'oneoff' and (a.status in ('failed', 'skipped') or a.posted = 'refused')) as ever
+       from runs r where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' and (status in ('failed', 'skipped') or posted = 'refused')
+         and created_at > coalesce((select max(created_at) from runs d where d.repo = r.repo and d.number = r.number and d.head = r.head and d.mandatory and d.kind <> 'oneoff' and d.status = 'done' and d.posted = 'posted'), '-infinity')`,
+      [at.repo, at.number, at.head],
     )).rows[0];
-    // The PR's failure count names the run, so a replayed tick queues nothing twice and each new failure gets a new attempt.
+    // This head's failure and skip count names the run, so a replayed tick queues nothing twice and each new failed or skipped attempt gets one.
     if (Number(t?.age ?? 0) >= retryAfterMs(Number(t?.n ?? 0))) {
       const retries = retriesOf(found.cfg, facts, at.head).filter((o) => !unconfirmed.has(`${o.moment}|${o.combo.engine}|${o.combo.model}|${o.combo.effort}`));
       const again = retries.length ? retries : unconfirmed.size ? [] : await rerunsOf(tx, found.cfg, at);
       if (again.length) await queueRuns(tx, at, again, `command:retry-${Number(t?.ever ?? 0)}`);
     }
   }
-  return expired > 0 || (await queued()) > before;
+  return restored || expired > 0 || (await queued()) > before;
 }
 
 /** Most effects one work pass returns (a subscriber reply holds 500; a heal adds up to 100 statuses). */

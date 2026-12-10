@@ -73,12 +73,14 @@ test("billedCall reserves and settles like ModelStep", async () => {
   const both = Promise.allSettled([race(a, "review#a"), race(b, "review#b")]);
   gate.resolve();
   const out = await both;
-  expect(calls).toBe(1);
-  expect(out.filter((o) => o.status === "rejected").map((o) => (o.status === "rejected" ? o.reason : undefined))).toEqual([expect.any(PolicyRefused)]);
+  // No lock orders the two (ADR 0032): one or both pass, and a refused one is refused by the limit.
+  expect(calls).toBeGreaterThanOrEqual(1);
+  for (const o of out) if (o.status === "rejected") expect(o.reason).toBeInstanceOf(PolicyRefused);
   // A rerun of the settled step replays its stored output and buys nothing.
   const done = out.findIndex((o) => o.status === "fulfilled");
+  const before = calls;
   expect(await billedCall(ref, done === 0 ? "review#a" : "review#b", { schema: Out, estimateUsd: 0.2, call: paid(0.2, () => calls++) }, deps(db.store))).toEqual({ say: "hi" });
-  expect(calls).toBe(1);
+  expect(calls).toBe(before);
 });
 
 test("task cap refuses past task_usd", async () => {
@@ -148,7 +150,8 @@ test("keyed reservation bills once", async () => {
   expect(await settledRows(db.store, f.ws)).toEqual([{ status: "settled", usd: 0.05, attempt_id: null }]);
   expect(await embed("embed:q:1")).toMatchObject({ fresh: false, status: "settled" });
   expect(provider).toBe(1);
-  // The keyed path and a model call race for the last room: exactly one gets through.
+  // The keyed path and a model call race for the last room. The cap is approximate (no lock, ADR 0032):
+  // at least one gets through, and the overshoot is at most the other's estimate.
   await db.store.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 0.75)", [f.ws]));
   let calls = 0;
   const gate = latch();
@@ -159,8 +162,17 @@ test("keyed reservation bills once", async () => {
   gate.resolve();
   const [k, m] = await both;
   const keyedWon = k?.status === "fulfilled" && "fresh" in k.value && k.value.fresh;
-  expect([keyedWon, m?.status === "fulfilled"].filter(Boolean)).toHaveLength(1);
-  expect(calls).toBe(keyedWon ? 0 : 1);
+  const through = [keyedWon, m?.status === "fulfilled"].filter(Boolean).length;
+  expect(through).toBeGreaterThanOrEqual(1);
+  expect(calls).toBe(m?.status === "fulfilled" ? 1 : 0);
+  const held = await db.store.pool.query<{ usd: number }>(
+    "select coalesce(sum(case when status = 'reserved' then reserved_usd when status = 'estimated' then 0 else cost_usd end), 0)::float8 usd from core.spend where workspace_id = $1",
+    [f.ws],
+  );
+  expect(held.rows[0]?.usd ?? 0).toBeLessThanOrEqual(limits.dayUsd + 0.15 + 1e-9);
+  // Once the race is over, the shared cap binds both paths.
+  expect(await keyed("embed:q:3", 0.15)).toMatchObject({ kind: "refused", code: "spend_limit" });
+  await expect(billedCall(ref, "model#2", { schema: Out, estimateUsd: 0.15, call: paid(0.15) }, deps(db.store, limits))).rejects.toMatchObject({ code: "spend_limit" });
 });
 
 test("the spend limit is one cap across workspaces", async () => {
@@ -713,6 +725,25 @@ test("retention keeps a write whose delivery is unknown", async () => {
   expect((await x.q("select state from core.writes where id = $1", [write.id]))[0]?.state).toBe("unknown");
   expect(await x.q("select 1 from core.attempts where id = $1", [write.attempt_id])).toHaveLength(1);
   expect(await x.tx((t) => x.core.writes.resolveUnknown(t.tx, t.ws, write.id, "failed", { user: x.ownerId }))).toEqual({ id: write.id });
+});
+
+test("retention drops a finished item's model outputs after 30 days and keeps the rest of its record to 62", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const x = w;
+  const tasks = [await x.task(a), await x.task(a)];
+  for (const t of tasks) await x.settled(t);
+  const items = (await x.q("select id, task_id from core.work_items where task_id = any($1) order by task_id", [tasks])).map((r) => ({ id: String(r.id), task: String(r.task_id) }));
+  const [old, recent] = [items.find((i) => i.task === tasks[0])?.id ?? "", items.find((i) => i.task === tasks[1])?.id ?? ""];
+  for (const id of [old, recent]) await x.q("insert into core.model_outputs (workspace_id, work_item, step, output) values ($1, $2, 'm', '{}')", [x.ws, id]);
+  await x.q("update core.work_items set ended_at = now() - interval '40 days', state = 'done' where id = $1", [old]);
+  await x.q("update core.work_items set ended_at = now() - interval '20 days', state = 'done' where id = $1", [recent]);
+  const s = startScheduler(x.core.store, { engine: x.core.engine, now: () => new Date(), attests: () => false });
+  await s.retention();
+  await s.close();
+  expect((await x.q("select work_item from core.model_outputs where work_item = any($1)", [[old, recent]])).map((r) => r.work_item)).toEqual([recent]);
+  // The item and its attempts stay until the record's own window.
+  expect(await x.q("select 1 from core.attempts where work_item = $1", [old])).not.toHaveLength(0);
 });
 
 test("an own-task close waits while newer input is owed", async () => {

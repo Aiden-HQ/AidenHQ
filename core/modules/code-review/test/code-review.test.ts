@@ -605,6 +605,25 @@ test("aiden review from someone with write access runs the head's mandatory revi
   expect((await gate(h, A)).ok.reasons.map((r) => r.code)).not.toContain("failed");
 });
 
+test("the fleet's App bot can say aiden review, and only that exact command", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [first] = await deliver(h, event("pull_request.opened", A));
+  await finishCheck(h, first!.markers[0]!.replace("review:", ""), {}, { verdict: "fail" });
+  const bot = (text: string, over: Record<string, unknown> = {}) => comment(text, { author: "aidenhq-alpha[bot]", author_kind: "agent", app_bot: true, ...over });
+  // A bot's chatter, a longer command and a question ask for nothing.
+  expect(await deliver(h, bot("please look again"))).toEqual([]);
+  expect(await deliver(h, bot("aiden review stop"))).toEqual([]);
+  expect(await deliver(h, bot("aiden why is this wrong?"))).toEqual([]);
+  // Only the install's App bot is trusted: another bot's same words are not.
+  expect(await deliver(h, bot("aiden review", { author: "other-app[bot]", app_bot: false }))).toEqual([]);
+  // The App bot's command queues the failed head's review again.
+  const again = await deliver(h, bot("aiden review"));
+  expect(again).toHaveLength(1);
+  const run = again.find((e) => e.markers[0] !== first!.markers[0])!.markers[0]!.replace("review:", "");
+  await finish(h, run, []);
+  expect((await gate(h, A)).ok).toMatchObject({ verdict: "pass" });
+});
+
 const runIds = async (x: HostWorld, head: string) => (await rows(x, `select id from ${T}.runs where number = 7 and head = '${head}' order by created_at, id`)).map((r) => String(r.id));
 const started = async (x: HostWorld) => (await newRuns(x)).map((e) => e.markers[0]!.replace("review:", ""));
 /** The runs a tick started: it may still be laying one's check when it returns, so this waits for at least one. */
@@ -680,6 +699,39 @@ test("a mandatory review that failed runs again by itself: at once, then after a
   await finish(h, third!, []);
   expect((await gate(h, B)).ok).toMatchObject({ verdict: "pass" });
   expect(await runIds(h, B)).toHaveLength(4);
+});
+
+test("the tick retries an opening review a newer head skipped: the gate no longer waits for a comment", async () => {
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_push: [] } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  // The opening review at A posts; B owes no push review, so its opening review is the one a newer head can skip.
+  const [open] = (await deliver(h, event("pull_request.opened", A))).map((e) => e.markers[0]!.replace("review:", ""));
+  await finish(h, open!, []);
+  expect(await deliver(h, event("pull_request.synchronize", B))).toEqual([]);
+  // Aiden review at B starts an opening retry; a push to C supersedes it before it finishes.
+  const [retry] = (await deliver(h, comment("aiden review"))).map((e) => e.markers[0]!.replace("review:", ""));
+  expect(retry).toBeDefined();
+  await deliver(h, event("pull_request.synchronize", C));
+  expect(await rows(h, `select status, why from ${T}.runs where head = '${B}' and moment = 'open'`)).toEqual([{ status: "skipped", why: "superseded: a newer head is being reviewed" }]);
+  // The head comes back to B, where only the skipped opening review stands: the gate waits on not_reviewed.
+  expect(await deliver(h, event("pull_request.synchronize", B))).toEqual([]);
+  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["not_reviewed"]);
+  // The tick queues the opening review again by itself rather than leaving it for a comment.
+  await tick(h);
+  const [healed] = await startedSome(h);
+  expect((await rows(h, `select moment, head, kind from ${T}.runs where id = '${healed}'`))[0]).toEqual({ moment: "open", head: B, kind: "command" });
+  await finish(h, healed!, []);
+  expect((await gate(h, B)).ok).toMatchObject({ verdict: "pass" });
+  // A later ask at this head is superseded too: the retry key a healed run spent must not hide the new skip.
+  expect((await deliver(h, comment("aiden review"))).length).toBeGreaterThan(0);
+  await deliver(h, event("pull_request.synchronize", C));
+  expect(await deliver(h, event("pull_request.synchronize", B))).toEqual([]);
+  expect((await gate(h, B)).ok.reasons.some((r) => r.code === "not_reviewed")).toBe(true);
+  await tick(h);
+  const again = await startedSome(h);
+  expect(again.length).toBeGreaterThan(0);
+  expect(again).not.toContain(healed);
+  for (const run of again) await finish(h, run, []);
+  expect((await gate(h, B)).ok).toMatchObject({ verdict: "pass" });
 });
 
 test("a skipped opening retry after a failed opening review runs again at the new head by itself", async () => {

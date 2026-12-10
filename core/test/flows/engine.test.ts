@@ -1,14 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { loadConfig } from "../../src/config/index.ts";
-import { handler, startEngine, waitName, type Handler } from "../../src/engine/index.ts";
+import { cleanupLag, engineUpkeep, handler, startEngine, waitName, type Handler } from "../../src/engine/index.ts";
 import { migrate, openStore, type Store } from "../../src/store/index.ts";
 import { emptyDb, migrationsDir, withDb } from "../harness.ts";
 import { until } from "../until.ts";
 
-const VENDOR_SHA256 = "9119e6ae8cee54e3aca5d98bb3279bded79e44cc82d02fdff83bbc95d6c7d0dc";
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
@@ -40,10 +37,10 @@ test("wait names keep their stored bytes", () => {
 });
 
 test("migration matches Absurd 0.5.1", async () => {
-  expect(createHash("sha256").update(readFileSync(new URL("0004_engine_vendor.sql", migrationsDir))).digest("hex")).toBe(VENDOR_SHA256);
   const d = await emptyDb();
   cleanups.push(() => d.drop());
   await migrate(d.store, migrationsDir);
+  expect((await d.store.pool.query("select absurd.get_schema_version() as v")).rows).toEqual([{ v: "0.5.1" }]);
   const app = openStore(loadConfig({ DATABASE_URL: d.url }));
   cleanups.push(() => app.close());
   const engine = await engineOn(app, { noop: handler({ contract: 1, input: z.object({}), run: async () => "ok" }) });
@@ -154,4 +151,21 @@ test("a rollback to an earlier contract gets a fresh run, never the completed on
   expect(ran).toEqual(["job:r", "job:r"]);
   expect(moved.map(([old]) => old)).toEqual([a, b]);
   expect(new Set(moved.map(([, s]) => s)).size).toBe(2);
+});
+
+test("cleanup removes finished runs past the TTL, in batches sized above what arrives, and reports how far behind it is", async () => {
+  const d = await db();
+  expect((await d.owner.pool.query("select cleanup_limit from absurd.queues where queue_name = 'runs'")).rows).toEqual([{ cleanup_limit: 10000 }]);
+  const engine = await engineOn(d.store, { noop: handler({ contract: 1, input: z.object({}), run: async () => "ok" }) });
+  const ids = await d.store.tx(async (tx) => [await engine.spawn(tx, spec("noop", "noop:old")), await engine.spawn(tx, spec("noop", "noop:new"))]);
+  await until("both complete", async () => (await Promise.all(ids.map((i) => taskState(d.store, i)))).every((s) => s === "completed"));
+  expect(await cleanupLag(d.store)).toBe(0);
+  const old = ids[0];
+  await d.owner.pool.query("update absurd.r_runs r set completed_at = now() - interval '20 days' from absurd.t_runs t where t.task_id = $1 and r.run_id = t.last_attempt_run", [old]);
+  // 20 days finished against a 14-day TTL: six days overdue.
+  expect(Math.round((await cleanupLag(d.store)) / 86400)).toBe(6);
+  await engineUpkeep(d.store);
+  expect(await taskState(d.store, ids[0] ?? "")).toBeUndefined();
+  expect(await taskState(d.store, ids[1] ?? "")).toBe("completed");
+  expect(await cleanupLag(d.store)).toBe(0);
 });

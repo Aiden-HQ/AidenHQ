@@ -148,6 +148,70 @@ test("two tasks' runs never read the same item; a retry on the same task takes i
   expect((await tool(h, "intake_items", {}, { ...a, attempt: "run-a-retry", fence: 2 })).ok).toMatchObject({ items: [expect.objectContaining({ item: "slack:c1" })] });
 }, 60_000);
 
+test("a later top-level ask in the same Slack DM is offered its open task, and noting on it attaches the new message", async () => {
+  h = await fresh();
+  const dm = (ts: string, over: Record<string, unknown> = {}) => logged("slack", "message", { resource: "D12", id: `D12:${ts}`, author: "U_DANA", author_name: "Dana", text: "Can you sign this off?", ...over });
+  await batch(h, [dm("1796229458.000100")]);
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:D12:1796229458.000100", outcome: "owner", task: 31 }] })).ok).toMatchObject({ decided: 1 });
+  // The same person's later top-level DM message is offered the open task; a different person's ask in the group DM is not.
+  const later = dm("1796305163.000200");
+  const other = dm("1796305164.000300", { author: "U_LEE", author_name: "Lee" });
+  expect((await batch(h, [later, other])).filter((e) => e.kind === "create_task")).toEqual([]);
+  const read = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  const open = new Map(read.items.map((i) => [String(i.item), i.open_task]));
+  expect(open).toEqual(new Map([
+    ["slack:D12:1796305163.000200", "31"],
+    ["slack:D12:1796305164.000300", undefined],
+  ]));
+  // The agent's same-ask call notes the new message on that task: a marker for its own conversation, still one task.
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:D12:1796305163.000200", outcome: "note", task: 31 }, { item: "slack:D12:1796305164.000300", outcome: "nothing" }] })).ok).toMatchObject({ decided: 2 });
+  expect(await sql(h, "select conv, task, author, open from intake.markers where task = '31' order by conv")).toEqual([
+    { conv: "slack:D12:1796229458.000100", task: "31", author: "U_DANA", open: true },
+    { conv: "slack:D12:1796305163.000200", task: "31", author: "U_DANA", open: true },
+  ]);
+  // A day-zero channel item may arrive without a thread; it is still its own conversation, not the channel's open task.
+  await sql(h, "insert into intake.markers (conv, task, author) values ('slack:C12:1796229000.000100', '32', 'U_DANA')");
+  await seedItem(h, "slack:C12:1796305166.000500", { connection: "slack", resource: "C12", id: "C12:1796305166.000500", kind: "message", author: "U_DANA", at: T0, data: { day0: "ask" } }, "slack:C12:1796305166.000500");
+  const day0 = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  expect(day0.items.find((i) => i.item === "slack:C12:1796305166.000500")?.open_task).toBeUndefined();
+  // A reaction carries no thread and no sender; it is not a DM message and must not pick up a message task.
+  await sql(h, "insert into intake.markers (conv, task) values ('slack:C12:1796000000.000100', '33')");
+  const reaction = "slack:C12:1796000001.000100:reaction_added:1701000000";
+  await seedItem(h, reaction, { connection: "slack", resource: "C12", id: "C12:1796000001.000100:reaction_added:1701000000", kind: "reaction_added", author: "U_OWNER", at: T0 }, "slack:pin:C12:1796000001.000100");
+  const pins = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  expect(pins.items.find((i) => i.item === reaction)?.open_task).toBeUndefined();
+}, 60_000);
+
+test("a route rule does not file a duplicate when the later DM message already has the DM's open task", async () => {
+  h = await fresh();
+  await sql(h, "insert into intake.rules (origin, match, action, key, source) values ('owner', $1, 'route:owner', $2, $3)", [
+    JSON.stringify({ connection: "slack", author: ["U_DANA"] }),
+    "slack|author|U_DANA",
+    "page:slack|author|U_DANA",
+  ]);
+  const dm = (ts: string, over: Record<string, unknown> = {}) => logged("slack", "message", { resource: "D12", id: `D12:${ts}`, author: "U_DANA", author_name: "Dana", text: "Can you sign this off?", ...over });
+  await batch(h, [dm("1796229458.000100")]);
+  const first = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  expect(first.items).toMatchObject([{ item: "route:slack:D12:1796229458.000100", code_decided: expect.objectContaining({ action: "route" }) }]);
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "route:slack:D12:1796229458.000100", outcome: "owner", task: 31 }] })).ok).toMatchObject({ decided: 1 });
+  // The rule routes the same person's later top-level DM message too, but the DM already has an open task: the item is
+  // judged with `open_task` instead of being told to file a duplicate. A DM without one still carries its route hint.
+  const later = dm("1796305163.000200");
+  const elsewhere = dm("1796305170.000400", { resource: "D13", id: "D13:1796305170.000400" });
+  expect((await batch(h, [later, elsewhere])).filter((e) => e.kind === "create_task")).toEqual([]);
+  const read = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  const byItem = new Map(read.items.map((i) => [String(i.item), i]));
+  expect(byItem.get("route:slack:D12:1796305163.000200")).toMatchObject({ open_task: "31" });
+  expect(byItem.get("route:slack:D12:1796305163.000200")?.code_decided).toBeUndefined();
+  expect(byItem.get("route:slack:D13:1796305170.000400")).toMatchObject({ code_decided: expect.objectContaining({ action: "route" }) });
+  // Noting the repeated ask on the open task attaches the new message to that one task.
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "route:slack:D12:1796305163.000200", outcome: "note", task: 31 }, { item: "route:slack:D13:1796305170.000400", outcome: "owner", task: 32 }] })).ok).toMatchObject({ decided: 2 });
+  expect(await sql(h, "select conv, task, open from intake.markers where task = '31' order by conv")).toEqual([
+    { conv: "slack:D12:1796229458.000100", task: "31", open: true },
+    { conv: "slack:D12:1796305163.000200", task: "31", open: true },
+  ]);
+}, 60_000);
+
 test("an owner-authority run acts only on items whose event carried the owner's authority", async () => {
   h = await fresh();
   await sql(h, "insert into intake.day0 (connection, first) values ('google_workspace', now())");

@@ -71,7 +71,7 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
   const base = Number((await pool.query("select coalesce(max(position), 0) as p from events.log")).rows[0]?.p);
   bases.set(world, base);
   // Every table of the kernel (`core`, the engine's `absurd`) and of each module and source (`mod_*`, `src_*`), but the event log
-  // (rewound to its boot position) and its heads (positions only grow, so no consumer's cursor is ever ahead of a new event).
+  // (rewound to its boot position, with its receipts) and its heads (positions only grow, so no consumer's cursor is ever ahead of a new event).
   // Stored generated columns are computed again on insert, so they are left out.
   const { rows } = await pool.query(`select format('%I.%I', n.nspname, c.relname) as t, string_agg(quote_ident(a.attname), ', ' order by a.attnum) as cols
     from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
@@ -90,24 +90,36 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
     seqs.push({ name: String(q.s), last: String(v?.last_value), called: Boolean(v?.is_called) });
   }
   // Rows are replaced with the foreign keys and triggers switched off (a restore is not a write the system would see), by row
-  // deletes in one transaction, never truncate: a worker still finishing the last test's write must not deadlock on a table lock.
-  const put = async () => {
+  // deletes in one transaction, never truncate. A kernel loop can still be writing as the restore starts (an attempt locks its
+  // task, then updates its attempt row: the opposite order to the restore's), so the restore first takes every table it
+  // writes at once, NOWAIT: it never waits while holding a lock, so it can never be half of a deadlock. A writer in
+  // flight makes the lock fail; the restore lets go, and tries again once it has finished.
+  const locked = `lock table ${[...tables.map((x) => x.t), "events.log", "events.keys"].join(", ")} in exclusive mode nowait`;
+  const put = async (): Promise<boolean> => {
     const c = await pool.connect();
     try {
       await c.query("begin");
+      await c.query(locked);
       await c.query("set local session_replication_role = replica");
       await c.query(tables.map((x, i) => `delete from ${x.t};\ninsert into ${x.t} (${x.cols}) overriding system value select ${x.cols} from ${schema}.t${i}`).join(";\n"));
       await c.query(seqs.map((q) => `select setval('${q.name}', ${q.last}, ${q.called})`).join(";\n"));
-      await c.query("delete from events.log where position > $1", [base]);
+      // The receipts of the rewound events go with them, so the next test may announce the same items again.
+      await c.query(
+        `with gone as (delete from events.log where position > $1 returning workspace_id, source, source_id)
+         delete from events.keys k using gone g where k.workspace_id = g.workspace_id and k.source = g.source and k.source_id = g.source_id`,
+        [base],
+      );
       await c.query("commit");
+      return true;
     } catch (err) {
       await c.query("rollback").catch(() => undefined);
+      if (err instanceof Error && "code" in err && err.code === "55P03") return false;
       throw err;
     } finally {
       c.release();
     }
   };
-  const restore = put;
+  const restore = async () => void (await until("the restore's table locks", async () => (await put()) || undefined, 30_000));
   return { key, world, restore };
 }
 

@@ -16,6 +16,11 @@ test("ci-required posts nothing for a cancelled run", () => {
   assert.match(workflow.jobs["ci-required"]!.if!, /^\$\{\{\s*!cancelled\(\)\s*\}\}$/);
 });
 
+test("a PR's title or body edit starts no CI run: an all-skipped newest run would shadow ci-required and leave a green head BLOCKED", () => {
+  const { on } = parse(read(".github/workflows/ci.yml")) as { on: { pull_request: { types: string[] } } };
+  assert.deepEqual(on.pull_request.types, ["opened", "synchronize", "reopened"]);
+});
+
 test("ci-required's gate fails a failed suite and passes skipped ones", () => {
   const run = workflow.jobs["ci-required"]!.steps!.find((step) => step.run?.includes(".policy.result"))!.run!;
   const results = (over: Record<string, { result: string }>) => ({

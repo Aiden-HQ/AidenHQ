@@ -703,12 +703,38 @@ test("a PR everything passes on that the branch rules still need a review for sa
   const needs = mergeState({ merge: "BLOCKED" });
   Object.assign(needs.data.repository.pullRequest, { reviewDecision: "REVIEW_REQUIRED" });
   w.vendor.state.answer = () => ({ status: 200, body: needs });
-  // Past the settling time after its last check, so a BLOCKED with no review rule would be a branch rule's refusal; here the review is the reason.
+  // The review rule is the reason, whatever merge state GitHub reads (BLOCKED here, UNKNOWN below while it recomputes).
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", approval: true, why: expect.stringContaining("approving review") } } });
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused" });
   expect(sent(w)).toHaveLength(0);
   w.vendor.state.answer = () => ({ status: 200, body: mergeState() });
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge" } } });
+}, 60_000);
+
+test("GitHub's BLOCKED or UNKNOWN on a head every gate passes is a wait that clears by itself, never a failure, and nothing is sent", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  // A merge state read stale while GitHub recomputes it after the base moved: `settling`, which Ship reads again on a short backoff.
+  // No merge is sent on it: where the App isn't installed the owner's sign-in sends a merge, and an admin may bypass a required check
+  // no rollup shows yet.
+  for (const merge of ["BLOCKED", "UNKNOWN"]) {
+    const before = w.vendor.seen.length;
+    w.vendor.state.answer = (r) => filesAnswer(r) ?? (path(r) === "/graphql" ? { status: 200, body: mergeState({ merge }) } : { status: 200, body: { merged: true, sha: "c".repeat(40) } });
+    expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", settling: true, why: expect.stringContaining(merge) } } });
+    expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("wait:") });
+    expect(w.vendor.seen.slice(before).filter((r) => r.method === "PUT")).toEqual([]);
+  }
+  // Once GitHub reads CLEAN the same head merges, bound to it.
+  w.vendor.state.answer = (r) => filesAnswer(r) ?? (path(r) === "/graphql" ? { status: 200, body: mergeState() } : { status: 200, body: { merged: true, sha: "c".repeat(40) } });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok", result: { merged: true } });
+  // A review rule is never guessed past while GitHub has not worked its state out.
+  const needs = mergeState({ merge: "UNKNOWN" });
+  Object.assign(needs.data.repository.pullRequest, { reviewDecision: "REVIEW_REQUIRED" });
+  w.vendor.state.answer = () => ({ status: 200, body: needs });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", approval: true } } });
+  // A conflict GitHub reports is still the repair's, never a merge ask.
+  w.vendor.state.answer = () => ({ status: 200, body: mergeState({ merge: "DIRTY" }) });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "fail", why: expect.stringContaining("conflicts") } } });
 }, 60_000);
 
 test("an App approval left on an earlier commit holds the merge verdict and pr_merge until it is dismissed", async () => {
@@ -1080,6 +1106,20 @@ test("pr_state says a writer approved even past the first page of opinions, and 
   // Without any approval on any page, it is not approved.
   g.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState() } : { status: 404 });
   expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ result: { approved: false, open_threads: [] } });
+});
+
+test("pr_facts reads a pull request over REST and keeps a merged PR's merge parent", async () => {
+  g = await world("nocr", { publish: {} });
+  const w = g;
+  const merge = "c".repeat(40), parent = "b".repeat(40);
+  w.vendor.state.answer = (r) => {
+    if (path(r) === "/repos/acme/api/pulls/7") return { status: 200, body: { state: "open", merged: false, head: { sha: HEAD }, base: { ref: "main" } } };
+    if (path(r) === "/repos/acme/api/pulls/8") return { status: 200, body: { state: "closed", merged: true, commits: 2, merge_commit_sha: merge, head: { sha: HEAD }, base: { ref: "main" } } };
+    if (path(r) === `/repos/acme/api/commits/${merge}`) return { status: 200, body: { parents: [{ sha: parent }] } };
+    return { status: 404 };
+  };
+  expect(await w.call("pr_facts", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { state: "OPEN", head: HEAD, base_ref: "main", merged: false, merge_parent: null } });
+  expect(await w.call("pr_facts", { repo: "acme/api", number: 8 })).toMatchObject({ kind: "ok", result: { state: "CLOSED", merged: true, merge_parent: parent } });
 });
 
 test("a head's check contexts are read past the first hundred, so a re-run's newest run decides the merge", async () => {

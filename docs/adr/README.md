@@ -37,3 +37,5 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0028](0028-core-release-channel.md) Core releases follow one channel file on the distro's main
 - [0029](0029-secrets-in-postgres.md) Secrets live in Postgres, sealed under one master key
 - [0030](0030-advisor-is-ergo.md) The OpenRouter advisor is Ergo 1.0 at medium effort
+- [0031](0031-core-migrations-baseline.md) The core migrations squash into one baseline before public installs
+- [0032](0032-spend-limits-in-process-total.md) The spend limits read an in-process running total

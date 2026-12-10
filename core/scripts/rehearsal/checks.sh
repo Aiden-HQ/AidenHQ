@@ -5,6 +5,7 @@
 #   checks.sh after-reboot        after `reboot`: the same, and the kernel reopened by itself
 #   checks.sh <stage>             one stage: core | apps | adapters | gvisor | codex (run codex at the reopen, beside the scenario)
 #   checks.sh library <marker>    after an agent made a `library_change` whose skill text carries <marker> (see the stage's own header)
+#   checks.sh restore-before|restore-after   an app box running before a restore is running after it (see the restore stage)
 # Env: REHEARSAL_USER (the legacy service user, default: the owner of /home/*/aidenhq), REHEARSAL_APPS (apps the dry run listed as
 # carried, default "roadmap-keeper velocity"), REHEARSAL_COMPUTER_IMAGE (default: the computer image the release manifest names).
 set -uo pipefail
@@ -15,6 +16,7 @@ NFT="${REHEARSAL_NFT:-/root/nft-rehearsal.sh}"; [ -r "$NFT" ] || NFT="$here/nft-
 bash "$NFT" locked || { echo "FAIL egress is not LOCKED (after a reboot: rehearsal-egress.service did not load)"; exit 1; }
 pass() { echo "PASS $*"; }; bad() { echo "FAIL $*"; fail=1; }; info() { echo "INFO $*"; }
 U="${REHEARSAL_USER:-$(ls -d /home/*/aidenhq 2>/dev/null | head -1 | cut -d/ -f3)}"; [ -n "$U" ] || { echo "FAIL no /home/<user>/aidenhq: set REHEARSAL_USER"; exit 1; }
+RESTORE_BOXES="${REHEARSAL_RESTORE_BOXES:-/srv/rehearsal/restore-app-boxes.ids}"
 # ugit <repo> <args>: git as the repository's owner (root is refused a checkout the service user owns: "dubious ownership").
 ugit() { local d="$1"; shift; runuser -u "$U" -- git -C "$d" "$@" 2>&1; }
 UCTL=(runuser -u "$U" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$U")" systemctl --user)
@@ -168,6 +170,39 @@ apps() {
   done
 }
 
+# A restore stops every launcher box (`aidenhq.sandbox`), the app boxes among them, while it replaces the database; only the apps
+# start again. Proving that needs the boxes from both sides of the restore, so this is two stages:
+#   checks.sh restore-before            record the app boxes running now (at least one: nothing else proves the restore)
+#   aidenhq-updater restore-dump        (or: aidenhq-updater restore <folder>)
+#   checks.sh restore-after             every recorded box runs again
+# The record holds the boxes' own container ids: a started box keeps its id, a redeployed one does not, so the same id running
+# afterwards also proves the app was not redeployed.
+restore_apps_before() {
+  local boxes
+  boxes="$(docker ps -q --no-trunc --filter label=aidenhq.kind=app)" || { bad "docker ps failed: the app boxes could not be listed"; return; }
+  [ -n "$boxes" ] || { bad "no app box is running: a restore has nothing to prove"; return; }
+  mkdir -p "$(dirname "$RESTORE_BOXES")" && printf '%s\n' $boxes >"$RESTORE_BOXES" || { bad "could not write $RESTORE_BOXES"; return; }
+  pass "recorded $(printf '%s\n' $boxes | wc -l) running app box(es) before the restore ($RESTORE_BOXES)"
+}
+
+restore_apps_after() {
+  local id state n=0 down=""
+  [ -s "$RESTORE_BOXES" ] || { bad "no $RESTORE_BOXES: run 'checks.sh restore-before' before the restore"; return; }
+  while read -r id; do
+    [ -n "$id" ] || continue
+    n=$((n + 1))
+    state="$(docker inspect -f '{{.State.Status}}' "$id" 2>/dev/null)" || state=missing
+    [ "$state" = running ] || down="$down ${id:0:12}=$state"
+  done <"$RESTORE_BOXES"
+  [ "$n" -gt 0 ] || { bad "$RESTORE_BOXES holds no app box: nothing was recorded"; return; }
+  if [ -z "$down" ]; then
+    pass "all $n app box(es) recorded before the restore run again, in the same containers (no redeploy)"
+    rm -f "$RESTORE_BOXES"
+  else
+    bad "app boxes recorded before the restore are not running after it:$down (stopped, gone, or redeployed to a new container)"
+  fi
+}
+
 # The foreign runtimes' folders under the new adapters. Offline, so only what a session folder can show: the container is up and
 # healthy (its image build already proved the library loads), it holds the session's files open (TDLib's and whatsmeow's databases,
 # not a fresh empty one), it logged no halt or key error since it started, and the core knows the account.
@@ -285,7 +320,9 @@ case "$STAGE" in
   after-good|after-reboot) core; apps; adapters; [ "$STAGE" = after-good ] && gvisor; [ "$STAGE" = after-reboot ] && info "uptime: $(uptime -p)" ;;
   core|apps|adapters|gvisor|codex) "$STAGE" ;;
   library) library "${2:-}" ;;
-  *) echo "usage: checks.sh after-good|after-reboot|core|apps|adapters|gvisor|codex|library <marker>" >&2; exit 2 ;;
+  restore-before) restore_apps_before ;;
+  restore-after) restore_apps_after ;;
+  *) echo "usage: checks.sh after-good|after-reboot|core|apps|adapters|gvisor|codex|restore-before|restore-after|library <marker>" >&2; exit 2 ;;
 esac
 [ ! -s "$ERRF" ] || { cat "$ERRF"; fail=1; }
 [ "$fail" = 0 ] && echo "checks: all PASS" || echo "checks: FAIL above"

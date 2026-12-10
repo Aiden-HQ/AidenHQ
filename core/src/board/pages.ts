@@ -23,7 +23,7 @@ const MAP_KEY = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 
 type SecretMapDecl = { secret: string; keys_from: string; fields: z.infer<typeof SecretMaps>["maps"][number]["fields"] };
 /** One declared page, from its module's validated manifest; `connection` is one of that module's own connections. */
-export type PageDecl = { id: string; title: string; icon: string; order: number; module: string; connection: string; view: string; tools: string[]; settings?: string[]; secret_maps?: SecretMapDecl[] };
+export type PageDecl = { id: string; title: string; icon: string; order: number; module: string; connection: string; view: string; tools: string[]; settings?: string[]; secret_maps?: SecretMapDecl[]; static?: boolean };
 
 /**
  * The pages the given modules declare (the manifest schema already holds each entry to its shape and its module's own
@@ -33,7 +33,7 @@ export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "man
   const out: PageDecl[] = [];
   // In name order, so of two modules declaring one page id the same one keeps it on every read.
   for (const m of [...modules].sort((a, b) => a.name.localeCompare(b.name))) {
-    for (const [id, { view, settings, secret_maps, ...rest }] of Object.entries(m.manifest.pages ?? {})) {
+    for (const [id, { view, settings, secret_maps, static: fixed, ...rest }] of Object.entries(m.manifest.pages ?? {})) {
       // The Board draws `apps` itself on the apps platform's tools: no other module serves that id.
       if (id === NATIVE_APPS_PAGE && m.name !== "apps-platform") {
         console.error(`board: module ${m.name}'s page ${id} is left out: the Apps page is the apps platform's`);
@@ -43,7 +43,7 @@ export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "man
         console.error(`board: module ${m.name}'s page ${id} is left out: module ${out.find((p) => p.id === id)?.module ?? "?"} already has a page by that id`);
         continue;
       }
-      out.push({ id, module: m.name, view: view ?? `ui://${m.name}/page`, ...rest, ...(settings ? { settings } : {}), ...(secret_maps ? { secret_maps } : {}) });
+      out.push({ id, module: m.name, view: view ?? `ui://${m.name}/page`, ...rest, ...(settings ? { settings } : {}), ...(secret_maps ? { secret_maps } : {}), ...(fixed ? { static: true } : {}) });
     }
   }
   return out.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
@@ -53,6 +53,8 @@ export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "man
  * read path for its read tools (`readOwner`) and `registerOpNamespace`. */
 export type PagesPort = {
   pages(ws: WorkspaceId): PageDecl[];
+  /** The loaded module's build digest: a static page's kept frame is for that build. */
+  digestOf?(module: string): string | undefined;
   invoke(module: string, op: string, input: unknown, deadlineMs: number): Promise<InvokeResult>;
   read(connection: string, tool: string, args: unknown): Promise<ToolResult>;
   registerOpNamespace?(prefix: string, schema: z.ZodType): void;
@@ -124,6 +126,8 @@ const answer = (value: unknown) => {
 export function pageRoutes(d: PagesDeps): AnyRoute[] {
   d.pages.registerOpNamespace?.("page", z.string().regex(PAGE_ID));
   const frameMs = d.frameMs ?? 10_000;
+  // The frames of static pages by module build (bounded: a build that moved on is never asked for again).
+  const frames = new Map<string, string>();
   const pageOf = (ws: WorkspaceId, id: string) => d.pages.pages(ws).find((p) => p.id === id);
 
   // The host returns a timeout at the deadline; this one holds even if it doesn't, so a hung module never holds a request.
@@ -149,10 +153,20 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
       const err = (status: number, r: Refusal) => Response.json({ code: r.code, why: r.why }, { status, headers: { "cache-control": "no-store" } });
       const page = pageOf(ctx.ws, ctx.params.id ?? "");
       if (!page) return err(404, refuse("not_found", "no such page"));
-      const r = await invoke(page.module, `page:${page.id}`, {}, frameMs);
-      if (!("ok" in r)) return err(r.error === "timeout" ? 504 : 502, failed(r));
-      const html = viewHtml(page, r.value);
-      if (html === undefined) return err(502, refuse("page_failed", `${page.module} didn't serve ${page.view} as ${VIEW_MIME}`));
+      // A page that declares itself static is asked of its module once per build of the module (its data arrives through its tools).
+      const digest = page.static ? d.pages.digestOf?.(page.module) : undefined;
+      const key = digest === undefined ? undefined : `${page.module}\0${digest}\0${page.id}\0${page.view}`;
+      let html = key === undefined ? undefined : frames.get(key);
+      if (html === undefined) {
+        const r = await invoke(page.module, `page:${page.id}`, {}, frameMs);
+        if (!("ok" in r)) return err(r.error === "timeout" ? 504 : 502, failed(r));
+        html = viewHtml(page, r.value);
+        if (html === undefined) return err(502, refuse("page_failed", `${page.module} didn't serve ${page.view} as ${VIEW_MIME}`));
+        if (key !== undefined) {
+          frames.set(key, html);
+          for (const k of frames.keys()) if (frames.size > 64) frames.delete(k);
+        }
+      }
       return new Response(html, {
         headers: { "content-security-policy": FRAME_CSP, "x-frame-options": "SAMEORIGIN", "cache-control": "private, no-store", "content-type": FRAME_TYPE },
       });

@@ -105,9 +105,16 @@ export async function recordReview(tx: Tx, run: string, review: unknown, o: { cl
   return { filed, fixed: closed.rowCount };
 }
 
-/** A run that could not finish (past its retries), with the reason the rubric shows. One already settled (a newer head superseded it) stays as it is. */
-export async function failRun(tx: Tx, run: string, why: string): Promise<void> {
-  await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running')", [run, why.slice(0, 500)]);
+/** A run that could not finish (past its retries), with the reason the rubric shows. One already settled (a newer head superseded it)
+ *  stays as it is; `claimed` names the attempt's `created_at`, so a starter fails only the attempt it claimed, never one re-queued since. */
+export async function failRun(tx: Tx, run: string, why: string, claimed?: string): Promise<void> {
+  const said = why.slice(0, 500);
+  await tx.query(
+    claimed === undefined
+      ? "update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running')"
+      : "update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') = $3",
+    claimed === undefined ? [run, said] : [run, said, claimed],
+  );
 }
 
 /**

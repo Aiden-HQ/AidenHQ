@@ -42,6 +42,8 @@ function fakeHost(pages: PageDecl[]) {
   const host = {
     pages,
     calls,
+    // The loaded module's build digest, by module.
+    digests: {} as Record<string, string>,
     ops,
     serve: async (_module: string, op: string, _input: unknown): Promise<InvokeResult> => {
       const id = op.startsWith("page:") ? op.slice(5) : undefined;
@@ -51,6 +53,7 @@ function fakeHost(pages: PageDecl[]) {
   };
   const port: PagesPort = {
     pages: () => host.pages,
+    digestOf: (module) => host.digests[module],
     invoke: (module, op, input) => (calls.push({ module, op, input }), host.serve(module, op, input)),
     // The host's read path, scripted by the same `serve` (a test page's module and connection share a name).
     async read(connection, tool, input) {
@@ -154,6 +157,26 @@ test("frame CSP is exact", async () => {
   expect(wrong.status).toBe(502);
   expect(wrong.headers.get("content-security-policy")).not.toBe(CSP);
   expect(await wrong.text()).not.toContain(HTML);
+});
+
+test("a static page's frame is asked of its module once per build of the module; any other page is asked every time", async () => {
+  const b = await setup();
+  b.host.pages = [KIT, page("fixed", { static: true })];
+  b.host.digests = { fixed: "build-1", kit: "build-1" };
+  const frames = (id: string) => b.host.calls.filter((c) => c.op === `page:${id}`).length;
+  for (let i = 0; i < 3; i++) expect((await b.get("/api/pages/fixed/frame")).status).toBe(200);
+  expect(frames("fixed")).toBe(1);
+  for (let i = 0; i < 2; i++) await b.get("/api/pages/kit/frame");
+  expect(frames("kit")).toBe(2);
+  // The module's code changed: its page is asked for again, once.
+  b.host.digests = { fixed: "build-2" };
+  for (let i = 0; i < 2; i++) expect(await (await b.get("/api/pages/fixed/frame")).text()).toBe(HTML);
+  expect(frames("fixed")).toBe(2);
+  // A module that reports no build (one not loaded) is never kept.
+  b.host.digests = {};
+  await b.get("/api/pages/fixed/frame");
+  await b.get("/api/pages/fixed/frame");
+  expect(frames("fixed")).toBe(4);
 });
 
 test("the frame inlines the shared page kit where a view puts its markers, and nowhere else", async () => {

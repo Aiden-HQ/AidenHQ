@@ -32,12 +32,13 @@ const nudgeWords = (days: number, closeIn: number, author: string) => `This pull
 type Halt = { at?: number };
 
 /** One item's part of the tick: a vendor read that fails is logged and that item skipped, never the tick (the next one tries again). A read refused until a reset ends the loop: `undo` gets the items it never reached. */
-async function each<T>(what: string, items: T[], fn: (item: T) => Promise<Effect[]>, halt: Halt, undo?: (unreached: T[]) => Promise<void>): Promise<Effect[]> {
+async function each<T>(db: Pick<HostApi["db"], "query">, what: string, items: T[], fn: (item: T) => Promise<Effect[]>, halt: Halt, undo?: (unreached: T[]) => Promise<void>): Promise<Effect[]> {
   const out: Effect[] = [];
   for (const [i, item] of items.entries()) {
     try {
       out.push(...(await fn(item)));
-      health.passed(`${what} ${passKey(item)}`);
+      // Outside the duty's transaction: Ship's own bookkeeping never aborts the work it follows.
+      await health.passed(db, `${what} ${passKey(item)}`).catch(() => undefined);
     } catch (err) {
       // A budget GitHub said is used up refuses every read until its reset: the rest of the tick would only meet it again.
       const at = retryAtOf(err);
@@ -46,7 +47,7 @@ async function each<T>(what: string, items: T[], fn: (item: T) => Promise<Effect
         await undo?.(items.slice(i));
         break;
       }
-      health.failed(`${what} ${passKey(item)}`, err);
+      await health.failed(db, `${what} ${passKey(item)}`, err).catch(() => undefined);
       console.error(`ship: the tick skipped ${what} ${JSON.stringify(item)}: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
     }
   }
@@ -84,7 +85,7 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
   );
   let full = false;
   let count = 0;
-  const out = await each("quiet PR", rows.map((r) => Watched.parse(r)), async (w) => {
+  const out = await each(ctx.db, "quiet PR", rows.map((r) => Watched.parse(r)), async (w) => {
     const out: Effect[] = [];
     const days = effective(cfg.raw, w.repo, cfg.fleet);
     if (!days?.enabled || days.quiet_pr_days === null) return out;
@@ -136,7 +137,7 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
   const adopted = (await q("select distinct repo from adoptions")).rows.map((r) => String(r.repo));
   const repos = [...new Set([...Object.keys(listed), ...adopted].map((r) => r.toLowerCase()))].filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled).sort();
   let left = SWEEP_PER_TICK;
-  const out = await each("the branch sweep of", repos, async (repo) => {
+  const out = await each(ctx.db, "the branch sweep of", repos, async (repo) => {
     const out: Effect[] = [];
     let after: string | undefined;
     do {
@@ -178,7 +179,7 @@ async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt:
   // A full page of rounds events put off leaves more of them now: the pass asks for another (`pass.more`). Rounds due on time
   // (a merge waited on, a stale round) stay one page a tick, so a large fleet never chains passes.
   if (rows.length === WAITING_PER_TICK && putOff.size === rows.length) pass.more = true;
-  return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), async (pr) => {
+  return each(ctx.db, "the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), async (pr) => {
     try {
       return await again(q, ctx, position, pr, cfg, true);
     } catch (err) {

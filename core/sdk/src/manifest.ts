@@ -766,6 +766,9 @@ export const PageEntry = z.strictObject({
   order: z.number(),
   connection: name,
   view: z.string().startsWith("ui://").optional(),
+  // The view's HTML is the same for every open of one build of the module (its data comes through `tools`): the Board keeps the first
+  // answer until the module's code changes, instead of asking the worker each time.
+  static: z.boolean().optional(),
   tools: z.array(text).default([]),
   settings: z.array(text).optional(),
   secret_maps: z.array(z.strictObject({ secret: text, keys_from: text, fields: z.array(SecretField) })).optional(),
@@ -793,8 +796,10 @@ export const Selector = z.strictObject({
 export type Selector = z.infer<typeof Selector>;
 // `subscribes: { <connection>: { handler, filter } }`: the worker handler the connection's events matching `filter` are
 // handed to (the connection is the key; `name?` is optional), `history` to start from the log's start rather than its head.
+// `on_behind: resync`: when retention overtakes it, the subscription moves past the gap itself instead of stopping until the
+// owner resyncs it. Only for a handler that converges from level events (`github.pr_state`); one that needs every event never.
 const Subscribes = z
-  .record(z.string().regex(/^([a-z0-9][a-z0-9_-]*\??|\*)$/, "a connection name, with ? when optional"), z.strictObject({ handler: z.string().regex(/^[a-z][a-z0-9_]{0,62}$/, "a handler name: lowercase letters, digits and _"), filter: Selector.omit({ connection: true }), history: z.boolean().optional() }))
+  .record(z.string().regex(/^([a-z0-9][a-z0-9_-]*\??|\*)$/, "a connection name, with ? when optional"), z.strictObject({ handler: z.string().regex(/^[a-z][a-z0-9_]{0,62}$/, "a handler name: lowercase letters, digits and _"), filter: Selector.omit({ connection: true }), history: z.boolean().optional(), on_behind: z.literal("resync").optional() }))
   .refine((s) => new Set(Object.values(s).map((e) => e.handler)).size === Object.keys(s).length, "one handler per connection: two connections naming one handler would overwrite each other's selector");
 /**
  * `journeys:` (the Board's Flow): per journey, the event kind that starts it and the one that ends it, among the events the

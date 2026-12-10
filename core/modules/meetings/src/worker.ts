@@ -37,6 +37,7 @@ const extraction = objectSchema(
       maxItems: 100,
       items: objectSchema({ owner: { type: ["string", "null"], maxLength: 200 }, action: text(1000), deadline: { type: ["string", "null"], maxLength: 100 }, source_quote: text(1000) }, ["owner", "action", "deadline"]),
     },
+    keep_as_prose: texts(100, 1000),
     open_questions: texts(50, 1000),
     context: texts(50, 1000),
     people: texts(100, 200),

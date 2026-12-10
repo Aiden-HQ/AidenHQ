@@ -14,8 +14,10 @@ name: ci
 
 on:
   pull_request:
-    # edited: a retarget changes what CI must test (the base), so it re-runs in full. The PR title is the `title` workflow's.
-    types: [opened, synchronize, reopened, edited]
+    # Never `edited`: GitHub judges a required check by this workflow's newest run, and a run a title or body edit started
+    # judges nothing, so its skipped gate left a green head BLOCKED (#3966). A retarget is followed by a branch update (Ship's
+    # path), whose new head runs CI. The PR title is the `title` workflow's.
+    types: [opened, synchronize, reopened]
   # The nightly full run: every suite, flow test and tier; a red one opens or updates an issue (`nightly-alert`).
   schedule:
     - cron: "17 2 * * *"

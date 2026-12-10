@@ -303,7 +303,8 @@ function VersionRow({ onSignIn }: { onSignIn: () => void }) {
     );
   useEffect(() => void read(), []);
   // Saving or undoing the automatic-updates setting changes what the banner promises.
-  useEvents(["settings"], () => void read());
+  // The release that settled, the updater's alert or a problem an update found change the row too.
+  useEvents(["settings", "updates"], () => void read());
   useEffect(() => {
     if (!said?.startsWith("updating")) return;
     const timer = setInterval(() => void read(), 4_000);

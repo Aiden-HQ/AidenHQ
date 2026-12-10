@@ -185,7 +185,7 @@ export class HandlerRetry extends Error {
     this.at = at;
   }
 }
-const RELEASE = "release:";
+export const RELEASE = "release:";
 const OWNER_FIELDS = ["from_owner", "to_agent", "entry"] as const;
 const Body = z.looseObject({ resource: z.string().optional(), kind: z.string().optional(), author: z.string().optional(), labels: z.array(z.string()).optional(), text: z.string().optional(), bot: z.boolean().optional(), data: z.record(z.string(), z.unknown()).optional() });
 
@@ -233,7 +233,7 @@ async function ceiling(tx: Tx, ws: WorkspaceId): Promise<bigint | undefined> {
   return rows[0] ? z.coerce.bigint().parse(rows[0].position) : undefined;
 }
 
-async function routesOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, string>> {
+export async function routesOf(tx: Tx, ws: WorkspaceId, rows: Logged[]): Promise<Map<bigint, string>> {
   if (!rows.length) return new Map();
   const { rows: r } = await tx.query("select position, route from core.event_routes where workspace_id = $1 and position = any($2::bigint[])", [ws, rows.map((e) => e.position.toString())]);
   return new Map(r.map((x) => [z.coerce.bigint().parse(x.position), z.string().parse(x.route)]));
@@ -310,15 +310,80 @@ async function resumeFrom(tx: Tx, ws: WorkspaceId, key: string, module: string, 
   return { position: parked > floor ? parked : floor, id: z.string().nullable().parse(row.sub_id ?? null) };
 }
 
-// Retention removed events a subscription never saw: it stops and says so until the owner resyncs it (Q4).
+// Retention removed events a subscription never saw: it stops and says so until the owner resyncs it (Q4). A module
+// subscription that declared `on_behind: resync` (it converges from level events) moves past the gap itself, in the same
+// transaction, the window_expired disposition kept as the record.
 async function behind(tx: Tx, ws: WorkspaceId, sub: string, from: bigint, through: bigint) {
   await tx.query("update core.subscriptions set state = 'behind' where workspace_id = $1 and id = $2", [ws, sub]);
   await subscriptionDisposition(tx, ws, sub, { outcome: "window_expired", why: "retention removed events this subscription had not read", position: from, detail: { from: from.toString(), to: through.toString() } });
+  const own = await tx.query("select 1 from core.subscriptions where workspace_id = $1 and id = $2 and owner_kind = 'module' and on_behind = 'resync'", [ws, sub]);
+  if (own.rowCount) await toFloor(tx, ws, sub, from, "the subscription resynced itself past the removed events (on_behind: resync)");
+}
+
+/** A behind subscription moved to the retention watermark and active again; its window_expired disposition resolved. */
+async function toFloor(tx: Tx, ws: WorkspaceId, sub: string, from: bigint, why: string): Promise<bigint> {
+  const head = await tx.query("select coalesce((select pruned_through from events.heads where workspace_id = $1), 0) as p", [ws]);
+  const through = z.coerce.bigint().parse(head.rows[0]?.p);
+  await tx.query("update core.subscriptions set position = greatest(position, $3), state = 'active', tries = 0 where workspace_id = $1 and id = $2", [ws, sub, through.toString()]);
+  await tx.query("update core.dispositions set resolved_at = now() where workspace_id = $1 and subject = $2 and outcome = 'window_expired' and resolved_at is null", [ws, `subscription:${sub}`]);
+  await subscriptionDisposition(tx, ws, sub, { outcome: "resynced", why, detail: { from: from.toString(), to: through.toString() } });
+  return through;
+}
+
+// A `settings.changed` body as one module reads it: only the keys it declares, or undefined when none changed.
+const ownSettings = (body: unknown, module: string): { revision: unknown; keys: string[] } | undefined => {
+  const b = Changed.safeParse(body);
+  if (!b.success) return undefined;
+  const keys = Object.entries(b.data.modules).flatMap(([key, owner]) => (owner === module ? [key] : []));
+  return keys.length ? { revision: b.data.revision, keys } : undefined;
+};
+
+/**
+ * What a module subscription's selector takes of one logged event, as delivery reads it: the connection it arrives on,
+ * the source connection for the read gate, and the module's own `settings.changed` body. Undefined when it does not take it.
+ */
+export function moduleSelects(e: Logged, filter: Selector, module: string): { connection: string; source: string | undefined; settings: { revision: unknown; keys: string[] } | undefined } | undefined {
+  if (receipt(e) && e.source !== module) return undefined;
+  // Kernel events reach only a subscription that names `core`, and only the task lifecycle with its public body (and
+  // the module's own settings changes, and a run's start where the selector names it).
+  const kernel = e.source === "core";
+  const settings = kernel && e.kind === SETTINGS_CHANGED ? ownSettings(e.body, module) : undefined;
+  if (kernel && (filter.connection !== "core" || !(PUBLIC_CORE.has(e.kind) || settings || (NAMED_CORE.has(e.kind) && filter.kind?.includes(e.kind))))) return undefined;
+  // A module's emitted events are selected only by naming their producer: a `*` selector never takes them, so an
+  // emitting wildcard subscriber cannot feed itself. Other host bookkeeping (notices) reaches no module.
+  const source = kernel ? undefined : connectionOf(e);
+  if (!kernel && source === undefined && !((emitted(e) || ticked(e, module)) && filter.connection === e.source)) return undefined;
+  const connection = kernel ? "core" : (source ?? e.source);
+  return matches(filter, selected(e, connection)) ? { connection, source, settings } : undefined;
 }
 
 // Each subscription turns new log events into owed input on its standing task (agents) or into its handler's effects
 // (modules), keyed by position so each is owed once, and advances its checkpoint in the same transaction.
 // `route` is the router's pass, run first on every kick so subscribers read what it has just routed.
+/** The module host's read ports a delivery gate needs, shared with the detector's waiting count. */
+export type ModuleGate = Pick<ConsumerPorts, "readsOf" | "ownerOf" | "callsOf">;
+
+/** An agent reads a source connection only while it holds one of that connection's designated read tools. */
+async function grantedRead(tx: Tx, ws: WorkspaceId, agent: AgentId, connection: string, scope: string[] | null, reads: readonly string[]): Promise<boolean> {
+  const allowed = scope ? reads.filter((t) => scope.includes(`${connection}.${t}`)) : [...reads];
+  if (!allowed.length) return false;
+  const { rowCount } = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = any($4)", [ws, agent, connection, allowed]);
+  return (rowCount ?? 0) > 0;
+}
+
+/**
+ * Module code's read gate, [R:core.routed-before-delivered]: the owning module, or its own enabled `calls.as` agent.
+ * The detector applies this to the same events delivery does, so a subscription is not reported behind on an event it
+ * would never be handed.
+ */
+export async function moduleReadable(tx: Tx, ws: WorkspaceId, module: string, connection: string, gate: ModuleGate): Promise<boolean> {
+  const reads = gate.readsOf?.(connection);
+  if (reads === undefined || gate.ownerOf?.(connection) === module) return true;
+  const as = gate.callsOf?.(module)?.as;
+  const agent = as ? await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and module = $3 and enabled", [ws, as, module]) : undefined;
+  return agent?.rowCount ? grantedRead(tx, ws, AgentId.parse(agent.rows[0]?.id), connection, null, reads) : false;
+}
+
 export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: number; ports?: ConsumerPorts; route?: () => Promise<void> } = {}) {
   const ports = o.ports ?? {};
   // A source connection's events reach an agent only while it holds one of that source's designated read tools (and,
@@ -326,10 +391,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   const readable = async (tx: Tx, ws: WorkspaceId, agent: AgentId, connection: string, scope: string[] | null): Promise<boolean> => {
     const reads = ports.readsOf?.(connection);
     if (reads === undefined) return true;
-    const allowed = scope ? reads.filter((t) => scope.includes(`${connection}.${t}`)) : [...reads];
-    if (!allowed.length) return false;
-    const { rowCount } = await tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = any($4)", [ws, agent, connection, allowed]);
-    return (rowCount ?? 0) > 0;
+    return grantedRead(tx, ws, agent, connection, scope, reads);
   };
 
   const agentPass = async (listed: { workspace_id: WorkspaceId; id: string }) => {
@@ -409,22 +471,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   };
 
   // What a module subscription is handed: its selector's events, held ones flagged, and a released summons' hand-back.
-  // Module code's read gate, [R:core.routed-before-delivered]: the owning module, or its own enabled `calls.as` agent.
   const owns = (module: string) => (connection: string) => ports.ownerOf?.(connection) === module;
-  const moduleReads = async (tx: Tx, ws: WorkspaceId, module: string, connection: string): Promise<boolean> => {
-    if (ports.readsOf?.(connection) === undefined || ports.ownerOf?.(connection) === module) return true;
-    const as = ports.callsOf?.(module)?.as;
-    const agent = as ? await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and module = $3 and enabled", [ws, as, module]) : undefined;
-    return agent?.rowCount ? readable(tx, ws, AgentId.parse(agent.rows[0]?.id), connection, null) : false;
-  };
-
-  // A `settings.changed` body as one module reads it: only the keys it declares, or undefined when none changed.
-  const ownSettings = (body: unknown, module: string): { revision: unknown; keys: string[] } | undefined => {
-    const b = Changed.safeParse(body);
-    if (!b.success) return undefined;
-    const keys = Object.entries(b.data.modules).flatMap(([key, owner]) => (owner === module ? [key] : []));
-    return keys.length ? { revision: b.data.revision, keys } : undefined;
-  };
+  const moduleReads = (tx: Tx, ws: WorkspaceId, module: string, connection: string): Promise<boolean> => moduleReadable(tx, ws, module, connection, ports);
 
   const moduleEvents = async (tx: Tx, ws: WorkspaceId, s: { filter: Selector; module: string }, rows: Logged[]): Promise<Delivered[]> => {
     const routes = await routesOf(tx, ws, rows);
@@ -436,18 +484,9 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       // that copy like any other event of its connection, flagged `released`. Only the host's release row makes a copy.
       const copy = e.source.startsWith(RELEASE);
       if (copy && routes.get(e.position) !== "released") continue;
-      if (receipt(e) && e.source !== s.module) continue;
-      // Kernel events reach only a subscription that names `core`, and only the task lifecycle with its public body (and
-      // the module's own settings changes, and a run's start where the selector names it).
-      const kernel = e.source === "core";
-      const settings = kernel && e.kind === SETTINGS_CHANGED ? ownSettings(e.body, s.module) : undefined;
-      if (kernel && (s.filter.connection !== "core" || !(PUBLIC_CORE.has(e.kind) || settings || (NAMED_CORE.has(e.kind) && s.filter.kind?.includes(e.kind))))) continue;
-      // A module's emitted events are selected only by naming their producer: a `*` selector never takes them, so an
-      // emitting wildcard subscriber cannot feed itself. Other host bookkeeping (notices) reaches no module.
-      const source = kernel ? undefined : connectionOf(e);
-      if (!kernel && source === undefined && !((emitted(e) || ticked(e, s.module)) && s.filter.connection === e.source)) continue;
-      const connection = kernel ? "core" : (source ?? e.source);
-      if (!matches(s.filter, selected(e, connection))) continue;
+      const selectedEvent = moduleSelects(e, s.filter, s.module);
+      if (!selectedEvent) continue;
+      const { connection, source, settings } = selectedEvent;
       if (source !== undefined) {
         if (!canRead.has(source)) canRead.set(source, await moduleReads(tx, ws, s.module, source));
         if (!canRead.get(source)) continue;
@@ -459,7 +498,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         connection,
         kind: e.kind,
         actor: copy ? (originals.get(e.position)?.actor ?? { kind: "system" }) : e.actor,
-        body: settings ?? (kernel ? e.body : strip(e.body, source !== undefined && deps.attests(source))),
+        body: settings ?? (e.source === "core" ? e.body : strip(e.body, source !== undefined && deps.attests(source))),
         at: ((copy ? originals.get(e.position)?.at : undefined) ?? e.at).toISOString(),
         ...(e.taskId ? { taskId: e.taskId } : {}),
         ...(route === "held" || route === "pending" ? { route } : {}),
@@ -1031,14 +1070,7 @@ export async function resync(w: W, sub: string, by: Actor): Promise<void | Refus
   const { rows } = await w.tx.query(`select s.id, s.owner_kind, s.agent_id, s.task_id, s.routine, s.schedule_id, s.position, ${ROUTINE_HELD} as held, ${ROUTINE_DUE} as due_at from core.subscriptions s where s.workspace_id = $1 and s.id = $2 and s.state = 'behind' for update of s`, [w.ws, sub]);
   if (!rows[0]) return refuse("not_behind", "the subscription is not behind");
   const s = SubRow.parse(rows[0]);
-  const head = await w.tx.query("select coalesce((select pruned_through from events.heads where workspace_id = $1), 0) as p", [w.ws]);
-  const through = z.coerce.bigint().parse(head.rows[0]?.p);
-  await w.tx.query("update core.subscriptions set position = greatest(position, $3), state = 'active', tries = 0 where workspace_id = $1 and id = $2", [w.ws, sub, through.toString()]);
-  await w.tx.query(
-    "update core.dispositions set resolved_at = now() where workspace_id = $1 and subject = $2 and outcome = 'window_expired' and resolved_at is null",
-    [w.ws, `subscription:${sub}`],
-  );
-  await subscriptionDisposition(w.tx, w.ws, sub, { outcome: "resynced", why: "the owner resynced the subscription past the removed events", detail: { from: s.position.toString(), to: through.toString() } });
+  const through = await toFloor(w.tx, w.ws, sub, s.position, "the owner resynced the subscription past the removed events");
   // A routine that may not run gets no notice (it starts with news when it resumes); one that batches gets it at its slot.
   const task = s.owner_kind === "agent" && s.agent_id && !s.held ? (s.routine ? await routineTask(w, { ...s, agent_id: s.agent_id }) : (s.task_id ?? undefined)) : undefined;
   if (s.agent_id && task) {
@@ -1051,18 +1083,21 @@ export async function resync(w: W, sub: string, by: Actor): Promise<void | Refus
 // A module's `subscribes:` entries become its subscription rows at enable, starting at the head so a new subscriber
 // starts with news (an entry with `history` starts at the oldest retained event, for state a module learns only from events,
 // such as the live deploy); handlers it no longer declares are removed.
-export async function syncModuleSubscriptions(tx: Tx, ws: WorkspaceId, module: string, entries: { handler: string; filter: Selector; history?: boolean }[]): Promise<void> {
+export async function syncModuleSubscriptions(tx: Tx, ws: WorkspaceId, module: string, entries: { handler: string; filter: Selector; history?: boolean; onBehind?: "resync" }[]): Promise<void> {
   const names = entries.map((e) => e.handler);
   await tx.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and not (handler = any($3))", [ws, module, names]);
   for (const e of entries) {
     // A subscription made again after a refusal is the refused one: its id, and where it stood.
     const resume = await resumeFrom(tx, ws, `module:${module}:${e.handler}`, module, e.history === true);
     await tx.query(
-      `insert into core.subscriptions (workspace_id, id, owner_kind, module, handler, filter, position)
-       values ($1, coalesce($6::uuid, gen_random_uuid()), 'module', $2, $3, $4, coalesce($5::bigint, (select ${e.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0))
-       on conflict (workspace_id, module, handler) where owner_kind = 'module' do update set filter = excluded.filter`,
-      [ws, module, e.handler, JSON.stringify(Selector.parse(e.filter)), resume?.position.toString() ?? null, resume?.id ?? null],
+      `insert into core.subscriptions (workspace_id, id, owner_kind, module, handler, filter, position, on_behind)
+       values ($1, coalesce($6::uuid, gen_random_uuid()), 'module', $2, $3, $4, coalesce($5::bigint, (select ${e.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0), $7)
+       on conflict (workspace_id, module, handler) where owner_kind = 'module' do update set filter = excluded.filter, on_behind = excluded.on_behind`,
+      [ws, module, e.handler, JSON.stringify(Selector.parse(e.filter)), resume?.position.toString() ?? null, resume?.id ?? null, e.onBehind ?? "stop"],
     );
+    // One already stopped behind a gap that now declares `on_behind: resync` moves past it here (polling reads only active rows).
+    const stuck = await tx.query("select id, position from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and handler = $3 and state = 'behind' and on_behind = 'resync' for update", [ws, module, e.handler]);
+    for (const r of stuck.rows) await toFloor(tx, ws, z.string().parse(r.id), z.coerce.bigint().parse(r.position), "the subscription resynced itself past the removed events (on_behind: resync)");
   }
 }
 

@@ -286,10 +286,25 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   const first = (await a.read("source_new", { view: "src_test.messages" }, reader)) as { rows: { text: string }[]; cursor: string; more: boolean };
   expect(first.rows.map((r) => r.text)).toEqual(["first", "second"]);
   expect(first.more).toBe(false);
+  const firstSeq = Number(first.cursor);
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: first.cursor }, reader)).toEqual({ view: "src_test.messages", cursor: first.cursor });
+  const readerCursor = () => a.mod("select seq::int as seq from <m>.cursors where agent = 'reader-bot' and view = 'src_test.messages' and filter_key = ''");
+  expect(await readerCursor()).toEqual([{ seq: firstSeq }]);
+  // An equal or lower prefix ack stays legal and never moves the cursor back.
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: String(firstSeq - 1) }, reader)).toEqual({ view: "src_test.messages", cursor: String(firstSeq - 1) });
+  expect(await readerCursor()).toEqual([{ seq: firstSeq }]);
   expect(((await a.read("source_new", { view: "src_test.messages" }, reader)) as { rows: unknown[] }).rows).toEqual([]);
   await message(a, "C1", "4", "third");
+  // A cursor above the last page served, but still within the view, is refused and moves nothing.
+  const newest = Number((await a.mod("select max(seq)::int as seq from src_test.messages"))[0]?.seq);
+  expect(newest).toBeGreaterThan(firstSeq);
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: String(newest) }, reader)).toMatchObject({ ok: false, error: expect.stringContaining("past what source_new served for src_test.messages (unfiltered)") });
+  expect(await readerCursor()).toEqual([{ seq: firstSeq }]);
   expect(((await a.read("source_new", { view: "src_test.messages" }, reader)) as { rows: { text: string }[] }).rows.map((r) => r.text)).toEqual(["third"]);
+  // A served position left above the newest row by a seq reset (1000 while the view tops at 50) must not let an ack skip this epoch.
+  await a.mod("update <m>.served_cursors set seq = $1 where agent = 'reader-bot' and view = 'src_test.messages' and filter_key = ''", [newest + 1000]);
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: String(newest) }, reader)).toMatchObject({ ok: false, error: expect.stringContaining("no source_new read has served a cursor") });
+  expect(await readerCursor()).toEqual([{ seq: firstSeq }]);
   // Another agent still starts at the beginning: acking moved only the reader's own cursor.
   expect(((await a.read("source_new", { view: "src_test.messages" }, owner)) as { rows: unknown[] }).rows).toHaveLength(3);
   expect(await a.mod("select agent, view, filter_key from <m>.cursors order by agent")).toEqual([{ agent: "reader-bot", view: "src_test.messages", filter_key: "" }]);
@@ -308,10 +323,12 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   await message(a, "C3", "5", "x".repeat(19_000));
   for (const ts of ["6", "7", "8"]) await message(a, "C3", ts, "y".repeat(19_000));
   await message(a, "C3", "9", "tail");
-  const big = (await a.read("source_new", { view: "src_test.messages", channels: ["C3"], limit: 1 }, reader)) as { rows: unknown[]; cursor: string; more: boolean };
+  const big = (await a.read("source_new", { view: "src_test.messages", channels: ["C3"], limit: 1 }, reader)) as { rows: unknown[]; cursor: string; more: boolean; rows_truncated: boolean; row_chars: number };
   expect(JSON.stringify(big).length).toBeLessThan(16_000);
   expect(big.rows).toHaveLength(1);
   expect(big.more).toBe(true);
+  expect(big.rows_truncated).toBe(true);
+  expect(big.row_chars).toBe(3_000);
   expect(big.cursor).toMatch(/^\d+\.[0-9a-f]{16}$/);
   const both = (await a.read("source_new", { view: "src_test.messages", channels: ["C3"] }, reader)) as { rows: unknown[]; more: boolean };
   expect(JSON.stringify(both).length).toBeLessThan(16_000);
@@ -321,6 +338,94 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: "999999999" }, owner)).toMatchObject({ ok: false, error: expect.stringContaining("past the newest row") });
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: "later" }, owner)).toMatchObject({ ok: false, error: expect.stringContaining("must be the cursor source_new returned") });
   expect(await a.mod("select count(*)::int as n from <m>.cursors where agent = 'tracker-bot'")).toEqual([{ n: 1 }]);
+  // No read has served this cursor: a warehouse_query read (or any ack source_new never returned) cannot advance it.
+  const fresh = a.as("app-maintainer", "apps-platform");
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: first.cursor }, fresh)).toMatchObject({ ok: false, error: expect.stringContaining("no source_new read has served a cursor for src_test.messages (unfiltered)") });
+  expect(await a.mod("select count(*)::int as n from <m>.cursors where agent = 'app-maintainer'")).toEqual([{ n: 0 }]);
+  // A resumed pre-ship pass can repeat the position it already acked, but must read again before advancing.
+  await a.mod("insert into <m>.cursors (agent, view, filter_key, seq) values ('app-maintainer', 'src_test.messages', '', $1)", [firstSeq]);
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: first.cursor }, fresh)).toEqual({ view: "src_test.messages", cursor: first.cursor });
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: String(newest) }, fresh)).toMatchObject({ ok: false, error: expect.stringContaining("no source_new read has served a cursor") });
+  const resumed = (await a.read("source_new", { view: "src_test.messages", limit: 1 }, fresh)) as { rows: { text: string }[]; cursor: string };
+  expect(resumed.rows.map((r) => r.text)).toEqual(["third"]);
+  expect(await a.write("source_ack", { view: "src_test.messages", cursor: resumed.cursor }, fresh)).toEqual({ view: "src_test.messages", cursor: resumed.cursor });
+}, 120_000);
+
+test("source_new delivers a bounded page inside a tool result, and its cursor reaches every row once", async () => {
+  const a = await dataWorld();
+  const agent = a.as("reader-bot");
+  // 120 rows are more than one 12,000-character page: a limit=500 ask is bounded by page_chars, not by the row maximum.
+  await a.db.owner.pool.query(
+    `insert into src_test.message (workspace_id, channel_id, ts, user_id, text, baseline, deleted)
+     select $1, 'C4', (1000 + i)::text, 'U1', 'row-' || lpad(i::text, 3, '0'), false, false from generate_series(0, 119) i`,
+    [a.ws],
+  );
+  const seen: string[] = [];
+  let first:
+    | { capped: boolean; page_chars: number; row_chars: number; byte_cap?: number; rows_truncated: boolean; more: boolean }
+    | undefined;
+  let pages = 0;
+  for (;;) {
+    const page = (await a.read("source_new", { view: "src_test.messages", channels: ["C4"], limit: 500 }, agent)) as {
+      rows: { text: string }[];
+      cursor: string;
+      capped: boolean;
+      more: boolean;
+      page_chars: number;
+      row_chars: number;
+      byte_cap?: number;
+      rows_truncated: boolean;
+    };
+    first ??= page;
+    // The serialized answer stays beneath what the model keeps, so core's row-boundary truncation never runs.
+    expect(JSON.stringify(page).length).toBeLessThanOrEqual(16_000);
+    expect(page.page_chars).toBe(12_000);
+    expect(page.row_chars).toBe(3_000);
+    expect(page.rows_truncated).toBe(false);
+    expect(page.byte_cap).toBeUndefined();
+    seen.push(...page.rows.map((r) => r.text));
+    pages++;
+    if (!page.more) break;
+    expect(page.capped).toBe(true);
+    await a.write("source_ack", { view: "src_test.messages", cursor: page.cursor }, agent);
+    expect(pages).toBeLessThan(10);
+  }
+  expect(first?.capped).toBe(true);
+  expect(pages).toBeGreaterThan(1);
+  expect(seen).toEqual(Array.from({ length: 120 }, (_, i) => `row-${String(i).padStart(3, "0")}`));
+
+  // A page shorter than the requested limit ends at its last row: ack that cursor and the next read is empty.
+  await a.db.owner.pool.query(
+    `insert into src_test.message (workspace_id, channel_id, ts, user_id, text, baseline, deleted)
+     values ($1, 'C5', '2001', 'U1', 'short-a', false, false), ($1, 'C5', '2002', 'U1', 'short-b', false, false)`,
+    [a.ws],
+  );
+  const short = (await a.read("source_new", { view: "src_test.messages", channels: ["C5"], limit: 500 }, agent)) as { rows: { text: string }[]; cursor: string; capped: boolean; more: boolean };
+  expect(short.rows.map((r) => r.text)).toEqual(["short-a", "short-b"]);
+  expect(short.capped).toBe(false);
+  expect(short.more).toBe(false);
+  await a.write("source_ack", { view: "src_test.messages", cursor: short.cursor }, agent);
+  expect(((await a.read("source_new", { view: "src_test.messages", channels: ["C5"], limit: 500 }, agent)) as { rows: unknown[] }).rows).toEqual([]);
+
+  // A bytes-heavy page is ended by the internal fetch guard before page_chars, and says so with byte_cap.
+  await a.db.owner.pool.query(
+    `insert into src_test.message (workspace_id, channel_id, ts, user_id, text, baseline, deleted)
+     select $1, 'C6', (3000 + i)::text, 'U1', repeat($2, 2800), false, false from generate_series(0, 4) i`,
+    [a.ws, "漢"],
+  );
+  const guard = (await a.read("source_new", { view: "src_test.messages", channels: ["C6"], limit: 500 }, agent)) as {
+    rows: unknown[];
+    cursor: string;
+    capped: boolean;
+    more: boolean;
+    byte_cap?: number;
+  };
+  expect(guard.rows).toHaveLength(4);
+  expect(guard).toMatchObject({ capped: true, more: true, byte_cap: 40_000 });
+  await a.write("source_ack", { view: "src_test.messages", cursor: guard.cursor }, agent);
+  const rest = (await a.read("source_new", { view: "src_test.messages", channels: ["C6"], limit: 500 }, agent)) as { rows: unknown[]; more: boolean };
+  expect(rest.rows).toHaveLength(1);
+  expect(rest.more).toBe(false);
 }, 120_000);
 
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {

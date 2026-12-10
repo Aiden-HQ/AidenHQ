@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { churn, diffOf } from "../src/churn.ts";
+import { churnBatches } from "../src/churn-pass.ts";
 import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
 
 // Churn: how much of a merged PR's code a later PR rewrites within 30 days (pure), and the module's pass over merge events,
@@ -83,6 +84,37 @@ test("a merge event only queues the PR; the tick counts it from the merge commit
   // Nothing is queued any more: a tick counts nothing and reads nothing.
   await tick("6");
   expect(reads).toBe(2);
+}, 120_000);
+
+test("a recount puts only the rows whose values changed, and a PR's rewrites never split across calls", async () => {
+  const row = (pr: string, by_pr: string) => ({ kind: "rewritten" as const, pr, by_pr, lines: 1, days: 1, merged_at: "2026-12-01T00:00:00.000Z" });
+  const counted = [...Array.from({ length: 5200 }, (_, i) => row("r#1", `r#${i + 10}`)), ...Array.from({ length: 4000 }, (_, i) => row("r#2", `r#${i + 10}`)), ...Array.from({ length: 4000 }, (_, i) => row("r#3", `r#${i + 10}`))];
+  const calls = churnBatches(counted, ["r#1", "r#2", "r#3", "r#4"]);
+  // The oversized PR is put by key without a replace; the others sit whole in one call each, and a PR with no rewrites is replaced with nothing.
+  expect(calls.map((c) => [c.rows.length, c.prs])).toEqual([[5000, []], [200, []], [4000, ["r#2"]], [4000, ["r#3", "r#4"]]]);
+  expect(calls.flatMap((c) => c.rows)).toHaveLength(13200);
+  g = await pool("bare");
+  const w = g;
+  const merged_at = new Date(Date.now() - 86_400_000).toISOString();
+  w.vendor.state.answer = (r) => {
+    const p = r.path.split("?")[0] ?? "";
+    if (p === "/repos/acme/api/pulls/1") return { status: 200, body: { merged_at, merge_commit_sha: "c".repeat(40), base: { ref: "main", repo: { default_branch: "main" } } } };
+    if (p === `/repos/acme/api/commits/${"c".repeat(40)}`) return { status: 200, body: { files: [file("a.ts", "@@ -0,0 +1,1 @@\n+const alpha = compute(1);", "added")] } };
+    return { status: 404, body: {} };
+  };
+  const deliver = async (events: { kind: string; body: unknown }[]) => {
+    const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: events.map((e, i) => ({ position: `x.${i}`, ...e })) }, 30_000, {});
+    if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+  };
+  const merge = { kind: "pull_request.closed", body: { resource: "Acme/Api", data: { number: 1, merged: true } } };
+  const tick = { kind: "github.tick", body: { name: "churn", slot: "x" } };
+  await deliver([merge, tick]);
+  const versions = async () => (await w.h.q("select key, xmin::text as x from core.flow_churn order by key")).map((r) => [r.key, r.x]);
+  const first = await versions();
+  expect(first.length).toBe(1);
+  // The same merge counted again changes no value: the row is not rewritten.
+  await deliver([merge, tick]);
+  expect(await versions()).toEqual(first);
 }, 120_000);
 
 test("a recount drops a stale rewrite row of the window; a failing read waits longer each time; a tick in a busy batch still counts", async () => {

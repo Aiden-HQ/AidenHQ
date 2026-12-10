@@ -134,6 +134,7 @@ pages:
     icon: chat
     order: 20
     connection: aria
+    static: true
     view: ui://aria/page
     tools: [aria_config, aria_configure]
     settings: [aria_working_hours, aria_stretch_hours, aria_blocking_calendars, aria_preferences, aria_optimizer_prompt]

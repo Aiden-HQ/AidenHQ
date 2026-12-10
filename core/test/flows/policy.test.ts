@@ -223,7 +223,7 @@ test("spend limit refuses before the call", async () => {
   }
 });
 
-test("two reservations race for the last spend", async () => {
+test("two reservations racing for the last spend overshoot by at most one call (ADR 0032)", async () => {
   const db = await withDb();
   const a = openStore(loadConfig({ DATABASE_URL: db.url }));
   const b = openStore(loadConfig({ DATABASE_URL: db.url }));
@@ -247,10 +247,11 @@ test("two reservations race for the last spend", async () => {
     const both = Promise.allSettled([race(a, "model#a"), race(b, "model#b")]);
     open();
     const out = await both;
-    expect(calls).toBe(1);
-    expect(out.filter((o) => o.status === "rejected").map((o) => (o.status === "rejected" ? o.reason : undefined))).toEqual([expect.any(PolicyRefused)]);
+    // No lock orders them: one or both pass, and a refused one is refused by the limit.
+    expect(calls).toBeGreaterThanOrEqual(1);
+    for (const o of out) if (o.status === "rejected") expect(o.reason).toBeInstanceOf(PolicyRefused);
     const total = (await ledger(db.store, f.ws)).reduce((s, r) => s + z.number().parse(r.usd), 0);
-    expect(total).toBeLessThanOrEqual(1);
+    expect(total).toBeLessThanOrEqual(1 + 0.2 + 1e-9);
   } finally {
     await Promise.all([a.close(), b.close()]);
     await db.drop();

@@ -11,7 +11,7 @@ import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, netPolicy,
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { catalogsLoaded, configuredModels, hostSources, mountBusy, mountCanary, mountDrain, startCanary, startCore } from "../runtime/index.ts";
+import { catalogsLoaded, configuredModels, hostSources, mountBusy, mountCanary, mountDrain, mountHttpTimings, startCanary, startCore } from "../runtime/index.ts";
 import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
@@ -21,6 +21,7 @@ import { createLifecycle, mountLifecycle } from "./open.ts";
 import { ownerUpdates, socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
 import { deployPort } from "./updater-client.ts";
 import { envVault } from "./links.ts";
+import { upgradeVector } from "./vector.ts";
 
 type Env = Record<string, string | undefined>;
 const packaged = new URL("../../migrations/", import.meta.url);
@@ -100,6 +101,8 @@ export async function runKernel(env: Env): Promise<void> {
   const lcStore = openStore(cfg);
   const owner = openStore(cfg, { role: "owner" });
   const ws = WorkspaceId.parse((await owner.pool.query("select id from core.workspaces order by created_at limit 1")).rows[0]?.id);
+  const vector = await upgradeVector(owner.pool);
+  if (vector) console.error(`kernel: the vector extension was updated to ${vector}`);
   await owner.close();
   // Every secret decrypted now: a wrong or missing master key stops the start here, before anything could mint a replacement.
   const vault = await envVault(env, lcStore, ws, { listen: true });
@@ -245,6 +248,7 @@ export async function runKernel(env: Env): Promise<void> {
   mountCanary(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, report: () => canary?.report() });
   mountBusy(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, store: core.store, ws });
   mountDrain(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, pause: () => core.pause() });
+  mountHttpTimings(core.http, { probeKey: env.AIDENHQ_PROBE_KEY });
   const gateway = core.gateway;
   if (gateway) {
     const log = (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "");

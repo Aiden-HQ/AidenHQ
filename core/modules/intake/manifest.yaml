@@ -94,4 +94,4 @@ points:
   sources: { schema: schemas/sources.json }
 # Intake's page: the queue and every rule with its counts (the owner's ignore list: add and remove).
 pages:
-  intake: { title: Intake, icon: list, order: 30, connection: intake, view: ui://intake/page, tools: [intake_rules, intake_rule_add, intake_rule_undo] }
+  intake: { title: Intake, icon: list, order: 30, connection: intake, view: ui://intake/page, tools: [intake_rules, intake_rule_add, intake_rule_undo], static: true }

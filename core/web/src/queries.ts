@@ -1,6 +1,6 @@
 // The board's cached reads (cache.ts): one place names each route's cache key and whether it may be kept on the device,
 // so a page and the tab that prefetches it share the same entry.
-import { homeApi } from "./kernel-home";
+import { homeApi, type Home, type HomePainted } from "./kernel-home";
 import { adoptStoredAccount, load, prefetch, useCached, type Persist } from "./cache";
 import { chatApi } from "./kernel-chat";
 import { frameApi } from "./kernel-frame";
@@ -32,11 +32,25 @@ export interface Query<T> {
 }
 const q = <T,>(key: string, fetch: () => Promise<T>, persist: Persist = true, gcTime?: number): Query<T> => ({ key, fetch, persist, ...(gcTime === undefined ? {} : { gcTime }) });
 
+/** Today's events only while the day they were read for is still the day in their zone. */
+const stillToday = (today: Home["today"], asOf: string) => {
+  if (!today) return undefined;
+  const day = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: today.timezone }).format(new Date(iso));
+  return day(asOf) === day(new Date().toISOString()) ? today : undefined;
+};
+
+/** The part of Home a device keeps: the count, the team and today's events. */
+export function paintedOf(d: Home | HomePainted): HomePainted {
+  const today = stillToday(d.today, d.asOf);
+  return { painted: true, asOf: d.asOf, greeting: d.greeting, team: d.team, ...(today ? { today } : {}), ...(d.todayRead ? { todayRead: d.todayRead } : {}) };
+}
+
 export const QUERIES = {
   // Who is signed in: a 401 (SignInRequired) shows sign-in. Memory only.
   session: q("session", frameApi.session, false),
-  // The one Home entry: Home, the top bar's badge and the notifications read it (one event, one server build). Memory only.
-  home: q("home", homeApi.read, false),
+  // The one Home entry: Home, the top bar's badge and the notifications read it (one event, one server build). The device keeps only what
+  // paints a reload (`paintedOf`); Home shows it as such until the live read lands.
+  home: q<Home | HomePainted>("home", homeApi.read, paintedOf),
   // The board: Tasks' inventory, and the Agents door's live dot and today's spend.
   board: q("board", frameApi.board),
   // Connections that worked and stopped: the phone's More sheet names the first under Connections. Memory only.
@@ -68,6 +82,15 @@ export const reachQuery = (agent: string) => q(`reach.${agent}`, () => modulesAp
 export const chatsQuery = (agent: string) => q(`chat.${agent}`, () => chatApi.chats(agent), false);
 /** One chat's thread (a task). */
 export const threadQuery = (task: string) => q(`chat.thread.${task}`, () => chatApi.thread(task), false, 5 * 60_000);
+
+/** Home as a page reads it: `data` is only ever a live read (a device's painted copy is `painted`, until the live one lands); `count` is the needs badge either way. */
+export function useHome(onSignIn?: () => void) {
+  const q = useQuery(QUERIES.home, onSignIn);
+  const live = q.data && !("painted" in q.data) ? q.data : undefined;
+  // A copy kept before midnight shows no events of a day that has ended.
+  const painted = q.data && "painted" in q.data ? paintedOf(q.data) : undefined;
+  return { ...q, data: live, painted, count: q.data?.greeting.needs ?? 0 };
+}
 
 export const useQuery = <T,>(query: Query<T>, onSignIn?: () => void) => useCached(query.key, query.fetch, { persist: query.persist, onSignIn, ...(query.gcTime === undefined ? {} : { gcTime: query.gcTime }) });
 
@@ -122,7 +145,7 @@ export function preloadBoot() {
   quiet(load(QUERIES.session.key, QUERIES.session.fetch, false));
   if (landsOnBoard()) quiet(load(QUERIES.board.key, QUERIES.board.fetch));
   const h = hashPath();
-  if (!h || h.startsWith("approvals/")) quiet(load(QUERIES.home.key, QUERIES.home.fetch, false));
+  if (!h || h.startsWith("approvals/")) quiet(load(QUERIES.home.key, QUERIES.home.fetch, QUERIES.home.persist));
   // The other pages' code once the first screen is up, so a tab never waits on a download.
   const idle = globalThis.requestIdleCallback ?? ((f: () => void) => setTimeout(f, 2_000));
   // ignore: a failed prefetch loads when the view opens

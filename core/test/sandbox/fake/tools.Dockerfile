@@ -3,7 +3,6 @@
 # Only the libraries a headless Chrome loads (no GTK, icons or fonts: this image prints no page, it dumps its DOM), so the build is quick.
 # Built from the repository root by core/test/sandbox/runner.test.ts. No model, no toolchains.
 FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
-# apt-source: debian trixie
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl unzip jq openssl git \
       libxcb-shm0 libx11-xcb1 libx11-6 libxcb1 libxext6 libxrandr2 libxcomposite1 libxdamage1 libxfixes3 \
