@@ -103,6 +103,10 @@ describe("Home", () => {
     expect(post(sent, "/api/decisions/d1/decide")).toEqual([]);
     expect(sent.some((s) => s.path === "/api/writes/w1?full=true")).toBe(true);
     const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
+    const details = drawer.querySelector<HTMLDetailsElement>("details.approval-more")!;
+    expect(details.open).toBe(false);
+    await act(async () => details.querySelector("summary")!.click());
+    expect(details.open).toBe(true);
     await act(async () => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Approve")!.click());
     await settle();
     expect(post(sent, "/api/decisions/d1/decide")[0]?.body).toEqual({ digest: "sha256:9f2c", decision: "approve" });
@@ -166,6 +170,8 @@ describe("Home", () => {
     await act(async () => el.querySelector<HTMLElement>("#need-approval-d1 .ui-digest-open")!.click());
     await settle();
     const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
+    const details = drawer.querySelector<HTMLDetailsElement>("details.approval-more")!;
+    await act(async () => details.querySelector("summary")!.click());
     await act(async () => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Approve")!.click());
     await settle();
     expect(drawer.textContent).toContain("the card changed");
@@ -460,7 +466,7 @@ describe("Home", () => {
       expect(post(sent, "/api/decisions/d1/decide")[0]?.body).toEqual({ digest: "sha256:9f2c", decision: "reject" });
     });
 
-    it("approves all only after every whole request has loaded with its digest", async () => {
+    it("approves all only after every whole request has loaded and its Details is opened", async () => {
       let hold: ((v: unknown) => void) | undefined;
       const gate = (path: string, method: string) => (path === "/api/writes/w2?full=true" && method === "GET" ? new Promise((r) => (hold = r)).then(() => whole(path, method)) : whole(path, method));
       const { el, sent } = await mount(gate, two);
@@ -471,6 +477,11 @@ describe("Home", () => {
       expect(button(dialog, "Approve all").disabled).toBe(true);
       await act(async () => hold!(undefined));
       await settle();
+      const details = [...dialog.querySelectorAll<HTMLDetailsElement>("details.approval-more")];
+      expect(details).toHaveLength(2);
+      expect(details.every((d) => !d.open)).toBe(true);
+      expect(button(dialog, "Approve all").disabled).toBe(true);
+      for (const d of details) await act(async () => d.querySelector("summary")!.click());
       expect(button(dialog, "Approve all").disabled).toBe(false);
       await act(async () => button(dialog, "Approve all").click());
       await settle();

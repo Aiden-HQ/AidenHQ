@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { fence } from "@aidenhq/core-sdk/fence";
 import type { WorkspaceId } from "../../kinds/index.ts";
 import { ModelError, modelCall, Turn, type Models, type Receipt, type TurnRequest } from "../../models/index.ts";
@@ -23,12 +24,18 @@ const plain = (tool: string) => tool.replace(/[_.:-]+/g, " ").trim();
 
 /** Neutral words for a write whose summary could not be written: no model, a failed call, or an answer that breaks the rules. */
 function neutralSummary(x: Explanation): ApprovalSummary {
-  const pending = x.row.decision?.state === "pending";
-  return {
-    why: pending ? "An agent asks for your approval." : "An agent asked for your approval.",
-    what: `An agent asks to ${plain(x.request.tool)} on ${x.request.connection}.`,
-    needed: pending ? "Your approval is needed before it runs." : "This request is closed.",
-  };
+  const tool = plain(x.request.tool);
+  const what = `An agent asked to ${tool} on ${x.request.connection}.`;
+  if (x.row.decision?.state === "pending") return { why: "An agent asks for your approval.", what: `An agent asks to ${tool} on ${x.request.connection}.`, needed: "Your approval is needed before it runs." };
+  const state = x.row.state;
+  const after = state === "delivered" ? "It has run." : state === "failed" ? "It failed." : state === "unknown" ? "Its result is unknown." : state === "sending" ? "It is running now." : state === "refused" || state === "cancelled" ? "It did not run." : "It has not run yet.";
+  if (x.decider.kind === "owner") {
+    const why = x.row.decision?.state === "approved" ? "You approved this request." : x.row.decision?.state === "rejected" ? "You rejected this request." : "You decided this request.";
+    return { why, what, needed: after };
+  }
+  if (x.decider.kind === "reviewer") return { why: "The AI reviewer is checking this request.", what, needed: `It runs only if the reviewer approves it. ${after}` };
+  if (x.decider.kind === "code") return { why: "This request needs no decision.", what, needed: `It runs by itself. ${after}` };
+  return { why: "No one decides this request.", what, needed: after };
 }
 
 const HASH = /\b[0-9a-f]{12,64}\b/i;
@@ -93,7 +100,7 @@ async function generate(store: Store, ws: WorkspaceId, x: Explanation, d: Summar
   const neutral = neutralSummary(x);
   const req = summaryRequest(d.models, x);
   const est = d.models.estimateUsd(req, 0.05);
-  const key = `approval-summary:${x.id}`;
+  const key = `approval-summary:${x.id}:${randomUUID()}`;
   const held = await store.tx((tx) => d.billing.reserveKeyed(tx, ws, { key, component: "approval-summary", estimateUsd: est.usd }));
   if ("kind" in held || !held.fresh) return neutral;
   let receipt: Receipt | undefined;

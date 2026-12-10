@@ -110,6 +110,7 @@ export function Decide({ d, shown, hold, size, onDecided, onBusy, onSignIn }: { 
 export function ExplainPanel({ write, onSignIn, onShown, onRow, onSummary }: { write: string; onSignIn?: () => void; /** Called with the digest once the whole request shows. */ onShown?: (digest: string) => void; /** Called with the write's own decision row (read by any id the write opens by). */ onRow?: (row: DecisionRow) => void; /** Called once the explanation is in, so a card header can show its summary line. */ onSummary?: (summary: Explanation["summary"]) => void }) {
   const [x, setX] = useState<Explanation | null>(null);
   const [error, setError] = useState("");
+  const more = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     let live = true;
     homeApi.explain(write).then(
@@ -118,7 +119,7 @@ export function ExplainPanel({ write, onSignIn, onShown, onRow, onSummary }: { w
         setX(r);
         onRow?.(r.row);
         onSummary?.(r.summary);
-        if (!r.request.partial) onShown?.(r.digest);
+        if (!r.request.partial && more.current?.open) onShown?.(r.digest);
       },
       (e) => (e instanceof SignInRequired ? onSignIn?.() : live && setError((e as Error).message)),
     );
@@ -139,7 +140,7 @@ export function ExplainPanel({ write, onSignIn, onShown, onRow, onSummary }: { w
       {x.asked?.text && <div className="home-detail-part"><h4 className="home-detail-h">What was asked</h4><Clamped f={x.asked} /></div>}
       <div className="home-detail-part"><h4 className="home-detail-h">Who decides</h4><p>{x.decider.words}</p></div>
       {x.outcome && <p className={`approval-outcome${x.outcome.ok ? "" : " bad"}`}>{x.outcome.text}</p>}
-      <details className="approval-more">
+      <details className="approval-more" ref={more} onToggle={(e) => e.currentTarget.open && !req.partial && onShown?.(x.digest)}>
         <summary>Details</summary>
         <dl className="approval-facts">
           <dt>Task</dt><dd>{x.row?.task?.title ?? "No task"}</dd>
@@ -160,12 +161,18 @@ export function ExplainPanel({ write, onSignIn, onShown, onRow, onSummary }: { w
 
 /** The same neutral words the board uses when a summary could not be written. */
 const neutralSummary = (x: Explanation): NonNullable<Explanation["summary"]> => {
-  const pending = x.decider.kind === "pending-owner";
-  return {
-    why: pending ? "An agent asks for your approval." : "An agent asked for your approval.",
-    what: `An agent asks to ${toolWords(x.request.tool)} on ${x.request.connection}.`,
-    needed: pending ? "Your approval is needed before it runs." : "This request is closed.",
-  };
+  const tool = toolWords(x.request.tool);
+  const what = `An agent asked to ${tool} on ${x.request.connection}.`;
+  if (x.row.decision?.state === "pending") return { why: "An agent asks for your approval.", what: `An agent asks to ${tool} on ${x.request.connection}.`, needed: "Your approval is needed before it runs." };
+  const state = x.row.state;
+  const after = state === "delivered" ? "It has run." : state === "failed" ? "It failed." : state === "unknown" ? "Its result is unknown." : state === "sending" ? "It is running now." : state === "refused" || state === "cancelled" ? "It did not run." : "It has not run yet.";
+  if (x.decider.kind === "owner") {
+    const why = x.row.decision?.state === "approved" ? "You approved this request." : x.row.decision?.state === "rejected" ? "You rejected this request." : "You decided this request.";
+    return { why, what, needed: after };
+  }
+  if (x.decider.kind === "reviewer") return { why: "The AI reviewer is checking this request.", what, needed: `It runs only if the reviewer approves it. ${after}` };
+  if (x.decider.kind === "code") return { why: "This request needs no decision.", what, needed: `It runs by itself. ${after}` };
+  return { why: "No one decides this request.", what, needed: after };
 };
 
 /**

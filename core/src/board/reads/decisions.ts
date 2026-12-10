@@ -153,5 +153,7 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
 export async function explainWrite(store: Store, ws: WorkspaceId, id: string, o: { full: boolean; summary?: SummaryDeps }): Promise<Explanation | undefined> {
   const x = await store.tx((tx) => explain(tx, ws, id, o.full));
   if (!x) return undefined;
-  return { ...x, summary: x.summary ?? (await summaryFor(store, ws, x, o.summary)) };
+  if (x.summary) return x;
+  const source = o.full ? x : ((await store.tx((tx) => explain(tx, ws, id, true))) ?? x);
+  return { ...x, summary: source.summary ?? (await summaryFor(store, ws, source, o.summary)) };
 }
