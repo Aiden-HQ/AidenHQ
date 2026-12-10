@@ -10,6 +10,7 @@ export { appImages, BuildFailed, launcherBuilds, type AppImage, type AppSource }
 export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
 export type { AppsData, ExportAuthority, WorkspaceFiles } from "./apps-data.ts";
+export { identityProbes, judgeIdentity } from "./app-identity.ts";
 
 /** The apps platform as the kernel composes it (`startCore`'s `parts.apps`). */
 export const appsPart = { appImages, launcherBuilds, bindAppHostFns, bindPreviewHostFns, bindAppDataHostFns, mountAppRequests, retireApps };

@@ -383,6 +383,44 @@ test.skipIf(!linux)("the untrusted ceiling holds after expansion", async () => {
   expect(await grantsOf(h, "kit-bot")).not.toContain("peer.peer_read");
 }, 60_000);
 
+// A third-party consumer publishes before its provider when the provider's agent reports to the consumer's (a cycle the
+// optional `peer?` cannot order the right way). Its `calls.as` agent still keeps the read the provider's manifest adds.
+test("a calls.as agent keeps a read from a manifest whose owner publishes later", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-later-"));
+  const write = (name: string, yaml: string, files: Record<string, string> = {}) => {
+    mkdirSync(join(dir, name), { recursive: true });
+    writeFileSync(join(dir, name, "manifest.yaml"), yaml);
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(join(dir, name, dirname(path)), { recursive: true });
+      writeFileSync(join(dir, name, path), text);
+    }
+  };
+  const head = (name: string) => ["protocol: 2", "version: 1.0.0", "core: ^1.0.0", `name: ${name}`, `title: ${name}`, `description: ${name} test module.`, ""].join("\n");
+  write("consumer", head("consumer") + [
+    "agents:",
+    "  consumer-bot:",
+    "    name: Consumer",
+    "    connections:",
+    '      "peer?": read',
+    "calls: { as: consumer-bot, peer: [peer_read] }",
+    "",
+  ].join("\n"), { "agents/consumer-bot/AGENTS.md": "# Consumer\n\nReads the peer once it loads.\n" });
+  write("provider", head("provider") + [
+    "connections:",
+    "  peer:",
+    "    transport: { kind: mcp, url: https://peer.invalid/mcp, auth: none }",
+    "    tools: { read: [peer_read], write: [], destructive: [] }",
+    "agents:",
+    "  provider-bot:",
+    "    name: Provider",
+    "    reports_to: consumer-bot",
+    "",
+  ].join("\n"), { "agents/provider-bot/AGENTS.md": "# Provider\n\nProvides the peer read.\n" });
+  h = await world({ thirdParty: [join(dir, "consumer"), join(dir, "provider")] });
+  expect(Object.fromEntries(h.host.registry.refused)).toEqual({});
+  expect(await grantsOf(h, "consumer-bot")).toEqual(["peer.peer_read"]);
+}, 60_000);
+
 
 test("every agent searches and reads the web unless its declaration turns it off", async () => {
   const pair = mkdtempSync(join(tmpdir(), "ahq-web-"));
@@ -427,6 +465,86 @@ test("a subscribes block that stops parsing refuses its module loudly, as any ma
     await second.close();
   }
 }, 60_000);
+
+test("a label its recorded owner drops is free for the module that claims it in the same load", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-labels-"));
+  for (const name of ["aboard", "zintake"]) mkdirSync(join(dir, name), { recursive: true });
+  const manifest = (name: string, label: string | null) =>
+    [
+      "protocol: 2",
+      "version: 1.0.0",
+      "core: ^1.0.0",
+      `name: ${name}`,
+      `title: ${name}`,
+      "description: A module that declares one label.",
+      ...(label ? ["labels:", `  - { name: ${label}, color: "#${name === "aboard" ? "111111" : "222222"}" }`] : []),
+      "",
+    ].join("\n");
+  writeFileSync(join(dir, "aboard", "manifest.yaml"), manifest("aboard", null));
+  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", "shared"));
+  h = await world({ local: dir });
+  const x = h;
+  expect(await x.q("select name, module, color from core.module_labels where name = 'shared'")).toEqual([{ name: "shared", module: "zintake", color: "#222222" }]);
+  // The next load moves it: zintake drops the label and aboard, which publishes first, claims it.
+  writeFileSync(join(dir, "aboard", "manifest.yaml"), manifest("aboard", "shared"));
+  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", null));
+  const second = await x.restart();
+  try {
+    const host = second.modules;
+    if (!host) throw new Error("the module host did not start");
+    expect(host.registry.refused.get("aboard")).toBeUndefined();
+    expect(host.registry.modules.has("aboard")).toBe(true);
+    expect(host.registry.modules.has("zintake")).toBe(true);
+    expect(await x.q("select name, module, color from core.module_labels where name = 'shared'")).toEqual([{ name: "shared", module: "aboard", color: "#111111" }]);
+  } finally {
+    await second.close();
+  }
+  // An owner that is in this load and still declares the label keeps it: the later publisher is refused.
+  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", "shared"));
+  const third = await x.restart();
+  try {
+    const host = third.modules;
+    if (!host) throw new Error("the module host did not start");
+    expect(host.registry.modules.has("aboard")).toBe(true);
+    expect(host.registry.refused.get("zintake")).toBe("label shared belongs to module aboard");
+    expect(await x.q("select name, module, color from core.module_labels where name = 'shared'")).toEqual([{ name: "shared", module: "aboard", color: "#111111" }]);
+  } finally {
+    await third.close();
+  }
+}, 90_000);
+
+test("a live update retries a module whose label its owner drops later in the same pass", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-labels-live-"));
+  for (const name of ["aboard", "zintake"]) mkdirSync(join(dir, name), { recursive: true });
+  const manifest = (name: string, label: string | null) =>
+    [
+      "protocol: 2",
+      "version: 1.0.0",
+      "core: ^1.0.0",
+      `name: ${name}`,
+      `title: ${name}`,
+      "description: A module that declares one label.",
+      ...(label ? ["labels:", `  - { name: ${label}, color: "#${name === "aboard" ? "111111" : "222222"}" }`] : []),
+      "",
+    ].join("\n");
+  writeFileSync(join(dir, "aboard", "manifest.yaml"), manifest("aboard", null));
+  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", "shared"));
+  h = await world({ local: dir });
+  const x = h;
+  expect(await x.host.converge()).toEqual({ changed: [], retry: false });
+  // The owner changes both live modules: zintake drops the label and aboard, which publishes first, claims it.
+  writeFileSync(join(dir, "aboard", "manifest.yaml"), manifest("aboard", "shared"));
+  writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", null));
+  const changed = (module: string) => x.tx((w) => append(w.tx, w.ws, { source: "settings", sourceId: `test:live:${module}`, kind: "module.changed", actor: { kind: "system" }, body: { module } }));
+  await changed("aboard");
+  await changed("zintake");
+  const r = await x.host.converge();
+  expect([...r.changed].sort()).toEqual(["aboard", "zintake"]);
+  expect(r.retry).toBe(false);
+  expect(x.host.registry.refused.get("aboard")).toBeUndefined();
+  expect(x.host.registry.modules.get("aboard")?.manifest.labels).toEqual([{ name: "shared", color: "#111111" }]);
+  expect(await x.q("select name, module, color from core.module_labels where name = 'shared'")).toEqual([{ name: "shared", module: "aboard", color: "#111111" }]);
+}, 90_000);
 
 test("a routine's event block is its agent's subscription (a bare resource is a one-item list), bound to its schedule and retracted with the routine", async () => {
   const dir = root({ kit });

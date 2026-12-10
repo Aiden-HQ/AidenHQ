@@ -629,7 +629,7 @@ test("a batch of N enqueues to an idle agent gives one run", () =>
     const sub = await s.sub();
     await drained(s, sub);
     // A module comment in the middle holds its spawn too.
-    s.ref.handle = async (events) => events.flatMap((e, i) => [{ kind: "enqueue", position: e.position, agent: "batcher", task, body: {} }, ...(i === 0 ? [{ kind: "comment", position: e.position, task, body: "noted" }] : [])]);
+    s.ref.handle = async (events) => events.flatMap((e, i) => [{ kind: "enqueue", position: e.position, agent: "batcher", task, body: { n: i } }, ...(i === 0 ? [{ kind: "comment", position: e.position, task, body: "noted" }] : [])]);
     // All five land before the consumer's next pass, so they arrive as one batch.
     await s.w.tx(async (x) => {
       for (let i = 1; i <= 5; i++) {

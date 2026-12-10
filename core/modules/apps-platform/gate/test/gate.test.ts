@@ -443,3 +443,36 @@ test("an upgraded socket ends when its role changes, while the app's access stay
     quick.close();
   }
 });
+
+test("on a LAN or tailnet door (plain http, one sslip host per app) the session is the host's own, without the https-only prefix, and never another app's", async () => {
+  table = {
+    ...table,
+    signin: "http://10.0.0.5:3130",
+    hosts: {
+      "alpha.10-0-0-5.sslip.io": { app: "alpha", origin: "http://alpha.10-0-0-5.sslip.io:3130" },
+      "beta.10-0-0-5.sslip.io": { app: "beta", origin: "http://beta.10-0-0-5.sslip.io:3130" },
+    },
+  };
+  // Signing in: the state cookie has a name a browser keeps over http (no __Host-, no Secure), the handoff back to its port.
+  const page = await hit({ host: "alpha.10-0-0-5.sslip.io:3130", path: "/r" });
+  expect(page.status).toBe(302);
+  const to = new URL(String(page.headers.location));
+  expect(to.origin + to.pathname).toBe("http://10.0.0.5:3130/auth/app-handoff");
+  expect(to.searchParams.get("to")).toBe("http://alpha.10-0-0-5.sslip.io:3130");
+  const state = String(to.searchParams.get("state"));
+  expect(String(page.headers["set-cookie"])).toBe(`aidenhq-gate.state=${state}; Path=/; Max-Age=300; HttpOnly; SameSite=Lax`);
+  const back = await hit({ host: "alpha.10-0-0-5.sslip.io:3130", path: `/.auth/handoff?code=good&state=${state}&next=%2Fr`, headers: { cookie: `aidenhq-gate.state=${state}` } });
+  expect(back.status).toBe(302);
+  expect(String(back.headers["set-cookie"])).toContain(`aidenhq-gate.session=${"t".repeat(43)}; Path=/; HttpOnly; SameSite=Lax`);
+  expect(String(back.headers["set-cookie"])).not.toContain("Secure");
+  // The session reaches its app, with every Board and gate cookie stripped.
+  const r = await hit({ host: "alpha.10-0-0-5.sslip.io:3130", path: "/r", headers: { cookie: `aidenhq-gate.session=${"t".repeat(43)}; better-auth.session_token=b; aidenhq-board=x; theme=light` } });
+  expect(r).toMatchObject({ status: 200, body: "from the app" });
+  expect(seen[0]?.headers.cookie).toBe("theme=light");
+  expect(kernelSeen.findLast((k) => k.path === "/v1/gate/who")?.body).toEqual({ host: "alpha.10-0-0-5.sslip.io", idp: "password", session: "t".repeat(43) });
+  // The other app's host asks the kernel about its own host: alpha's session is never beta's.
+  whoAnswer = { status: 401, body: { why: "no session for this host" } };
+  const other = await hit({ host: "beta.10-0-0-5.sslip.io:3130", path: "/r", headers: { cookie: `aidenhq-gate.session=${"t".repeat(43)}` } });
+  expect(other.status).toBe(302);
+  expect(kernelSeen.findLast((k) => k.path === "/v1/gate/who")?.body).toMatchObject({ host: "beta.10-0-0-5.sslip.io" });
+});

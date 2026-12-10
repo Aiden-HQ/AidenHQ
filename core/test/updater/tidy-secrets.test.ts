@@ -23,6 +23,10 @@ function world(o: {
   viewAlias?: boolean;
   noView?: boolean;
   noUnit?: boolean;
+  noCipher?: boolean;
+  loaded?: readonly string[];
+  notFound?: readonly string[];
+  failedUnits?: readonly string[];
   cipherOnly?: boolean;
   mountChecks?: number;
   failed?: boolean;
@@ -42,8 +46,10 @@ function world(o: {
   for (const d of [paths.opt, paths.secrets, join(etc, "systemd/system/docker.service.d"), join(etc, "credstore.encrypted"), home]) mkdirSync(d, { recursive: true });
   const legacyCipher = join(home, ".local/share/aidenhq/vault.enc");
   const cipher = o.legacyCipher ? legacyCipher : join(paths.data, "vault.enc");
-  mkdirSync(cipher, { recursive: true });
-  writeFileSync(join(cipher, "gocryptfs.conf"), "x");
+  if (!o.noCipher) {
+    mkdirSync(cipher, { recursive: true });
+    writeFileSync(join(cipher, "gocryptfs.conf"), "x");
+  }
   const decoy = join(paths.data, "decoy.enc");
   const envFile = join(tmp, "vault.env");
   if (o.envFile) {
@@ -97,7 +103,9 @@ function world(o: {
   let mounted = !o.unmounted;
   const active = new Set<string>(o.unmounted ? [] : ["aidenhq-core-vault.service"]);
   if (!o.unmounted && (o.legacy || o.otherLegacy || o.legacyCipher || o.legacyConfig)) active.add("aidenhq-vault.service");
-  const failed = new Set<string>(o.failed ? ["aidenhq-core-vault.service"] : []);
+  const failed = new Set<string>([...(o.failed ? ["aidenhq-core-vault.service"] : []), ...(o.failedUnits ?? [])]);
+  const loaded = new Set<string>(o.loaded ?? []);
+  const notFound = new Set<string>(o.notFound ?? []);
   if (o.failed) active.delete("aidenhq-core-vault.service");
   let pendingUnmount = -1;
   let startFails = o.startFails ? 1 : 0;
@@ -107,6 +115,15 @@ function world(o: {
   const exec: Exec = async (argv) => {
     const line = argv.join(" ");
     if (argv[0] === "systemctl" && argv[1] === "show") {
+      if (argv.includes("LoadState")) {
+        const name = argv.at(-1) ?? "";
+        const state = notFound.has(name) ? "not-found" : loaded.has(name) || existsSync(join(etc, "systemd/system", name)) ? "loaded" : "not-loaded";
+        return { code: 0, out: `${state}\n`, err: "" };
+      }
+      if (argv.includes("ActiveState")) {
+        const name = argv.at(-1) ?? "";
+        return { code: 0, out: `${failed.has(name) ? "failed" : active.has(name) ? "active" : "inactive"}\n`, err: "" };
+      }
       if (argv.includes("Environment")) return { code: 0, out: `AIDENHQ_CIPHER=${o.envFile ? decoy : cipher} AIDENHQ_VIEW=${paths.secrets}`, err: "" };
       if (argv.includes("EnvironmentFiles")) return { code: 0, out: o.envFile ? `${envFile} (ignore_errors=no)` : "", err: "" };
       if (!o.execSpecifier && !o.execVariable && !o.envFile) return { code: 1, out: "", err: `Unit ${argv.at(-1) ?? ""} not found` };
@@ -177,7 +194,7 @@ function world(o: {
     }
     return { code: 0, out: "", err: "" };
   };
-  const host = dockerHost({ paths, exec, etc, home, now: () => clock, sleep: async (ms) => void (sleeps.push(ms), clock += ms), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const host = dockerHost({ paths, exec, etc, home, now: () => clock, sleep: async (ms) => void (sleeps.push(ms), clock += ms), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
   return { host, log, files, paths, home, units, sleeps, failed, active, cutover: () => JSON.parse(readFileSync(join(paths.opt, "secrets-cutover.json"), "utf8")) as { state: string; detail: string }, gone: () => { // as: the test wrote this state file
     const all: Record<string, string> = { unit: files.unit, dropIn: files.dropIn, sealed: files.sealed, recovery: files.recovery, ...(o.legacy || o.otherLegacy || o.legacyCipher || o.legacyConfig ? { legacyUnit: files.legacyUnit, legacyDropIn: files.legacyDropIn } : {}), "vault.enc": join(paths.data, "vault.enc") };
     return Object.fromEntries(Object.entries(all).map(([k, f]) => [k, !existsSync(f)]));
@@ -214,12 +231,12 @@ test("the old vault goes only after the release runs again on the database vault
     "systemctl reset-failed aidenhq-core-vault.service",
   ]);
   expect(w.gone()).toEqual({ unit: true, dropIn: true, sealed: true, recovery: true, "vault.enc": true });
-  // Done once: a later settle finds no unit and does nothing.
+  // A later settle finds no unit: it records that nothing is left and still resets any loaded vault name.
   w.log.length = 0;
   expect(await w.host.tidySecrets(backup)).toBeNull();
   expect(w.log).toEqual([]);
-  // A no-op never replaces the last real cutover outcome.
   expect(w.cutover().state).toBe("complete");
+  expect(w.cutover().detail).toContain("no old vault is left");
   // An empty marker from an older updater does not name what it dumped: the vault left behind is opened and taken in again before
   // it goes, since the parser that wrote the marker may not have recognized it (a view spelled with a trailing slash).
   const oldMarker = world({ unmounted: true });
@@ -240,6 +257,28 @@ test("the old vault goes only after the release runs again on the database vault
   expect(started).toBeGreaterThan(-1);
   expect(started).toBeLessThan(bare.log.indexOf("backup"));
   expect(bare.gone().dropIn).toBe(true);
+});
+
+test("a matched cutover still records running and completes unchanged", async () => {
+  const w = world();
+  let during: string | undefined;
+  const line = await w.host.tidySecrets(async () => void (during = w.cutover().state));
+  expect(during).toBe("running");
+  expect(line).toContain("removed");
+  expect(w.log).toContain("systemctl disable --now aidenhq-core-vault.service");
+  expect(w.cutover()).toMatchObject({ state: "complete" });
+  expect(w.gone()).toEqual({ unit: true, dropIn: true, sealed: true, recovery: true, "vault.enc": true });
+});
+
+test("every run leaves a terminal cutover state, never none", async () => {
+  for (const w of [world(), world({ noUnit: true, noCipher: true })]) {
+    await w.host.tidySecrets(async () => undefined);
+    expect(w.cutover().state).toBe("complete");
+  }
+  for (const w of [world({ table: false }), world({ noUnit: true }), world({ provisionFails: true })]) {
+    await expect(w.host.tidySecrets(async () => undefined)).rejects.toThrow();
+    expect(w.cutover().state).toBe("failed");
+  }
 });
 
 test("a vault that cannot be opened, or a release without the table, leaves everything as it was", async () => {
@@ -454,6 +493,43 @@ test("a vault left with no unit that serves it is reported, never silently done"
   const legacy = world({ noUnit: true, legacyVault: true });
   await expect(legacy.host.tidySecrets(async () => undefined)).rejects.toThrow(/\.local\/share\/aidenhq\/vault\.enc/);
   expect(existsSync(join(legacy.home, ".local/share/aidenhq/vault.enc", "gocryptfs.conf"))).toBe(true);
+});
+
+test("a loaded failed vault unit whose file is gone is reset and recorded", async () => {
+  const loaded = ["aidenhq-core-vault.service", "aidenhq-vault.service"] as const;
+  const w = world({ noUnit: true, noCipher: true, loaded, failedUnits: loaded });
+  expect(await w.host.tidySecrets(async () => undefined)).toBeNull();
+  expect(w.log.filter((l) => l.startsWith("systemctl reset-failed"))).toEqual([
+    "systemctl reset-failed aidenhq-core-vault.service",
+    "systemctl reset-failed aidenhq-vault.service",
+  ]);
+  expect(w.failed.size).toBe(0);
+  expect(w.cutover()).toMatchObject({ state: "complete" });
+  expect(w.cutover().detail).toContain("aidenhq-core-vault.service");
+  expect(w.cutover().detail).toContain("aidenhq-vault.service");
+  expect(w.log.some((l) => l.startsWith("compose stop"))).toBe(false);
+});
+
+test("a failed vault unit systemd no longer lists as loaded is still reset", async () => {
+  const units = ["aidenhq-core-vault.service", "aidenhq-vault.service"] as const;
+  const w = world({ noUnit: true, noCipher: true, notFound: units, failedUnits: units });
+  expect(await w.host.tidySecrets(async () => undefined)).toBeNull();
+  expect(w.log.filter((l) => l.startsWith("systemctl reset-failed"))).toEqual([
+    "systemctl reset-failed aidenhq-core-vault.service",
+    "systemctl reset-failed aidenhq-vault.service",
+  ]);
+  expect(w.failed.size).toBe(0);
+  expect(w.cutover()).toMatchObject({ state: "complete" });
+});
+
+test("a not-found vault unit that never failed is not reset or reported as reset", async () => {
+  const units = ["aidenhq-core-vault.service", "aidenhq-vault.service"] as const;
+  const w = world({ noUnit: true, noCipher: true, notFound: units });
+  expect(await w.host.tidySecrets(async () => undefined)).toBeNull();
+  expect(w.log.filter((l) => l.startsWith("systemctl reset-failed"))).toEqual([]);
+  expect(w.cutover()).toMatchObject({ state: "complete" });
+  expect(w.cutover().detail).not.toContain("reset the failed state");
+  expect(w.cutover().detail).toContain("no old vault is left");
 });
 
 test("a unit whose ExecStart uses a systemd specifier or a variable is matched by its effective command line", async () => {

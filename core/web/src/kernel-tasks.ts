@@ -68,8 +68,8 @@ export const tasksApi = {
   merge: (id: string, into: string) => kernel.post(path`/api/tasks/${id}/merge`, { into }),
   read: (id: string) => kernel.post(path`/api/tasks/${id}/read`),
   retry: (id: string) => kernel.post(path`/api/tasks/${id}/retry`),
-  /** Stops the task's running work; the task stays open and can be started again by a comment or Retry. */
-  stop: (id: string) => kernel.post<Of<typeof C.Stopped>>(path`/api/tasks/${id}/stop`),
+  /** Stops the task's running work (`run`: the run the page shows working, so one started since is never stopped); the task stays open and can be started again by a comment or Retry. */
+  stop: (id: string, run: string) => kernel.post<Of<typeof C.Stopped>>(path`/api/tasks/${id}/stop`, { run } satisfies In<typeof C.StopRun>),
   /** Each field present is changed: title, description, project (by name; null clears) and the model and effort this task runs on (null clears). */
   edit: (id: string, e: TaskEdit) => kernel.post(path`/api/tasks/${id}/edit`, e),
   attach: (id: string, file: { name: string; mime: string; data: string }) => kernel.post<{ id: string }>(path`/api/tasks/${id}/attachments`, file),

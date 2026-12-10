@@ -27,6 +27,12 @@ export async function onPush(events: unknown[], ctx: HostApi): Promise<void> {
   });
   if (!pushes.length) return;
   const apps = Auto.parse(await ctx.host("apps.auto_deploying", {}));
+  await recordPushes(pushes, apps, ctx);
+  // The asks it left are filed now (in the background, as the minute's pass files them), not at the next tick.
+  await reconcileTick(ctx);
+}
+
+async function recordPushes(pushes: z.infer<typeof Push>[], apps: z.infer<typeof Auto>, ctx: HostApi): Promise<void> {
   await ctx.db.tx(async ({ query: q }) => {
     // Never between a tick's read of an ask and its write.
     await q("select pg_advisory_xact_lock(hashtext('apps-platform:reconcile'))");
@@ -90,7 +96,7 @@ export async function reconcileTick(ctx: HostApi): Promise<void> {
       const tries = Number(r.tries);
       if (tries >= BUILD_ATTEMPTS) {
         // Once per ask: the kernel files each key once. A new commit is a new ask and tries again.
-        out.push({ tool: "app_incident", args: { app, kind: "build_failed", detail: `the deploy of ${sha ? sha.slice(0, 12) : "its branch head"} never got running after ${tries} tries (a build or host error): run app_deploy to see why` }, key: `auto-deploy-failed:${app}:${token}` });
+        out.push({ tool: "app_incident", args: { app, kind: "build_failed", detail: `the deploy of ${sha ? sha.slice(0, 12) : "its branch head"} never got running (its build failed the same way every try, or the host refused it): run app_deploy to see why` }, key: `auto-deploy-failed:${app}:${token}` });
         continue;
       }
       // Under way: a deploy asked and building (an older auto ask's is replaced by this one), a claim fresh enough to be a live
@@ -120,11 +126,12 @@ export async function stillAuto(ctx: HostApi, app: string, token: string): Promi
   return now !== undefined && (ask.sha === null ? now.first : now.auto);
 }
 
-/** A failed auto-deploy that never got running (a build or host error), counted against its ask; true when the ask was the pass's. */
-export async function failedTry(q: Query, app: string, token: unknown): Promise<boolean> {
+/** A failed auto-deploy that never got running (a build or host error), counted against its ask; true when the ask was the pass's.
+ * `spent`: the build's own step failed, the same on every try: the ask uses up its tries at once, so the next pass raises it. */
+export async function failedTry(q: Query, app: string, token: unknown, spent = false): Promise<boolean> {
   if (typeof token !== "string" || !token) return false;
   // The filing is over: the next tick files it again (a filing that never reports back is filed again after REFILE_MIN).
-  return (await q("update auto_deploys set tries = tries + 1, filed_at = null where app = $1 and token = $2 returning app", [app, token])).rows.length > 0;
+  return (await q("update auto_deploys set tries = case when $3 then greatest(tries + 1, $4) else tries + 1 end, filed_at = null where app = $1 and token = $2 returning app", [app, token, spent, BUILD_ATTEMPTS])).rows.length > 0;
 }
 
 /** Whether a deploy of this ask got running (healthy or not): it pinned the branch's head after the ask was made, so a move

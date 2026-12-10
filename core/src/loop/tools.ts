@@ -10,7 +10,7 @@ import type { RunLogPage, RunLogView } from "../sandbox/index.ts";
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import { setBySql, type Store, type Tx } from "../store/index.ts";
-import { agentReview, annotateClosedTasks, assign, comment, fleetStatus, fleetWork, OWNER_CALL_DOC, OwnerCall, ownerGate, PRIORITIES, questionRoute, reopen, startsWork, subjectOf, type AttemptCtx } from "../work/index.ts";
+import { agentReview, annotateClosedTasks, assign, comment, fleetStatus, fleetWork, OWNER_CALL_DOC, OwnerCall, ownerGate, PRIORITIES, questionRoute, reopen, startsWork, subjectOf, unblock, type AttemptCtx } from "../work/index.ts";
 import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
@@ -415,7 +415,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
           const starts = p.comment !== undefined && (settles || (await startsWork(w, t.id, a.agent))) && now.assignee_agent_id !== a.agent;
           await assign(w, t.id, { to: { agent }, by: by.actor, authority: by.authority, needsRequest: true, ...(starts ? { withNote: true } : {}) });
         }
-        const freed = p.unblock ? ((await w.tx.query("delete from core.task_blockers where workspace_id = $1 and task_id = $2", [ws, t.id])).rowCount ?? 0) : 0;
+        const freed = p.unblock ? await unblock(w, t.id) : 0;
         if (p.comment) await comment(w, t.id, { body: p.comment, by: by.actor, effect: by.effect });
         const key = z.string().parse((await w.tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, agent])).rows[0]?.key);
         return { ok: `task #${t.number} ${to ? "reassigned to" : "back in work with"} ${key}${p.unblock ? `, ${freed} blocker${freed === 1 ? "" : "s"} dropped` : ""}` };
@@ -701,8 +701,7 @@ ${fence(r.reply, "answer")}`);
       if (t.status === "done" || t.status === "cancelled") return ok(`task #${t.number} is already ${t.status}`);
       // A chat or a feed someone watches stays open, whoever asks to close it.
       if (await standingTask(store, ws, t.id)) return error("standing_task", `task #${t.number} is a standing chat or feed and stays open`);
-      if (p.note) await a.comment(`${name}:note`, p.note, t.id);
-      await a.close(name, t.id, p.status);
+      await a.close(name, t.id, p.status, p.note);
       return ok(`task #${t.number} closed as ${p.status}`);
     },
   }),

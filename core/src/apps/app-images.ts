@@ -41,7 +41,14 @@ export type AppImages = {
 const POLL_MS = 2_000;
 
 /** A build that ran and failed: the commit's own (its log, the repo's output, is data). */
-export class BuildFailed extends HostRefused {}
+export class BuildFailed extends HostRefused {
+  /** A step of the build exited non-zero: the same commit fails the same way again. */
+  readonly deterministic: boolean;
+  constructor(message: string, deterministic = false) {
+    super(message);
+    this.deterministic = deterministic;
+  }
+}
 const SHORT = /^[0-9a-f]{7,40}$/;
 // The manifest's own rule (sdk App.path): relative, no `..`; any other name git holds is the repo's own.
 const inside = (p: string) => !p.startsWith("/") && !p.split(/[\\/]/).includes("..") && !/[\0\n\r]/.test(p);
@@ -177,8 +184,8 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
   };
 
   // The log's last lines, at most 4,000 characters: the reply stays small, the whole log stays on the launcher.
-  const failed = (app: AppSource, sha: string, log: string) =>
-    new BuildFailed(`app ${app.name}'s image didn't build at ${sha.slice(0, 12)}:\n${log.trim().split("\n").slice(-30).join("\n").slice(-4000)}`);
+  const failed = (app: AppSource, sha: string, log: string, deterministic = false) =>
+    new BuildFailed(`app ${app.name}'s image didn't build at ${sha.slice(0, 12)}:\n${log.trim().split("\n").slice(-30).join("\n").slice(-4000)}`, deterministic);
 
   return {
     async change(raw, from, sha) {
@@ -206,7 +213,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
           if (s.state === "building") joined = true;
           // A failure seen before this call sent or joined anything is an earlier attempt's: this call builds again (legacy rebuilt
           // on every deploy).
-          if (s.state === "failed" && (sent || joined || o.retry === false)) throw failed(app, full, s.log);
+          if (s.state === "failed" && (sent || joined || o.retry === false)) throw failed(app, full, s.log, s.deterministic === true);
           if (s.state === "missing" || s.state === "failed") {
             // Sent once per call: a launcher that restarts mid-build is joined again by the next call.
             if (sent || joined) throw new HostRefused(`app ${app.name}'s build at ${full.slice(0, 12)} was interrupted (the launcher restarted): deploy again`);

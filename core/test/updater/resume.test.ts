@@ -4,7 +4,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Busy, Refused, Restart, archKey, fileStore, repair, replaceBinary, resume, runUpgrade, withLock, type UpdaterState } from "../../src/updater/index.ts";
+import { Busy, Refused, Restart, Uncertain, archKey, fileStore, phaseSeconds, repair, replaceBinary, resume, runUpgrade, withLock, type UpdaterState } from "../../src/updater/index.ts";
 import { Killed, PREVIOUS, TARGET, fakeHost, h, manifest, memFs, sha256, source, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
@@ -17,13 +17,21 @@ function setup(at: UpdaterState | null = RUNNING, o: { installed?: number } = {}
   if (at) fs.files.set(`${DIR}/state.json`, JSON.stringify(at));
   const host = fakeHost(log, o);
   const hostCalls = () => log.filter((l) => !/^(write|rename|fsyncDir) /.test(l));
-  // What each alert was about (an id is release:attempt:what).
-  const alertIds = async () => (await store.alerts()).map((a) => a.id.split(":").at(-1));
+  // What each alert was about: an update incident's id is `update:<what>:<attempt>`, a notice's `<release>:<attempt>:<what>`.
+  const alertIds = async () => (await store.alerts()).map((a) => (a.id.startsWith("update:") ? a.id.split(":")[1] : a.id.split(":").at(-1)));
   return { log, fs, store, host, hostCalls, alertIds };
 }
 const opts = { origin: "kernel" as const, manifestSha256: h("9") };
-const UPGRADE = ["selfDigest", "installedSchema", "disk", "missingImageBytes", "dbBytes", "pull", "stop", "dump", "migrate", `up ${TARGET.release}`, "prepared", `open ${TARGET.release}`, "ready", "verifyRoute", "tidySecrets", "prune"];
-const BACK = [`up ${PREVIOUS.release}`, "ready"];
+// With a dump due every writer is quiesced before it, the held release is checked through its route before it opens, and the
+// module services and apps start again only after /ready.
+const UP = `up ${TARGET.release}`;
+const OPEN = [`open ${TARGET.release}`, "ready"];
+const SETTLE = [UP, "resumeApps", "verifyRoute", "tidySecrets", "prune"];
+const UPGRADE = ["selfDigest", "installedSchema", "disk", "missingImageBytes", "dbBytes", "pull", "quiesce", "dump", "migrate", UP, "prepared", `heldChecks ${TARGET.release}`, ...OPEN, ...SETTLE];
+const AT = (c: string) => UPGRADE.indexOf(c);
+const BACK = [`up ${PREVIOUS.release}`, "ready", "resumeApps"];
+// Before a restore every launcher box stops too, as the manual restore does: the database is dropped under them.
+const RESTORE = ["quiesce all", "restoreEnded", "restoreDump"];
 
 describe("runUpgrade", () => {
   test("a two-release schema upgrade (17 to 19) dumps, migrates once and reopens", async () => {
@@ -63,18 +71,19 @@ describe("runUpgrade", () => {
     w.host.fail.prepared = "not prepared within 180 s";
     const s = await runUpgrade(w.host, w.store, TARGET, opts);
     expect(s).toMatchObject({ phase: "failed", why: "prepared: not prepared within 180 s" });
-    expect(w.hostCalls().slice(UPGRADE.indexOf("prepared"))).toEqual(["prepared", "stop", "restoreDump", ...BACK]);
+    expect(w.hostCalls().slice(AT("prepared"))).toEqual(["prepared", ...RESTORE, ...BACK]);
     expect(await w.alertIds()).toEqual(["failed"]);
   });
 
-  test("a route failure after reopen keeps the release, moves to local and alerts once; nothing is restored", async () => {
+  test("a route failure after reopen keeps the release and its configured exposure, records the hop and raises it once", async () => {
     const w = setup();
     w.host.route = { ok: false, hop: "public: 203.0.113.7:443 not reachable from this host" };
     const s = await runUpgrade(w.host, w.store, TARGET, opts);
-    expect(s).toMatchObject({ phase: "good", settled: true });
-    expect(w.hostCalls()).toContain("exposeLocal");
-    expect(w.hostCalls()).not.toContain("restoreDump");
+    expect(s).toMatchObject({ phase: "good", settled: true, routeHop: "public: 203.0.113.7:443 not reachable from this host" });
+    // Nothing switches the exposure (the Host has no way to any more), and nothing is restored.
+    expect(w.hostCalls()).toEqual(UPGRADE);
     expect(await w.alertIds()).toEqual(["route", "good"]);
+    expect((await w.store.alerts())[0]?.text).toMatch(/keeps its configured address/);
   });
 
   test("a migrate whose reply was lost: the migrator is waited for, and the schema decides", async () => {
@@ -85,18 +94,18 @@ describe("runUpgrade", () => {
       throw new Error("lost the docker connection");
     };
     expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good" });
-    expect(w.hostCalls().slice(8, 11)).toEqual(["migrate", "migrationEnded", "installedSchema"]);
+    expect(w.hostCalls().slice(AT("migrate"), AT("migrate") + 3)).toEqual(["migrate", "migrationEnded", "installedSchema"]);
     const v = setup();
     v.host.fail.migrate = "migration 0019 failed";
     expect(await runUpgrade(v.host, v.store, TARGET, opts)).toMatchObject({ phase: "failed", why: "migrated: migration 0019 failed" });
-    expect(v.hostCalls().slice(-4)).toEqual(["migrationEnded", "installedSchema", ...BACK]);
+    expect(v.hostCalls().slice(-(2 + BACK.length))).toEqual(["migrationEnded", "installedSchema", ...BACK]);
   });
 
   test("after failed_hard nothing upgrades until repair; repair re-runs only the step that failed", async () => {
     const w = setup(state("failed_hard", { why: "rollback: restore failed", last: "rollback", dumped: true }));
     for (const origin of ["kernel", "cli", "install"] as const) await expect(runUpgrade(w.host, w.store, TARGET, { ...opts, origin })).rejects.toThrow(/run the installer again to repair first/);
     expect(await repair(w.host, w.store)).toMatchObject({ phase: "failed" });
-    expect(w.hostCalls()).toEqual(["stop", "restoreDump", ...BACK]);
+    expect(w.hostCalls()).toEqual([...RESTORE, ...BACK]);
     // Once the previous release had started, repair only starts it again: it may have sent since the restore.
     const v = setup(state("failed_hard", { why: "restored: not ready", last: "restored", dumped: true }));
     expect(await repair(v.host, v.store)).toMatchObject({ phase: "failed" });
@@ -114,19 +123,13 @@ describe("runUpgrade", () => {
     expect(await resume(v.host, v.store)).toMatchObject({ phase: "failed_forward", why: "reopening: lost the reply; /ready: not ready" });
   });
 
-  test("a route check that throws still moves to local; a failed switch says so", async () => {
+  test("a route check that throws records why, and the exposure stays", async () => {
     const w = setup();
     w.host.verifyRoute = async () => {
       throw new Error("probe crashed");
     };
-    w.host.fail.exposeLocal = "caddy reload failed";
-    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
-    expect(w.hostCalls()).toContain("exposeLocal");
-    expect(await w.alertIds()).toEqual(["route", "local", "good"]);
-    expect((await w.store.alerts())[0]?.text).toMatch(/probe crashed/);
-    expect((await w.store.alerts())[1]?.text).toMatch(/caddy reload failed/);
-    // The route alert is on disk before the switch.
-    expect(w.log.indexOf("write alerts.json.tmp")).toBeLessThan(w.log.indexOf("exposeLocal"));
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true, routeHop: "the route check failed: probe crashed" });
+    expect(await w.alertIds()).toEqual(["route", "good"]);
   });
 
   test("self-update: replace, exit for restart, then the new binary carries the same run on", async () => {
@@ -139,6 +142,120 @@ describe("runUpgrade", () => {
     expect(await resume(w.host, w.store)).toMatchObject({ phase: "good", settled: true });
   });
 
+});
+
+describe("recovery", () => {
+  // A clock one second on per read: every phase gets its own start.
+  const ticking = () => {
+    let t = 0;
+    return () => new Date(Date.UTC(2026, 11, 6, 0, 0, t++));
+  };
+
+  test("a database that is not up yet stops the resume at its recorded phase, and the next try finishes it", async () => {
+    const w = setup(state("migrated", { dumpDue: true, dumped: true }), { installed: 19 });
+    w.host.dbDown = 1;
+    await expect(resume(w.host, w.store)).rejects.toBeInstanceOf(Uncertain);
+    expect(await w.store.read()).toMatchObject({ phase: "migrated" });
+    expect(w.hostCalls()).toEqual(["dbDown"]);
+    expect(await resume(w.host, w.store)).toMatchObject({ phase: "good", settled: true });
+  });
+
+  test("Postgres down during a rollback keeps the rollback pending: never failed_hard, and the dump is restored once", async () => {
+    const w = setup(state("rollback", { dumped: true, why: "prepared: x" }));
+    // Up for the step's first ask, down from the restore on.
+    let asks = 0;
+    w.host.dbReady = async () => ++asks === 1;
+    w.host.fail.restoreDump = "server closed the connection unexpectedly";
+    await expect(resume(w.host, w.store)).rejects.toBeInstanceOf(Uncertain);
+    expect(await w.store.read()).toMatchObject({ phase: "rollback" });
+    w.host.dbReady = async () => true;
+    delete w.host.fail.restoreDump;
+    expect(await resume(w.host, w.store)).toMatchObject({ phase: "failed" });
+    // The replay stops every writer again and waits out any restore the first try left running before it drops the database.
+    expect(w.hostCalls().slice(-(RESTORE.length + BACK.length))).toEqual([...RESTORE, ...BACK]);
+  });
+
+  test("a held release whose checks fail rolls back before anything opens", async () => {
+    const w = setup();
+    w.host.fail.heldChecks = "the board's loopback route did not reach the held core-2026.12.20 (last answer: 502)";
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "failed", why: expect.stringMatching(/^prepared: the board's loopback route/) });
+    expect(w.hostCalls()).not.toContain(`open ${TARGET.release}`);
+    expect(w.hostCalls()).toContain("restoreDump");
+  });
+
+  test("with no dump due the writers are left running: a plain stop, the whole release started at once, no apps to resume", async () => {
+    const w = setup();
+    const same = manifest({ release: TARGET.release, schema: 17 });
+    expect(await runUpgrade(w.host, w.store, same, opts)).toMatchObject({ phase: "good", dumped: false });
+    expect(w.hostCalls()).toContain("stop");
+    expect(w.hostCalls()).not.toContain("quiesce");
+    expect(w.hostCalls().filter((c) => c === UP)).toHaveLength(1);
+    // Apps an earlier attempt left stopped (a failed_forward this run repairs) are still started once the release answers.
+    expect(w.hostCalls().slice(-4)).toEqual(["resumeApps", "verifyRoute", "tidySecrets", "prune"]);
+  });
+
+  test("apps that would not start again after a dump-bearing update are raised; the release stays good", async () => {
+    const w = setup();
+    w.host.appsFailed = ["velocity (exit 1)"];
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
+    expect(await w.alertIds()).toEqual(["app-start", "good"]);
+  });
+
+  test("module services that will not start after reopen are raised, the apps still start, and the release stays good", async () => {
+    const w = setup();
+    let ups = 0;
+    w.host.up = async (m) => {
+      w.log.push(`up ${m.release}`);
+      // The held start of the core services works; the full start after /ready does not.
+      if (++ups === 2) throw new Error("prometheus: port is already allocated");
+    };
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
+    expect(w.hostCalls()).toContain("resumeApps");
+    expect(await w.alertIds()).toEqual(["module-start", "good"]);
+  });
+
+  test("a vault retirement whose restart does not answer leaves the run unsettled, and the next pass finishes it", async () => {
+    const w = setup();
+    w.host.tidySecrets = async () => (w.log.push("tidySecrets"), "the secrets now live in the database");
+    let readies = 0;
+    w.host.ready = async () => {
+      w.log.push("ready");
+      if (++readies === 2) throw new Error("/ready did not answer within 180 s");
+    };
+    await expect(runUpgrade(w.host, w.store, TARGET, opts)).rejects.toThrow(/finishing core-2026.12.20 failed/);
+    expect(await w.store.read()).toMatchObject({ phase: "good", settled: false });
+    expect(await resume(w.host, w.store)).toMatchObject({ phase: "good", settled: true });
+  });
+
+  test("a later successful update resolves the failure an earlier attempt raised", async () => {
+    const w = setup();
+    w.host.fail.prepared = "not prepared";
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "failed" });
+    delete w.host.fail.prepared;
+    // The owner's Update now, later (a distinct attempt).
+    expect(await runUpgrade(w.host, w.store, TARGET, { ...opts, now: () => new Date("2026-12-07T00:00:00Z") })).toMatchObject({ phase: "good", settled: true });
+    const ids = (await w.store.alerts()).map((a) => a.id);
+    expect(ids.some((id) => /^update:failed:.+:resolved$/.test(id))).toBe(true);
+  });
+
+  test("every phase's start is recorded in state.json, and the dark time runs from the stop to the first /ready", async () => {
+    const w = setup();
+    const s = await runUpgrade(w.host, w.store, TARGET, { ...opts, now: ticking() });
+    expect(Object.keys(s.phases ?? {})).toEqual(["verified", "preflight", "pulled", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "good"]);
+    const secs = phaseSeconds(s, s.at);
+    expect(secs.dark).toBe(6);
+    expect(secs.total).toBeGreaterThan(secs.dark ?? 0);
+    // A fresh process reads the same times: nothing lives only in memory.
+    const again = fileStore(DIR, w.fs);
+    expect((await again.read())?.phases).toEqual(s.phases);
+  });
+
+  test("a resumed phase keeps its first start", async () => {
+    const at = "2026-12-06T00:00:00.000Z";
+    const w = setup(state("migrated", { dumpDue: true, dumped: true, phases: { stopped: at, dumped: at, migrated: "2026-12-06T00:01:00.000Z" } }), { installed: 19 });
+    const s = await resume(w.host, w.store, ticking());
+    expect(s?.phases?.migrated).toBe("2026-12-06T00:01:00.000Z");
+  });
 });
 
 describe("the night's retry record", () => {
@@ -166,15 +283,17 @@ describe("resume", () => {
   const fromPhase: [UpdaterState, UpdaterState["phase"], string[]][] = [
     [state("verified"), "good", UPGRADE],
     [state("preflight"), "good", UPGRADE.slice(1)],
-    [state("pulled", { dumpDue: true }), "good", UPGRADE.slice(5)],
-    [state("stopped", { dumpDue: true }), "failed", BACK],
-    [state("dumped", { dumpDue: true }), "failed", BACK],
-    [state("migrated", { dumpDue: true, dumped: true }), "good", ["migrationEnded", "installedSchema", ...UPGRADE.slice(9)]],
-    [state("started", { dumped: true }), "good", UPGRADE.slice(9)],
-    [state("prepared", { dumped: true }), "good", UPGRADE.slice(10)],
-    [state("reopening", { dumped: true }), "good", UPGRADE.slice(11)],
-    [state("good", { dumped: true }), "good", UPGRADE.slice(11)],
-    [state("rollback", { dumped: true, why: "prepared: x" }), "failed", ["stop", "restoreDump", ...BACK]],
+    [state("pulled", { dumpDue: true }), "good", UPGRADE.slice(AT("pull"))],
+    // Nothing was migrated yet: a resume runs the stop and the dump again and goes on forward.
+    [state("stopped", { dumpDue: true }), "good", UPGRADE.slice(AT("quiesce"))],
+    [state("dumped", { dumpDue: true }), "good", UPGRADE.slice(AT("dump"))],
+    [state("migrated", { dumpDue: true, dumped: true }), "good", ["migrationEnded", "installedSchema", ...UPGRADE.slice(AT(UP))]],
+    [state("started", { dumped: true }), "good", UPGRADE.slice(AT(UP))],
+    [state("prepared", { dumped: true }), "good", UPGRADE.slice(AT("prepared"))],
+    [state("reopening", { dumped: true }), "good", UPGRADE.slice(AT(OPEN[0] ?? ""))],
+    // It had reopened: its services start again first (a kill in settle may have left them stopped).
+    [state("good", { dumped: true }), "good", [UP, ...UPGRADE.slice(AT(OPEN[0] ?? ""))]],
+    [state("rollback", { dumped: true, why: "prepared: x" }), "failed", [...RESTORE, ...BACK]],
     [state("restored", { dumped: true, why: "prepared: x" }), "failed", BACK],
     [state("reverting", { why: "stopped: x" }), "failed", BACK],
   ];
@@ -204,7 +323,7 @@ describe("resume", () => {
     const w = setup(state("reopening", { dumped: true }));
     w.host.fail.ready = "/ready did not answer within 180 s";
     expect(await resume(w.host, w.store)).toMatchObject({ phase: "failed_forward" });
-    expect(w.hostCalls()).toEqual([`open ${TARGET.release}`, "ready"]);
+    expect(w.hostCalls()).toEqual(OPEN);
     expect(await w.alertIds()).toEqual(["failed_forward"]);
     // A later start leaves a settled run alone.
     expect(await resume(w.host, w.store)).toMatchObject({ phase: "failed_forward" });
@@ -220,7 +339,7 @@ describe("resume", () => {
     w.fs.killOn = undefined;
     expect(await resume(w.host, w.store)).toMatchObject({ phase: "failed" });
     expect(w.hostCalls().filter((c) => c === "restoreDump")).toHaveLength(1);
-    expect(w.hostCalls().slice(-2)).toEqual(BACK);
+    expect(w.hostCalls().slice(-BACK.length)).toEqual(BACK);
   });
 
 });

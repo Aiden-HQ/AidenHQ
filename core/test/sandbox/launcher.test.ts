@@ -273,6 +273,9 @@ test("launcher restart forgets nothing it needs", async () => {
   expect(progress.next).toBeGreaterThan(10);
   // The cursor is a byte offset: from the end there is nothing more.
   expect(await (await api(`/runs/${id}/progress?after=${progress.next}`)).json()).toEqual({ lines: [], next: progress.next });
+  // A generation's own file is read by its number; one with no folder is missing, never an empty file.
+  expect(await (await api(`/runs/${id}/progress?gen=1&after=0`)).json()).toEqual(progress);
+  expect((await api(`/runs/${id}/progress?gen=2&after=0`)).status).toBe(404);
 });
 
 test("exit is hinted and listed", async () => {
@@ -546,6 +549,9 @@ test("an app restarts after a crash, keeps its data across generations and rolls
   // A redeploy with a rotated secret, then a rollback to the first image: each a new generation on the same volume.
   await port.start(name, 2, appSpec(b, { stateful: true, secrets: { AIDENHQ_APP_TOKEN: "ahqa_test", API_KEY: "k2" } }));
   await appLog(name, "boot=3 secrets=AIDENHQ_APP_TOKEN,API_KEY key=k2");
+  // The replaced generation stays, stopped (and stopped through a Docker restart), until the new one is released once routed.
+  expect(sh("docker", ["inspect", "-f", "{{.State.Status}} {{.HostConfig.RestartPolicy.Name}}", appContainer(name, 1)]).trim()).toBe("exited no");
+  await port.release(name, 2);
   expect(spawnSync("docker", ["inspect", appContainer(name, 1)]).status).not.toBe(0);
   await port.start(name, 3, appSpec(a, { stateful: true }));
   await appLog(name, "boot=4");
@@ -562,6 +568,26 @@ test("an app restarts after a crash, keeps its data across generations and rolls
   expect(sh("docker", ["volume", "ls", "-q", "--filter", `name=aidenhq-app-${name}-data`]).trim()).toBe("");
   expect(spawnSync("docker", ["network", "inspect", `aidenhq-app-${name}`]).status).not.toBe(0);
   expect(spawnSync("ls", [join(state, "runs", `app-${name}`)]).status).not.toBe(0);
+}, 180_000);
+
+test("a failed verdict brings the kept generation back at its own address, once; a release takes what the routed one replaced", async () => {
+  const name = `${RUN}k`, port = apps();
+  await port.start(name, 1, appSpec(appImage(4)));
+  await appLog(name, "app up");
+  const first = await until("generation 1's address", async () => (await port.status(name))?.address ?? undefined);
+  await port.start(name, 2, appSpec(appImage(6)));
+  // Generation 2 never takes the kept one's address.
+  expect((await port.status(name))?.address).not.toBe(first);
+  const back = await port.restore(name, 1, 2);
+  expect(back).toMatchObject({ gen: 1, address: first });
+  expect(await until("generation 1 to run again", async () => ((await port.status(name))?.state === "running" ? await port.status(name) : undefined))).toMatchObject({ gen: 1, address: first });
+  // Its own restart policy is back; generation 2 is gone.
+  expect(sh("docker", ["inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", appContainer(name, 1)]).trim()).toBe("unless-stopped");
+  expect(spawnSync("docker", ["inspect", appContainer(name, 2)]).status).not.toBe(0);
+  // A retry after a lost answer is the same restore: generation 1 at its address.
+  expect(await port.restore(name, 1, 2)).toMatchObject({ gen: 1, address: first });
+  await port.stop(name, 2, { remove: true });
+  expect(await port.status(name)).toBeNull();
 }, 180_000);
 
 test("an app reaches its gate and Postgres by name and nothing else, and the gate reaches it", async () => {

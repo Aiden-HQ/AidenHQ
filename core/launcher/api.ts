@@ -9,7 +9,7 @@ import type { Config } from "./config.ts";
 import { type Box, boxes, docker, ensureImage, exec, EXTRA, removeBox } from "./docker.ts";
 import { beginPreparing } from "./preparing.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
-import { claimAddresses, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
+import { APP_ADDRESSES, claimAddresses, NoRoom, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, capScript, PKG_CACHE, PKG_CACHE_VOLUME, serviceContainer, sessionSecrets, TRIM_SCRIPT } from "./kinds.ts";
 import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, AppVolume, PinnedImage, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE, SAMPLE_FILE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
@@ -529,15 +529,41 @@ export function controlServer(cfg: Config, runtime: string) {
     // A running app keeps serving until its replacement's images, network, volumes and secrets are ready.
     const app = spec.kind === "app" ? await prepareApp(id, gen, spec, release) : spec.kind === "job" && spec.network !== "boxes" && "canary" in spec.network ? { hosts: [`gate:${await ensureCanaryNetwork(id, cfg.apps.pool, cfg.apps.members)}`] } : undefined;
     if (spec.kind === "app" && spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
-    // A generation that will not stop never runs beside the next (an app's would share its volumes). A stopped app (every
-    // container of it) is kept until its replacement starts, and started again if it does not; anything else goes now.
-    const kept = have.filter((b) => b.kind === "app" && b.state !== "created" && b.gen < gen);
-    // The replaced generation's addresses, taken by the new one only when nothing else is free: its main's last of all.
+    // A generation that will not stop never runs beside the next (an app's would share its volumes). The serving generation
+    // (the newest with a container running) is stopped, not removed: it stays restorable (`restore`) until the next start,
+    // with its addresses held for it. Anything else goes now.
+    const appGens = have.filter((b) => b.kind === "app" && b.state !== "created" && b.gen < gen);
+    const servingGen = Math.max(-1, ...appGens.filter((b) => b.state === "running").map((b) => b.gen));
+    const kept = appGens.filter((b) => b.gen === servingGen);
+    // The replaced generation's addresses, taken by the new one only when it cannot be kept: its main's last of all.
     const old = spec.kind === "app" ? await addressesOf(kept.filter((b) => b.state === "running"), appNetwork(id)) : new Map<string, string>();
-    // What a failed replacement starts again: only what ran before it.
+    const fixed = spec.kind === "app" ? await addressesOf(kept, appNetwork(id), true) : new Map<string, string>();
+    // What a failed replacement starts again: only what ran before it, each with its own restart policy.
     const back = kept.filter((b) => b.state === "running");
-    for (const b of kept) await stopBox(b.name);
-    for (const b of have.filter((x) => !kept.includes(x))) await rmBox(b.name);
+    const policies = spec.kind === "app" ? await restartPolicies(back) : new Map<string, string>();
+    if (spec.kind === "app") writeRetained(id, kept.length ? { gen: servingGen, back: back.map((b) => ({ name: b.name, restart: policies.get(b.name) ?? "no" })) } : null);
+    // The kept generation's addresses are held for its restore, claimed before anything stops. Only an app whose two generations do
+    // not fit its network by themselves gives them up (the kept one goes once the new one started: nothing to restore, as on a first
+    // deploy); one that fits but finds page checks holding addresses now is busy, and tried again.
+    const count = 1 + (spec.kind === "app" ? (spec.services?.length ?? 0) : 0);
+    let keeps = kept.length > 0;
+    const held = spec.kind === "app" ? await claimAddresses(appNetwork(id), count, { reserved: [...fixed.values(), ...old.values()] }).catch((e: unknown) => {
+      if (!(e instanceof NoRoom)) throw e;
+      if (kept.length + count <= APP_ADDRESSES) throw new Problem(503, "busy", `${e.message}: try again once the page checks on it end`);
+      keeps = false;
+      return undefined;
+    }) : undefined;
+    if (!keeps) writeRetained(id, null);
+    try {
+      // Stopped, a kept container stays stopped through a Docker restart (a sidecar's `always` would bring it back beside the new one).
+      if (keeps && back.length) await docker(["update", "--restart", "no", ...back.map((b) => b.name)]);
+      for (const b of kept) await stopBox(b.name);
+      for (const b of have.filter((x) => !kept.includes(x))) await rmBox(b.name);
+    } catch (e) {
+      held?.release();
+      // Some of the replaced generation may have stopped already: what ran runs again, with its own restart policies.
+      return restore(id, back, policies, e);
+    }
     const out = freshOut(id, gen, spec.kind);
     if (spec.kind === "job") {
       // The input may carry a short-lived credential: a file only the job and the launcher read, gone with the run.
@@ -573,7 +599,7 @@ export function controlServer(cfg: Config, runtime: string) {
     const last = [...old.entries()].filter(([n]) => n !== prev?.name).map(([, ip]) => ip);
     const noAddress = (e: unknown) => new Problem(503, "busy", e instanceof Error ? e.message : String(e));
     const claim = spec.kind === "app"
-      ? await claimAddresses(appNetwork(id), 1 + (spec.services?.length ?? 0), { last, reserved: prevMain ? [prevMain] : [] }).catch((e: unknown) => restore(back, noAddress(e)))
+      ? (held ?? (await claimAddresses(appNetwork(id), count, { last, reserved: prevMain ? [prevMain] : [] }).catch((e: unknown) => restore(id, back, policies, noAddress(e)))))
       : onAppNet ? await claimAddresses(appNetwork(onAppNet), 1, { reserved: [...(await addressesOf(await boxes(onAppNet), appNetwork(onAppNet), true)).values()] }).catch((e: unknown) => {
           throw noAddress(e);
         })
@@ -611,7 +637,7 @@ export function controlServer(cfg: Config, runtime: string) {
       } else await run(containerName(id, gen), runArgs(id, gen, spec, { ...base, ...(app ? { hosts: app.hosts } : {}), ...(claim ? { ip: claim.ips[0] ?? "" } : {}) }));
     } catch (e) {
       for (const n of made) await removeBox(n);
-      await restore(back, e instanceof Refused ? new Problem(400, "refused", e.message) : e);
+      await restore(id, back, policies, e instanceof Refused ? new Problem(400, "refused", e.message) : e);
     } finally {
       claim?.release();
       cacheHeld?.();
@@ -620,26 +646,73 @@ export function controlServer(cfg: Config, runtime: string) {
       prepared?.done();
       if (app && "done" in app) app.done();
     }
-    for (const b of kept) await rmBox(b.name);
+    if (!keeps) for (const b of kept) await rmBox(b.name);
     const now = latest(await boxes(id));
     if (!now) throw new Problem(500, "docker_run_failed", "the container is gone");
-    if (spec.kind === "app") for (const g of listConfined(join(runDir(cfg.state, id), "app"), "")) if (g !== `g${gen}`) rmSync(join(runDir(cfg.state, id), "app", g), { recursive: true, force: true });
+    // The new generation's secrets, and the kept one's (its restore mounts them again).
+    const mine = new Set([`g${gen}`, ...(keeps ? [`g${servingGen}`] : [])]);
+    if (spec.kind === "app") for (const g of listConfined(join(runDir(cfg.state, id), "app"), "")) if (/^g\d+$/.test(g) && !mine.has(g)) rmSync(join(runDir(cfg.state, id), "app", g), { recursive: true, force: true });
     return view(now);
   }
 
-  // A replacement that did not start: what the replaced generation ran starts again (its other services first, as they
-  // started), and the failure stands, saying what did not come back.
-  async function restore(running: Box[], e: unknown): Promise<never> {
+  // The generation a start replaced, kept stopped for its restore: which of its containers ran, with their restart policies.
+  const Retained = z.object({ gen: z.number().int().positive(), back: z.array(z.object({ name: z.string(), restart: z.string() })) });
+  const retainedFile = (id: string) => join(runDir(cfg.state, id), "app", "retained.json");
+  function writeRetained(id: string, r: z.infer<typeof Retained> | null) {
+    if (!r) return rmSync(retainedFile(id), { force: true });
+    mkdirSync(dirname(retainedFile(id)), { recursive: true });
+    writeFileSync(retainedFile(id), JSON.stringify(r));
+  }
+  async function restartPolicies(list: Box[]): Promise<Map<string, string>> {
+    if (!list.length) return new Map();
+    // With its retry limit (`on-failure:3`), which a bare name would lose.
+    const r = await docker(["inspect", "-f", "{{.Name}} {{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}", ...list.map((b) => b.name)]);
+    return new Map(
+      r.stdout.split("\n").filter(Boolean).map((l) => {
+        const [name = "", policy = "", max = "0"] = l.split(" ");
+        return [name.replace(/^\//, ""), policy === "on-failure" && Number(max) > 0 ? `on-failure:${max}` : policy || "no"];
+      }),
+    );
+  }
+  // Starts what the replaced generation ran again (its other services first, as they started), with their restart policies;
+  // answers what did not come back.
+  async function startAgain(running: Box[], policies: Map<string, string>): Promise<string[]> {
     const lost: string[] = [];
+    if (!running.length) return lost;
     // In the order they first started (their label; one with none, an older single container, last).
     const labels = await docker(["inspect", "-f", `{{.Name}} {{index .Config.Labels "${EXTRA.order}"}}`, ...running.map((b) => b.name)]);
     const at = new Map(labels.stdout.split("\n").filter(Boolean).map((l) => [l.split(" ")[0]?.replace(/^\//, "") ?? "", Number(l.split(" ")[1] || 1e9)]));
     for (const b of [...running].sort((a, b) => (at.get(a.name) ?? 1e9) - (at.get(b.name) ?? 1e9))) {
+      const policy = policies.get(b.name);
+      if (policy && policy !== "no") await docker(["update", "--restart", policy, b.name]);
       const r = await docker(["start", b.name], { timeoutMs: 30_000 });
       if (r.exitCode !== 0) lost.push(`${b.name}: ${r.stderr.trim().slice(0, 200)}`);
     }
+    return lost;
+  }
+  // A replacement that did not start: the replaced generation runs again, and the failure stands, saying what did not come back.
+  async function restore(id: string, running: Box[], policies: Map<string, string>, e: unknown): Promise<never> {
+    const lost = await startAgain(running, policies);
+    writeRetained(id, null);
     if (lost.length && e instanceof Problem) throw new Problem(e.status, e.code, `${e.message}; the running generation did not start again: ${lost.join("; ")}`);
     throw e;
+  }
+  // The caller's verdict on generation `from` failed: it goes, and the kept generation `gen` runs again at its own addresses.
+  // Repeating it once done answers the same status.
+  async function restoreApp(id: string, gen: number, from: number) {
+    const kept = Retained.safeParse(readConfinedJson(dirname(retainedFile(id)), "retained.json", 64 * 1024));
+    if (!kept.success || kept.data.gen !== gen) throw new Problem(409, "nothing_kept", `app run ${id} keeps no generation ${gen} to restore`);
+    const now = latest(await boxes(id));
+    if (now && now.gen !== from && now.gen !== gen) throw new Problem(409, "stale_gen", `app run ${id} runs generation ${now.gen}, not ${from}`);
+    for (const b of (await boxes(id)).filter((x) => x.gen > gen)) await rmBox(b.name);
+    const all = await boxes(id);
+    const back = kept.data.back.flatMap((k) => all.filter((b) => b.name === k.name));
+    if (back.length !== kept.data.back.length) throw new Problem(409, "nothing_kept", `app run ${id}'s generation ${gen} is no longer kept whole`);
+    const lost = await startAgain(back, new Map(kept.data.back.map((k) => [k.name, k.restart])));
+    if (lost.length) throw new Problem(500, "restore_failed", `generation ${gen} did not start again: ${lost.join("; ")}`);
+    const out = latest(await boxes(id));
+    if (!out) throw new Problem(500, "restore_failed", "the container is gone");
+    return appStatus(out);
   }
 
   // A service a later one waits on: healthy (its healthcheck) or finished well, within a bound, else the start fails.
@@ -1013,8 +1086,8 @@ export function controlServer(cfg: Config, runtime: string) {
     return builds.start(app, id, o);
   }
 
-  const logs = async (name: string, tail = 400) => {
-    const r = await docker(["logs", "--tail", String(tail), name], { max: 64 * 1024 });
+  const logs = async (name: string, tail = 400, since?: number) => {
+    const r = await docker(["logs", "--tail", String(tail), ...(since ? ["--since", `${since}s`] : []), name], { max: 64 * 1024 });
     // Postgres keeps no NUL in text or JSON.
     return Array.from((r.stdout + r.stderr).replaceAll("\0", "")).slice(-64 * 1024).join("");
   };
@@ -1048,10 +1121,10 @@ export function controlServer(cfg: Config, runtime: string) {
   };
   const term = termProxy(target);
 
-  function progress(b: Box, after: number) {
+  function progress(folder: string, after: number) {
     let fd: number;
     try {
-      fd = openConfined(dir(b), "progress.jsonl");
+      fd = openConfined(folder, "progress.jsonl");
     } catch (e) {
       if (e instanceof Missing) return { lines: [], next: after };
       throw e;
@@ -1200,7 +1273,7 @@ export function controlServer(cfg: Config, runtime: string) {
       const keep = url.searchParams.getAll("keep").map((k) => z.string().regex(/^sha256:[0-9a-f]{64}$/).parse(k));
       return json(res, 200, { removed: await builds.prune(ImageApp.parse(ai[1]), keep) });
     }
-    const r = /^\/runs\/([^/]+)(?:\/(context|workspace|result|progress|app|logs|exec|request|files\/.+))?$/.exec(p);
+    const r = /^\/runs\/([^/]+)(?:\/(context|workspace|result|progress|app|logs|exec|request|restore|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
     const id = RunId.parse(r[1]), sub = r[2];
     if (id === cfg.claudeRun) throw new Problem(404, "not_found");
@@ -1223,6 +1296,10 @@ export function controlServer(cfg: Config, runtime: string) {
           return stop(id, gen, mode);
         }),
       );
+    }
+    if (m === "POST" && sub === "restore") {
+      const a = z.strictObject({ gen: z.number().int().positive(), from: z.number().int().positive() }).parse(JSON.parse((await body(req, JSON_MAX)).toString("utf8")));
+      return json(res, 200, await serial(id, () => restoreApp(id, a.gen, a.from)));
     }
     if (m === "POST" && sub === "exec") {
       const a = AppExec.parse(JSON.parse((await body(req, JSON_MAX)).toString("utf8")));
@@ -1260,28 +1337,33 @@ export function controlServer(cfg: Config, runtime: string) {
       const out = gen === undefined ? undefined : outDir(cfg.state, id, gen);
       return json(res, 200, { result: out && existsSync(out) ? readConfinedJson(out, "result.json") : null, checkpoint: checkpoint(folder) });
     }
-    if (sub === "logs" || sub === "app" || sub === "progress") {
+    // A generation's progress file, read from its own folder (kept after its container is gone); no `gen`, the latest box's.
+    if (sub === "progress") {
+      const gen = z.coerce.number().int().positive().optional().catch(undefined).parse(url.searchParams.get("gen") ?? undefined);
+      const out = gen === undefined ? (b ? dir(b) : undefined) : outDir(cfg.state, id, gen);
+      if (!out || !existsSync(out)) throw new Problem(404, "not_found");
+      return json(res, 200, progress(out, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+    }
+    if (sub === "logs" || sub === "app") {
       if (!b) throw new Problem(404, "not_found");
       if (sub === "logs") {
         const tail = z.coerce.number().int().min(1).max(1000).catch(400).parse(url.searchParams.get("tail") ?? "400");
+        const since = z.coerce.number().int().min(1).max(86_400).optional().catch(undefined).parse(url.searchParams.get("since") ?? undefined);
         const service = url.searchParams.get("service");
-        if (b.kind !== "app") return json(res, 200, { log: await logs(b.name, tail) });
+        if (b.kind !== "app") return json(res, 200, { log: await logs(b.name, tail, since) });
         // An app's main service, one of its others by name, or (none named) each in turn, as `docker compose logs` gave them.
         const all = (await boxes(id)).filter((x) => x.gen === b.gen && x.service !== null);
         const names = (await docker(["inspect", "-f", `{{index .Config.Labels "${EXTRA.services}"}}`, b.name])).stdout.trim().split(",").filter(Boolean);
         const main = names[0];
         if (service !== null && service !== main && !all.some((x) => x.service === service)) throw new Problem(400, "no_service", `app run ${id} has no service ${service.slice(0, 63)}`);
-        if (service !== null && service !== main) return json(res, 200, { log: await logs(serviceContainer(id, b.gen, service), tail) });
-        if (service !== null || !all.length) return json(res, 200, { log: await logs(b.name, tail) });
-        const parts = [`== ${main ?? "main"} ==\n${await logs(b.name, tail)}`];
-        for (const x of all) parts.push(`== ${x.service} ==\n${await logs(x.name, tail)}`);
+        if (service !== null && service !== main) return json(res, 200, { log: await logs(serviceContainer(id, b.gen, service), tail, since) });
+        if (service !== null || !all.length) return json(res, 200, { log: await logs(b.name, tail, since) });
+        const parts = [`== ${main ?? "main"} ==\n${await logs(b.name, tail, since)}`];
+        for (const x of all) parts.push(`== ${x.service} ==\n${await logs(x.name, tail, since)}`);
         return json(res, 200, { log: parts.join("\n") });
       }
-      if (sub === "app") {
-        if (b.kind !== "app") throw new Problem(404, "not_found");
-        return json(res, 200, await appStatus(b));
-      }
-      return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
+      if (b.kind !== "app") throw new Problem(404, "not_found");
+      return json(res, 200, await appStatus(b));
     }
     const rel = sub.slice(6);
     const asked = url.searchParams.get("max");
@@ -1334,13 +1416,19 @@ export function controlServer(cfg: Config, runtime: string) {
     for (const b of some) await stopBox(b.name);
     if (mode === "stop") return { stopped: some.map((b) => b.name) };
     for (const b of some) await rmBox(b.name);
-    // Staged images and a build's base are large and read only by the run: they go with its containers. A job still
-    // staging them stops publishing and removes its own temp folder; with none in flight a leftover one is removed here.
-    const job = staging.get(id);
-    if (job) job.cancelled = true;
-    for (const d of [imagesDir(cfg.state, id), baseDir(cfg.state, id)]) {
-      rmSync(d, { recursive: true, force: true });
-      if (!job) rmSync(`${d}.next`, { recursive: true, force: true });
+    // A kept generation removed is no longer restorable.
+    const kept = Retained.safeParse(readConfinedJson(dirname(retainedFile(id)), "retained.json", 64 * 1024));
+    if (kept.success && kept.data.gen <= gen) writeRetained(id, null);
+    // Staged images and a build's base are large and read only by the run: they go with its containers, unless a newer generation
+    // of the run still runs (an app's release of the generations its routed one replaced). A job still staging them stops publishing
+    // and removes its own temp folder; with none in flight a leftover one is removed here.
+    if (!(await boxes(id)).some((b) => b.gen > gen)) {
+      const job = staging.get(id);
+      if (job) job.cancelled = true;
+      for (const d of [imagesDir(cfg.state, id), baseDir(cfg.state, id)]) {
+        rmSync(d, { recursive: true, force: true });
+        if (!job) rmSync(`${d}.next`, { recursive: true, force: true });
+      }
     }
     // Acknowledged only once they are gone: the kernel records the removal and stops asking.
     const left = (await boxes(id)).filter((b) => b.gen <= gen);

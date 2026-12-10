@@ -305,12 +305,12 @@ test("a close a call asked for closes the task at the finish, and a timed-out bo
   expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("**Timed out.**");
   // A run that did not finish is no `done` run: its attempt is recorded failed, with why.
   expect(await l.q("select state, why, outcome from core.attempts where task_id = $1", [t2])).toEqual([{ state: "failed", why: "timed out", outcome: { kind: "failed", why: "timed out" } }]);
-  // Its notice asks for "continue": the owner's next word runs it again (its item is finished, not left failed).
-  expect((await l.pending(agent, t2))?.failed_rev).toBeNull();
+  // Its notice asks for "continue": its item parks, still owed, and the owner's next word runs it again.
+  expect((await l.pending(agent, t2))?.failed_rev).toBe("1");
   expect((await l.q("select state from core.attempts where task_id = $1", [task]))[0]?.state).toBe("done");
 }, 30_000);
 
-test("a run the progress watchdog stopped is a failed attempt whose retry is armed, and nothing is posted before the last try", async () => {
+test("a run the progress watchdog stopped is the machinery's: its item resumes by itself after a backoff, and nothing is posted", async () => {
   const l = await codexWorld();
   const agent = await l.agent("designer");
   const task = await l.task(agent, { title: "Check in on open work" });
@@ -320,9 +320,10 @@ test("a run the progress watchdog stopped is a failed attempt whose retry is arm
   await ends(l, b, { exit: "stopped", final: "codex app-server exited (0)", harnessSession: "t" }, { stalled, worked: true, created: 0 });
   await l.settled(task);
   expect(await l.q("select state, why from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: `stopped for making no progress: ${stalled}` }]);
-  expect(await l.q("select note from core.wakes where task_id = $1", [task])).toHaveLength(1);
-  // The armed retry is its next run.
-  expect((await l.pending(agent, task))?.failed_rev).toBeNull();
+  // Not parked and not acked: the same item is due again after its backoff, with no wake of its own.
+  const p = await l.pending(agent, task);
+  expect([p?.failed_rev, p?.acked, p?.item !== null, new Date(p?.due_at).getTime() > Date.now()]).toEqual([null, "0", true, true]);
+  expect(await l.q("select note from core.wakes where task_id = $1", [task])).toHaveLength(0);
   expect(await l.comments(task)).toEqual([]);
   // A note a tool made (`task_block`'s comment) is posted before the retry, not lost with the reply the run never gave.
   const t2 = await l.task(agent, { title: "Blocked on two" });
@@ -332,6 +333,38 @@ test("a run the progress watchdog stopped is a failed attempt whose retry is arm
   await l.settled(t2);
   expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("needs both");
 }, 30_000);
+
+test("a second no-progress stop of an item in a row parks it with one report; a change made in between resumes it again", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("designer");
+  const stalled = "the same read repeated 20 times with no edit or run (aidenhq · core__task_list)";
+  const stop = async (task: TaskId, n: number, state: Record<string, unknown> = {}) => {
+    const b = await box(l, task, n);
+    await l.q("update core.sandboxes set stop_reason = 'progress' where id = $1", [b.id]);
+    await ends(l, b, { exit: "stopped", final: "codex app-server exited (0)", harnessSession: "t" }, { stalled, worked: true, created: 0, ...state });
+    await l.settled(task, n);
+    return l.pending(agent, task);
+  };
+  const resumeNow = async (task: TaskId) => {
+    await l.q("update core.pending set due_at = now() where task_id = $1", [task]);
+    await l.core.pass();
+  };
+  // The first stop resumes; the second in a row, with nothing changed between, parks with the notice and one report.
+  const task = await l.task(agent, { title: "Check in on open work" });
+  expect((await stop(task, 1))?.failed_rev).toBeNull();
+  await resumeNow(task);
+  const parked = await stop(task, 2);
+  expect(parked?.failed_rev).not.toBeNull();
+  expect((await l.comments(task)).map((c) => c.body).join("\n")).toContain("**Stopped:**");
+  expect(await l.q("select 1 from core.effects where effect_key = $1", [`failed:${parked?.item}`])).toHaveLength(1);
+  // A run that changed something before it stalled again made progress: its item resumes.
+  const t2 = await l.task(agent, { title: "Tidy the backlog" });
+  await stop(t2, 1);
+  await resumeNow(t2);
+  const moved = await stop(t2, 2, { wrote: true });
+  expect([moved?.failed_rev, new Date(moved?.due_at).getTime() > Date.now()]).toEqual([null, true]);
+  expect(await l.comments(t2)).toEqual([]);
+}, 40_000);
 
 test("a chat whose run fails is told so in the chat, and an untrusted task's computer asks for no hosted search", async () => {
   const l = await codexWorld();
@@ -422,6 +455,12 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   expect(codexOutcome(end("stopped", "", null, "stopped"), { ...s, reported: "needs both" })).toEqual({ notice: "needs both" });
   // A stop another actor made (the owner's Stop, a reassignment) is said where it happened.
   expect(codexOutcome(end("stopped", "", null, "stopped"), s)).toEqual({});
+  // Which ends the machinery owns (they resume by themselves, unsaid) and which park: a proven fault parks, never loops.
+  expect(codexOutcome(end("stopped", "", null, "progress"), s)).toMatchObject({ failed: "stopped for making no progress", cause: "interrupted" });
+  expect(codexOutcome(end("lost", "", "unobserved"), s)).toMatchObject({ cause: "interrupted" });
+  expect(codexOutcome(end("lost", "", "no_computer"), s).cause).toBeUndefined();
+  expect(codexOutcome(end("stopped", "", "the session record no longer parses", "fault"), s).cause).toBeUndefined();
+  expect(codexOutcome(end("stopped", "", "the session record no longer parses", "fault"), s).failed).toBeDefined();
   // A run that ended on failing tool calls, or looped on one, failed whatever its words say; one that closed its task stands.
   const blocked = codexOutcome(end("done", "Blocked: the tool drops my arguments."), { ...s, calls: 9, failing: 3 });
   expect(blocked.failed).toBe("its last 3 tool calls failed");

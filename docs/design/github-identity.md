@@ -191,6 +191,9 @@ moves each op to it, repo by repo, as installations accept the permissions.
 ## A refused App write is remembered (core)
 
 When GitHub answers an App-sent write's first request 403 "Resource not accessible by integration", the write fails naming the App, the
-permissions asked and the repository, and the kernel remembers it for 15 minutes by App id, repository and permission set: the next
-such write is refused when filed (`app_lacks`), sending nothing. Ship's status note that did not post waits out its 10-minute note window
-before it is asked again.
+permissions asked and the repository, and the kernel remembers it for 15 minutes by App id, repository, operation (the request's method
+and path) and permission set, so a refusal on one operation never changes the actor of another that declares the same permissions. The next
+such write on a connection with a sign-in (the `github` connection) is filed as the owner instead: it is sent with the owner's token,
+so a missing sign-in or GitHub's own refusal of that token is what it reports, never `app_lacks` alone. Only an App-only connection
+(the checker's `github_checker`) refuses it when filed (`app_lacks`), sending nothing. Ship's status note that did not post waits out its
+10-minute note window before it is asked again.

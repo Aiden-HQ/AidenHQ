@@ -600,8 +600,11 @@ function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, 
   const [issue, setIssue] = useState<IssueView | null>(null);
   const [error, setError] = useState("");
   const load = () => tasksApi.task(card.id).then((v) => (setIssue(v), setError("")), (e: Error) => setError(e.message));
-  useLayoutEffect(() => void load(), [card.id, card.activityAt]);
   const w = "lane" in card ? (card as WorkCard) : undefined;
+  // Work starting moves the card's lane, not its activity: the details (and so the run Stop names) reload then too.
+  useLayoutEffect(() => void load(), [card.id, card.activityAt, w?.lane]);
+  // Stop names the run this card shows working, once its details are loaded: never whichever run is current by then.
+  const runningId = issue?.attempts.find((a) => a.state === "running")?.id;
   const mine = card.assignee === "me";
   const owner = personOf(board.assignees, card.assignee, card.assigneeName);
   const filer = filerOf(board.assignees, card.filedBy);
@@ -633,7 +636,7 @@ function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, 
             {mine && <LaterButton card={card} t={t} board={board} />}
             {mine && <MergeButton card={card} targets={mergeTargets} onPick={(into) => (onClose(), void t.actions.merge(card, into))} />}
             {w?.failed && <Button onClick={() => void t.actions.retry(card)}>Try again</Button>}
-            {w?.lane === "working" && <Button variant="danger" onClick={() => void t.actions.stop(card)}>Stop</Button>}
+            {w?.lane === "working" && <Button variant="danger" disabled={!runningId} onClick={() => runningId && void t.actions.stop(card, runningId)}>Stop</Button>}
             <span className="tk-grow" />
             <Button onClick={() => (onClose(), void t.actions.dismiss(card))}>Dismiss</Button>
           </div>

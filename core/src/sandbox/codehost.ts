@@ -92,9 +92,9 @@ export type AppIdentity = { id: string; login: string };
 export type AppMint = {
   token(repo: string, permissions: Record<string, "read" | "write">, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>;
   forget(repo: string): void;
-  /** A write GitHub refused for a permission the token lacked, and whether one was (until REFUSAL_MS passes): the module host files the next such write as refused. */
-  refused(repo: string, permissions: Record<string, "read" | "write">): void;
-  lacks(repo: string, permissions: Record<string, "read" | "write">): boolean;
+  /** A write GitHub refused for a permission the token lacked, and whether that same operation was (until REFUSAL_MS passes): the module host files the next one as refused. */
+  refused(repo: string, permissions: Record<string, "read" | "write">, operation?: string): void;
+  lacks(repo: string, permissions: Record<string, "read" | "write">, operation?: string): boolean;
   /** The App's id and bot login, read once and cached; undefined when it is not set up, a throw when the read fails. */
   identity(): Promise<AppIdentity | undefined>;
 };
@@ -110,9 +110,10 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
   const api = o.api ?? API;
   const installs = new Map<string, { id: number | null; permissions: Record<string, string>; at: number }>();
   const tokens = new Map<string, { token: string; expiresAt: Date }>();
-  // Writes GitHub refused for a permission the token lacked, by App, repository and permissions: told once, not retried until REFUSAL_MS passes.
+  // Writes GitHub refused for a permission the token lacked, by App, repository, operation and permissions: told once, not retried until REFUSAL_MS passes.
   const refusals = new Map<string, number>();
-  const refusalKey = (repo: string, permissions: Record<string, string>) => `${secret(names.id)?.trim() ?? ""}:${repo.toLowerCase()}:${JSON.stringify(Object.entries(permissions).sort())}`;
+  const refusalKey = (repo: string, permissions: Record<string, string>, operation: string) =>
+    `${secret(names.id)?.trim() ?? ""}:${repo.toLowerCase()}:${operation}:${JSON.stringify(Object.entries(permissions).sort())}`;
   let who: { for: string; identity: AppIdentity; at: number } | undefined;
   const creds = () => {
     const id = secret(names.id)?.trim();
@@ -216,8 +217,10 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
       }
     },
     forget,
-    refused: (repo, permissions) => void refusals.set(refusalKey(repo, permissions), now()),
-    lacks: (repo, permissions) => now() - (refusals.get(refusalKey(repo, permissions)) ?? -Infinity) < REFUSAL_MS,
+    refused: (repo, permissions, operation) => {
+      if (operation) refusals.set(refusalKey(repo, permissions, operation), now());
+    },
+    lacks: (repo, permissions, operation) => operation !== undefined && now() - (refusals.get(refusalKey(repo, permissions, operation)) ?? -Infinity) < REFUSAL_MS,
   };
   // The owner's sign-in, when GitHub is connected: a lookup that fails reads as signed out (the App, or no credential, then serves).
   const signedIn = async (): Promise<string | undefined> => (await o.owner?.().catch(() => undefined))?.trim() || undefined;
