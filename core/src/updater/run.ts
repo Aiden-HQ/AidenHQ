@@ -6,7 +6,7 @@ import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } f
 import { dirname } from "node:path";
 import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, nightFiling, next, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
-import { Busy, type StateStore, nodeFs, withLock } from "./state.ts";
+import { Busy, type StateStore, nodeFs, openEpisodes, withLock } from "./state.ts";
 
 /** What the updater does to the host. Each method throws on failure; the step's result carries the message. */
 export interface Host {
@@ -113,20 +113,30 @@ async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<s
     hop = `the route check failed: ${why(e)}`;
   }
   if (hop) await incident(store, s, "route", `${r} is installed and serving, but its route failed (${hop}). The board keeps its configured address; the route is checked again until it answers.`);
+  let tidied: string | null = null;
   try {
-    const tidied = await host.tidySecrets(() => host.dump(s.to));
-    if (tidied) {
-      console.error(`updater: ${tidied}`);
-      // The tidy restarted the services on the vault's files: the release must answer again before the run settles.
-      await host.ready(GATE_MS);
-    }
+    tidied = await host.tidySecrets(() => host.dump(s.to));
   } catch (e) {
     await incident(store, s, "secrets", `${r} is installed, but moving its secrets out of the old encrypted vault folder failed (${why(e)}): it is tried again when the updater next starts.`);
+  }
+  if (tidied) {
+    console.error(`updater: ${tidied}`);
+    // The tidy restarted the services on the vault's files: the release must answer again before the run settles. A miss throws,
+    // so the run stays unsettled and the next pass starts the services and waits for /ready again.
+    await host.ready(GATE_MS);
   }
   try {
     await host.prune(s.from ? [s.to, s.from] : [s.to], { cache: false });
   } catch (e) {
     await incident(store, s, "prune", `Pruning old images after ${s.to.release} failed: ${why(e)}`);
+  }
+  // This run settled the release: a failure an earlier attempt raised is over (and an app or module start an earlier attempt could not
+  // make, once this run's own starts went through).
+  const open = openEpisodes(await store.alerts());
+  for (const what of ["failed", "failed_forward", "failed_hard", "module-start", "app-start"]) {
+    const episode = open.get(`update:${what}`);
+    if (episode === undefined || episode === s.attempt) continue;
+    await store.alert(`update:${what}:${episode}:resolved`, `${r} is installed and answering.`, "resolved", { cause: `update:${what}`, episode });
   }
   // A fresh install (no release was running before) is not an update: it announces nothing here.
   const dark = phaseSeconds(s, s.phases?.good ?? s.at).dark;

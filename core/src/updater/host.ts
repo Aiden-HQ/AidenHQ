@@ -568,7 +568,9 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
 
   // And the launcher's boxes, for a restore. The app boxes among them are returned: a restore starts exactly those again once the
   // database is back (sessions, jobs and runners stay stopped).
-  async function stopServices(): Promise<string[]> {
+  // `apps`: only the app boxes among the launcher's (an update's quiesce: checks, builds and sessions reach the database only through
+  // the kernel, which is stopped, so they keep running and their results stand).
+  async function stopServices(o: { apps?: boolean } = {}): Promise<string[]> {
     await stopCompose();
     // The launcher's boxes outlive it (Docker's live restore keeps them): an app or a session may hold a database writer or a
     // login the restore replaces, so every one of them stops with the services. The apps come back afterwards; the rest do not.
@@ -586,8 +588,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       .sort((a, b) => a.order - b.order)
       .map((a) => a.id)
       .filter(Boolean);
-    const boxes = await ok(["docker", "ps", "-q", "--filter", "label=aidenhq.sandbox"], "listing the launcher's containers");
-    const ids = boxes.out.split("\n").map((l) => l.trim()).filter(Boolean);
+    const ids = o.apps ? running : (await ok(["docker", "ps", "-q", "--filter", "label=aidenhq.sandbox"], "listing the launcher's containers")).out.split("\n").map((l) => l.trim()).filter(Boolean);
     // Saved before the stop: a `docker stop` that fails part way has already stopped some of them, and without a record the
     // retry would not know to start those.
     await rememberApps(running);
@@ -805,10 +806,11 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       }
     },
 
-    // Every writer down before a dump a rollback may restore: the services but Postgres, and every launcher box (apps recorded
-    // first, in `restore-apps.pending`, so a kill leaves the record). Already stopped is fine: a replay does it again.
+    // Every database writer down before a dump a rollback may restore: the services but Postgres, and the app boxes (they hold their
+    // own database roles; recorded first, in `restore-apps.pending`, so a kill leaves the record). Already stopped is fine: a replay
+    // does it again.
     async quiesce() {
-      await stopServices();
+      await stopServices({ apps: true });
     },
 
     // The apps the record holds, started again once the release (or the restored one) answers /ready. Nothing recorded: nothing to do.

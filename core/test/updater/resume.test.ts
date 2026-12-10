@@ -213,6 +213,30 @@ describe("recovery", () => {
     expect(await w.alertIds()).toEqual(["module-start", "good"]);
   });
 
+  test("a vault retirement whose restart does not answer leaves the run unsettled, and the next pass finishes it", async () => {
+    const w = setup();
+    w.host.tidySecrets = async () => (w.log.push("tidySecrets"), "the secrets now live in the database");
+    let readies = 0;
+    w.host.ready = async () => {
+      w.log.push("ready");
+      if (++readies === 2) throw new Error("/ready did not answer within 180 s");
+    };
+    await expect(runUpgrade(w.host, w.store, TARGET, opts)).rejects.toThrow(/finishing core-2026.12.20 failed/);
+    expect(await w.store.read()).toMatchObject({ phase: "good", settled: false });
+    expect(await resume(w.host, w.store)).toMatchObject({ phase: "good", settled: true });
+  });
+
+  test("a later successful update resolves the failure an earlier attempt raised", async () => {
+    const w = setup();
+    w.host.fail.prepared = "not prepared";
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "failed" });
+    delete w.host.fail.prepared;
+    // The owner's Update now, later (a distinct attempt).
+    expect(await runUpgrade(w.host, w.store, TARGET, { ...opts, now: () => new Date("2026-12-07T00:00:00Z") })).toMatchObject({ phase: "good", settled: true });
+    const ids = (await w.store.alerts()).map((a) => a.id);
+    expect(ids.some((id) => /^update:failed:.+:resolved$/.test(id))).toBe(true);
+  });
+
   test("every phase's start is recorded in state.json, and the dark time runs from the stop to the first /ready", async () => {
     const w = setup();
     const s = await runUpgrade(w.host, w.store, TARGET, { ...opts, now: ticking() });
@@ -259,8 +283,9 @@ describe("resume", () => {
     [state("verified"), "good", UPGRADE],
     [state("preflight"), "good", UPGRADE.slice(1)],
     [state("pulled", { dumpDue: true }), "good", UPGRADE.slice(AT("pull"))],
-    [state("stopped", { dumpDue: true }), "failed", BACK],
-    [state("dumped", { dumpDue: true }), "failed", BACK],
+    // Nothing was migrated yet: a resume runs the stop and the dump again and goes on forward.
+    [state("stopped", { dumpDue: true }), "good", UPGRADE.slice(AT("quiesce"))],
+    [state("dumped", { dumpDue: true }), "good", UPGRADE.slice(AT("dump"))],
     [state("migrated", { dumpDue: true, dumped: true }), "good", ["migrationEnded", "installedSchema", ...UPGRADE.slice(AT(UP))]],
     [state("started", { dumped: true }), "good", UPGRADE.slice(AT(UP))],
     [state("prepared", { dumped: true }), "good", UPGRADE.slice(AT("prepared"))],

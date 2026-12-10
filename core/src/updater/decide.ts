@@ -183,9 +183,11 @@ export function phaseSeconds(s: UpdaterState, end: string): Record<string, numbe
  * read once the migrator has ended. */
 export function resumeAction(s: UpdaterState, installed: number): Phase {
   switch (s.phase) {
+    // Nothing was migrated yet: the stop and the dump are run again (both are idempotent; the dump replaces only a whole one), so a
+    // database that was not up yet or a killed updater retries forward. A dump that then fails reverts as it always did.
     case "stopped":
     case "dumped":
-      return "reverting";
+      return s.phase;
     // The migration is one transaction: every file applied, or none. With none due the schema proves nothing, so the
     // migrator (a no-op that still checks the applied files) runs again.
     case "migrated":
