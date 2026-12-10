@@ -49,7 +49,7 @@ test("the facts decide first: a task closed on a run that did not finish is unme
   const worker = await x.agent("worker");
   const number = async (t: string) => Number((await x.q("select number from core.tasks where id = $1", [t]))[0]?.number);
   // The run stopped before finishing and closed its task: graded unmet with why, and the grader is not woken for it.
-  x.bodies.set(worker, async () => ({ close: "done", unfinished: "stopped for making no progress" }));
+  x.bodies.set(worker, async () => ({ close: "done", unfinished: { why: "stopped for making no progress", cause: "failed" } }));
   const stopped = await x.task(worker, { title: "Check in" });
   await x.settled(stopped);
   const n1 = await number(stopped);

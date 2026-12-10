@@ -8,7 +8,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { lastSlot, nextSlot } from "../schedule/index.ts";
 import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
-import { TICK } from "./subscribe.ts";
+import { handOverRoutines, TICK } from "./subscribe.ts";
 import { plan } from "./board.ts";
 import { rebalance } from "./rebalance.ts";
 import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
@@ -278,6 +278,12 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     for (const r of rows.map((x) => Key.parse(x))) await inWs(r.workspace_id, (w) => applyPending(w, { agent: r.agent_id, task: r.task_id }, { kind: "due", now }));
     // A never-started task on a busy team member goes to a free one.
     await rebalance(store, deps);
+    // A routine that moved to another agent hands its former standing task over.
+    const moved = await store.pool.query(
+      `select distinct s.workspace_id from core.subscriptions s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id
+       where s.owner_kind = 'agent' and s.routine is not null and t.status in ('open', 'waiting_owner') and t.assignee_agent_id is distinct from s.agent_id`,
+    );
+    for (const r of moved.rows) await inWs(WorkspaceId.parse(r.workspace_id), (w) => handOverRoutines(w));
     // A run killed on its last engine try never reaches its handler's catch: settle it as failed (A6, P4) here.
     const orphans = await store.pool.query(
       `select p.workspace_id, p.agent_id, p.task_id, p.live_run from core.pending p
@@ -287,7 +293,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       await inWs(r.workspace_id, async (w) => {
         const run = await w.tx.query("select fence, authority from core.attempts where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, r.live_run]);
         const a = RunRow.safeParse(run.rows[0]);
-        if (!a.success) return void (await applyPending(w, { agent: r.agent_id, task: r.task_id }, { kind: "failed", run: r.live_run, now }));
+        if (!a.success) return void (await applyPending(w, { agent: r.agent_id, task: r.task_id }, { kind: "failed", run: r.live_run, now, recovery: { kind: "park" } }));
         const ref = { ws: w.ws, agent: r.agent_id, task: r.task_id, attempt: r.live_run, fence: a.data.fence, authority: a.data.authority };
         await end(w, ref, { state: "failed", why: "engine retries exhausted", actor: { kind: "system" } });
       });

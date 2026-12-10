@@ -4,7 +4,7 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, retryTrial, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, retryTrial, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, type Plan, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, GetStartedTips, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, Refs, RefsQuery, RecurringSet, RecurringStopped, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
@@ -676,11 +676,12 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         if (!id) return notFound("agent");
         const saved = await settings.ownerSave(ctx.ws, ctx.user, [{ subject: { kind: "agent", agent: id, field: "enabled" }, value: false, base: ctx.input.base }], ctx.via);
         if ("kind" in saved) return saved;
-        const { rows } = await store.pool.query("select id from core.attempts where workspace_id = $1 and agent_id = $2 and state = 'running' order by started_at", [ctx.ws, id]);
         let stopped = 0;
         // One transaction per attempt, so a stop never holds two tasks' locks.
+        // The one Stop, naming each run: an agent turned off keeps the input those runs were handling owed for when it is back.
+        const { rows } = await store.pool.query("select id, task_id from core.attempts where workspace_id = $1 and agent_id = $2 and state = 'running' order by started_at", [ctx.ws, id]);
         for (const r of rows) {
-          const done = await asOwner(ctx, (tx, o) => stopRun(w(tx, ctx.ws), z.string().parse(r.id), o.by));
+          const done = await asOwner(ctx, (tx, o) => stop(w(tx, ctx.ws), TaskId.parse(r.task_id), o.by, "stopped by the owner", [z.string().parse(r.id)]));
           if (typeof done !== "boolean") return done;
           if (done) stopped++;
         }

@@ -106,7 +106,7 @@ test("task cap refuses past task_usd", async () => {
   expect(calls).toBe(2);
 });
 
-test("the task cap fails the attempt and tells the requester once", async () => {
+test("the task cap fails the attempt and parks it: the owner's own task lists it under Needs you, with no page", async () => {
   w = await world({ limits: { dayUsd: 100, monthUsd: 1000, taskUsd: 0.05 } });
   const a = await w.agent("a");
   let calls = 0;
@@ -120,10 +120,8 @@ test("the task cap fails the attempt and tells the requester once", async () => 
   expect(run?.state).toBe("failed");
   expect(run?.why).toContain("Task spend cap reached");
   expect(calls).toBe(0);
-  const told = (await w.events("notice.owner")).filter((e) => e.task_id === task);
-  expect(told).toHaveLength(1);
-  // The owner reads which task, whose run and why: never a bare code.
-  expect(JSON.stringify(told[0])).toMatch(/Task #\d+: a's run failed: Task spend cap reached/);
+  expect((await w.events("notice.owner")).filter((e) => e.task_id === task)).toHaveLength(0);
+  expect((await w.pending(a, task)).failed_rev).toBe("1");
 });
 
 test("keyed reservation bills once", async () => {
@@ -229,7 +227,7 @@ test("finish commits reply, notice and close together", async () => {
     return {};
   });
   const gate = latch();
-  const replies: Record<string, { reply?: string; close?: "done"; unfinished?: string }> = { "child work": { reply: "answer", close: "done" }, second: { reply: "late", close: "done" } };
+  const replies: Record<string, { reply?: string; close?: "done"; unfinished?: { why: string; cause: "failed" } }> = { "child work": { reply: "answer", close: "done" }, second: { reply: "late", close: "done" } };
   w.bodies.set(child, async (ctx) => {
     const title = z.string().parse((await w?.q("select title from core.tasks where id = $1", [ctx.task]))?.[0]?.title);
     if (title === "second") await gate.promise;
@@ -241,7 +239,7 @@ test("finish commits reply, notice and close together", async () => {
   expect((await w.q("select body from core.comments where task_id = $1", [kid])).map((r) => r.body)).toEqual(["answer"]);
   expect((await w.q("select status from core.tasks where id = $1", [kid]))[0].status).toBe("done");
   const told = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done");
-  expect(told).toEqual([{ body: { kind: "child.done", child: kid, reply: "answer" }, comment_id: null }]);
+  expect(told).toEqual([{ body: { kind: "child.done", child: kid, number: expect.any(Number), status: "done", reply: "answer" }, comment_id: null }]);
 
   // Reassigned before finish: no reply, no child.done, no close.
   const kid2 = await w.tx((x) => createTask(x, { title: "second", assignee: { agent: child }, parent: ptask, by: { kind: "agent", agent: parent, attempt: AttemptId.parse("x") }, authority: "owner" }));
@@ -259,7 +257,7 @@ test("finish commits reply, notice and close together", async () => {
   expect((await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done")).toHaveLength(1);
 
   // A child that stops without finishing tells its requester it failed, even when it posted nothing.
-  replies.fourth = { unfinished: "its box timed out" };
+  replies.fourth = { unfinished: { why: "its box timed out", cause: "failed" } };
   const kid4 = await w.tx((x) => createTask(x, { title: "fourth", assignee: { agent: child }, parent: ptask, by: { kind: "agent", agent: parent, attempt: AttemptId.parse("x") }, authority: "owner" }));
   await w.settled(kid4);
   const failed = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
@@ -295,10 +293,10 @@ test("a child's progress replies wake its requester once, when it closes", async
   await w.core.pass();
   expect((await w.attempts(ptask)).length).toBe(2);
   const told = seen[1]?.filter((b) => z.object({ child: z.literal(kid) }).safeParse(b).success);
-  expect(told).toEqual([{ kind: "child.done", child: kid, reply: "final", earlier: ["progress 1", "progress 2", "progress 3"] }]);
+  expect(told).toEqual([{ kind: "child.done", child: kid, number: expect.any(Number), status: "done", reply: "final", earlier: ["progress 1", "progress 2", "progress 3"] }]);
 });
 
-test("a child's earlier replies reach its requester when its next run fails", async () => {
+test("a child's earlier replies reach its requester when its next run fails, once for the whole parked episode", async () => {
   w = await world({ attempts: 1 });
   const parent = await w.agent("parent");
   const child = await w.agent("child");
@@ -311,7 +309,7 @@ test("a child's earlier replies reach its requester when its next run fails", as
   w.bodies.set(child, async () => {
     runs++;
     if (runs === 1) return { reply: "the answer so far" };
-    if (runs === 2) return { unfinished: "its box timed out" };
+    if (runs === 2) return { unfinished: { why: "its box timed out", cause: "failed" as const } };
     throw new Error("boom");
   });
   const ptask = await w.task(parent);
@@ -324,11 +322,12 @@ test("a child's earlier replies reach its requester when its next run fails", as
   let failed = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
   expect(failed.at(-1)?.body).toMatchObject({ kind: "child.failed", child: kid, why: "its box timed out", earlier: ["the answer so far"] });
 
-  // A run that ends through `end` (its body threw) carries it too.
+  // New input runs the same parked item again; it fails again (through `end`, its body threw): the episode was already told.
   await w.tx((x) => comment(x, kid, { body: "again", by: w?.owner ?? { kind: "system" } }));
   await w.settled(kid, 3);
   failed = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
-  expect(failed.at(-1)?.body).toMatchObject({ kind: "child.failed", child: kid, why: "boom", earlier: ["the answer so far"] });
+  expect(failed).toHaveLength(1);
+  expect((await w.attempts(kid)).at(-1)).toMatchObject({ state: "failed", why: "boom" });
 });
 
 test("a child's silent notes reach its requester with its close", async () => {
