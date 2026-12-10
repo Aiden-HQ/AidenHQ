@@ -541,40 +541,43 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_head_moved: read(
-    "Whether a pull request's head moved from `from` to `to` only by merging its base branch in: `merges_only` is true when `to` descends from `from` and every commit the PR gained since is a merge commit whose merged-in side is on the base branch (GitHub's \"Update branch\", a `merge main`). False for anything else: a commit of its own, a force-push, another branch merged in, more than 100 commits.",
+    "Whether a pull request's head moved from `from` to `to` only by merging its base branch in: `merges_only` is true when `to` descends from `from` and every commit it gained is either the base branch's own or a merge commit whose merged-in side is on the base branch (GitHub's \"Update branch\", a `merge main`). False for anything else: a commit of its own, a force-push, another branch merged in, more than 1,000 commits either way.",
     z.object({ repo: repoArg, number, from: z.string().regex(/^[0-9a-f]{40}$/), to: z.string().regex(/^[0-9a-f]{40}$/) }),
     async (a, { gh }) => {
       const { owner, name } = splitRepo(a.repo);
       const at = `/repos/${owner}/${name}`;
       const Cmp = z.looseObject({ status: z.string(), total_commits: z.number(), commits: z.array(z.looseObject({ sha: z.string(), parents: z.array(z.looseObject({ sha: z.string() })) })) });
+      // A comparison's commits, page by page; undefined for a commit GitHub no longer has (a force-push dropped it) or too long a list.
+      const compare = async (range: string) => {
+        const commits: z.infer<typeof Cmp>["commits"] = [];
+        for (let page = 1; page <= 10; page++) {
+          let got: z.infer<typeof Cmp>;
+          try {
+            got = Cmp.parse(await gh.get(`${at}/compare/${range}`, { per_page: 100, page }));
+          } catch (err) {
+            if (err instanceof HttpError && err.status === 404) return undefined;
+            throw err;
+          }
+          commits.push(...got.commits);
+          if (commits.length >= got.total_commits || !got.commits.length) return commits.length >= got.total_commits ? { status: got.status, commits } : undefined;
+        }
+        return undefined;
+      };
       const pr = z.looseObject({ base: z.looseObject({ ref: z.string() }) }).parse(await gh.get(`${at}/pulls/${a.number}`));
       const base = z.looseObject({ sha: z.string() }).parse(await gh.get(`${at}/commits/${encodeURIComponent(pr.base.ref)}`)).sha;
-      // A commit GitHub no longer has (a force-push dropped it) can't be compared: no base merge then.
-      const compare = async (range: string, per_page: number) => {
-        try {
-          return await gh.get(`${at}/compare/${range}`, { per_page });
-        } catch (err) {
-          if (err instanceof HttpError && err.status === 404) return undefined;
-          throw err;
-        }
-      };
-      const gainedRaw = await compare(`${a.from}...${a.to}`, 100);
-      if (gainedRaw === undefined) return { merges_only: false };
-      const gained = Cmp.parse(gainedRaw);
-      if (gained.status !== "ahead" || gained.total_commits > gained.commits.length) return { merges_only: false };
-      // The PR's own commits at `to` (from its merge base with the base tip): the base's commits a merge brought in are not among them.
-      const ownRaw = await compare(`${base}...${a.to}`, 100);
-      if (ownRaw === undefined) return { merges_only: false };
-      const own = Cmp.parse(ownRaw);
-      if (own.total_commits > own.commits.length) return { merges_only: false };
-      const mine = new Set(own.commits.map((c) => c.sha));
-      for (const c of gained.commits.filter((x) => mine.has(x.sha))) {
+      const gained = await compare(`${a.from}...${a.to}`);
+      if (!gained || gained.status !== "ahead") return { merges_only: false };
+      // The base branch's commits `from` lacks: those the merge brought in are among them.
+      const brought = await compare(`${a.from}...${base}`);
+      if (!brought) return { merges_only: false };
+      const theirs = new Set([base, ...brought.commits.map((c) => c.sha)]);
+      for (const c of gained.commits.filter((x) => !theirs.has(x.sha))) {
         if (c.parents.length < 2) return { merges_only: false };
-        // Each merged-in side is the base branch's: its tip, or a commit the tip contains.
+        // Each merged-in side is the base branch's: one of its new commits, or an older one its tip contains.
         for (const p of c.parents.slice(1)) {
-          const on = z.looseObject({ status: z.string() }).optional().parse(await compare(`${p.sha}...${base}`, 1));
-          if (!on) return { merges_only: false };
-          if (on.status !== "ahead" && on.status !== "identical") return { merges_only: false };
+          if (theirs.has(p.sha)) continue;
+          const on = await compare(`${p.sha}...${base}`);
+          if (!on || (on.status !== "ahead" && on.status !== "identical")) return { merges_only: false };
         }
       }
       return { merges_only: true };

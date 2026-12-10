@@ -1316,8 +1316,8 @@ test("pr_head_moved: a head that only merged its base in is a base merge; an own
       if (p === "/repos/acme/api/commits/main") return { status: 200, body: { sha: tip } };
       const commits = (list: { sha: string; parents: string[] }[]) => list.map((c) => ({ sha: c.sha, parents: c.parents.map((sha) => ({ sha })) }));
       if (p === `/repos/acme/api/compare/${from}...${to}`) return o.gone ? { status: 404, body: { message: "Not Found" } } : { status: 200, body: { status: "ahead", total_commits: o.gained.length, commits: commits(o.gained) } };
-      // The PR's own commits at `to`: those of `gained` that aren't the base's (the base's own commit `tip` is not one).
-      if (p === `/repos/acme/api/compare/${tip}...${to}`) { const mine = o.gained.filter((c) => c.sha !== tip); return { status: 200, body: { status: "ahead", total_commits: mine.length, commits: commits(mine) } }; }
+      // The base's commits `from` lacks: its tip.
+      if (p === `/repos/acme/api/compare/${from}...${tip}`) return { status: 200, body: { status: "ahead", total_commits: 1, commits: commits([{ sha: tip, parents: [from] }]) } };
       if (o.side && p === `/repos/acme/api/compare/${o.side}...${tip}`) return { status: 200, body: { status: o.on ?? "identical", total_commits: 0, commits: [] } };
       return { status: 404, body: { message: "Not Found" } };
     };
