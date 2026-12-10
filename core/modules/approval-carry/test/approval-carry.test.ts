@@ -185,6 +185,7 @@ test("a database error judging one PR undoes only its own work: it backs off and
   const x = await open("enforce", A);
   await x.pr({ head: A }, 8);
   await x.reviews([{ id: 2, commit: A }], 8);
+  await x.openPrs([{ number: 7, head: A }, { number: 8, head: A }]);
   // Storing PR 7's verdict fails in the database (as a statement timeout or a deadlock would).
   await x.db.owner.pool.query(`alter table "mod_approval_carry".verdicts add constraint fail_seven check (number <> 7) not valid`);
   try {

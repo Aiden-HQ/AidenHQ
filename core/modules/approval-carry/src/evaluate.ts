@@ -357,14 +357,22 @@ const oldestGroup = async (q: HostApi["db"]["query"]): Promise<GroupRow | undefi
 const oldestDismissal = async (q: HostApi["db"]["query"]) =>
   (await q("select repo, number, head, review_ids from pending_dismissals p where p.retry_at <= now() and not exists (select 1 from needs_app n where n.repo = p.repo) order by retry_at, repo, number, head limit 1")).rows[0];
 
-/** The group or dismissal the pass that just failed was on, waits 5 minutes (the oldest of each is deterministic, so it is the same row). */
-export async function backOffOther(q: HostApi["db"]["query"]): Promise<void> {
-  const g = await oldestGroup(q);
-  if (g) await q("update groups set recheck_at = now() + make_interval(secs => $2) where group_sha = $1", [g.group_sha, BACKOFF_MS / 1000]);
-  else {
-    const d = await oldestDismissal(q);
-    if (d) await q("update pending_dismissals set retry_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [d.repo, d.number, d.head, BACKOFF_MS / 1000]);
-  }
+type Work = { kind: "pr"; pr: DueRow } | { kind: "group"; group: GroupRow } | { kind: "dismissal"; repo: string; number: number; head: string; review_ids: unknown };
+/** What the next due pass works on: the oldest due PR, else the oldest merge group to check again, else the oldest kept dismissal. */
+export async function nextWork(q: HostApi["db"]["query"]): Promise<Work | undefined> {
+  const pr = await oldestDue(q);
+  if (pr) return { kind: "pr", pr };
+  const group = await oldestGroup(q);
+  if (group) return { kind: "group", group };
+  const d = (await q("select repo, number, head, review_ids from pending_dismissals p where p.retry_at <= now() and not exists (select 1 from needs_app n where n.repo = p.repo) order by retry_at, repo, number, head limit 1")).rows[0];
+  return d ? { kind: "dismissal", repo: text(d.repo), number: Number(d.number), head: text(d.head), review_ids: d.review_ids } : undefined;
+}
+
+/** The work item a pass failed on waits (a PR: 5 minutes doubling; a group or dismissal: 5 minutes). */
+export async function backOffWork(q: HostApi["db"]["query"], w: Work): Promise<void> {
+  if (w.kind === "pr") await backOff(q, w.pr);
+  else if (w.kind === "group") await q("update groups set recheck_at = now() + make_interval(secs => $2) where group_sha = $1", [w.group.group_sha, BACKOFF_MS / 1000]);
+  else await q("update pending_dismissals set retry_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [w.repo, w.number, w.head, BACKOFF_MS / 1000]);
 }
 
 /**
@@ -410,22 +418,25 @@ export async function dismissNow(ctx: HostApi, repo: string, number: number, hea
  * facts kept in `seen`. With no PR due, one merge group is checked again, then one kept dismissal applied (its PR judged first).
  * A judging that throws (GitHub, or a database error that aborts the transaction) is the caller's to back off after the rollback.
  */
-export async function drain(ctx: HostApi, position: string): Promise<(CallEffect | Emit)[]> {
+export async function drain(ctx: HostApi, position: string, work?: Work): Promise<(CallEffect | Emit)[]> {
   const q = ctx.db.query;
-  const r = await oldestDue(q);
-  if (!r) {
-    const g = await oldestGroup(q);
-    if (g) {
-      const out = await groupCheck(ctx, g, position);
-      await q("update groups set recheck_at = null where group_sha = $1", [g.group_sha]);
-      return [...out, ...(await moreDue(q, position))];
-    }
-    const d = await oldestDismissal(q);
-    if (!d) return [];
-    const [repo, number, head] = [text(d.repo), Number(d.number), text(d.head)];
-    const out = [...(await evaluate(ctx, repo, number, position, false)), ...(await dismissNow(ctx, repo, number, head, z.array(z.coerce.number()).parse(d.review_ids), position))];
-    await q("delete from pending_dismissals where repo = $1 and number = $2 and head = $3", [repo, number, head]);
+  const w = work ?? (await nextWork(q));
+  if (!w) return [];
+  if (w.kind === "group") {
+    const out = await groupCheck(ctx, w.group, position);
+    await q("update groups set recheck_at = null where group_sha = $1", [w.group.group_sha]);
     return [...out, ...(await moreDue(q, position))];
+  }
+  if (w.kind === "dismissal") {
+    const out = [...(await evaluate(ctx, w.repo, w.number, position, false)), ...(await dismissNow(ctx, w.repo, w.number, w.head, z.array(z.coerce.number()).parse(w.review_ids), position))];
+    await q("delete from pending_dismissals where repo = $1 and number = $2 and head = $3", [w.repo, w.number, w.head]);
+    return [...out, ...(await moreDue(q, position))];
+  }
+  const r = w.pr;
+  // A repo switched off after its PRs were queued has nothing to judge: its rows go.
+  if (!repoSetting((await readSetting(ctx)).value, r.repo)?.enabled) {
+    await q("delete from due where repo = $1", [r.repo]);
+    return moreDue(q, position);
   }
   const out: (CallEffect | Emit)[] = await evaluate(ctx, r.repo, r.number, position, r.rerun);
   const v = (await q("select reason from verdicts where repo = $1 and number = $2 order by at desc limit 1", [r.repo, r.number])).rows[0];

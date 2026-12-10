@@ -9,7 +9,7 @@
 //              dismissals worked one per pass, with backoff.
 import { deliverOnce, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { AppRequired, openPrs, type CallEffect } from "./checker.ts";
-import { backOff, backOffOther, changedRepos, dismissNow, drain, evaluate, haveApp, markRepoDue, needApp, waitingForApp, moreDue, oldestDue, groupClosed, groupRequested, outcome, settle, snapshot, type Emit } from "./evaluate.ts";
+import { backOffWork, changedRepos, dismissNow, drain, evaluate, haveApp, markRepoDue, needApp, waitingForApp, moreDue, nextWork, groupClosed, groupRequested, outcome, settle, snapshot, type Emit } from "./evaluate.ts";
 
 const Event = z.object({ position: z.string(), kind: z.string(), body: z.object({ resource: z.string().default(""), author: z.string().optional(), data: z.record(z.string(), z.unknown()).optional(), sandbox: z.string().optional() }).loose() });
 const Stored = z.array(
@@ -80,7 +80,11 @@ async function settingsPass(ctx: HostApi, position: string): Promise<Effect[]> {
 const onceDue = (effects: Effect[]): Effect[] => effects.filter((e, i) => e.kind !== "emit" || effects.findIndex((x) => x.kind === "emit") === i);
 
 export const onGithub = (input: unknown, ctx: HostApi) =>
-  each(input, ctx, async (e) => onceDue([...(await settingsPass(ctx, e.position)), ...(await pausing(ctx, () => github(ctx, e, e.body.resource.toLowerCase())))]));
+  each(input, ctx, async (e) => {
+    // The event's own work first: a snapshot prunes due rows of PRs it does not list, so it must not run after the pass that queued a newer listing.
+    const own = await pausing(ctx, () => github(ctx, e, e.body.resource.toLowerCase()));
+    return onceDue([...own, ...(await settingsPass(ctx, e.position))]);
+  });
 
 async function github(ctx: HostApi, e: Ev, repo: string): Promise<Effect[]> {
   // While the checker App is missing nothing can be read: snapshots and PRs wait, a merge group is only noted (it is never re-sent)
@@ -153,20 +157,20 @@ export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
       continue;
     }
     let mine: Effect[];
+    // The item is chosen before the transaction: a failure backs off this very item, whatever else became due meanwhile.
+    const work = e.kind === "approval_carry.due" ? await nextWork(ctx.db.query) : undefined;
     try {
       mine = await ctx.db.tx(async (tx) => {
-        const owed = e.kind === "approval_carry.due" ? await drain({ ...ctx, db: { ...ctx.db, query: tx.query } }, e.position) : [];
+        const owed = work ? await drain({ ...ctx, db: { ...ctx.db, query: tx.query } }, e.position, work) : [];
         await tx.query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(owed)]);
         return owed;
       });
     } catch (err) {
-      const failed = await oldestDue(ctx.db.query);
       // The checker App cannot read the repo: its set-up state is recorded (its due rows go) instead of a backoff.
       if (err instanceof AppRequired && err.repo) await needApp(ctx.db.query, err.repo);
-      else {
-        console.error(`approval-carry: judging ${failed ? `${failed.repo}#${failed.number}` : "a due merge group or dismissal"} failed; it is tried again after a backoff`, err);
-        if (failed) await backOff(ctx.db.query, failed);
-        else await backOffOther(ctx.db.query);
+      else if (work) {
+        console.error(`approval-carry: judging ${work.kind === "pr" ? `${work.pr.repo}#${work.pr.number}` : `a ${work.kind}`} failed; it is tried again after a backoff`, err);
+        await backOffWork(ctx.db.query, work);
       }
       mine = await moreDue(ctx.db.query, e.position);
       await ctx.db.query("insert into deliveries (position, effects) values ($1, $2) on conflict (position) do nothing", [e.position, JSON.stringify(mine)]);
