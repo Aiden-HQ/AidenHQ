@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import type { BoardOpts, BoardPart, OwnerUpdates } from "../board/index.ts";
-import type { AppsHost, AppsPart } from "../apps/index.ts";
+import type { AppsHost, AppsPart, ExportAuthority, WorkspaceFiles } from "../apps/index.ts";
 import type { CutoverPart } from "../cutover/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
@@ -19,7 +19,7 @@ import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fleet-ops.ts";
 import { installSourceReplayTools, sourceReplayOps, SOURCE_REPLAY } from "./source-replay.ts";
 import { validZone } from "../schedule/index.ts";
-import { applySchema, accountsHandler, connectAccount, disconnectAccount, drainPasses, dueSources, pausePasses, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
+import { applySchema, accountsHandler, connectAccount, disconnectAccount, drainPasses, dueSources, pausePasses, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, secretValues, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -40,6 +40,7 @@ export { linkedStateFrom } from "./linked-state.ts";
 export type { FleetHost } from "./fleet-ops.ts";
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { routineDue } from "./routine-due.ts";
+export { consumerGate } from "./routing.ts";
 export { catalogsLoaded, configuredModels, mountCanary, startCanary } from "./canary.ts";
 export { mountHttpTimings } from "./timings.ts";
 
@@ -105,7 +106,7 @@ type CoreDeps = {
   // runs on its worker. Absent both, no source runs.
   // The apps platform's deploy port (the launcher's `app` kind), its image builder and the app-facing caller address;
   // absent, the `apps.*` host functions are not registered and no app runs.
-  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs" | "onFiling"> & { runWaitMs?: number };
+  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs" | "onFiling"> & { runWaitMs?: number; workspace?: WorkspaceFiles };
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: Summon; chats?: boolean }[];
@@ -339,7 +340,9 @@ export async function startCore(
   // An agent's run as a Codex turn in its computer (ADR 0024), wherever the core runs a launcher.
   // An Engineer's run brings the repos its task names that sessions may reach, with the push policy on them.
   const named = sb ? { codeHost: sb.codeHost, listed: sb.scope.clone ?? sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined) } : undefined;
-  const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, boxUrl: sb.launcher.boxUrl, now, ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
+  // A run log is masked against the install's own secrets, as well as the token shapes maskSecrets knows.
+  const runSecrets = sb?.secrets ?? (deps.modules ? () => deps.modules!.vault.list().flatMap((name) => secretValues(deps.modules!.vault.get(name) ?? "")) : undefined);
+  const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
   const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(named && sb ? { filing: sb.kit.filingGate({ store, named }) } : {}), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
@@ -440,7 +443,24 @@ export async function startCore(
   let estimating = false;
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
   if (host && deps.apps && appsPart && deps.modules && schemaDeps) {
-    appsPart.bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), ...(deps.apps.runWaitMs === undefined ? {} : { runWaitMs: deps.apps.runWaitMs }) });
+    // An export file is written through the launcher into the calling attempt's own workspace; a build without one (tests,
+    // or a kernel with no computers) answers that an export has nowhere to write, and source_new stays the path.
+    const workspace: WorkspaceFiles | undefined = deps.apps.workspace ?? (launcher ? {
+      write: (box, name, data) => launcher.workspace(box.sandbox, box.gen, name, data),
+      remove: (box, name) => launcher.workspaceRemove(box.sandbox, box.gen, name),
+    } : undefined);
+    // A grant revoked before the write withholds the file; one revoked during the launcher call removes it and refuses the
+    // result, so no cursor advances. Both checks are short transactions: no pooled connection or lock is held across the write.
+    const exportAuthority: ExportAuthority = async (ref, write) => {
+      const check = () => store.tx(async (tx) => authorize(tx, ref, { connection: "apps", tool: "source_export" }, await limits(tx, ref.ws)));
+      const before = await check();
+      if (before.kind === "refused") return { refused: before.why };
+      await write();
+      const after = await check();
+      if (after.kind === "refused") return { refused: after.why };
+      return { ok: true } as const;
+    };
+    appsPart.bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), exportAuthority, ...(workspace ? { workspace } : {}), ...(deps.apps.runWaitMs === undefined ? {} : { runWaitMs: deps.apps.runWaitMs }) });
   }
   if (srcCfg && schemaDeps) {
     for (const l of srcCfg.loaded) {

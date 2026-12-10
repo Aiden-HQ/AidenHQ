@@ -68,7 +68,7 @@ test("the facts decide first: a task closed on a run that did not finish is unme
   const silent = await x.task(worker, { title: "Tidy" });
   await x.settled(silent);
   const [ev] = await x.q("select body from events.log where kind = 'task.done' and task_id = $1", [silent]);
-  expect(ev?.body).toEqual({ number: await number(silent), data: { holds_write: false, reported: false, last_run: "done", last_why: null } });
+  expect(ev?.body).toEqual({ number: await number(silent), data: { holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] });
 });
 
 test("grading's one line is declared for the task drawer over its own read tool", () => {

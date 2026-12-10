@@ -30,7 +30,7 @@ test("rules settle in order: owner, signals, module, builtin, judgment", () => {
   expect(settle(mail({ kind: "calendar_reply" }), ctx())).toMatchObject({ action: "leave", rule: "module:aria:leave" });
   expect(settle(mail(), ctx()).action).toBe("judge");
   // A conversation whose task closed gets no second task from code: re-labelling it is judged.
-  expect(settle(label("t8", { added: ["Aiden"] }), ctx({ markers: [{ conv: "gmail:t8", task: "8", key: null, author: null, open: false }] })).action).toBe("judge");
+  expect(settle(label("t8", { added: ["Aiden"] }), ctx({ markers: [{ conv: "gmail:t8", task: "8", number: 8, key: null, author: null, open: false, keys: [] }] })).action).toBe("judge");
   // The owner's rule on a sender comes before the module's rule.
   expect(settle(mail({ kind: "calendar_reply" }), ctx({ rules: [owner("google_workspace|author|dana@acme.com", "drop")] }))).toMatchObject({ action: "drop", rule: "page:google_workspace|author|dana@acme.com" });
   // A route to an agent happens in code only when the agent can take it; otherwise the item is judged.
@@ -46,20 +46,20 @@ test("a message addressed to another bot files nothing, even under a module rout
   const ask: Ev = { connection: "slack", resource: "C13", id: "C13:1796229458.000100", kind: "message", author: "U_DANA", text: "<@U0OTHERBT> can you take this?", data: { other_bot: true } };
   expect(settle(ask, ctx({ rules: [learned] }))).toEqual({ action: "leave", why: "a message addressed to another bot" });
   // A flagged reply in a conversation with an open task is still noted on it.
-  expect(settle(ask, ctx({ rules: [learned], markers: [{ conv: "slack:C13:1796229458.000100", task: "9", key: null, author: "U_DANA", open: true }] }))).toEqual({ action: "note", task: "9", judge: true, why: "In a conversation with an open task." });
+  expect(settle(ask, ctx({ rules: [learned], markers: [{ conv: "slack:C13:1796229458.000100", task: "9", number: 9, key: null, author: "U_DANA", open: true, keys: [] }] }))).toEqual({ action: "note", task: "9", judge: true, why: "In a conversation with an open task." });
   const direct: Ev = { ...ask, id: "C13:1796229458.000200", text: "Can you sign off?", data: {} };
   expect(settle(direct, ctx({ rules: [learned] }))).toMatchObject({ action: "route", target: "owner" });
   expect(settle(ask, ctx({ rules: [owner("slack|author|U_DANA", "drop"), learned] })).action).toBe("drop");
 });
 
 test("signals: a removed label closes, the task emoji pins, a held item is left before an owner rule", () => {
-  const open: Marker = { conv: "gmail:t3", task: "3", key: null, author: null, open: true };
+  const open: Marker = { conv: "gmail:t3", task: "3", number: 3, key: null, author: null, open: true, keys: [] };
   expect(settle(label("t3", { removed: ["aiden"] }), ctx({ markers: [open] }))).toMatchObject({ action: "close", task: "3" });
   expect(settle(label("t4", { removed: ["Aiden"] }), ctx())).toMatchObject({ action: "close", source: "gmail:label:t4" });
   const pin: Ev = { connection: "slack", resource: "C2", id: "C2:1700000000.000100:reaction_added:1", kind: "reaction_added", author: "U_OWNER" };
   expect(conv(pin, { sources: SOURCES })).toBe("slack:pin:C2:1700000000.000100");
   expect(settle(pin, ctx())).toMatchObject({ action: "route", target: "owner", labels: ["todo"] });
-  expect(settle(pin, ctx({ markers: [{ conv: "slack:C2:1700000000.000100", task: "4", key: null, author: null, open: true }] })).action).toBe("leave");
+  expect(settle(pin, ctx({ markers: [{ conv: "slack:C2:1700000000.000100", task: "4", number: 4, key: null, author: null, open: true, keys: [] }] })).action).toBe("leave");
   // An extra workspace's resource is <team>:<channel>: the pinned message's ts follows it.
   const team: Ev = { connection: "slack", resource: "T2:C2", id: "T2:C2:1700000000.000200:reaction_added:1", kind: "reaction_added", author: "U_OWNER" };
   expect(conv(team, { sources: SOURCES })).toBe("slack:pin:T2:C2:1700000000.000200");
@@ -75,9 +75,9 @@ test("signals: a removed label closes, the task emoji pins, a held item is left 
   expect(settle(held, ctx({ rules: [owner("slack|author|U1", "route:owner")] })).action).toBe("leave");
 });
 
-test("an open conversation notes the item, and judges it when the owner or its asker writes", () => {
-  const m: Marker = { conv: "gmail:t1", task: "7", key: null, author: "dana@acme.com", open: true };
-  expect(settle(mail({ author: "eve@acme.com" }), ctx({ markers: [m] }))).toMatchObject({ action: "note", task: "7", judge: false });
+test("an open conversation notes the item, and judges it whoever named writes: the owner, its asker, or another participant whose ask is its own", () => {
+  const m: Marker = { conv: "gmail:t1", task: "7", number: 7, key: null, author: "dana@acme.com", open: true, keys: [] };
+  expect(settle(mail({ author: "eve@acme.com" }), ctx({ markers: [m] }))).toMatchObject({ action: "note", task: "7", judge: true });
   expect(settle(mail(), ctx({ markers: [m] }))).toMatchObject({ action: "note", judge: true });
   expect(settle(mail({ author: "me@example.com", data: { from_owner: true } }), ctx({ markers: [m] }))).toMatchObject({ action: "note", judge: true });
 });

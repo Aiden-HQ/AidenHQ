@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -28,6 +28,10 @@ class Problem extends Error {
 }
 
 const JSON_MAX = 1024 * 1024;
+// A ranged file read is bounded here too: a caller asking for a transcript page gets bytes, never the file.
+const FILE_RANGE_MAX = 256 * 1024;
+// A bulk export file: the kernel's own bound (32 MB) is the most one request may carry.
+const WORKSPACE_MAX = 32 * 1024 * 1024;
 // The labels an app image may carry of ours: the ones its build set.
 const IMAGE_LABELS = new Set<string>(Object.values(LABELS));
 const PROGRESS_PAGE = 1000;
@@ -904,6 +908,75 @@ export function controlServer(cfg: Config, runtime: string) {
     }
   }
 
+  // A running session generation's image and its own workspace volume, for an export file's write or removal: only a volume
+  // the run itself mounts at /workspace, never one the caller names.
+  async function workspaceVolume(id: string, gen: number) {
+    const box = latest(await boxes(id));
+    if (!box || box.kind !== "session" || box.state !== "running" || box.gen !== gen) throw new Problem(409, "not_running", `run ${id} is not a running session generation ${gen}`);
+    const seen = await docker(["inspect", "-f", "{{.Config.Image}}\t{{json .Mounts}}", box.name]);
+    const [image = "", mounts = "[]"] = seen.stdout.trim().split("\t");
+    const mount = z.array(z.object({ Type: z.string(), Name: z.string().optional(), Destination: z.string() })).parse(JSON.parse(mounts || "[]")).find((m) => m.Type === "volume" && m.Destination === "/workspace");
+    if (seen.exitCode !== 0 || !/^[a-z0-9][a-z0-9._/:@-]*$/.test(image) || !mount?.Name || !/^ws-[0-9a-f]{12}$/.test(mount.Name)) {
+      throw new Problem(409, "no_workspace", `run ${id} has no workspace volume to write into`);
+    }
+    return { image, mount };
+  }
+
+  // A bulk export writes into the session's own workspace through a helper container mounting only that volume, so a
+  // symlink in the workspace can never reach the package cache or another mount; a temporary name is renamed into place.
+  async function putWorkspace(id: string, req: http.IncomingMessage, url: URL) {
+    const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
+    const name = z.string().regex(/^[a-z0-9][a-z0-9-]{7,63}\.jsonl$/).parse(url.searchParams.get("name") ?? "");
+    const { image, mount } = await workspaceVolume(id, gen);
+    const buf = await body(req, WORKSPACE_MAX);
+    const dir = runDir(cfg.state, id);
+    mkdirSync(dir, { recursive: true });
+    const tmp = join(dir, `workspace-${randomBytes(6).toString("hex")}`);
+    try {
+      writeFileSync(tmp, buf, { mode: 0o600 });
+      const fd = openSync(tmp, "r");
+      try {
+        // The canonical path must be the export path itself: a symlinked parent or pre-made leaf would redirect the bytes.
+        const script = [
+          "set -eu",
+          "umask 077",
+          "mkdir -p /workspace/.aidenhq/exports",
+          'tmp="/workspace/.aidenhq/exports/.$1.part"',
+          'rm -f "$tmp"',
+          'cat > "$tmp"',
+          'target="/workspace/.aidenhq/exports/$1"',
+          '[ ! -e "$target" ] && [ ! -L "$target" ] || { echo "a file already holds this export name" >&2; exit 3; }',
+          'mv -f "$tmp" "$target"',
+          'resolved=$(readlink -f "$target")',
+          '[ "$resolved" = "$target" ] || { rm -f "$target"; echo "the export path is not inside the workspace" >&2; exit 3; }',
+        ].join("\n");
+        const helper = `aidenhq-export-${randomBytes(6).toString("hex")}`;
+        const r = await docker(["run", "--rm", "-i", "--name", helper, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${mount.Name}:/workspace`, "--entrypoint", "sh", image, "-c", script, "sh", name], { stdin: fd, timeoutMs: 60_000 });
+        if (r.timedOut) await docker(["rm", "-f", helper]);
+        if (r.exitCode === 3) throw new Problem(409, "workspace_refused", (r.stderr || r.stdout).trim().slice(0, 300));
+        if (r.exitCode !== 0) throw new Problem(500, "workspace_write_failed", (r.stderr || r.stdout).trim().slice(0, 300));
+      } finally {
+        closeSync(fd);
+      }
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+    return { file: `/workspace/.aidenhq/exports/${name}`, bytes: buf.length };
+  }
+
+  // A refused export (a grant revoked during its write) removes the file again through the same workspace-only helper, so
+  // the caller keeps none of the rows. A file already gone counts as removed.
+  async function deleteWorkspace(id: string, url: URL) {
+    const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
+    const name = z.string().regex(/^[a-z0-9][a-z0-9-]{7,63}\.jsonl$/).parse(url.searchParams.get("name") ?? "");
+    const { image, mount } = await workspaceVolume(id, gen);
+    const helper = `aidenhq-export-${randomBytes(6).toString("hex")}`;
+    const r = await docker(["run", "--rm", "--name", helper, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${mount.Name}:/workspace`, "--entrypoint", "sh", image, "-c", 'rm -f -- "/workspace/.aidenhq/exports/$1"', "sh", name], { timeoutMs: 60_000 });
+    if (r.timedOut) await docker(["rm", "-f", helper]);
+    if (r.exitCode !== 0) throw new Problem(500, "workspace_remove_failed", (r.stderr || r.stdout).trim().slice(0, 300));
+    return { ok: true };
+  }
+
   // An app build's context: the app's folder at one commit, as a tar the build reads on its stdin. A build already running
   // or ready is joined, its upload left unread.
   async function putAppBuild(app: string, id: string, req: http.IncomingMessage, o: AppBuildOptions) {
@@ -1127,12 +1200,14 @@ export function controlServer(cfg: Config, runtime: string) {
       const keep = url.searchParams.getAll("keep").map((k) => z.string().regex(/^sha256:[0-9a-f]{64}$/).parse(k));
       return json(res, 200, { removed: await builds.prune(ImageApp.parse(ai[1]), keep) });
     }
-    const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|exec|request|files\/.+))?$/.exec(p);
+    const r = /^\/runs\/([^/]+)(?:\/(context|workspace|result|progress|app|logs|exec|request|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
     const id = RunId.parse(r[1]), sub = r[2];
     if (id === cfg.claudeRun) throw new Problem(404, "not_found");
     if (m === "PUT" && !sub) return json(res, 200, await put(id, JSON.parse((await body(req, JSON_MAX)).toString("utf8"))));
     if (m === "PUT" && sub === "context") return await putContext(id, req), json(res, 200, { ok: true });
+    if (m === "POST" && sub === "workspace") return json(res, 200, await putWorkspace(id, req, url));
+    if (m === "DELETE" && sub === "workspace") return json(res, 200, await deleteWorkspace(id, url));
     if (m === "DELETE" && !sub) {
       if ((await boxes(id)).some((b) => b.kind === "claude")) throw new Problem(404, "not_found");
       const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
@@ -1209,11 +1284,36 @@ export function controlServer(cfg: Config, runtime: string) {
       return json(res, 200, progress(b, z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("after") ?? "0")));
     }
     const rel = sub.slice(6);
+    const asked = url.searchParams.get("max");
+    let range: { max: number; from: number } | undefined;
+    if (asked !== null) {
+      const max = z.coerce.number().int().min(1).max(FILE_RANGE_MAX).catch(0).parse(asked);
+      if (!max) throw new Problem(400, "bad_range", `a read is 1 to ${FILE_RANGE_MAX} bytes`);
+      range = { max, from: z.coerce.number().int().nonnegative().catch(0).parse(url.searchParams.get("from") ?? "0") };
+    }
     let fd: number;
     try {
       fd = openConfined(folder, rel.split("/").map(decodeURIComponent).join("/"));
     } catch (e) {
       throw e instanceof Missing || e instanceof URIError ? new Problem(404, "not_found") : e;
+    }
+    if (range) {
+      const { max, from } = range;
+      let size: number;
+      try {
+        size = fstatSync(fd).size;
+      } catch (e) {
+        closeSync(fd);
+        throw e;
+      }
+      const start = Math.min(from, size), end = Math.min(size, start + max) - 1;
+      res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(Math.max(0, end - start + 1)), "x-file-size": String(size) });
+      if (end < start) {
+        closeSync(fd);
+        return res.end();
+      }
+      void pipeline(createReadStream("", { fd, start, end }), res).catch(() => res.destroy());
+      return;
     }
     res.writeHead(200, { "content-type": "application/octet-stream" });
     // Torn down with the response: a client that stops reading never leaves the file open.

@@ -74,10 +74,46 @@ async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> {
   });
 }
 
-export async function markers(q: Query, convs: string[]): Promise<Map<string, Marker>> {
-  if (!convs.length) return new Map();
-  const { rows } = await q("select conv, task, key, author, open from markers where conv = any($1)", [convs]);
-  return new Map(rows.map((r) => [String(r.conv), { conv: String(r.conv), task: String(r.task), key: s(r.key) ?? null, author: s(r.author) ?? null, open: r.open === true }]));
+/** A core task as `tasks.find` tells it: its filings carry the producer's key and (for Intake's own) evidence. */
+export type Found = { task: string; number: number; status: string; assignee: string | null; filings: { key: string; filer: string; role: string; evidence?: Record<string, unknown> | null }[] };
+const asFound = (v: unknown): Found[] =>
+  isMap(v) && Array.isArray(v.tasks)
+    ? v.tasks.flatMap((t) => (isMap(t) && typeof t.task === "string" && typeof t.status === "string" ? [{ task: t.task, number: Number(t.number), status: t.status, assignee: s(t.assignee) ?? null, filings: Array.isArray(t.filings) ? t.filings.filter(isMap).map((f) => ({ key: String(f.key), filer: String(f.filer), role: String(f.role), evidence: isMap(f.evidence) ? f.evidence : null })) : [] }] : []))
+    : [];
+
+/** The core's tasks carrying any of `markers` (conversation markers), or of the filing `keys`, or the one task `task`, newest first. */
+export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string }): Promise<Found[]> {
+  if ("markers" in by && !by.markers.length) return [];
+  if ("keys" in by && !by.keys.length) return [];
+  const out: Found[] = [];
+  let after: string | undefined;
+  do {
+    const r = await host("tasks.find", { ...by, ...(after ? { after } : {}) });
+    out.push(...asFound(r));
+    after = isMap(r) && typeof r.next === "string" ? r.next : undefined;
+  } while (after);
+  return out;
+}
+
+export const isOpen = (t: Pick<Found, "status">) => t.status === "open" || t.status === "waiting_owner";
+/** Intake's own filings on a task (its route, judged, or carried conversation keys), with their evidence. */
+export const ownFilings = (t: Found) => t.filings.filter((f) => f.filer === "intake" && f.role === "owner");
+
+/**
+ * The conversation markers of these conversations, as the rules read them: the conversation's task (the open one first, then the
+ * newest), the sender key and asker Intake's filing on it recorded, and the keys Intake may close it by. The core is the one truth.
+ */
+export async function markers(host: HostApi["host"], convs: string[]): Promise<Map<string, Marker>> {
+  const out = new Map<string, Marker>();
+  for (const conv of [...new Set(convs)]) {
+    const found = await find(host, { markers: [`source:${conv}`] });
+    const t = found.find(isOpen) ?? found[0];
+    if (!t) continue;
+    const own = ownFilings(t);
+    const ev = own.map((f) => f.evidence).find((e) => e && (typeof e.author === "string" || typeof e.key === "string"));
+    out.set(conv, { conv, task: t.task, number: t.number, key: s(ev?.key) ?? null, author: s(ev?.author) ?? null, open: isOpen(t), keys: own.map((f) => f.key) });
+  }
+  return out;
 }
 
 type Member = { key: string; enabled: boolean; reads: string[] };
@@ -95,6 +131,15 @@ export async function refuser(host: HostApi["host"], connections: string[]): Pro
     if (!m) return "it is not on the team";
     if (!m.enabled) return "it is disabled";
     return m.reads.includes(connection) ? undefined : `it can't read ${connection}`;
+  };
+}
+
+/** Why the agent's chosen teammate can't be filed a task now (not on the team, or disabled), or undefined when it can. */
+export async function teammateGap(host: HostApi["host"]): Promise<(agent: string) => string | undefined> {
+  const team = await directory(host, []);
+  return (agent) => {
+    const m = team.find((x) => x.key === agent);
+    return !m ? `${agent} is not on the team (team lists who is)` : !m.enabled ? `${agent} is disabled` : undefined;
   };
 }
 

@@ -64,9 +64,16 @@ export type DetectorLists = {
   blocked_cycles: List<{ tasks: number[] }>;
   unanswered_chats: List<{ task: number; agent: string; since: Date }>;
   feed_lag: List<{ subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date }>;
+  stale_worklist: List<{ module: string; table: string; oldest: Date; owed: number }>;
   spend_spike: List<{ day: string; usd: number; average_usd: number; days: number; top_agents: { agent: string; usd: number }[] }>;
   dead_events: List<{ subject: string; reader: string | null; outcome: string; count: number; why: string; since: Date }>;
   routine_lag: List<{ routine: string; subscription: string; state: string; since: Date }>;
+};
+
+/** A module's declared worklists and a read in its own schema: the module host's, through the read gate. */
+export type WorklistPorts = {
+  worklists?: () => { module: string; table: string; due: string; grace_min: number }[];
+  readOwn?: (module: string, sql: string, params: unknown[]) => Promise<Record<string, unknown>[]>;
 };
 
 const Sub = z.object({ id: z.string(), module: z.string(), handler: z.string(), position: z.coerce.bigint(), filter: Selector, state: z.enum(["active", "behind"]), behind_since: z.date().nullable() });
@@ -211,6 +218,17 @@ function feedLag(readers: ModuleReader[], t: number): { subscription: string; re
   return out.sort((a, b) => a.since.getTime() - b.since.getTime());
 }
 
+/** A module's declared worklist rows due longer than their grace ago: its own dispatcher owes them. Names are validated by the manifest. */
+async function staleWorklist(gate: WorklistPorts, now: Date): Promise<DetectorLists["stale_worklist"]["items"]> {
+  const out: DetectorLists["stale_worklist"]["items"] = [];
+  for (const w of gate.worklists?.() ?? []) {
+    const rows = await gate.readOwn?.(w.module, `select min("${w.due}") as oldest, count(*)::int as owed from "${w.table}" where "${w.due}" <= $1`, [new Date(now.getTime() - w.grace_min * 60_000)]).catch(() => []);
+    const r = z.object({ oldest: z.date(), owed: z.number().int().positive() }).safeParse(rows?.[0]);
+    if (r.success) out.push({ module: w.module, table: w.table, ...r.data });
+  }
+  return out.sort((a, b) => a.oldest.getTime() - b.oldest.getTime());
+}
+
 /** The same failure on several tasks is one component down: failed runs of the last 30 minutes (the newest 30), grouped by their
  * normalized error, listed when 3 or more distinct tasks share one. The error is the run's own words: the tool fences it. */
 function sharedFailures(rows: z.infer<typeof Ended>[]) {
@@ -327,7 +345,7 @@ export function spendSpike(byDay: Map<string, number>, now: Date) {
   return worst;
 }
 
-export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: ModuleGate } = {}): Promise<DetectorLists> {
+export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: ModuleGate & WorklistPorts } = {}): Promise<DetectorLists> {
   const before = (ms: number) => new Date(now.getTime() - ms);
   const ended = async (sinceMs: number, limit: number) =>
     (
@@ -486,6 +504,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
     dead_events: cut(dead),
     routine_lag: cut(routineLag),
     feed_lag: cut(feedLag(await moduleReaders(tx, ws, o.gate), now.getTime())),
+    stale_worklist: cut(await staleWorklist(o.gate ?? {}, now)),
     spend_spike: { items: worst ? [{ day: worst.day, usd: Math.round(worst.spent * 100) / 100, average_usd: Math.round(worst.avg * 100) / 100, days: worst.n, top_agents: top }] : [], more: false },
   };
 }
