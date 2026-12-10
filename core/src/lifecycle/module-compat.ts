@@ -61,13 +61,16 @@ export async function checkRefusedModules(d: { store: Store; ws: WorkspaceId; ru
 export async function checkNextRelease(d: { ws: WorkspaceId; run: IncidentPort; added: AddedModule[]; next?: NextRelease }): Promise<void> {
   const wanted = new Map<string, IncidentRaise>();
   const next = d.next;
+  const majorOf = (v: string) => Number(v.replace(/^\^/, "").split(".")[0]);
   for (const m of next ? d.added : []) {
-    if (!next || coreCovers(m.core, next.api)) continue;
-    const major = next.api.split(".")[0] ?? next.api;
-    // The running kernel loads only a range that covers its own API too, so the fix it can pin now names both.
+    // Only a new major refuses a module that loads now (a release never lowers the module API within one).
+    if (!next || coreCovers(m.core, next.api) || !m.core.split(" || ").every((t) => majorOf(t) < majorOf(next.api))) continue;
+    const major = majorOf(next.api);
+    // The running kernel loads only a range that covers its own API too, so the fix it can pin now names both. The library's
+    // header is the kernel's own (library_change writes it), so it is fixed right after the update instead.
     const fix = m.tier === "third-party"
       ? THIRD_PARTY_FIX
-      : `Once the module works with module API ${major} (that release's notes say what changed), set \`core: ${m.core} || ^${major}.0.0\` in modules/${m.name}/manifest.yaml with a reviewed change (\`aidenhq apply\` from a computer). The library's header is the kernel's own: after the update, any \`library_change\` rewrites it. ${PINS}`;
+      : `Once the module works with module API ${major} (that release's notes say what changed), set \`core: ${m.core} || ^${major}.0.0\` in modules/${m.name}/manifest.yaml with a reviewed change (\`aidenhq apply\` from a computer). ${PINS} For the library, whose header the kernel writes, nothing can be pinned before the update: right after it, make any \`library_change\`, which rewrites the header for the new kernel.`;
     wanted.set(`next-api:${m.name}`, {
       cause: `next-api:${m.name}`,
       episode: `${next.release}-${hash(m.core)}`,

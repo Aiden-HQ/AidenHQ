@@ -14,14 +14,16 @@ test("a refused local module, and one the waiting release would refuse, are the 
   const steward = await w.tx((x) => createAgent(x, { key: "fleet-steward", name: "Steward", model: "m", settler: true }));
   const run: IncidentPort = (_ws, fn) => w.tx(fn);
   const owner = (sql: string, p: unknown[] = []) => w.db.owner.pool.query(sql, [w.ws, ...p]);
+  const stale = "core: this module works with module API ^1.0.0, and this AidenHQ provides 2.1.0: once the module works with module API 2, set `core: ^2.0.0` in its manifest.yaml";
   await owner(
     `insert into core.modules (workspace_id, name, tier, digest, state, why) values
-       ($1, 'library', 'local', 'd', 'refused', 'core: this module works with module API ^1.0.0, and this AidenHQ provides 2.1.0: once the module works with module API 2, set \`core: ^2.0.0\` in its manifest.yaml'),
+       ($1, 'library', 'local', 'd', 'refused', $2),
        ($1, 'vendor-kit', 'third-party', 'd', 'refused', 'build failed: cannot find splitFeed'),
        ($1, 'kit', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has'),
        ($1, 'probe', 'official', 'd', 'refused', 'probe is an official module''s name, and the local module at /srv/probe uses it too: official names are reserved, so rename that module'),
        ($1, 'velocity', 'local', 'd', 'loaded', null),
        ($1, 'fresh', 'local', 'd', 'refused', 'pinned: loading')`,
+    [stale],
   );
   const next: NextRelease = { release: "core-2026.12.11", api: "3.0.0" };
   const refusals = () => checkRefusedModules({ store: w.core.store, ws: w.ws, run });
@@ -67,9 +69,12 @@ test("a refused local module, and one the waiting release would refuse, are the 
   all = await tasks();
   expect(all.map((t) => t.status)).toEqual(["done", "done", "done", "done"]);
   // The same refusal coming back after the fix is a new task, not a replay of the closed one.
-  await owner("update core.modules set state = 'refused', why = 'core: this module works with module API ^1.0.0, and this AidenHQ provides 2.1.0', loaded_at = now() where workspace_id = $1 and name = 'library'");
+  await owner("update core.modules set state = 'refused', why = $2, loaded_at = now() + interval '1 minute' where workspace_id = $1 and name = 'library'", [stale]);
   await refusals();
   expect((await tasks()).filter((t) => t.marker.endsWith("refused:library")).map((t) => t.status)).toEqual(["done", "open"]);
+  // A release within the running major never refuses a module that loads now.
+  await waiting([{ name: "minor", tier: "local", core: "^2.1.0" }], { release: "core-2026.12.12", api: "2.0.0" });
+  expect((await tasks()).filter((t) => t.marker.includes("next-api:") && t.status === "open")).toEqual([]);
   // None of this reached the owner.
   expect((await w.db.owner.pool.query("select count(*)::int as n from events.log where workspace_id = $1 and kind = 'notice.owner'", [w.ws])).rows[0]?.n).toBe(0);
 });

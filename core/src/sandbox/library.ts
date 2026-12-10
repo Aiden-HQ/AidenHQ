@@ -40,7 +40,12 @@ export function filesOf(entries: TreeEntry[] | undefined, dir = `modules/${LIBRA
 }
 
 const text = (v: Record<string, unknown>) => Bun.YAML.stringify(v, null, 2);
-const withHeader = (m: Record<string, unknown>) => ({ ...MANIFEST_HEADER, ...m, ...(typeof m.core === "string" && coreCovers(m.core) ? {} : { core: MANIFEST_HEADER.core }) });
+const withHeader = (m: Record<string, unknown>) => ({
+  ...m,
+  protocol: MANIFEST_HEADER.protocol,
+  version: typeof m.version === "string" && /^\d+\.\d+\.\d+$/.test(m.version) ? m.version : MANIFEST_HEADER.version,
+  core: typeof m.core === "string" && coreCovers(m.core) ? m.core : MANIFEST_HEADER.core,
+});
 
 /** The module's files (`module`, the library unless a routine's declaring module) with the caller's changes applied, or the refusal naming what is wrong. */
 export function applyLibrary(existing: Record<string, string> | undefined, caller: { key: string; module: string | null }, args: z.infer<typeof LibraryArgs>, module: string = LIBRARY): { files: Record<string, string>; plan: string } | Refusal {
