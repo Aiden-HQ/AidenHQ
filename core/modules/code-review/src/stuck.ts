@@ -23,7 +23,7 @@ const rotated = <T>(list: T[]): T[] => {
 };
 /** Past anything the module's own steps take: a start at the next pass, the check's 180-minute timeout, then the post's
  *  confirmation bound. A review still owed after that is stuck, whatever it is doing now. */
-export const BOUND_MS = 10 * MIN + 180 * MIN + POST_CONFIRM_MS;
+const BOUND_MS = 10 * MIN + 180 * MIN + POST_CONFIRM_MS;
 
 /** A draft or a manual fork is reviewed on request only (subscriber.ts autoReviews). */
 const auto = (entry: Entry, p: { draft: boolean; fork: boolean }) => !(p.draft && !entry.drafts) && !(p.fork && entry.forks === "manual");
