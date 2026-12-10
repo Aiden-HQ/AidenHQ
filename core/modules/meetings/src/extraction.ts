@@ -2,7 +2,9 @@
 // Zod schema became the `meeting_publish` input schema in worker.ts, which the kernel checks before the worker runs.
 import { createHash } from "node:crypto";
 
-export type Action = { owner: string | null; action: string; key?: string; deadline: string | null; source_quote?: string };
+// `mine`: the extractor's judgment that the owner is this action's owner; `due`: the deadline as an ISO date resolved against the
+// meeting's date; `same_as`: the key of a stored action this one restates (a late companion document). `key` is ours.
+export type Action = { owner: string | null; action: string; key?: string; deadline: string | null; source_quote?: string; mine?: boolean; due?: string | null; same_as?: string };
 export type Extraction = {
   summary: string;
   decisions: { text: string; kind: "explicit" | "probable" }[];
@@ -48,56 +50,29 @@ export function hasUsableText(text: string | undefined): boolean {
   return (text ?? "").trim().length > 0;
 }
 
-const owner = (a: Action): string => (a.owner ?? "").trim().toLowerCase();
-const normalized = (a: Action): string => `${owner(a)}|${a.action.toLowerCase().replace(/\s+/g, " ").trim()}`;
-
-const STOP = new Set(["the", "and", "for", "with", "from", "that", "this", "into", "out", "onto", "over", "about", "a", "an", "of", "to", "in", "on", "by", "at", "as", "be", "is"]);
-const NEGATION = /\b(not|never|no|without|cancel|instead|stop|avoid)\b|n't\b/i;
-/** Opposing verbs: the same context with one of these swapped asks for the opposite outcome. */
-const OPPOSITE = [
-  ["approve", "reject"], ["approve", "deny"], ["accept", "refuse"], ["accept", "reject"],
-  ["send", "hold"], ["publish", "withdraw"], ["start", "halt"], ["continue", "discontinue"],
-  ["confirm", "revoke"], ["renew", "terminate"], ["include", "exclude"], ["raise", "lower"],
-  ["increase", "decrease"], ["keep", "remove"], ["allow", "forbid"],
-] as const;
-const tokens = (text: string): string[] => text.toLowerCase().replace(/'/g, "").split(/[^a-z0-9]+/).filter((w) => w && !STOP.has(w));
-
-/** A reworded action is the same one only when its owner is unchanged, no number or negation moved, and most of its wording survives. */
-function reworded(a: Action, s: Action): boolean {
-  if (owner(a) !== owner(s)) return false;
-  if (NEGATION.test(a.action) !== NEGATION.test(s.action)) return false;
-  const [x, y] = [new Set(tokens(a.action)), new Set(tokens(s.action))];
-  if (!x.size || !y.size) return false;
-  // A numbered identifier (quarter, version, count, "Q1" vs "Q2") is a distinct ask: all of one side's must be in the other.
-  if ([...x].some((t) => /\d/.test(t) && !y.has(t)) || [...y].some((t) => /\d/.test(t) && !x.has(t))) return false;
-  // Opposite verbs share their context, so similarity alone would merge them.
-  if (OPPOSITE.some(([p, q]) => (x.has(p) && y.has(q)) || (x.has(q) && y.has(p)))) return false;
-  let shared = 0;
-  for (const t of x) if (y.has(t)) shared++;
-  return shared / (x.size + y.size - shared) >= 0.6;
-}
+const normalized = (a: Action): string => `${(a.owner ?? "").trim().toLowerCase()}|${a.action.toLowerCase().replace(/\s+/g, " ").trim()}`;
 
 /** The extraction as the extractor wrote it: keys are ours and never part of its content or hash. */
 export const withoutKeys = (x: Extraction): Extraction => ({ ...x, actions: x.actions.map(({ key: _drop, ...a }) => a) });
 
 /**
- * Each action keeps one key for the life of the meeting. A stored action's wording that survived a
- * re-extraction keeps its key wherever it moved, and a reworded one keeps it when its owner and most
- * of its wording are unchanged. Only an action with no such stored predecessor is new and gets
- * `actionKey(owner, action)`, so a completed action is never re-filed under a new marker. Only
- * stored keys are honoured: an extractor's own text never supplies one.
+ * Each action keeps one key for the life of the meeting, so a filed action is never filed again. An action the extractor names
+ * as restating a stored one (`same_as`, a key code checks is stored and unclaimed) takes that key, as does one whose owner and
+ * wording match a stored action exactly once normalised; anything else is new and gets `actionKey(owner, action)`. Only stored
+ * keys are honoured: an extractor's own text never supplies one. `stored` is every action the meeting ever published.
  */
 export function keyedActions(actions: Action[], stored: Action[]): Action[] {
-  const claimed = new Set<number>();
+  const byKey = new Map(stored.map((s) => [s.key ?? actionKey(s.owner, s.action), s]));
+  const claimed = new Set<string>();
   const keys: (string | undefined)[] = actions.map(() => undefined);
-  const claim = (i: number, match: (s: Action, j: number) => boolean): void => {
-    if (keys[i] !== undefined) return;
-    const at = stored.findIndex((s, j) => !claimed.has(j) && match(s, j));
-    if (at < 0) return;
-    claimed.add(at);
-    keys[i] = stored[at]!.key ?? actionKey(stored[at]!.owner, stored[at]!.action);
+  const claim = (i: number, key: string): void => {
+    if (keys[i] !== undefined || claimed.has(key) || !byKey.has(key)) return;
+    claimed.add(key);
+    keys[i] = key;
   };
-  actions.forEach((a, i) => claim(i, (s) => normalized(s) === normalized(a)));
-  actions.forEach((a, i) => claim(i, (s) => reworded(a, s)));
-  return actions.map((a, i) => ({ ...a, key: keys[i] ?? actionKey(a.owner, a.action) }));
+  actions.forEach((a, i) => a.same_as !== undefined && claim(i, a.same_as));
+  actions.forEach((a, i) => {
+    for (const [key, s] of byKey) if (keys[i] === undefined && normalized(s) === normalized(a)) claim(i, key);
+  });
+  return actions.map(({ same_as: _drop, ...a }, i) => ({ ...a, key: keys[i] ?? actionKey(a.owner, a.action) }));
 }

@@ -38,8 +38,8 @@ const SourceMeta = z.object({
 const STATUS = new Set(["pending", "matched", "needs_review", "unmatched", "processed", "failed", "superseded", "ignored"]);
 // A revision already published (or given up) has spent any draft it kept.
 const SPENT = new Set(["processed", "superseded", "ignored"]);
-// A source the scan still lists for work (tools.ts WORK): a failed or unmatched revision is given up after three tries.
-const owed = (status: string, attempts: number) => ["pending", "matched", "needs_review"].includes(status) || (["unmatched", "failed"].includes(status) && attempts < 3);
+// A source still owed work: every revision that is not published or set aside is (a failed or unmatched one retries with backoff).
+const owed = (status: string) => ["pending", "matched", "needs_review", "unmatched", "failed"].includes(status);
 
 export default legacyImport("meetings", async (run) => {
   const src = run.store(MEETINGS_DB);
@@ -91,13 +91,13 @@ export default legacyImport("meetings", async (run) => {
       const title = md.filename ?? md.title_hint ?? fileId;
       const hints = { ...(md.title_hint ? { title_hint: md.title_hint } : {}), ...(md.date_hint ? { date_hint: md.date_hint } : {}), ...(md.start_hint ? { start_hint: md.start_hint } : {}) };
       await q.query(
-        `insert into sources (id, file_id, version, account, title, modified_at, web_link, content, content_hash, hints, status, detail, attempts, user_note, first_seen_at, draft)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14, $15, $16::jsonb) on conflict (file_id, content_hash) do nothing`,
-        [id, fileId, md.drive?.version ?? String(r.modified_at), md.drive?.account ?? null, title, r.modified_at ?? r.first_seen_at, md.drive?.web_link ?? null, doc, r.content_hash, JSON.stringify(hints), status, r.status_detail ?? null, r.attempts, md.user_note ?? null, r.first_seen_at, md.pending_extraction && !SPENT.has(status) ? JSON.stringify(md.pending_extraction.extraction) : null],
+        `insert into sources (id, file_id, version, account, title, modified_at, web_link, content, content_hash, hints, status, detail, user_note, first_seen_at, draft, next_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14, $15::jsonb, case when $11 in ('pending', 'matched', 'unmatched', 'failed') then '-infinity'::timestamptz end) on conflict (file_id, content_hash) do nothing`,
+        [id, fileId, md.drive?.version ?? String(r.modified_at), md.drive?.account ?? null, title, r.modified_at ?? r.first_seen_at, md.drive?.web_link ?? null, doc, r.content_hash, JSON.stringify(hints), status, r.status_detail ?? null, md.user_note ?? null, r.first_seen_at, md.pending_extraction && !SPENT.has(status) ? JSON.stringify(md.pending_extraction.extraction) : null],
       );
       t.carried("sources");
       sources.set(String(r.id), { id, file_id: fileId, title, ...(md.drive?.web_link ? { web_link: md.drive.web_link } : {}), status, ...(md.pending_extraction ? { draft: md.pending_extraction.extraction } : {}) });
-      if (owed(status, Number(r.attempts)) && r.status_detail !== "no usable content") owe(String(r.id), `source:${id}`, `source.${String(r.status)}`);
+      if (owed(status) && r.status_detail !== "no usable content") owe(String(r.id), `source:${id}`, `source.${String(r.status)}`);
     }
 
     for (const r of decisions) {
@@ -178,8 +178,7 @@ export default legacyImport("meetings", async (run) => {
           t.skipped("external_tasks", "an action of a meeting not carried");
           continue;
         }
-        const task = run.idmap.tasks[String(r.issue_id)] ?? String(r.issue_ref ?? r.issue_id);
-        await q.query("insert into actions_filed (meeting_id, key, task, at) values ($1, $2, $3, $4) on conflict (meeting_id, key) do nothing", [meeting, a[2], task, r.created_at]);
+        // The core's filing keys carry it: the imported task's marker `meeting:<event>:<key>` is a filing key the core answers for.
         t.carried("external_tasks");
       } else if (r.status !== "resolved") {
         owe(marker, `task:${marker}`, `external_task.${String(r.kind)}.${String(r.status)}`);
@@ -189,7 +188,7 @@ export default legacyImport("meetings", async (run) => {
     // Legacy's meeting-actions skill filed through `task_create` and left only a marker on the task (`meeting:<event>:<key>`
     // once imported), however long ago the task was completed: every such marker is a filed action, so a republished
     // meeting never files it again.
-    for (const [marker, number] of Object.entries(run.idmap.markers)) {
+    for (const marker of Object.keys(run.idmap.markers)) {
       const a = /^meeting:(.+):([0-9a-f]+)$/.exec(marker);
       const meeting = a?.[1];
       if (!a || !meeting) continue;
@@ -198,7 +197,7 @@ export default legacyImport("meetings", async (run) => {
         t.skipped("action_markers", "a meeting not carried");
         continue;
       }
-      await q.query("insert into actions_filed (meeting_id, key, task) values ($1, $2, $3) on conflict (meeting_id, key) do nothing", [meeting, a[2], number]);
+      // The imported task's marker is the filing key the core answers for: nothing to record here.
       t.carried("action_markers");
     }
   });

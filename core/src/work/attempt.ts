@@ -111,11 +111,12 @@ export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: st
  * How a run that did not finish ended:
  * - `interrupted`: the machinery lost it (the launcher lost its box, the box made no progress, the kernel was unreachable). It runs
  *   again by itself on the same item, after `resumeAt` or a backoff, and nobody is told: its body posts no answer for it.
- * - `provider`: the model provider's error. It parks until provider outcomes are typed (the hook their `disposition` fills).
+ * - `provider`: the model provider's error, typed by its outcome (`disposition` in models): a `transient` or `ambiguous` one resumes
+ *   like an interruption, any other (quota, auth, request, model_unavailable) parks and its requester hears once.
  * - `failed`: anything repeatable or unknown. It parks: newer input or an explicit Retry runs it again, and its requester hears once.
  */
-export type Unfinished = { why: string; cause: "interrupted" | "provider" | "failed"; resumeAt?: Date };
-const recoveryOf = (u: Unfinished): Recovery => (u.cause === "interrupted" ? { kind: "resume", ...(u.resumeAt ? { at: u.resumeAt } : {}) } : { kind: "park" });
+export type Unfinished = { why: string; cause: "interrupted" | "provider" | "failed"; resumeAt?: Date; disposition?: "resume" | "park" };
+const recoveryOf = (u: Unfinished): Recovery => (u.cause === "interrupted" || (u.cause === "provider" && u.disposition === "resume") ? { kind: "resume", ...(u.resumeAt ? { at: u.resumeAt } : {}) } : { kind: "park" });
 /** The one report key of a parked item (its unresolved episode): its requester hears once, whatever wakes, input and restarts follow. */
 export const episodeKey = (item: string) => `failed:${item}`;
 type AttemptDeps = WorkDeps & {

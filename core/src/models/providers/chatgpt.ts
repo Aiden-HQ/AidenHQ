@@ -78,10 +78,11 @@ function classifyChatGPT(status: number, text: string, now: number): Classified 
     return { kind: "quota", message: `Your ChatGPT plan's Codex limit is reached${e.plan_type ? ` (${String(e.plan_type).toLowerCase()})` : ""}.`, ...resetAt };
   }
   if (code === "usage_not_included" || code === "ineligible") return { kind: "auth", message: "This ChatGPT plan doesn't include Codex." };
-  if (code === "auth" || status === 401 || status === 403) return { kind: "auth", message };
-  if (code === "unsupported") return { kind: "refused", message };
+  // Only a 401 or an explicit auth code is a lost sign-in: a bare 403 (a firewall, a model the plan lacks) must never pause every agent.
+  if (code === "auth" || status === 401) return { kind: "auth", message };
+  if (code === "unsupported") return { kind: "request", message };
   if (status < 400 || status === 408 || status === 409 || status === 429 || status >= 500 || code === "unavailable") return { kind: "transient", message };
-  return { kind: "refused", message };
+  return { kind: "request", message };
 }
 
 const version = (id: string, family: string) => {
