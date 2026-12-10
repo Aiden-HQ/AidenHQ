@@ -262,6 +262,15 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   const dumpFile = join(paths.dumps, "pre-upgrade.dump");
   const partial = `${dumpFile}.partial`;
   const rolesFile = rolesOf(paths);
+  // The size of the filesystem Postgres's data lives on (Postgres's WAL limits follow it); unknown reads as the defaults.
+  const dataFsBytes = (): number | undefined => {
+    try {
+      const s = statfsSync(paths.data);
+      return s.blocks * s.bsize;
+    } catch {
+      return undefined;
+    }
+  };
   const backoff = o.pullBackoff ?? ((attempt: number) => new Promise<void>((r) => setTimeout(r, 2 ** (attempt - 1) * 1_000 * (1 + Math.random() * 0.5))));
 
   const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {
@@ -383,7 +392,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     const caddy = renderCaddy(exposure, door, web);
     const frontCaddy = front ? renderFrontCaddy(front) : undefined;
     const digest = (t: string) => createHash("sha256").update(t).digest("hex");
-    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
+    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), dataBytes: dataFsBytes(), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const current = join(paths.opt, "manifest.json");
     if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
     writeWhole(join(paths.opt, "Caddyfile"), caddy);
