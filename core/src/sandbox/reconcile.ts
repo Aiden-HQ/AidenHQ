@@ -417,8 +417,10 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       // An agent run that met the plan's limit or a lost sign-in waits it out, as a gateway refusal pauses a Codex run (its run state).
       const pause = plan?.exit === "harness_failed" && plan.harnessError && SessionSpec.safeParse(r.spec).data?.mode === "agent" ? planPause(redactTokens(plan.harnessError), plan.resetAt) : undefined;
       if (pause) await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('paused', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, r.gen, JSON.stringify(pause)]);
-      if (r.envelope && plan?.costUsd) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd, plan.resumed !== false), SessionSpec.safeParse(r.spec).data?.model ?? "claude");
+      // Close first, then record the plan cost: the plan row's insert locks a spend bin, and holding that bin while the
+      // close waits for a call another settlement holds would deadlock with it.
       if (r.envelope) await closeEnvelope(tx, { ws: r.workspace_id, id: r.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
+      if (r.envelope && plan?.costUsd) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd, plan.resumed !== false), SessionSpec.safeParse(r.spec).data?.model ?? "claude");
       if (r.kind === "build") {
         // The repo image is ready only when the launcher loaded and tagged it; anything else is failed, with why.
         const built = BuildResult.safeParse(result);

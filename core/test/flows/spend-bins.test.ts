@@ -4,6 +4,7 @@ import {
   chargeChild,
   closeEnvelope,
   leaveUnpriced,
+  recordPlanCost,
   releaseChild,
   reserveEnvelope,
   reserveKeyed,
@@ -106,6 +107,31 @@ test("a timezone change moves past spend into the owner's new day, as the rows d
     const r = await x.both({ dayUsd: 100, monthUsd: 1000, timezone });
     expect(r.now).toEqual(r.oracle);
   }
+});
+
+test("a plan cost recorded after the envelope closes never deadlocks a call settling in its bin", async () => {
+  const x = await setup();
+  const l: Limits = { dayUsd: 1000, monthUsd: 10000, timezone: "UTC" };
+  // The exit closes the envelope and then writes the plan cost, while the gateway settles the call that session made: both
+  // touch the same bin. The bin must be taken last, after the close has locked the call, or the close waits on the call
+  // while holding the bin the settlement waits for.
+  await Promise.all(
+    Array.from({ length: 8 }, async (_, n) => {
+      const env = await x.db.store.tx((tx) => reserveEnvelope(tx, { workItem: "w1", attempt: x.attempt }, `code:${n}`, 1, l));
+      if (!("id" in env)) throw new Error(env.why);
+      const ref = { ws: x.ws, id: env.id };
+      const child = await chargeChild(x.db.store, ref, 0.5, "m", l);
+      if (!("id" in child)) throw new Error(child.code);
+      await Promise.all([
+        settleChild(x.db.store, { ws: x.ws, id: child.id }, { costUsd: 0.4, tokens: {} }),
+        x.db.store.tx(async (tx) => {
+          await closeEnvelope(tx, ref);
+          await recordPlanCost(tx, ref, 0.2, "claude");
+        }),
+      ]);
+    }),
+  );
+  expect((await x.both(l)).now).toEqual((await x.both(l)).oracle);
 });
 
 test("concurrent reservations and settles admit spend exactly up to the limit", async () => {
