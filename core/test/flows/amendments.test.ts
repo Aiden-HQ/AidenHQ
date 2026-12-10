@@ -170,6 +170,9 @@ test("keyed reservation bills once", async () => {
     [f.ws],
   );
   expect(held.rows[0]?.usd ?? 0).toBeLessThanOrEqual(limits.dayUsd + 0.15 + 1e-9);
+  // Once the race is over, the shared cap binds both paths.
+  expect(await keyed("embed:q:3", 0.15)).toMatchObject({ kind: "refused", code: "spend_limit" });
+  await expect(billedCall(ref, "model#2", { schema: Out, estimateUsd: 0.15, call: paid(0.15) }, deps(db.store, limits))).rejects.toMatchObject({ code: "spend_limit" });
 });
 
 test("the spend limit is one cap across workspaces", async () => {
