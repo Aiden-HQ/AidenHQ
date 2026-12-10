@@ -189,7 +189,8 @@ describe("recovery", () => {
     expect(w.hostCalls()).toContain("stop");
     expect(w.hostCalls()).not.toContain("quiesce");
     expect(w.hostCalls().filter((c) => c === UP)).toHaveLength(1);
-    expect(w.hostCalls()).not.toContain("resumeApps");
+    // Apps an earlier attempt left stopped (a failed_forward this run repairs) are still started once the release answers.
+    expect(w.hostCalls().slice(-4)).toEqual(["resumeApps", "verifyRoute", "tidySecrets", "prune"]);
   });
 
   test("apps that would not start again after a dump-bearing update are raised; the release stays good", async () => {

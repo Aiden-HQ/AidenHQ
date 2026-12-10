@@ -75,7 +75,7 @@ export const EXIT_RESTART = 75;
  * next attempt (the resume loop's retry) decides. */
 export class Uncertain extends Error {}
 /** The steps that read or write the database: a failure while Postgres does not answer is not the step's failure. */
-const NEEDS_DB = new Set<Phase>(["preflight", "dumped", "migrated", "rollback", "restored", "reverting", "good"]);
+const NEEDS_DB = new Set<Phase>(["preflight", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting", "good"]);
 const DB_WAIT_MS = 120_000;
 const GATE_MS = 180_000;
 
@@ -100,9 +100,11 @@ async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<s
     } catch (e) {
       await incident(store, s, "module-start", `${r} is installed and serving, but starting its module services after the update failed (${why(e)}).`);
     }
-    const failed = await host.resumeApps().catch((e: unknown) => [why(e)]);
-    if (failed.length) await incident(store, s, "app-start", `${r} is installed, but ${failed.length} app${failed.length === 1 ? "" : "s"} stopped for its database dump did not start again: ${failed.join("; ")}.`);
   }
+  // Every app an update stopped and that is still recorded (this run's dump, or an earlier attempt that ended before it could
+  // restart them, such as a failed_forward its repair now fixes) starts once the release answers.
+  const failed = await host.resumeApps().catch((e: unknown) => [why(e)]);
+  if (failed.length) await incident(store, s, "app-start", `${r} is installed, but ${failed.length} app${failed.length === 1 ? "" : "s"} stopped for an update did not start again: ${failed.join("; ")}.`);
   let hop: string | null = null;
   try {
     const route = await host.verifyRoute();

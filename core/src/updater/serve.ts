@@ -80,8 +80,9 @@ export async function serve(): Promise<void> {
   const api = createApi(w.api);
   const server = serveSocket(socket, (req) => api.fetch(req), { gid: UID });
   const resumeIfDue = carryOn(w);
+  // Asked for each minute but never awaited by the tick: a resumed phase that hangs must not stop the health loop reading its deadline.
   const health = startHealth(async () => {
-    await resumeIfDue();
+    void resumeIfDue();
     await w.health.tick();
   });
   const metrics = startHostMetrics(w.hostMetrics);
