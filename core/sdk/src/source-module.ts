@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import type { HostApi, Json, ModuleDef } from "./module.ts";
-import { Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type ScopeDecl, type SourceDecl, type StartResult, type Table, type WebhookResult } from "./source.ts";
+import { AuthNeed, Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type ScopeDecl, type SourceDecl, type StartResult, type Table, type WebhookResult } from "./source.ts";
 
 // What a module's source implements, and the one adapter that serves it as the `source` ops the kernel invokes. A
 // source maps vendor answers to items; the kernel owns cursors, history, the store and events.
@@ -32,6 +32,18 @@ export class RateLimited extends Error {
   constructor(message: string, retryAfterMs?: number) {
     super(message);
     this.retryAfterMs = retryAfterMs;
+  }
+}
+
+// Thrown by a `start` or `fetch` (or `readTool`) when the vendor refused for authorization only: the owner must fix it (a sign-in that
+// expired or was revoked, an org's SAML SSO, an OAuth app an org restricts, a GitHub App not installed). A transient refusal
+// (a timeout, a 5xx, a rate limit) is never this. `sourceOps` answers it as `{ needsAuthorization }`.
+export class NeedsAuthorization extends Error {
+  readonly need: AuthNeed;
+  constructor(need: AuthNeed) {
+    super(need.message);
+    this.name = "NeedsAuthorization";
+    this.need = need;
   }
 }
 
@@ -75,7 +87,12 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
       case "start": {
         const a = Start.parse(input);
         const start = () => impl.start({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.since === "now" ? "now" : new Date(a.since), ctx);
-        return a.now === undefined ? start() : kernelNow.run(new Date(a.now), start);
+        try {
+          return await (a.now === undefined ? start() : kernelNow.run(new Date(a.now), start));
+        } catch (err) {
+          if (err instanceof NeedsAuthorization) return { needsAuthorization: err.need } satisfies StartResult;
+          throw err;
+        }
       }
       case "fetch": {
         const a = Fetch.parse(input);
@@ -84,7 +101,9 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
           return { page: await (a.now === undefined ? fetch() : kernelNow.run(new Date(a.now), fetch)) } satisfies FetchResult;
         } catch (err) {
           // A vendor that refuses the page token it handed out is a dead cursor, as the runner repairs it; any other failure retries.
-          if ("page" in a.from && a.from.page !== undefined && err instanceof Error && REJECTED_TOKEN.test(err.message)) return { cursorInvalid: true } satisfies FetchResult;
+          const sent = "repair" in a.from ? a.from.repair.page : a.from.page;
+          if (sent !== undefined && err instanceof Error && REJECTED_TOKEN.test(err.message)) return { cursorInvalid: true } satisfies FetchResult;
+          if (err instanceof NeedsAuthorization) return { needsAuthorization: err.need } satisfies FetchResult;
           if (err instanceof CursorInvalid) return { cursorInvalid: true } satisfies FetchResult;
           if (err instanceof RateLimited) return { rateLimited: { ...(err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs }), why: err.message.slice(0, 500) } } satisfies FetchResult;
           throw err;
@@ -126,11 +145,13 @@ const RATE_LIMITED = /^rate_limited:[^\n]*\bresets at (\d{4}-\d{2}-\d{2}T[\d:.]+
 
 export async function readTool(ctx: Pick<HostApi, "tools">, connection: string, tool: string, args: unknown): Promise<unknown> {
   const r = z
-    .union([z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("failed"), error: z.string() }), z.object({ kind: z.literal("refused"), why: z.string() }), z.object({ kind: z.literal("unknown") })])
+    .union([z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("failed"), error: z.string(), unauthorized: z.literal(true).optional() }), z.object({ kind: z.literal("refused"), why: z.string() }), z.object({ kind: z.literal("unknown") })])
     .parse(await ctx.tools.call(connection, tool, args));
   if (r.kind === "ok") return r.result;
   if (r.kind === "unknown") throw new Error(`${tool} failed: no answer`);
   const said = r.kind === "failed" ? r.error : r.why;
+  // The connection holds no usable credential for the account, or the vendor answered 401: only the owner can fix it.
+  if (r.kind === "failed" && r.unauthorized) throw new NeedsAuthorization({ cause: "expired", message: `${tool} failed: ${said.slice(0, 300)}` });
   const reset = RATE_LIMITED.exec(said)?.[1];
   const message = `${tool} failed: ${said.slice(0, 300)}`;
   if (reset !== undefined && Date.parse(reset) > Date.now()) throw new RetryAt(message, Date.parse(reset));

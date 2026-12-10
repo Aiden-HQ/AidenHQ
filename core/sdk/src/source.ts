@@ -172,8 +172,9 @@ export const FetchResult = z.union([
 ]);
 export type FetchResult = { page: Page } | { cursorInvalid: true } | { rateLimited: { retryAfterMs?: number; why?: string } } | { needsAuthorization: AuthNeed };
 
-export const StartResult = z.union([Cursor, WindowExpired]);
-export type StartResult = Cursor | WindowExpired;
+// A `start` answers its first cursor, a window the vendor cannot list, or the same authorization refusal a fetch can answer.
+export const StartResult = z.union([Cursor, WindowExpired, z.strictObject({ needsAuthorization: AuthNeed })]);
+export type StartResult = Cursor | WindowExpired | { needsAuthorization: AuthNeed };
 
 // One pushed delivery, as the kernel hands it to `webhook`: a verified HTTP request or a held connection's frame (Socket
 // Mode pushes the same shape through `sources.push`), so one mapping serves both transports.

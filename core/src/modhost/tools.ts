@@ -71,6 +71,13 @@ export type Listed = z.infer<typeof Listed>;
 const ListPage = z.object({ tools: z.array(z.unknown()), nextCursor: z.string().optional() });
 const Declared = z.record(z.string(), z.record(z.string(), z.object({ description: z.string().optional(), input_schema: z.unknown().optional() })));
 
+// What a read that gave no answer says, in the vendor's or the kernel's words.
+const said = (r: ToolResult): string | undefined => (r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : undefined);
+
+// The connection holds no usable credential for the account, so the owner must connect again (a lapsed sign-in, an account never
+// connected, an adapter signed out): a source's read turns this into the authorization state, not a failure to retry.
+const NEEDS_SIGN_IN = new Set(["not_connected", "unknown_account"]);
+
 const invokeFailure = (r: Exclude<InvokeResult, { ok: true }>): ToolResult => (r.error === "refused" ? { kind: "refused", code: "refused", why: r.why } : { kind: "failed", error: r.why });
 
 /** The text an MCP tool result carries: its text parts, and anything else as JSON. */
@@ -294,8 +301,8 @@ export function createToolHost(d: Deps): ToolHost {
     const first = each[0]?.r;
     if (first?.kind === "refused" && each.every((e) => e.r.kind === "refused" && e.r.code === first.code)) return first;
     // No account answering is a failure, so a check reading the sweep never takes all-failed as healthy.
-    if (each.every((e) => e.r.kind !== "ok")) return { kind: "failed", error: each.map(({ account, r }) => `${account}: ${r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : "unknown"}`).join("; ") };
-    const rows = each.map(({ account, r }) => (r.kind === "ok" ? { account, result: r.result } : { account, error: r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : "the answer is unknown" }));
+    if (each.every((e) => e.r.kind !== "ok")) return { kind: "failed", error: each.map(({ account, r }) => `${account}: ${said(r) ?? "unknown"}`).join("; ") };
+    const rows = each.map(({ account, r }) => (r.kind === "ok" ? { account, result: r.result } : { account, error: said(r) ?? "the answer is unknown" }));
     // Every account keeps its label and a way to continue: past the model's share, an account's answer is replaced by how
     // to read it alone, never cut off with the accounts after it.
     const share = Math.floor(TOOL_RESULT_MAX / rows.length) - 200;
@@ -314,7 +321,7 @@ export function createToolHost(d: Deps): ToolHost {
   const readOne = async (ref: AttemptRef | undefined, c: ToolCall, b?: Bounds, by?: CallBy): Promise<ToolResult> => {
     if (ref && ref.ws !== d.ws) return refuse("other_workspace", "this module host serves another workspace");
     const p = await prepareIn(ref, { ...c, ws: d.ws }, b);
-    if ("kind" in p) return p;
+    if ("kind" in p) return p.kind === "refused" && NEEDS_SIGN_IN.has(p.code) ? { kind: "failed", error: p.why, unauthorized: true } : p;
     const o = owner(c.connection);
     if (!o) return refuse("unavailable", `no loaded module serves ${c.connection}`);
     if (over(b)) return cancelled();
@@ -336,7 +343,7 @@ export function createToolHost(d: Deps): ToolHost {
           const auth = o.c.transport.auth;
           const headers = auth === "none" ? {} : await headersOrOutage(bound.connection, bound.account);
           if (typeof headers === "string") return refuse("unavailable", headers);
-          if (!headers) return refuse("not_connected", `${c.connection} has no credential for ${bound.account}: connect it in Settings → Connections`);
+          if (!headers) return { kind: "failed", error: `${c.connection} has no credential for ${bound.account}: connect it in Settings → Connections`, unauthorized: true };
           out = await rawGet(o.c, p.args, { net: d.net, headers, timeoutMs: left(b, c.connection), ...signal });
           break;
         }
@@ -352,9 +359,9 @@ export function createToolHost(d: Deps): ToolHost {
         if (r.kind === "ok") out = isMap(r.result) && r.result.isError === true ? { kind: "failed", error: mcpText(r.result) } : { kind: "ok", result: isMap(r.result) && r.result.structuredContent !== undefined ? r.result.structuredContent : mcpText(r.result) };
         else if (r.kind === "too_big") return c.uncapped ? { kind: "failed", error: `oversized: ${c.connection}.${c.tool} answered ${r.bytes} bytes, too many for one read` } : { kind: "ok", result: oversized(c.connection, c.tool, r.bytes) };
         else if (r.kind === "rpc_error") out = { kind: "failed", error: `${c.connection} refused the call (${r.code}): ${r.message}` };
-        else if (r.kind === "http") out = { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body.slice(0, 2000)}` };
+        else if (r.kind === "http") out = r.status === 401 ? { kind: "failed", error: `${c.connection} answered 401: ${r.body.slice(0, 500)}`, unauthorized: true } : { kind: "failed", error: `${c.connection} answered ${r.status}: ${r.body.slice(0, 2000)}` };
         else if (r.kind === "session_ended") out = { kind: "failed", error: `${c.connection} ended the session` };
-        else out = { kind: "failed", error: `${c.connection}: ${r.why}` };
+        else out = r.kind === "not_sent" && r.unauthorized ? { kind: "failed", error: `${c.connection}: ${r.why}`, unauthorized: true } : { kind: "failed", error: `${c.connection}: ${r.why}` };
         break;
       }
       case "adapter": {
@@ -369,7 +376,7 @@ export function createToolHost(d: Deps): ToolHost {
         return never;
       }
     }
-    if (out.kind === "failed") return { kind: "failed", error: capText(out.error, c) };
+    if (out.kind === "failed") return { ...out, error: capText(out.error, c) };
     if (out.kind !== "ok") return out;
     let result = out.result;
     if (o.m.bundle) {

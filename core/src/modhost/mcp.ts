@@ -24,7 +24,8 @@ export type McpOutcome =
   | { kind: "too_big"; bytes: number }
   // The server no longer knows the session (404 on its id) and read nothing: a write is not sent again on a new one.
   | { kind: "session_ended" }
-  | { kind: "not_sent"; why: string }
+  // `unauthorized`: nothing was sent because the connection holds no usable credential for the account (the owner must connect again).
+  | { kind: "not_sent"; why: string; unauthorized?: true }
   | { kind: "lost"; why: string };
 function redactOutcome(r: McpOutcome, secrets: readonly string[]): McpOutcome {
   switch (r.kind) {
@@ -254,7 +255,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         // An outage is the vendor's, not a missing sign-in: say so instead of sending the owner to reconnect.
         if (h instanceof SignInUnavailable) return { kind: "not_sent", why: h.message };
         if (h === undefined && !settled) return { kind: "not_sent", why: `${connection} did not answer its credential lookup in time: the vendor may be down, so try again before reconnecting` };
-        if (!h) return { kind: "not_sent", why: `${connection} has no credential for account ${account}: connect it in Settings → Connections` };
+        if (!h) return { kind: "not_sent", why: `${connection} has no credential for account ${account}: connect it in Settings → Connections`, unauthorized: true };
         auth = h;
       }
       const key = `${connection}\0${account}`;

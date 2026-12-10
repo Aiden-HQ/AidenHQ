@@ -534,6 +534,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     return { walk, done: page.done, stop: false, rows, ...(delay === undefined ? {} : { delayMs: delay }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}) };
   } catch (err) {
     if (isEngineControl(err)) throw err;
+    if (err instanceof StartNeedsAuthorization) return needsAuth(err.need, "live");
     return fail(errText(err).slice(0, 500));
   }
 }
@@ -565,8 +566,20 @@ async function repair(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: Loa
   return "kind" in r ? stop : { done: false, stop: false, rows: 0 };
 }
 
-async function startCursor(deps: SourcesDeps, src: LoadedSource, key: SourceKey, since: Date | "now", deadlineMs: number, now = deps.now()) {
-  return StartResult.parse(await deps.calls.start(src, key.account, key.scope, since, deadlineMs, now));
+// A `start` the vendor refused for authorization only throws this, so every caller's own failure path sees it and a first
+// pass records the same authorization state a refused fetch does.
+class StartNeedsAuthorization extends Error {
+  readonly need: AuthNeed;
+  constructor(need: AuthNeed) {
+    super(need.message);
+    this.need = need;
+  }
+}
+
+async function startCursor(deps: SourcesDeps, src: LoadedSource, key: SourceKey, since: Date | "now", deadlineMs: number, now = deps.now()): Promise<Cursor | { windowExpired: { earliest: string } }> {
+  const r = StartResult.parse(await deps.calls.start(src, key.account, key.scope, since, deadlineMs, now));
+  if ("needsAuthorization" in r) throw new StartNeedsAuthorization(r.needsAuthorization);
+  return r;
 }
 
 // The scheduler's due pass: one run per due scope, spawned in the transaction that sets `live_run`, so a scope never
@@ -864,15 +877,15 @@ export async function connectAccount(deps: SourcesDeps, ws: WorkspaceId, source:
   return reconcileScopes(deps, ws, source, account);
 }
 
-// An owner's connect, reconnect or explicit reset clears a scope's authorization backoff: it runs at its normal cadence again
-// (its cursors and rows are untouched). One account's scopes, or the one scope a resync names. Through the state machine, so a
+// An owner's connect, reconnect or explicit reset clears a scope's authorization and failure backoff: it runs at its normal cadence
+// again at once (its cursors and rows are untouched; an account pause is separate and stays). One account's scopes, or the one scope a resync names. Through the state machine, so a
 // scope partway through a history walk stays constraint-valid.
 async function resumeAuthorized(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope?: string): Promise<void> {
   const src = deps.source(source);
   if (!src) return;
   const { rows } = await deps.store.pool.query(
     `select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and ($4::text is null or scope = $4)
-       and (state = 'needs_authorization' or auth is not null)`,
+       and (state = 'needs_authorization' or auth is not null or fails > 0)`,
     [ws, source, account, scope ?? null],
   );
   for (const r of rows) {

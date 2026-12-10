@@ -225,7 +225,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!mine || s.state !== "starting") return { refused: "the scope is not starting under this run" };
       const history = s.historyDays > 0 ? e.history : null;
       // `liveSince` is the instant before the live cursor was taken, so anything the cursor reads forward is news.
-      return { state: { ...s, state: history ? "history" : "live", live: e.live, history, liveSince: e.liveSince }, effects: [] };
+      return { state: { ...s, state: history ? "history" : "live", live: e.live, history, liveSince: e.liveSince, fails: 0, lastError: null, auth: null }, effects: [] };
     }
     case "committed": {
       if (!mine || !running(s)) return { refused: "superseded" };
@@ -291,8 +291,8 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // Under the bound the scope keeps its normal cadence (the streak is stored so it can reach the bound, but the state
       // stays `live` and readers do not surface it until it does); from the bound on it waits, on a backoff doubling to a
       // day. A scope partway through a history walk keeps that walk (the state's constraint), so it still says `history`
-      // but is backed off.
-      const state = wait > 0 ? (s.history !== null ? "history" : "needs_authorization") : s.state;
+      // but is backed off. A scope still `starting` has no cursor to hold, so it stays `starting`, backed off by its `nextAt`.
+      const state = wait > 0 && s.state !== "starting" ? (s.history !== null ? "history" : "needs_authorization") : s.state;
       return {
         state: { ...s, state, liveRun: null, fails: s.fails + 1, lastError: message, auth: { ...e.need, message, fails, walk: e.walk }, nextAt: new Date(now.getTime() + (wait || s.everyMs)) },
         effects: [{ kind: "ingest_run", status: null, error: message }],
@@ -300,8 +300,12 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     }
     case "resume": {
       // An owner's reconnect or explicit reset clears the run of refusals whether or not it reached the bound: a fresh sign-in
-      // after two refusals must not count the next one as the third. Nothing to clear when no run was stored.
-      if (s.auth === null) return { state: s, effects: [] };
+      // after two refusals must not count the next one as the third. A scope with only a failure backoff polls at once too.
+      // A scope waiting on the owner's resync, a retired one or one with a pass in flight keeps what it has.
+      if (s.auth === null) {
+        if (s.fails === 0 || s.liveRun !== null || s.state === "needs_resync" || s.state === "retired") return { state: s, effects: [] };
+        return { state: { ...s, fails: 0, lastError: null, nextAt: now }, effects: [] };
+      }
       // The scope polls at its normal cadence now. A history walk it was partway through is dropped (the live cursor is still
       // good, so no range is lost).
       const state = s.state === "needs_authorization" ? "live" : s.state;

@@ -593,6 +593,64 @@ test("consecutive authorization refusals back off into one needs-authorization s
     expect(refused.length).toBe(10);
   }), 60_000);
 
+// Moves the clock to the scope's next due pass and waits for it to finish.
+async function duePassOf(s: S) {
+  const s0 = await s.scope();
+  const due = new Date(s0.next_at).getTime();
+  if (due > s.now().getTime()) s.w.clock.offsetMs += due - s.now().getTime() + 1000;
+  await s.api.due();
+  await until("the due pass runs", async () => {
+    const cur = await s.scope();
+    return Number(cur.runs) > Number(s0.runs) && cur.live_run === null;
+  });
+}
+
+test("an authorization refusal at start keeps the scope starting and backed off, and a reconnect starts it at once", () =>
+  run({ origin: "https://board.example" }, async (s, v) => {
+    const refused = { cause: "expired" as const, message: "no credential for acct" };
+    v.startScript.push(() => ({ needsAuthorization: refused }));
+    await s.connect();
+    await until("the first start refused", async () => (await s.scope())?.auth !== null && (await s.scope()).live_run === null);
+    expect(await s.scope()).toMatchObject({ state: "starting", live: null });
+    for (let i = 0; i < 2; i++) {
+      v.startScript.push(() => ({ needsAuthorization: refused }));
+      await duePassOf(s);
+    }
+    // The third refusal in a row backs the scope off, still starting (it has no cursor to hold).
+    const waiting = await s.scope();
+    expect(waiting.state).toBe("starting");
+    expect(waiting.auth).toMatchObject({ message: refused.message, fails: 3 });
+    expect(new Date(waiting.next_at).getTime() - s.now().getTime()).toBeGreaterThan(29 * MIN);
+    await s.connect();
+    expect(new Date((await s.scope()).next_at).getTime()).toBeLessThanOrEqual(s.now().getTime());
+    await duePassOf(s);
+    expect(await s.scope()).toMatchObject({ state: "live", auth: null, fails: 0 });
+  }), 30_000);
+
+test("a reconnect clears a plain failure backoff and polls at once, but never an account pause", () =>
+  run({}, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    for (let i = 0; i < 3; i++) {
+      v.script.push(() => "throw");
+      await duePassOf(s);
+    }
+    const failing = await s.scope();
+    expect(failing.fails).toBe(3);
+    expect(new Date(failing.next_at).getTime()).toBeGreaterThan(s.now().getTime() + 2 * MIN);
+    const pausedUntil = new Date(s.now().getTime() + 3 * HOUR);
+    await s.w.q("update core.source_accounts set paused_until = $1 where source = 'test' and account = 'acct'", [pausedUntil]);
+    await s.connect();
+    const cleared = await s.scope();
+    expect(cleared).toMatchObject({ fails: 0, last_error: null });
+    expect(new Date(cleared.next_at).getTime()).toBeLessThanOrEqual(s.now().getTime());
+    // The pause is the account's own: the scope is due but nothing is read until it ends.
+    expect(new Date((await account(s)).paused_until).getTime()).toBe(pausedUntil.getTime());
+    const runs = Number(cleared.runs);
+    await s.api.due();
+    expect(Number((await s.scope()).runs)).toBe(runs);
+  }), 30_000);
+
 test("a history refusal's streak survives the live page that commits before it", () =>
   run({ historyDays: 7, pageSize: 1 }, async (s, v) => {
     const t0 = s.now().getTime();
