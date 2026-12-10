@@ -143,8 +143,9 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     console.error(`runners: ${slot}: ${why}; the next attempt waits ${delay / 1000}s`);
     // A line an earlier kernel left carries this outage's start: the same episode, so the alert keeps its id.
     const orgKey = org.toLowerCase();
-    const episode = startedAt.get(orgKey) ?? b.since;
-    const ongoing = startedAt.has(orgKey);
+    // An outage an earlier kernel raised continues as the same episode rather than opening a new one.
+    const episode = startedAt.get(orgKey) ?? outages.get(orgKey) ?? b.since;
+    const ongoing = startedAt.has(orgKey) || outages.has(orgKey);
     if (kind === "scope" || ongoing || now - b.since >= TELL_AFTER_MS || alerts.has(orgKey)) await alertOrg(org, episode, kind === "scope" ? `the owner's GitHub sign-in cannot manage ${org}'s runners (admin:org)` : why.slice(0, 150));
     // Only a missing permission is the owner's to act on (their GitHub card's line); any other outage is the fleet's incident alone.
     if (kind === "scope") {

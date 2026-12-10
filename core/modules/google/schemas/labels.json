@@ -1,0 +1,19 @@
+{
+  "title": "google.labels: a Gmail label a module acts on (Intake: the label that asks the agents to take a thread). Google reports a thread's crossing in or out of each declared label as one event, and nothing for other labels.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name"
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "description": "the user label's name, matched without case"
+    }
+  }
+}
