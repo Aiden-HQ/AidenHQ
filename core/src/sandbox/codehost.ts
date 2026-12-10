@@ -287,7 +287,9 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     async reachable(repo, o = {}) {
       if (o.fresh) forget(repo);
       try {
-        if ((await installation(repo)).id !== null) return true;
+        const inst = await installation(repo);
+        // To push, the installation must have accepted contents write; else the owner's sign-in decides.
+        if (inst.id !== null && (!o.write || (LEVEL[inst.permissions.contents ?? ""] ?? 0) >= 2)) return true;
       } catch (e) {
         if (!(e instanceof NotSetUp)) throw e;
       }
