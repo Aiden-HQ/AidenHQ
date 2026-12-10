@@ -8,7 +8,9 @@ import type { SourceCalls } from "../../src/sources/index.ts";
 export type VItem = { id: string; at: number; scope: string; text?: string; deleted?: boolean; seq: number; item?: Item };
 type Intercept = (from: FetchFrom, mode: "live" | "history") => FetchResult | "throw" | undefined | Promise<FetchResult | "throw" | undefined>;
 
-export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pageSize?: number; now: () => Date }) {
+// `existsNow`: a token vendor's cursor from now starts after the last change that exists now, not after items added ahead
+// with a future time (the captured replay loads its future up front; those come to the new cursor later, as news).
+export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pageSize?: number; now: () => Date; existsNow?: boolean }) {
   const pageSize = o.pageSize ?? 2;
   const v = {
     items: [] as VItem[],
@@ -49,7 +51,8 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
       if (hit) return hit;
       if (since !== "now" && since.getTime() < v.earliest) return { windowExpired: { earliest: iso(v.earliest) } };
       if (o.cursor === "time") return { kind: "time", high: (since === "now" ? o.now() : since).toISOString() };
-      return { kind: "token", token: String(v.seq) };
+      const past = (i: VItem) => i.at <= (since === "now" ? o.now() : since).getTime();
+      return { kind: "token", token: String(o.existsNow ? Math.max(0, ...v.items.filter(past).map((i) => i.seq)) : v.seq) };
     },
     async fetch(_src, _account, scope, from, mode): Promise<FetchResult> {
       v.log.push(`fetch:${scope}:${mode}:${JSON.stringify(from)}`);
