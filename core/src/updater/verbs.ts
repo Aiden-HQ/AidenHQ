@@ -76,8 +76,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           const haveRoles = rec.roles !== undefined;
           if (haveRoles && (!existsSync(roles) || (await sha256File(roles)) !== rec.roles)) throw new Error("the roles file on disk is not the one its release record was written for: the dump and its roles are from different backups");
           // Every service but Postgres: none keeps a container file open while the files are replaced. The app boxes among them
-          // are remembered and started again once the restore is done (sessions, jobs and runners stay stopped). The list is
-          // saved before the database is touched, so a crash or a failed restore leaves it for the next attempt.
+          // are remembered and started again once the restore is done (sessions, jobs and runners stay stopped). `stopServices`
+          // saves them before it stops anything, so a stop that fails part way or a crash leaves them for the next attempt.
           const apps = await w.host.stopServices();
           const appIds = await w.host.rememberApps(apps);
           let dbRestored = false;
@@ -94,9 +94,14 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             // A failed database restore may have half applied the dump: starting an app then lets it write into what the retry
             // drops. Its boxes stay stopped, and the saved list starts them once a restore succeeds; a later failure still
             // brings them back because the database is already whole.
-            const notStarted = await w.host.restoreApps(appIds, dbRestored);
-            if (dbRestored && notStarted.length) console.error(`updater: the restore failed and these app boxes did not start: ${notStarted.join("; ")}`);
-            else if (!dbRestored) console.error(`updater: the database was not restored, so the app boxes stay stopped until a restore succeeds: ${appIds.join("; ")}`);
+            // This cleanup never replaces the restore's own error: a failure here is reported beside it.
+            try {
+              const notStarted = await w.host.restoreApps(appIds, dbRestored);
+              if (dbRestored && notStarted.length) console.error(`updater: the restore failed and these app boxes did not start: ${notStarted.join("; ")}`);
+              else if (!dbRestored) console.error(`updater: the database was not restored, so the app boxes stay stopped until a restore succeeds: ${appIds.join("; ")}`);
+            } catch (cleanup) {
+              console.error(`updater: the restore failed and its app boxes could not be recorded or started: ${errText(cleanup)}`);
+            }
             throw e;
           }
           const notStarted = await w.host.restoreApps(appIds, true);
@@ -143,7 +148,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           if (running?.release !== dumped.release) throw new Error(`the dump is ${dumped.release}'s database: install that release on this server first (aidenhq-updater install --release ${dumped.release}), then restore`);
           // Every service but Postgres stops: nothing holds this server's own secret files while they are replaced by the backup's.
           // The app boxes are remembered and started again once the restored release is up (sessions, jobs and runners stay
-          // stopped). The list is saved before the database is touched, so a crash or a failed restore leaves it for the next attempt.
+          // stopped). `stopServices` saves them before it stops anything, so a stop that fails part way or a crash leaves them
+          // for the next attempt.
           const apps = await w.host.stopServices();
           const appIds = await w.host.rememberApps(apps);
           let dbRestored = false;
@@ -169,9 +175,14 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             // A failed database restore may have half applied the dump: starting an app then lets it write into what the retry
             // drops. Its boxes stay stopped, and the saved list starts them once a restore succeeds; a later failure still
             // brings them back because the database is already whole.
-            const notStarted = await w.host.restoreApps(appIds, dbRestored);
-            if (dbRestored && notStarted.length) console.error(`updater: the restore failed and these app boxes did not start: ${notStarted.join("; ")}`);
-            else if (!dbRestored) console.error(`updater: the database was not restored, so the app boxes stay stopped until a restore succeeds: ${appIds.join("; ")}`);
+            // This cleanup never replaces the restore's own error: a failure here is reported beside it.
+            try {
+              const notStarted = await w.host.restoreApps(appIds, dbRestored);
+              if (dbRestored && notStarted.length) console.error(`updater: the restore failed and these app boxes did not start: ${notStarted.join("; ")}`);
+              else if (!dbRestored) console.error(`updater: the database was not restored, so the app boxes stay stopped until a restore succeeds: ${appIds.join("; ")}`);
+            } catch (cleanup) {
+              console.error(`updater: the restore failed and its app boxes could not be recorded or started: ${errText(cleanup)}`);
+            }
             throw e;
           }
           const notStarted = await w.host.restoreApps(appIds, true);

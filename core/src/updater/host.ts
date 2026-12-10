@@ -398,6 +398,9 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       .filter(Boolean);
     const boxes = await ok(["docker", "ps", "-q", "--filter", "label=aidenhq.sandbox"], "listing the launcher's containers");
     const ids = boxes.out.split("\n").map((l) => l.trim()).filter(Boolean);
+    // Saved before the stop: a `docker stop` that fails part way has already stopped some of them, and without a record the
+    // retry would not know to start those.
+    await rememberApps(running);
     if (ids.length) await ok(["docker", "stop", ...ids], "stopping the launcher's computers and apps");
     return running;
   }
@@ -420,8 +423,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   function pendingApps(): string[] {
     return existsSync(pendingFile) ? readFileSync(pendingFile, "utf8").split("\n").map((l) => l.trim()).filter(Boolean) : [];
   }
-  // Add the boxes this attempt stopped to any an earlier attempt left pending, before the database is touched. One Docker no
-  // longer has as an app box (a redeploy or removal since) is dropped, so a stale record never fails a later restore.
+  // Add the boxes this attempt stops to any an earlier attempt left pending, before anything stops. One Docker no longer has as
+  // an app box (a redeploy or removal since) is dropped, so a stale record never fails a later restore.
   async function rememberApps(ids: string[]): Promise<string[]> {
     const all = [...new Set([...pendingApps(), ...ids])];
     const r = all.length ? await run(["docker", "ps", "-aq", "--no-trunc", "--filter", "label=aidenhq.kind=app"]) : null;

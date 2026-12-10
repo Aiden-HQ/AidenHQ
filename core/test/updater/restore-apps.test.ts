@@ -18,6 +18,7 @@ const host = (exec: Exec, data = Paths.data) => {
 };
 
 test("a restore stops every launcher box and starts only the app boxes again, in their start order, as the same containers", async () => {
+  const data = mkdtempSync(join(tmpdir(), "aidenhq-restore-apps-"));
   const calls: string[][] = [];
   const exec: Exec = async (argv) => {
     calls.push(argv);
@@ -27,18 +28,49 @@ test("a restore stops every launcher box and starts only the app boxes again, in
     if (argv[1] === "ps") return { code: 0, out: "app1\napp2\napp3\nsession1\njob1\nrunner1\n", err: "" };
     return { code: 0, out: "", err: "" };
   };
-  const h = host(exec);
+  try {
+    const h = host(exec, data);
 
-  const apps = await h.stopServices();
-  expect(apps).toEqual(["app1", "app2", "app3"]);
-  // Postgres stays up; every other service stops.
-  expect(calls).toContainEqual(["docker", "compose", "-p", "test", "-f", "test.yaml", "stop", "kernel", "launcher"]);
-  // Every launcher box stops, sessions, jobs and runners included.
-  expect(calls).toContainEqual(["docker", "stop", "app1", "app2", "app3", "session1", "job1", "runner1"]);
+    const apps = await h.stopServices();
+    expect(apps).toEqual(["app1", "app2", "app3"]);
+    // Postgres stays up; every other service stops.
+    expect(calls).toContainEqual(["docker", "compose", "-p", "test", "-f", "test.yaml", "stop", "kernel", "launcher"]);
+    // Every launcher box stops, sessions, jobs and runners included.
+    expect(calls).toContainEqual(["docker", "stop", "app1", "app2", "app3", "session1", "job1", "runner1"]);
 
-  // Only the apps come back, as the same containers: a redeploy would give an app a new id.
-  expect(await h.startApps(apps)).toEqual([]);
-  expect(calls.filter((c) => c[1] === "start")).toEqual([["docker", "start", "app1"], ["docker", "start", "app2"], ["docker", "start", "app3"]]);
+    // Only the apps come back, as the same containers: a redeploy would give an app a new id.
+    expect(await h.startApps(apps)).toEqual([]);
+    expect(calls.filter((c) => c[1] === "start")).toEqual([["docker", "start", "app1"], ["docker", "start", "app2"], ["docker", "start", "app3"]]);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("the app boxes are saved before they stop, so a stop that throws loses none of them", async () => {
+  const data = mkdtempSync(join(tmpdir(), "aidenhq-restore-apps-"));
+  const calls: string[][] = [];
+  const exec: Exec = async (argv) => {
+    calls.push(argv);
+    if (argv[1] === "compose" && argv.includes("config")) return { code: 0, out: "postgres\nkernel\nlauncher\n", err: "" };
+    if (argv[1] === "ps" && argv.includes("-aq")) return { code: 0, out: "app1\napp2\n", err: "" };
+    if (argv[1] === "ps" && argv.includes("label=aidenhq.kind=app")) return { code: 0, out: "app2 1\napp1 0\n", err: "" };
+    if (argv[1] === "ps") return { code: 0, out: "app1\napp2\nsession1\n", err: "" };
+    // Docker stopped app1 and then failed on app2: app1 is down with no listing that still names it.
+    if (argv[1] === "stop") return { code: 1, out: "", err: "Error response from daemon: cannot stop app2" };
+    return { code: 0, out: "", err: "" };
+  };
+  try {
+    const h = host(exec, data);
+    await expect(h.stopServices()).rejects.toThrow("stopping the launcher's computers and apps");
+    // Both boxes are saved, so the next restore starts the one this failed stop already took down.
+    expect(h.pendingApps()).toEqual(["app1", "app2"]);
+    const saved = calls.findIndex((c) => c[1] === "ps" && c.includes("-aq"));
+    const stopped = calls.findIndex((c) => c[1] === "stop");
+    expect(saved).toBeGreaterThan(-1);
+    expect(stopped).toBeGreaterThan(saved);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
 });
 
 test("an app box that does not start is reported with docker's reason", async () => {
