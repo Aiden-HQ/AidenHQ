@@ -134,10 +134,24 @@ test("an event names whom the message concerns: the other person of a private ch
   expect(p.items.flatMap((i) => i.events ?? []).map((e) => [e.id, e.parties])).toEqual([["5599@s.whatsapp.net:P1", ["5599@s.whatsapp.net"]], ["1203-1@g.us:P2", ["5553@s.whatsapp.net", "5554@s.whatsapp.net"]]]);
 });
 
-test("a stale edit is announced as an event and writes no row, so it cannot put older text over a newer one", async () => {
+test("a stale edit is no news: it emits no event and writes no row, so it can neither put older text over a newer one nor read as the newest revision", async () => {
   const chat = { jid: "5599@s.whatsapp.net", key: "5599@s.whatsapp.net", type: "dm", name: "N", muted: false, archived: false, member_count: null };
   const edit = (stale: boolean) => ({ seq: 1, kind: "edit", chat, message_id: "A1", text: "older", at: minute(1), revision: "1:abcd1234", ...(stale ? { stale: true } : {}) });
   const run = async (u: object) => whatsapp().fetch({ account: "a", scope: "chats" }, { token: "0" }, "live", {}, { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "whatsapp_notices" ? { notices: [] } : { updates: [u], next: "1" } }) }, host: async () => ({}), notify: async () => undefined } as unknown as HostApi); // as: only the host functions the source calls are scripted
-  expect((await run(edit(true))).items.map((i) => [i.table, (i.events ?? []).length])).toEqual([[undefined, 1]]);
+  expect((await run(edit(true))).items).toEqual([]);
   expect((await run(edit(false))).items.map((i) => i.table)).toEqual(["message"]);
 });
+
+// A late, older edit is not news: the newer revision stays the newest the log holds, so a consumer keyed by revision never retires the newer item for it.
+test("a stale edit arriving after a newer one announces nothing: the log's newest revision stays the newer edit", () =>
+  withWorld(suite, async (w, v) => {
+    await suite.play(w, v);
+    const chat = retainedDm("E1", 0).chat;
+    const edit = (seq: number, m: number, text: string, revision: string, stale: boolean) => ({ seq, kind: "edit", chat, message_id: "E1", text, at: minute(m), revision, ...(stale ? { stale: true } : {}) });
+    v.push(edit(0, 20, "newer", "1200:aaaaaaaa", false));
+    v.push(edit(0, 10, "older", "600:bbbbbbbb", true));
+    await w.advance(MIN);
+    await w.settle();
+    const edits = (await announcedIds(w)).filter((b) => b.id === "5599@s.whatsapp.net:E1");
+    expect(edits.map((b) => [b.text, b.revision])).toEqual([["newer", "1200:aaaaaaaa"]]);
+  }), 120_000);

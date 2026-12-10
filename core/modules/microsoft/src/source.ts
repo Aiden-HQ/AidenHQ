@@ -23,12 +23,12 @@ const TEXT_MAX = 2000;
 const FOLDERS = ["inbox", "sentitems"] as const;
 type Folder = (typeof FOLDERS)[number];
 
-const microsoftDecl: SourceDecl = { name: "microsoft", tables: [], cursor: "token", overlapMs: 10 * 60_000, historyDays: 0, everyMs: 20_000 };
+const microsoftDecl: SourceDecl = { name: "microsoft", tables: [], cursor: "token", overlapMs: 10 * 60_000, historyDays: 7, everyMs: 20_000 };
 
 // Mail is read every 20 s and needed by Intake; OneDrive every minute and only by what an app or the bulk setting asks for.
 const scopes: ScopeDecl[] = [
   ...FOLDERS.map((f): ScopeDecl => ({ scope: `mail:${f}`, retire: "keep", everyMs: 20_000, requiredBy: ["intake"] })),
-  { scope: "drive", retire: "keep", everyMs: 60_000 },
+  { scope: "drive", retire: "keep", historyDays: 0, everyMs: 60_000 },
 ];
 
 class GraphError extends Error {
