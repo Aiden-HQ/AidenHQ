@@ -120,6 +120,10 @@ function world(o: {
         const state = notFound.has(name) ? "not-found" : loaded.has(name) || existsSync(join(etc, "systemd/system", name)) ? "loaded" : "not-loaded";
         return { code: 0, out: `${state}\n`, err: "" };
       }
+      if (argv.includes("ActiveState")) {
+        const name = argv.at(-1) ?? "";
+        return { code: 0, out: `${failed.has(name) ? "failed" : active.has(name) ? "active" : "inactive"}\n`, err: "" };
+      }
       if (argv.includes("Environment")) return { code: 0, out: `AIDENHQ_CIPHER=${o.envFile ? decoy : cipher} AIDENHQ_VIEW=${paths.secrets}`, err: "" };
       if (argv.includes("EnvironmentFiles")) return { code: 0, out: o.envFile ? `${envFile} (ignore_errors=no)` : "", err: "" };
       if (!o.execSpecifier && !o.execVariable && !o.envFile) return { code: 1, out: "", err: `Unit ${argv.at(-1) ?? ""} not found` };
@@ -516,6 +520,16 @@ test("a failed vault unit systemd no longer lists as loaded is still reset", asy
   ]);
   expect(w.failed.size).toBe(0);
   expect(w.cutover()).toMatchObject({ state: "complete" });
+});
+
+test("a not-found vault unit that never failed is not reset or reported as reset", async () => {
+  const units = ["aidenhq-core-vault.service", "aidenhq-vault.service"] as const;
+  const w = world({ noUnit: true, noCipher: true, notFound: units });
+  expect(await w.host.tidySecrets(async () => undefined)).toBeNull();
+  expect(w.log.filter((l) => l.startsWith("systemctl reset-failed"))).toEqual([]);
+  expect(w.cutover()).toMatchObject({ state: "complete" });
+  expect(w.cutover().detail).not.toContain("reset the failed state");
+  expect(w.cutover().detail).toContain("no old vault is left");
 });
 
 test("a unit whose ExecStart uses a systemd specifier or a variable is matched by its effective command line", async () => {

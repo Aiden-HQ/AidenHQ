@@ -971,15 +971,17 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       // The core's own unit is ours: when neither its words nor the mount resolve it, reading it went wrong and it says so.
       const core = written.find((u) => u.name === VAULT_UNIT);
       let units = written.filter((u) => u.namesView || u.namesSource);
-      // A unit whose file is gone cannot serve the view: reset its failed state when systemd lists it `loaded` or `not-found`
-      // (a failed unit retained after its file went), never `not-loaded`. A unit file of its own may serve another view and keeps its state.
+      // A unit whose file is gone cannot serve the view: reset its failed state only when systemd still retains the failure,
+      // whatever its LoadState. A `not-found` name that never existed is not reset. A unit file of its own may serve another view and keeps its state.
       const resetMissing = async (): Promise<string[]> => {
         const names: string[] = [];
         for (const name of VAULT_UNITS) {
           if (existsSync(join(etc, "systemd", "system", name))) continue;
-          const r = await run(["systemctl", "show", "-p", "LoadState", "--value", name]);
-          const state = r.out.trim();
-          if (r.code === 0 && (state === "loaded" || state === "not-found")) names.push(name);
+          const load = await run(["systemctl", "show", "-p", "LoadState", "--value", name]);
+          const active = await run(["systemctl", "show", "-p", "ActiveState", "--value", name]);
+          const loadState = load.out.trim();
+          const activeState = active.out.trim();
+          if (load.code === 0 && active.code === 0 && (loadState === "loaded" || loadState === "not-found") && activeState === "failed") names.push(name);
         }
         return names;
       };
