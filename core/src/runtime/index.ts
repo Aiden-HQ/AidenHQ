@@ -40,6 +40,7 @@ export { linkedStateFrom } from "./linked-state.ts";
 export type { FleetHost } from "./fleet-ops.ts";
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { routineDue } from "./routine-due.ts";
+export { consumerGate } from "./routing.ts";
 export { catalogsLoaded, configuredModels, mountCanary, startCanary } from "./canary.ts";
 export { mountHttpTimings } from "./timings.ts";
 

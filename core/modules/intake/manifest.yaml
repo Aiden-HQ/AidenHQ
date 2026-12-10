@@ -28,14 +28,26 @@ migrations: true
 legacy_import:
   files: [data/modules/intake/intake/intake.db]
 worker: { entry: src/worker.ts }
-# Every item of every source Intake's agent may read, and the core's task closes (a closed task closes its conversations).
+# Every item of every source Intake's agent may read; the core's task reassignments and closes of Intake's own tasks; and the
+# dispatcher of the filings Intake owes (src/subscriber.ts `work`): its handlers' `intake.due`, the agent's decisions
+# (`intake.decided`, appended by intake_decide), its minute tick, and a note the core refused on a closed task.
 subscribes:
   "*":
     handler: batch
     filter: { resource: "*" }
   core:
     handler: on_task
-    filter: { kind: [task.created, task.assigned, task.done, task.cancelled] }
+    filter: { kind: [task.assigned, task.owner_replied, task.done, task.cancelled] }
+  intake:
+    handler: work
+    filter: { kind: [intake.due, intake.decided, intake.tick, comment.outcome] }
+events:
+  kinds: [intake.decided]
+ticks:
+  work: { schedule: "* * * * *" }
+# Items owing a filing past ten minutes show in Fleet status: a wedged dispatcher is visible even when nothing else says so.
+worklist:
+  - { table: items, due: next_at }
 agents:
   inbox-agent:
     name: Intake
@@ -84,8 +96,7 @@ routines:
     schedules:
       - { schedule: "0 8 * * *", timezone: "${settings.timezone}", label: every morning }
 labels:
-  # Intake's tasks: `waiting-on` (a promise made to the owner, which open-loops chases) and `email` (a thread labelled Aiden).
-  - { name: waiting-on, color: "#7c3aed" }
+  # Intake's tasks: `email` (a thread labelled Aiden). `waiting-on` is the board's (any producer files it).
   - { name: email, color: "#ea580c" }
 points:
   # Other modules' rules for their own items (Aria leaves calendar replies to herself).
