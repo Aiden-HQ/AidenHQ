@@ -84,9 +84,10 @@ export function localComputeRead(registry: Registry, call: LiveCall, c: { connec
 }
 const remaining = (c: LiveCall) => Math.max(1, c.deadline - Date.now());
 
-// A 403 that says GitHub's rate limit is the rate limit, not a permission refusal an identity switch would answer.
+// A 403 GitHub sends for its rate limit (a spent budget, a Retry-After, a secondary-limit or abuse answer) is not a
+// permission refusal an identity switch would answer; the code host's own reader applies the same test (github/src/api.ts).
 const rateLimited = (r: { status: number; headers: Record<string, string>; body: string }) =>
-  r.status === 403 && (Object.entries(r.headers).some(([k, v]) => k.toLowerCase() === "x-ratelimit-remaining" && v.trim() === "0") || /rate limit/i.test(r.body));
+  r.status === 403 && (r.headers["x-ratelimit-remaining"] === "0" || r.headers["retry-after"] !== undefined || /rate limit|abuse/i.test(r.body));
 
 // `*.example.com` covers exactly one more label; a port, when written, must match too.
 export function hostMatches(pattern: string, host: string, port: string): boolean {

@@ -72,6 +72,7 @@ beforeAll(async () => {
       }
       if (url.pathname === "/repos/acme/api/issues/2") return new Response(JSON.stringify({ message: "API rate limit exceeded for 140.82.112.1" }), { status: 403, headers: { "content-type": "application/json", "x-ratelimit-remaining": "0" } });
       if (url.pathname === "/repos/acme/api/issues/3") return Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
+      if (url.pathname === "/repos/acme/api/issues/4") return new Response(JSON.stringify({ message: "Please slow down." }), { status: 403, headers: { "content-type": "application/json", "retry-after": "30", "x-ratelimit-remaining": "55" } });
       if (url.pathname === "/api/refused") return Response.json({ message: "Forbidden" }, { status: 403 });
       if (url.pathname === "/api/unauthorized") return Response.json({ message: "Bad credentials" }, { status: 401 });
       return Response.json({ ok: true, path: url.pathname });
@@ -501,10 +502,13 @@ test("an App-sent read GitHub refuses 403 is retried once as the owner's sign-in
 }, 30_000);
 
 test("a rate-limit 403 keeps the refusal and is not retried as the owner", async () => {
-  const out = await invokeApp(h, "appread", "gh", "/repos/acme/api/issues/2");
-  expect(out).toMatchObject({ ok: true, value: { ok: { status: 403, app: "12345" } } });
-  expect(seen.map((s) => s.auth)).toEqual(["Bearer app-minted-token"]);
-  expect(appMints).toEqual(["mint acme/api", "forget acme/api"]);
+  const limited = await invokeApp(h, "appread", "gh", "/repos/acme/api/issues/2");
+  expect(limited).toMatchObject({ ok: true, value: { ok: { status: 403, app: "12345" } } });
+  // A Retry-After with a budget left is GitHub's secondary limit too: still no owner retry.
+  const secondary = await invokeApp(h, "appread", "gh", "/repos/acme/api/issues/4");
+  expect(secondary).toMatchObject({ ok: true, value: { ok: { status: 403, app: "12345" } } });
+  expect(seen.map((s) => s.auth)).toEqual(["Bearer app-minted-token", "Bearer app-minted-token"]);
+  expect(appMints).toEqual(["mint acme/api", "forget acme/api", "mint acme/api", "forget acme/api"]);
 }, 30_000);
 
 test("an App-only connection's refused read is not retried as the owner", async () => {
