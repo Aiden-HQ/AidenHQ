@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { randomBytes } from "node:crypto";
 import { APP_BODY_CAP, AppRequestRefused, type AppPort, type AppResponse } from "../../launcher/protocol.ts";
-import type { WorkspaceId } from "../kinds/index.ts";
+import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import { agentSigner, accessView, HostRefused, knownRoles, lockRole, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
@@ -19,9 +20,26 @@ export type AppsData = {
   vault: Vault;
   port: AppPort;
   reader: ReturnType<typeof warehouseReader>;
+  /** Writes and removes a bounded export file in the calling attempt's own workspace; absent when no launcher runs. */
+  workspace?: WorkspaceFiles;
+  /** Rechecks the caller's authority before and after the export file is written. */
+  exportAuthority: ExportAuthority;
   /** How long one call waits for a run before it answers with the run's handle (tests shorten it). */
   runWaitMs?: number;
 };
+
+/** The one channel from a module into an attempt's workspace: a name the kernel made and bytes the kernel bounded. */
+export type WorkspaceFiles = {
+  write(box: { sandbox: string; gen: number }, name: string, data: Uint8Array<ArrayBuffer>): Promise<{ file: string; bytes: number }>;
+  remove(box: { sandbox: string; gen: number }, name: string): Promise<void>;
+};
+
+/**
+ * A write's authority is checked again after the read that gathered it and once more after the file exists: a revocation that
+ * raced the read withholds the file, one that lands during the write refuses the result, and no connection or row lock is held
+ * across the launcher call.
+ */
+export type ExportAuthority = (ref: AttemptRef, write: () => Promise<void>) => Promise<{ ok: true } | { refused: string }>;
 
 // Session headers outlive the 300 s identity token, so the agent never gets them.
 const SESSION_HEADERS = new Set(["set-cookie", "set-cookie2"]);
@@ -322,6 +340,66 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   add("warehouse.read", z.strictObject({ sql: z.string().min(1).max(100_000), params: z.array(z.unknown()).max(20).default([]), search_path: z.array(z.string()).max(4).optional() }), async (call, a) => {
     const rows = await d.reader.query(a.sql, a.params, { timeoutMs: Math.min(15_000, Math.max(1, call.deadline - Date.now())), ...(a.search_path ? { searchPath: a.search_path } : {}) });
     return { rows };
+  });
+
+  // A bulk export's file: the calling attempt's own workspace, never a path or box the module names. The kernel checks the box
+  // against its own record of the attempt, reads with the same agent reader as `warehouse.read`, bounds the batch again, and
+  // writes only the JSON Lines it counted, so the returned file and last seq always agree.
+  const EXPORT = { rows: 20_000, bytes: 32 * 1024 * 1024, file: 32 * 1024 * 1024 };
+  const Exported = z.object({ n: z.union([z.string(), z.number()]), r: z.string().nullable() });
+  add("apps.workspace_export", z.strictObject({ sql: z.string().min(1).max(100_000), params: z.array(z.unknown()).max(20).default([]), rows: z.number().int().min(1).max(EXPORT.rows), bytes: z.number().int().min(1).max(EXPORT.bytes) }), async (call, a) => {
+    const ref = call.ref, box = ref?.box;
+    if (!ref || !box) throw new HostRefused("an export writes into the calling agent attempt's own workspace, and this call has none: use source_new");
+    if (!d.workspace) throw new HostRefused("this install runs no launcher, so an export has no workspace to write");
+    // The box is the kernel's record, never the module's word: same agent, same task, at the generation that holds this call.
+    const { rows } = await d.store.pool.query("select volume, agent_id::text as agent_id, task_id::text as task_id, kind, state from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [d.ws, box.sandbox, box.gen]);
+    const s = rows[0];
+    if (!s || s.agent_id !== ref.agent || s.task_id !== ref.task || s.kind !== "session" || !["launching", "running"].includes(String(s.state)) || typeof s.volume !== "string" || !/^ws-[0-9a-f]{12}$/.test(s.volume)) {
+      throw new HostRefused("this call's own attempt is not running with a workspace: use source_new");
+    }
+    const raw = await d.reader.query(a.sql, a.params, { timeoutMs: Math.min(15_000, Math.max(1, call.deadline - Date.now())), rows: a.rows + 1 });
+    const lines: string[] = [];
+    let bytes = 0, first: number | null = null, last: number | null = null;
+    for (const row of raw) {
+      if (lines.length >= a.rows) break;
+      const x = Exported.safeParse(row);
+      if (!x.success) throw new HostRefused("an export needs rows of {n, r}");
+      // `r` null is the query's own byte cap ending the batch at a row boundary.
+      if (x.data.r === null) break;
+      // A row over the file bound is marked, never truncated: refuse the batch, name the row and how to get past it.
+      if (x.data.r.startsWith('{"_export_oversize_seq"')) {
+        throw new HostRefused(`row ${String(x.data.n)} is larger than a 32 MB export file, so it cannot be written whole: read it with source_new and ack its cursor, then export again; nothing was written or advanced`);
+      }
+      const size = Buffer.byteLength(x.data.r) + 1;
+      // The first row always goes (a batch must make progress); the rest while they stay within the byte bound.
+      if (lines.length && bytes + size > a.bytes) break;
+      const n = Number(x.data.n);
+      if (!Number.isSafeInteger(n)) break;
+      lines.push(x.data.r);
+      bytes += size;
+      first ??= n;
+      last = n;
+    }
+    if (!lines.length) return { file: null, rows: 0, first_seq: null, last_seq: null, bytes: 0 };
+    const data = new TextEncoder().encode(`${lines.join("\n")}\n`);
+    if (data.length > EXPORT.file) throw new HostRefused(`this batch is ${data.length} bytes, larger than a 32 MB export file: read it with source_new and ack its cursor, then export again; nothing was written or advanced`);
+    const workspace = d.workspace;
+    const name = `source-export-${randomBytes(6).toString("hex")}.jsonl`;
+    let out: { file: string; bytes: number } | undefined;
+    const checked = await d.exportAuthority(ref, async () => {
+      out = await workspace.write(box, name, data);
+    });
+    if ("refused" in checked) {
+      // A grant revoked during the write leaves no file behind: the refused caller keeps none of the rows it asked for.
+      try {
+        await workspace.remove(box, name);
+      } catch (e) {
+        throw new HostRefused(`${checked.refused}; the written file could not be removed: ${errText(e)}`);
+      }
+      throw new HostRefused(checked.refused);
+    }
+    if (!out) throw new HostRefused("the export file was not written");
+    return { file: out.file, rows: lines.length, first_seq: first, last_seq: last, bytes: data.length };
   });
 }
 

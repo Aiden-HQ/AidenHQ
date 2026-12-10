@@ -49,7 +49,7 @@ agents:
     max_parallel: 3
     connections:
       # No web: it reads untrusted email and Slack, so no outbound fetch (owner, 2026-11-11).
-      apps?: [app_view, source_new, source_ack, warehouse_query]
+      apps?: [app_view, source_new, source_export, source_ack, warehouse_query]
       primer?: [primer_get_digest]
       slack?: read
       slack_live?: [slack_owner]

@@ -93,7 +93,6 @@ export const MANIFESTS = {
           "users:read",
           "reactions:write",
           "app_mentions:read",
-          "commands",
           "im:history",
           "im:read",
           "im:write",
@@ -135,14 +134,6 @@ export const MANIFESTS = {
         "display_name": "AidenHQ (AI)",
         "always_online": true
       },
-      "slash_commands": [
-        {
-          "command": "/aiden",
-          "description": "Assign this channel to an agent (owner only)",
-          "usage_hint": "assign-channel <agent-key> | unassign-channel | channels",
-          "should_escape": false
-        }
-      ],
       "app_home": {
         "home_tab_enabled": false,
         "messages_tab_enabled": true,

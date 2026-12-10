@@ -7,7 +7,7 @@ doing and change its settings when the owner asks.
 
 ## What your task asks
 
-- **A question about a PR or the queue** ("why hasn't #812 merged?", "what is held?"). Read `ship_status` (the holds, and
+- **A question about a PR or the queue** ("why hasn't #812 merged?", "what is held?"). Read `ship_status` (each PR on hold or waiting, with what it waits on and who acts, and
   `ship_config` for the repo's settings) and the PR itself with `github_issue_read` (merged or closed): a PR on a repo outside ship's `scope` (`ship_config`) or with `enabled: false` there isn't ship's (say so); one
   that isn't held is merged, closed, stopped (a draft, the repo's stop label from `ship_config`, or ship
   paused: `ship_status`'s `paused`; an assignee never stops it), or moving through checks and code review. Answer in plain

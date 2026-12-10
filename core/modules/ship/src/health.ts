@@ -7,7 +7,8 @@ import { readConfig } from "./subscriber.ts";
 // `repo#number`, has failed every time it was tried for 15 minutes, or while GitHub refuses a merge. The kernel's
 // `module.health` carries it to the fleet's settler. Stored (health_failing, health_told), so a restarted worker keeps what it
 // saw: ok is told only with evidence, a success observed after the degraded report (the failing pass passed, its PR closed, the
-// refused merges ended); never at a start, never because a failure aged out.
+// refused merges ended); never at a start, never because a failure aged out. A PR stuck past its wait's bound is its own incident
+// (`stuckPrs`), never module health.
 
 /** How long a pass may keep failing before Ship says so: a few failed passes are a blip, not a stuck loop. */
 const DEGRADED_MS = 15 * 60_000;
@@ -109,9 +110,16 @@ async function refusedMerges(ctx: HostApi): Promise<State | undefined | "unknown
   const rows = all.filter((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled);
   const first = rows[0];
   if (!first) return undefined;
-  const detail = `${rows.length} PR merge${rows.length === 1 ? "" : "s"} refused by GitHub or not yet called mergeable (asked again, at most hourly); ${String(first.repo)}#${String(first.number)}: ${String(first.refused)}`.slice(0, 300);
+  const detail = `${rows.length} PR merge${rows.length === 1 ? "" : "s"} refused by GitHub (asked again, at most hourly); ${String(first.repo)}#${String(first.number)}: ${String(first.refused)}`.slice(0, 300);
   return { state: "degraded", what: detail, detail };
 }
+
+/**
+ * The PRs whose machine-owned wait (round.ts `WAITS`) is past its bound, each to be raised as its own incident for the fleet's
+ * settler and resolved only on observed progress. Until the kernel's incident calls land, a late wait is said on the PR and in
+ * `ship_status` (subscriber.ts `finish`, tools.ts), and this tells nobody else.
+ */
+async function stuckPrs(_ctx: HostApi): Promise<void> {}
 
 /** What a pass is about: a PR (`repo#number`) or a repo. */
 export function passKey(item: unknown): string {
@@ -147,5 +155,6 @@ export async function tracked<T>(handler: string, input: unknown, ctx: HostApi, 
     const cfg = await readConfig(ctx).catch(() => undefined);
     const works = cfg ? (repo: string) => effective(cfg.raw, repo, cfg.fleet)?.enabled === true : undefined;
     await h.report(ctx, await refusedMerges(ctx).catch(() => "unknown" as const), works);
+    await stuckPrs(ctx).catch((err: unknown) => console.error(`ship: its stuck PRs could not be told: ${err instanceof Error ? err.message : String(err)}`));
   }
 }
