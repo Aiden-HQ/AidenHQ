@@ -313,8 +313,10 @@ async function read(input: unknown, ctx: HostApi): Promise<Dict> {
   return page(chunk);
 }
 
-/** The window an earlier revision of this file was matched to still fits this revision's edit: it carries forward. */
-async function carried(q: Query, s: Source): Promise<{ id: string; title: string; series_id?: string; start: string; end: string } | undefined> {
+type PriorMeeting = { id: string; title: string; series_id?: string; start: string; end: string };
+
+/** The meeting the newest earlier revision of this file was matched to. */
+async function priorMeeting(q: Query, s: Source): Promise<PriorMeeting | undefined> {
   const { rows } = await q(
     `select m.id, m.title, m.series_id, m.start_at, m.end_at from meetings m join meeting_sources l on l.meeting_id = m.id join sources o on o.id = l.source_id
      where o.file_id = $1 and o.id <> $2 and not m.deleted order by o.seq desc limit 1`,
@@ -323,9 +325,16 @@ async function carried(q: Query, s: Source): Promise<{ id: string; title: string
   const r = rows[0];
   if (!r) return undefined;
   const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : String(v));
+  return { id: String(r.id), title: String(r.title), ...(typeof r.series_id === "string" ? { series_id: r.series_id } : {}), start: iso(r.start_at), end: iso(r.end_at) };
+}
+
+/** The window an earlier revision of this file was matched to still fits this revision's edit: it carries forward. */
+async function carried(q: Query, s: Source): Promise<PriorMeeting | undefined> {
+  const prior = await priorMeeting(q, s);
+  if (!prior) return undefined;
   const edit = Date.parse(s.modified_at);
-  const start = Date.parse(iso(r.start_at));
-  return edit >= start && edit <= start + FIRST_WRITE_MAX_LAG_MS ? { id: String(r.id), title: String(r.title), ...(typeof r.series_id === "string" ? { series_id: r.series_id } : {}), start: iso(r.start_at), end: iso(r.end_at) } : undefined;
+  const start = Date.parse(prior.start);
+  return edit >= start && edit <= start + FIRST_WRITE_MAX_LAG_MS ? prior : undefined;
 }
 
 async function match(input: unknown, ctx: HostApi): Promise<Dict> {
@@ -340,18 +349,22 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     const prior = await decision(q, s.id);
     // The owner's choice, and a match already made, stand for this revision.
     if (prior && (prior.decided_by === "owner" || prior.status === "matched")) return { source_id: s.id, status: prior.status, event_id: prior.event_id, explanation: prior.explanation };
-    const carry = await carried(q, s);
+    // A transcript is one occurrence's immutable document: a later revision corrects that occurrence, so its earlier
+    // match carries forward however long after the meeting it is edited. A running document carries only while the edit fits.
+    const transcript = meetDocKind(s.title) === "occurrence";
+    const carry = transcript ? await priorMeeting(q, s) : await carried(q, s);
     // The document moved on, and goes to scoring, when the edit time fits another offered occurrence that is the same meeting's
     // next one (its series or title), or that is any meeting at all while the edit no longer fits this one: a file reused for
     // the next day's meeting never rewrites the note already published from it. Otherwise the revision carries forward.
     const edit = Date.parse(s.modified_at);
     const fitsEdit = (e: { start: string; end: string }) => fitsWindow(edit, Date.parse(e.start), Date.parse(e.end), cfg);
     const sameMeeting = (e: CalendarEvent) => (carry?.series_id !== undefined && e.series_id === carry.series_id) || e.title.trim().toLowerCase() === carry?.title.trim().toLowerCase();
-    const moved = carry && a.events.some((e) => e.id !== carry.id && !e.all_day && e.status !== "cancelled" && fitsEdit(e) && ((sameMeeting(e) && Date.parse(e.start) > Date.parse(carry.start)) || !fitsEdit(carry)));
-    // Without the calendar, only a revision whose edit still fits that meeting carries; any other waits for the calendar.
-    if (carry && !moved && (a.calendar_status === "ok" || fitsEdit(carry))) {
+    const moved = !transcript && carry && a.events.some((e) => e.id !== carry.id && !e.all_day && e.status !== "cancelled" && fitsEdit(e) && ((sameMeeting(e) && Date.parse(e.start) > Date.parse(carry.start)) || !fitsEdit(carry)));
+    // Without the calendar, only a revision whose edit still fits that meeting carries; a transcript's correction
+    // needs no calendar at all, and any other revision waits for it.
+    if (carry && !moved && (transcript || a.calendar_status === "ok" || fitsEdit(carry))) {
       await link(q, s.id, carry.id);
-      await saveDecision(q, { source_id: s.id, status: "matched", score: null, event_id: carry.id, candidates: [], explanation: `A later revision of the document of "${carry.title}", written while it still fits that meeting.`, decided_by: "matcher" });
+      await saveDecision(q, { source_id: s.id, status: "matched", score: null, event_id: carry.id, candidates: [], explanation: transcript ? `A later revision of the transcript of "${carry.title}": its occurrence stands.` : `A later revision of the document of "${carry.title}", written while it still fits that meeting.`, decided_by: "matcher" });
       await setStatus(q, s.id, "matched", "carried forward from the document's earlier revision");
       return { source_id: s.id, status: "matched", event_id: carry.id, next_step: "read the source and call meeting_publish" };
     }
@@ -413,16 +426,26 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   if (ev.startMs === undefined || ev.endMs === undefined) return candidates;
   const startMs = ev.startMs;
   const editMs = ev.endMs;
-  // A transcript is one occurrence's immutable document, so only an occurrence on the date its title names can be it.
-  // A recurring series inherits the attachment on every later instance, but those are not the transcript's occurrence.
+  // A transcript is one occurrence's immutable document, so only an occurrence its title names can be it. A recurring series
+  // inherits the attachment on every later instance, but those are not the transcript's occurrence.
   const occurrence = meetDocKind(s.title) === "occurrence";
-  if (occurrence && ev.dateHint !== undefined) candidates = candidates.filter((c) => !dateRulesOut(ev.dateHint, Date.parse(c.start), cfg.timezone));
+  // A meeting that runs past midnight has its title dated the next day, when the recording started, so a transcript keeps
+  // an occurrence whose span covers the title's date. Every other document still needs its start on that date.
+  const coversTitleDate = (e: CalendarEvent) => {
+    if (ev.dateHint === undefined) return true;
+    const st = Date.parse(e.start);
+    const en = Date.parse(e.end);
+    if (Number.isNaN(st) || Number.isNaN(en)) return false;
+    if (!occurrence) return !dateRulesOut(ev.dateHint, st, cfg.timezone);
+    return localParts(st, cfg.timezone).date <= ev.dateHint && ev.dateHint <= localParts(en, cfg.timezone).date;
+  };
+  if (occurrence && ev.dateHint !== undefined) candidates = candidates.filter((c) => { const e = events.get(c.event_id); return e ? coversTitleDate(e) : false; });
   const fits = (e: CalendarEvent | undefined, at: number, titleDate = true) => {
     if (!e) return false;
     const st = Date.parse(e.start);
     const en = Date.parse(e.end);
     if (Number.isNaN(st) || Number.isNaN(en)) return false;
-    return !(titleDate && dateRulesOut(ev.dateHint, st, cfg.timezone)) && fitsWindow(at, st, en, cfg);
+    return (!titleDate || coversTitleDate(e)) && fitsWindow(at, st, en, cfg);
   };
   const otherSource = async (id: string) =>
     Boolean((await q("select 1 from meeting_sources l join sources o on o.id = l.source_id where l.meeting_id = $1 and o.file_id <> $2 limit 1", [id, s.file_id])).rowCount);
