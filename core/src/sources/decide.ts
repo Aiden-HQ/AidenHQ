@@ -103,7 +103,7 @@ type AuthState = AuthNeed & { fails: number; walk: Walk };
 // A history walk's frozen range. With `owed`, a recovery walk: it announces, its claim is fenced by `id`, it keeps the
 // ranges its reads could not serve (`lost`) and its own retry clock (`retryAt`, `fails`), so a failing walk never holds up
 // live intake. Without it, the silent re-baseline of a retired or empty scope (or the first-connect history window).
-export type WalkRange = { from: string; to: string; id?: string | undefined; owed?: true | undefined; lost?: { from: string; to: string }[] | undefined; retryAt?: string | undefined; fails?: number | undefined };
+type WalkRange = { from: string; to: string; id?: string | undefined; owed?: true | undefined; lost?: { from: string; to: string }[] | undefined; retryAt?: string | undefined; fails?: number | undefined };
 
 export type ScopeState = {
   state: "starting" | "history" | "live" | "needs_authorization" | "retired";
