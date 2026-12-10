@@ -40,16 +40,14 @@ export function catalogue(dir: string): Facts[] {
 }
 
 const MOST = 3;
-const bare = (need: string) => need.replace(/\?$/, "");
 
 /**
  * The catalogue's modules that are off, have a routine that runs, and whose needs are all connected, at most three. A need
  * names a connection or a module (all its connections), as the scheduler reads it. A required need must be connected; an
- * optional one (`name?`) counts only while its provider is on, since the scheduler then waits for it too. A module with no
- * required need is never suggested: nothing connected makes it fit. `off`: the catalogue modules switched off; `on`: the
- * modules that are on and loaded; `connected`: the connections that work now.
+ * optional one (`name?`) never holds a routine, so it is not read. A module with no required need is never suggested:
+ * nothing connected makes it fit. `off`: the catalogue modules switched off; `connected`: the connections that work now.
  */
-export function suggestions(catalogue: readonly Facts[], off: ReadonlySet<string>, on: ReadonlySet<string>, connected: ReadonlySet<string>): Suggestion[] {
+export function suggestions(catalogue: readonly Facts[], off: ReadonlySet<string>, connected: ReadonlySet<string>): Suggestion[] {
   const resolve = (need: string) => {
     const owner = catalogue.find((m) => m.connections.includes(need)) ?? catalogue.find((m) => m.name === need);
     return { module: owner?.name, conns: owner?.connections.includes(need) ? [need] : (owner?.connections ?? []) };
@@ -57,10 +55,9 @@ export function suggestions(catalogue: readonly Facts[], off: ReadonlySet<string
   const out: Suggestion[] = [];
   for (const m of catalogue) {
     if (!off.has(m.name) || !m.runs) continue;
-    const needs = m.needs.map((n) => ({ optional: n.endsWith("?"), ...resolve(bare(n)) }));
-    const waits = needs.filter((n) => !n.optional || (n.module !== undefined && on.has(n.module)));
-    if (!needs.some((n) => !n.optional) || waits.some((n) => !n.conns.length || !n.conns.every((c) => connected.has(c)))) continue;
-    const because = [...new Set(needs.filter((n) => !n.optional).flatMap((n) => n.conns).map((c) => catalogue.find((x) => x.connections.includes(c))?.title ?? c))];
+    const needs = m.needs.filter((n) => !n.endsWith("?")).map(resolve);
+    if (!needs.length || needs.some((n) => !n.conns.length || !n.conns.every((c) => connected.has(c)))) continue;
+    const because = [...new Set(needs.flatMap((n) => n.conns).map((c) => catalogue.find((x) => x.connections.includes(c))?.title ?? c))];
     out.push({ name: m.name, title: m.title, description: m.description, because });
   }
   return out.slice(0, MOST);

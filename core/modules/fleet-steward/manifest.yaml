@@ -92,7 +92,7 @@ routines:
       Now {{timestamp}}. Follow your owner-recheck skill: call `owner_tasks_recheck` once (this run's slice of the owner's
       tasks untouched for 48 hours), close each its source or PR shows handled, with the evidence, and cancel duplicates.
       Then close this task with the counts and `due`.
-    # Slack-sourced asks cannot be read while Slack is disconnected: the slot passes unrun, with its reason.
+    # Slack-sourced asks are read when Slack is connected; an optional need never holds the routine.
     needs: [slack?]
     concurrency: skip_if_active
     schedules:

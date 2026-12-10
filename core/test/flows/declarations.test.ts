@@ -590,22 +590,24 @@ test("a module agent's internal flag is written from its declaration and cleared
   }
 }, 60_000);
 
-test("a provider turned on while the host runs resolves a declared routine's optional need", async () => {
-  const x = await world({ local: root({ kit, peer: join(decl, "peer") }) });
+test("only a required need holds a routine or a recipe: an optional one is never waited on, its provider on or off", async () => {
+  const x = await world({ local: root({ kit, peer: join(decl, "peer"), "kit-recipe": join(decl, "kit-recipe") }) });
   try {
     const peerModule = mod(x, "peer");
     const kitModule = mod(x, "kit");
+    const recipe = mod(x, "kit-recipe");
     const routine = kitModule.manifest.routines?.["kit-daily"] ?? fail("no routine");
-    // Peer is running without its connection, so the kit's optional need resolves to nothing.
+    const needs = async (key: string) => (await x.q("select needs from core.schedules where key = $1", [key]))[0]?.needs;
+    expect(await x.host.publish({ ...kitModule, manifest: { ...kitModule.manifest, routines: { "kit-daily": { ...routine, needs: ["kit", "peer?"] } } } })).toEqual({ ok: true });
+    expect(await x.host.publish({ ...recipe, manifest: { ...recipe.manifest, needs: ["kit", "peer?"] } })).toEqual({ ok: true });
+    expect(await needs("kit.kit-daily")).toEqual(["kit"]);
+    expect(await needs("kit-recipe.kit-digest")).toEqual(["kit"]);
+    // Peer drops its connection and publishes it again while the host runs: neither waits on it.
     expect(await x.host.publish({ ...peerModule, manifest: { ...peerModule.manifest, connections: {} } })).toEqual({ ok: true });
-    expect(await x.host.publish({ ...kitModule, manifest: { ...kitModule.manifest, routines: { "kit-daily": { ...routine, needs: ["peer?"] } } } })).toEqual({ ok: true });
-    expect((await x.q("select needs from core.schedules where key = 'kit.kit-daily'"))[0]?.needs).toEqual([]);
-    // Peer publishes its connection while the host runs: the kit's routine now waits on it.
+    expect(await needs("kit.kit-daily")).toEqual(["kit"]);
     expect(await x.host.publish(peerModule)).toEqual({ ok: true });
-    expect((await x.q("select needs from core.schedules where key = 'kit.kit-daily'"))[0]?.needs).toEqual(["peer"]);
-    // Peer drops it again: the need goes with it.
-    expect(await x.host.publish({ ...peerModule, manifest: { ...peerModule.manifest, connections: {} } })).toEqual({ ok: true });
-    expect((await x.q("select needs from core.schedules where key = 'kit.kit-daily'"))[0]?.needs).toEqual([]);
+    expect(await needs("kit.kit-daily")).toEqual(["kit"]);
+    expect(await needs("kit-recipe.kit-digest")).toEqual(["kit"]);
   } finally {
     await x.close();
   }
