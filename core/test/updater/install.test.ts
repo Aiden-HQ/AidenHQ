@@ -3,13 +3,13 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendInstallLog, CommandFailed, fileStore, INSTALL_LOG, install, Restart, seedFiles, SelfUpdated, type Exposure, type InstallDeps, type InstallFlags, type Paths } from "../../src/updater/index.ts";
-import { fakeHost, manifest, memFs } from "./world.ts";
+import { PREVIOUS, fakeHost, manifest, memFs, state } from "./world.ts";
 
 const SHA = "a".repeat(64);
 const MASTER = Buffer.alloc(32, 7).toString("base64");
 const FLAGS: InstallFlags = { exposure: "local", oneClick: false, dryRun: false, uninstall: false };
 
-function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean; localFail?: boolean } = {}) {
+function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean; localFail?: boolean; verifyFail?: string } = {}) {
   const log: string[] = [];
   const out: string[] = [];
   const fs = memFs([]);
@@ -31,7 +31,7 @@ function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean; 
       facts: async () => ({ tailnet: null, publicIPv4: "203.0.113.7" }),
       resolve: async (mode, domain) => (mode === "public" ? { mode: "public", ip: "203.0.113.7" } : mode === "cloudflare" ? { mode: "cloudflare", domain: domain ?? "x.test" } : { mode: "local", lan: false }),
       switch: async (_prev, next) => (log.push(`switch ${next.mode}`), o.routeFail && next.mode !== "local" ? { ok: false, hop: o.routeFail, restored: true } : ((live = next), { ok: true, url: "x", notes: [] })),
-      verify: async (e) => (o.localFail && e.mode === "local" ? { ok: false, hop: "local: the kernel does not answer" } : e.mode === "public" ? { ok: true, url: "https://203.0.113.7", notes: [] } : { ok: true, url: e.mode === "local" && e.lan ? `http://${e.ip}:3121` : "http://localhost:3121", notes: [] }),
+      verify: async (e) => (o.verifyFail && e.mode !== "local" ? { ok: false, hop: o.verifyFail } : o.localFail && e.mode === "local" ? { ok: false, hop: "local: the kernel does not answer" } : e.mode === "public" ? { ok: true, url: "https://203.0.113.7", notes: [] } : { ok: true, url: e.mode === "local" && e.lan ? `http://${e.ip}:3121` : "http://localhost:3121", notes: [] }),
     },
     kernel: async (args) => (log.push(`kernel ${args.join(" ")}`), "/setup?token=abc"),
     down: async () => void log.push("down"),
@@ -91,6 +91,20 @@ test("a failed public route ends in local, names the hop and exits 0; --one-clic
   const one = world({ routeFail: "public: down" });
   expect(await install(one.deps, { ...FLAGS, exposure: "public", oneClick: true, setupTokenHash: "b".repeat(64) })).toBe(1);
   expect((await one.store.alerts()).some((a) => a.text.includes("public: down") && a.text.includes("without a fallback"))).toBe(true);
+});
+
+test("a rerun whose route fails keeps the board's configured exposure, names the hop and exits 1; it never moves to local", async () => {
+  const tailnet: Exposure = { mode: "tailscale", name: "box.tail.ts.net", ip: "100.64.0.7" };
+  const o: { verifyFail?: string } = {};
+  const w = world({ exposure: tailnet });
+  Object.defineProperty(w.deps.exposure, "verify", { value: async (e: Exposure) => (o.verifyFail ? { ok: false, hop: o.verifyFail } : { ok: true, url: e.mode === "tailscale" ? "https://box.tail.ts.net" : "http://localhost:3121", notes: [] }) });
+  // An install that has run its release.
+  await w.store.write(state("good", { to: manifest(), from: PREVIOUS, settled: true }));
+  o.verifyFail = "tailscale: no certificate for box.tail.ts.net yet";
+  expect(await install(w.deps, { ...FLAGS, exposure: "auto" })).toBe(1);
+  expect(w.log.some((l) => l === "switch local")).toBe(false);
+  expect(w.deps.exposure.read()).toEqual(tailnet);
+  expect((await w.store.alerts()).some((a) => a.text.includes("no certificate for box.tail.ts.net") && a.text.includes("keeps its tailscale address"))).toBe(true);
 });
 
 test("the setup link is bound to AIDENHQ_OWNER_EMAIL; one-click stores the supplied hash, prints the preset and no token", async () => {

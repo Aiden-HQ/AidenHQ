@@ -273,6 +273,9 @@ test("launcher restart forgets nothing it needs", async () => {
   expect(progress.next).toBeGreaterThan(10);
   // The cursor is a byte offset: from the end there is nothing more.
   expect(await (await api(`/runs/${id}/progress?after=${progress.next}`)).json()).toEqual({ lines: [], next: progress.next });
+  // A generation's own file is read by its number; one with no folder is missing, never an empty file.
+  expect(await (await api(`/runs/${id}/progress?gen=1&after=0`)).json()).toEqual(progress);
+  expect((await api(`/runs/${id}/progress?gen=2&after=0`)).status).toBe(404);
 });
 
 test("exit is hinted and listed", async () => {

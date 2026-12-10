@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { boxServer } from "../../launcher/forward.ts";
+import { KERNEL_ANSWER } from "../../launcher/protocol.ts";
 
 // The box-side forwarder against a kernel that dies mid-request: a read is sent again, a write never is.
 const servers: http.Server[] = [];
@@ -77,4 +78,31 @@ test("a box's browser at <app>.app-session.localhost reaches the kernel's relay 
   expect((await ask("POST", "roadmap.app-session.localhost", "/x")).status).toBe(405);
   expect((await ask("GET", "Roadmap.evil.localhost", "/")).status).toBe(404);
   expect(seen).toHaveLength(2);
+});
+
+test("while a proxy answers for a restarting kernel, a read is held until the kernel answers; a write is told to retry and never resent", async () => {
+  const seen: string[] = [];
+  let down = 3;
+  // A proxy in front of the kernel: its own 502 (no kernel header) while the kernel is down, then the kernel's answers.
+  const proxy = http.createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    if (req.url === "/sandbox/git-token") return void res.writeHead(502, { [KERNEL_ANSWER]: "1" }).end("the kernel's own 502");
+    if (down-- > 0) return void res.writeHead(502).end();
+    res.writeHead(200, { [KERNEL_ANSWER]: "1" }).end("ok");
+  });
+  const port = await listen(proxy);
+  const box = await listen(boxServer({ kernelUrl: `http://127.0.0.1:${port}`, key: "k", retryMs: 10 }));
+  const read = await fetch(`http://127.0.0.1:${box}/input`);
+  expect([read.status, await read.text()]).toEqual([200, "ok"]);
+  expect(seen.filter((s) => s === "GET /sandbox/input")).toHaveLength(4);
+  down = 1;
+  const write = await fetch(`http://127.0.0.1:${box}/api/v1/responses`, { method: "POST", body: "{}" });
+  expect(write.status).toBe(503);
+  expect(write.headers.get("retry-after")).toBe("5");
+  expect(await write.json()).toMatchObject({ error: { type: "kernel_unreachable" } });
+  expect(seen.filter((s) => s === "POST /sandbox/api/v1/responses")).toHaveLength(1);
+  // The kernel's own 502 is its answer: passed on as it is.
+  const own = await fetch(`http://127.0.0.1:${box}/git-token`, { method: "POST", body: "{}" });
+  expect([own.status, await own.text()]).toEqual([502, "the kernel's own 502"]);
+  expect(seen.filter((s) => s === "POST /sandbox/git-token")).toHaveLength(1);
 });

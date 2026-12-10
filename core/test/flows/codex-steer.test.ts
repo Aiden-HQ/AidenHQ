@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AgentId, AttemptId, SandboxId, type TaskId } from "../../src/kinds/index.ts";
-import { codeHostFor, localCodeHost, sandboxCaller, sandboxRoutes, stallJudge, WINDOW_MS, type AgentInbox } from "../../src/sandbox/index.ts";
+import { codeHostFor, localCodeHost, sandboxCaller, sandboxRoutes, stallJudge, WINDOW_MS, KERNEL_ANSWER, SANDBOX_ENDED, type AgentInbox } from "../../src/sandbox/index.ts";
 import { comment, enqueue, resumeWait, startChat } from "../../src/work/index.ts";
 import type { Actor } from "../../src/kinds/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -22,22 +22,27 @@ afterEach(async () => {
   for (const f of cleanup.splice(0).reverse()) await f();
 });
 
-type Live = { gen: number };
+type Live = { gen: number; startedAt: string };
 function stubLauncher(accept: boolean) {
   // Boxes the launcher runs once asked, the progress lines each wrote, and the stops it was sent.
   const live = new Map<string, Live>();
   const progress = new Map<string, string[]>();
+  const reads = new Map<string, number>();
   const stops: string[] = [];
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
       const u = new URL(req.url);
       const id = /^\/runs\/([^/]+)/.exec(u.pathname)?.[1];
-      if (u.pathname === "/runs") return Response.json([...live].map(([k, v]) => ({ id: k, gen: v.gen, state: "running", exitCode: null, oom: false, hasResult: false, startedAt: null, finishedAt: null })));
+      if (u.pathname === "/runs") return Response.json([...live].map(([k, v]) => ({ id: k, gen: v.gen, state: "running", exitCode: null, oom: false, hasResult: false, startedAt: v.startedAt, finishedAt: null })));
       if (!id) return new Response("{}", { status: 404 });
       if (u.pathname.endsWith("/progress")) {
-        const all = progress.get(id) ?? [];
-        return Response.json({ lines: all.slice(Number(u.searchParams.get("after") ?? 0)), next: all.length });
+        reads.set(id, (reads.get(id) ?? 0) + 1);
+        // As the launcher reads a progress file: one generation's own, a page at a time (here a few lines a page).
+        const after = Number(u.searchParams.get("after") ?? 0);
+        if (Number(u.searchParams.get("gen")) !== live.get(id)?.gen) return Response.json({ lines: [], next: after });
+        const page = (progress.get(id) ?? []).slice(after, after + 3);
+        return Response.json({ lines: page, next: after + page.length });
       }
       if (u.pathname.endsWith("/result")) return Response.json({ result: null, checkpoint: null });
       if (u.pathname.endsWith("/context")) return Response.json({ ok: true });
@@ -48,14 +53,15 @@ function stubLauncher(accept: boolean) {
       }
       if (req.method === "PUT" && accept) {
         const body = z0.parse(await req.json());
-        live.set(id, { gen: body.gen });
-        return Response.json({ id, gen: body.gen, state: "running", exitCode: null, oom: false, hasResult: false, startedAt: null, finishedAt: null });
+        const startedAt = new Date().toISOString();
+        live.set(id, { gen: body.gen, startedAt });
+        return Response.json({ id, gen: body.gen, state: "running", exitCode: null, oom: false, hasResult: false, startedAt, finishedAt: null });
       }
       return new Response("{}", { status: 503 });
     },
   });
   cleanup.push(() => void server.stop(true));
-  return { url: `http://127.0.0.1:${server.port}`, live, progress, stops };
+  return { url: `http://127.0.0.1:${server.port}`, live, progress, reads, stops };
 }
 const z0 = z.object({ gen: z.number() });
 
@@ -279,7 +285,8 @@ test("the box's input routes answer only an agent box of the live attempt, for t
   // Only the launcher's listener reaches it, and only a token that resolves now, for its own generation.
   expect((await ask("good", "wrong")).status).toBe(403);
   expect((await ask("nope")).status).toBe(401);
-  expect((await ask("old")).status).toBe(401);
+  // A token for a generation that isn't the running one is told its session is over, terminally.
+  expect((await ask("old")).status).toBe(410);
   const ok = await ask("good");
   expect(ok.status).toBe(200);
   expect(await ok.json()).toEqual({ comments: [{ id: said, text: "Also check staging." }] });
@@ -288,7 +295,7 @@ test("the box's input routes answer only an agent box of the live attempt, for t
   const now = await ask("good", "launcher-key", "?wait=1");
   expect(((await now.json()) as { comments: unknown[] }).comments.length).toBe(1);
   expect(Date.now() - started).toBeLessThan(900);
-  expect((await ack([said], "old")).status).toBe(401);
+  expect((await ack([said], "old")).status).toBe(410);
   expect((await ack(["not-a-comment"])).status).toBe(400);
   const read = await ack([said]);
   expect(await read.json()).toEqual({ read: 1 });
@@ -345,59 +352,64 @@ async function stoppedBefore(l: LoopWorld, from: { id: string }, n: number) {
   );
 }
 
-test("a box that shows no progress is stopped, its task told why; steps that move it, and the runner's own words, are not judged", async () => {
-  const { l, launcher } = await codexWorld({ running: true, stallMs: 60_000 });
+// A running agent box whose generation started `agoMs` before now, as the launcher reports it, and its progress file.
+async function runningBox(o: { stallMs: number }, agoMs: number) {
+  const { l, launcher } = await codexWorld({ running: true, stallMs: o.stallMs });
   const aiden = await l.agent("aiden");
   const task = await l.task(aiden, { title: "Go through the logs" });
   const b = await box(l, task);
   await until("the box runs", async () => (await l.q("select state from core.sandboxes where id = $1", [b.id]))[0]?.state === "running");
-  // The item's box before this one was stopped for no progress too: a second stop in a row parks, so its notice goes out.
-  await stoppedBefore(l, b, 1);
-  // One millisecond apart, as a runner's lines are: the judge counts a step once per time and words.
-  let ms = Date.now();
-  const line = (text: string, step = true) => JSON.stringify({ at: new Date(ms++).toISOString(), line: text, ...(step ? { step: true } : {}) });
-  const lines = launcher.progress.get(b.id) ?? [];
+  const lines: string[] = [];
   launcher.progress.set(b.id, lines);
-  const stalled = async () => (await l.q("select stop_reason, run_state from core.sandboxes where id = $1", [b.id]))[0];
+  const live = launcher.live.get(b.id);
+  if (!live) throw new Error("the launcher runs no box");
+  live.startedAt = new Date(Date.now() - agoMs).toISOString();
+  const fact = (msAgo: number, text: string, kind: "step" | "busy" | "words" = "step") => lines.push(JSON.stringify({ at: new Date(Date.now() - msAgo).toISOString(), line: text, ...(kind === "words" ? {} : { [kind]: true }) }));
+  const row = async () => (await l.q("select stop_reason, run_state, state from core.sandboxes where id = $1", [b.id]))[0];
+  return { l, launcher, task, b, lines, fact, row, live };
+}
 
-  // 19 of the same read, an edit, 19 more, with the runner's own words between: nothing here repeats 20 times.
-  for (let i = 0; i < 19; i++) lines.push(line("aidenhq · gh_read: abc12345"), line("waiting for the run's tools", false));
-  lines.push(line("Editing src/a.ts"));
-  for (let i = 0; i < 19; i++) lines.push(line("aidenhq · gh_read: abc12345"));
-  await Bun.sleep(900);
-  expect((await stalled())?.stop_reason).toBeNull();
-  // The 20th since the edit.
-  lines.push(line("aidenhq · gh_read: abc12345"));
-  await until("the box is stopped", async () => (await stalled())?.stop_reason === "progress");
-  expect((await stalled())?.run_state).toMatchObject({ stalled: expect.stringContaining("the same read repeated 20 times with no edit or run (aidenhq · gh_read: abc12345)") });
-  await until("the launcher is told to stop it", async () => launcher.stops.includes(b.id));
-  // The box ends as stopped; the task says why and how to go on, as legacy did.
-  await l.settled(task);
-  const notice = (await l.comments(task)).map((c) => c.body).join("\n");
-  expect(notice).toContain("**Stopped:** the same read repeated 20 times with no edit or run");
-  expect(notice).toContain("Rethink the approach, or say **continue** to pick up where it stopped.");
+test("a box is judged from its generation's start: a kernel that first sees it late (a restart) stops it at once, with its last finished work", async () => {
+  // The generation began 3 min ago on a 1 min window: the last finished work 2 min ago, then only the runner's own words and a
+  // command that started and never finished.
+  const w = await runningBox({ stallMs: 60_000 }, 3 * 60_000);
+  // The item's box before this one was stopped for no progress too: a second stop in a row parks, so its notice goes out.
+  await stoppedBefore(w.l, w.b, 1);
+  w.fact(120_000, "Editing src/a.ts");
+  w.fact(60_000, "waiting for the run's tools", "words");
+  await until("the box is stopped", async () => (await w.row())?.stop_reason === "progress");
+  expect((await w.row())?.run_state).toMatchObject({ stalled: "no progress for 1 min; last activity: Editing src/a.ts" });
+  await until("the launcher is told to stop it", async () => w.launcher.stops.includes(w.b.id));
+  await w.l.settled(w.task);
+  const notice = (await w.l.comments(w.task)).map((c) => c.body).join("\n");
+  expect(notice).toContain("**Stopped:** no progress for 1 min; last activity: Editing src/a.ts");
+}, 40_000);
+
+test("MCP-only work and a command that keeps printing are progress; a box doing either is never stopped", async () => {
+  // Started long ago: only work finished within the window keeps it.
+  const w = await runningBox({ stallMs: 60_000 }, 10 * 60_000);
+  for (let i = 0; i < 12; i++) w.fact(9 * 60_000 - i * 45_000, `aidenhq · task_get: ${i}`);
+  w.fact(5_000, "Running bun run build", "busy");
+  // Watchdog passes have read the whole file (a few lines a page) and then twice more since: none stopped it.
+  const seen = w.launcher.reads.get(w.b.id) ?? 0;
+  await until("two more passes read the box's progress", async () => (w.launcher.reads.get(w.b.id) ?? 0) >= seen + 8);
+  expect((await w.row())?.stop_reason).toBeNull();
 }, 40_000);
 
 test("a run the watchdog stopped for the first time resumes its item after a backoff, saying nothing", async () => {
-  const { l, launcher } = await codexWorld({ running: true, stallMs: 60_000 });
-  const aiden = await l.agent("aiden");
-  const task = await l.task(aiden, { title: "Go through the logs" });
-  const b = await box(l, task);
-  await until("the box runs", async () => (await l.q("select state from core.sandboxes where id = $1", [b.id]))[0]?.state === "running");
-  const lines = Array.from({ length: 20 }, (_, i) => JSON.stringify({ at: new Date(Date.now() + i).toISOString(), line: "aidenhq · gh_read: abc12345", step: true }));
-  launcher.progress.set(b.id, lines);
-  await until("the box is stopped", async () => (await l.q("select stop_reason from core.sandboxes where id = $1", [b.id]))[0]?.stop_reason === "progress");
-  await l.settled(task);
+  const w = await runningBox({ stallMs: 60_000 }, 2 * 60_000);
+  await until("the box is stopped", async () => (await w.row())?.stop_reason === "progress");
+  await w.l.settled(w.task);
   // The same item is due again, not parked, with no wake of its own.
-  const due = await l.q("select failed_rev, item, extract(epoch from due_at - now()) as secs from core.pending where task_id = $1", [task]);
+  const due = await w.l.q("select failed_rev, item, extract(epoch from due_at - now()) as secs from core.pending where task_id = $1", [w.task]);
   expect([due[0]?.failed_rev, due[0]?.item !== null]).toEqual([null, true]);
   expect(Number(due[0]?.secs)).toBeGreaterThan(0);
-  expect(await l.q("select 1 from core.wakes where task_id = $1", [task])).toHaveLength(0);
+  expect(await w.l.q("select 1 from core.wakes where task_id = $1", [w.task])).toHaveLength(0);
   // Nothing is said: the first stop is the machinery's.
-  expect((await l.comments(task)).map((c) => c.body).join("\n")).not.toContain("**Stopped:**");
+  expect((await w.l.comments(w.task)).map((c) => c.body).join("\n")).not.toContain("**Stopped:**");
   // Due, the same item runs again on a new box.
-  await l.q("update core.pending set due_at = now() where task_id = $1", [task]);
-  const again = await until("the retry runs", async () => (await l.q("select id from core.sandboxes where task_id = $1 and spec->>'mode' = 'agent' and id <> $2 and id not like 'old%' limit 1", [task, b.id]))[0]);
+  await w.l.q("update core.pending set due_at = now() where task_id = $1", [w.task]);
+  const again = await until("the retry runs", async () => (await w.l.q("select id from core.sandboxes where task_id = $1 and spec->>'mode' = 'agent' and id <> $2 and id not like 'old%' limit 1", [w.task, w.b.id]))[0]);
   expect(again).toBeTruthy();
 }, 60_000);
 
@@ -415,85 +427,89 @@ test("a box that went away is replaced by one that resumes the thread its volume
 }, 40_000);
 
 test("an owner's Stop that came first stands: the watchdog stops nothing already stopping", async () => {
-  const { l, launcher } = await codexWorld({ running: true, stallMs: 60_000 });
-  const aiden = await l.agent("aiden");
-  const task = await l.task(aiden, { title: "Go through the logs" });
-  const b = await box(l, task);
-  await until("the box runs", async () => (await l.q("select state from core.sandboxes where id = $1", [b.id]))[0]?.state === "running");
-  await l.q("update core.sandboxes set stop_reason = 'stopped' where id = $1", [b.id]);
-  const lines: string[] = [];
-  for (let i = 0; i < 25; i++) lines.push(JSON.stringify({ at: new Date(Date.now() + i).toISOString(), line: "aidenhq · gh_read: x", step: true }));
-  launcher.progress.set(b.id, lines);
+  const w = await runningBox({ stallMs: 60_000 }, 5 * 60_000);
+  await w.l.q("update core.sandboxes set stop_reason = 'stopped' where id = $1", [w.b.id]);
   await Bun.sleep(700);
-  const row = (await l.q("select stop_reason, run_state from core.sandboxes where id = $1", [b.id]))[0];
+  const row = await w.row();
   expect(row?.stop_reason).toBe("stopped");
   expect(row?.run_state ?? {}).not.toHaveProperty("stalled");
 }, 30_000);
 
-// Legacy's judge on the words the harness gives its steps (modules/dispatch/service/src/progress.ts).
+test("a box whose session record no longer parses is stopped as a fault at its next call, and its attempt resumes with the cause", async () => {
+  const w = await runningBox({ stallMs: 60 * 60_000 }, 0);
+  const gen = Number((await w.l.q("select gen from core.sandboxes where id = $1", [w.b.id]))[0]?.gen);
+  let woken = 0;
+  const routes = sandboxRoutes(w.l.core.store, {
+    launcherKey: () => "launcher-key", read: (token) => (token === "good" ? { id: w.b.id, gen } : token === "old" ? { id: w.b.id, gen: gen - 1 } : undefined), codeHost: codeHostFor({ local: localCodeHost(tmpdir()) }), git: {} as never, listed: () => false,
+    tokenRefusal: async () => undefined, tools: {} as never, render: () => "", gateway: {} as never, wake: () => void woken++, ...(w.l.core.agentInbox ? { agentInbox: w.l.core.agentInbox } : {}),
+  });
+  const input = routes.find((x) => x.method === "GET" && x.pattern === "/sandbox/input");
+  if (!input) throw new Error("no input route");
+  const ask = (token: string) => input.handler(new Request("http://k/sandbox/input?wait=0", { headers: { authorization: `Bearer ${token}`, "x-aidenhq-launcher": "launcher-key" } }), {});
+  // Every answer is the kernel's own, and says so.
+  const ok = await ask("good");
+  expect(ok.status).toBe(200);
+  expect(ok.headers.get(KERNEL_ANSWER)).toBe("1");
+  // A token that does not verify names no box: refused, nothing touched. An old generation's: over, nothing touched.
+  expect((await ask("nope")).status).toBe(401);
+  const old = await ask("old");
+  expect(old.status).toBe(410);
+  expect(await old.json()).toMatchObject({ error: { type: SANDBOX_ENDED } });
+  expect((await w.row())?.stop_reason).toBeNull();
+  // A work item with no live run now (its task handed to another agent) may get one back: the box is told to wait, not that it ended.
+  // The reconciler is held off meanwhile (its pass lock taken), so it doesn't stop the box first.
+  const [assignee] = await w.l.q("select assignee_agent_id from core.tasks where id = $1", [w.task]);
+  const other = await w.l.agent("other");
+  const lock = await w.l.core.store.pool.connect();
+  try {
+    await lock.query("select pg_advisory_lock(hashtext('sandbox-reconciler'))");
+    await w.l.q("update core.tasks set assignee_agent_id = $2 where id = $1", [w.task, other]);
+    const moved = await ask("good");
+    expect([moved.status, moved.headers.get("retry-after")]).toEqual([503, "5"]);
+    await w.l.q("update core.tasks set assignee_agent_id = $2 where id = $1", [w.task, assignee?.assignee_agent_id]);
+    expect((await ask("good")).status).toBe(200);
+  } finally {
+    await lock.query("select pg_advisory_unlock(hashtext('sandbox-reconciler'))");
+    lock.release();
+  }
+  // The record breaks (a field its reader refuses): the current generation's next call is told it is over, and the box is stopped.
+  await w.l.q("update core.sandboxes set spec = jsonb_set(spec, '{toolCatalogGen}', '\"two\"') where id = $1", [w.b.id]);
+  const dead = await ask("good");
+  expect(dead.status).toBe(410);
+  expect(woken).toBe(1);
+  expect((await w.row())?.stop_reason).toBe("fault");
+  expect((await w.row())?.run_state).toMatchObject({ stalled: expect.stringContaining("its session record no longer parses (toolCatalogGen") });
+  await until("the launcher is told to stop it", async () => w.launcher.stops.includes(w.b.id));
+  await w.l.settled(w.task);
+  const notice = (await w.l.comments(w.task)).map((c) => c.body).join("\n");
+  expect(notice).toContain("**Stopped:** its session record no longer parses");
+  // A fault is never retried by the watchdog's backoff: the same record would fail again.
+  expect(await w.l.q("select 1 from core.wakes where task_id = $1 and kind = 'retry'", [w.task])).toHaveLength(0);
+}, 40_000);
+
 const at = (min: number) => new Date(Date.UTC(2026, 11, 8, 12, 0, 0) + min * 60_000).toISOString();
-const step = (min: number, text: string) => ({ at: at(min), text });
 const start = Date.UTC(2026, 11, 8, 12, 0, 0);
 const t = (min: number) => start + min * 60_000;
 
-test("the judge: no edit, commit or run for 35 minutes stops a run; waiting on CI, polling and sleeping do not count", () => {
+test("the judge: 35 minutes with no finished work or running output stops a run, counted from the generation's start", () => {
   expect(WINDOW_MS).toBe(35 * 60_000);
+  // Nothing at all: judged from the start, whenever it is first looked at.
+  expect(stallJudge({ start: t(0) }).check(t(36))).toBe("no progress for 35 min; last activity: none");
+  // A finished step moves it; a later one moves it again; one fed twice or out of order changes nothing.
   const j = stallJudge({ start: t(0) });
-  j.add([step(1, "Running bun test"), step(2, "Editing src/a.ts")]);
-  expect(j.check(t(36))).toBeUndefined();
-  expect(j.check(t(38))).toBe("no progress for 35 min; last activity: Editing src/a.ts");
-
-  // Time spent watching CI, and a status poll beside it, is not idle time.
-  const ci = stallJudge({ start: t(0) });
-  ci.add([step(0, "Running git push origin x"), step(1, "Running sleep 600 && gh run watch 42"), step(50, "Running gh run view 42"), step(60, "Running gh pr checks 7")]);
-  expect(ci.check(t(70))).toBeUndefined();
-  expect(ci.check(t(95))).toContain("no progress for 35 min");
-  // A run of code (a test, a build, a script) is progress; a read of a file is not.
-  const ran = stallJudge({ start: t(0) });
-  ran.add([step(30, "Running cd app && FOO=1 bun test --bail"), step(40, "Running cat README.md")]);
-  expect(ran.check(t(60))).toBeUndefined();
-  expect(ran.check(t(66))).toContain("no progress");
-  // A command's argument is not a run: `rg 'run node'` is a read.
-  const grep = stallJudge({ start: t(0) });
-  grep.add([step(30, "Running rg -n 'run node locally' src")]);
-  expect(grep.check(t(40))).toContain("no progress for 35 min");
-  // An identical read 20 times with nothing run between stops it; another range or another search is something new.
-  const reads = stallJudge({ start: t(0) });
-  reads.add(Array.from({ length: 19 }, (_, i) => step(i, "Running sed -n '1,40p' src/a.ts")));
-  expect(reads.check(t(19))).toBeUndefined();
-  reads.add([step(19, "Running sed -n '1,40p' src/a.ts")]);
-  expect(reads.check(t(20))).toBe("the same read repeated 20 times with no edit or run (Running sed -n '1,40p' src/a.ts); last activity: Running sed -n '1,40p' src/a.ts");
-  const varied = stallJudge({ start: t(0) });
-  varied.add(Array.from({ length: 30 }, (_, i) => step(i % 30, `Running sed -n '${i},${i + 40}p' src/a.ts`)));
-  expect(varied.check(t(30))).toBeUndefined();
-  // Codex's own commands: the shell by its path with joined flags is a wrapper, and what it runs is judged.
-  const login = stallJudge({ start: t(0) });
-  login.add([step(30, `Running /bin/bash -lc "cd app && bun test src"`), step(40, `Running /usr/bin/zsh -lc 'cat README.md'`)]);
-  expect(login.check(t(60))).toBeUndefined();
-  expect(login.check(t(66))).toContain("no progress");
-  // A long command is clipped by the harness, closing quote and all: it is still a run.
-  const clipped = stallJudge({ start: t(0) });
-  const label = `Running /bin/bash -lc "bun test ${"src/a/very/long/path/".repeat(8)}`.slice(0, 119);
-  clipped.add([step(30, `${label}…`)]);
-  expect(clipped.check(t(60))).toBeUndefined();
-  // Steps fed again (the whole recent list each time) are counted once.
-  const again = stallJudge({ start: t(0) });
-  again.add([step(1, "Running cat a")]);
-  again.add([step(1, "Running cat a")]);
-  for (let i = 0; i < 18; i++) again.add([step(1, "Running cat a")]);
-  expect(again.check(t(2))).toBeUndefined();
-  // Only the latest distinct reads are kept; one that keeps coming back stays among them.
-  const kept = stallJudge({ start: t(0) });
-  let ms = t(1);
-  const read = (text: string) => ({ at: new Date(ms++).toISOString(), text });
-  kept.add([read("Running cat hot")]);
-  for (let i = 0; i < 480; i++) kept.add([read(`Running cat other-${i}`)]);
-  kept.add([read("Running cat hot")]);
-  for (let i = 0; i < 40; i++) kept.add([read(`Running cat later-${i}`)]);
-  for (let i = 0; i < 17; i++) kept.add([read("Running cat hot")]);
-  expect(kept.check(t(2))).toBeUndefined();
-  kept.add([read("Running cat hot")]);
-  expect(kept.check(t(2))).toContain("the same read repeated 20 times");
+  j.add([{ at: at(10), text: "aidenhq · task_get: 4", step: true }, { at: at(2), text: "Editing src/a.ts", step: true }]);
+  j.add([{ at: at(10), text: "aidenhq · task_get: 4", step: true }]);
+  expect(j.check(t(45))).toBeUndefined();
+  expect(j.check(t(46))).toBe("no progress for 35 min; last activity: aidenhq · task_get: 4");
+  // A running command's output keeps it alive, but the words stay those of the last finished work.
+  const busy = stallJudge({ start: t(0) });
+  busy.add([{ at: at(1), text: "Running git push", step: true }, { at: at(30), text: "Running bun run build", busy: true }]);
+  expect(busy.check(t(64))).toBeUndefined();
+  expect(busy.check(t(66))).toBe("no progress for 35 min; last activity: Running git push");
+  // A hung `sleep` (an old image wrote its start as a step) writes nothing after: judged at the window.
+  const hung = stallJudge({ start: t(0) });
+  hung.add([{ at: at(5), text: "Running sleep 3600", step: true }]);
+  expect(hung.check(t(41))).toContain("no progress for 35 min; last activity: Running sleep 3600");
 });
 
 test("more than a batch of comments read in a run never keeps the next one from the turn", async () => {

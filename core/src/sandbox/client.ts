@@ -1,6 +1,6 @@
 import { open, rm } from "node:fs/promises";
 import { z } from "zod";
-import { DiskView, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
+import { DiskView, ProgressFact, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
 
 // The kernel's typed client of the launcher's control API (`core/launcher/api.ts`). Every answer is parsed with the
 // shared protocol; a launcher that cannot be reached throws, and the reconciler tries again on its next tick.
@@ -33,16 +33,17 @@ export type LauncherClient = {
   disk(): Promise<DiskView>;
   // The same file streamed into `dest`: false when absent or larger than `max` (the partial file is removed).
   save(id: string, path: string, max: number, dest: string): Promise<boolean>;
-  // The runner's progress lines from byte `after` (whole lines; `next` is where to read on). A box not running reads as none.
-  progress(id: string, after: number): Promise<{ lines: ProgressLine[]; next: number }>;
+  // Generation `gen`'s progress lines from byte `after` (whole lines; `next` is where to read on). A generation whose folder is gone
+  // is an error, never an empty file: no verdict is read from missing evidence.
+  progress(id: string, gen: number, after: number): Promise<{ lines: ProgressLine[]; next: number }>;
   // One bounded file written into a running session's own workspace at `.aidenhq/exports/<name>`.
   workspace(id: string, gen: number, name: string, data: Uint8Array<ArrayBuffer>): Promise<{ file: string; bytes: number }>;
   // Removes a file written there (`workspace`); a file already gone counts as removed.
   workspaceRemove(id: string, gen: number, name: string): Promise<void>;
 };
-/** One line of a runner's progress file; `step` marks a harness step (a command, an edit, a tool call), not the runner's own words. */
+/** One line of a runner's progress file: its time and the liveness fact it records (`ProgressFact`), or the runner's own words. */
 type ProgressLine = z.infer<typeof ProgressLine>;
-const ProgressLine = z.object({ at: z.string(), line: z.string(), step: z.literal(true).optional() });
+const ProgressLine = ProgressFact.extend({ at: z.string() });
 const Progress = z.object({ lines: z.array(z.string()), next: z.number().int().nonnegative() });
 
 const TIMEOUT_MS = 60_000;
@@ -103,9 +104,8 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
       if (!res.ok) return fail(`GET /runs/${id}/result`, res);
       return RunResult.parse(await res.json());
     },
-    async progress(id, after) {
-      const res = await call("GET", `${path(id)}/progress?after=${after}`);
-      if (res.status === 404) return { lines: [], next: after };
+    async progress(id, gen, after) {
+      const res = await call("GET", `${path(id)}/progress?gen=${gen}&after=${after}`);
       if (!res.ok) return fail(`GET /runs/${id}/progress`, res);
       const p = Progress.parse(await res.json());
       const lines = p.lines.flatMap((l) => {
