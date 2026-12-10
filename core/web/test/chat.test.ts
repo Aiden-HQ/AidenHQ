@@ -645,6 +645,36 @@ describe("a new chat from a teammate's page", () => {
     await settle();
     expect(location.hash).toBe("#/agents/t/chief-of-staff/c/t-new");
   });
+
+  it("carries a newer draft into the chat when Retry resumes a failed attachment", async () => {
+    const state = { thread: thread({ comments: [comment("n1", "me", "see the log")] }) };
+    let uploads = 0;
+    const { el } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
+      if (path === "/api/agents") return answer(agents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
+      if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-9", task: "t-new", comment: "n1" });
+      if (path === "/api/tasks/t-new/attachments" && method === "POST") return ++uploads === 1 ? answer({ code: "upload_failed", why: "upload refused" }, 422) : answer({ id: "f1" });
+      if (path === "/api/tasks/t-new") return answer(state.thread);
+      return undefined;
+    });
+    await settle();
+    const box = el.querySelector<HTMLTextAreaElement>(".mate-chat textarea")!;
+    const input = el.querySelector<HTMLInputElement>('.mate-chat input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [new File(["log"], "build.log", { type: "text/plain" })], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await type(box, "see the log");
+    await enter(box);
+    await settle();
+    // The chat exists and only its file was refused. The owner writes more before retrying the file.
+    await type(box, "see the log and the plan");
+    const retry = [...el.querySelectorAll<HTMLButtonElement>(".mate-chat .msg.owner.pending.failed button")].find((b) => b.textContent === "Retry")!;
+    await act(async () => retry.click());
+    await settle();
+    expect(location.hash).toBe("#/agents/t/chief-of-staff/c/t-new");
+    expect(localStorage.getItem("draft:new:chief-of-staff")).toBeNull();
+    expect(localStorage.getItem("draft:t-new")).toBe("see the log and the plan");
+    expect(el.querySelector<HTMLTextAreaElement>(".mate-chat textarea")!.value).toBe("see the log and the plan");
+  });
 });
 
 describe("several chats", () => {

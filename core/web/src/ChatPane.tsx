@@ -45,15 +45,17 @@ export class UnconfirmedSend extends Error {}
 
 /** A message as it is sent: shown at once, then "Not sent" with Retry when the kernel refused it. `attached` counts the
  * files the kernel already took, so a retry never uploads one twice; `landed` says the words themselves are in the chat. */
-export type Pending = { id: number; text: string; files: File[]; attached: number; landed?: boolean; task?: string; state: "sending" | "failed"; error?: string };
+export type Pending = { id: number; text: string; files: File[]; attached: number; landed?: boolean; task?: string; state: "sending" | "failed" | "unconfirmed"; error?: string };
 
 /** The message a chat-creating send shows until its thread arrives; `Conversation` draws its own sends with the same classes. */
-export function PendingBubble({ text, files, state, error, failedLabel = "Not sent", retry }: { text: string; files: string[]; state: "sending" | "failed"; error?: string; failedLabel?: string; retry?: () => void }) {
+export function PendingBubble({ text, files, state, error, failedLabel = "Not sent", retry }: { text: string; files: string[]; state: "sending" | "failed" | "unconfirmed"; error?: string; failedLabel?: string; retry?: () => void }) {
   return (
     <div className={`msg owner pending ${state}`}>
       <div className="bubble">{text || files.join(", ")}</div>
       <div className="msg-meta">
-        {state === "failed" ? (
+        {state === "unconfirmed" ? (
+          <span className="bad">Couldn't confirm{error ? `: ${error}` : ""}</span>
+        ) : state === "failed" ? (
           <>
             <span className="bad">{failedLabel}{error ? `: ${error}` : ""}</span> ·{" "}
             {retry && (
@@ -493,11 +495,13 @@ export function NewChat({ agent, mobile, mates, onSignIn, started }: Pick<Chat, 
         landed = true;
         // The message is the chat's now, not a draft, even if a file after it fails.
         dropDraft(`draft:new:${agent.key}`, text);
-        carryDraft(`draft:new:${agent.key}`, `draft:${r.task}`, text);
         setPending((now) => (now?.id === p.id ? { ...now, landed, task: r.task } : now));
       }
       const target = made;
       if (!target) throw new Error("The chat was not created.");
+      // The chat exists now, so words typed while the send was on its way belong to it: on a Retry that resumes the chat a
+      // failed attachment left, that is the only place the owner's newer draft can follow them.
+      carryDraft(`draft:new:${agent.key}`, `draft:${target}`, text);
       let done = attached;
       for (const f of files.slice(attached)) {
         await chatApi.attach(target, f);

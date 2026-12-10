@@ -19,9 +19,12 @@ export function SideChat({ issue, mobile, go, onSignIn, toast, onChanged }: Prop
   const [pending, setPending] = useState<Pending | null>(null);
   // A retry has no composer send to carry its note, so it says here when the answer can't be confirmed.
   const [notice, setNotice] = useState("");
+  // The words the kernel has taken: a Retry sends outside the composer, so its own success must clear the live box too.
+  const [accepted, setAccepted] = useState<{ text: string; n: number } | undefined>(undefined);
+  const acceptedN = useRef(0);
   // Retry sits outside the composer's own busy state, so both share this guard: one question is on its way at a time.
   const inflight = useRef(false);
-  const ask = async (text: string, files: File[]) => {
+  const ask = async (text: string, files: File[], retried = false) => {
     if (!text.trim()) return;
     // The side chat doesn't exist until this question makes it, so a file has nowhere to go yet.
     if (files.length) throw new Error("Ask first; files can go with the next message.");
@@ -34,6 +37,7 @@ export function SideChat({ issue, mobile, go, onSignIn, toast, onChanged }: Prop
       const made = await chatApi.ask(issue.id, text, FRONT);
       carryDraft(`draft:aside:${issue.id}`, `draft:${made.task}`, text);
       dropDraft(`draft:aside:${issue.id}`, text);
+      setAccepted({ text, n: ++acceptedN.current });
       // The question is the chat's now: unlock, and say so if the page can't switch to it.
       setPending(null);
       setNotice("Your question was sent.");
@@ -44,7 +48,8 @@ export function SideChat({ issue, mobile, go, onSignIn, toast, onChanged }: Prop
       // composer to be checked rather than posted twice.
       else if (e instanceof HttpStatusError && e.status < 500) setPending((now) => (now?.id === p.id ? { ...now, state: "failed", error: e.message } : now));
       else {
-        setPending(null);
+        // An unconfirmed Retry has no composer copy to fall back on: keep its question beside the newer draft instead.
+        setPending((now) => (retried && now?.id === p.id ? { ...now, state: "unconfirmed" } : null));
         throw new UnconfirmedSend("Couldn't confirm it reached Aiden; check the task before sending again.");
       }
       throw e;
@@ -53,7 +58,7 @@ export function SideChat({ issue, mobile, go, onSignIn, toast, onChanged }: Prop
     }
   };
   const retry = (p: Pending) =>
-    void ask(p.text, []).catch((e: Error) => {
+    void ask(p.text, [], true).catch((e: Error) => {
       if (e instanceof UnconfirmedSend) setNotice(e.message);
     });
   return (
@@ -79,7 +84,7 @@ export function SideChat({ issue, mobile, go, onSignIn, toast, onChanged }: Prop
                   </div>
                 </div>
                 {notice && <div className="alert" role="status">{notice}</div>}
-                <Composer placeholder="Ask about this task" draftKey={`draft:aside:${issue.id}`} mobile={mobile} autoFocus={!mobile} onSend={ask} locked={pending?.state === "sending"} />
+                <Composer placeholder="Ask about this task" draftKey={`draft:aside:${issue.id}`} mobile={mobile} autoFocus={!mobile} onSend={ask} accepted={accepted} locked={pending?.state === "sending"} />
               </section>
             </div>
           )}

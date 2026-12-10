@@ -653,7 +653,34 @@ describe("the task drawer", () => {
     expect([...document.querySelectorAll<HTMLButtonElement>(".side-chat button")].some((b) => b.textContent === "Retry")).toBe(false);
   });
 
-  it("says a side chat Retry could not be confirmed when its answer is lost", async () => {
+  it("clears a side chat question Retry sent when the page still can't show the aside", async () => {
+    const chat = uuid(50);
+    let calls = 0;
+    await mount("task", (path, method) => {
+      if (method === "GET" && path === `/api/tasks/${uuid(1)}`) return answer(issue({ chat: null, asideOf: null, aside: null }));
+      if (method === "POST" && path === `/api/tasks/${uuid(1)}/aside`) return ++calls === 1 ? answer({ code: "refused", why: "not right now" }, 409) : answer({ task: chat, identifier: "WOR-50", comment: "q1" });
+      return undefined;
+    });
+    const side = document.querySelector(".side-chat")!;
+    await click([...side.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Ask")));
+    const box = side.querySelector<HTMLTextAreaElement>("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "why is it stuck?");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    await settle();
+    await click([...document.querySelectorAll<HTMLButtonElement>(".side-chat .msg.owner.pending.failed button")].find((b) => b.textContent === "Retry"));
+    await settle();
+    // Retry sent the question, but the refresh still shows no aside: the composer drops the accepted words so a second send
+    // can't post them twice.
+    expect(document.querySelector(".side-chat .msg.owner.pending")).toBeNull();
+    expect(document.querySelector<HTMLTextAreaElement>(".side-chat textarea")!.value).toBe("");
+    expect(document.querySelector(".side-chat")?.textContent).toContain("Your question was sent.");
+    expect(localStorage.getItem(`draft:aside:${uuid(1)}`)).toBeNull();
+  });
+
+  it("keeps a retried side chat question when its answer is lost, beside the newer draft", async () => {
     let calls = 0;
     await mount("task", (path, method) => {
       if (method === "GET" && path === `/api/tasks/${uuid(1)}`) return answer(issue({ chat: null, asideOf: null, aside: null }));
@@ -669,11 +696,19 @@ describe("the task drawer", () => {
     });
     await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
     await settle();
+    // The owner writes a different question before Retry: the refused one then has no other copy.
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "what changed?");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     await click([...document.querySelectorAll<HTMLButtonElement>(".side-chat .msg.owner.pending.failed button")].find((b) => b.textContent === "Retry"));
     await settle();
-    expect(document.querySelector(".side-chat .msg.owner.pending")).toBeNull();
+    const pending = document.querySelector(".side-chat .msg.owner.pending.unconfirmed")!;
+    expect(pending.textContent).toContain("why is it stuck?");
+    expect(pending.textContent).toContain("Couldn't confirm");
+    expect([...pending.querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent === "Retry")).toBe(false);
     expect(document.querySelector(".side-chat")?.textContent).toContain("Couldn't confirm");
-    expect(document.querySelector<HTMLTextAreaElement>(".side-chat textarea")!.value).toBe("why is it stuck?");
+    expect(document.querySelector<HTMLTextAreaElement>(".side-chat textarea")!.value).toBe("what changed?");
   });
 
   it("shows each line a module adds to the task, in its tone", async () => {
