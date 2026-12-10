@@ -33,8 +33,8 @@ export function historyPage(o: { store: Store; revoked: (chat: string, id: strin
     }
   }
   const rows = o.store.db
-    .prepare("SELECT chat, id, ts, update_body, deleted FROM message WHERE ts <= ? AND (ts > ? OR (ts = ? AND (chat > ? OR (chat = ? AND id > ?)))) ORDER BY ts, chat, id LIMIT ?")
-    .all(until, pos.ts, pos.ts, pos.chat, pos.chat, pos.id, LIMIT) as Row[]; // as: the columns selected
+    .prepare("SELECT chat, id, ts, update_body, deleted FROM message WHERE ts >= ? AND ts <= ? AND (ts > ? OR (ts = ? AND (chat > ? OR (chat = ? AND id > ?)))) ORDER BY ts, chat, id LIMIT ?")
+    .all(since, until, pos.ts, pos.ts, pos.chat, pos.chat, pos.id, LIMIT) as Row[]; // as: the columns selected
   const unserved: number[] = [];
   for (const r of rows) {
     if (r.deleted) updates.push(o.revoked(r.chat, r.id));

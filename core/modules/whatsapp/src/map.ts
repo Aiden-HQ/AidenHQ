@@ -7,7 +7,7 @@ const seq = { seq: z.number().int() };
 export const Update = z.discriminatedUnion("kind", [
   z.object({ ...seq, kind: z.literal("message"), chat: Chat, message_id: z.string(), at: z.iso.datetime({ offset: true }), sender: z.string().nullable(), sender_name: z.string().nullable(), outgoing: z.boolean(), from_owner: z.boolean(), text: z.string().nullable(), media_kind: z.string().nullable(), reply_to_message_id: z.string().nullable(), thread_root_id: z.string().nullable(), mentions_me: z.boolean(), replies_to_me: z.boolean(), mentions: z.array(z.string()).default([]), reply_to_sender: z.string().nullable().default(null), history: z.boolean(), agent_sent: z.boolean().default(false) }),
   z.object({ ...seq, kind: z.literal("owner_message"), chat: z.string(), message_id: z.string(), at: z.iso.datetime({ offset: true }), text: z.string(), reply_to_message_id: z.string().nullable() }),
-  z.object({ ...seq, kind: z.literal("edit"), chat: Chat, message_id: z.string(), text: z.string().nullable(), at: z.iso.datetime({ offset: true }), revision: z.string() }),
+  z.object({ ...seq, kind: z.literal("edit"), chat: Chat, message_id: z.string(), text: z.string().nullable(), at: z.iso.datetime({ offset: true }), revision: z.string(), stale: z.literal(true).optional() }),
   z.object({ ...seq, kind: z.literal("revoke"), chat: Chat, message_id: z.string(), lids: z.array(z.string()) }),
   z.object({ ...seq, kind: z.literal("reaction"), chat: Chat, message_id: z.string(), reactor: z.string(), emoji: z.string() }),
   z.object({ ...seq, kind: z.literal("chat"), chat: Chat }),
@@ -64,7 +64,7 @@ export function items(u: Update, o: { at: string; read?: true }): Item[] {
       const t = capText(u.text);
       // The message is the object; the edit's time and a hash of its text are the transition: a redelivered edit is the same event, a later one (or another in the same second) another.
       const event = { resource: c.jid, id: `${c.key}:${u.message_id}`, kind: "message", revision: u.revision, ...(c.type === "dm" ? { parties: [c.jid] } : {}), ...clipTruncated(u.text ?? "", 2000) };
-      return [{ at: o.at, table: "message", row: { ...key(u.message_id), text: t.text, text_truncated: t.truncated, edited_at: u.at }, events: [event] }];
+      return [{ at: o.at, ...(u.stale ? {} : { table: "message", row: { ...key(u.message_id), text: t.text, text_truncated: t.truncated, edited_at: u.at } }), events: [event] }];
     }
     case "revoke":
       // The message under every address the chat went by: rows written under a LID before the pair was known are blanked too.

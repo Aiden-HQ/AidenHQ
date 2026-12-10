@@ -145,7 +145,7 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     const base = q.base.get(chat, id) as { deleted: number; update_body: string | null } | undefined; // as: the columns selected
     if (!base || base.deleted) return false;
     const changed = Number(q.edit.run(text, ts, chat, id, ts).changes) > 0;
-    feed.push({ kind: "edit", chat: factsOf(chat, id), message_id: id, text, at: new Date(secs(ts) * 1000).toISOString(), revision: `${secs(ts)}:${createHash("sha256").update(text ?? "").digest("hex").slice(0, 8)}` });
+    feed.push({ kind: "edit", chat: factsOf(chat, id), message_id: id, text, at: new Date(secs(ts) * 1000).toISOString(), ...(changed ? {} : { stale: true as const }), revision: `${secs(ts)}:${createHash("sha256").update(text ?? "").digest("hex").slice(0, 8)}` });
     if (changed && base.update_body) q.setText.run(JSON.stringify({ ...JSON.parse(base.update_body), text }), chat, id);
     return changed;
   }

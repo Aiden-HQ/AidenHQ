@@ -133,3 +133,11 @@ test("an event names whom the message concerns: the other person of a private ch
   const p = await whatsapp().fetch({ account: "a", scope: "chats" }, { token: "0" }, "live", {}, ctx);
   expect(p.items.flatMap((i) => i.events ?? []).map((e) => [e.id, e.parties])).toEqual([["5599@s.whatsapp.net:P1", ["5599@s.whatsapp.net"]], ["1203-1@g.us:P2", ["5553@s.whatsapp.net", "5554@s.whatsapp.net"]]]);
 });
+
+test("a stale edit is announced as an event and writes no row, so it cannot put older text over a newer one", async () => {
+  const chat = { jid: "5599@s.whatsapp.net", key: "5599@s.whatsapp.net", type: "dm", name: "N", muted: false, archived: false, member_count: null };
+  const edit = (stale: boolean) => ({ seq: 1, kind: "edit", chat, message_id: "A1", text: "older", at: minute(1), revision: "1:abcd1234", ...(stale ? { stale: true } : {}) });
+  const run = async (u: object) => whatsapp().fetch({ account: "a", scope: "chats" }, { token: "0" }, "live", {}, { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "whatsapp_notices" ? { notices: [] } : { updates: [u], next: "1" } }) }, host: async () => ({}), notify: async () => undefined } as unknown as HostApi); // as: only the host functions the source calls are scripted
+  expect((await run(edit(true))).items.map((i) => [i.table, (i.events ?? []).length])).toEqual([[undefined, 1]]);
+  expect((await run(edit(false))).items.map((i) => i.table)).toEqual(["message"]);
+});

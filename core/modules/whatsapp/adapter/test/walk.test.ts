@@ -119,3 +119,17 @@ test("a corrupt unread queue entry does not stop the adapter from starting", () 
   first.store.db.close();
   expect(() => openStore(path)).not.toThrow();
 });
+
+test("an edit older than the one a message holds is announced but never written over the newer text; a range starts at its own first second", () => {
+  const s = setup();
+  s.handle({ event: "offline_sync", data: { done: true } });
+  s.handle(message(CHAT, { id: "A1", ts: NOW_S - 600 }));
+  const edit = (id: string, ts: number, text: string) => s.handle({ event: "message", data: { chat: CHAT, id, sender: CHAT, from_me: false, ts, is_edit: true, edit_target: "A1", text } });
+  edit("E2", NOW_S - 100, "second");
+  edit("E1", NOW_S - 200, "first");
+  const edits = updates(s).filter((u) => u.kind === "edit");
+  expect(edits.map((u) => [u.text, u.stale === true])).toEqual([["second", false], ["first", true]]);
+  // A message one second before `since` is outside the range, whatever its chat.
+  s.handle(message(GROUP, { id: "B1", ts: NOW_S - 3601 }));
+  expect(read(s).updates.map((u) => (u as { message_id?: string }).message_id)).not.toContain("B1");
+});

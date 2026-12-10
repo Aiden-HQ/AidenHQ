@@ -259,3 +259,31 @@ test("a send confirmed after history saw it as unresolved is the agent's from th
   const again = await w.all(NOW - 1000, NOW);
   expect(again.updates.filter((u) => u.kind === "message")).toMatchObject([{ message_id: "6", agent_sent: true }]);
 });
+
+test("a send whose outcome stayed unknown stops marking the chat's outgoing messages unresolved once its window has passed", async () => {
+  const w = world([{ id: 7, history: [] }]);
+  w.store.sends.begin(7, "k9", "never confirmed");
+  const mineMsg = (id: number) => msg(7, id, NOW - 10, { is_outgoing: true, sender_id: { _: "messageSenderUser", user_id: ME.user_id } });
+  await w.emit({ _: "updateNewMessage", message: mineMsg(5) });
+  w.store.db.prepare("update agent_send set at = at - 11 * 60 * 1000").run();
+  await w.emit({ _: "updateNewMessage", message: mineMsg(6) });
+  expect(w.feedKinds().filter((u) => u.kind === "message")).toMatchObject([{ message_id: "5", attribution: "unresolved" }, { message_id: "6", from_owner: true }]);
+});
+
+test("an edit TDLib cannot hand back locally is still announced from the update's own content", async () => {
+  const w = world([{ id: 7, history: [] }]);
+  await w.emit({ _: "updateNewMessage", message: msg(7, 5, NOW - 100) });
+  w.td.on("getMessageLocally", () => { throw new TdError(404, "Message not found"); });
+  await w.emit({ _: "updateMessageContent", chat_id: 7, message_id: 5, new_content: text("edited") });
+  const us = w.feedKinds();
+  expect(us.filter((u) => u.kind === "edit")).toMatchObject([{ message_id: "5", text: "edited" }]);
+  expect(us.filter((u) => u.kind === "gap")).toEqual([]);
+});
+
+test("an expired send intent still keeps a message with its own words unresolved, never the owner's", async () => {
+  const w = world([{ id: 7, history: [] }]);
+  w.store.sends.begin(7, "k10", "same words");
+  w.store.db.prepare("update agent_send set at = 0").run();
+  await w.emit({ _: "updateNewMessage", message: msg(7, 5, NOW - 10, { is_outgoing: true, sender_id: { _: "messageSenderUser", user_id: ME.user_id }, content: text("same words") }) });
+  expect(w.feedKinds().filter((u) => u.kind === "message")).toMatchObject([{ message_id: "5", attribution: "unresolved", from_owner: false }]);
+});

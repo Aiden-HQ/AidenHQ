@@ -125,7 +125,7 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
     // from when its final id was confirmed), unresolved (kept from when an open send claimed it) or the owner's.
     const mine = m.is_outgoing || user === me.user_id;
     const had = known(m.chat_id, m.id)?.agent;
-    const attr = mine ? store.sends.attribute(m.chat_id, m.id) : "owner";
+    const attr = mine ? store.sends.attribute(m.chat_id, m.id, formatted(content)?.text ?? null) : "owner";
     const who = attr === "agent" || had === 1 ? "agent" : had === 2 && mine ? "unresolved" : attr;
     const topic = m.topic_id?._ === "messageTopicForum" ? m.topic_id.forum_topic_id : m.topic_id?._ === "messageTopicThread" ? m.topic_id.message_thread_id : undefined;
     return {
@@ -187,12 +187,15 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
         const c = (x as unknown as Td.updateMessageContent); // as: the case names the update's TDLib type
         if (!(await kept(c.chat_id, c.message_id))) return;
         // This update's text with the message's edit time: the edit's identity is the same live and when read back (the edit time and a hash of the text), and two edits in one second still differ.
-        const now = await td.invoke<Td.message>({ _: "getMessageLocally", chat_id: c.chat_id, message_id: c.message_id });
+        // Its edit time is the message's own; a message TDLib cannot hand back locally is edited now, as far as this feed can tell.
+        const local = (await td.invoke<Td.message>({ _: "getMessageLocally", chat_id: c.chat_id, message_id: c.message_id }).catch(() => undefined))?.edit_date;
+        const editedAt = local ?? Math.floor(now() / 1000);
         const content = await fullContent(td, { chat_id: c.chat_id, id: c.message_id }, c.new_content); // this update's own text, never a later edit's
         const text = formatted(content)?.text ?? null;
         const chat = await facts(await chatOf(c.chat_id));
-        const edit = { kind: "edit" as const, chat, message_id: String(c.message_id), text, media: mediaOf(content), edit_date: iso(now.edit_date), revision: revisionOf(now.edit_date, text) };
-        store.tx(() => (q.setEdit.run(now.edit_date, c.chat_id, c.message_id), feed.push(edit)));
+        const edit = { kind: "edit" as const, chat, message_id: String(c.message_id), text, media: mediaOf(content), edit_date: iso(editedAt), revision: revisionOf(editedAt, text) };
+        // A time this feed only guessed is not the message's edit time: the stored one stays, so a recovery still finds the edit with its real time.
+        store.tx(() => (local === undefined || q.setEdit.run(editedAt, c.chat_id, c.message_id), feed.push(edit)));
         return;
       }
       case "updateMessageEdited": {
