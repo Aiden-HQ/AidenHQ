@@ -57,7 +57,7 @@ const FnCall = z.looseObject({
   arguments: z.string().optional(),
 });
 
-type StreamResult = { turn: Turn; model: string; tokens: Tokens; costUsd?: number; usage: boolean };
+type StreamResult = { turn: Turn; model: string; tokens: Tokens; costUsd?: number; usage: boolean; produced: boolean };
 
 export const GENERATION = /^gen-[\w-]{1,190}$/;
 
@@ -226,5 +226,5 @@ export async function readStream(
     : calls.length
       ? { kind: "calls", text, calls, output }
       : { kind: "final", text, output };
-  return { turn, model, tokens, usage: reported, ...(costUsd === undefined ? {} : { costUsd }) };
+  return { turn, model, tokens, usage: reported, produced, ...(costUsd === undefined ? {} : { costUsd }) };
 }

@@ -208,7 +208,7 @@ describe("models: the OpenRouter provider", () => {
     const x = { ...ports().x, release: async () => void held.push("release"), note: async () => void held.push("note") };
     const e = await errorOf(models, req("~deepseek/deepseek-flash-latest"), x);
     expect(e instanceof ModelError && [e.kind, disposition(e.kind), e.status, e.message]).toEqual(["ambiguous", "resume", 500, "the model's error answer went quiet"]);
-    expect(held).toEqual([]);
+    expect(held).toEqual(["note"]);
   });
 
   test("a price list that never loaded fails the call loudly as transient and never fetches on the call path", async () => {
