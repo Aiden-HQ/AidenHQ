@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, closeSync, constants, cpSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { redactTokens, type SessionSpec } from "../../launcher/protocol.ts";
+import { KERNEL_ANSWER, redactTokens, SANDBOX_ENDED, type ProgressFact, type SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
 
 export type HarnessOpts = {
@@ -15,8 +15,10 @@ export type HarnessOpts = {
   abort: AbortSignal;
   progress(line: string): void;
   log(chunk: string): void;
-  // A step the harness took (a command, an edit, a tool call), in legacy's words: what the kernel's progress judge reads.
+  // Work the harness finished (a command, an edit, a successful tool call, a message), in legacy's words: what the kernel's progress judge reads.
   step?(text: string): void;
+  // A liveness fact (finished work, or output from work still running): progress.jsonl's contract.
+  fact?(f: ProgressFact): void;
   // An agent run's inbox (ADR 0024): the comments that arrive while it runs, for a harness that can steer its turn.
   inbox?: Inbox;
   // The turn's agent-message text as it streams, for the kernel's live preview; never kept.
@@ -142,18 +144,26 @@ export async function runHarness(h: Harness, spec: SessionSpec, o: HarnessOpts):
   // A plan session calls Anthropic, not the listener, and a new CLI process would get its whole budget again: no retry.
   for (let tries = 0; tries < 3 && !spec.plan && r.exit === "failed" && r.session && CONNECTION.test(r.final) && !o.abort.aborted; tries++) {
     o.progress("waiting for the model listener");
-    if (!(await listenerAnswers(spec.kernelUrl, o))) break;
+    if ((await listenerAnswers(spec.kernelUrl, o)) !== "up") break;
     r = await h.run(spec, { ...o, resume: r.session, prompt: CONTINUE });
   }
   return r;
 }
 
-async function listenerAnswers(kernelUrl: string, o: HarnessOpts): Promise<boolean> {
+async function listenerAnswers(kernelUrl: string, o: HarnessOpts): Promise<"up" | "ended" | "gone"> {
   while (!o.abort.aborted && Date.now() < o.deadline.getTime()) {
-    // Any HTTP answer, even a refusal, means the listener is back.
-    const up = await fetch(`${kernelUrl}/api/v1/models`, { headers: { authorization: `Bearer ${o.token}` }, signal: AbortSignal.timeout(10_000) }).then(() => true, () => false);
-    if (up) return true;
+    // Any answer the kernel itself gave means the listener is back, a refusal too, except that this box's session is over; a proxy's
+    // or the launcher's own answer is not the kernel.
+    const said = await fetch(`${kernelUrl}/api/v1/models`, { headers: { authorization: `Bearer ${o.token}` }, signal: AbortSignal.timeout(10_000) }).then(
+      async (r) => {
+        const body = await r.text().catch(() => "");
+        if (!r.headers.has(KERNEL_ANSWER)) return "gone" as const;
+        return r.status === 410 && body.includes(SANDBOX_ENDED) ? ("ended" as const) : ("up" as const);
+      },
+      () => "gone" as const,
+    );
+    if (said !== "gone") return said;
     await new Promise((r) => setTimeout(r, 5_000));
   }
-  return false;
+  return "gone";
 }

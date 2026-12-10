@@ -185,7 +185,10 @@ test("an agent's plan turn reports its words, its work steps, its cost, and a pl
   const stub = join(tmp, "agent-claude.ts");
   const lines = (limit: boolean) => [
     { type: "system", subtype: "init", session_id: "s9" },
-    { type: "assistant", message: { content: [{ type: "text", text: "Looking." }, { type: "tool_use", name: "Bash", input: { command: "ls" } }, { type: "tool_use", name: "mcp__aidenhq__core__task_search", input: { query: "x" } }] } },
+    { type: "assistant", message: { content: [{ type: "text", text: "Looking." }, { type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }, { type: "tool_use", id: "t2", name: "mcp__aidenhq__core__task_search", input: { query: "x" } }, { type: "tool_use", id: "t3", name: "mcp__aidenhq__core__task_get", input: { task: 9 } }, { type: "tool_use", id: "t4", name: "Bash", input: { command: "sleep 3600" } }] } },
+    // Results come back as user events: a shell command that ended (even with an error) and an MCP success are progress; an MCP
+    // error and a command still running (t4: no result) are not.
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: true }, { type: "tool_result", tool_use_id: "t2" }, { type: "tool_result", tool_use_id: "t3", is_error: true }] } },
     ...(limit ? [{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1_900_000_000 } }] : []),
     limit ? { type: "result", subtype: "success", is_error: true, result: "You've hit your session limit", total_cost_usd: 0.4 } : { type: "result", subtype: "success", result: "All done.", total_cost_usd: 0.4 },
   ];
@@ -205,8 +208,8 @@ for (const l of (limit ? ${JSON.stringify(lines(true))} : ${JSON.stringify(lines
   const said: string[] = [];
   try {
     const o = { workdir: tmp, stateDir: home, resume: null, prompt: "go", deadline: new Date(Date.now() + 30_000), token: "tok", abort: new AbortController().signal, progress() {}, step: (s: string) => void steps.push(s), delta: (t: string) => void said.push(t), log() {} };
-    expect(await claude.run(agentRun(), o)).toEqual({ exit: "done", final: "All done.", session: "s9", steps: 1, costUsd: 0.4 });
-    expect(steps).toEqual(["Running ls", "aidenhq · core__task_search: x"]);
+    expect(await claude.run(agentRun(), o)).toEqual({ exit: "done", final: "All done.", session: "s9", steps: 2, costUsd: 0.4 });
+    expect(steps).toEqual(["Said: Looking.", "Running ls", "aidenhq · core__task_search: x"]);
     expect(said).toEqual(["Looking."]);
     expect(loadSession(home)).toBe("s9");
     const got = JSON.parse(readFileSync(report, "utf8"));

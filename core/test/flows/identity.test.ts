@@ -165,6 +165,7 @@ test("agent token dies with its attempt", async () => {
     const verify = (t: string) => db.store.tx((tx) => id.verifyAgentToken(tx, t));
     expect(await verify(token)).toMatchObject({ workspace: ws, attempt });
 
+    // Why a call is refused, typed: a token that doesn't verify names no box; a verified one whose session is over is told so.
     const flipped = token.slice(0, -2) + (token.at(-2) === "A" ? "B" : "A") + token.slice(-1);
     expect(await verify(flipped)).toBeUndefined();
     expect(await verify(createIdentity(db.store, (n) => `other-${vault(n)}`).mintAgentToken(attempt, 1))).toBeUndefined();
@@ -212,24 +213,24 @@ test("sandbox token dies with its generation", async () => {
     expect(await verify(token)).toMatchObject({ ref: { attempt, fence: 2 } });
 
     const flipped = token.slice(0, -2) + (token.at(-2) === "A" ? "B" : "A") + token.slice(-1);
-    expect(await verify(flipped)).toBeUndefined();
+    expect(await verify(flipped)).toEqual({ refused: "token" });
     // Domain separation both ways: an agent token is never a sandbox token, and a sandbox token is never an agent token.
     const agentToken = id.mintAgentToken(attempt, 2);
-    expect(await verify(agentToken)).toBeUndefined();
-    expect(await verify(`ahqs_${agentToken.slice("ahqa_".length)}`)).toBeUndefined();
+    expect(await verify(agentToken)).toEqual({ refused: "token" });
+    expect(await verify(`ahqs_${agentToken.slice("ahqa_".length)}`)).toEqual({ refused: "token" });
     expect(await db.store.tx((tx) => id.verifyAgentToken(tx, `ahqa_${token.slice("ahqs_".length)}`))).toBeUndefined();
 
     await db.owner.tx((tx) => tx.query("update core.sandboxes set gen = 2"));
-    expect(await verify(token)).toBeUndefined();
+    expect(await verify(token)).toEqual({ refused: "ended" });
     const next = id.mintSandboxToken(sbx, 2);
     expect(await verify(next)).toMatchObject({ gen: 2 });
     // Reassigned (P6): the item is no longer its agent's.
     await db.owner.tx((tx) => tx.query("update core.tasks set assignee_agent_id = $1", [other]));
-    expect(await verify(next)).toBeUndefined();
+    expect(await verify(next)).toEqual({ refused: "not_live" });
     await db.owner.tx((tx) => tx.query("update core.tasks set assignee_agent_id = $1", [agent]));
     expect(await verify(next)).toMatchObject({ gen: 2 });
     await db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'exited'"));
-    expect(await verify(next)).toBeUndefined();
+    expect(await verify(next)).toEqual({ refused: "ended" });
   } finally {
     await db.drop();
   }

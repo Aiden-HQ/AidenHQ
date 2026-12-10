@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { PLAN_LOGIN, type AgentSessionSpec, type CodeSessionSpec, type SessionSpec } from "../../launcher/protocol.ts";
+import { PLAN_LOGIN, type AgentSessionSpec, type CodeSessionSpec, type ProgressFact, type SessionSpec } from "../../launcher/protocol.ts";
 import { redact, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
 import { clip, withArg } from "./steps.ts";
 
@@ -62,8 +62,8 @@ export const claudeEnv = (base: NodeJS.ProcessEnv, spec: Pick<SessionSpec, "kern
   return { ...env, CLAUDE_CONFIG_DIR: base.AIDENHQ_CLAUDE_LOGIN || PLAN_LOGIN };
 };
 
-type Content = { type?: string; name?: string; text?: string; input?: Record<string, unknown> };
-type Event = {
+type Content = { type?: string; id?: string; tool_use_id?: string; is_error?: boolean; name?: string; text?: string; input?: Record<string, unknown> };
+export type Event = {
   type?: string; subtype?: string; session_id?: string; result?: string; is_error?: boolean; errors?: unknown[]; total_cost_usd?: number; message?: { content?: Content[] };
   rate_limit_info?: { status?: string; resetsAt?: unknown };
 };
@@ -79,6 +79,30 @@ export function claudeStep(name: string, input: Record<string, unknown> = {}): s
   if (name === "WebSearch") return `Searching the web: ${clip(input["query"], 120)}`;
   if (EDITS.has(name)) return `Editing ${clip(input["file_path"] ?? input["notebook_path"] ?? "a file", 120)}`;
   return withArg(name, input);
+}
+
+/**
+ * The liveness facts of Claude Code's `stream-json`, the same contract as `codexFacts`: a tool call is a step once its result comes
+ * back (a `tool_result` in a `user` event, a subagent's too), except an MCP call answered with an error; an assistant text is a step.
+ * A call that only started is none.
+ */
+export function claudeFacts() {
+  const asked = new Map<string, { name: string; input: Record<string, unknown> | undefined }>();
+  return {
+    read(e: Event): ProgressFact[] {
+      const out: ProgressFact[] = [];
+      for (const c of e.message?.content ?? []) {
+        if (e.type === "assistant" && c.type === "tool_use" && c.id && c.name) asked.set(c.id, { name: c.name, input: c.input });
+        if (e.type === "assistant" && c.type === "text" && c.text?.trim()) out.push({ line: `Said: ${clip(c.text, 120)}`, step: true });
+        if (e.type !== "user" || c.type !== "tool_result" || !c.tool_use_id) continue;
+        const call = asked.get(c.tool_use_id);
+        asked.delete(c.tool_use_id);
+        if (!call || (c.is_error === true && call.name.startsWith("mcp__"))) continue;
+        out.push({ line: claudeStep(call.name, call.input), step: true });
+      }
+      return out;
+    },
+  };
 }
 
 export const claude: Harness = {
@@ -154,6 +178,7 @@ async function runAgentTurn(spec: AgentSessionSpec, o: HarnessOpts): Promise<Har
     symlinkSync(join(o.stateDir, "skills"), join(plugin, "skills"));
   }
   const step = o.step ?? o.progress;
+  const facts = claudeFacts();
   let session: string | null = o.resume;
   let steps = 0;
   let resetAt: string | undefined;
@@ -176,12 +201,11 @@ async function runAgentTurn(spec: AgentSessionSpec, o: HarnessOpts): Promise<Har
         outcome.r = { final: String(e.result ?? "") || (e.errors ?? []).map(String).join("; "), error: e.is_error === true || e.subtype !== "success" };
         if (typeof e.total_cost_usd === "number" && e.total_cost_usd >= 0) outcome.cost = e.total_cost_usd;
       }
-      if (e.type !== "assistant") return;
-      for (const c of e.message?.content ?? []) {
-        if (c.type === "text" && c.text) o.delta?.(redact(c.text));
-        if (c.type !== "tool_use" || !c.name) continue;
-        if (WORK.has(c.name)) steps++;
-        step(claudeStep(c.name, c.input));
+      if (e.type === "assistant") for (const c of e.message?.content ?? []) if (c.type === "text" && c.text) o.delta?.(redact(c.text));
+      for (const c of e.message?.content ?? []) if (c.type === "tool_use" && c.name && WORK.has(c.name)) steps++;
+      for (const f of facts.read(e)) {
+        if (o.fact) o.fact(f);
+        else if (f.step) step(f.line);
       }
     },
   });

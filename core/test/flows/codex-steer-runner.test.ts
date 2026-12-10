@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentSessionSpec, SessionResult } from "../../launcher/protocol.ts";
+import { AgentSessionSpec, type ProgressFact, SessionResult } from "../../launcher/protocol.ts";
 import { kernelInbox, kernelStream, runAgent } from "../../image/runner/agent.ts";
 import { codex } from "../../image/runner/harness-codex.ts";
 import { loadSession, type Harness, type Inbox } from "../../image/runner/harness.ts";
@@ -53,15 +53,16 @@ async function turn(env: Record<string, string>, inbox: Inbox, resume: string | 
   process.env.PATH = `${bin}:${saved.path}`;
   Object.assign(process.env, env, { FAKE_CODEX_LOG: log });
   const steps: string[] = [];
+  const facts: ProgressFact[] = [];
   const said: string[] = [];
   const deltas: string[] = [];
   try {
     const result = await codex.run(spec(), {
       workdir: work, stateDir: state, resume, prompt: "go", deadline: new Date(Date.now() + 30_000), token: "tok", abort: new AbortController().signal,
-      progress: (l) => said.push(l), step: (t) => steps.push(t), log() {}, inbox, delta: (t) => deltas.push(t),
+      progress: (l) => said.push(l), step: (t) => steps.push(t), fact: (f) => void (f.step ? steps.push(f.line) : facts.push(f)), log() {}, inbox, delta: (t) => deltas.push(t),
     });
     const steers = readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    return { result, steps, said, steers, deltas, state };
+    return { result, steps, facts, said, steers, deltas, state };
   } finally {
     process.env.PATH = saved.path;
     for (const k of Object.keys(env)) {
@@ -81,8 +82,12 @@ test("a comment that arrives mid-turn is steered into it and acknowledged once i
   expect(acked).toEqual([["c1"]]);
   // The message's text streams on as it comes, for the kernel's live preview.
   expect(r.deltas.join("")).toBe("all done");
-  // The steps are legacy's words, the ones its progress judge reads; the runner's own words are apart.
+  // The steps are work that finished, in legacy's words: what the progress judge reads. A failed MCP call and a command that only
+  // started (`sleep 3600`) are none; a running command's output says it is alive, once a minute at most.
   expect(r.steps).toEqual(expect.arrayContaining(["Running bun test src/a.test.ts", expect.stringMatching(/^aidenhq · gh_read: pr 7$/), "Editing src/a.ts", "Reading a new comment"]));
+  expect(r.steps.join("\n")).not.toContain("pr 8");
+  expect(r.steps.join("\n")).not.toContain("sleep 3600");
+  expect(r.facts.filter((f) => f.busy).map((f) => f.line)).toEqual(["Running bun test src/a.test.ts"]);
   expect(r.said.join("\n")).not.toContain("Running");
 });
 
