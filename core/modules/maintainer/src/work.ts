@@ -155,8 +155,16 @@ async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: strin
     case "quiet":
       return quiet(ctx, r, it, position);
     // The owner's task ends in a later delivery than the one that filed it, so a same-batch placement and answer still close it.
-    case "ask_close":
+    case "ask_close": {
+      // A removal can arrive after the App placed needs-decision again on the same issue: read the issue as it is now, so
+      // an old removal never closes the task the later placement filed.
+      if (it.data.how !== "closed") {
+        const f = IssueFixes.parse(await github(ctx, "github_issue_fixes", { repo: r.repo, number: it.number }));
+        if (f.labels.some((l) => same(l, DECISION))) return [];
+        await q("delete from decisions where repo = $1 and number = $2", [r.repo.toLowerCase(), it.number]);
+      }
       return [{ position, kind: "close_keyed", key: askKey(ref), as: "done", body: `${ref} is ${it.data.how === "closed" ? "closed" : "decided"}.` }];
+    }
     case "decision_recheck":
       return decisionRecheck(q, ctx, r, it, position);
     case "recheck_repo":
@@ -215,9 +223,10 @@ async function decisionRecheck(q: Query, ctx: HostApi, r: Repo, it: Item, positi
   const placed = events.events.filter((e) => e.label === DECISION && e.action === "labeled").at(-1);
   // `trusted` on a bot is the fleet's own App only: another App's label is nobody's to re-judge.
   const byFleet = placed !== undefined && placed.trusted && (placed.app_id != null || (placed.actor ?? "").toLowerCase().endsWith("[bot]"));
-  // Marked after the read, so a failed read is tried again.
-  if (!(await q("update decisions set checked = true where repo = $1 and number = $2 and not checked returning 1", [rk, it.number])).rowCount || !byFleet) return [];
-  if (await openTask(ctx, [`maintainer-decision-recheck:${ref}`])) return [];
+  const held = byFleet && (await openTask(ctx, [`maintainer-decision-recheck:${ref}`]));
+  // Marked only once the task lookup has succeeded: a failed lookup retries the item, still unchecked.
+  if (!(await q("update decisions set checked = true where repo = $1 and number = $2 and not checked returning 1", [rk, it.number])).rowCount) return [];
+  if (!byFleet || held) return [];
   const body = `${ref} waits on the owner (needs-decision), placed before the escalation gate. Settle it again once: it stays with the owner only for money, a credential, a security trade-off, or a change in one of the install's own repos that reverses a recorded owner decision you can cite. Otherwise take needs-decision off and give the verdict real with the builder's call (the better option under the design floors, said on the issue), or, on a repo that is not the install's own, give the verdict ask to that repo's maintainers on the issue itself. Where it stays with the owner, finish with no change.`;
   return [issueTask(position, "maintainer-decision-recheck", ref, `Maintainer: recheck the decision on ${ref}`, body, [it.position])];
 }

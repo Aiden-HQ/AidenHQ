@@ -66,7 +66,7 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
     return [{ position, kind: "create_task", owner: true, title: `Decide ${ref}: ${reason.data.evidence}`.slice(0, 200), body: body.slice(0, 4_000), key: askKey(ref) }];
   }
   if (kind === "issues.unlabeled") {
-    if (label === DECISION) await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
+    // A removal is bound to the issue's state in the work pass: a later placement may already be on it, and its row must stay.
     if (REJECT.some((x) => same(x, label))) await q("update triage_runs set reject_labels = array_remove(reject_labels, $3) where repo = $1 and number = $2", [rk, number, label.toLowerCase()]);
     return label === DECISION && (await owe(q, position, "ask_close", r.repo, number, { how: "decided" })) ? [due(position)] : [];
   }

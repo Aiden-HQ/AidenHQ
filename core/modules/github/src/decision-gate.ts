@@ -1,5 +1,6 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { Refused, type GitHub } from "./client.ts";
+import { RateLimitedRead } from "./rate.ts";
 
 // The one gate every needs-decision escalation passes (the label tool and the decision verdict), so the owner is asked only
 // for what is theirs: authority that is real (money, a credential, a security trade-off), or a change that reverses a decision
@@ -18,13 +19,28 @@ export const CITE_HELP = `user_visible only: ${CITE}`;
 type Event = { label: string; action: "labeled" | "unlabeled"; actor: string | null; app_id: number | null; trusted: boolean; created_at: string };
 type Target = { repo: string; owner: string; name: string };
 
+/**
+ * The signed-in account, when the connection has one: an installation that writes only through its App has no user to
+ * read, and every other owner it names makes the gate work without it. A rate limit is a failure to retry, not one to read
+ * as "no account".
+ */
+async function signedIn(gh: GitHub): Promise<string | undefined> {
+  try {
+    const me = z.object({ login: z.string() }).safeParse(await gh.get("/user"));
+    return me.success ? me.data.login : undefined;
+  } catch (err) {
+    if (err instanceof RateLimitedRead) throw err;
+    return undefined;
+  }
+}
+
 /** The orgs and accounts that are this install's own: its fleet org, the product repo's owner and the signed-in account. Nothing else is, whatever the install syncs or watches. */
 async function ownOwners(gh: GitHub, ctx: HostApi): Promise<Set<string>> {
   const got = z.record(z.string(), z.object({ value: z.unknown() }).optional()).parse(await ctx.host("settings.read", { keys: ["github_fleet_org", "github_product_repo"] }));
   const fleet = z.string().safeParse(got.github_fleet_org?.value);
   const product = z.string().safeParse(got.github_product_repo?.value);
-  const me = z.object({ login: z.string() }).safeParse(await gh.get("/user"));
-  return new Set([fleet.success ? fleet.data : "", product.success ? (product.data.split("/")[0] ?? "") : "", me.success ? me.data.login : ""].filter(Boolean).map((s) => s.toLowerCase()));
+  const me = await signedIn(gh);
+  return new Set([fleet.success ? fleet.data : "", product.success ? (product.data.split("/")[0] ?? "") : "", me ?? ""].filter(Boolean).map((s) => s.toLowerCase()));
 }
 
 /** Where a citation points, in the shapes the tool accepts; undefined when it is none of them. */

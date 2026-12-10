@@ -28,7 +28,8 @@ export default {
       return { repo: a.repo, number: a.number, events: labels.map((label) => ({ label, action: "labeled", trusted: a.number % 2 === 1, actor: a.number === 25 ? "fleet[bot]" : "owen", app_id: a.number === 25 ? 9 : null })) };
     },
     github_decision_comment: (a) => ({ trusted: a.comment % 2 === 0 }),
-    github_issue_fixes: (a) => ({ repo: a.repo, number: a.number, state: "open", labels: a.repo === "acme/web" ? [] : ["agent-fix"], updated_at: ago(1), last: a.number === 31 || a.number === 34 ? { ours: true, marker: a.number === 34 ? "ask" : "real", at: ago(1) } : a.number === 33 ? { ours: false, marker: null, at: ago(1) } : null, ours_last: a.number === 33 || a.number === 34 ? { marker: "ask", at: ago(2) } : null, ...(a.prs ? { open_prs: a.number >= 100 ? [500] : [] } : {}) }),
+    // 41 carries needs-decision again after a removal the feed has not delivered: its old removal must not close the new ask.
+    github_issue_fixes: (a) => ({ repo: a.repo, number: a.number, state: "open", labels: a.repo === "acme/web" ? [] : a.number === 41 ? ["agent-fix", "needs-decision"] : ["agent-fix"], updated_at: ago(1), last: a.number === 31 || a.number === 34 ? { ours: true, marker: a.number === 34 ? "ask" : "real", at: ago(1) } : a.number === 33 ? { ours: false, marker: null, at: ago(1) } : null, ours_last: a.number === 33 || a.number === 34 ? { marker: "ask", at: ago(2) } : null, ...(a.prs ? { open_prs: a.number >= 100 ? [500] : [] } : {}) }),
     github_pr_fixes: (a) => {
       const merged = a.number < 2000 || a.number >= 3000;
       return { repo: a.repo, number: a.number, merged, merge_sha: merged ? "c".repeat(40) : null, into_default: true, fixes: a.number > 1000 ? [{ number: a.number % 1000, state: a.number < 2000 ? "closed" : "open", refs: a.number >= 3000 }] : [] };
