@@ -87,6 +87,19 @@ test("an agent's title and description save through the Board's settings route a
   expect(page.settings.some((r) => r.subject.kind === "agent" && r.subject.field === "title")).toBe(true);
 });
 
+test("seeding an unchanged default writes nothing", async () => {
+  const x = await open();
+  const a = await x.agent("alpha");
+  const sub = { kind: "agent" as const, agent: a, field: "description" as const };
+  await x.tx((t) => seedDefault(t.tx, x.ws, sub, "Same text."));
+  const stamp = async () => (await x.q("select xmin::text as v from core.subject_revs where workspace_id = $1 and seeded is not null", [x.ws])).map((r) => r.v);
+  const first = await stamp();
+  await x.tx((t) => seedDefault(t.tx, x.ws, sub, "Same text."));
+  expect(await stamp()).toEqual(first);
+  await x.tx((t) => seedDefault(t.tx, x.ws, sub, "New text."));
+  expect(await stamp()).not.toEqual(first);
+});
+
 test("an agent's page lists every connection it could be granted, so the last grant removed can be given again", async () => {
   const x = await open();
   const a = await x.agent("alpha");
