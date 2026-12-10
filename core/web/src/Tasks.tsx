@@ -495,7 +495,8 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
     const b = blocks.find((x) => cardsIn(x).some((k) => k.id === c.id));
     const into = b && bucketOfColumn(b.id);
     if (!b || !into || !owned(c)) return;
-    const on = shown(b);
+    // Only the owner's cards rank: the agents' cards in Today are not peers to move past.
+    const on = shown(b).filter(owned);
     const peer = on[on.findIndex((k) => k.id === c.id) + by];
     if (peer) void t.actions.place(c, into, placed(b.id, c.id, by < 0 ? peer.id : on[on.indexOf(peer) + 1]?.id ?? null));
   };

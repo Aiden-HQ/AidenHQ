@@ -289,6 +289,19 @@ describe("Tasks › All", () => {
     expect(sent.find((s) => s.path === "/api/board/order")?.body).toEqual({ ids: [uuid(2), uuid(1), uuid(7), uuid(8)], move: { task: uuid(1), bucket: "today", planOn: null } });
   });
 
+  it("does not rank an owner card past an agent's card", async () => {
+    const { el, sent } = await mount("all", (path) => (path.startsWith("/api/search") ? answer({ rows: [uuid(2), uuid(10)].map((id) => ({ id, identifier: "WOR-0", title: "hit", status: "open" })), semantic: true }) : undefined));
+    const input = el.querySelector<HTMLInputElement>('input[aria-label="Search tasks"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "x");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await settle(14);
+    await key("j");
+    await key("J", true);
+    expect(sent.some((s) => s.path === "/api/board/order")).toBe(false);
+  });
+
   it("filters the union: an agent's filter keeps the agent's cards, and You keeps the owner's", async () => {
     const { el } = await mount("all");
     await click([...el.querySelectorAll<HTMLElement>(".tf-add")].find((b) => b.textContent === "+ Filter"));
