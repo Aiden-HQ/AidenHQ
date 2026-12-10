@@ -222,6 +222,8 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     // Live input is taken only while the account is live and connected; a replay (the shadow week) runs while it is not.
     if (guard.kind !== "replay" && (!acct.data.live || acct.data.disconnected_at)) return refuse("not_live", "the account is not live or was disconnected");
     if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || !acct.data.lease_until || acct.data.lease_until <= ctx.now || guard.alive?.() === false)) return refuse("superseded", "the lease is held elsewhere");
+    // A push that keeps the scope's module state current (a pin the live feed saw) reads the scope under its lock, so the state moves with its events.
+    if (page.state) scope = await loadScope(tx, ws, key, { lock: true });
     liveSince = acct.data.live_since;
     activation = acct.data.live_since;
   }
@@ -340,8 +342,9 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     const r = await transition(tx, ws, key, scope, { kind: "committed", run: guard.run, walk: guard.walk, next: page.next, done: page.done, high: guard.walk === "live" ? high : null, fetchedAt: ctx.fetchedAt ?? ctx.now, ...(ctx.seqFrom ? { seqFrom: ctx.seqFrom } : {}), ...(page.lost?.length ? { lost: page.lost } : {}), ...(page.unread ? { unread: true as const } : {}) }, { ...ctx, ...(moduleState ? { moduleState } : {}), ...(head ? { head } : {}) });
     // The guard held under the row lock, so a refusal here is a bug: throw, so the rows roll back with it.
     if ("kind" in r) throw new Error(`the page committed but its scope refused the move: ${r.why}`);
-  } else if (page.position !== undefined) {
-    await tx.query("update core.source_accounts set position = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, key.source, key.account, page.position]);
+  } else {
+    if (moduleState && scope) await tx.query("update core.source_scopes set module_state = $5::jsonb where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [ws, key.source, key.account, key.scope, JSON.stringify(moduleState)]);
+    if (page.position !== undefined) await tx.query("update core.source_accounts set position = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, key.source, key.account, page.position]);
   }
   // A listen call cancelled while its page was written commits nothing (the vendor, never acked, delivers it again).
   if (guard.kind === "push" && guard.alive?.() === false) throw new Error("the listen call ended before its page committed");

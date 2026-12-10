@@ -3,7 +3,7 @@
 // on the meeting, and the owner's action items are filed once each. Code makes every matching and dedupe decision; Nora
 // supplies the calendar events and the extraction.
 import { createHash } from "node:crypto";
-import { canonicalJson, listDriveFiles, str, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
+import { canonicalJson, str, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
 import { type Action, type Extraction, hasUsableText, inline, keyedActions, stubExtraction, withoutKeys } from "./extraction.ts";
 import { actionLine, actionLines, comparableActionLine, noteActionLines, renderNote } from "./note.ts";
 import { meetDocKind, parseMeetDocTitle } from "./parse.ts";
@@ -173,35 +173,6 @@ async function scan(input: unknown, ctx: HostApi): Promise<Dict> {
   return { ...(files.length ? { files } : {}), work, ...(cut ? { next: last, more: "call meetings_scan again with after set to next" } : {}) };
 }
 
-const SCAN_LOOK_BACK_MS = 2 * 86_400_000;
-// What a scan lists for the agent to act on: not a review, which waits for the owner's answer on its own task.
-const ACTIONABLE = "(status in ('pending', 'matched', 'unmatched', 'failed') and next_at <= now())";
-
-/**
- * What a meeting scan has to do, in code: the Meet documents Drive lists as changed in the last two days that are not registered
- * at that modifiedTime yet (`files`), and the sources already registered that wait for matching or publishing (`work`). The scan
- * routine files a run only when either is not empty.
- */
-async function due(_input: unknown, ctx: HostApi): Promise<Dict> {
-  const listed = await listDriveFiles(ctx, "drive_list_meeting_documents", new Date(Date.now() - SCAN_LOOK_BACK_MS).toISOString(), 100);
-  const ids = listed.files.map((f) => f.id);
-  const { rows } = ids.length
-    ? await ctx.db.query("select file_id, max(at) as seen from (select file_id, coalesce(drive_modified_at, modified_at) as at from sources union all select file_id, read_at from files where read_at is not null) s where file_id = any($1) group by file_id", [ids])
-    : { rows: [] };
-  const seen = new Map(rows.map((r) => [String(r.file_id), r.seen instanceof Date ? r.seen.getTime() : Date.parse(String(r.seen))]));
-  const files = listed.files.filter((f) => {
-    const at = seen.get(f.id);
-    return at === undefined || f.modifiedTime === undefined || Date.parse(f.modifiedTime) > at;
-  });
-  const waiting = await ctx.db.query(`select count(*)::int as n from sources where ${ACTIONABLE}`);
-  return {
-    files: files.slice(0, WORK_PAGE).map((f) => ({ file_id: f.id, account: f.account ?? null, title: f.name ?? "", modified: f.modifiedTime ?? null })),
-    ...(files.length > WORK_PAGE ? { more: files.length - WORK_PAGE } : {}),
-    work: Number(waiting.rows[0]?.n ?? 0),
-    ...(listed.failed.length ? { accounts_failed: listed.failed } : {}),
-  };
-}
-
 // google_workspace refuses a page whose revision moved during its export: the read starts again.
 const MOVED = /document changed while it was being read/;
 // Drive's answers that no retry changes: a 404, a 403 that is not a rate or quota limit, a type that cannot be read.
@@ -259,7 +230,14 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
   const { cfg, name } = await owner(ctx);
   let doc: Awaited<ReturnType<typeof readDrive>>;
   try {
-    doc = await readDrive(ctx, a.file_id, a.account);
+    // The account that announced it may have lost access since: Drive's own answer for any other connected account stands.
+    doc = await readDrive(ctx, a.file_id, a.account).catch(async (err: unknown) => {
+      // Only a lost access switches accounts (a rate limit or a 5xx retries the same one). If the others fail transiently, that is the failure; if they lost it too, the first answer stands.
+      if (!a.account || !(err instanceof Refused) || !REFUSED_FOR_GOOD.test(err.message)) throw err;
+      return readDrive(ctx, a.file_id).catch((other: unknown) => {
+        throw other instanceof Refused && !REFUSED_FOR_GOOD.test(other.message) ? other : err;
+      });
+    });
   } catch (err) {
     // A file Drive refuses for good is remembered as of now: the scan stops listing it until Drive moves it again.
     if (err instanceof Refused && REFUSED_FOR_GOOD.test(err.message)) {
@@ -783,7 +761,6 @@ async function actions(input: unknown, ctx: HostApi): Promise<Dict> {
 
 export const meetingsTools = {
   meetings_scan: answering(scan),
-  meetings_due: answering(due),
   source_register_drive_document: answering(register),
   source_read: answering(read),
   meeting_match: answering(match),

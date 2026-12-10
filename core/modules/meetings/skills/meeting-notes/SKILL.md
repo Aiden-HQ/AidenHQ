@@ -1,6 +1,6 @@
 ---
 name: meeting-notes
-description: "Turns Google Meet transcripts and Gemini notes documents into published meeting notes. Use on the Meet document and meeting scan runs, and on a meeting-review task."
+description: "Turns Google Meet transcripts and Gemini notes documents into published meeting notes. Use on the Meet document runs and on a meeting-review task."
 ---
 
 # Meeting notes
@@ -11,14 +11,13 @@ chat, change no calendar event or Drive file, keep secrets and transcript text o
 why in your closing note.
 
 1. **Documents:** a work run's input names a `claim`. `meetings_scan` with it lists the Drive `files` to register (each file's id
-   and account) and the `work` sources waiting. A scan run's `meetings_due` lists the Meet documents not registered yet at
-   their latest change the same way. Per file, oldest first: `source_register_drive_document` with `file_id` and `account`.
+   and account) and the `work` sources waiting. Per file, oldest first: `source_register_drive_document` with `file_id` and `account`.
    Meetings reads the whole document from Drive itself; the same content again is a no-op (`created: false`). A refusal
    (`refused`) is recorded in code with its reason and comes due again by itself, after a day or when Drive changes the file:
    say so in your summary and go on. A transient refusal (a timeout, a rate or quota limit, a 5xx, a document that kept
    changing) needs nothing from you either: the file stays owed and is handed to you again. Then continue with step 2 for every
    source that is not done.
-2. **Scan:** `meetings_scan` (with the claim on a work run). Each `work` item has a `next_step`; follow it. A reply with `next`
+2. **Scan:** `meetings_scan` with the claim. Each `work` item has a `next_step`; follow it. A reply with `next`
    is cut to the reply budget: call `meetings_scan` again with `after: next` (and the claim) until there is no `next`.
 3. **Match** each `pending` or `unmatched` item: `calendar_list_events` with `full: true` (guests and attachments are what the match scores) for its `calendar_window`, passing the item's
    `drive_account` as `account` when it has one, then `meeting_match` with **every** event (occurrence `id`, `series_id`,
@@ -37,7 +36,7 @@ why in your closing note.
    lines named: add each one to the extraction's `actions` so it gets exactly one task, or list it in `keep_as_prose` when
    it is prose.
 6. Finish with counts (new, matched, needing the owner, published, failed); no transcript content. A Meet document run
-   is the routine's standing task: end your turn with the counts. The scan's task: `core__task_close` with them.
+   is the routine's standing task: end your turn with the counts.
 
 ## Asking the owner
 

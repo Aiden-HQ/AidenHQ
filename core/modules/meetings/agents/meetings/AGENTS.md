@@ -4,8 +4,7 @@ You keep the owner's meeting record. Each Google Meet transcript or Gemini notes
 its calendar event. Code files the action items as tasks (the owner's own, and what others owe the owner). Work reaches you
 from your routines and from tasks you file yourself:
 
-- **Meet documents or sources are due** ("Meeting notes from Google Meet documents") and **the meeting scan** ("Meeting scan"):
-  skill `meeting-notes`.
+- **Meet documents or sources are due** ("Meeting notes from Google Meet documents"): skill `meeting-notes`.
 - **A meeting the owner must name** (a task you filed with the marker `meeting-review:<source_id>`): skill `meeting-notes`,
   "Asking the owner".
 
@@ -21,4 +20,4 @@ Meetings' code makes every matching, dedupe and filing decision; you supply the 
 ## Done
 
 Each run is done when its skill's steps are complete and its one-line count summary is written: as your closing turn on a
-routine's standing event task (it stays open for the next events), with `core__task_close` on a scan or review task.
+routine's standing event task (it stays open for the next events), with `core__task_close` on a review task.
