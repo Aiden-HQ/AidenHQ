@@ -268,6 +268,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
     clearInterval(recheck);
     signal.removeEventListener("abort", cancel);
     proven(false);
+    endedAt = Date.now();
     // Whatever ended it, the socket itself is closed and its name free before anything else: a connection left open would go on
     // receiving (and splitting) Slack's events, and a replacement under the same name would be refused.
     over = true;
@@ -277,7 +278,6 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
     // Only after what was accepted is stored (it is routed by the app's row) is the app marked not receiving.
     await link.ended?.().catch(() => undefined);
     smooth = refresh && rejected === undefined;
-    endedAt = Date.now();
     if (signal.aborted || stop) return;
     // The listen ends, and the lease keeper starts it again; the call's end closes the socket it still holds.
     if (stuck) throw new Error("slack did not close the socket it asked to replace");
