@@ -529,15 +529,21 @@ test("a live update retries a module whose label its owner drops later in the sa
     ].join("\n");
   writeFileSync(join(dir, "aboard", "manifest.yaml"), manifest("aboard", null));
   writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", "shared"));
-  h = await world({ local: dir });
+  // A held kernel runs no background convergence pass, so this test is the one reader of the events it appends.
+  h = await hostWorld({
+    dirs: { official: root({}), local: dir },
+    reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false },
+  });
   const x = h;
   expect(await x.host.converge()).toEqual({ changed: [], retry: false });
   // The owner changes both live modules: zintake drops the label and aboard, which publishes first, claims it.
   writeFileSync(join(dir, "aboard", "manifest.yaml"), manifest("aboard", "shared"));
   writeFileSync(join(dir, "zintake", "manifest.yaml"), manifest("zintake", null));
-  const changed = (module: string) => x.tx((w) => append(w.tx, w.ws, { source: "settings", sourceId: `test:live:${module}`, kind: "module.changed", actor: { kind: "system" }, body: { module } }));
-  await changed("aboard");
-  await changed("zintake");
+  // One save appends both revisions in one transaction (`settings/revisions.ts`), so one pass sees both: aboard first,
+  // then zintake dropping the label it still holds when aboard is first refused.
+  await x.tx(async (w) => {
+    for (const module of ["aboard", "zintake"]) await append(w.tx, w.ws, { source: "settings", sourceId: `test:live:${module}`, kind: "module.changed", actor: { kind: "system" }, body: { module } });
+  });
   const r = await x.host.converge();
   expect([...r.changed].sort()).toEqual(["aboard", "zintake"]);
   expect(r.retry).toBe(false);
