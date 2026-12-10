@@ -291,7 +291,9 @@ type AuthorView = { display_name?: string; email?: string; me?: boolean };
 type ReplyView = { id: string; author?: AuthorView; content: string; action?: string; created_time?: string; modified_time?: string };
 type ThreadView = { id: string; author?: AuthorView; content: string; quoted_content?: { mime_type?: string; value: string }; anchor?: string; resolved: boolean; created_time?: string; modified_time?: string; replies: ReplyView[] };
 /** A thread's text blocks in the order they are delivered; a block too long for one reply continues at its next offset. */
-type CommentsPhase = "content" | "quoted" | "anchor" | "replies";
+const COMMENTS_PHASES = ["content", "quoted", "anchor", "replies"] as const;
+type CommentsPhase = (typeof COMMENTS_PHASES)[number];
+const isCommentsPhase = (value: string): value is CommentsPhase => COMMENTS_PHASES.some((phase) => phase === value);
 
 const authorView = (a: GoogleUser | undefined): AuthorView | undefined =>
   a ? { ...(a.displayName ? { display_name: a.displayName } : {}), ...(a.emailAddress ? { email: a.emailAddress } : {}), ...(a.me !== undefined ? { me: a.me } : {}) } : undefined;
@@ -321,8 +323,8 @@ function parseCommentsCursor(raw: string | undefined, owner: string): { size: nu
   if (from !== owner) throw new Refused(`this page_token continues account ${from || "unknown"}'s comments: pass account "${from}" with it`);
   const m = /^(\d+):([^:]*):([a-z]*):([^:]*):(\d+):(.*)$/s.exec(raw.slice(bar + 1));
   const size = Number(m?.[1]);
-  const phase = (m?.[3] ?? "") as CommentsPhase | "";
-  if (!m || size < 1 || size > 100 || !["", "content", "quoted", "anchor", "replies"].includes(phase)) throw new Refused("page_token is not one this read gave: pass back a reply's next_page_token");
+  const phase = m?.[3] ?? "";
+  if (!m || size < 1 || size > 100 || !(phase === "" || isCommentsPhase(phase))) throw new Refused("page_token is not one this read gave: pass back a reply's next_page_token");
   return { size, comment: m[2] ?? "", phase, reply: m[4] ?? "", offset: Number(m[5] ?? 0), token: (m[6] ?? "") || undefined };
 }
 
