@@ -26,15 +26,19 @@ type Delivered = { position: string; kind: string; body: unknown };
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string" && typeof v.kind === "string";
 
 type Pr = { repo: string; number: number; head: string; base: string | null; base_ref: string; draft: boolean; fork: boolean; author: string; association: string; own: boolean; open: boolean; merged: boolean };
+/** A head the module reviews by itself: a draft only when the entry reviews drafts, a fork only when it reviews forks automatically. */
+const autoReviews = (entry: Entry, p: { draft: boolean; fork: boolean }) => !(p.draft && !entry.drafts) && !(p.fork && entry.forks === "manual");
 // The GitHub source's event as it is logged: the repo is the event's `resource`, the login its `author`, and the PR's own facts are in
 // `data`; `author_kind` is owner (an owner, member or collaborator), agent (a PR our agents wrote) or outside. A PR is open for every
 // kind but `closed`. `agent` rests on a footer anyone can paste: only a same-repository PR (its author can push here) is own.
+/** The row facts a PR's author kind names, as `prOf` derives them: the inputs `authorKind` reads. */
+const authorFacts = (kind: unknown, fork: boolean): { association: string; own: boolean } => ({ association: kind === "owner" ? "MEMBER" : "", own: kind === "agent" && !fork });
 function prOf(body: unknown, kind: string): Pr | undefined {
   const d = isMap(body) && isMap(body.data) ? body.data : undefined;
   const repo = isMap(body) ? text(body.resource).toLowerCase() : "";
   if (!d || !repo || typeof d.number !== "number" || typeof d.head !== "string") return undefined;
   const closed = kind === "pull_request.closed";
-  return { repo, number: d.number, head: d.head, base: typeof d.base === "string" && /^[0-9a-f]{40}$/.test(d.base) ? d.base : null, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: isMap(body) ? text(body.author) : "", association: d.author_kind === "owner" ? "MEMBER" : "", own: d.author_kind === "agent" && d.fork !== true, open: !closed, merged: closed && d.merged === true };
+  return { repo, number: d.number, head: d.head, base: typeof d.base === "string" && /^[0-9a-f]{40}$/.test(d.base) ? d.base : null, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: isMap(body) ? text(body.author) : "", ...authorFacts(d.author_kind, d.fork === true), open: !closed, merged: closed && d.merged === true };
 }
 
 /** A PR's facts from its row: the inputs a head is classified by, without a live base commit. */
@@ -80,7 +84,7 @@ async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargete
   if (!updated.rowCount) return false;
   await retireObsolete(ctx, tx, entry, p, c.tier);
   // A draft or a manual fork is not reviewed by itself: what its tier retired is not started here either.
-  if (!(p.draft && !entry.drafts) && !(p.fork && entry.forks === "manual")) await restoreNamed(tx, entry, p, c.tier);
+  if (autoReviews(entry, p)) await restoreNamed(tx, entry, p, c.tier);
   return true;
 }
 
@@ -102,10 +106,10 @@ async function retireObsolete(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, tier: s
 }
 
 /**
- * The head's retired runs the new tier names again: a failed one gates again, and one the old tier stopped runs again
- * instead of staying stranded. A tier change and change back (a re-judged author, a retarget, a settings change) must never
- * leave a failed push review hidden behind the spent round. The exact attempt is restored, so a later `aiden review`
- * failure is not passed by an older automatic review of the same combo.
+ * The head's retired runs the new tier names again: a failed one gates again, and one the old tier stopped runs again instead of
+ * staying stranded. A tier change and change back (a re-judged author, a retarget, a settings change) must never leave a failed
+ * push review hidden behind the spent round. The exact attempt is restored, so a later `aiden review` failure is not passed by an
+ * older automatic review of the same combo.
  */
 async function restoreNamed(tx: Tx, entry: Entry | undefined, at: { repo: string; number: number; head: string }, tier: string): Promise<boolean> {
   const found = entry ? tierOf(entry, tier) : undefined;
@@ -229,10 +233,12 @@ const intentOf = (e: Delivered): string | null => (e.kind === "pull_request.open
  * The event path: the PR's row, a close's skipped runs, and the PR marked due for the work pass (`reviewDue`). One statement for
  * an ordinary event: the row before and after, the queued reviews of an older head skipped, and the due mark.
  */
-async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<{ retargeted: boolean }> {
+async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<{ retargeted: boolean; authorChanged: boolean }> {
   const p = prOf(e.body, e.kind);
+  // A re-judged author re-reads the tier at this head, so the head's old success must not stand until it does.
+  const authorChanged = e.kind === "pull_request.edited" && isMap(e.body) && isMap(e.body.data) && e.body.data.changed === "author";
   if (p && !entry && e.kind === "pull_request.closed") await closeRuns(tx, p);
-  if (!p || !entry) return { retargeted: false };
+  if (!p || !entry) return { retargeted: false, authorChanged: false };
   // A PR reopened at the head its close cut short gets those reviews again.
   if (e.kind === "pull_request.reopened") await tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, post_claimed_at = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status = 'skipped' and why in ('the PR was closed', 'the PR was merged')", [p.repo, p.number, p.head]);
   const closed = e.kind === "pull_request.closed" || !p.open;
@@ -271,7 +277,7 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
   );
   if (closed) await closeRuns(tx, p);
   // Only a retarget marked due gets a pending status: an overtaken head is never classified again, so it is left as it is.
-  return { retargeted: !closed && !overtaken && done.rows[0]?.retargeted === true };
+  return { retargeted: !closed && !overtaken && done.rows[0]?.retargeted === true, authorChanged: authorChanged && !closed && !overtaken };
 }
 
 /** The work pass for one due PR at its current head: the head's tier (GitHub's file list), superseded runs of older heads, and the reviews its moment asks for. */
@@ -283,7 +289,7 @@ async function reviewDue(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, d: { moment:
   // Only a new head supersedes: an edit or a draft toggle at the same head leaves its reviews running.
   if (d.moved) await supersede(tx, p, found?.cfg);
   // A draft, and a fork's PR until someone with write access asks, are classified but not reviewed.
-  if ((p.draft && !entry.drafts) || (p.fork && entry.forks === "manual")) return;
+  if (!autoReviews(entry, p)) return;
   if (!found) return;
   // A retarget keeps the reviews the PR had and adds only a mandatory opening review its new tier names that it never had (legacy).
   if (!d.moment) {
@@ -525,10 +531,12 @@ const asWork = (x: unknown): Effect[] =>
 
 /** The PR's rows, marked due for the work pass (which sets the head's status once it has done the PR's work). */
 async function onEvent(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<CallEffect[]> {
-  const { retargeted } = await queue(tx, entry, e, overtaken);
+  const { retargeted, authorChanged } = await queue(tx, entry, e, overtaken);
   const p = prOf(e.body, e.kind);
-  // A retarget clears the head's tier: its status says so at once, so an earlier success never lets a stricter base merge early.
-  return retargeted && p ? pendingStatus(entry, p, e.position, "code review is reading the risk tier for the new base") : [];
+  // A retarget or a re-judged author clears the head's tier: its status says so at once, so an earlier success never stands while the work pass reads the stricter tier.
+  if (!p) return [];
+  if (retargeted) return pendingStatus(entry, p, e.position, "code review is reading the risk tier for the new base");
+  return authorChanged ? pendingStatus(entry, p, e.position, "code review is reading the risk tier for the new author") : [];
 }
 
 /** Whether a later event of the batch moves the same PR to another head: the diff read for this one is then the later head's, and this head is never reviewed. */
@@ -550,20 +558,26 @@ async function onResync(tx: Tx, entry: Entry | undefined, e: Delivered): Promise
   const repo = text(b.resource).toLowerCase();
   const open = isMap(b.data) && Array.isArray(b.data.open) ? b.data.open.filter(isMap) : [];
   if (!entry || !open.length) return;
-  const rows = new Map((await tx.query("select number, head, open, draft, base_ref from prs where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
+  const rows = new Map((await tx.query("select number, head, open, draft, base_ref, author, association, own from prs where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
   for (const p of open) {
     if (typeof p.number !== "number" || typeof p.head !== "string") continue;
     const row = rows.get(p.number);
+    const facts = authorFacts(p.author_kind, p.fork === true);
+    const authorMoved = row !== undefined && (row.author !== text(p.author) || row.association !== facts.association || row.own !== facts.own);
+    const baseMoved = row !== undefined && row.base_ref !== text(p.base_ref);
     const kind = !row ? "pull_request.opened"
       : row.open !== true ? "pull_request.reopened"
       : row.head !== p.head ? "pull_request.synchronize"
       : row.draft === true && p.draft !== true ? "pull_request.ready_for_review"
       : row.draft !== true && p.draft === true ? "pull_request.converted_to_draft"
-      : row.base_ref !== text(p.base_ref) ? "pull_request.edited"
+      : baseMoved ? "pull_request.edited"
+      : authorMoved ? "pull_request.edited"
       : undefined;
     if (!kind) continue;
+    // An author-only change carries the same marker the feed's own event does; a head move or retarget still wins.
+    const data = kind === "pull_request.edited" && authorMoved && !baseMoved ? { ...p, changed: "author" } : p;
     // A resync may name a thousand PRs: its retargets' statuses follow from the work pass, within a reply's effects.
-    await onEvent(tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data: p } }, false);
+    await onEvent(tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data } }, false);
     // A PR never seen opened gets its title and description as its opening event would carry them (read by the work pass): the review reads them as the PR's intent.
     if (kind === "pull_request.opened") await tx.query("update due set intent = true where repo = $1 and number = $2", [repo, p.number]);
   }
@@ -592,13 +606,17 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
 }
 
 /** The mandatory opening reviews this open head's tier names that the PR never had: a settings change adds them, and nothing else would queue them before the next push. */
-async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: string; number: number; head: string }): Promise<void> {
-  if (!entry) return;
+async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: string; number: number; head: string }): Promise<boolean> {
+  if (!entry) return false;
   const r = (await tx.query("select head, open, draft, fork, author, association, own, tier, tier_head, tier_config from prs where repo = $1 and number = $2", [at.repo, at.number])).rows[0];
-  const found = r && r.open === true && r.head === at.head && r.tier_head === at.head && r.tier_config === tierStamp(entry, rowAuthorKind(r)) ? tierOf(entry, text(r.tier)) : undefined;
-  if (!found || (r?.draft === true && !entry.drafts) || (r?.fork === true && entry.forks === "manual")) return;
+  if (!r) return false;
+  const found = r.open === true && r.head === at.head && r.tier_head === at.head && r.tier_config === tierStamp(entry, rowAuthorKind(r)) ? tierOf(entry, text(r.tier)) : undefined;
+  if (!found || !autoReviews(entry, { draft: r.draft === true, fork: r.fork === true })) return false;
+  // A settings change that names a retired review again (a `by_tier` edit is not in the tier's stamp, so the tick does not reclassify).
+  const restored = await restoreNamed(tx, entry, at, text(r.tier));
   const pr = { ...at, base: null, base_ref: "", draft: false, fork: false, author: "", association: "", own: false, open: true, merged: false };
   await queueRuns(tx, pr, (await owed(tx, found.cfg, pr, "open")).filter((o) => o.combo.mandatory), "auto");
+  return restored;
 }
 
 const TICK = "code-review.tick";
@@ -615,7 +633,7 @@ async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; he
   const queued = async () => Number((await tx.query("select count(*)::int as n from runs where repo = $1 and number = $2 and status = 'queued'", [at.repo, at.number])).rows[0]?.n);
   const before = await queued();
   const expired = await expirePost(tx, at);
-  await queueOwedOpening(tx, entry, at);
+  const restored = await queueOwedOpening(tx, entry, at);
   const facts = await factsFor(tx, entry, at, at.head);
   const v = verdict(facts);
   const found = v.tier ? tierOf(entry, v.tier) : undefined;
@@ -642,7 +660,7 @@ async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; he
       if (again.length) await queueRuns(tx, at, again, `command:retry-${Number(t?.ever ?? 0)}`);
     }
   }
-  return expired > 0 || (await queued()) > before;
+  return restored || expired > 0 || (await queued()) > before;
 }
 
 /** Most effects one work pass returns (a subscriber reply holds 500; a heal adds up to 100 statuses). */
