@@ -1164,3 +1164,47 @@ test("an auto-deploy that fails and is restored is never silent: the app's agent
   await tick();
   expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([{ kind: "unhealthy" }]);
 }, 60_000);
+
+test("an agent's deploy that outlasts its call wakes its task once, when the waited deploy ends; a failed one ends the wait too", async () => {
+  const LOCAL = `sha256:${"d".repeat(64)}`;
+  let phase: "building" | "ready" | "failed" = "building";
+  const images: AppImages = {
+    state: async () => ({ state: phase }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
+    change: async () => ({ diff: "diff --git a/src/a.ts b/src/a.ts\n+x\n", truncated: false, subject: "Change" }),
+    async image(_app, sha, o) {
+      if (phase === "failed" && o?.retry === false) throw new BuildFailed("app dash's image didn't build: npm ci failed");
+      return phase === "ready" ? { image: LOCAL, sha: sha ?? branch.head } : { building: true, sha: sha ?? branch.head };
+    },
+  };
+  const a = await runWorld({ images, review: async () => ({ decision: "approve", reason: "read the change" }) });
+  const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'app-maintainer'", [a.ws]))[0]?.id);
+  const results: unknown[] = [];
+  const woken: string[] = [];
+  a.bodies.set(agent, async (at) => {
+    const ended = at.inputs.map((i) => i.body).filter((b): b is { kind: string; outcome: string } => typeof b === "object" && b !== null && "kind" in b && b.kind === "wait.ended" && "outcome" in b && typeof b.outcome === "string");
+    if (ended.length) return woken.push(...ended.map((b) => b.outcome)), {};
+    results.push(await at.tool("deploy", { connection: "apps", tool: "app_deploy_stateful", args: { name: "dash", sha: next } }));
+    return {};
+  });
+  let next = "a".repeat(40);
+  const task = await a.task(agent as never);
+  await a.settled(task);
+  expect(results[0]).toMatchObject({ kind: "ok", result: { building: true } });
+  expect(await a.q("select 1 from core.fact_waits where workspace_id = $1 and task_id = $2 and source = 'apps-platform' and ended_at is null", [a.ws, task])).toHaveLength(1);
+  // Built: the kernel files the waited deploy; its end wakes the task once, with the outcome.
+  phase = "ready";
+  await until("the task woken by the deploy's end", async () => (woken.length === 1 ? true : undefined), 30_000);
+  expect(woken).toHaveLength(1);
+  expect(woken[0]).toContain("deployed");
+  expect(await a.q("select 1 from core.fact_waits where workspace_id = $1 and ended_at is null", [a.ws])).toHaveLength(0);
+
+  // A build that fails ends the wait as well, at the point its incident is decided.
+  phase = "building";
+  next = "f".repeat(40);
+  const task2 = await a.task(agent as never);
+  await a.settled(task2);
+  phase = "failed";
+  await until("the task woken by the failed deploy's end", async () => (woken.length === 2 ? true : undefined), 30_000);
+  expect(woken).toHaveLength(2);
+  expect(woken[1]).toContain("did not run");
+}, 120_000);

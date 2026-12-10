@@ -450,6 +450,29 @@ async function unchanged(ctx: HostApi, name: string, image: string, settings: un
 // app's claim. An ask whose build outlasts its call is handed to the kernel (`apps.deploy_when_built`), which files it again
 // as `waited` once the build has ended; the tick re-arms handed asks after a kernel restart (pending.ts).
 export async function deploy(input: unknown, ctx: HostApi, o: { reviewed?: boolean } = {}): Promise<unknown> {
+  const out = await deployAsk(input, ctx, o);
+  // A waited ask is the deploy an agent's call handed to the kernel when its build outlasted the call: the wait that call armed ends
+  // with the ask's outcome, at the same point the incident decision above is made (`failed`, the claim's own failure). Busy and
+  // `building` asks go on and are filed again, so their wait stays.
+  if (isMap(input) && input.waited === true && typeof input.req === "string" && !(isMap(out) && (out.busy === true || out.building === true))) {
+    await endDeployWait(ctx, nameOf(input), input.req, out);
+  }
+  return out;
+}
+
+const deployWaitKey = (app: string, req: string) => `deploy:${app}:${req}`;
+const deploySummary = (app: string, out: unknown): string => {
+  if (!isMap(out)) return `the deploy of ${app} ended`;
+  if (out.ok === true) return `${app} deployed${typeof out.gen === "number" ? ` as generation ${out.gen}` : ""}`;
+  if (out.superseded === true) return `the deploy of ${app} was replaced by a newer one`;
+  return `the deploy of ${app} did not run: ${String(out.detail ?? "it failed").slice(0, 300)}`;
+};
+/** Ends the wait a deploy's hand-off armed (an ask the kernel gave up on ends it too: pending.ts). */
+export async function endDeployWait(ctx: HostApi, app: string, req: string, out: unknown): Promise<void> {
+  await ctx.host("waits.end", { key: deployWaitKey(app, req), outcome: typeof out === "string" ? out : deploySummary(app, out) }).catch((err: unknown) => console.error(`apps: ending the wait on the deploy of ${app} failed`, err));
+}
+
+async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }): Promise<unknown> {
   const name = nameOf(input);
   // The health tick's filing for a deploy a restart cut off: it is settled under the claim, and nothing new is deployed.
   if (isMap(input) && input.resume === true)
@@ -469,7 +492,7 @@ export async function deploy(input: unknown, ctx: HostApi, o: { reviewed?: boole
   } catch (err) {
     // A waited ask goes on: the next minute's tick files it again (a new attempt), until it runs or is given up.
     if (waited) await ctx.db.query("update pending_deploys set tries = tries + 1 where app = $1 and req = $2", [name, req]);
-    return { ok: false, app: name, detail: message(err) };
+    return { ok: false, app: name, detail: message(err), ...(waited ? { busy: true } : {}) };
   }
   // A stateful app's deploy by an agent is the reviewed one (`app_deploy_stateful`: the AI reviewer reads the change first, as legacy's
   // executor raised it). A waited ask is that deploy carried on after its build, the Board's owner is its own approval.
@@ -514,6 +537,10 @@ export async function deploy(input: unknown, ctx: HostApi, o: { reviewed?: boole
   const handOff = async (at: string) => {
     const { rows } = await ctx.db.query("update pending_deploys set handed = true, tries = tries + 1 where app = $1 and req = $2 returning tries", [name, req]);
     if (!rows[0]) return superseded;
+    // The calling task waits for the deploy, armed before the hand-off so its end can never come first; the waited ask ends it.
+    if (!waited && ctx.call.ref) {
+      await ctx.host("waits.arm", { key: deployWaitKey(name, req), label: `deploy of ${name} at ${at.slice(0, 12)}` }).catch((err: unknown) => console.error(`apps: arming the wait on the deploy of ${name} failed`, err));
+    }
     await ctx.host("apps.deploy_when_built", { name, sha: at, req, attempt: num(rows[0].tries), ...(shorter ? { grace_sec: shorter } : {}) });
     return { ok: true, app: name, building: true, sha: at, detail: `the image of ${at.slice(0, 12)} is still building: it deploys by itself once built (app_status shows the deploy; a build that fails raises an incident)` };
   };
