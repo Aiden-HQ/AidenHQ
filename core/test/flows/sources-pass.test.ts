@@ -286,6 +286,21 @@ test("a scope the vendor created after activation owes from its creation, announ
     const [early] = await s.w.q("select body->>'recovered' as recovered, body->>'day0' as day0 from events.log where source = 'test' and body->>'id' like '%early%'");
     expect(early).toEqual({ recovered: "true", day0: null });
   }), 30_000);
+test("an all-history scope still owes a scope the vendor created after activation", () =>
+  run({ historyDays: "all" }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const activation = new Date((await s.scope()).live_since).getTime();
+    s.w.clock.offsetMs += 2 * HOUR;
+    const created = activation + HOUR;
+    v.add("c2", "early", created + MIN);
+    v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "c2", retire: "keep", requiredBy: ["intake"], created: new Date(created).toISOString() }];
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect(new Date((await s.scope("c2")).owed_from).getTime()).toBe(created);
+    await until("c2's walk read its debt", async () => ((await s.scope("c2")).state === "live" && (await s.scope("c2")).owed_from === null && (await s.scope("c2")).resync === null) || (await s.nextPass(), false));
+    const [early] = await s.w.q("select body->>'recovered' as recovered, body->>'day0' as day0 from events.log where source = 'test' and body->>'id' like '%early%'");
+    expect(early).toEqual({ recovered: "true", day0: null });
+  }), 30_000);
 test("only the unlistable range is exposed", () =>
   run({}, async (s, v) => {
     await s.connect();

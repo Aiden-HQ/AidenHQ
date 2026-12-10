@@ -875,8 +875,9 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
       // Day 0: a first connect owes its history window, read back announcing. A scope new on a live account owes from when the
       // vendor created it, if that was after activation (a DM opened during a gap); one merely kept starts at now.
       const created = d.created ? new Date(d.created) : null;
-      // An all-history scope takes the silent baseline path, never a Day-0 owed walk: its first read is history, not news.
-      const owed = historyDays === "all" ? undefined : o.first && activation && historyDays > 0 ? new Date(activation.getTime() - historyDays * DAY) : !s && created && activation && created > activation ? created : undefined;
+      // An all-history scope skips the Day-0 owed walk, but a scope the vendor created after activation still owes from
+      // its creation: those rows are news, not the silent baseline before activation.
+      const owed = historyDays !== "all" && o.first && activation && historyDays > 0 ? new Date(activation.getTime() - historyDays * DAY) : !s && created && activation && created > activation ? created : undefined;
       await transition(tx, ws, key, s, { kind: "declared", retire: d.retire, historyDays, everyMs: d.everyMs ?? src.decl.everyMs, ...(owed ? { owe: owed } : {}) }, { decl: src.decl, now });
     }
     // A stale listing applies what it declares and retires nothing.
