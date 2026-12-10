@@ -121,7 +121,7 @@ const RECEIVER = { to: "*", entry: BOT_ENTRY };
 // What classification reads of the instance: the owner's DM, the bot messages may be addressed to, and the workspace's bots
 // from the ingested directory. A message's mentions are looked up in the directory when `observe` sees its text (once per
 // user), not the whole directory up front.
-export function routeFor(read: Env["read"], team: string, o: Paired): Route {
+export function routeFor(read: Env["read"], team: string, o: Paired, home = true): Route {
   const bots = new Set<string>();
   const checked = new Set<string>();
   const observe = async (text: string) => {
@@ -133,7 +133,9 @@ export function routeFor(read: Env["read"], team: string, o: Paired): Route {
   // Every bot of ours by user id: the instance's, and each agent's own app (its entry names the app).
   const own = Object.fromEntries((o.apps ?? []).map((a) => [a.bot_user, { to: a.agent, entry: `${APP_ENTRY}${a.app_id}` }]));
   const named = { ...(o.bot ? { [o.bot]: RECEIVER } : {}), ...own };
-  return { receiver: RECEIVER, ...(Object.keys(named).length ? { bots: named } : {}), ...(o.peers ? { peers: o.peers } : {}), isBot: (u) => (bots.has(u) ? true : undefined), observe, ...(o.channel ? { ownerChannel: o.channel } : {}) };
+  // A workspace without the bot has nothing to address: only the team's own directory of bots is read there.
+  if (!home) return { team, isBot: (u) => (bots.has(u) ? true : undefined), observe };
+  return { team, receiver: RECEIVER, ...(Object.keys(named).length ? { bots: named } : {}), ...(o.peers ? { peers: o.peers } : {}), isBot: (u) => (bots.has(u) ? true : undefined), observe, ...(o.channel ? { ownerChannel: o.channel } : {}) };
 }
 
 // A conversation the owner is in that Intake needs to see (a DM or group DM) stays on with bulk ingest off.
@@ -206,9 +208,9 @@ const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is
 async function who(env: Env): Promise<{ team: Team; extra: Extra | undefined; owner: string | undefined; route: Route | undefined }> {
   const [me, home, paired] = await Promise.all([env.identity(), env.home(), env.owner()]);
   const team = { team: me.team, domain: me.domain };
-  // A workspace without the bot is polled only: namespaced events, DMs and mentions, classified by the signed-in user.
-  if (home !== me.team) return { team, extra: { team: me.team, domain: me.domain, owner: me.user }, owner: me.user, route: undefined };
-  // The bot's workspace is the live feed's: its owner is the paired one, as the webhook attests them.
+  // A workspace without the bot is polled only; its conversations are named by team. Its owner is the signed-in user, who is the
+  // owner wherever nothing is paired; in the bot's workspace the paired owner stands, as the webhook attests them.
+  if (home !== me.team) return { team, extra: { team: me.team, domain: me.domain }, owner: me.user, route: routeFor(env.read, me.team, {}, false) };
   return { team, extra: undefined, owner: paired.user, route: routeFor(env.read, me.team, paired) };
 }
 
@@ -251,7 +253,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     // A pairing code in a possible DM is never an event.
     const keep = !w.tombstone && !(type !== "public" && type !== "private" && carriesCode(m));
     if (keep) await route?.observe?.(str(m.text) ?? "");
-    const e = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, extra }), channel, ts) : null;
+    const e = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, extra }), channel, ts) : null;
     items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e ? { events: [e] } : {}) });
   };
   const readThread = async (ts: string) => {

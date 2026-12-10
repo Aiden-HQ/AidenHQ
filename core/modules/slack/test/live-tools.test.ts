@@ -33,7 +33,7 @@ async function world(): Promise<HostWorld> {
 const tool = (x: HostWorld, name: string, input: unknown, ref?: unknown) =>
   x.host.workers.invoke("slack", `tool:slack_live.${name}`, input, 20_000, { bound: { connection: "slack_live", account: "default" }, ...(ref ? { ref: ref as never } : {}) });
 
-test("slack_owner lists each connected workspace with the owner's user there and the prefix its live event ids carry", async () => {
+test("slack_owner lists each connected workspace with the owner's user there and the prefix its event ids carry", async () => {
   h = await world();
   const sql = (q: string, p: unknown[] = []) => h!.db.owner.pool.query(q, p);
   // Nothing signed in and no bot: no owner and no workspace.
@@ -45,8 +45,8 @@ test("slack_owner lists each connected workspace with the owner's user there and
   expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOWNER", workspaces: [{ team_id: "T1", user_id: "UOWNER", prefix: "T1:" }, { team_id: "T2", user_id: "UOTHER", prefix: "T2:" }] } });
   // With the bot in T1, that workspace's ids carry no prefix.
   h.vault.put("secrets/slack/slack_live_bot_token", "xoxb-bot-token");
-  expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOWNER", workspaces: [{ team_id: "T1", user_id: "UOWNER", prefix: "" }, { team_id: "T2", user_id: "UOTHER", prefix: "T2:" }] } });
+  expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOWNER", workspaces: [{ team_id: "T1", user_id: "UOWNER", prefix: "T1:" }, { team_id: "T2", user_id: "UOTHER", prefix: "T2:" }] } });
   // Signed in only to another workspace: the bot's own workspace has no owner id there, never that other workspace's.
   await sql("delete from mod_slack.teams where account = 'a-home'");
-  expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOTHER", workspaces: [{ team_id: "T1", user_id: null, prefix: "" }, { team_id: "T2", user_id: "UOTHER", prefix: "T2:" }] } });
+  expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOTHER", workspaces: [{ team_id: "T1", user_id: null, prefix: "T1:" }, { team_id: "T2", user_id: "UOTHER", prefix: "T2:" }] } });
 });

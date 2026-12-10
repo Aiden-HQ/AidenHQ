@@ -105,5 +105,5 @@ test("a signed button press becomes one slack.action event", async () => {
   const log = JSON.stringify(await h.q("select * from events.log where source = 'slack'"));
   for (const u of RESPONSE_URLS) expect(log).not.toContain(u);
   expect(log).not.toContain("response_url");
-  expect(await responses()).toEqual(["123.456.abc https://hooks.slack.com/commands/T1/1/secret", "789.012.def https://hooks.slack.com/actions/T1/2/secret"]);
+  expect(await responses()).toEqual(["789.012.def https://hooks.slack.com/actions/T1/2/secret"]);
 }, 30_000);

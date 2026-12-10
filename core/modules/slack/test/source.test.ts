@@ -122,15 +122,18 @@ test("same input, same rows and events as legacy", async () => {
   }
   const events = new Map<string, SourceEvent>();
   for (const i of news(all)) for (const e of i.events ?? []) events.set(e.id, e);
-  const legacyEvents = new Map(arr(LEGACY.events).map((e) => [String(e.id), e]));
-  // The tape's workspace has the bot, so ids are the live feed's (no team prefix).
+  // Legacy named a message `channel:ts`; an event's identity is now the Slack team, channel and ts, and an edited message is its own
+  // revision (`:edit:<edited.ts>`), so the legacy ids map onto those and nothing else differs.
+  const EDITED: Record<string, string> = { "D1:1701000100.000100": ":edit:1701000120.000000" };
+  const canonical = (id: string) => `T1:${id}${EDITED[id] ?? ""}`;
+  const legacyEvents = new Map(arr(LEGACY.events).map((e) => [canonical(String(e.id)), { ...e, id: canonical(String(e.id)) }]));
   expect([...events.keys()].sort()).toEqual([...legacyEvents.keys()].sort());
   for (const [id, want] of legacyEvents) expect<unknown>(events.get(id)).toEqual(want);
 });
 
 test("live copy and gap copy of one message are one event", async () => {
   const env = homeEnv(tapeEnv());
-  const gap = (await walk(env, "D1")).items.flatMap((i) => i.events ?? []).filter((e) => e.id === "D1:1701000300.000100");
+  const gap = (await walk(env, "D1")).items.flatMap((i) => i.events ?? []).filter((e) => e.id === "T1:D1:1701000300.000100");
   const live = await webhook(pushOf(), { type: "events_api", payload: envelope("events_api_dm") });
   if (!("items" in live)) throw new Error("the live copy was refused");
   const liveEvents = live.items.flatMap((i) => i.events ?? []);
@@ -262,7 +265,8 @@ test("pushed messages: edits update the row, deletes are tombstones, a pairing c
   const del = await webhook(pushOf(), socketEnvelope("events_api_delete"));
   if (!("items" in edit) || !("items" in del)) throw new Error("refused");
   expect(edit.items[0]).toMatchObject({ at: ISO(1701000500000), table: "message", row: { channel_id: "C1", ts: "1701000400.000100", text: "edited text", edited_at: "2023-11-26T12:08:20.000Z" } });
-  expect(edit.items[0]?.events).toBeUndefined();
+  // An edit is a revision of its own: its event carries the edit's time.
+  expect(edit.items[0]?.events?.map((e) => e.id)).toEqual(["T1:C1:1701000400.000100:edit:1701000500.000000"]);
   expect(del.items[0]).toMatchObject({ at: ISO(NOW), table: "message", tombstone: true, row: { deleted: true, text: null } });
   const code = { ...envelope("events_api_dm"), event: { type: "message", channel: "D1", channel_type: "im", user: "UOWNER", ts: "1701000800.000100", text: "A".repeat(22) } };
   // The code is held for the pairing, never stored as a message or forwarded as text.
@@ -270,15 +274,16 @@ test("pushed messages: edits update the row, deletes are tombstones, a pairing c
   expect(held).toMatchObject({ account: "default", items: [{ events: [{ kind: "slack.pair" }] }] });
   expect(JSON.stringify(held)).not.toContain("A".repeat(22));
   const pin = await webhook(pushOf(), socketEnvelope("events_api_pin"));
-  expect("items" in pin && pin.items[0]?.events?.[0]).toMatchObject({ id: "C1:1701000400.000100:reaction_added:1701000600.000200", kind: "reaction_added", author: "UOWNER" });
+  expect("items" in pin && pin.items[0]?.events?.[0]).toMatchObject({ id: "T1:C1:1701000400.000100:reaction_added:1701000600.000200", kind: "reaction_added", author: "UOWNER" });
 });
 
-test("an extra workspace posts only DMs and mentions, namespaced", async () => {
+test("an extra workspace maps its messages as the bot workspace does, its conversations named by team, the signed-in owner attested", async () => {
   const items = (await walk(tapeEnv(), "C1")).items.concat((await walk(tapeEnv(), "D1")).items);
   const events = items.flatMap((i) => i.events ?? []);
-  expect(events.map((e) => e.id).sort()).toEqual(["T1:C1:1701000400.000100", "T1:D1:1701000100.000100", "T1:D1:1701000200.000100", "T1:D1:1701000300.000100", "T1:D1:1701000350.000100"]);
-  expect(events.every((e) => e.data?.catch_up === true && e.from_owner === undefined)).toBe(true);
-  expect(events.find((e) => e.id === "T1:D1:1701000200.000100")?.data).toMatchObject({ from_owner: true, team: "T1" });
+  expect(events.map((e) => e.id).sort()).toEqual(["T1:C1:1701000060.000100", "T1:C1:1701000400.000100", "T1:D1:1701000100.000100:edit:1701000120.000000", "T1:D1:1701000200.000100", "T1:D1:1701000300.000100", "T1:D1:1701000350.000100"]);
+  expect(events.every((e) => e.resource?.startsWith("T1:") && e.data?.team === "T1" && e.to_agent === undefined)).toBe(true);
+  expect(events.find((e) => e.id === "T1:D1:1701000200.000100")).toMatchObject({ from_owner: true });
+  expect(events.filter((e) => e.data?.catch_up === true).map((e) => e.id).sort()).toEqual(["T1:C1:1701000400.000100", "T1:D1:1701000100.000100:edit:1701000120.000000", "T1:D1:1701000200.000100", "T1:D1:1701000300.000100", "T1:D1:1701000350.000100"]);
 });
 
 test("the weekly scope tombstones what Slack no longer returns, and only after reading the whole week", async () => {
@@ -687,7 +692,7 @@ test("a DM to an agent's own app is that agent's, with the app's entry, attested
   expect(r.account).toBe("default");
   expect(r.items).toHaveLength(1);
   expect(r.items[0]).not.toHaveProperty("table");
-  expect(r.items[0]?.events?.[0]).toMatchObject({ id: "D5:1701000900.000100", kind: "message", to_agent: "ada", entry: "slack:app:A2APP", from_owner: true });
+  expect(r.items[0]?.events?.[0]).toMatchObject({ id: "T1:D5:1701000900.000100", kind: "message", to_agent: "ada", entry: "slack:app:A2APP", from_owner: true });
 });
 
 test("another bot's authorization, another workspace, a pairing code or an unproven app delivers nothing", async () => {
@@ -706,7 +711,7 @@ test("the instance's own stream sees an owner DM with an agent's bot as that age
   const dm = { team_id: "T1", type: "event_callback", authorizations: [{ is_bot: false, user_id: "UOWNER" }], event: { type: "message", channel: "D5", channel_type: "im", user: "UOWNER", ts: "1701000900.000100", text: "look at the invoice" } };
   const r = await webhook(pushOf({ owner }), { type: "events_api", payload: dm });
   if (!("items" in r)) throw new Error("not a delivery");
-  expect(r.items[0]?.events?.[0]).toMatchObject({ id: "D5:1701000900.000100", to_agent: "ada", entry: "slack:app:A2APP" });
+  expect(r.items[0]?.events?.[0]).toMatchObject({ id: "T1:D5:1701000900.000100", to_agent: "ada", entry: "slack:app:A2APP" });
 });
 
 // The event's resource, thread root and permalink are what the router keys a conversation by and what a chat links back to.

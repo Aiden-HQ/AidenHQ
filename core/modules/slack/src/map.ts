@@ -98,7 +98,7 @@ export const APP_ENTRY = "slack:app:";
 
 export type Target = { to: string; entry: string };
 // What classification reads of the instance: the owner's command DM, and the bots of ours a message may be addressed to.
-export type Route = { ownerChannel?: string; receiver?: Target; bots?: Record<string, Target>; peers?: Map<string, string>; isBot?: (user: string) => boolean | undefined; observe?: (text: string) => Promise<void> };
+export type Route = { team?: string; ownerChannel?: string; receiver?: Target; bots?: Record<string, Target>; peers?: Map<string, string>; isBot?: (user: string) => boolean | undefined; observe?: (text: string) => Promise<void> };
 
 const KINDS = new Set(["message", "app_mention"]);
 // The owner's task emoji: reacting with it hands a message to Intake.
@@ -135,7 +135,7 @@ function addressedTo(ev: Obj, channel: string, text: string, dm: boolean, auths:
 }
 
 // The owner's task emoji added or removed on a message; anyone else's reaction or another emoji is no event.
-function reactionEvent(ev: Obj | undefined, owner?: string): SourceEvent | null | undefined {
+function reactionEvent(ev: Obj | undefined, owner?: string, team?: string): SourceEvent | null | undefined {
   const kind = str(ev?.type);
   if (kind !== "reaction_added" && kind !== "reaction_removed") return undefined;
   const item = isObj(ev?.item) ? ev.item : undefined;
@@ -143,7 +143,18 @@ function reactionEvent(ev: Obj | undefined, owner?: string): SourceEvent | null 
   const ts = str(item?.ts);
   const at = str(ev?.event_ts);
   if (!owner || str(ev?.user) !== owner || str(ev?.reaction) !== TASK_EMOJI || str(item?.type) !== "message" || !channel || !ts || !at) return null;
-  return { connection: "slack", resource: channel, id: `${channel}:${ts}:${kind}:${at}`, kind, author: owner, text: `:${TASK_EMOJI}: ${kind === "reaction_added" ? "added to" : "removed from"} the message ${ts}`, bot: false, url: permalink(channel, ts) };
+  return { connection: "slack", resource: channel, id: `${eventId(team, channel, ts)}:${kind}:${at}`, kind, author: owner, text: `:${TASK_EMOJI}: ${kind === "reaction_added" ? "added to" : "removed from"} the message ${ts}`, bot: false, url: permalink(channel, ts) };
+}
+
+// The canonical identity of a message event: the Slack team is the namespace, then channel and ts, and an edit adds its own revision
+// (`:edit:<edited.ts>`), so every transition is its own key and a live copy and a polled one are the same event whichever account
+// delivered it. A planner finds the message in it by `messageOf`.
+export const eventId = (team: string | undefined, channel: string, ts: string, edited?: string): string => `${team ? `${team}:` : ""}${channel}:${ts}${edited ? `:edit:${edited}` : ""}`;
+const MESSAGE_AT = /([CGD][A-Z0-9]+):(\d{1,12}\.\d{1,8})/;
+/** The channel and ts of the message an event id names, wherever the team and an edit revision sit around them. */
+export function messageOf(id: string): { channel: string; ts: string } | undefined {
+  const m = MESSAGE_AT.exec(id);
+  return m?.[1] && m[2] ? { channel: m[1], ts: m[2] } : undefined;
 }
 
 // An envelope as a routine's event: messages and mentions with text, bot posts flagged `bot`, system subtypes dropped.
@@ -151,9 +162,12 @@ function reactionEvent(ev: Obj | undefined, owner?: string): SourceEvent | null 
 // sync, is one event. `from_owner` is decided in code from the author alone (the paired owner, no bot marker, a plain
 // message).
 export function toSourceEvent(body: unknown, owner?: string, route?: Route): SourceEvent | null {
-  const ev = isObj(body) && isObj(body.event) ? body.event : undefined;
-  const reaction = reactionEvent(ev, owner);
+  const outer = isObj(body) && isObj(body.event) ? body.event : undefined;
+  const team = (isObj(body) ? str(body.team_id) : undefined) ?? route?.team;
+  const reaction = reactionEvent(outer, owner, team);
   if (reaction !== undefined) return reaction;
+  // An edit is a message revision of its own: its new text lives under `message`, the place under the outer event.
+  const ev = outer?.subtype === "message_changed" && isObj(outer.message) ? { ...outer.message, type: "message", channel: outer.channel, channel_type: outer.channel_type } : outer;
   const kind = str(ev?.type);
   const channel = str(ev?.channel);
   const ts = str(ev?.ts);
@@ -161,6 +175,7 @@ export function toSourceEvent(body: unknown, owner?: string, route?: Route): Sou
   if (!ev || !kind || !KINDS.has(kind) || !channel || !ts || !text) return null;
   const subtype = str(ev.subtype);
   if (subtype && SYSTEM_SUBTYPES.has(subtype)) return null;
+  const edit = tsDate(isObj(ev.edited) ? ev.edited.ts : undefined) ? str(isObj(ev.edited) ? ev.edited.ts : undefined) : undefined;
   const dm = ["im", "mpim"].includes(str(ev.channel_type) ?? "");
   const auths = isObj(body) ? objs(body.authorizations) : [];
   const target = addressedTo(ev, channel, text, str(ev.channel_type) === "im", auths, route);
@@ -180,25 +195,23 @@ export function toSourceEvent(body: unknown, owner?: string, route?: Route): Sou
     !target && !dm && !bot && HUMAN.test(str(ev.user) ?? "") && author !== owner && (!subtype || OWN_SUBTYPES.has(subtype)) && !namedOwner && !ownerThread && named.some((u) => u !== owner && !route?.bots?.[u] && route?.isBot?.(u) === true);
   const data: Record<string, Json> = { ...(catchUp ? { catch_up: true } : {}), ...(otherBot ? { other_bot: true } : {}) };
   return {
-    connection: "slack", resource: channel, id: `${channel}:${ts}`, kind: target ? "message" : kind, ...(author ? { author } : {}), text: text.slice(0, 2000), bot, url: permalink(channel, ts), ...(thread ? { thread } : {}), from_owner: fromOwner,
+    connection: "slack", resource: channel, id: eventId(team, channel, ts, edit), kind: target ? "message" : kind, ...(author ? { author } : {}), text: text.slice(0, 2000), bot, url: permalink(channel, ts), ...(thread ? { thread } : {}), from_owner: fromOwner,
     ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true } : {}), ...(Object.keys(data).length ? { data } : {}),
   };
 }
 
-// A workspace without the live feed: its gap sync is the only reader. Its events are namespaced by team, and only what
-// needs the owner is posted (a DM, a group DM, a mention of them: `data.catch_up`).
-export type Extra = { team: string; domain: string; name?: string; owner?: string };
+// A workspace without the bot: its polls are the only reader and its conversations are named by team (`resource` `<team>:<channel>`,
+// `data.team`), so one open conversation never mixes two workspaces. Its messages map exactly as the bot workspace's.
+export type Extra = { team: string; domain: string; name?: string };
 
-// A message as an event: the bot workspace's as the live feed makes it (same id, so a gap copy and a live copy are one);
-// an extra workspace's namespaced, DM-or-mention only, never addressed to a bot, never top-level `from_owner`.
-export function messageEvent(m: Obj, channel: string, type: string | undefined, name: string | undefined, o: { ownerId?: string | undefined; route?: Route | undefined; extra?: Extra | undefined }): SourceEvent | null {
+// A message as an event: one mapping for the live feed and every poll, so a gap copy and a live copy are one event (same id).
+export function messageEvent(m: Obj, channel: string, type: string | undefined, name: string | undefined, o: { ownerId?: string | undefined; route?: Route | undefined; team: Team; extra?: Extra | undefined }): SourceEvent | null {
   const x = o.extra;
-  const e = toSourceEvent({ event: { ...m, type: "message", channel, channel_type: type }, authorizations: [{ is_bot: false }] }, x ? x.owner : o.ownerId, x ? undefined : o.route);
-  if (!e || !x) return e;
-  if (!e.data?.catch_up) return null;
-  const { from_owner: owner, ...rest } = e;
+  const e = toSourceEvent({ event: { ...m, type: "message", channel, channel_type: type }, authorizations: [{ is_bot: false }], team_id: o.team.team }, o.ownerId, o.route);
+  if (!e) return null;
   const named = name && (type === "public" || type === "private") ? { resource_name: `#${name.slice(0, 80)}` } : {};
-  return { ...rest, id: `${x.team}:${e.id}`, resource: `${x.team}:${channel}`, url: permalink(channel, String(m.ts), x.domain), data: { catch_up: true, team: x.team, ...(owner ? { from_owner: true } : {}), ...(x.name ? { workspace: x.name } : {}), ...named } };
+  const data = { ...e.data, ...(x ? { team: x.team, ...(x.name ? { workspace: x.name } : {}) } : {}), ...named };
+  return { ...e, ...(x ? { resource: `${x.team}:${channel}`, url: permalink(channel, String(m.ts), x.domain) } : {}), ...(Object.keys(data).length ? { data } : {}) };
 }
 
 export const jsonOf = asJson;

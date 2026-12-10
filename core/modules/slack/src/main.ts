@@ -4,7 +4,7 @@ import { argsOf, Refused, str } from "./args.ts";
 import page from "./page.html" with { type: "text" };
 import { appApi, bot, ownerOf, sourceOp } from "./live.ts";
 import legacyImport from "./legacy-import.ts";
-import { APP_ENTRY, BOT_ENTRY } from "./map.ts";
+import { APP_ENTRY, BOT_ENTRY, messageOf } from "./map.ts";
 import { wantedAgents } from "./agents.ts";
 import { listen } from "./socket.ts";
 import { handle } from "./owner.ts";
@@ -57,12 +57,10 @@ export function slackPost(input: unknown, username?: string): PlanResult {
 
 const REACTION = /^[a-z0-9_+'-]{1,50}$/;
 const TS = /^\d{1,12}\.\d{1,8}$/;
-// The summons' acknowledgement (the router's call: `message` is the event id `<channel>:<ts>`, a workspace-namespaced id
-// carries the team in front): the bot reacts on the message. An emoji already there is as good as added (the write's
+// The summons' acknowledgement (the router's call: `message` is the event id, which names the team, channel and ts of the message and, for an edit, its revision): the bot reacts on the message. An emoji already there is as good as added (the write's
 // `delivered` pattern reads Slack's `already_reacted` as done).
 function reactionOf(a: Record<string, unknown>): { channel: string; timestamp: string; name: string } {
-  const parts = (str(a, "message") ?? "").split(":");
-  const [channel, timestamp] = [parts.at(-2) ?? "", parts.at(-1) ?? ""];
+  const { channel = "", ts: timestamp = "" } = messageOf(str(a, "message") ?? "") ?? {};
   const name = (str(a, "emoji") ?? "eyes").replace(/^:|:$/g, "");
   if (!/^[CGD][A-Z0-9]+$/.test(channel)) throw new Refused("message is a message id, <channel>:<ts>");
   if (!TS.test(timestamp)) throw new Refused("message is a message id, <channel>:<ts>");
@@ -78,8 +76,7 @@ function addReaction(input: unknown): PlanResult {
 // and the message; the agent gives only the words, signed by the kernel.
 function summonReply(input: unknown, username?: string): PlanResult {
   const a = argsOf(input);
-  const parts = (str(a, "message") ?? "").split(":");
-  const [channel, ts] = [parts.at(-2) ?? "", parts.at(-1) ?? ""];
+  const { channel = "", ts = "" } = messageOf(str(a, "message") ?? "") ?? {};
   if (!/^[CGD][A-Z0-9]+$/.test(channel) || !TS.test(ts)) throw new Refused("message is a message id, <channel>:<ts>");
   const conversation = (str(a, "conversation") ?? "").split("|");
   if ((conversation[2] ?? "").split(":").at(-1) !== channel) throw new Refused("that message is not in the conversation");
@@ -126,7 +123,7 @@ async function appArgs(input: unknown, ctx: HostApi) {
     const row = entry.startsWith(APP_ENTRY) ? (await ctx.db.query("select agent from agent_apps where app_id = $1 and state = 'connected'", [entry.slice(APP_ENTRY.length)])).rows[0] : undefined;
     agent = typeof row?.agent === "string" ? row.agent : undefined;
     if (!agent) return refuse("that conversation did not come in through an agent's own Slack app");
-    if ((conversation.split("|")[2] ?? "").split(":").at(-1) !== (str(args, "message") ?? "").split(":").at(-2)) return refuse("that message is not in the conversation");
+    if ((conversation.split("|")[2] ?? "").split(":").at(-1) !== messageOf(str(args, "message") ?? "")?.channel) return refuse("that message is not in the conversation");
   } else if (i.tool === "summon_reply") {
     // The kernel's summoned reply for a conversation that came in through an agent's own app: that app answers, and only for its
     // own agent's task.
@@ -224,7 +221,7 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
 }
 
 // The owner's Slack user id (the account paired with the bot, else the one signed in to the bot's workspace; null until either) and each
-// connected workspace with the owner's user id there and the prefix its live event ids carry (none for the bot's workspace).
+// connected workspace with the owner's user id there and the prefix its event ids carry (`<team id>:` for every workspace).
 async function slackOwner(_input: unknown, ctx: HostApi) {
   const home = await bot(ctx);
   // Only the accounts still connected: a sign-out leaves its learned team behind.
@@ -235,7 +232,7 @@ async function slackOwner(_input: unknown, ctx: HostApi) {
   const homeUser = (await ownerOf(ctx)).user ?? (home ? signedIn.get(home) : undefined) ?? null;
   const user = homeUser ?? [...signedIn.values()].find((u) => u !== null) ?? null;
   if (home && !signedIn.has(home)) signedIn.set(home, null);
-  const workspaces = [...signedIn].sort(([a], [b]) => a.localeCompare(b)).map(([team, id]) => ({ team_id: team, user_id: team === home ? homeUser : id, prefix: team === home ? "" : `${team}:` }));
+  const workspaces = [...signedIn].sort(([a], [b]) => a.localeCompare(b)).map(([team, id]) => ({ team_id: team, user_id: team === home ? homeUser : id, prefix: `${team}:` }));
   return { user_id: user, workspaces };
 }
 
@@ -348,7 +345,7 @@ const TOOLS = {
     },
   },
   slack_live: {
-    slack_owner: { description: "The owner's Slack user id (U...): whose Slack words are the owner's. The account paired with the bot, else the one signed in to Slack; null until either is done on the board. `workspaces`: each connected workspace's `team_id`, the owner's `user_id` there, and the `prefix` its live event ids carry (empty for the bot's workspace, `<team id>:` for any other).", input_schema: { type: "object", properties: {} } },
+    slack_owner: { description: "The owner's Slack user id (U...): whose Slack words are the owner's. The account paired with the bot, else the one signed in to Slack; null until either is done on the board. `workspaces`: each connected workspace's `team_id`, the owner's `user_id` there, and the `prefix` its live event ids carry (`<team id>:`, in every workspace).", input_schema: { type: "object", properties: {} } },
     pair_link: { description: "The link that opens the bot's DM in Slack, where the owner sends the pairing code (the Board's pairing step reads it; this module's own).", input_schema: { type: "object", properties: {} } },
     pair_stalled: {
       description: "What this module can see of why a pairing code sent to the bot has not paired (the Board asks once a code has gone a minute unused; this module's own).",
