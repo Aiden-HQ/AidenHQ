@@ -245,4 +245,8 @@ test("a workspace-qualified Slack channel in the origin's conversation keeps its
   await waitingOn(x, "k", { origin: { connection: "slack", account: "", conversation: "slack:T1:C9:1700000000.000100", thread: "1700000000.000100", at: "2026-12-01T09:00:00Z" }, counterparty: { name: "Sam", address: "u-sam" } });
   await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:k")));
   expect(await obligation(x, "test:k")).toMatchObject({ resource: "T1:C9", conv: "slack:T1:C9:1700000000.000100" });
+  // The read names the channel alone, not the workspace in front of it.
+  const claim = await handOff(x, "test:k", "8");
+  const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  expect(JSON.stringify((due?.loops as Dict[])[0]?.thread)).toContain("(C9:1700000000.000100)");
 }, 180_000);

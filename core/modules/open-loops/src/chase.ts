@@ -23,8 +23,9 @@ export async function chaseEntries(host: HostApi["host"]): Promise<Chase[]> {
 /** A template's {resource}, {thread} and {account} filled in; null when one it names is missing. */
 export function fill(template: string, p: Part): string | null {
   let missing = false;
-  const out = template.replace(/\{(resource|thread|account)\}/g, (_, k: keyof Part) => {
-    const v = p[k];
+  const out = template.replace(/\{(resource_id|resource|thread|account)\}/g, (_, k: keyof Part | "resource_id") => {
+    // `resource_id`: the resource's own id, without the workspace a qualified one (`T1:C9`) carries before it.
+    const v = k === "resource_id" ? p.resource?.split(":").at(-1) : p[k];
     if (v === undefined) missing = true;
     return v ?? "";
   });
