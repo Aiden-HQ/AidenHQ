@@ -30,7 +30,7 @@ export const backoffMs = (fails: number, retryAfterS?: number): number => Math.m
 // One chat's place: the anchor (the oldest message read, 0 before the first page), whether the last answer was empty, and failures in a row.
 const Cur = z.strictObject({ id: z.number().int(), from: z.number().int(), empty: z.number().int(), fails: z.number().int() });
 // `pend`: what the previous page learned about stored messages, applied now that the kernel has come back for the next page (it committed the last one).
-const Walk = z.strictObject({ todo: z.array(z.number().int()), cur: Cur.optional(), parked: z.array(Cur.extend({ at: z.number() })), pend: z.array(z.strictObject({ k: z.enum(["edit", "react", "gone"]), chat: z.number().int(), id: z.number().int(), v: z.union([z.number(), z.string()]) })).default([]) });
+const Walk = z.strictObject({ todo: z.array(z.number().int()), cur: Cur.optional(), parked: z.array(Cur.extend({ at: z.number() })), pend: z.array(z.strictObject({ k: z.enum(["edit", "react", "gone"]), chat: z.number().int(), id: z.number().int(), v: z.union([z.number(), z.string()]), from: z.union([z.number(), z.string()]) })).default([]) });
 type Walk = z.infer<typeof Walk>;
 /** `plan`: answer the member chats with the facts the source's storage policy reads, reading none. `chats`: read only these (the ones the policy keeps). */
 export type HistoryArgs = { since: string; until: string; page?: string; plan?: true; chats?: string[] };

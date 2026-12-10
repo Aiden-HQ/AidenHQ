@@ -244,3 +244,14 @@ test("a message an open send claimed as unresolved stays unresolved when it is r
   const r = await w.all(NOW - 1000, NOW);
   expect(r.updates.filter((u) => u.kind === "message")).toMatchObject([{ message_id: "6", attribution: "unresolved", from_owner: false }]);
 });
+
+test("a send confirmed after history saw it as unresolved is the agent's from then on", async () => {
+  const mineMsg = msg(7, 6, NOW - 90, { is_outgoing: true, sender_id: { _: "messageSenderUser", user_id: ME.user_id }, content: text("agent words") });
+  const w = world([{ id: 7, history: [mineMsg] }]);
+  const id = w.store.sends.begin(7, "k4", "other words"); // an open send whose text is not this message's
+  w.store.sends.sent(id, 900);
+  await w.all(NOW - 1000, NOW); // history stores 6 as unresolved
+  await w.emit({ _: "updateMessageSendSucceeded", old_message_id: 900, message: mineMsg });
+  const again = await w.all(NOW - 1000, NOW);
+  expect(again.updates.filter((u) => u.kind === "message")).toMatchObject([{ message_id: "6", agent_sent: true }]);
+});

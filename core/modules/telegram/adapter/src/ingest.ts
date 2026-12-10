@@ -14,6 +14,8 @@ type Feed = { push(update: Update): void };
 const iso = (s: number) => new Date(s * 1000).toISOString();
 /** An edit's identity: its edit time and a hash of the text, so two edits in one second still differ and a redelivery is the same edit. */
 export const revisionOf = (editDate: number, text: string | null): string => `${editDate}:${createHash("sha256").update(text ?? "").digest("hex").slice(0, 8)}`;
+/** A short name for a reactions state, empty for none: what a message was last stored with. */
+const reactionHash = (list: unknown[]): string => (list.length ? createHash("sha256").update(JSON.stringify(list)).digest("hex").slice(0, 16) : "");
 const reactionList = (info: Td.messageInteractionInfo | undefined | null) =>
   (info?.reactions?.reactions ?? []).map((r) => ({ reaction: r.type._ === "reactionTypeEmoji" ? r.type.emoji : r.type._ === "reactionTypeCustomEmoji" ? `custom:${r.type.custom_emoji_id}` : "paid", count: r.total_count, mine: r.is_chosen }));
 const rec = (v: unknown): Record<string, unknown> | undefined => (typeof v === "object" && v !== null ? Object.fromEntries(Object.entries(v)) : undefined);
@@ -35,17 +37,20 @@ const fromTd = (c: Td.chat): ChatState => ({ id: c.id, type: c.type, title: c.ti
 
 export type Ingest = ReturnType<typeof createIngest>;
 /** What a walk page learned about a stored message, kept until that page has committed. */
-export type Write = { k: "edit" | "react" | "gone"; chat: number; id: number; v: number | string };
+export type Write = { k: "edit" | "react" | "gone"; chat: number; id: number; v: number | string; from: number | string };
 
 export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; now?: () => number; log: { warn(f: object, m: string): void } }) {
   const { td, store, feed } = o;
   const now = o.now ?? Date.now;
   const q = {
     msg: store.db.prepare("select root_id, outgoing, agent, edit_date, react_hash, gone from msg where chat_id = ? and message_id = ?"),
-    put: store.db.prepare("insert or ignore into msg (chat_id, message_id, root_id, outgoing, date, edit_date, agent) values (?, ?, ?, ?, ?, ?, ?)"),
+    // A confirmed agent send replaces an earlier unresolved claim of the same message.
+    put: store.db.prepare("insert into msg (chat_id, message_id, root_id, outgoing, date, edit_date, agent) values (?, ?, ?, ?, ?, ?, ?) on conflict (chat_id, message_id) do update set agent = 1 where excluded.agent = 1"),
     react: store.db.prepare("select react_hash from msg where chat_id = ? and message_id = ?"),
     setReact: store.db.prepare("update msg set react_hash = ? where chat_id = ? and message_id = ?"),
     setEdit: store.db.prepare("update msg set edit_date = ? where chat_id = ? and message_id = ?"),
+    setEditFrom: store.db.prepare("update msg set edit_date = ? where chat_id = ? and message_id = ? and edit_date = ?"),
+    setReactFrom: store.db.prepare("update msg set react_hash = ? where chat_id = ? and message_id = ? and react_hash = ?"),
     setGone: store.db.prepare("update msg set gone = 1 where chat_id = ? and message_id = ?"),
     span: store.db.prepare("select message_id from msg where chat_id = ? and message_id > ? and message_id < ? and gone = 0"),
     any: store.db.prepare("select 1 as x from msg where chat_id = ? and gone = 0 limit 1"),
@@ -120,7 +125,8 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
     // from when its final id was confirmed), unresolved (kept from when an open send claimed it) or the owner's.
     const mine = m.is_outgoing || user === me.user_id;
     const had = known(m.chat_id, m.id)?.agent;
-    const who = !mine ? "owner" : had === 1 ? "agent" : had === 2 ? "unresolved" : store.sends.attribute(m.chat_id, m.id);
+    const attr = mine ? store.sends.attribute(m.chat_id, m.id) : "owner";
+    const who = attr === "agent" || had === 1 ? "agent" : had === 2 && mine ? "unresolved" : attr;
     const topic = m.topic_id?._ === "messageTopicForum" ? m.topic_id.forum_topic_id : m.topic_id?._ === "messageTopicThread" ? m.topic_id.message_thread_id : undefined;
     return {
       kind: "message", chat: await facts(c), message_id: String(m.id), at: iso(m.date), sender_id: String(user ?? (m.sender_id._ === "messageSenderChat" ? m.sender_id.chat_id : "")),
@@ -208,8 +214,8 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
         if (!(await kept(i.chat_id, i.message_id))) return;
         const list = reactionList(i.interaction_info);
         // View and forward counts change constantly in channels: only a change of reactions is an update.
-        const hash = JSON.stringify(list);
-        if ((q.react.get(i.chat_id, i.message_id) as { react_hash: string } | undefined)?.react_hash === hash) return; // as: the column selected
+        const hash = reactionHash(list);
+        if (((q.react.get(i.chat_id, i.message_id) as { react_hash: string } | undefined)?.react_hash ?? "") === hash) return; // as: the column selected
         const chat = await facts(await chatOf(i.chat_id));
         store.tx(() => (q.setReact.run(hash, i.chat_id, i.message_id), feed.push({ kind: "reaction", chat, message_id: String(i.message_id), reactions: list })));
         return;
@@ -294,14 +300,14 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       const out: Update[] = [up];
       const writes: Write[] = [];
       const list = reactionList(m.interaction_info);
-      const hash = JSON.stringify(list);
+      const hash = reactionHash(list);
       store.tx(() => remember(up));
       if (prev && m.edit_date > prev.edit_date) {
-        writes.push({ k: "edit", chat: m.chat_id, id: m.id, v: m.edit_date });
+        writes.push({ k: "edit", chat: m.chat_id, id: m.id, v: m.edit_date, from: prev.edit_date });
         out.push({ kind: "edit", chat: up.chat, message_id: up.message_id, text: up.text, media: up.media, edit_date: iso(m.edit_date), revision: revisionOf(m.edit_date, up.text) });
       }
-      if ((prev?.react_hash || "[]") !== hash && !(prev === undefined && list.length === 0)) {
-        writes.push({ k: "react", chat: m.chat_id, id: m.id, v: hash });
+      if ((prev?.react_hash ?? "") !== hash) {
+        writes.push({ k: "react", chat: m.chat_id, id: m.id, v: hash, from: prev?.react_hash ?? "" });
         out.push({ kind: "reaction", chat: up.chat, message_id: up.message_id, reactions: list });
       }
       return { updates: out, writes };
@@ -320,14 +326,15 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       if (got.messages.length !== candidates.length) return none;
       const ids = candidates.filter((_, i) => got.messages[i] == null);
       if (!ids.length) return none;
-      return { updates: [{ kind: "delete", chat: await facts(c), message_ids: ids.map(String) }], writes: ids.map((id) => ({ k: "gone" as const, chat, id, v: 1 })) };
+      return { updates: [{ kind: "delete", chat: await facts(c), message_ids: ids.map(String) }], writes: ids.map((id) => ({ k: "gone" as const, chat, id, v: 1, from: 0 })) };
     },
     /** The writes a committed walk page carried: what each message's stored copy now matches. */
     apply(writes: Write[]): void {
       store.tx(() => {
         for (const w of writes) {
-          if (w.k === "edit") q.setEdit.run(w.v, w.chat, w.id);
-          else if (w.k === "react") q.setReact.run(w.v, w.chat, w.id);
+          // Only over the state the read saw: a live update that moved it since keeps its own.
+          if (w.k === "edit") q.setEditFrom.run(w.v, w.chat, w.id, w.from);
+          else if (w.k === "react") q.setReactFrom.run(w.v, w.chat, w.id, w.from);
           else q.setGone.run(w.chat, w.id);
         }
       });
