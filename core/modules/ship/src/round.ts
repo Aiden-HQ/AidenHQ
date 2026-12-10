@@ -8,7 +8,7 @@
 import type { Facts } from "./codehost.ts";
 import type { Settings } from "./settings.ts";
 
-export type Fix = "conflicts" | "ci" | "review" | "carry";
+export type Fix = "conflicts" | "ci" | "review" | "carry" | "intent";
 /** What the approval check said, as Ship reads it (approval-carry's verdict reason): `outage` is the checker's to finish, `approval` needs a person's approval, `changes` a reviewer asked for changes, `substantive` is a change a person must see. */
 export type Carry = "outage" | "approval" | "changes" | "substantive";
 /** The code-made writes Ship makes at most once per head. */
@@ -40,6 +40,8 @@ export type Book = {
   carry: Carry | null;
   /** The head the one smaller retry of the approval check was asked at; a later head that still fails is dismissed. */
   carryHead: string | null;
+  /** What a conflict fix's merge undid of the PR's own change at this head (files it deletes brought back, files it adds dropped). */
+  intentBroken: string | null;
   /** The review threads (root comment ids) fix tasks of this hand-off were asked to answer: `before` at earlier heads (their push landed: Ship resolves them), `here` at this head (their task is still to push). */
   threads: { before: number[]; here: { ids: number[]; ended: boolean } | null };
   /** The PR's head is in a fork: no fix of the Engineer's can be pushed there. */
@@ -152,9 +154,11 @@ export function conventionalTitle(title: string): string | undefined {
 }
 
 /** Whether a fix kind is asked of the Engineer now, and which comes first: a conflict hides the checks, checks hide comments. */
-export function wantedAll(s: Settings, f: Facts, b: Pick<Book, "carry" | "carryHead" | "threads">): Fix[] {
+export function wantedAll(s: Settings, f: Facts, b: Pick<Book, "carry" | "carryHead" | "threads" | "intentBroken">): Fix[] {
   const out: Fix[] = [];
   if (f.dirty && s.fix.includes("conflicts")) out.push("conflicts");
+  // A conflict fix whose merge undid the PR's own change: asked again with what it undid, never landed as is.
+  else if (b.intentBroken !== null && s.fix.includes("conflicts")) out.push("intent");
   // A part of the check list decides nothing: a red run whose newer green one is on an unread page is no red at all.
   if (f.checks.state === "red" && f.checks.complete && s.fix.includes("ci")) out.push("ci");
   // An open thread no task was asked to answer is asked for once; after that fix it is resolved, not fixed again.

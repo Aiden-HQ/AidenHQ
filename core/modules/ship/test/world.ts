@@ -14,7 +14,7 @@ const stubs = (): Record<string, { manifest: string; main?: string; agent?: stri
   github:
     transport: { kind: worker }
     tools:
-      read: [pr_state, repo_permission, workflow_run, github_issue_read, branch_sweep, pr_repair_plan]
+      read: [pr_state, pr_changes, repo_permission, workflow_run, github_issue_read, branch_sweep, pr_repair_plan]
       write: [pr_retarget, pr_update, pr_note, pr_assign, pr_resolve_thread, pr_request_review]
       destructive: [pr_merge, pr_close, github_issue_comment, pr_update_branch, pr_rerun, branch_delete, pr_apply_repair]
       # The real gated writes are checked by their own rule (an http tool's recheck); this worker stand-in only records the ask.
@@ -72,6 +72,8 @@ worker: { entry: src/main.ts }`,
     const ready = f.review.passed && f.checks.state === "green" && !f.retarget && !f.needsApproval;
     return { state: f.state.toUpperCase(), head, head_ref: f.headRef ?? "agent/1/x", title: f.title ?? "feat: a change", author: f.author ?? "zed", draft: f.draft, fork: f.fork, head_repo: f.fork ? "zed/api" : "acme/api", can_modify: f.canModify ?? false, labels: f.labels, merge_state: f.dirty ? "DIRTY" : f.behind ? "BEHIND" : null, review_requested: f.reviewRequested ?? false, changes_requested: f.changesRequested ?? false, task: f.task ?? null, published: f.published ?? false, checks, ...((stuck ?? next_checks_from) ? { next_checks_from: stuck ?? next_checks_from } : {}), ...(cut ? { checks_cut: true } : {}), open_findings: f.review.open_findings, tier: f.tier ?? null, member_comments: f.member_comments, approved: f.approved ?? false, stale_app_approval: f.staleApproval ?? false, app_approved_here: f.appApproved ?? false, open_threads: (f.threads ?? []).map((t) => ({ id: t.id, comment: t.comment, path: t.path ?? "a.ts", author: "maya", can_resolve: t.canResolve ?? true })), merge: f.mergeFail ? { do: "fail", why: f.mergeFail } : ready ? (f.queue ? { do: "merge", via: "queue" } : { do: "merge" }) : f.retarget ? { do: "wait", retarget: "main" } : f.needsApproval ? { do: "wait", approval: true } : { do: "wait" } };
   },
+  // The PR's net change: \`changes\` in the facts (none by default), with what the base changed since \`since_base\`.
+  pr_changes: async (a, ctx) => { const c = (await ctx.db.query("select f from facts")).rows[0].f.changes ?? { base: "b".repeat(40), files: [] }; return { base: c.base, files: c.files, cut: false, ...(a.since_base ? { base_changed: c.base_changed ?? [] } : {}) }; },
   github_issue_read: () => ({}),
   repo_permission: (a) => ({ member: a.login === "maya" }),
   workflow_run: async (_a, ctx) => { const r = (await ctx.db.query("select f from facts")).rows[0].f.regenRun; return { run: r && r !== "none" ? { status: r === "running" ? "in_progress" : "completed", conclusion: r === "done" ? "success" : r === "failed" ? "failure" : null } : null }; },
@@ -97,6 +99,7 @@ type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
   task: string | null; published?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; mergeFail?: string; checksPages?: { name: string; status: string; required?: boolean }[][]; checksCut?: boolean; checksCutAt?: number; checksStuck?: boolean; checksPagesMove?: boolean; readFails?: number;
   tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; needsApproval?: boolean; staleApproval?: boolean; appApproved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed";
+  changes?: { base: string; files: { path: string; status: string }[]; base_changed?: string[] };
 };
 const FACTS_OK: WorldFacts = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
 

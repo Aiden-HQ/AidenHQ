@@ -93,6 +93,7 @@ connections:
         - github_job_log
         - github_pr_files
         - pr_state
+        - pr_changes
         - pr_facts
         - repo_permission
         - repo_head

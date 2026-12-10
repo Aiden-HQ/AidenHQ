@@ -2048,3 +2048,59 @@ test("a PR's close ends its adoption whatever its state: a stopped one, and one 
     { number: 99, state: "closed", next_at: null },
   ]);
 });
+
+// Live 12-10: a conflict fix merged the base in and restored code the PR deliberately deletes; CI stayed green. A conflict
+// fix's merge is checked against the PR's own change when it was asked: one that undid it is asked again with what it undid.
+test("a conflict fix whose merge brings back a file the PR deletes is no repair: it is asked again, naming the file", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const B1 = "1".repeat(40);
+  await h.facts({ dirty: true, changes: { base: B1, files: [{ path: "src/old.ts", status: "removed" }, { path: "src/new.ts", status: "added" }, { path: "src/kept.ts", status: "modified" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 120, label: "ship", actor: "maya" })));
+  expect(fix).toEqual([expect.objectContaining({ title: expect.stringContaining("fix conflicts") })]);
+  const marker = String(fix[0]?.markers && (fix[0].markers as string[])[0]);
+  await taskEvent(h, "task.created", "t120", [marker]);
+  await taskEvent(h, "attempt.started", "t120");
+  await taskEventWith(h, "code.pushed", "t120", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  // Its merge brought src/old.ts back (the PR's diff no longer deletes it, and the base never touched it).
+  await h.facts({ head: "h2", dirty: false, changes: { base: "2".repeat(40), files: [{ path: "src/new.ts", status: "added" }, { path: "src/kept.ts", status: "modified" }], base_changed: ["src/other.ts"] } });
+  const ended = await taskEvent(h, "attempt.done", "t120");
+  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("undid the pull request's own change (src/old.ts") })]));
+  expect(tasks(ended)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix intent"), body: expect.stringContaining("src/old.ts (the PR deletes it; the merge brought it back)") })]);
+  expect(calls(ended, "pr_merge")).toEqual([]);
+});
+
+test("a conflict fix whose merge keeps the PR's change, or loses a file only because the base itself changed it, lands as is", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ dirty: true, changes: { base: "1".repeat(40), files: [{ path: "src/old.ts", status: "removed" }] } });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 121, label: "ship", actor: "maya" })));
+  const marker = String((fix[0]?.markers as string[])[0]);
+  await taskEvent(h, "task.created", "t121", [marker]);
+  await taskEvent(h, "attempt.started", "t121");
+  await taskEventWith(h, "code.pushed", "t121", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  // The base deleted src/old.ts too, so the PR's diff no longer shows it: that is the base's change, not the merge undoing the PR's.
+  await h.facts({ head: "h2", dirty: false, changes: { base: "2".repeat(40), files: [], base_changed: ["src/old.ts"] } });
+  const ended = await taskEvent(h, "attempt.done", "t121");
+  expect(ended).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("its push landed") }), merge(121, "h2")]));
+  expect(tasks(ended)).toEqual([]);
+});
+
+// Live 12-10: Ship's conflict fix and the PR author's own merge of the base raced on one branch. One pusher at a time.
+test("a push by someone else while a fix is queued ends that fix, and Ship takes the PR on from the new head", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ dirty: true });
+  const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 122, label: "ship", actor: "maya" })));
+  const marker = String((fix[0]?.markers as string[])[0]);
+  await taskEvent(h, "task.created", "t122", [marker]);
+  // The author merges the base in themselves: a new head no receipt of the fix's names.
+  await h.facts({ head: "h2", dirty: false });
+  const raced = await feed(h, event("pull_request.synchronize", { number: 122, head: "h2" }));
+  // Within the few minutes a fix's own receipt may take, the fix still holds the PR.
+  expect(raced.filter((e) => e.kind === "close_marked" || e.tool === "pr_merge")).toEqual([]);
+  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '3 minutes' where number = 122");
+  await dueNow(h, 122);
+  const after = await tick(h);
+  expect(after).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("another push moved") }), merge(122, "h2")]));
+});

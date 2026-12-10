@@ -469,6 +469,26 @@ export const codehostReads: Record<string, Read> = {
       return { state: pr.state.toUpperCase(), head: pr.head.sha, base_ref: pr.base.ref, merged: pr.merged === true, merge_parent: parent && SHA.test(parent) ? parent : null };
     },
   ),
+  pr_changes: read(
+    "A pull request's net change against its base, file by file (path and status: added, removed, modified, renamed), with its base branch's tip; `since_base` (an earlier tip) adds `base_changed`: the paths the base branch itself changed since then. `cut` when GitHub's 3,000-file list ran out.",
+    z.object({ repo: repoArg, number, since_base: z.string().regex(/^[0-9a-f]{40}$/).optional() }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const pr = z.looseObject({ base: z.looseObject({ ref: z.string() }) }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`));
+      const base = z.looseObject({ sha: z.string() }).parse(await gh.get(`/repos/${owner}/${name}/commits/${encodeURIComponent(pr.base.ref)}`)).sha;
+      const files: { path: string; status: string }[] = [];
+      let page = 1;
+      for (; page <= FILE_PAGES; page++) {
+        const got = PrFile.parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}/files`, { per_page: 100, page }));
+        files.push(...got.map((f) => ({ path: f.filename, status: f.status })));
+        if (got.length < 100) break;
+      }
+      const cut = page > FILE_PAGES;
+      if (a.since_base === undefined || a.since_base === base) return { base, files, cut, ...(a.since_base === undefined ? {} : { base_changed: [] }) };
+      const c = z.looseObject({ files: PrFile.default([]) }).parse(await gh.get(`/repos/${owner}/${name}/compare/${a.since_base}...${base}`, { per_page: 100 }));
+      return { base, files, cut, base_changed: c.files.flatMap((f) => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]) };
+    },
+  ),
   pr_state: read(
     "A pull request you know by number, read first (before any search): as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each; ask again with `checks_from: next_checks_from` for the rest), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional(), checks_from: z.string().min(1).optional().describe("The `next_checks_from` of the previous page: the last check's key, so a page boundary stays put when an earlier check drops out") }),
