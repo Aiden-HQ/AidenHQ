@@ -304,6 +304,7 @@ export async function startCore(
     registerCodeOps(host);
     bindReviewGate(host);
   }
+  if (host && kit && deps.modules) kit.bindAppSetup(host, store, deps.modules.vault, sb?.githubApi ? { api: sb.githubApi } : {});
   if (host && kit) kit.bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? sb.kit.gitCache(sb.dataDir, sb.codeHost) : undefined;
   // An app's code (the owner's Claude's `app/` folder): the app starter and the ci template a new app's repository is seeded with, read from the
@@ -503,10 +504,12 @@ export async function startCore(
   // unpaired line.
   // The summon reactions are this start's (a module reload keeps them); the channels' are read at each write, so a
   // channel turned on live can send.
-  const startReceipts = [
-    ...(deps.systemTools ?? []),
-    ...[...sourceList.values()].flatMap((x) => (x.summon ? reactions(x.summon).map((react) => reactTarget(x.connection, react)) : [])),
-  ];
+  const summonReactions = [...sourceList.values()].flatMap((x) => (x.summon ? reactions(x.summon).map((react) => reactTarget(x.connection, react)) : []));
+  const startReceipts = [...(deps.systemTools ?? []), ...summonReactions];
+  const kernelReceipt = (call: { connection: string; tool: string }) =>
+    summonReactions.some((t) => t.connection === call.connection && t.tool === call.tool)
+      ? { kind: "refused" as const, code: "tool_refuses" as const, why: `${call.connection} ${call.tool} is the kernel's acknowledgement of a summons; an agent does not call it` }
+      : undefined;
   const systemTools = () => [
     ...startReceipts,
     ...channels().flatMap((c) => [c.tool, c.typing, c.unpaired].flatMap((tool) => (tool ? [{ connection: c.connection, tool }] : []))),
@@ -539,10 +542,11 @@ export async function startCore(
         ports: tools,
         systemTools,
         // A summoned task's reply into its own conversation is granted by the task itself (the claim the router filed it from).
-        authorize: async (tx, ref, call) => authorize(tx, ref, call, await limits(tx, ref.ws), async (t, r, c) => {
+        // A summons' 👀 is the kernel's receipt only: no grant reaches it, whatever the module lists it under.
+        authorize: async (tx, ref, call) => kernelReceipt(call) ?? authorize(tx, ref, call, await limits(tx, ref.ws), async (t, r, c) => {
           return isSummonReply(await summonReplyTo(t, r.ws, r.task, r.agent, summonOf, r.attempt), c);
         }),
-        authorizeAgent: async (tx, ws, by, call, authority) => authorizeAgent(tx, ws, by, call, authority, await limits(tx, ws)),
+        authorizeAgent: async (tx, ws, by, call, authority) => kernelReceipt(call) ?? authorizeAgent(tx, ws, by, call, authority, await limits(tx, ws)),
         signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
         decisionExpiry: deps.decisionExpiry ?? 7 * DAY,
         deliveryExpiry: deps.deliveryExpiry ?? DAY,
@@ -892,6 +896,7 @@ export async function startCore(
       git,
       listed: sb.scope.listed,
       tokenRefusal: sb.kit.gitTokenGate(store, settings.autonomy),
+      ...(host ? { appNeed: sb.kit.appNeed(store, host.registry.ws) } : {}),
       ...(sb.scope.clone ? { clone: sb.scope.clone } : {}),
       ...(sb.publish ? { instanceRepo: sb.publish.instanceRepo } : {}),
       tools: sb.kit.readTools(store, tools, limits),

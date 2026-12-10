@@ -57,6 +57,13 @@ describe("routes", () => {
       expect(location.hash).toBe(`#/${to}`);
     }
   });
+
+  it("opens Planning and All by their own addresses", () => {
+    location.hash = "#/tasks?view=planning";
+    expect(parseRoute()).toEqual({ kind: "tasks", view: "planning" });
+    location.hash = "#/tasks?view=all";
+    expect(parseRoute()).toEqual({ kind: "tasks", view: "all" });
+  });
 });
 
 describe("hire?install", () => {

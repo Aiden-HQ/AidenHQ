@@ -57,7 +57,7 @@ const PageLoading = () => <main className="page wide" aria-busy="true" />;
 
 export type Route =
   | { kind: "home"; /** One approval card (#/approvals/<id>), opened in Home's pane. */ card?: string }
-  | { kind: "tasks"; /** The view a link names (#/tasks?view=mine|delegated|all). */ view?: TasksView; /** You're waiting on's "View all": #/tasks?show=waiting (the waiting-on label). */ show?: "waiting" }
+  | { kind: "tasks"; /** The view a link names (#/tasks?view=mine|delegated|planning|all). */ view?: TasksView; /** You're waiting on's "View all": #/tasks?show=waiting (the waiting-on label). */ show?: "waiting" }
   | { kind: "scheduled" }
   | { kind: "teammates" }
   | { kind: "teammate"; key: string; chat?: string; /** Pre-fills the composer (#/agents/t/<key>?text=…). */ text?: string }
@@ -87,7 +87,7 @@ export type Route =
   | { kind: "design" }
   /** `back`: where Done returns (#/connections/setup/<module>?return=library:<entry> from the Library's "Connect first"). */
   | { kind: "setup"; module: string; back?: string };
-type TasksView = "mine" | "delegated" | "all";
+type TasksView = "mine" | "delegated" | "planning" | "all";
 
 /** An address's path and its query (after the first `?`, still encoded). */
 const splitQuery = (h: string): [string, string] => {
@@ -149,7 +149,7 @@ export function movedTo(h: string): string | null {
 
 const AGENT_TABS = "overview|activity|handbook|settings";
 const KEY = "[a-z0-9-]+";
-const isTasksView = (v: string | null): v is TasksView => v === "mine" || v === "delegated" || v === "all";
+const isTasksView = (v: string | null): v is TasksView => v === "mine" || v === "delegated" || v === "planning" || v === "all";
 
 /** Ask Aiden's text from an old `#/c/?text=…` link: opened once the navigation (which closes the phone's sheet) is done. */
 let pendingAsk: { text?: string } | null = null;

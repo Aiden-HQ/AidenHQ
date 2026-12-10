@@ -17,7 +17,7 @@ const moduleName = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "a module name is lo
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it (docs/modules.md "Stability").
  */
-export const MODULE_API = "2.0.0";
+export const MODULE_API = "2.1.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any 1.x kernel can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^2.0.0" } as const;
 // semver.org's grammar.
@@ -444,8 +444,10 @@ const Signin = z.strictObject({
   id: name,
   label: text,
   connection: name,
-  // `loopback_only`: the vendor's client takes only the loopback address (a Desktop client).
-  route: z.strictObject({ named_host: z.boolean().optional(), also_loopback: z.boolean().optional(), https_only: z.boolean().optional(), loopback_only: z.boolean().optional() }),
+  // `loopback_only`: the vendor's client takes only the loopback address (a Desktop client). `callback_under`, with it: one of
+  // this module's settings holding the vendor's reserved domain; a board whose https host is one label under it (no port)
+  // returns to the board's own callback instead.
+  route: z.strictObject({ named_host: z.boolean().optional(), also_loopback: z.boolean().optional(), https_only: z.boolean().optional(), loopback_only: z.boolean().optional(), callback_under: name.optional() }),
   // The path the vendor returns to, as its client registered it (default `/<id>/callback`; Glean's is `/callback`).
   callback_path: z.string().regex(/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/, "a path like /callback or /<id>/callback").optional(),
   secrets: z.array(text).optional(),
@@ -467,7 +469,9 @@ const SetupFlow = z.strictObject({
   when: z.record(name, SettingScalar).optional(),
   steps: z.array(z.strictObject({
     id: name,
-    kind: z.enum(["paste", "choose", "action", "wait"]),
+    // `redirect`: the press sends the owner's browser to the vendor (`op` answers where, given `return_url` and the asked inputs) and
+    // the vendor sends it back to `return_url`, where `finish` reads the answer; the kernel binds the round trip to the owner, once.
+    kind: z.enum(["paste", "choose", "action", "wait", "redirect"]),
     // What the Board shows for the step: a heading and markdown instructions (where to click, what to copy). Text is data, never
     // run: the host fills `{redirect_url}`, `{callback_note}` and `{scopes}` and marks a step's list items `{#id}`.
     title: text.max(120).optional(),
@@ -486,7 +490,9 @@ const SetupFlow = z.strictObject({
     confirm: text.max(60).optional(),
     // An action's inputs the owner types before pressing it (each sent as the press's input under that name).
     ask: z.array(name).max(4).optional(),
-    // An action's answer fields saved as the module's settings ({ app_id: slack_app_id }), as the owner's own change.
+    // A redirect's op on the way back: given the vendor's `query`; the browser then returns to this flow's next step.
+    finish: text.optional(),
+    // An action's (or a redirect's `finish`) answer fields saved as the module's settings ({ app_id: slack_app_id }), as the owner's own change.
     remember: z.record(name, name).optional(),
     // Secrets an action makes stale (a new app's bot token): cleared when it succeeds, so their paste steps ask again.
     forget: z.array(name).max(8).optional(),
@@ -527,7 +533,10 @@ const SourceEntry = z.strictObject({
   // `by_entry` does the reaction. A conversation with no reply tool is answered only on its task.
   // `reply_first`: a tool tried before `reply` for a conversation with no entry point (the owner's own): where the vendor refuses it
   // (Slack's bot, not in that channel), `reply` answers, so the bot answers wherever it can post and the owner's account only elsewhere.
-  summon: z.strictObject({ react: text.optional(), by_entry: z.record(text, text).optional(), reply: text.optional(), reply_first: text.optional(), reply_by_entry: z.record(text, text).optional() }).optional(),
+  // `check` (default true): the source answers `summon_check` (whether the summoned conversation is one the owner excluded), asked before
+  // the reaction. A source that never stores an excluded chat (Telegram, WhatsApp) declares `check: false`: its 👀 goes out at once, and a
+  // summons whose 👀 did not land is still filed (the chat's eligibility was settled at ingest).
+  summon: z.strictObject({ react: text.optional(), check: z.boolean().optional(), by_entry: z.record(text, text).optional(), reply: text.optional(), reply_first: text.optional(), reply_by_entry: z.record(text, text).optional() }).optional(),
   // `chats`: a conversation's messages are one chat with the agent, so each source thread (a Slack thread) opens its own chat
   // and the answer goes back there. A source without it (mail) files an ordinary task, whatever thread its `resource` names.
   chats: z.boolean().optional(),
@@ -962,6 +971,10 @@ export const Manifest = z.strictObject({
   if (m.worklist?.length && m.migrations !== true) fail(["worklist"], "a worklist names a table of the module's own schema: it needs migrations: true");
   const pausedBy = m.calls?.paused_by;
   if (typeof pausedBy === "string" && typeof m.settings?.[pausedBy]?.default !== "boolean") fail(["calls", "paused_by"], `${pausedBy} must be one of this module's own settings, with a boolean default`);
+  for (const [i, s] of (m.signins ?? []).entries()) {
+    const under = s.route.callback_under;
+    if (under !== undefined && (!s.route.loopback_only || !m.settings?.[under])) fail(["signins", i, "route", "callback_under"], `callback_under lifts loopback_only: it needs loopback_only: true and names one of this module's own settings (${under})`);
+  }
   if (m.kind === "recipe") {
     for (const k of ["agents", "connections", "worker"] as const) if (m[k] !== undefined) fail([k], `a recipe has no ${k} of its own: it runs one routine as an existing agent`);
     if (Object.keys(m.routines ?? {}).length !== 1) fail(["routines"], "a recipe has exactly one routine");
@@ -992,7 +1005,8 @@ export const Manifest = z.strictObject({
       else if (d.values !== undefined && !d.values.some((v) => v === want)) fail(["setup_flows", fi, "when", k], `when ${k}: ${String(want)} is not one of its values (${d.values.map(String).join(", ")})`);
     }
     for (const [si, st] of f.steps.entries()) {
-      for (const k of Object.values(st.remember ?? {})) if (st.kind !== "action" || !m.settings?.[k]) fail(["setup_flows", fi, "steps", si, "remember"], `remember is an action's, into one of this module's settings: ${k}`);
+      for (const k of Object.values(st.remember ?? {})) if ((st.kind !== "action" && st.kind !== "redirect") || !m.settings?.[k]) fail(["setup_flows", fi, "steps", si, "remember"], `remember is an action's or a redirect's, into one of this module's settings: ${k}`);
+      if ((st.kind === "redirect") !== (st.finish !== undefined) || (st.kind === "redirect" && !st.op)) fail(["setup_flows", fi, "steps", si, "finish"], "a redirect step names its op and its finish op, and only a redirect has a finish");
       if (st.if_unsaved && (st.kind !== "paste" || !st.secret)) fail(["setup_flows", fi, "steps", si, "if_unsaved"], "if_unsaved is for a paste step");
       if (st.forget) {
         if (st.kind !== "action") fail(["setup_flows", fi, "steps", si, "forget"], "forget is an action's");

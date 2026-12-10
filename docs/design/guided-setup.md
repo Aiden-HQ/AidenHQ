@@ -149,8 +149,9 @@ primary; all but the first can be skipped and come back:
    moment it is picked ("Sent ✓"); Use saves `notify_transports` with the pick first. Slack here is the bot app set up in
    Settings (not inline).
 
-Under the card: **Ask Aiden**, a box with a suggested question prefilled (never sent for the owner; a secondary button while
-the card is open so the screen has one primary), then the first-look line, **Tips** (talk to Aiden, cc an agent, others reach your
+Under the card: **Ask Aiden**, an empty box with a suggested question as its placeholder and a **Try: …** button under it while
+the box is empty that sends that question (typed words are never sent for the owner; a secondary button while the card is open so
+the screen has one primary), then the first-look line, **Tips** (talk to Aiden, cc an agent, others reach your
 agents too, hire a teammate, decide from your phone, search; each dismissable, Hide tips, kept per owner), then the team.
 Once nothing is left the card is one line with Dismiss.
 

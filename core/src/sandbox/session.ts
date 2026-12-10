@@ -8,7 +8,7 @@ import { authorize, closeEnvelope, envelopeUsd, holds, reserveEnvelope, type Lim
 import type { Store, Tx } from "../store/index.ts";
 import { attachOnce, type AttemptCtx } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
-import { repoParts, repoScope, type CodeHost } from "./codehost.ts";
+import { repoParts, scopeRefusal, type CodeHost } from "./codehost.ts";
 import { CODE_STATUSES, codeStatus, type Completion, type Synthesized, whyText } from "./decide.ts";
 import { SHA, type GitCache } from "./git.ts";
 
@@ -311,7 +311,10 @@ export function codeSession(d: SessionDeps): CodeSession {
     const pre = await store.tx(async (tx) => authorize(tx, ref, { connection: CODE, tool: "code_session" }, await d.limits(tx, a.ws)));
     if (pre.kind === "refused") return refuse(pre.code, pre.why);
     const also = [...new Set(args.also ?? [])].filter((r) => r !== args.repo);
-    for (const repo of [args.repo, ...also]) if (!(await repoScope(repo, d))) return refuse("repo_not_reachable", `${repo.slice(0, 200)} is not a repository sessions may reach here`);
+    for (const repo of [args.repo, ...also]) {
+      const out = await scopeRefusal(repo, d);
+      if (out) return refuse(out.code === "unavailable" ? "unavailable" : "repo_not_reachable", out.why);
+    }
     let head: string, defaultBranch: string, computer: ComputerYaml;
     try {
       ({ head, defaultBranch } = await d.git.fetch(args.repo, args.base));

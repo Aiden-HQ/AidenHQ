@@ -20,7 +20,7 @@ export function reactTarget(connection: string, react: string): { connection: st
   const dot = react.indexOf(".");
   return dot < 0 ? { connection, tool: react } : { connection: react.slice(0, dot), tool: react.slice(dot + 1) };
 }
-export type Summon = { react?: string | undefined; by_entry?: Record<string, string> | undefined; reply?: string | undefined; reply_first?: string | undefined; reply_by_entry?: Record<string, string> | undefined };
+export type Summon = { react?: string | undefined; check?: boolean | undefined; by_entry?: Record<string, string> | undefined; reply?: string | undefined; reply_first?: string | undefined; reply_by_entry?: Record<string, string> | undefined };
 // A tool named for a conversation's entry point (exactly, or by a prefix ending in `*`: `slack:app:*` is every agent app's
 // entry), else the source's own.
 const byEntry = (by: Record<string, string> | undefined, own: string | undefined, entry: string | undefined): string | undefined => {

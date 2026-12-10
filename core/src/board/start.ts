@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { allowedKeysOf, declaredPages, mcpPagesPort, pageRoutes, type PageDecl, type PagesPort, type SecretsPort } from "./pages.ts";
 import { appAccessRoutes } from "./app-access.ts";
 import { appsOwnerTools } from "./apps-tools.ts";
-import { listed, connectionRoutes, connectionStatusPort, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type SetupPort } from "./connections.ts";
+import { listed, connectionRoutes, connectionStatusPort, setupTripRoutes, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type SetupPort } from "./connections.ts";
 import type { AnyRoute } from "./route.ts";
 import { boardRoutes } from "./routes.ts";
 import { buildIdOf, mountBoard } from "./serve.ts";
@@ -22,7 +22,7 @@ import { isMap, refuse, type Actor, type Refusal, type UserId, type WorkspaceId 
 import { createStream } from "../loop/index.ts";
 import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
-import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, resolveRoute, savedMarketplaces, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, redirectOf, resolveRoute, savedMarketplaces, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { APP_BOUNDS, MODULE_BOUNDS, ownRepo, proposalRefusal, type AppCode, type OwnerTickets } from "../sandbox/index.ts";
 import { publishAppCode } from "./app-publish.ts";
 import { sharePort } from "./share-port.ts";
@@ -136,7 +136,7 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
       const adapter = c.transport.kind === "adapter";
       const oauth = typeof auth === "object" && "oauth" in auth ? auth.oauth : undefined;
-      const redirect = s.route.https_only ? "https" : s.route.loopback_only ? "loopback" : oauth?.register === "dynamic" ? "register" : "preregistered";
+      const redirect = redirectOf(s.route, oauth?.register, board, (key) => setting?.(m.name, key) ?? m.manifest.settings?.[key]?.default);
       const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
       const mode = adapter ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
       const optional = oauth?.scopes.optional ?? {};
@@ -165,12 +165,16 @@ export function setupFlows(m: ModuleHost, module: string, setting?: (module: str
   if (!loaded?.manifest.setup_flows) return undefined;
   // `{settings.<key>}`: the module's own setting as saved (empty when unset), such as the app id a step's link opens.
   const fill = (text: string) => text.split("{scopes}").join(scopesOf(loaded.manifest)).replace(/\{settings\.([a-z0-9_]+)\}/g, (_, key: string) => (loaded.manifest.settings?.[key] ? String(setting?.(module, key) ?? "") : ""));
-  return flowsNow(module, loaded.manifest, setting).map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: fill(s.text) } : {}), ...(s.if_unsaved ? { if_unsaved: true } : {}), ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.link ? { link: s.link } : {}), ...(s.confirm ? { confirm: s.confirm } : {}), ...(s.check ? { check: s.check } : {}), ...(s.ask ? { ask: s.ask } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.kind === "paste" && s.secret && m.secretSaved(module, s.secret) ? { saved: true } : {}), ...(s.values ? { values: s.values } : {}) })) }));
+  return flowsNow(module, loaded.manifest, setting).map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: fill(s.text) } : {}), ...(s.if_unsaved ? { if_unsaved: true } : {}), ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.link ? { link: s.link } : {}), ...(s.confirm ? { confirm: s.confirm } : {}), ...(s.check ? { check: s.check } : {}), ...(s.ask ? { ask: s.ask } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.kind === "paste" && s.secret && m.secretSaved(module, s.secret) ? { saved: true } : {}), ...(s.kind === "redirect" && s.remember && Object.values(s.remember).every((k) => String(setting?.(module, k) ?? "") !== "") ? { saved: true } : {}), ...(s.values ? { values: s.values } : {}) })) }));
 }
 /** An action's fixed arguments with `{signin_url}` filled: where a vendor that refuses an IP host sends the browser back (signinOrigin of the board's https address); an argument that names it is dropped when the board has no https address. */
 export function setupArgs(args: Record<string, unknown> | undefined, https: URL | undefined): Record<string, unknown> {
   return Object.fromEntries(Object.entries(args ?? {}).flatMap(([k, v]) => (v !== "{signin_url}" ? [[k, v]] : https ? [[k, signinOrigin(https)]] : [])));
 }
+const REDIRECT_MS = 10 * 60_000;
+/** Where a redirect step sends the browser: a page (GET), or a form posted to it (GitHub's App manifest). */
+const RedirectTo = z.strictObject({ url: z.url({ protocol: /^https$/ }), form: z.record(z.string(), z.string()).optional() });
+type Trip = { ws: WorkspaceId; module: string; flow: string; step: string; user: UserId; at: number; to: z.infer<typeof RedirectTo> };
 function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "ownerWrite">, https: URL | undefined, setting: (ws: WorkspaceId, module: string, key: string) => unknown): SetupPort {
   const module_ = (module: string) => m.registry.modules.get(module);
   const flowsOf = (module: string) => module_(module)?.manifest.setup_flows;
@@ -198,11 +202,48 @@ function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "owne
       if (cleared && "kind" in cleared) console.error(`setup: ${module} could not forget ${name}: ${cleared.why}`);
     }
   };
+  // A redirect's round trips in flight: single use, the owner who pressed only, for REDIRECT_MS. In memory: a restart asks for a new press.
+  const trips = new Map<string, Trip>();
+  const tripOf = (ws: WorkspaceId, module: string, state: string, user: UserId): Trip | Refusal => {
+    const t = trips.get(state);
+    if (!t || t.ws !== ws || t.module !== module || Date.now() - t.at > REDIRECT_MS) return refuse("expired", "that setup link expired or was already used: press the step again");
+    if (t.user !== user) return refuse("not_owner", "this setup was started by another person: press the step yourself");
+    return t;
+  };
   return {
     flows: (ws, module) => setupFlows(m, module, (mod, key) => setting(ws, mod, key)),
+    go: (ws, module, state, user) => {
+      const t = tripOf(ws, module, state, user);
+      return "kind" in t ? t : t.to;
+    },
+    async back(ws, module, state, user, query) {
+      const t = tripOf(ws, module, state, user);
+      // Spent whatever the vendor answered: a state never redeems twice.
+      trips.delete(state);
+      if ("kind" in t) return t;
+      const s = flowsOf(module)?.find((f) => f.id === t.flow)?.steps.find((x) => x.id === t.step);
+      if (!s?.finish) return refuse("not_found", `${module} has no setup step ${t.flow}.${t.step}`);
+      const r = await m.workers.invoke(module, s.finish, { query }, SETUP_MS);
+      if (!("ok" in r)) return refuse(r.error === "no_handler" ? "not_found" : "refused", r.why);
+      if (s.remember) await remember(ws, module, s.remember, r.value, user);
+      return { flow: t.flow, step: t.step };
+    },
     async run(ws, module, flow, step, input, press) {
       const s = flowsOf(module)?.find((f) => f.id === flow)?.steps.find((x) => x.id === step);
       if (!s) return refuse("not_found", `${module} has no setup step ${flow}.${step}`);
+      // The vendor sends the browser back to the board address the owner pressed on, whatever the exposure (loopback, tailnet, a domain).
+      if (s.kind === "redirect") {
+        if (!s.op || !press.origin) return refuse("invalid", `${flow}.${step} needs the board's address to return to`);
+        for (const [k, t] of trips) if (Date.now() - t.at > REDIRECT_MS) trips.delete(k);
+        const state = randomBytes(24).toString("base64url");
+        const base = `${press.origin}/api/connections/setup/${encodeURIComponent(module)}`;
+        const r = await m.workers.invoke(module, s.op, { ...input, state, return_url: `${base}/return/${state}` }, SETUP_MS);
+        if (!("ok" in r)) return refuse(r.error === "no_handler" ? "not_found" : "refused", r.why);
+        const to = RedirectTo.safeParse(r.value);
+        if (!to.success) return refuse("refused", `${module} answered ${flow}.${step} with no https address to go to`);
+        trips.set(state, { ws, module, flow, step, user: press.user, at: Date.now(), to: to.data });
+        return { ok: true, value: { go: `/api/connections/setup/${encodeURIComponent(module)}/go/${state}` } };
+      }
       // An action whose op names one of the module's write tools is the owner's press: one owner write, keyed by the press.
       const manifest = m.registry.modules.get(module)?.manifest;
       const action = manifest ? ownerAction(manifest, flow, step) : undefined;
@@ -217,8 +258,10 @@ function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "owne
       if (s.kind !== "paste") {
         if (!s.op) return refuse("invalid", `${flow}.${step} has nothing to run here`);
         const r = await m.workers.invoke(module, s.op, input, SETUP_MS);
+        if ("ok" in r && s.remember) await remember(ws, module, s.remember, r.value, press.user);
         if ("ok" in r && s.forget) await forgetSecrets(module, s.forget);
-        return "ok" in r ? { ok: true, value: r.value } : refuse(r.error === "no_handler" ? "not_found" : "refused", r.why);
+        const unsaved = "ok" in r ? unsavedOf(r.value) : undefined;
+        return "ok" in r ? { ok: true, value: r.value, ...(unsaved ? { unsaved } : {}) } : refuse(r.error === "no_handler" ? "not_found" : "refused", r.why);
       }
       if (!s.secret) return refuse("invalid", `${flow}.${step} names no secret to store`);
       const value = typeof input.value === "string" ? input.value : "";
@@ -327,6 +370,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
         },
       }
     : { keys: async () => [], put: async () => refuse("not_wired", "no module host runs in this build") };
+  const setup = m ? setupPort(m, settings, p.writes, https, (ws, module, key) => p.view.get(ws, key)) : undefined;
   const routes = [
     ...boardRoutes({
       store,
@@ -426,8 +470,9 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       connections: { decls: (ws) => (m ? declsOf(m.registry.modules.values(), https, (module, key) => p.view.get(ws, key)) : []), organisations: () => m?.organisations() ?? [] },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider(store) } : {}),
-      ...(m ? { added: m.added, setup: setupPort(m, settings, p.writes, https, (ws, module, key) => p.view.get(ws, key)), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
+      ...(m && setup ? { added: m.added, setup, secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
     }),
+    ...setupTripRoutes({ store, ...(setup ? { setup } : {}) }),
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, catalogue: () => m.catalogue(), marketplaces: (ws) => savedMarketplaces(store, ws), advisories: async () => { const got = await m.readOwner({ connection: "library_hub", tool: "advisories", args: {} }); return got.kind === "ok" ? got.result : []; } }, fetch: o.library.fetch, root: o.library.root, share: sharePort(m, p.writes) }) : []),
   ];

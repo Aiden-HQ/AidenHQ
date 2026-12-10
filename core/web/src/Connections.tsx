@@ -230,12 +230,13 @@ function Detail({ t, failure, addedTile, onClose, reload, onSignIn }: { t: Conne
   const [newAccount, setNewAccount] = useState("");
   // A module's setup: its own page again, and any other way it declares (an advanced one), reachable once it is done.
   const [ways, setWays] = useState<{ id: string; label: string }[]>([]);
+  // A signed-in connection's module may have setup ways too (GitHub's App): they are listed the same way.
   useEffect(() => {
-    if (!t.setup) return;
+    if (!t.module) return;
     let live = true;
     connectionsApi.flows(t.module).then((r) => live && setWays(r.flows.map((f) => ({ id: f.id, label: f.label }))), () => {});
     return () => void (live = false);
-  }, [t.module, t.setup]);
+  }, [t.module]);
   const connectedAny = t.view.state === "connected" || t.view.state === "needs_reconnect" || t.view.state === "problem";
   return (
     <Dialog open onClose={onClose} title={t.title} wide actions={<Button onClick={onClose}>Close</Button>}>
@@ -263,7 +264,7 @@ function Detail({ t, failure, addedTile, onClose, reload, onSignIn }: { t: Conne
             {t.lines.map((l) => (
               <li key={l.label} title={l.hint}>
                 <StatusDot tone={l.state === "ok" ? "ok" : l.state === "warn" ? "needs" : "failed"}>{l.label}</StatusDot>
-                <span>{l.hint?.startsWith("https://") ? <a href={l.hint} target="_blank" rel="noreferrer">{l.value}</a> : l.value}{l.time ? ` · ${when(l.time)}` : ""}</span>
+                <span>{l.hint?.startsWith("https://") ? <a href={l.hint} target="_blank" rel="noreferrer">{l.value}</a> : l.hint?.startsWith("#/") ? <a href={l.hint}>{l.value}</a> : l.value}{l.time ? ` · ${when(l.time)}` : ""}</span>
                 {l.key && <Button size="sm" variant="quiet" disabled={busy} title="Hide this suggestion for good" onClick={() => void act(() => connectionsApi.dismiss(t.name, l.key!))}>Dismiss</Button>}
               </li>
             ))}
@@ -310,9 +311,9 @@ function Detail({ t, failure, addedTile, onClose, reload, onSignIn }: { t: Conne
         {!addedTile && t.tools.read + t.tools.write > 0 && <ConnectionTools connection={t.name} title={t.title} />}
         {addedTile && <ListedPanel tile={addedTile} primary={t.view.state === "connected"} reload={reload} onRemoved={onClose} onSignIn={onSignIn} />}
         <Facts items={[["Connected", t.connectedAt ? when(t.connectedAt) : null], ["Last worked", t.lastOkAt ? when(t.lastOkAt) : null], ["Account", t.account]]} />
-        {t.setup && ways.length > 0 && (
+        {ways.length > 0 && (
           <p className="setup-hint">
-            <a href={`#/connections/setup/${t.module}`}>{ways[0]!.label} setup</a>
+            <a href={`#/connections/setup/${t.module}?flow=${encodeURIComponent(ways[0]!.id)}`}>{ways[0]!.label} setup</a>
             {ways.slice(1).map((w) => (
               <span key={w.id}>{" · "}<a href={`#/connections/setup/${t.module}?flow=${encodeURIComponent(w.id)}`}>Advanced: {w.label}</a></span>
             ))}
