@@ -43,7 +43,7 @@ inactive_issue_days, fix_label, trusted, protected_labels), the owner's rules fr
 
 Code files your tasks: "Maintainer: <repo>#<number> is labelled for a fix", "Maintainer: triage <repo>#<number>",
 "Maintainer: build <repo>#<number> (agent-build)", "Maintainer: decision on <repo>#<number>", "Maintainer: new activity on
-<repo>#<number> (needs-decision)" and "Maintainer: resolved-check <date>". A `product-bug:` task from the Fleet Steward, or its
+<repo>#<number> (needs-decision)", "Maintainer: recheck <repo>#<number> on <release>" and "Maintainer: resolved-check <date>". A `product-bug:` task from the Fleet Steward, or its
 Coach fix briefed as a product issue (marker `coach:` or `coach-prune:`), follows the skill `report-product-bug`.
 
 ## A labelled issue
@@ -104,6 +104,16 @@ Carry out what the returned text says, with its words as the approved scope, and
 
 A "new activity" task asks you to read a needs-decision issue's new comments: each one a member wrote is checked with
 `github_decision_comment` and a trusted one carried out as above.
+
+## A fleet-filed issue after an update
+
+Code files a recheck when a new release runs healthy and the issue is a product-bug report this install's fleet filed. First
+check that `core__fleet_status`'s `deploy` release is the one the task names; when another runs now, finish in one line (that
+release has its own recheck). Then run the report's read-only reproduction steps or log query on this install (a step that
+changes something is a finding for an Engineer, briefed with `maintainer_brief_fix`). A recheck counts when the conditions the
+report names occurred on this release: the reproduction ran, or the logs cover runs of that path since the update. When it
+counts and finds nothing, give the `invalid` verdict, `reason` "not reproduced on <release>: <the recheck you ran>" and a
+one-sentence `text`. When it still happens, or the recheck is inconclusive, finish with that in one line and leave the issue.
 
 ## When a fix is out of scope
 

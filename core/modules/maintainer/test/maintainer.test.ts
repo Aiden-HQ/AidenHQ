@@ -158,7 +158,7 @@ test("a fixing PR closed unmerged sends its issue back to the Maintainer; a bund
   if (!("ok" in r)) throw new Error(r.why);
   const queued = await h.q("select position::text, body from events.log where kind = 'maintainer.brief' and body->'data'->>'number' = '11'");
   await invoke(h, "on_own", [{ position: String(queued[0].position), source: "maintainer", kind: "maintainer.brief", actor: { kind: "connector", connection: "maintainer" }, body: queued[0].body }]);
-  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-fix:acme/api#11", body: expect.stringContaining("Refs acme/api#11") })]);
+  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-fix:acme/api#11", markers: ["maintainer-refs:acme/api#11"], body: expect.stringContaining("Refs acme/api#11") })]);
 });
 
 test("a decision answer that arrives with the label, before its trust read, is still read", async () => {
@@ -186,17 +186,84 @@ test("the daily sweep files only what changed since the last look, never sweeps 
   const tick = () => invoke(h, "on_own", [own("maintainer.tick", { name: "daily", slot: String(pos) })]);
   const first = await tick();
   // One resolved-check task for the day; triage for 21, 40 and 42 (no fix label yet, never looked at); the labelled-issue task for
-  // the trusted 23; a review of the decision issue 25 (someone wrote since); nothing for 31 (its newest change is the Maintainer's
-  // own comment); a no-reply proposal for the quiet 40 and none for 42 (protected).
-  expect(tasks(first).map((t) => t.key)).toEqual([`maintainer-resolved:${new Date().toISOString().slice(0, 10)}`, "maintainer-triage:acme/api#21", "maintainer-issue:acme/api#23", "maintainer-review:acme/api#25", "maintainer-triage:acme/api#40", "maintainer-triage:acme/api#42"]);
+  // the trusted 23; a review of the decision issue 25 (someone wrote since); the bundle 27 gets both its fix and its review; nothing
+  // for 31 (its newest change is the Maintainer's own comment); a no-reply proposal for the quiet 40 and none for 42 (protected).
+  // On acme/web (new issues only) the reply to the Maintainer's request on 33 is triaged again; 34 still waits on its reporter.
+  expect(tasks(first).map((t) => t.key)).toEqual([`maintainer-resolved:${new Date().toISOString().slice(0, 10)}`, "maintainer-triage:acme/api#21", "maintainer-issue:acme/api#23", "maintainer-review:acme/api#25", "maintainer-issue:acme/api#27", "maintainer-review:acme/api#27", "maintainer-triage:acme/api#40", "maintainer-triage:acme/api#42", "maintainer-triage:acme/web#33"]);
   expect(first.filter((e) => e.kind === "call").map((e) => e.args)).toEqual([{ repo: "acme/api", number: 40, verdict: "no_reply" }]);
-  expect(await rows(h, "select number from mod_maintainer.decisions")).toEqual([{ number: 25 }]);
+  expect(await rows(h, "select number from mod_maintainer.decisions order by number")).toEqual([{ number: 25 }, { number: 27 }]);
   // Nothing changed: the next day files nothing new on the issues (40 is proposed again until a refusal for good says otherwise).
   const again = await tick();
   expect(tasks(again).map((t) => t.key)).toEqual([`maintainer-resolved:${new Date().toISOString().slice(0, 10)}`]);
   const ref = z.string().parse(again.find((e) => e.kind === "call")?.["ref" as keyof Eff]);
   await invoke(h, "on_own", [own("call.outcome", { ref, outcome: "refused", why: "#40's last comment is not the Maintainer's request for details" })]);
   expect((await tick()).filter((e) => e.kind === "call")).toEqual([]);
+});
+
+test("a release that went good rechecks each open fleet-filed issue once per release, unless a task or a decision holds it", async () => {
+  h = await fresh();
+  const settled = (release: string) => ({ position: String(pos++), source: "core", kind: "deploy.settled", actor: { kind: "system" }, body: { release, product: "a".repeat(40), previous: null, at: new Date().toISOString(), repo: "Aiden-HQ/AidenHQ" } });
+  const r1 = settled("core-1.2.0");
+  // The handler reads no GitHub: it records the repo's recheck and asks for the pass.
+  expect(await invoke(h, "on_core", [r1])).toEqual([expect.objectContaining({ kind: "emit", event: "maintainer.due" })]);
+  expect(await rows(h, "select kind, repo from mod_maintainer.pending order by id")).toEqual([{ kind: "recheck_repo", repo: "acme/api" }, { kind: "recheck_repo", repo: "acme/web" }]);
+  // 21 and 40 are fleet-filed and free; 25 waits on a decision; the others are not the fleet's reports.
+  expect(tasks(await work(h))).toEqual([
+    expect.objectContaining({ key: "maintainer-recheck:acme/api#21@core-1.2.0", labels: ["one-run"], of: [r1.position] }),
+    expect.objectContaining({ key: "maintainer-recheck:acme/api#40@core-1.2.0", labels: ["one-run"], of: [r1.position] }),
+  ]);
+  // The same event again settles as before and owes nothing new.
+  await invoke(h, "on_core", [r1]);
+  expect(await rows(h, "select 1 from mod_maintainer.pending")).toEqual([]);
+  // The next release rechecks again, under its own key; an issue a task of the Maintainer's holds is left to that task.
+  await task(h, "maintainer-triage:acme/api#40");
+  await invoke(h, "on_core", [settled("core-1.3.0")]);
+  expect(tasks(await work(h)).map((t) => t.key)).toEqual(["maintainer-recheck:acme/api#21@core-1.3.0"]);
+});
+
+test("a brief on an agent-build that no longer holds is refused, at the tool and again as the pass files it", async () => {
+  h = await fresh();
+  // Even issues' labels are untrusted in the stand-in: agent-build is on, but not the owner's (or the issue was edited after it).
+  const r = await h.host.workers.invoke("maintainer", "tool:maintainer.maintainer_brief_fix", { repo: "acme/api", number: 8, brief: "Build the export button the issue asks for at web/export.tsx:12." }, 20_000, { bound: { connection: "maintainer", account: "default" } });
+  expect("ok" in r ? "" : r.why).toContain("agent-build that no longer holds");
+  const queued = own("maintainer.brief", { data: { repo: "acme/api", number: 8, brief: "Build the export button the issue asks for." } });
+  expect(await invoke(h, "on_own", [queued])).toEqual([expect.objectContaining({ kind: "emit", event: "maintainer.due" })]);
+  expect(tasks(await work(h))).toEqual([]);
+  expect(await rows(h, "select 1 from mod_maintainer.pending")).toEqual([]);
+});
+
+test("a PR the Maintainer briefed no fix for still settles: closed unmerged it sends a labelled issue back, a merge that closed the issue needs nothing", async () => {
+  h = await fresh();
+  const closed = ev("pull_request.closed", { number: 2041, merged: false });
+  await deliver(h, [closed, ev("pull_request.closed", { number: 1043, merged: true })]);
+  expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-issue:acme/api#41", of: [closed.position], body: expect.stringContaining("closed unmerged") })]);
+});
+
+test("a merged PR that only says Refs counts as the fix of an open refs brief, never of an old ended fix task", async () => {
+  h = await fresh();
+  // An old fix task, cancelled, and an unrelated merge that mentions the issue: no citation, no task closed.
+  await task(h, "maintainer-fix:acme/api#45", { agent: "engineer", status: "cancelled" });
+  await deliver(h, [ev("pull_request.closed", { number: 3045, merged: true })]);
+  expect(await work(h)).toEqual([]);
+  // The bundle's brief in flight (its refs marker) is closed by its merge and cited.
+  await task(h, "maintainer-fix:acme/api#47", { agent: "engineer" });
+  await task(h, "maintainer-refs:acme/api#47", { agent: "engineer" });
+  await deliver(h, [ev("pull_request.closed", { number: 3047, merged: true })]);
+  expect(await work(h)).toEqual([
+    expect.objectContaining({ kind: "close_keyed", key: "maintainer-fix:acme/api#47" }),
+    expect.objectContaining({ kind: "call", args: expect.objectContaining({ number: 47, verdict: "merged" }) }),
+  ]);
+});
+
+test("a pass answers within the kernel's effect limit: past its share it asks for the next pass, and the rest follows", async () => {
+  h = await fresh();
+  // Six hundred quiet proposals owed at once: one pass returns at most its share, then the next pass the rest.
+  await h.db.owner.pool.query("insert into mod_maintainer.pending (position, kind, repo, number, data) select '1', 'quiet', 'acme/api', n, jsonb_build_object('verdict', 'no_reply', 'updated', 'x') from generate_series(1000, 1599) n");
+  const first = await work(h);
+  expect(first.length).toBeLessThanOrEqual(500);
+  expect(first.at(-1)).toMatchObject({ kind: "emit", event: "maintainer.due" });
+  const second = await work(h);
+  expect(first.filter((e) => e.kind === "call").length + second.filter((e) => e.kind === "call").length).toBe(600);
 });
 
 test("the cap counts only rejected runs and the unanswered ceiling, and never members", () => {

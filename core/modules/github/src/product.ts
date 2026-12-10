@@ -96,6 +96,21 @@ export function carriesFingerprint(text: unknown, fingerprint: string): boolean 
   return at >= 1 && paragraphs[at] === fingerprint && ORIGIN.test((paragraphs[at - 1]?.split("\n").at(-1) ?? "").trim());
 }
 
+/** Whether an issue body is a report `github_product_issue` filed from `instance` (`instance=<id>`): its Origin line names that
+ *  instance and its fingerprint is the tool's own marker. Another install's report, or a pasted copy of one, never matches. */
+export function filedReport(text: unknown, instance: string): boolean {
+  const paragraphs = String(text ?? "").trim().split(/\n[ \t]*\n/).map((p) => p.trim());
+  const at = paragraphs.length - 2;
+  const origin = (paragraphs[at - 1]?.split("\n").at(-1) ?? "").trim();
+  return at >= 1 && origin.startsWith(`Origin: ${instance} `) && carriesFingerprint(text, paragraphs[at] ?? "");
+}
+
+/** This install's `instance=<id>` as its reports' Origin line names it, or undefined before it has filed one since it was kept. */
+export async function instanceOrigin(ctx: HostApi): Promise<string | undefined> {
+  const instance = (await ctx.db.query("select instance from origin")).rows[0]?.instance;
+  return typeof instance === "string" ? instance : undefined;
+}
+
 type Hit = { number: number; html_url: string; state: string; state_reason?: string | null; body?: string | null };
 
 /** Issues whose body or comments carry the fingerprint (GitHub search is fuzzy: each hit is verified). */
@@ -142,7 +157,9 @@ async function originOf(ctx: HostApi): Promise<string> {
   const salt = String((await ctx.db.query("select salt from origin")).rows[0]?.salt ?? "");
   if (!salt) throw new Error("the origin salt could not be read: nothing is filed");
   const id = (s: string) => createHmac("sha256", salt).update(s).digest("hex").slice(0, 12);
-  return `instance=${id(`aidenhq-instance:${r.ws}`)} agent=${id(`aidenhq-agent:${r.agent}`)}`;
+  const instance = `instance=${id(`aidenhq-instance:${r.ws}`)}`;
+  await ctx.db.query("update origin set instance = $1 where instance is distinct from $1", [instance]);
+  return `${instance} agent=${id(`aidenhq-agent:${r.agent}`)}`;
 }
 
 // Room for the link and a line about it inside one owner notice (core notices hold 4,000 characters).

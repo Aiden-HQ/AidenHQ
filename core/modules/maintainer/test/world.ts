@@ -9,10 +9,15 @@ const here = new URL("..", import.meta.url).pathname;
 
 // The stand-in answers by number so a test needs no state: an odd issue number's label event is trusted (13's timeline is too
 // long to read; 15's read fails), an even comment id's author is; issues 100 and up have an open fixing PR (500); PR 1000 + n
-// merged into the default branch and fixes issue n (closed), PR 2000 + n closed unmerged and names issue n (open); issue 31's newest comment is the Maintainer's own.
+// merged into the default branch and fixes issue n (closed), PR 2000 + n closed unmerged and names issue n (open), PR 3000 + n
+// merged and says `Refs` issue n (open); issue 31's newest comment is the Maintainer's own; 21, 25 and 40 are product-bug reports
+// this install's fleet filed; 27 is a bundle (a fix and a decision). acme/web triages new issues only: on it the reporter of 33
+// answered the Maintainer's request for details, and 34's newest comment is that request.
 const DAY = 86_400_000;
-const GITHUB = `const repos = [{ repo: "acme/api", fixes: true, triage: "new+backlog", features: true, fix_label: "agent-fix", triage_cap_per_author_day: 2, no_reply_days: 3, inactive_issue_days: null, protected_labels: ["wip"] }];
-const ago = (d) => new Date(Date.now() - d * ${DAY}).toISOString().replace(/\\.\\d{3}Z$/, "Z");
+const GITHUB = `const repos = [{ repo: "acme/api", fixes: true, triage: "new+backlog", features: true, fix_label: "agent-fix", triage_cap_per_author_day: 2, no_reply_days: 3, inactive_issue_days: null, protected_labels: ["wip"] }, { repo: "acme/web", fixes: false, triage: "new", features: false, fix_label: "agent-fix", triage_cap_per_author_day: 2, no_reply_days: null, inactive_issue_days: null, protected_labels: [] }];
+// One clock for the stand-in's life: an issue's updated_at must not move between two sweeps.
+const t0 = Date.now();
+const ago = (d) => new Date(t0 - d * ${DAY}).toISOString().replace(/\\.\\d{3}Z$/, "Z");
 export default {
   tools: { github: {
     github_maintained_repos: () => ({ set: repos, repos, defaults: {} }),
@@ -23,14 +28,21 @@ export default {
       return { repo: a.repo, number: a.number, events: labels.map((label) => ({ label, action: "labeled", trusted: a.number % 2 === 1 })) };
     },
     github_decision_comment: (a) => ({ trusted: a.comment % 2 === 0 }),
-    github_issue_fixes: (a) => ({ repo: a.repo, number: a.number, state: "open", labels: ["agent-fix"], updated_at: ago(1), last: a.number === 31 ? { ours: true, marker: "real", at: ago(1) } : null, ...(a.prs ? { open_prs: a.number >= 100 ? [500] : [] } : {}) }),
-    github_pr_fixes: (a) => ({ repo: a.repo, number: a.number, merged: a.number < 2000, merge_sha: a.number < 2000 ? "c".repeat(40) : null, into_default: true, fixes: a.number > 1000 ? [{ number: a.number % 1000, state: a.number < 2000 ? "closed" : "open" }] : [] }),
-    github_maintained_issues: () => ({ repo: "acme/api", complete: true, issues: [
-      { number: 21, author: "ann", member: false, labels: [], created_at: ago(2), updated_at: ago(1) },
+    github_issue_fixes: (a) => ({ repo: a.repo, number: a.number, state: "open", labels: a.repo === "acme/web" ? [] : ["agent-fix"], updated_at: ago(1), last: a.number === 31 || a.number === 34 ? { ours: true, marker: a.number === 34 ? "ask" : "real", at: ago(1) } : a.number === 33 ? { ours: false, marker: null, at: ago(1) } : null, ours_last: a.number === 33 || a.number === 34 ? { marker: "ask", at: ago(2) } : null, ...(a.prs ? { open_prs: a.number >= 100 ? [500] : [] } : {}) }),
+    github_pr_fixes: (a) => {
+      const merged = a.number < 2000 || a.number >= 3000;
+      return { repo: a.repo, number: a.number, merged, merge_sha: merged ? "c".repeat(40) : null, into_default: true, fixes: a.number > 1000 ? [{ number: a.number % 1000, state: a.number < 2000 ? "closed" : "open", refs: a.number >= 3000 }] : [] };
+    },
+    github_maintained_issues: (a) => a.repo === "acme/web" ? { repo: a.repo, issues: [
+      { number: 33, author: "gi", member: false, labels: [], created_at: ago(9), updated_at: ago(1) },
+      { number: 34, author: "ha", member: false, labels: [], created_at: ago(9), updated_at: ago(1) },
+    ] } : ({ repo: "acme/api", complete: true, issues: [
+      { number: 21, author: "ann", member: false, labels: [], created_at: ago(2), updated_at: ago(1), fleet_filed: true },
       { number: 23, author: "bo", member: true, labels: ["agent-fix"], created_at: ago(2), updated_at: ago(1) },
-      { number: 25, author: "cy", member: false, labels: ["needs-decision"], created_at: ago(9), updated_at: ago(1) },
+      { number: 25, author: "cy", member: false, labels: ["needs-decision"], created_at: ago(9), updated_at: ago(1), fleet_filed: true },
+      { number: 27, author: "cy", member: true, labels: ["agent-fix", "needs-decision"], created_at: ago(9), updated_at: ago(1) },
       { number: 31, author: "di", member: false, labels: ["agent-fix"], created_at: ago(9), updated_at: ago(1) },
-      { number: 40, author: "ed", member: false, labels: ["question"], created_at: ago(30), updated_at: "2026-11-01T00:00:00Z" },
+      { number: 40, author: "ed", member: false, labels: ["question"], created_at: ago(30), updated_at: "2026-11-01T00:00:00Z", fleet_filed: true },
       { number: 42, author: "fa", member: false, labels: ["wip"], created_at: ago(30), updated_at: "2026-11-01T00:00:00Z" },
     ] }),
     github_issue_verdict: () => ({ requests: [] }),

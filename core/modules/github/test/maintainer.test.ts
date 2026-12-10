@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { z } from "@aidenhq/core-sdk";
 import type { AppMint } from "../../../src/modhost/index.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
 import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
@@ -240,4 +241,20 @@ test("a merged bundle fix cites the merge and takes the fix label off the issue 
   expect(await g.call("github_issue_verdict", { repo: "acme/api", number: 7, verdict: "merged", pr: "acme/api#50", merge_sha: "b".repeat(40) })).toMatchObject({ kind: "ok" });
   expect(posted(g)).toEqual(["POST /repos/acme/api/issues/7/comments", "DELETE /repos/acme/api/issues/7/labels/agent-fix"]);
   expect(firstBody(g)).toMatch(/^Fixed by acme\/api#50 \(merge b{40}\)/);
+});
+
+test("an open issue is fleet-filed only when it is a product-bug report this install's account opened and whose Origin names this install", async () => {
+  g = await pool("wea158f", { app: () => mint() });
+  await maintained();
+  const report = (instance: string) => `It broke.\n\nOrigin: instance=${instance} agent=ba9876543210\n\nproduct-bug:runner-rebase\n\n— Mia, AidenHQ agent`;
+  const listed = (number: number, body: string, login = APP.login) => ({ ...issue({ labels: [] }), number, body, user: { login }, author_association: "NONE", created_at: "2026-12-01T00:00:00Z" });
+  g.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/issues" ? { status: 200, body: [listed(1, report("0123456789ab")), listed(2, report("fedcba987654")), listed(3, "No marker here.\n\nOrigin: instance=0123456789ab agent=ba9876543210"), listed(4, report("0123456789ab"), "stranger")] } : path(r) === "/user" ? { status: 200, body: { login: "owner" } } : { status: 200, body: {} });
+  const Listed = z.object({ kind: z.literal("ok"), result: z.object({ issues: z.array(z.object({ number: z.number(), fleet_filed: z.boolean() })) }) });
+  const read = async () => Listed.parse(await g!.call("github_maintained_issues", { repo: "acme/api" })).result.issues.map((i) => [i.number, i.fleet_filed]);
+  // Before this install has filed a report it knows no instance id of its own: nothing is its report.
+  expect(await read()).toEqual([[1, false], [2, false], [3, false], [4, false]]);
+  await g.h.db.owner.pool.query("insert into mod_github.origin (salt, instance) values ('s', 'instance=0123456789ab')");
+  // Another install's report (2), text that only names the instance without the report's marker (3), and a copy of this
+  // install's report opened by a stranger (4) never count.
+  expect(await read()).toEqual([[1, true], [2, false], [3, false], [4, false]]);
 });

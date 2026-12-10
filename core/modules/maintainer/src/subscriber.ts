@@ -109,10 +109,23 @@ export async function onGithub(input: unknown, ctx: HostApi): Promise<Effect[]> 
 const CoreEv = z.object({ position: z.string(), kind: z.string(), taskId: z.string().optional(), body: z.object({ markers: z.array(z.string()).default([]), filings: z.array(z.unknown()).default([]) }).loose().nullish() });
 const FIX = /^maintainer-fix:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/;
 
-/** The core's task events: an Engineer task the Maintainer filed for a fix is learned at its creation, and its end re-reads the issue. */
+const Settled = z.object({ position: z.string(), kind: z.literal("deploy.settled"), body: z.object({ release: z.string() }).loose() });
+
+/**
+ * The core's events: an Engineer task the Maintainer filed for a fix is learned at its creation, and its end re-reads the issue;
+ * a release that went good (`deploy.settled`) has each maintained repo's fleet-filed issues rechecked in the work pass.
+ */
 export async function onCore(input: unknown, ctx: HostApi): Promise<Effect[]> {
-  const events = z.object({ events: z.array(z.object({ position: z.string() }).loose()) }).parse(input).events;
+  const events = z.object({ events: z.array(z.object({ position: z.string(), kind: z.string() }).loose()) }).parse(input).events;
+  const repos = events.some((e) => e.kind === "deploy.settled") ? Repos.parse(await github(ctx, "github_maintained_repos", {})).repos : [];
   return deliverBatch(ctx, events, (effects) => Stored.parse(effects), async (raw, { query: q }) => {
+    const settled = Settled.safeParse(raw);
+    if (settled.success) {
+      const { position, body } = settled.data;
+      let owed = false;
+      for (const r of repos) owed = (await owe(q, position, "recheck_repo", r.repo, 1, { release: body.release })) || owed;
+      return owed ? [due(position)] : [];
+    }
     const e = CoreEv.safeParse(raw);
     if (!e.success || !e.data.taskId) return [];
     const task = e.data.taskId;

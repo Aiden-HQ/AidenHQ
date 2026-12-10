@@ -140,11 +140,12 @@ subscribes:
         - github.decision_asked
         - github.resync
       resource: "*"
-  # The Engineer tasks the Maintainer filed for a fix: learned at creation, and their end re-reads the issue.
+  # The Engineer tasks the Maintainer filed for a fix: learned at creation, and their end re-reads the issue. A settled deploy
+  # (`deploy.settled`, once per release) rechecks the open issues this install's fleet filed.
   core:
     handler: on_core
     filter:
-      kind: [task.created, task.done, task.cancelled]
+      kind: [task.created, task.done, task.cancelled, deploy.settled]
   # Its own events: a brief its tool queued, the work pass's ask, its clock, and how a verdict call it made went.
   maintainer:
     handler: on_own

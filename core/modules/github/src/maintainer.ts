@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { closedIssues, RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
 import { HttpError, Refused, request, type GitHub } from "./client.ts";
 import { ACTIONS, AUTHORITIES, BUILD_LABEL, DECISION_LABEL, entriesOf, parseRepos, TRIAGE, TRUST_ROLES, VERDICT_LABELS, VERDICTS, type MaintainedRepo } from "./maintained.ts";
-import { signedClean } from "./product.ts";
+import { filedReport, instanceOrigin, signedClean } from "./product.ts";
 import { labelNames } from "./reads.ts";
 import { cleaned, outside, publicText } from "./scrub.ts";
 import { publicTerms } from "./product.ts";
@@ -231,17 +231,27 @@ export const maintainerReads: Record<string, Read> = {
     async (a, { gh, ctx }) => decisionComment(gh, await target(ctx, a.repo), a.number, a.comment),
   ),
   github_maintained_issues: read(
-    "A maintained repo's open issues, 1000 at a time from `page` (default 1; `next_page` names where the rest starts): number, author, whether the author is a member (GitHub's association), labels, created_at and updated_at. No issue text. The Maintainer's daily sweep reads it.",
+    "A maintained repo's open issues, 1000 at a time from `page` (default 1; `next_page` names where the rest starts): number, author, whether the author is a member (GitHub's association), labels, created_at, updated_at, and `fleet_filed`: a product-bug report this install filed (github_product_issue: opened by its own account, its Origin naming this instance). No issue text. The Maintainer's daily sweep and its recheck after an update read it.",
     z.object({ repo, page: z.number().int().min(1).optional() }),
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
-      const issues: { number: number; author: string; member: boolean; labels: string[]; created_at: string; updated_at: string }[] = [];
+      const issues: { number: number; author: string; member: boolean; labels: string[]; created_at: string; updated_at: string; fleet_filed: boolean }[] = [];
+      // This install's reports: opened by its own account (its App, the connected login; read once, only when a report is
+      // listed) and carrying its own opaque instance id (none yet: it has filed nothing since the id was kept). The id alone is
+      // public, so a copied footer never counts.
+      const instance = await instanceOrigin(ctx);
+      let own: Set<string> | undefined;
+      const ours = async (login: string) => {
+        own ??= new Set([(await gh.appIdentity())?.login ?? "", String((await gh.get<{ login?: string }>("/user")).login ?? "")].filter(Boolean).map((l) => l.toLowerCase()));
+        return own.has(login);
+      };
       const first = a.page ?? 1;
       for (let page = first; page < first + PAGE_CAP; page++) {
         const batch = await gh.get<(GhIssue & { user?: { login?: string } | null; author_association?: string; created_at?: string })[]>(`/repos/${r.owner}/${r.name}/issues`, { state: "open", per_page: 100, page });
         for (const i of batch) {
           if (i.pull_request) continue;
-          issues.push({ number: i.number, author: String(i.user?.login ?? "").toLowerCase(), member: MEMBERS.has(String(i.author_association ?? "").toUpperCase()), labels: labelNames(i), created_at: String(i.created_at ?? ""), updated_at: i.updated_at });
+          const author = String(i.user?.login ?? "").toLowerCase();
+          issues.push({ number: i.number, author, member: MEMBERS.has(String(i.author_association ?? "").toUpperCase()), labels: labelNames(i), created_at: String(i.created_at ?? ""), updated_at: i.updated_at, fleet_filed: instance !== undefined && filedReport(i.body, instance) && (await ours(author)) });
         }
         if (batch.length < 100) return { repo: r.repo, issues };
       }
@@ -249,7 +259,7 @@ export const maintainerReads: Record<string, Read> = {
     },
   ),
   github_issue_fixes: read(
-    "One maintained repo issue as the Maintainer's code reads it: state, labels, updated_at, its newest comment (whether the install's own account wrote it, its verdict marker, when) and, with `prs`, the open pull requests from the repo itself (not forks) whose body says they close it. No issue text.",
+    "One maintained repo issue as the Maintainer's code reads it: state, labels, updated_at, its newest comment (whether the install's own account wrote it, its verdict marker, when), the install's own newest comment among the last 100 (`ours_last`: its verdict marker, when) and, with `prs`, the open pull requests from the repo itself (not forks) whose body says they close it. No issue text.",
     z.object({ repo, number: issueNo, prs: z.boolean().optional() }),
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
@@ -257,7 +267,7 @@ export const maintainerReads: Record<string, Read> = {
       if (issue.pull_request) throw new Refused(`#${a.number} is a pull request`);
       const last = await lastComment(gh, r, issue);
       const open = a.prs ? (await fixingPrs(gh, r, a.number)).prs : [];
-      return { repo: r.repo, number: a.number, state: issue.state, labels: labelNames(issue), updated_at: issue.updated_at, last: last && { ours: last.ours, marker: last.marker, at: new Date(last.at).toISOString() }, ...(a.prs ? { open_prs: open } : {}) };
+      return { repo: r.repo, number: a.number, state: issue.state, labels: labelNames(issue), updated_at: issue.updated_at, last: last && { ours: last.ours, marker: last.marker, at: new Date(last.at).toISOString() }, ours_last: last?.ours_last ? { marker: last.ours_last.marker, at: new Date(last.ours_last.at).toISOString() } : null, ...(a.prs ? { open_prs: open } : {}) };
     },
   ),
   github_pr_fixes: read(
@@ -439,20 +449,27 @@ const VerdictArgs = z.object({
 });
 type VerdictIn = z.infer<typeof VerdictArgs>;
 type IssueNow = GhIssue & { comments?: number };
-type LastComment = { ours: boolean; marker: string | null; at: number } | null;
+type LastComment = { ours: boolean; marker: string | null; at: number; ours_last: { marker: string | null; at: number } | null } | null;
 
 /** The issue's newest comment: whether the install's own account wrote it (the App, or the signed-in account), and its verdict marker. */
 async function lastComment(gh: GitHub, r: MaintainedRepo, issue: IssueNow): Promise<LastComment> {
   const count = issue.comments ?? 0;
   if (!count) return null;
-  const page = await gh.get<z.infer<typeof Comment>[]>(`/repos/${r.owner}/${r.name}/issues/${issue.number}/comments`, { per_page: 100, page: Math.ceil(count / 100) });
+  const last = Math.ceil(count / 100);
+  const page = await gh.get<z.infer<typeof Comment>[]>(`/repos/${r.owner}/${r.name}/issues/${issue.number}/comments`, { per_page: 100, page: last });
   const c = page.at(-1);
   if (!c) return null;
-  const login = String(c.user?.login ?? "").toLowerCase();
   const app = await gh.appIdentity();
   const me = String((await gh.get<{ login?: string }>("/user")).login ?? "").toLowerCase();
-  const ours = login !== "" && ((app !== undefined && login === app.login.toLowerCase()) || login === me);
-  return { ours, marker: MARKED.exec(String(c.body ?? ""))?.[1] ?? null, at: Date.parse(String(c.created_at ?? "")) };
+  const isOurs = (x: z.infer<typeof Comment>) => {
+    const login = String(x.user?.login ?? "").toLowerCase();
+    return login !== "" && ((app !== undefined && login === app.login.toLowerCase()) || login === me);
+  };
+  const marked = (x: z.infer<typeof Comment>) => ({ marker: MARKED.exec(String(x.body ?? ""))?.[1] ?? null, at: Date.parse(String(x.created_at ?? "")) });
+  // The install's own newest comment on that page: a request for details someone answered since is read from it.
+  // The last page can be short: the request may sit at the end of the page before it.
+  const mine = page.findLast(isOurs) ?? (last > 1 ? (await gh.get<z.infer<typeof Comment>[]>(`/repos/${r.owner}/${r.name}/issues/${issue.number}/comments`, { per_page: 100, page: last - 1 })).findLast(isOurs) : undefined);
+  return { ours: isOurs(c), ...marked(c), ours_last: mine ? marked(mine) : null };
 }
 
 /** The issues a PR body names for its fix: `Fixes`/`Closes` lines (`closes`), and a bundle's `Refs <owner>/<repo>#<n>` (`refs`). */
