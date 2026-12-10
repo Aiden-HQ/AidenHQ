@@ -165,11 +165,15 @@ test("an edit and new reactions inside the span are read, a delete only when TDL
   expect((await w.all(NOW - 500, NOW)).updates.filter((u) => u.kind === "delete")).toEqual([]);
   expect(asked).toBeGreaterThan(0); // 100 sits inside the span the answer skipped: confirmed to exist, so it stays
   w.td.on("getMessages", (x: { message_ids: number[] }) => ({ messages: x.message_ids.map((id) => (id === 100 ? null : msg(7, id, NOW - 250))) }));
-  expect((await w.all(NOW - 500, NOW)).updates.filter((u) => u.kind === "delete")).toMatchObject([{ message_ids: ["100"] }]);
-  // What a page learned is kept until the kernel has committed it: a read that never came back for its next page finds the same delete again.
-  w.td.on("getMessages", (x: { message_ids: number[] }) => ({ messages: x.message_ids.map((id) => (id === 100 ? null : msg(7, id, NOW - 250))) }));
-  expect((await w.all(NOW - 500, NOW)).updates.filter((u) => u.kind === "delete")).toMatchObject([{ message_ids: ["100"] }]);
+  // What the last page learned is kept until the kernel has committed it and asks again (an empty call); then it is stored and not found again.
+  const last = await w.walk(NOW - 500, NOW);
+  expect(last.updates.filter((u) => u.kind === "delete")).toMatchObject([{ message_ids: ["100"] }]);
+  expect(last.next_page).toBeDefined();
   expect(w.store.db.prepare("select gone from msg where message_id = 100").get()).toEqual({ gone: 0 });
+  const closing = await w.walk(NOW - 500, NOW, last.next_page);
+  expect(closing).toEqual({ updates: [] });
+  expect(w.store.db.prepare("select gone from msg where message_id = 100").get()).toEqual({ gone: 1 });
+  expect((await w.all(NOW - 500, NOW)).updates.filter((u) => u.kind === "delete")).toEqual([]);
 });
 
 test("an edit and a reaction a page found are stored as seen once the walk comes back for the next page, and not before", async () => {

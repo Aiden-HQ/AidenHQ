@@ -129,8 +129,9 @@ export async function historyPage(o: { td: TdClient; ingest: Ingest; excluded: {
   }
   const more = w.cur !== undefined || w.todo.length > 0 || w.parked.length > 0;
   const base: HistoryPage = { updates, ...(lost.length ? { lost } : {}) };
-  if (!more) return base;
-  const wait = w.cur === undefined && w.todo.length === 0 ? Math.max(0, Math.min(...w.parked.map((p) => p.at)) - now()) : undefined;
+  // A last page that learned something is not the last answer: the writes are applied once the kernel has committed it and asks again, and that call is empty.
+  if (!more && writes.length === 0) return base;
+  const wait = w.cur === undefined && w.todo.length === 0 && w.parked.length > 0 ? Math.max(0, Math.min(...w.parked.map((p) => p.at)) - now()) : undefined;
   w.pend = writes;
   return { ...base, next_page: JSON.stringify(w), ...(wait ? { yield_ms: wait } : {}) };
 }
