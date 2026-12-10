@@ -547,8 +547,8 @@ type WorkEffect = Effect | CallEffect | Comment | Emit;
 
 /**
  * The work pass, the module's one worker: what the event path and the kernel's word left is done here, on the module's own
- * subscription with the call's room, never inline in an event's delivery. In order: due PRs (each reconciled at its newest
- * head, one transaction each, oldest due first), comments in log order, check boxes to stop, ended checks settled, owed
+ * subscription with the call's room, never inline in an event's delivery. In order: ended checks settled, due PRs (each
+ * reconciled at its newest head, one transaction each, oldest due first), comments in log order, check boxes to stop, owed
  * posts sent or confirmed, then the queued reviews are started. Its effects are kept at `position` (the batch's first tick or
  * due event) as each item commits, so a retried batch replays them. An item that fails waits a minute; one left for lack of
  * room is taken by the next pass, asked for at once.
@@ -563,6 +563,8 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     if (effects.length) await storeTail(tx, position, effects);
     return effects;
   };
+  // Ended checks first: settling one marks its PR due, which this pass then reconciles.
+  await settleFinished(ctx, roomy);
   // Each claim locks the due row and its PR row, so an event of the same PR waits for the pass's commit and then marks it due again.
   await drain(ctx, out, "due", async (tx) => {
     const d = (await tx.query(
@@ -603,13 +605,12 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     await ctx.host("checks.stop", { id: text(r.check_id) }).catch((err: unknown) => console.warn(`code-review: check ${text(r.check_id)} could not be stopped: ${err instanceof Error ? err.message : String(err)}`));
     await ctx.db.query("delete from stops where check_id = $1", [r.check_id]);
   }
-  await settleFinished(ctx, roomy);
   out.push(...(await postOwed(ctx, position, roomy)));
   const started = await startQueued(ctx, roomy);
   if (started.length) out.push(...(await ctx.db.tx(async (tx) => kept(tx, await statusFor(ctx, started, position, tx)))));
   // A one-off ask the pass settled is told by the caller's `toldAsks` over the batch's positions, this one included.
-  // Out of room with work left: the next pass is asked for now rather than at the next tick.
-  if (!roomy()) out.push(...(await wake(ctx, position)));
+  // Work left (out of room, or a start that failed marked its PR due): the next pass is asked for now rather than at the next tick.
+  out.push(...(await wake(ctx, position)));
   return out;
 }
 
