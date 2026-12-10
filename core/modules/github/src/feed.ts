@@ -16,6 +16,8 @@ type Kind = z.infer<typeof Kind>;
 const Pr = z.object({
   n: z.number(), head: z.string(), base: z.string(), base_ref: z.string(), head_ref: z.string(), draft: z.boolean(), fork: z.boolean(), title: z.string(), body: z.string(),
   author: z.string(), association: z.string(), labels: z.array(z.string()), created_at: z.string(), url: z.string(), author_kind: Kind.optional(),
+  // Whether `author_kind` rests on answers GitHub gave (false: a permission read failed; absent: judged before this was kept).
+  kind_sure: z.boolean().optional(),
 });
 type Pr = z.infer<typeof Pr>;
 const Run = z.object({ id: z.number(), name: z.string(), suite: z.number(), status: z.string(), conclusion: z.string().nullable(), started: z.string().nullable(), completed: z.string().nullable() });
@@ -32,13 +34,14 @@ type Head = z.infer<typeof Head>;
 // `gen`: names this state's counters (the time of the first read), so ids from a state that was lost never repeat.
 // `reviews`: each review of an open PR as last read (per repo, not per head: a head change forgets the head's own reviews, and a
 // dismissal that came with a push must still be seen once). `groups`: the merge-queue commits last read, by commit.
+// `snap`: the last `github.pr_state` appended (its fingerprint and time). `lossOpen`: a loss episode already reported.
 export const RepoState = z.object({
-  queue: z.string().nullable().default(null),
   reviews: z.record(z.string(), z.object({ n: z.number(), state: z.string() })).default({}),
   groups: z.record(z.string(), z.object({ base_ref: z.string() })).default({}),
   gen: z.string(), base: z.number(), pages: z.record(z.string(), Page), prs: z.record(z.string(), Pr), closed: z.array(z.number()), sent: z.record(z.string(), z.number()),
   k: z.record(z.string(), z.number()), branch: z.string().optional(), tip: z.string().optional(), heads: z.record(z.string(), Head),
-  okAt: z.number().optional(), metaAt: z.number().optional(), self: z.string().optional(), deferred: z.string().optional(), writers: z.record(z.string(), z.object({ write: z.boolean(), at: z.number() })),
+  okAt: z.number().optional(), metaAt: z.number().optional(), self: z.string().optional(), deferred: z.string().optional(), writers: z.record(z.string(), z.object({ write: z.boolean(), at: z.number(), sure: z.boolean().optional() })),
+  snap: z.object({ fp: z.string(), at: z.number() }).optional(), lossOpen: z.boolean().optional(),
 });
 export type RepoState = z.infer<typeof RepoState>;
 
@@ -51,6 +54,11 @@ export const PAGES_MAX = 10;
 const VISIBLE_MS = 2 * 3600_000;
 const KEEP_SENT_MS = 2 * 86_400_000;
 const WRITER_MS = 3_600_000;
+// A permission read that failed is asked again after this long (not every pass, and not never).
+const UNSURE_MS = 5 * 60_000;
+// The longest a repo goes without a `github.pr_state`.
+const SNAPSHOT_EVERY_MS = 15 * 60_000;
+const FAILED = new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure"]);
 const TEXT_MAX = 2000;
 const WRITERS = new Set(["admin", "maintain", "write"]);
 const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -70,7 +78,7 @@ export function eventOf(e: FeedEvent): SourceEvent {
   return { ...rest, ...(data ? { data: defined(data) } : {}) };
 }
 
-export const emptyState = (t: number): RepoState => ({ queue: null, reviews: {}, groups: {}, gen: t.toString(36), base: t, pages: {}, prs: {}, closed: [], sent: {}, k: {}, heads: {}, writers: {} });
+export const emptyState = (t: number): RepoState => ({ reviews: {}, groups: {}, gen: t.toString(36), base: t, pages: {}, prs: {}, closed: [], sent: {}, k: {}, heads: {}, writers: {} });
 export const parseState = (v: unknown): RepoState | undefined => {
   const r = RepoState.safeParse(v);
   return r.success ? r.data : undefined;
@@ -78,9 +86,8 @@ export const parseState = (v: unknown): RepoState | undefined => {
 
 type Pass = { state: RepoState; events: FeedEvent[]; first: boolean; loss?: string };
 
-// `queue`: where approval-carry is on, a key that changes with its settings (null where it is off): the default branch's merge queue is read, and a change of the key
-// is announced as a resync, so the module judges the repo's open PRs again (a switch to enforce on a quiet repo needs no event of its own). A repo it is off for
-// forgets its groups, so turning it on announces what is queued then.
+// `queue`: where approval-carry is on, a key (null where it is off): the default branch's merge queue is read. A repo it is
+// off for forgets its groups, so turning it on announces what is queued then.
 export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefined, t: number, queue: string | null = null, appLogin: () => Promise<string | undefined> = async () => undefined): Promise<Pass> {
   const first = saved === undefined;
   // A working copy: nothing is kept unless the whole pass succeeds.
@@ -182,22 +189,29 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     }
     return rs.self;
   }
-  async function canWrite(who: string): Promise<boolean> {
+  // `sure: false`: the read failed (no access to see collaborators, a deleted account): it reads as none, and is asked again
+  // after UNSURE_MS, so a first failure never sticks to a PR for its life.
+  async function canWrite(who: string): Promise<{ write: boolean; sure: boolean }> {
     const k = who.toLowerCase();
     const known = rs.writers[k];
-    if (known && t - known.at <= WRITER_MS) return known.write;
-    // A failed read (no access to see collaborators, a deleted account) reads as none, and is asked again next time.
+    if (known && t - known.at <= (known.sure === false ? UNSURE_MS : WRITER_MS)) return { write: known.write, sure: known.sure !== false };
     const r = await gh.read(`/repos/${repo}/collaborators/${encodeURIComponent(who)}/permission`);
-    if (r.status >= 300) return false;
+    if (r.status >= 300) {
+      rs.writers[k] = { write: false, at: t, sure: false };
+      return { write: false, sure: false };
+    }
     const write = WRITERS.has(str(dig(r.body, "permission")));
     rs.writers[k] = { write, at: t };
-    return write;
+    return { write, sure: true };
   }
-  async function isMember(who: string, association: string): Promise<boolean> {
-    if (who && who.toLowerCase() === (await self())) return true;
-    if (MEMBERS.has(association.toUpperCase())) return true;
-    return who !== "" && (await canWrite(who));
+  async function membership(who: string, association: string): Promise<{ member: boolean; sure: boolean }> {
+    if (who && who.toLowerCase() === (await self())) return { member: true, sure: true };
+    if (MEMBERS.has(association.toUpperCase())) return { member: true, sure: true };
+    if (who === "") return { member: false, sure: true };
+    const w = await canWrite(who);
+    return { member: w.write, sure: w.sure };
   }
+  const isMember = async (who: string, association: string) => (await membership(who, association)).member;
   // An App identity GitHub won't give is unknown, not a failed pass: a bot is judged again at the next one.
   let app: Promise<string | undefined | "unknown"> | undefined;
   // The install's own App bot: only that exact login is the fleet's identity, never another bot or an agent's pasted footer.
@@ -207,15 +221,17 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const login = await (app ??= appLogin().then((l) => l, () => "unknown" as const));
     return login === "unknown" ? "unknown" : who.toLowerCase() === login?.toLowerCase();
   }
-  async function kindOf(who: string, association: string, body: unknown): Promise<Kind> {
-    if (hasFooter(str(body)) || (await appBotOf(who)) === true) return "agent";
-    return (await isMember(who, association)) ? "owner" : "outside";
+  async function judge(who: string, association: string, body: unknown): Promise<{ kind: Kind; sure: boolean }> {
+    if (hasFooter(str(body)) || (await appBotOf(who)) === true) return { kind: "agent", sure: true };
+    const m = await membership(who, association);
+    return { kind: m.member ? "owner" : "outside", sure: m.sure };
   }
+  const kindOf = async (who: string, association: string, body: unknown): Promise<Kind> => (await judge(who, association, body)).kind;
 
   const prOf = (p: unknown): Pr => ({
     n: Number(dig(p, "number")), head: str(dig(p, "head", "sha")), base: str(dig(p, "base", "sha")), base_ref: short(dig(p, "base", "ref")), head_ref: short(dig(p, "head", "ref")), draft: dig(p, "draft") === true,
     fork: str(dig(p, "head", "repo", "full_name")).toLowerCase() !== repo, title: str(dig(p, "title")), body: str(dig(p, "body")).slice(0, TEXT_MAX + 1),
-    author: str(dig(p, "user", "login")) || "ghost", association: str(dig(p, "author_association")), labels: list(dig(p, "labels")).map((l) => short(dig(l, "name"))).slice(0, 10),
+    author: str(dig(p, "user", "login")) || "ghost", association: str(dig(p, "author_association")), labels: list(dig(p, "labels")).map((l) => short(dig(l, "name"))).slice(0, 100),
     created_at: str(dig(p, "created_at")), url: str(dig(p, "html_url")),
   });
   const record = (p: Pr): FeedData => ({ number: p.n, head: p.head, base: p.base, base_ref: p.base_ref, head_ref: p.head_ref, draft: p.draft, fork: p.fork, author_kind: p.author_kind ?? "outside" });
@@ -253,8 +269,16 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   };
   for (const p of open) {
     const before = was[String(p.n)];
-    // A bot is judged again each pass: the install's App may have been unknown when it was first read, or replaced since.
-    p.author_kind = before?.author_kind && !bot(p.author) ? before.author_kind : await kindOf(p.author, p.association, p.body);
+    // A bot is judged again each pass: the install's App may have been unknown when it was first read, or replaced since. So
+    // is a person whose judgement rests on a failed permission read (or was made before that was recorded).
+    if (before?.author_kind && !bot(p.author) && before.kind_sure === true) {
+      p.author_kind = before.author_kind;
+      p.kind_sure = true;
+    } else {
+      const j = await judge(p.author, p.association, p.body);
+      p.author_kind = j.kind;
+      p.kind_sure = j.sure;
+    }
     const kindBefore = before?.author_kind ?? "outside";
     now_[String(p.n)] = p;
     const base = pull(p);
@@ -287,6 +311,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
 
   // 2-5. Creations, read back to the last completed pass minus VISIBLE_MS (a baseline: page one only), never past the 2-day window.
   const lookback = (rs.okAt ?? rs.base) - VISIBLE_MS;
+  // A loss is one episode: a burst keeps the scan cut for the ~2 h the lookback spans, and only its first pass reports it.
   if (!first && lookback < t - KEEP_SENT_MS) loss ??= "no pass completed for over 2 days: creations older than that were not announced";
   // The scan returns oldest first: keep the earliest deferred time this pass finds, so a newer deferral never replaces an older one.
   let deferredAt = rs.deferred === undefined ? undefined : Date.parse(rs.deferred);
@@ -514,11 +539,42 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   for (const k of Object.keys(rs.pages)) if (!used.has(k)) delete rs.pages[k];
   for (const [k, at] of Object.entries(rs.sent)) if (t - at > KEEP_SENT_MS) delete rs.sent[k];
 
-  // The baseline's open PRs ride on the resync (none is announced as opened), so a reader starts what each needs from now.
-  if (first || (queue !== null && queue !== rs.queue)) out.push({ resource: repo, id: `${repo}:resync:${isoZ(t)}`, kind: "github.resync", data: { open: Object.values(rs.prs).slice(0, RESYNC_OPEN).map((p) => ({ number: p.n, author: p.author, draft: p.draft, head: p.head, base: p.base, base_ref: p.base_ref, fork: p.fork, author_kind: p.author_kind ?? "outside" })) } });
-  rs.queue = queue;
+  const reported = loss !== undefined && !rs.lossOpen;
+  rs.lossOpen = loss !== undefined ? true : undefined;
+  // The baseline's open PRs ride on the resync (none is announced as opened), so a reader starts what each needs from now; a
+  // loss asks every reader to judge the repo again the same way.
+  if (first || reported) out.push({ resource: repo, id: `${repo}:resync:${isoZ(t)}`, kind: "github.resync", data: { open: Object.values(rs.prs).slice(0, RESYNC_OPEN).map((p) => ({ number: p.n, author: p.author, draft: p.draft, head: p.head, base: p.base, base_ref: p.base_ref, fork: p.fork, author_kind: p.author_kind ?? "outside" })) } });
+  const level = prState(rs);
+  const reason = first ? "baseline" : reported ? "loss" : level.fingerprint !== rs.snap?.fp ? "change" : t - (rs.snap?.at ?? 0) >= SNAPSHOT_EVERY_MS ? "heartbeat" : undefined;
+  // Last in the pass, so it follows every edge the pass saw (the contract: factory consumers mark drift due from it).
+  if (reason) {
+    out.push({ resource: repo, id: nextId(`${repo}:pr_state`), kind: "github.pr_state", data: { v: 1, reason, fingerprint: level.fingerprint, at: isoZ(t), ...level.body } });
+    rs.snap = { fp: level.fingerprint, at: t };
+  }
   rs.okAt = t;
-  return { state: rs, events: out, first, ...(loss ? { loss } : {}) };
+  return { state: rs, events: out, first, ...(reported && loss !== undefined ? { loss } : {}) };
+}
+
+const digest = (v: unknown, n: number) => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, n);
+
+/** Every open PR of the repo as `github.pr_state` carries it, and the fingerprint of exactly that: stable fields only, so an
+ * idle repo emits just the heartbeat and a check still pending does not emit again each pass. */
+export function prState(rs: RepoState): { fingerprint: string; body: Record<string, Json> } {
+  const reviews = new Map<number, string[]>();
+  for (const [id, r] of Object.entries(rs.reviews)) reviews.set(r.n, [...(reviews.get(r.n) ?? []), `${id}:${r.state}`]);
+  const prs = Object.values(rs.prs).sort((a, b) => a.n - b.n).map((p) => {
+    const h = rs.heads[p.head];
+    const latest = new Map<string, Run>();
+    for (const r of Object.values(h?.runs ?? {})) if ((latest.get(r.name)?.id ?? -1) < r.id) latest.set(r.name, r);
+    const runs = [...latest.values()];
+    const failed = runs.filter((r) => r.status === "completed" && FAILED.has(r.conclusion ?? "")).map((r) => r.name).sort();
+    const state = !runs.length ? "none" : failed.length ? "failure" : runs.some((r) => r.status !== "completed") ? "pending" : "success";
+    const statuses = Object.fromEntries((h ? latestStatuses(h) : []).sort((a, b) => a.context.localeCompare(b.context)).map((s) => [s.context, s.state]));
+    const seen = reviews.get(p.n)?.sort() ?? [];
+    return { number: p.n, head: p.head, base_ref: p.base_ref, draft: p.draft, fork: p.fork, author: p.author, author_kind: p.author_kind ?? "outside", labels: [...p.labels].sort(), reviews: seen.length ? digest(seen, 16) : "", checks: { state, failed }, statuses };
+  });
+  const body = { default_branch: rs.branch ?? "", default_tip: rs.tip ?? "", prs };
+  return { fingerprint: digest(body, 32), body };
 }
 
 function latestStatuses(h: Head): Status[] {

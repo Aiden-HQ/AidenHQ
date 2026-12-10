@@ -114,13 +114,68 @@ test("each approval keeps its own baseline, and the check passes only when every
   expect(await x.finishJudge({ kind: "rated", rating: "trivial", reason: "r", model: "m" })).toEqual([check("success", H)]);
 });
 
-test("a judge outage is rated again at the same binding on the next resync", async () => {
+/** The feed's snapshot of the repo: PR 7 at `head` (reviews digest `reviews`), read at `at`. */
+const snapshot = (x: ApprovalCarryWorld, head: string, o: { at?: string; reviews?: string; prs?: number[] } = {}) =>
+  x.github("github.pr_state", { v: 1, reason: "heartbeat", fingerprint: "f", at: o.at ?? new Date().toISOString(), default_branch: "main", default_tip: B1, prs: (o.prs ?? [7]).map((number) => ({ number, head, base_ref: "main", draft: false, fork: false, author: "dev", author_kind: "owner", labels: [], reviews: o.reviews ?? "r1", checks: { state: "none", failed: [] }, statuses: {} })) });
+const due = { kind: "emit", event: "approval_carry.due", body: {} };
+const drain = (x: ApprovalCarryWorld) => x.deliver("on_due", "approval_carry.due", {});
+const dueRows = async (x: ApprovalCarryWorld) => (await rows(x, `select number, head, tries, next_at <= now() as now from "mod_approval_carry".due order by number`)).map((r) => [r.number, r.head, r.tries, r.now]);
+
+test("a judge outage is judged again on a later snapshot once due, waiting longer each time, with no attempt cap", async () => {
   const x = await open();
   await push(x);
   await x.finishJudge({ kind: "error", why: "the model timed out" });
-  expect(await x.github("github.resync", {})).toEqual([check(null, H)]);
+  // The snapshot only marks it due (no GitHub read in the handler) and owes one due pass.
+  expect(await snapshot(x, H)).toEqual([expect.objectContaining(due)]);
+  expect(await drain(x)).toEqual([check(null, H)]);
   expect((await rows(x, `select attempt, state from "mod_approval_carry".ratings order by attempt`)).map((r) => [r.attempt, r.state])).toEqual([[1, "failed"], [2, "running"]]);
+  // Still pending: it waits (5 minutes), so the next snapshot owes nothing yet.
+  expect(await dueRows(x)).toEqual([[7, H, 1, false]]);
+  expect(await snapshot(x, H)).toEqual([]);
+  await x.finishJudge({ kind: "error", why: "the model timed out again" });
+  // Once due, the third attempt; the wait doubles.
+  await x.db.owner.pool.query(`update "mod_approval_carry".due set next_at = now() - interval '1 second'`);
+  expect(await snapshot(x, H)).toEqual([expect.objectContaining(due)]);
+  expect(await drain(x)).toEqual([check(null, H)]);
+  expect((await rows(x, `select extract(epoch from next_at - now()) > 500 as doubled, tries from "mod_approval_carry".due`))).toEqual([{ doubled: true, tries: 2 }]);
   expect(await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" })).toEqual([check("success", H)]);
+  await x.db.owner.pool.query(`update "mod_approval_carry".due set next_at = now() - interval '1 second'`);
+  await drain(x);
+  // Judged: the PR is no longer due, and an unchanged snapshot owes nothing.
+  expect(await dueRows(x)).toEqual([]);
+  expect(await snapshot(x, H)).toEqual([]);
+});
+
+test("a push, retarget or review whose event was missed is judged on the next snapshot", async () => {
+  const x = await open();
+  await push(x);
+  await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" });
+  expect(await snapshot(x, H)).toEqual([expect.objectContaining(due)]);
+  await drain(x);
+  expect(await snapshot(x, H)).toEqual([]);
+  // The PR moved to H2 and no synchronize reached the module.
+  await x.compare({ [`${A}>${H2}`]: { status: "ahead", merge_base: A }, [`main>${H2}`]: { status: "ahead", merge_base: B1 } });
+  await x.pr({ head: H2 });
+  expect(await snapshot(x, H2)).toEqual([expect.objectContaining(due)]);
+  expect(await drain(x)).toEqual([check(null, H2)]);
+  // A review changed at the same head (a dismissal) is drift too; a closed PR's due row goes.
+  await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" });
+  await x.db.owner.pool.query(`update "mod_approval_carry".due set next_at = now() - interval '1 second'`);
+  await drain(x);
+  expect(await snapshot(x, H2, { reviews: "r2" })).toEqual([expect.objectContaining(due)]);
+  expect(await snapshot(x, H2, { prs: [] })).toEqual([]);
+  expect(await dueRows(x)).toEqual([]);
+});
+
+test("opening the board page judges nothing again", async () => {
+  const x = await open();
+  await push(x);
+  await x.finishJudge({ kind: "error", why: "the model timed out" });
+  const before = (await x.runs()).length;
+  await x.openPrs([{ number: 7, head: H }]);
+  await x.tool("approval_carry_overview", {});
+  await x.deliver("on_core", "settings.changed", { revision: "r", keys: [] });
+  expect((await x.runs()).length).toBe(before);
 });
 
 test("a force-push fails without a judge run", async () => {
@@ -160,7 +215,7 @@ test("enabling a repo, or switching it to enforce, judges its open PRs at once",
   expect(await changed()).toEqual([check("success", A, { name: CONTEXT })]);
   // A settings change whose delivery was skipped is caught up by the next feed event.
   await x.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL } } });
-  expect(await x.github("github.resync", {})).toEqual([check("neutral", A, { name: OBSERVE })]);
+  expect(await snapshot(x, A)).toEqual([check("neutral", A, { name: OBSERVE }), expect.objectContaining(due)]);
 });
 
 test("the base moving under an unchanged head leaves the verdict, and no new run", async () => {

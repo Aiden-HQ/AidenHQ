@@ -30,6 +30,10 @@ const SILENT_LOOKBACK_MS = 6 * HOUR;
 const SPEND_FACTOR = 2;
 const SPEND_BASELINE_DAYS = 3;
 const SPEND_FLOOR_USD = 10;
+/** Ended outcomes (a refused effect or source item, abandoned work) are listed this long; open ones (poison, a gap) until resolved. */
+const DROPPED_MS = 7 * DAY;
+/** An active routine subscription whose oldest unread event is this old is lagging (the rule module subscriptions have). */
+const ROUTINE_LAG_MS = 10 * MIN;
 
 type List<T> = { items: T[]; more: boolean };
 const cut = <T>(all: T[]): List<T> => ({ items: all.slice(0, LIMIT), more: all.length > LIMIT });
@@ -53,6 +57,8 @@ export type DetectorLists = {
   blocked_cycles: List<{ tasks: number[] }>;
   unanswered_chats: List<{ task: number; agent: string; since: Date }>;
   spend_spike: List<{ day: string; usd: number; average_usd: number; days: number; top_agents: { agent: string; usd: number }[] }>;
+  dead_events: List<{ subject: string; reader: string | null; outcome: string; count: number; why: string; since: Date }>;
+  routine_lag: List<{ routine: string; subscription: string; state: string; since: Date }>;
 };
 
 /** The same failure on several tasks is one component down: failed runs of the last 30 minutes (the newest 30), grouped by their
@@ -290,6 +296,43 @@ export async function detectorLists(tx: Tx, ws: string, now: Date): Promise<Dete
       ).rows.map((r) => z.object({ agent: z.string(), usd: z.coerce.number() }).parse(r)).map((r) => ({ agent: r.agent, usd: Math.round(r.usd * 100) / 100 }))
     : [];
 
+  // Events no reader acts on, one row per subject and outcome (count, the oldest, the newest words): a poisoned event (three
+  // failures, the subscription moved past it, until Replay delivers it), a retention gap not resynced, a refused effect, a
+  // source item the kernel refused (its events never reached the log), and work a newer input abandoned (its events with it).
+  const dead = (
+    await tx.query(
+      `select * from (
+         select d.subject, coalesce(s.module || '.' || s.handler, s.routine) as reader, d.outcome, count(*)::int as count, min(d.at) as since,
+                left((array_agg(d.why order by d.at desc))[1], 300) as why
+         from core.dispositions d left join core.subscriptions s on s.workspace_id = d.workspace_id and d.subject = 'subscription:' || s.id::text
+         where d.workspace_id = $1 and d.resolved_at is null
+           and (d.outcome in ('poison', 'window_expired') or (d.outcome in ('refused', 'invalid_item', 'too_large') and d.at > $2))
+         group by 1, 2, 3
+         union all
+         select 'task:' || t.number, a.key, 'abandoned', count(*)::int, min(i.ended_at), 'a newer input abandoned this failed work and the events it held'
+         from core.work_items i join core.tasks t on t.workspace_id = i.workspace_id and t.id = i.task_id join core.agents a on a.workspace_id = i.workspace_id and a.id = i.agent_id
+         where i.workspace_id = $1 and i.state = 'abandoned' and i.ended_at > $2
+         group by 1, 2
+       ) x order by since limit ${LIMIT + 1}`,
+      [ws, before(DROPPED_MS)],
+    )
+  ).rows.map((r) => z.object({ subject: z.string(), reader: z.string().nullable(), outcome: z.string(), count: z.number(), why: z.string(), since: z.date() }).parse(r));
+  // Routine subscriptions (the module ones are listed in feed_lag): an active one whose oldest unread event waits over 10 minutes (it
+  // advances over everything it reads, so any older unread event is lag), and a behind one since its gap.
+  const routineLag = (
+    await tx.query(
+      `select s.routine, s.id::text as subscription, s.state,
+              (select l.at from events.log l where l.workspace_id = s.workspace_id and l.position > s.position order by l.position limit 1) as unread_at,
+              (select max(d.at) from core.dispositions d where d.workspace_id = s.workspace_id and d.subject = 'subscription:' || s.id::text and d.outcome = 'window_expired') as gap_at
+       from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'agent' and s.routine is not null`,
+      [ws],
+    )
+  ).rows.flatMap((r) => {
+    const row = z.object({ routine: z.string(), subscription: z.string(), state: z.string(), unread_at: z.date().nullable(), gap_at: z.date().nullable() }).parse(r);
+    const since = row.state === "behind" ? (row.gap_at ?? row.unread_at) : row.unread_at && age(row.unread_at, now) > ROUTINE_LAG_MS ? row.unread_at : null;
+    return since ? [{ routine: row.routine, subscription: row.subscription, state: row.state, since }] : [];
+  });
+
   return {
     shared_failures: cut(sharedFailures(await ended(SHARED_FAIL.windowMs, SHARED_FAIL.lookups))),
     repeat_failures: cut(repeatedFailures(await ended(REPEAT_FAILS.freshMs + REPEAT_FAILS.spanMs, 2000), now)),
@@ -300,6 +343,8 @@ export async function detectorLists(tx: Tx, ws: string, now: Date): Promise<Dete
     duplicate_tasks: cut(duplicates),
     blocked_cycles: cut(blockedCycles(edges)),
     unanswered_chats: cut(unanswered),
+    dead_events: cut(dead),
+    routine_lag: cut(routineLag.sort((a, b) => a.since.getTime() - b.since.getTime())),
     spend_spike: { items: worst ? [{ day: worst.day, usd: Math.round(worst.spent * 100) / 100, average_usd: Math.round(worst.avg * 100) / 100, days: worst.n, top_agents: top }] : [], more: false },
   };
 }

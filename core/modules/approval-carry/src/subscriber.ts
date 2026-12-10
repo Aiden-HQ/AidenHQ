@@ -1,26 +1,33 @@
 // The module's three subscribers. One event is handled once, by its position (`deliveries`): the rows it changes and the effects
 // it owes commit together, so a re-delivery returns exactly what the first one did.
-//   on_github  the GitHub change feed: a PR's pushes, reviews, retargets and merge groups judge it again; `github.resync` repairs;
-//              and any event first retries a settings pass that has not finished.
+//   on_github  the GitHub change feed: a PR's pushes, reviews, retargets and merge groups judge it again; `github.pr_state`
+//              marks what drifted or still waits due (DB only); any event first retries a settings pass that has not finished.
 //   on_core    the kernel's: a judge check that finished, and a change to this module's setting (a repo newly enabled or switched).
 //   on_own     this module's events: a dismissal a person or Ship asked for, and a verdict a verify read found out of date.
+//   on_due     the module's own `approval_carry.due` (owed by a snapshot or the pass before): due PRs judged, with backoff.
 import { deliverOnce, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { call, openPrs, pr as livePr, reviews as liveReviews, type CallEffect } from "./checker.ts";
-import { bindingOf, changedRepos, evaluate, groupClosed, groupRequested, outcome, resync, settle } from "./evaluate.ts";
+import { bindingOf, changedRepos, drain, evaluate, groupClosed, groupRequested, outcome, settle, snapshot, type Emit } from "./evaluate.ts";
 import { allRepos, readSetting, repoSetting } from "./settings.ts";
 
 const Event = z.object({ position: z.string(), kind: z.string(), body: z.object({ resource: z.string().default(""), author: z.string().optional(), data: z.record(z.string(), z.unknown()).optional(), sandbox: z.string().optional() }).loose() });
-const Stored = z.array(z.object({ position: z.string(), kind: z.literal("call"), connection: z.literal("github_checker"), tool: z.string(), args: z.record(z.string(), z.unknown()) }));
+const Stored = z.array(
+  z.union([
+    z.object({ position: z.string(), kind: z.literal("call"), connection: z.literal("github_checker"), tool: z.string(), args: z.record(z.string(), z.unknown()) }),
+    z.object({ position: z.string(), kind: z.literal("emit"), event: z.literal("approval_carry.due"), body: z.record(z.string(), z.never()) }),
+  ]),
+);
+type Effect = CallEffect | Emit;
 type Ev = z.infer<typeof Event>;
 
 const DISMISS_MESSAGE = "AidenHQ's approval check can't carry this approval to the current head; a fresh review is needed";
 
-async function each(input: unknown, ctx: HostApi, work: (e: Ev) => Promise<CallEffect[]>): Promise<CallEffect[]> {
+async function each(input: unknown, ctx: HostApi, work: (e: Ev) => Promise<Effect[]>): Promise<Effect[]> {
   const events = z.object({ events: z.array(z.unknown()) }).parse(input).events.flatMap((e) => {
     const p = Event.safeParse(e);
     return p.success ? [p.data] : [];
   });
-  const out: CallEffect[] = [];
+  const out: Effect[] = [];
   for (const e of events) out.push(...(await deliverOnce(ctx.db.query, e.position, (effects) => Stored.parse(effects), () => work(e))));
   return out;
 }
@@ -52,8 +59,8 @@ async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[
 export const onGithub = (input: unknown, ctx: HostApi) =>
   each(input, ctx, async (e) => [...(await settingsPass(ctx, e.position)), ...(await github(ctx, e, e.body.resource.toLowerCase()))]);
 
-async function github(ctx: HostApi, e: Ev, repo: string): Promise<CallEffect[]> {
-  if (e.kind === "github.resync") return resync(ctx, repo, e.position);
+async function github(ctx: HostApi, e: Ev, repo: string): Promise<Effect[]> {
+  if (e.kind === "github.pr_state") return snapshot(ctx, repo, e.body.data, e.position);
   if (e.kind === "merge_group.closed") {
     await groupClosed(ctx, text(e.body.data?.head));
     return [];
@@ -109,3 +116,5 @@ export const onOwn = (input: unknown, ctx: HostApi) =>
     }
     return [];
   });
+
+export const onDue = (input: unknown, ctx: HostApi) => each(input, ctx, async (e) => (e.kind === "approval_carry.due" ? drain(ctx, e.position) : []));

@@ -268,24 +268,85 @@ export async function outcome(ctx: HostApi, repo: string, number: number, review
   );
 }
 
-/** A `github.resync` pass over one repo: judge runs whose check ended without an event are settled, runs never started are let go, and each PR left pending or in an outage is judged again. */
-export async function resync(ctx: HostApi, repo: string, position: string): Promise<CallEffect[]> {
+export const DUE = "approval_carry.due";
+export type Emit = { position: string; kind: "emit"; event: typeof DUE; body: Record<string, never> };
+const Snapshot = z.object({ at: z.string(), prs: z.array(z.object({ number: z.number(), head: z.string(), base_ref: z.string(), reviews: z.string() })) });
+// How many due PRs one pass judges (each reads GitHub; a handler has 30 s): the rest go to the next pass, asked at once.
+const PER_PASS = 5;
+const BACKOFF_MS = 5 * 60_000;
+const BACKOFF_MAX_MS = 6 * 3_600_000;
+
+/**
+ * A `github.pr_state` snapshot of one repo, DB only: judge runs that ended without an event are settled from the kernel's
+ * record and runs never started are let go; each open PR that drifted from what was last judged (head, target, reviews),
+ * has no verdict, or sits pending or in an outage is marked due (a PR keeps its backoff while its head stays); due rows of
+ * closed PRs go. One `approval_carry.due` is owed when any row is due by the snapshot's time.
+ */
+export async function snapshot(ctx: HostApi, repo: string, data: unknown, position: string): Promise<Emit[]> {
   if (!repoSetting((await readSetting(ctx)).value, repo)?.enabled) return [];
+  const s = Snapshot.safeParse(data);
+  if (!s.success) throw new Error(`approval-carry: a github.pr_state it can't read: ${s.error.issues[0]?.message ?? "invalid"}`);
   await ctx.db.query(`update ratings set state = 'failed', result = '{"kind":"error","why":"the judge run was never started"}' where repo = $1 and state = 'running' and check_id is null and at < now() - interval '${STRANDED}'`, [repo]);
-  const out: CallEffect[] = [];
-  for (const r of (await ctx.db.query("select check_id from ratings where repo = $1 and state = 'running' and check_id is not null", [repo])).rows) {
+  const settled = new Set<number>();
+  for (const r of (await ctx.db.query("select id, number, head, check_id, check_hash from ratings where repo = $1 and state = 'running' and check_id is not null", [repo])).rows) {
     // A check still launching or running has no receipt yet: its own `check.finished` settles it.
     const view = z.object({ state: z.string() }).safeParse(await ctx.host("checks.result", { id: text(r.check_id) }));
-    if (view.success && view.data.state === "exited") out.push(...(await settle(ctx, text(r.check_id), position)));
+    if (!view.success || view.data.state !== "exited") continue;
+    await finished(ctx, Number(r.id), text(r.check_id), text(r.check_hash), { repo, head: text(r.head) });
+    settled.add(Number(r.number));
   }
-  const open = await ctx.db.query("select distinct on (number) number, reason from verdicts where repo = $1 order by number, at desc", [repo]);
-  const again = new Set(open.rows.filter((x) => x.reason === "pending" || x.reason === "outage").map((x) => Number(x.number)));
-  // A PR whose first attempt failed after its judge run was rated has no verdict yet: it is judged again too.
-  for (const r of (await ctx.db.query("select distinct number from ratings where repo = $1 and state = 'failed' and number not in (select number from verdicts where repo = $1)", [repo])).rows) again.add(Number(r.number));
-  for (const n of again) out.push(...(await evaluate(ctx, repo, n, position)));
-  return out;
+  const open = s.data.prs.map((p) => p.number);
+  await ctx.db.query("delete from due where repo = $1 and not (number = any($2))", [repo, open]);
+  const seen = new Map((await ctx.db.query("select number, head, base_ref, reviews from seen where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
+  const latest = new Map((await ctx.db.query("select distinct on (number) number, head, reason from verdicts where repo = $1 order by number, at desc", [repo])).rows.map((r) => [Number(r.number), r]));
+  for (const p of s.data.prs) {
+    const was = seen.get(p.number);
+    const v = latest.get(p.number);
+    const drift = !was || was.head !== p.head || was.base_ref !== p.base_ref || was.reviews !== p.reviews;
+    const waiting = !v || v.head !== p.head || v.reason === "pending" || v.reason === "outage";
+    if (!drift && !waiting && !settled.has(p.number)) continue;
+    await ctx.db.query(
+      `insert into due (repo, number, head, base_ref, reviews, next_at) values ($1, $2, $3, $4, $5, $6)
+       on conflict (repo, number) do update set base_ref = excluded.base_ref, reviews = excluded.reviews,
+         tries = case when due.head = excluded.head then due.tries else 0 end,
+         next_at = case when due.head = excluded.head then due.next_at else excluded.next_at end, head = excluded.head`,
+      [repo, p.number, p.head, p.base_ref, p.reviews, s.data.at],
+    );
+  }
+  const owed = (await ctx.db.query("select 1 from due where repo = $1 and next_at <= $2 limit 1", [repo, s.data.at])).rows.length > 0;
+  return owed ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
 }
 
+/**
+ * `approval_carry.due`: the due PRs (oldest first, PER_PASS of them) judged by their full binding. One whose verdict is still
+ * pending or in an outage, or whose judging failed, waits longer each time; any other is done, its facts kept in `seen`.
+ * More due now: one more `approval_carry.due`.
+ */
+export async function drain(ctx: HostApi, position: string): Promise<(CallEffect | Emit)[]> {
+  const out: (CallEffect | Emit)[] = [];
+  const rows = (await ctx.db.query("select repo, number, head, base_ref, reviews, tries from due where next_at <= now() order by next_at, repo, number limit $1", [PER_PASS])).rows;
+  for (const r of rows) {
+    const repo = text(r.repo), number = Number(r.number), head = text(r.head), tries = Number(r.tries);
+    let settledNow = false;
+    try {
+      out.push(...(await evaluate(ctx, repo, number, position)));
+      const v = (await ctx.db.query("select head, reason from verdicts where repo = $1 and number = $2 order by at desc limit 1", [repo, number])).rows[0];
+      settledNow = v !== undefined && v.reason !== "pending" && v.reason !== "outage";
+    } catch (err) {
+      console.error(`approval-carry: judging ${repo}#${number} failed; it is tried again after a backoff`, err);
+    }
+    if (settledNow) {
+      await ctx.db.query("insert into seen (repo, number, head, base_ref, reviews) values ($1, $2, $3, $4, $5) on conflict (repo, number) do update set head = excluded.head, base_ref = excluded.base_ref, reviews = excluded.reviews", [repo, number, head, text(r.base_ref), text(r.reviews)]);
+      await ctx.db.query("delete from due where repo = $1 and number = $2 and head = $3", [repo, number, head]);
+    } else {
+      const wait = Math.min(BACKOFF_MS * 2 ** tries, BACKOFF_MAX_MS);
+      await ctx.db.query("update due set tries = tries + 1, next_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [repo, number, head, wait / 1000]);
+    }
+  }
+  const more = (await ctx.db.query("select 1 from due where next_at <= now() limit 1")).rows.length > 0;
+  if (more) out.push({ position, kind: "emit", event: DUE, body: {} });
+  return out;
+}
 
 /**
  * Repos whose setting is newly enabled, or whose mode or model changed since last seen: their open PRs are judged once, so switching

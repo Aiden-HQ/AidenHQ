@@ -199,6 +199,34 @@ test("fleet_status lists the detector's rules from the core's rows: shared failu
   expect(s.unanswered_chats.items).toEqual([expect.objectContaining({ task: await num(w, silent), agent: "a" })]);
 }, 90_000);
 
+test("fleet_status's dead_events (poison until replayed, refused effects and items, abandoned work) and routine_lag", async () => {
+  w = await world();
+  const d = (subjectKind: string, subject: string, outcome: string, ago: string, resolved = false) =>
+    w!.q(`insert into core.dispositions (workspace_id, subject_kind, subject, position, outcome, why, at, resolved_at) values ($1, $2, $3, 42, $4, 'boom', now() - $5::interval, ${resolved ? "now()" : "null"})`, [w!.ws, subjectKind, subject, outcome, ago]);
+  await d("subscription", "subscription:s1", "poison", "30 days");
+  await d("subscription", "subscription:s2", "poison", "1 hour", true);
+  await d("source", "github:acct:feed:o/r", "invalid_item", "2 days");
+  await d("source", "github:acct:feed:o/x", "invalid_item", "8 days");
+  await d("subscription", "subscription:s3", "refused", "1 hour");
+  const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+  expect(s.dead_events.items.map((r) => [r.subject, r.outcome, r.count])).toEqual([["subscription:s1", "poison", 1], ["github:acct:feed:o/r", "invalid_item", 1], ["subscription:s3", "refused", 1]]);
+  // One row per subject and outcome: a second poisoned event of s1 counts.
+  await d("subscription", "subscription:s1", "poison", "29 days");
+  expect((await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).dead_events.items[0]).toMatchObject({ subject: "subscription:s1", outcome: "poison", count: 2, why: "boom" });
+  // A routine subscription stopped behind a retention gap is listed from the gap; one reading is not (the consumer keeps a
+  // live one at the head, so its lag rule is the same read: the oldest unread event's age).
+  const a = await w.agent("a");
+  await w.q("insert into core.subscriptions (workspace_id, agent_id, owner_kind, routine, state) values ($1, $2, 'agent', 'a.stopped', 'behind'), ($1, $2, 'agent', 'a.reading', 'active')", [w.ws, a]);
+  const stopped = String((await w.q("select id from core.subscriptions where routine = 'a.stopped'"))[0].id);
+  await d("subscription", `subscription:${stopped}`, "window_expired", "20 minutes");
+  const later = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+  expect(later.routine_lag.items.map((r) => [r.routine, r.state])).toEqual([["a.stopped", "behind"]]);
+  // Failed work a newer input abandoned, with the events it held.
+  const t = await quiet(w, a, "replies");
+  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state, ended_at) values ($1, 'w1', $2, $3, 1, 5, 'k', 'abandoned', now())", [w.ws, a, t]);
+  expect((await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).dead_events.items.at(-1)).toMatchObject({ subject: `task:${await num(w, t)}`, reader: "a", outcome: "abandoned", count: 1 });
+}, 60_000);
+
 test("fleet_status's reject_loops: 5 refusals of one tool on a task, quiet an hour, with nothing let through or said since; review_stalls: a write with the reviewer over 15 minutes", async () => {
   w = await world();
   const b = await w.agent("b");

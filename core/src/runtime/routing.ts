@@ -84,7 +84,7 @@ export async function syncSubscribers(store: Store, ws: WorkspaceId, host: Modul
   // A module no longer loaded keeps no subscriber.
   await store.pool.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and not (module = any($2))", [ws, names]);
   for (const m of host.registry.modules.values()) {
-    const subs = Object.entries(m.manifest.subscribes ?? {}).map(([conn, s]) => ({ handler: s.handler, filter: Selector.parse({ ...s.filter, connection: conn.replace(/\?$/, "") }), history: s.history === true }));
+    const subs = Object.entries(m.manifest.subscribes ?? {}).map(([conn, s]) => ({ handler: s.handler, filter: Selector.parse({ ...s.filter, connection: conn.replace(/\?$/, "") }), history: s.history === true, ...(s.on_behind ? { onBehind: s.on_behind } : {}) }));
     await store.tx(async (tx) => {
       await syncModuleSubscriptions(tx, ws, m.name, subs);
       // Loaded, its routines and handlers made again from where they stood: nothing parked is owed any more.
