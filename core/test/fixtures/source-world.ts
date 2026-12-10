@@ -98,6 +98,12 @@ export async function sourceWorld(o: {
     },
     async host(fn, args) {
       if (fn === "settings.read") return Object.fromEntries(z.object({ keys: z.array(z.string()) }).parse(args).keys.flatMap((k) => (o.settings && k in o.settings ? [[k, { value: o.settings[k], rev: 0 }]] : [])));
+      // The connector's gap signal, as the kernel's host function owes it for the account the call is bound to.
+      if (fn === "sources.gap" && ref.w) {
+        const g = z.object({ scopes: z.array(z.string()).optional(), from: z.string().optional() }).parse(args);
+        await ref.w.core.sources?.gap(ref.w.ws, impl.decl.name, "acct", g.scopes, g.from ? new Date(g.from) : undefined);
+        return { owed: true };
+      }
       if (fn !== "sources.read" || !ref.read || !ref.ws) throw new Error(`host function ${fn} is not available in a test`);
       const a = typeof args === "object" && args !== null ? Object.fromEntries(Object.entries(args)) : {};
       const r = await ref.read.read(ref.ws, { module: o.module }, validateDecl(impl.decl), String(a.name), Array.isArray(a.params) ? a.params : [], 30_000);

@@ -59,8 +59,9 @@ async function rig(history = false) {
 // This database's waiter on the checkpoint latch, and no other backend of the shared server.
 const WAITER = "locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database()) and objid = (hashtext('latch:checkpoint')::bigint & 4294967295)::text::oid";
 
-// A history walk's rows are baseline and announce nothing.
-const walked = { events: [], rows: ALL.map((id) => [id, true]) };
+// A first connect's history window is Day 0: the walk announces each message once. Its rows are pre-activation history, stored
+// first by whichever read met them (the live read's overlap stores them as baseline), so only their presence is pinned.
+const walked = { events: ALL.map((id) => [id, 1]), rows: ALL };
 const uninterrupted = { events: ALL.map((id) => [id, 1]), rows: ALL.map((id) => [id, false]) };
 
 // A history walk is always an engine run: its page steps are checkpointed, and a kernel killed between a page and its checkpoint
@@ -93,7 +94,8 @@ test("restart mid-page", async () => {
     await checkpoint();
 
     await r.start();
-    expect(await r.result()).toEqual(walked);
+    const got = await r.result();
+    expect({ events: got.events, rows: got.rows.map(([ts]) => ts) }).toEqual(walked);
   } finally {
     await r.close();
   }

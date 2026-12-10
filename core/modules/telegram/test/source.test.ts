@@ -181,7 +181,7 @@ test("a walk that waits (a flood wait on a chat) is not done, and finishes when 
     v.history.push(dm("5", 20));
     v.yieldOnce = 3_000;
     v.gap();
-    await w.advance(MIN).catch(async (e) => { console.error("SCOPES", JSON.stringify(await w.w.q("select scope,state,live_run,next_at,covered_to,owed_from,resync,fails,last_error from core.source_scopes")), JSON.stringify(v.reads), w.requests.slice(-6)); throw e; });
+    await w.advance(MIN);
     await w.advance(MIN);
     await w.advance(MIN);
     expect((await announced(w)).filter((e) => e.id === "70:5")).toMatchObject([{ recovered: true }]);

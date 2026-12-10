@@ -36,6 +36,7 @@ import {
   claimOnce,
   startsWork,
   tellRequester,
+  requestUnarmed,
   waitOn,
   type NewTask,
   type W,
@@ -397,6 +398,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             // Only when nothing newer is owed: input that arrived during the run is the next item's, and closing now would ack it unread.
             // The close delivers the child's result to whoever asked (`close`), with this run's answer and what it said before.
             if (out.close && next.revision <= next.acked) await close(w, i.task, out.close, actor, undefined, { ...(answer ? { reply: answer } : {}), earlier });
+            // A run that ends with nothing armed on a task it still holds is looked at right after commit (`work/unarmed.ts`).
+            await requestUnarmed(w, [i.task]);
             if (out.unfinished) await emit(w, "attempt.failed", { actor, task: i.task, body: { why: out.unfinished.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
             else await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
             return ended;

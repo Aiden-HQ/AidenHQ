@@ -1,4 +1,4 @@
-// What legacy's reconcile and thread reads caught that no PR event of its own brings: a PR the feed's resync names but the module
+// What legacy's reconcile and thread reads caught that no PR event of its own brings: a PR the feed's snapshot shows but the module
 // never saw, a retarget at the same head, a rename's old path, and an answer typed in a finding's own thread.
 import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
@@ -8,7 +8,7 @@ import { checkInputKey } from "../../../src/kinds/index.ts";
 import { resultHash, signReceipt } from "../../../src/sandbox/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
-import { deliverPr, finishCheck, newRuns, postOutcome, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, deliverState, finishCheck, newRuns, postOutcome, setLive, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -38,6 +38,23 @@ const AUTHOR_TIERS = (trivial: Record<string, unknown>) => ({ repos: [{ repo: RE
 let pos = 13_000_000;
 const pr = (number: number, head: string, over: Record<string, unknown> = {}) => ({ number, head, base: "e".repeat(40), base_ref: "main", author: "dev", author_kind: "owner", draft: false, fork: false, ...over });
 const event = (kind: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ position: String(pos++), kind, body: { resource: REPO, author: "dev", data, ...extra } });
+/** The feed's snapshot of the repo's open PRs (its fingerprint the PRs' own, as the feed's is). */
+const snapshot = (prs: ReturnType<typeof pr>[]) => {
+  const open = prs.map((p) => ({ number: p.number, head: p.head, base_ref: p.base_ref, draft: p.draft, fork: p.fork, author: p.author, author_kind: p.author_kind, labels: [], reviews: "", checks: { state: "none", failed: [] }, statuses: {} }));
+  return { position: String(pos++), kind: "github.pr_state", body: { resource: REPO, data: { v: 1, reason: "change", fingerprint: JSON.stringify(open), at: "2026-12-10T00:00:00Z", default_branch: "main", default_tip: "", prs: open } } };
+};
+/** GitHub's live state of the PRs, as `pr_facts` reads it: each snapshot's PRs as they are now. */
+const gitHubHas = (x: HostWorld, prs: ReturnType<typeof pr>[]) => setLive(x, Object.fromEntries(prs.map((p) => [p.number, { head: p.head, base_ref: p.base_ref, draft: p.draft, fork: p.fork, author: p.author }])));
+/** GitHub as the snapshot shows it, then the snapshot: the module's passes until nothing is due now. */
+async function shows(x: HostWorld, prs: ReturnType<typeof pr>[]): Promise<unknown[]> {
+  await gitHubHas(x, prs);
+  const out = await deliverState(x, [snapshot(prs)]);
+  await until("no PR due now", async () => {
+    out.push(...(await workPass(x)));
+    return (await x.db.owner.pool.query(`select 1 from ${T}.due where ready_at <= now()`)).rowCount === 0 || undefined;
+  }, 20_000);
+  return out;
+}
 /** A batch of events and the work pass it asks for, then passes until nothing is due now: the live subscription's pass may hold a PR
  *  the test's pass skipped, so the PR's work is waited for, not assumed done. Returns every effect the test's passes filed. */
 async function deliver(x: HostWorld, ...events: ReturnType<typeof event>[]): Promise<unknown[]> {
@@ -61,17 +78,21 @@ const gate = async (x: HostWorld, number: number, head: string) => {
   return r.value as { verdict: string; reasons: { code: string }[] };
 };
 
-test("a resync reviews a PR the module never saw opened and a head it never saw pushed; at a repo's first look every open PR gets its opening review", async () => {
+test("a snapshot reviews a PR the module never saw opened and a head it never saw pushed; at a repo's first look every open PR gets its opening review", async () => {
   h = await fresh({ code_review: WATCHED }, FILES, { title: "Add the widget", body: "It does one thing." });
   // First look: two open PRs, none announced. Each gets its opening review once.
-  await deliver(h, event("github.resync", { open: [pr(7, A), pr(8, A)] }));
+  await shows(h, [pr(7, A), pr(8, A)]);
   await newRuns(h);
   expect(await rows(h, `select number, head, moment from ${T}.runs order by number`)).toEqual([{ number: 7, head: A, moment: "open" }, { number: 8, head: A, moment: "open" }]);
   expect(await rows(h, `select number, tier, intent from ${T}.prs order by number`)).toEqual([{ number: 7, tier: "standard", intent: "Add the widget\n\nIt does one thing." }, { number: 8, tier: "standard", intent: "Add the widget\n\nIt does one thing." }]);
-  // A later resync changes nothing for what matches, reviews a PR opened while nobody watched, and a head pushed meanwhile.
-  await deliver(h, event("github.resync", { open: [pr(7, A), pr(8, A)] }));
+  // A later snapshot changes nothing for what matches, and reads nothing from GitHub; it reviews a PR opened while nobody
+  // watched, and a head pushed meanwhile.
+  const reads = async () => (await rows(h, "select count(*)::int as n from mod_github.reads where tool = 'pr_facts'"))[0]?.n;
+  const before = await reads();
+  await shows(h, [pr(7, A), pr(8, A)]);
   expect((await newRuns(h)).length).toBe(0);
-  await deliver(h, event("github.resync", { open: [pr(7, B), pr(8, A), pr(9, A, { author_kind: "outside" })] }));
+  expect(await reads()).toBe(before);
+  await shows(h, [pr(7, B), pr(8, A), pr(9, A, { author_kind: "outside" })]);
   await newRuns(h);
   expect(await rows(h, `select number, head, moment from ${T}.runs order by number, head`)).toEqual([
     { number: 7, head: A, moment: "open" },
@@ -83,7 +104,7 @@ test("a resync reviews a PR the module never saw opened and a head it never saw 
   expect((await gate(h, 9, A)).reasons.map((r) => r.code)).toEqual(["running"]);
   // A draft marked ready while nobody watched gets its opening review.
   await deliver(h, event("pull_request.opened", pr(10, A, { draft: true })));
-  await deliver(h, event("github.resync", { open: [pr(7, B), pr(8, A), pr(9, A, { author_kind: "outside" }), pr(10, A)] }));
+  await shows(h, [pr(7, B), pr(8, A), pr(9, A, { author_kind: "outside" }), pr(10, A)]);
   await newRuns(h);
   expect(await rows(h, `select number from ${T}.runs where number = 10`)).toEqual([{ number: 10 }]);
 });
@@ -108,7 +129,7 @@ test("a rename's old path counts for the tier rules", async () => {
   expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
 });
 
-test("an author-kind change at the same head re-reads the row and tier from its edit and from a resync", async () => {
+test("an author-kind change at the same head re-reads the row and tier from its edit and from a snapshot", async () => {
   h = await fresh({ code_review: { repos: [{ repo: REPO }] } }, SMALL);
   // An outsider's small change is sensitive under the default rules.
   await deliver(h, event("pull_request.opened", pr(7, A, { author_kind: "outside" })));
@@ -131,14 +152,14 @@ test("an author-kind change at the same head re-reads the row and tier from its 
   // The author kind returning names the sensitive tier again: that same review runs again, and the trivial one stops.
   await deliver(h, event("pull_request.edited", pr(7, A, { author_kind: "outside" })));
   expect((await live(7)).filter((r) => r.live)).toEqual([{ id: sensitive?.id, live: true }]);
-  // A resync names the same author change for a PR it opens: the synthesized edit re-reads it too.
-  await deliver(h, event("github.resync", { open: [pr(8, A, { author_kind: "outside" })] }));
+  // A snapshot shows the same author change for a PR it brings in: the edit it missed re-reads it too.
+  await shows(h, [pr(7, A, { author_kind: "outside" }), pr(8, A, { author_kind: "outside" })]);
   expect(await rows(h, `select tier, author, association, own from ${T}.prs where number = 8`)).toEqual([{ tier: "sensitive", author: "dev", association: "", own: false }]);
-  await deliver(h, event("github.resync", { open: [pr(8, A, { author_kind: "agent" })] }));
+  await shows(h, [pr(7, A, { author_kind: "outside" }), pr(8, A, { author_kind: "agent" })]);
   expect(await rows(h, `select tier, author, association, own, tier_head from ${T}.prs where number = 8`)).toEqual([{ tier: "trivial", author: "dev", association: "", own: true, tier_head: A }]);
   expect((await live(8)).filter((r) => r.live)).toHaveLength(1);
-  // The same resync again synthesizes nothing.
-  expect(await deliver(h, event("github.resync", { open: [pr(8, A, { author_kind: "agent" })] }))).toEqual([]);
+  // The same state again marks nothing.
+  expect(await shows(h, [pr(7, A, { author_kind: "outside" }), pr(8, A, { author_kind: "agent" })])).toEqual([]);
 });
 
 /** The newest started run at a head of PR 7. */
@@ -286,7 +307,6 @@ test("a classification held while the author changes never leaves the older auth
   await deliver(h, event("pull_request.opened", pr(7, A, { author_kind: "outside" })));
   expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
   const hold = 918_273;
-  const before = (await rows(h, "select count(*)::int as n from mod_github.reads where tool = 'github_pr_files'"))[0].n;
   await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{hold}', $1::jsonb)", [String(hold)]);
   const lock = await h.db.owner.pool.connect();
   let edit: Promise<unknown[]> | undefined;
@@ -294,7 +314,8 @@ test("a classification held while the author changes never leaves the older auth
     await lock.query("select pg_advisory_lock($1)", [hold]);
     // New rules leave the stored tier under an older stamp: the settings change has the live pass classify the head again from the outsider row.
     await saveRules(h, rules({ author: "outsider", lines_min: 0 }));
-    await until("the pass's classification to read the files", async () => ((await rows(h, "select count(*)::int as n from mod_github.reads where tool = 'github_pr_files'"))[0].n > before || undefined), 20_000);
+    // Another pass may have read the files already: wait for the file read that is held on the lock itself.
+    await until("the pass's classification to hold on the files read", async () => (await h.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'")).rows.length > 0 || undefined, 20_000);
     await h.db.owner.pool.query("update mod_github.answers set f = f - 'hold'");
     // The author changes while that classification is held: its event waits for the held pass's PR row.
     edit = deliver(h, event("pull_request.edited", pr(7, A, { author_kind: "agent" })));
@@ -379,4 +400,117 @@ test("a starter whose link was refused never settles the run from that stale che
     spend.release();
     row.release();
   }
+});
+
+test("a snapshot only marks drift: an older one delivered after a newer edge rewinds nothing, and a replay marks nothing", async () => {
+  h = await fresh({ code_review: WATCHED }, FILES);
+  await deliver(h, event("pull_request.opened", pr(7, A)));
+  // The snapshot was taken before the push; its subscription delivers it after the push's edge.
+  const old = snapshot([pr(7, A, { author_kind: "agent" })]);
+  await deliver(h, event("pull_request.synchronize", pr(7, B)));
+  await gitHubHas(h, [pr(7, B)]);
+  await deliverState(h, [old]);
+  await until("no PR due now", async () => { await workPass(h); return (await rows(h, `select 1 from ${T}.due where ready_at <= now()`)).length === 0 || undefined; }, 20_000);
+  // GitHub's head and the newer edge's author kind stand.
+  expect(await rows(h, `select head, association, own from ${T}.prs`)).toEqual([{ head: B, association: "MEMBER", own: false }]);
+  // The same snapshot again is a replay: nothing is marked.
+  await deliverState(h, [old]);
+  expect(await rows(h, `select 1 from ${T}.due where drift`)).toEqual([]);
+  // A newer snapshot that agrees with the row, then an older edge's other author word arriving late: the snapshot's stands.
+  const late = event("pull_request.edited", { ...pr(7, B, { author_kind: "outside" }), changed: "author" });
+  await gitHubHas(h, [pr(7, B)]);
+  await deliverState(h, [snapshot([pr(7, B)])]);
+  await deliver(h, late);
+  expect(await rows(h, `select association from ${T}.prs`)).toEqual([{ association: "MEMBER" }]);
+});
+
+test("a close, a reopen and a lost status the edges never brought converge from the snapshot and GitHub's live state", async () => {
+  h = await fresh({ code_review: WATCHED }, FILES);
+  await deliver(h, event("pull_request.opened", pr(7, A)));
+  await deliver(h, event("pull_request.opened", pr(8, B)));
+  // PR 8 closed with no edge: the snapshot no longer shows it, and GitHub says it is closed.
+  await setLive(h, { 7: { head: A }, 8: { head: B, state: "CLOSED" } });
+  await deliverState(h, [snapshot([pr(7, A)])]);
+  await until("8 closed", async () => { await workPass(h); return (await rows(h, `select open from ${T}.prs where number = 8`))[0]?.open === false || undefined; }, 20_000);
+  expect(await rows(h, `select status from ${T}.runs where number = 8 and status in ('queued', 'running')`)).toEqual([]);
+  // Reopened with no edge: the snapshot shows it again, and GitHub says it is open.
+  await shows(h, [pr(7, A), pr(8, B)]);
+  expect(await rows(h, `select open from ${T}.prs where number = 8`)).toEqual([{ open: true }]);
+  // A drift the live read finds already gone (GitHub is back at the row's head) changes nothing, and still fences what came before.
+  await h.db.owner.pool.query(`update ${T}.prs set state_pos = null where number = 7`);
+  await gitHubHas(h, [pr(7, A), pr(8, B)]);
+  await deliverState(h, [snapshot([pr(7, B), pr(8, B)])]);
+  await until("7 read live", async () => { await workPass(h); return (await rows(h, `select state_pos from ${T}.prs where number = 7 and state_pos is not null`)).length === 1 || undefined; }, 20_000);
+  expect(await rows(h, `select head from ${T}.prs where number = 7`)).toEqual([{ head: A }]);
+  // The status this module set at 7's head was lost: the snapshot shows another, and the pass sets it again.
+  const [set] = await rows(h, `select head as status_head, state as status_state from ${T}.status_set where number = 7`);
+  expect(set?.status_head).toBe(A);
+  const again = snapshot([pr(7, A), pr(8, B)]);
+  (again.body.data.prs[0] as { statuses: Record<string, string> }).statuses = { "aidenhq/review": set?.status_state === "failure" ? "success" : "failure" };
+  // Read from what was filed: the live subscription's pass may be the one that sets it.
+  const sets = async () => (await rows(h, `select count(*)::int as n from ${T}.deliveries, jsonb_array_elements(effects) e where e->>'tool' = 'github_commit_status' and e#>>'{args,sha}' = '${A}' and e#>>'{args,state}' = '${String(set?.status_state)}' and e->>'ref' = 'status:${REPO}#7'`))[0]?.n as number;
+  const before = await sets();
+  await deliverState(h, [again]);
+  await until("the status set again", async () => { await workPass(h); return (await sets()) > before || undefined; }, 20_000);
+});
+
+test("a live read that fails keeps the drift and tries again", async () => {
+  h = await fresh({ code_review: WATCHED }, FILES);
+  await setLive(h, { 7: "fail" });
+  await deliverState(h, [snapshot([pr(7, A)])]);
+  expect(await rows(h, `select drift, ready_at > now() as later from ${T}.due`)).toEqual([{ drift: true, later: true }]);
+  expect(await rows(h, `select 1 from ${T}.prs`)).toEqual([]);
+  await setLive(h, { 7: { head: A } });
+  await h.db.owner.pool.query(`update ${T}.due set ready_at = now()`);
+  await until("7 read and reviewed", async () => { await workPass(h); return (await rows(h, `select head from ${T}.runs where number = 7`)).length === 1 || undefined; }, 20_000);
+});
+
+test("a snapshot handled before its own pass's edges: the edges arriving after change nothing, and an older author word never rewinds the snapshot's", async () => {
+  h = await fresh({ code_review: WATCHED }, FILES, { title: "Add the widget", body: "It does one thing." });
+  await deliver(h, event("pull_request.opened", pr(7, A)));
+  await newRuns(h);
+  // One feed pass: 7 pushed, 8 opened by the agent (its edges first in the log, the snapshot last); the state subscription is first.
+  const push = event("pull_request.synchronize", pr(7, B));
+  const opened = event("pull_request.opened", pr(8, A, { author_kind: "outside" }), { text: "Add the widget\n\nIt does one thing." });
+  await shows(h, [pr(7, B), pr(8, A, { author_kind: "agent" })]);
+  await newRuns(h);
+  const reviews = () => rows(h, `select number, head, moment from ${T}.runs order by number, head`);
+  const after = await reviews();
+  expect(after).toEqual([{ number: 7, head: A, moment: "open" }, { number: 7, head: B, moment: "open" }, { number: 8, head: A, moment: "open" }]);
+  // The edges come after: no review is bought twice, and the older edge's author word leaves the snapshot's standing.
+  await deliver(h, push, opened);
+  await newRuns(h);
+  expect(await reviews()).toEqual(after);
+  expect(await rows(h, `select own, intent from ${T}.prs where number = 8`)).toEqual([{ own: true, intent: "Add the widget\n\nIt does one thing." }]);
+});
+
+test("a command on a PR the module has no row for yet waits for the live read that brings it in", async () => {
+  // A fork under `forks: manual` gets no review by itself: only the command reviews it.
+  h = await fresh({ code_review: { repos: [{ ...WATCHED.repos[0], forks: "manual" }] } }, FILES);
+  await setLive(h, { 7: { head: A, fork: true } });
+  await deliverPr(h, [event("issue_comment.created", { pr: true, number: 7, author_kind: "owner" }, { text: "aiden review" })]);
+  await until("the row read live", async () => { await workPass(h); return (await rows(h, `select head from ${T}.prs where number = 7`)).length === 1 || undefined; }, 20_000);
+  expect(await rows(h, `select 1 from ${T}.inbox`)).toHaveLength(1);
+  expect(await rows(h, `select 1 from ${T}.runs`)).toEqual([]);
+  // The PR's own events, logged before that live read, arrive late: GitHub's head stands, and the feed's author word is taken.
+  // (The live read's pass position, made known: the live subscription's own pass may be the one that read it.)
+  await h.db.owner.pool.query(`update ${T}.prs set state_pos = 650000`);
+  await deliverPr(h, [{ ...event("pull_request.opened", pr(7, A, { author_kind: "owner", fork: true })), position: "640001" }, { ...event("pull_request.synchronize", pr(7, B, { author_kind: "owner", fork: true })), position: "640002" }]);
+  expect(await rows(h, `select head, association, author_pos::int as at from ${T}.prs`)).toEqual([{ head: A, association: "MEMBER", at: 640002 }]);
+  await h.db.owner.pool.query(`update ${T}.inbox set ready_at = now()`);
+  await until("the command handled", async () => { await workPass(h); return (await rows(h, `select 1 from ${T}.inbox`)).length === 0 || undefined; }, 20_000);
+  expect(await rows(h, `select count(*)::int as n from ${T}.runs where number = 7 and head = '${A}' and kind = 'command'`)).toEqual([{ n: 1 }]);
+});
+
+test("a PR event logged after the snapshot that marked a drift brings the facts: no live read is owed", async () => {
+  h = await fresh({ code_review: WATCHED }, FILES);
+  await deliver(h, event("pull_request.opened", pr(7, A)));
+  await setLive(h, { 7: "fail" });
+  await deliverState(h, [snapshot([pr(7, B)])]);
+  expect(await rows(h, `select drift from ${T}.due where number = 7`)).toEqual([{ drift: true }]);
+  // GitHub can't be read, but the push's own event, logged after the snapshot, says where the PR is.
+  await h.db.owner.pool.query(`update ${T}.due set ready_at = now()`);
+  await deliver(h, event("pull_request.synchronize", pr(7, B)));
+  expect(await rows(h, `select head from ${T}.prs where number = 7`)).toEqual([{ head: B }]);
+  expect(await rows(h, `select 1 from ${T}.runs where number = 7 and head = '${B}'`)).toHaveLength(1);
 });
