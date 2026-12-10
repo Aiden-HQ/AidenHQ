@@ -4,7 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { netPolicy } from "../../src/modhost/index.ts";
+import { netPolicy, type AppMint } from "../../src/modhost/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { fleetStatus } from "../../src/work/index.ts";
 import { fixtures, hostWorld, linux, probe, type HostWorld } from "../modhost-world.ts";
@@ -21,14 +21,23 @@ const at = (path: string) => `http://vendor.test:${vendor.port}${path}`;
 let h: HostWorld;
 let strict: HostWorld;
 let sent = 0;
+const appMints: string[] = [];
+const appMint: AppMint = {
+  token: async (target) => {
+    appMints.push(`mint ${target}`);
+    return { token: "app-minted-token", app: "12345" };
+  },
+  forget: (target) => void appMints.push(`forget ${target}`),
+};
 const vendorToken = (a: string) => `Bearer vendor-token-${a}`;
 const credentials = { "probe-vendor/a": { authorization: vendorToken("a") }, "probe-vendor/b": { authorization: vendorToken("b") } };
 const local = mkdtempSync(join(tmpdir(), "ahq-local-"));
-const write = (name: string, manifest: string, main: string) => {
-  mkdirSync(join(local, name, "src"), { recursive: true });
-  writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nworker: { entry: src/main.ts }\n${manifest}`);
-  writeFileSync(join(local, name, "src", "main.ts"), main);
+const writeIn = (dir: string, name: string, manifest: string, main: string) => {
+  mkdirSync(join(dir, name, "src"), { recursive: true });
+  writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nworker: { entry: src/main.ts }\n${manifest}`);
+  writeFileSync(join(dir, name, "src", "main.ts"), main);
 };
+const write = (name: string, manifest: string, main: string) => writeIn(local, name, manifest, main);
 const tokenModule = (name: string, reads: string, files: boolean) => {
   write(name, `connections:\n  ${name}_c:\n    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: ${reads}${files ? ", files: true" : ""} } }\n    tools: { read: [get] }\n`,
     `export default { tools: { ${name}_c: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true, answer: a.answer, ...(a.range ? { headers: { range: "bytes=0-1" } } : {}) }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
@@ -54,6 +63,17 @@ beforeAll(async () => {
       seen.push({ method: req.method, path: url.pathname, auth: req.headers.get("authorization"), body: await req.text() });
       // A file download: bytes, or a missing file's error naming its path.
       if (url.pathname.startsWith("/file/")) return url.pathname.endsWith("/photo.jpg") ? new Response(new Uint8Array([0xff, 0xd8, 0xff, 0x00, 0x01])) : url.pathname.endsWith("/echo.jpg") ? new Response(url.pathname) : Response.json({ ok: false, path: url.pathname }, { status: 404 });
+      const auth = req.headers.get("authorization");
+      // An App's token is refused where the test says so; the same read as an owner's sign-in answers, echoing the credential.
+      if (url.pathname === "/repos/acme/api/issues/1") {
+        return auth === "Bearer app-minted-token"
+          ? Response.json({ message: "Resource not accessible by integration" }, { status: 403 })
+          : Response.json({ number: 1, saw: auth }, { headers: { "x-debug-auth": auth ?? "" } });
+      }
+      if (url.pathname === "/repos/acme/api/issues/2") return new Response(JSON.stringify({ message: "API rate limit exceeded for 140.82.112.1" }), { status: 403, headers: { "content-type": "application/json", "x-ratelimit-remaining": "0" } });
+      if (url.pathname === "/repos/acme/api/issues/3") return Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
+      if (url.pathname === "/api/refused") return Response.json({ message: "Forbidden" }, { status: 403 });
+      if (url.pathname === "/api/unauthorized") return Response.json({ message: "Bad credentials" }, { status: 401 });
       return Response.json({ ok: true, path: url.pathname });
     },
   });
@@ -69,6 +89,16 @@ beforeAll(async () => {
     `export default { tools: { tokened: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
   tokenModule("tokf", "[getFile]", true);
   tokenModule("tokn", "[getFile]", false);
+  // App connections: the fake vendor refuses the App's token where a test asks, and answers the owner's sign-in.
+  // The `app` block is product-only, so these two load from an official-tier dir beside a copy of the probe fixture.
+  const official = mkdtempSync(join(tmpdir(), "ahq-official-"));
+  cpSync(join(fixtures, "official", "probe"), join(official, "probe"), { recursive: true });
+  const appConnection = (connection: string, only: boolean) =>
+    `connections:\n  ${connection}:\n    transport: { kind: http, base: "http://vendor.test:${vendor.port}", auth: none }\n    app:\n      target: /repos/([^/]+/[^/]+)(?:/.*)?\n      routes:\n        - { path: "/repos/[^/]+/[^/]+/issues/[0-9]+", permission: issues }${only ? "\n      only: true" : ""}\n    tools: { read: [get] }\n`;
+  const appMain = (connection: string) =>
+    `export default { tools: { ${connection}: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`;
+  writeIn(official, "appread", appConnection("gh", false), appMain("gh"));
+  writeIn(official, "apponly", appConnection("ghonly", true), appMain("ghonly"));
   // Sources: one runs the host calls it is given as its own source; the others are what it may read.
   write("hearer", "connections:\n  hearer:\n    transport: { kind: worker }\n    tools: { read: [look] }\nsources:\n  heard: { connection: hearer }\ncalls:\n  calc: [add]\n  leaky: [peek]\n  gone: [any]\n  plain: [peek]\n", `const isMap = (v) => typeof v === "object" && v !== null;
 export default { tools: { hearer: { look: () => "looked" } }, ops: { source: async (rest, input, ctx) => {
@@ -93,7 +123,14 @@ export default { tools: { hearer: { look: () => "looked" } }, ops: { source: asy
     writeFileSync(m, (await Bun.file(m).text()).replace("name: probe\n", `name: probe${i + 2}\n`).replace(/^connections:[\s\S]*$/m, ""));
   }
   const executor: Executor = { execute: async () => (sent++, { outcome: "delivered", result: { ok: true } }) };
-  h = await hostWorld({ dirs: { local }, net: net(), credentials, executor, pathTokens: { "tokened/default": "123:secret-token", "tokf_c/default": "123:secret-token", "tokn_c/default": "123:secret-token" } });
+  h = await hostWorld({
+    dirs: { official, local },
+    net: net(),
+    credentials: { ...credentials, "gh/default": { authorization: "Bearer token-gh" }, "ghonly/default": { authorization: "Bearer token-gh" } },
+    mints: { install: appMint },
+    executor,
+    pathTokens: { "tokened/default": "123:secret-token", "tokf_c/default": "123:secret-token", "tokn_c/default": "123:secret-token" },
+  });
   strict = await hostWorld({
     net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], lookup: async (host) => [{ address: host === "169.254.169.254" ? host : "127.0.0.1", family: 4 }] }),
     credentials: { "probe-vendor/a": { authorization: vendorToken("a") } },
@@ -110,9 +147,12 @@ const results = async (r: Promise<unknown>) => {
   return out.value;
 };
 const asVendor = (account = "a") => ({ ref: { bound: { connection: "probe-vendor", account } } });
+const invokeApp = (world: HostWorld, module: string, connection: string, path: string) =>
+  world.host.workers.invoke(module, `tool:${connection}.get`, { url: at(path) }, 10_000, { bound: { connection, account: "default" } });
 
 beforeEach(() => {
   seen.length = 0;
+  appMints.length = 0;
 });
 test("module db is confined to its schema", async () => {
   await h.db.owner.pool.query("create schema mod_other; create table mod_other.x (id int)");
@@ -449,5 +489,39 @@ test("a connection's grants never pass to its next owner", async () => {
   // Another module publishing the name starts ungranted.
   expect(await strict.host.publish({ ...m, name: "usurper", manifest: { ...m.manifest, name: "usurper" } })).toEqual({ ok: true });
   expect(await grants()).toEqual([]);
+}, 30_000);
+
+test("an App-sent read GitHub refuses 403 is retried once as the owner's sign-in", async () => {
+  const out = await invokeApp(h, "appread", "gh", "/repos/acme/api/issues/1");
+  expect(out).toMatchObject({ ok: true, value: { ok: { status: 200, headers: { "x-debug-auth": "<redacted>" }, body: expect.stringContaining("<redacted>") } } });
+  expect(JSON.stringify(out)).not.toContain("token-gh");
+  expect(JSON.stringify(out)).not.toContain('"app"');
+  expect(seen.map((s) => s.auth)).toEqual(["Bearer app-minted-token", "Bearer token-gh"]);
+  expect(appMints).toEqual(["mint acme/api", "forget acme/api"]);
+}, 30_000);
+
+test("a rate-limit 403 keeps the refusal and is not retried as the owner", async () => {
+  const out = await invokeApp(h, "appread", "gh", "/repos/acme/api/issues/2");
+  expect(out).toMatchObject({ ok: true, value: { ok: { status: 403, app: "12345" } } });
+  expect(seen.map((s) => s.auth)).toEqual(["Bearer app-minted-token"]);
+  expect(appMints).toEqual(["mint acme/api", "forget acme/api"]);
+}, 30_000);
+
+test("an App-only connection's refused read is not retried as the owner", async () => {
+  const out = await invokeApp(h, "apponly", "ghonly", "/repos/acme/api/issues/3");
+  expect(out).toMatchObject({ ok: true, value: { ok: { status: 403, app: "12345" } } });
+  expect(seen.map((s) => s.auth)).toEqual(["Bearer app-minted-token"]);
+  expect(appMints).toEqual(["mint acme/api", "forget acme/api"]);
+}, 30_000);
+
+test("an owner-token 401 or 403 is returned unchanged with no App mint", async () => {
+  const r = await results(probe(h, [
+    { fn: "http.fetch", args: { url: at("/api/refused"), credential: true } },
+    { fn: "http.fetch", args: { url: at("/api/unauthorized"), credential: true } },
+  ], asVendor()));
+  expect(r[0]).toMatchObject({ ok: { status: 403, body: expect.stringContaining("Forbidden") } });
+  expect(r[1]).toMatchObject({ ok: { status: 401, body: expect.stringContaining("Bad credentials") } });
+  expect(seen.map((s) => s.auth)).toEqual([vendorToken("a"), vendorToken("a")]);
+  expect(appMints).toEqual([]);
 }, 30_000);
 
