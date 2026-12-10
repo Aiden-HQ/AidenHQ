@@ -17,6 +17,9 @@ profile aidenhq-kernel flags=(attach_disconnected,mediate_deleted) {
 
   # Host (privileged) processes may send signals to container processes.
   signal (receive) peer=unconfined,
+  # Docker signals a container through runc, which Ubuntu confines under its own (unconfined-flag) profile named `runc`: without
+  # this rule `docker stop` is denied, and the kernel is SIGKILLed 20 s later instead of draining.
+  signal (receive) peer=runc,
   signal (send,receive) peer=aidenhq-kernel,
 
   deny @{PROC}/* w,

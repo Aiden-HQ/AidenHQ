@@ -194,7 +194,7 @@ function world(o: {
     }
     return { code: 0, out: "", err: "" };
   };
-  const host = dockerHost({ paths, exec, etc, home, now: () => clock, sleep: async (ms) => void (sleeps.push(ms), clock += ms), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
+  const host = dockerHost({ paths, exec, etc, home, apparmorDir: null, now: () => clock, sleep: async (ms) => void (sleeps.push(ms), clock += ms), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
   return { host, log, files, paths, home, units, sleeps, failed, active, cutover: () => JSON.parse(readFileSync(join(paths.opt, "secrets-cutover.json"), "utf8")) as { state: string; detail: string }, gone: () => { // as: the test wrote this state file
     const all: Record<string, string> = { unit: files.unit, dropIn: files.dropIn, sealed: files.sealed, recovery: files.recovery, ...(o.legacy || o.otherLegacy || o.legacyCipher || o.legacyConfig ? { legacyUnit: files.legacyUnit, legacyDropIn: files.legacyDropIn } : {}), "vault.enc": join(paths.data, "vault.enc") };
     return Object.fromEntries(Object.entries(all).map(([k, f]) => [k, !existsSync(f)]));
@@ -217,7 +217,8 @@ test("the old vault goes only after the release runs again on the database vault
     "backup",
     "compose config --services",
     // The launcher's apps and computers keep running: none mounts a file of the vault.
-    "compose stop kernel gate",
+    "compose stop kernel",
+    "compose stop gate",
     "systemctl daemon-reload",
     "systemctl is-active --quiet aidenhq-core-vault.service",
     "systemctl disable --now aidenhq-core-vault.service",

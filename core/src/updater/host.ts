@@ -343,7 +343,7 @@ const ident = (s: string) => {
   if (!/^[A-Za-z0-9_]+$/.test(s)) throw new Error(`${s} is not a plain database name`);
   return s;
 };
-const POLL_MS = 2_000;
+const POLL_MS = 500;
 // A pull is retried this many times in all: a reset partway through a layer is transient, and containerd resumes what it has.
 const PULL_ATTEMPTS = 3;
 function fsyncPath(path: string) {
@@ -488,6 +488,10 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   // /etc/apparmor.d) and the seccomp file the rendered compose names.
   async function loadProfiles() {
     writeWhole(join(paths.opt, "kernel-seccomp.json"), seccomp);
+    await loadApparmor();
+  }
+
+  async function loadApparmor() {
     if (o.apparmorDir === null) return;
     const dir = o.apparmorDir ?? "/etc/apparmor.d";
     const parser = await run(["apparmor_parser", "--version"]);
@@ -603,10 +607,20 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     for (const d of placed.disabled) await o.disabled?.(d.module, d.service, d.reason);
   }
 
-  // Every service of the release but Postgres, stopped (the kernel drains in its grace period).
+  // The kernel stops first and alone, and every other service only once it has exited: its in-flight steps (up to DRAIN_MS) may
+  // still be using the launcher or the gate. The running kernel gets this release's AppArmor profile first: a profile from before
+  // a rule it needs (`signal (receive) peer=runc`) turns Docker's SIGTERM into a denied signal and a SIGKILL 20 s later, so the
+  // drain never runs.
+  async function stopInOrder(names: string[]) {
+    await loadApparmor();
+    if (names.includes("kernel")) await ok([...compose, "stop", "kernel"], "stopping the kernel");
+    const rest = names.filter((n) => n !== "kernel");
+    if (rest.length) await ok([...compose, "stop", ...rest], "stopping the services");
+  }
+
+  // Every service of the release but Postgres, stopped.
   async function stopCompose() {
-    const all = (await ok([...compose, "config", "--services"], "listing the services")).out.split("\n").map((l) => l.trim()).filter((n) => n && n !== pgService);
-    await ok([...compose, "stop", ...all], "stopping the services");
+    await stopInOrder((await ok([...compose, "config", "--services"], "listing the services")).out.split("\n").map((l) => l.trim()).filter((n) => n && n !== pgService));
   }
 
   // And the launcher's boxes, for a restore. The app boxes among them are returned: a restore starts exactly those again once the
@@ -983,8 +997,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
 
     async stop() {
       const have = new Set(await services());
-      const names = ["kernel", "launcher"].filter((s) => have.has(s));
-      if (names.length) await ok([...compose, "stop", ...names], "stopping the kernel and launcher");
+      await stopInOrder(["kernel", "launcher"].filter((s) => have.has(s)));
     },
 
     // The one dump (zstd level 1: several times faster than the default compression and smaller): a `.partial` that must decode fully with `pg_restore` before it replaces the good one. A failure deletes the
