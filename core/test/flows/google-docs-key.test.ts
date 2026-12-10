@@ -31,8 +31,8 @@ test("the migration keys existing documents by account, copies them to every Dri
     await q("insert into events.keys (workspace_id, source, source_id) values ($1, 'google_workspace', 'a/drive:owner@example.com:f1:7/7'), ($1, 'google_workspace', 'a/drive:owner@example.com:f1:2030-01-01T00:00:00.000Z/2030-01-01T00:00:00.000Z'), ($1, 'microsoft', 'a/drive:x:y:1/1')", [w.ws]);
 
     await q(MIGRATION);
-    // The account that got copies owes its window from activation; the first account, whose rows stayed in place, owes nothing.
-    expect((await q("select account, owed_from is not null as owed from core.source_scopes where source = 'docs' order by account")).rows).toEqual([{ account: "a", owed: false }, { account: "b", owed: true }]);
+    // Two Drive accounts: each owes its window from activation, so every migrated row is verified with Drive by its account's walk.
+    expect((await q("select account, owed_from is not null as owed from core.source_scopes where source = 'docs' order by account")).rows).toEqual([{ account: "a", owed: true }, { account: "b", owed: true }]);
     const rows = (await q("select account, doc_id, baseline, seq, listed_at from src_docs.doc order by account")).rows;
     expect(rows.map((r) => [r.account, r.doc_id, r.baseline])).toEqual([["a", "f1", false], ["b", "f1", true]]);
     expect(Number(rows[0].seq)).toBe(seq);
