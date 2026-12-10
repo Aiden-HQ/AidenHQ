@@ -260,7 +260,8 @@ const agentName = async (w: W, agent: AgentId) => String((await w.tx.query("sele
  * module reads it: the task's other route applies.
  */
 async function reportToModule(w: W, ref: AttemptRef, item: string, why: UnarmedWhy): Promise<boolean> {
-  if (!(await unarmedFiler(w, { task: ref.task, agent: ref.agent, number: await numberOf(w, ref.task), item, why }))) return false;
+  const gen = z.number().parse((await w.tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [w.ws, item])).rows[0]?.exec_gen);
+  if (!(await unarmedFiler(w, { task: ref.task, agent: ref.agent, number: await numberOf(w, ref.task), item, gen, why }))) return false;
   await requestUnarmed(w, [ref.task]);
   return true;
 }
@@ -342,8 +343,13 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         );
         const verdict = admit({ assignee: rows[0]?.assignee_agent_id ?? null, agent: i.agent, taskStatus: String(rows[0]?.status), enabled: rows[0]?.enabled === true });
         if (verdict.kind === "refused") return { done: await end(w, ref, { state: "refused", why: verdict.code, actor }) };
-        if (up.rows[0]?.inserted) await emit(w, "attempt.started", { actor, task: i.task, sourceId: `attempt.started:${ref.attempt}` });
         const gen = z.number().parse((await w.tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [w.ws, i.item])).rows[0]?.exec_gen);
+        if (up.rows[0]?.inserted) {
+          // A retried execution of the same work item gets its own unarmed report. Release the module's previous episode claim; a
+          // requester report (`to` anything else) stays once per item, so only the filing module is told again.
+          if (gen > 0) await w.tx.query("delete from core.effects where workspace_id = $1 and effect_key = $2 and result->>'to' = 'module'", [w.ws, episodeKey(i.item)]);
+          await emit(w, "attempt.started", { actor, task: i.task, sourceId: `attempt.started:${ref.attempt}` });
+        }
         return { verdict, agentName: z.string().parse(rows[0]?.name), gen };
       });
       if ("done" in entry) return entry.done;

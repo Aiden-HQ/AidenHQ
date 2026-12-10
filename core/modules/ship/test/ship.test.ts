@@ -2142,7 +2142,7 @@ test("a fix whose run finished cleanly waits on the kernel's word, not a clock: 
   const unarmed = { position: String(pos++), kind: "task.unarmed", taskId: "t130", body: { module: "ship", agent: "a1", number: 5, item: "i1" } };
   const asked = (await op(h, "subscriber:ship.on_task", { events: [unarmed] })) as Out[];
   expect(asked).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], unarmed_item: "i1", body: expect.stringContaining("nothing left to carry it on") })]));
-  expect(await rows(h, "select ended, working, unarmed, unarmed_item from mod_ship.fixes where number = 130")).toEqual([{ ended: false, working: false, unarmed: true, unarmed_item: "i1" }]);
+  expect(await rows(h, "select ended, working, unarmed_item from mod_ship.fixes where number = 130")).toEqual([{ ended: false, working: false, unarmed_item: "i1" }]);
   expect(await waitRow(h, 130)).toMatchObject({ wait_code: "fix_settling" });
   // The kernel's lock let the close through: its cancellation ends the fix, and the PR backs off to ask again.
   await taskEvent(h, "task.cancelled", "t130");
@@ -2196,7 +2196,12 @@ test("a run that starts after the kernel's word keeps the fix; under the kill sw
   await h.setting("ship_paused", false);
   await dueNow(h, 134);
   expect((await tick(h)).filter((e) => e.kind === "close_marked")).toEqual([]);
-  expect(await rows(h, "select ended, unarmed from mod_ship.fixes where number = 134")).toEqual([{ ended: false, unarmed: false }]);
+  expect(await rows(h, "select ended, unarmed_item from mod_ship.fixes where number = 134")).toEqual([{ ended: false, unarmed_item: null }]);
+  // The retried run ends with nothing armed: core reports the same item again for that execution, and the fix ends on it.
+  await taskEvent(h, "attempt.done", "t134");
+  await taskEventWith(h, "task.unarmed", "t134", { module: "ship", agent: "a1", number: 5, item: "i1" });
+  await dueNow(h, 134);
+  expect(await tick(h)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], unarmed_item: "i1" })]));
 });
 
 // A run parked at its task's own spend cap (`Task spend cap reached`) is the kernel's to resume once there is room: ending it and
@@ -2216,7 +2221,7 @@ test("a fix parked at its task's spend cap is kept for the kernel's resume, not 
   // The kernel's word carries the same reason: it is no close, and no idle grace ends the fix either.
   const unarmed = { position: String(pos++), kind: "task.unarmed", taskId: "t135", body: { module: "ship", agent: "a1", number: 135, item: "i1", why: "parked", reason: cap } };
   expect(((await op(h, "subscriber:ship.on_task", { events: [unarmed] })) as Out[]).filter((e) => e.kind === "close_marked" || e.kind === "create_task")).toEqual([]);
-  expect(await rows(h, "select ended, unarmed, capped from mod_ship.fixes where number = 135")).toEqual([{ ended: false, unarmed: false, capped: true }]);
+  expect(await rows(h, "select ended, unarmed_item, capped from mod_ship.fixes where number = 135")).toEqual([{ ended: false, unarmed_item: null, capped: true }]);
   await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '61 minutes' where number = 135");
   await dueNow(h, 135);
   expect((await tick(h)).filter((e) => e.kind === "close_marked" || e.kind === "create_task")).toEqual([]);
@@ -2239,25 +2244,50 @@ test("a clean finish whose report never reaches Ship (made before Ship read the 
   await taskEvent(h, "attempt.done", "t133");
   await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '181 minutes' where number = 133");
   await dueNow(h, 133);
-  expect(await tick(h)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("it was idle") })]));
+  expect(await tick(h)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("quiet for hours") })]));
 });
 
-test("a fix whose run failed gets no word from the kernel: it still ends after the idle grace", async () => {
+// Core reports every run end with nothing armed (task.unarmed, why idle | parked | refused): Ship ends the fix on the report and asks
+// afresh after its backoff, and keeps no clock of its own for a run end (a hook wait such as github_wait is armed: no report, no close).
+for (const [why, n] of [["parked", 136], ["refused", 137]] as const) {
+  test(`a ${why} run is ended by the kernel's task.unarmed (why ${why}) and asked afresh after the backoff`, async () => {
+    h = await fresh();
+    await h.setting("ship", ship);
+    await h.facts({ review: { passed: false, open_findings: 1 } });
+    const marker = `ship:fix:${REPO}#${n}:h1:g1:review`;
+    expect(tasks(await feed(h, event("pull_request.labeled", { number: n, label: "ship", actor: "maya" })))).toHaveLength(1);
+    await taskEvent(h, "task.created", `t${n}`, [marker]);
+    await taskEvent(h, "attempt.started", `t${n}`);
+    await taskEvent(h, why === "parked" ? "attempt.failed" : "attempt.refused", `t${n}`);
+    // No word yet: no 10-minute close either.
+    await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '30 minutes' where number = $1", [n]);
+    await dueNow(h, n);
+    expect((await tick(h)).filter((e) => e.kind === "close_marked" || e.kind === "create_task")).toEqual([]);
+    expect(await waitRow(h, n)).toMatchObject({ wait_code: "fix_settling" });
+    const word = { position: String(pos++), kind: "task.unarmed", taskId: `t${n}`, body: { module: "ship", agent: "a1", number: n, item: "i1", why, reason: `the run ${why}` } };
+    const asked = (await op(h, "subscriber:ship.on_task", { events: [word] })) as Out[];
+    expect(asked).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], unarmed_item: "i1" })]));
+    await taskEvent(h, "task.cancelled", `t${n}`);
+    expect(await waitRow(h, n)).toMatchObject({ wait_code: "fix_backoff" });
+    await h.db.owner.pool.query("update mod_ship.fixes set ended_at = now() - interval '11 minutes' where number = $1", [n]);
+    await dueNow(h, n);
+    expect(tasks(await tick(h))).toEqual([expect.objectContaining({ markers: [`${marker}:r2`] })]);
+  });
+}
+
+test("a run that ended while its task waits (a github_wait is armed, so no task.unarmed) is not closed by any 10-minute clock", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ review: { passed: false, open_findings: 1 } });
-  const marker = `ship:fix:${REPO}#132:h1:g1:review`;
-  expect(tasks(await feed(h, event("pull_request.labeled", { number: 132, label: "ship", actor: "maya" })))).toHaveLength(1);
-  await taskEvent(h, "task.created", "t132", [marker]);
-  await taskEvent(h, "attempt.started", "t132");
-  await taskEvent(h, "attempt.done", "t132");
-  // A later run of the same task fails: its parked report goes to the settler, so Ship's own grace ends it.
-  await taskEvent(h, "attempt.started", "t132");
-  await taskEvent(h, "attempt.failed", "t132");
-  expect(await dueIn(h, 132)).toBeLessThanOrEqual(10 * 60);
-  await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '11 minutes' where number = 132");
-  await dueNow(h, 132);
-  expect(await tick(h)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("it was idle") })]));
+  const marker = `ship:fix:${REPO}#138:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 138, label: "ship", actor: "maya" })))).toHaveLength(1);
+  await taskEvent(h, "task.created", "t138", [marker]);
+  await taskEvent(h, "attempt.started", "t138");
+  await taskEvent(h, "attempt.done", "t138");
+  await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '2 hours' where number = 138");
+  await dueNow(h, 138);
+  expect((await tick(h)).filter((e) => e.kind === "close_marked" || e.kind === "create_task")).toEqual([]);
+  expect(await waitRow(h, 138)).toMatchObject({ wait_code: "fix_settling" });
 });
 
 // Owner, 11-22 and 12-10: no caps, convergence rules or attempt limits on findings; the caps bound CI and conflict work only.

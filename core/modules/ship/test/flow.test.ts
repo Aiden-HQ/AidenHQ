@@ -291,7 +291,7 @@ test("a fix woken after the kernel's report is not closed by Ship's round on tha
     await until("the new run", async () => (gates.length === 2 ? true : undefined), 60_000);
     // Ship's round runs on the report as if it had not read that run's start yet.
     await until("the start heard", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.fixes where task = $1 and working", [fix])).rows.length ? true : undefined), 30_000);
-    await w.h.db.owner.pool.query("update mod_ship.fixes set unarmed = true, unarmed_item = $2, working = false where task = $1", [fix, reported]);
+    await w.h.db.owner.pool.query("update mod_ship.fixes set unarmed_item = $2, working = false where task = $1", [fix, reported]);
     await w.setting("ship_paused", false);
     // A pass keeps each PR's effects under `<event position>|<repo>#<n>`.
     const at = String(await until("the guarded close asked", async () => (await w.h.db.owner.pool.query("select position from mod_ship.deliveries where effects @> $1::jsonb", [JSON.stringify([{ kind: "close_marked", unarmed_item: reported }])])).rows[0]?.position, 30_000)).split("|")[0];

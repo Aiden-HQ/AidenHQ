@@ -11,11 +11,12 @@ export { UNARMED_EVENT };
 // Work that stays open with nothing armed to move it is a dead end. One predicate (`UNARMED`) decides, whoever asks: the run end and
 // a dependency's close (each requests a check in its own transaction; `drain` runs it right after commit) and the hourly safety net
 // (every task the predicate finds with no report). One report per episode, under the key a parked failure already uses (`episodeKey`
-// of the task's newest work item), so whichever observer comes first reports and the rest find the claim.
+// of the task's newest work item), so whichever observer comes first reports and the rest find the claim. A filing module's claim is
+// released when a new execution of the item starts, so a retried execution that ends unarmed is reported again.
 
 const UNARMED = unarmedSql("$1", "$2", false);
 
-const Candidate = z.object({ task: TaskId, number: z.coerce.number(), agent: AgentId, item: z.string(), parked: z.boolean() });
+const Candidate = z.object({ task: TaskId, number: z.coerce.number(), agent: AgentId, item: z.string(), gen: z.coerce.number(), parked: z.boolean() });
 type Candidate = z.infer<typeof Candidate>;
 
 // Finished-and-idle items, and parked ones (a failure or refusal its run left owed): a parked item is told only to a filing module that
@@ -38,7 +39,7 @@ const parkedWhy = async (w: W, c: Candidate): Promise<{ why: UnarmedWhy; reason?
  * claim's `owner` result is the "Needs you" line).
  */
 async function report(w: W, c: Candidate): Promise<void> {
-  const fact = { task: c.task, agent: c.agent, number: c.number, item: c.item, ...(c.parked ? await parkedWhy(w, c) : { why: "idle" as const }) };
+  const fact = { task: c.task, agent: c.agent, number: c.number, item: c.item, gen: c.gen, ...(c.parked ? await parkedWhy(w, c) : { why: "idle" as const }) };
   const module = await unarmedFiler(w, fact);
   if (c.parked && !module) return;
   if (!(await claimOnce(w, episodeKey(c.item), c.item, "episode"))) return;

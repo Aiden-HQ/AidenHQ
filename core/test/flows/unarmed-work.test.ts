@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, TaskId, type Actor, type AgentId } from "../../src/kinds/index.ts";
 import { readFileSync } from "node:fs";
-import { block, checkUnarmed, close, createTask, drainUnarmed, episodeKey, moduleSelects, remind, Selector, stop, sweepUnarmed, unarmedSql, UNARMED_EVENT, waitOn, type AttemptCtx, type WorkDeps } from "../../src/work/index.ts";
+import { block, checkUnarmed, close, createTask, drainUnarmed, episodeKey, moduleSelects, remind, retry, Selector, stop, sweepUnarmed, unarmedSql, UNARMED_EVENT, waitOn, type AttemptCtx, type WorkDeps } from "../../src/work/index.ts";
 import { PolicyRefused } from "../../src/policy/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -18,6 +18,7 @@ const Kind = z.object({ kind: z.string() });
 const as = (agent: AgentId): Actor => ({ kind: "agent", agent, attempt: AttemptId.parse(randomUUID()) });
 const deps = (): WorkDeps => ({ engine: w.core.engine, now: () => new Date(), attests: () => false });
 const told = async (agent: AgentId, task: TaskId) => (await w.q("select body from core.inputs where agent_id = $1 and task_id = $2 order by revision", [agent, task])).map((r) => Kind.parse(r.body).kind).filter((k) => k === "child.unarmed");
+const heard = async (agent: AgentId, task: TaskId) => (await w.q("select body from core.inputs where agent_id = $1 and task_id = $2 order by revision", [agent, task])).map((r) => Kind.parse(r.body).kind).filter((k) => k === "child.unarmed" || k === "child.failed");
 const claims = async () => w.q("select effect_key, result from core.effects where kind = 'episode'");
 const quiet = async () => {
   await w.core.pass();
@@ -48,6 +49,22 @@ test("a run that ends with nothing armed tells its requester once; the safety ne
   // The child's episode is claimed once (the parent's own may be too: it is a different item).
   expect((await claims()).filter((c) => c.effect_key === episodeKey(item))).toHaveLength(1);
 });
+
+test("a retried execution of an already-reported item does not tell its requester again", async () => {
+  w = await world({ attempts: 1 });
+  const f = await family();
+  w.bodies.set(f.child, async () => {
+    throw new Error("poison");
+  });
+  const kid = await w.tx((x) => createTask(x, { title: "kid", assignee: { agent: f.child }, parent: f.ptask, by: as(f.parent), authority: "owner" }));
+  await w.settled(kid);
+  await until("the requester is told", async () => (await heard(f.parent, f.ptask)).length === 1);
+  await w.tx((x) => retry(x, f.child, kid, w.owner));
+  await w.settled(kid, 2);
+  await quiet();
+  await quiet();
+  expect(await heard(f.parent, f.ptask)).toHaveLength(1);
+}, 30_000);
 
 test("a report already made under the episode key (a parked failure's) is the report: nothing more is said", async () => {
   w = await world();
@@ -201,6 +218,31 @@ test("a parked failure goes to the filing module as task.unarmed under the episo
   await until("the settler is told", async () => (await settled(settler)) === 1);
   expect(await w.events(UNARMED_EVENT)).toHaveLength(1);
 });
+
+test("a retried execution of an already-reported item is reported again to its filing module", async () => {
+  w = await world({ attempts: 1 });
+  const a = await w.agent("a");
+  const settler = await w.agent("steward", true);
+  w.bodies.set(a, async () => {
+    throw new Error("poison");
+  });
+  w.bodies.set(settler, async () => ({}));
+  await subscribe("ship");
+  const t = await filedFor(a, "k-retry", "ship");
+  await w.settled(t);
+  await until("the first report", async () => (await w.events(UNARMED_EVENT)).length === 1);
+  const [first] = await w.events(UNARMED_EVENT);
+  const item = String((first?.body as { item: string }).item);
+  // The owner retries the parked item: the second execution parks again on the same work item.
+  await w.tx((x) => retry(x, a, t, w.owner));
+  await w.settled(t, 2);
+  await until("the retry's report", async () => (await w.events(UNARMED_EVENT)).length === 2);
+  const events = await w.events(UNARMED_EVENT);
+  expect(events.map((e) => (e.body as { item: string }).item)).toEqual([item, item]);
+  expect(events[0]?.source_id).not.toBe(events[1]?.source_id);
+  expect((await claims()).filter((c) => c.effect_key === episodeKey(item))).toHaveLength(1);
+  expect(await settled(settler)).toBe(0);
+}, 30_000);
 
 test("a refusal that parks the item goes to the filing module once, and the owner is still told of the install's limit", async () => {
   w = await world();

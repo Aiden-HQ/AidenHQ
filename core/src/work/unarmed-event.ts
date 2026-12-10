@@ -11,7 +11,7 @@ export const UNARMED_EVENT = "task.unarmed";
 /** Why the task has nothing armed: `idle` (its run ended with nothing left to carry it on), `parked` (its run failed and waits for input or a retry),
  *  `refused` (its run was refused and parked). */
 export type UnarmedWhy = "idle" | "parked" | "refused";
-type UnarmedFact = { task: TaskId; agent: AgentId; number: number; item: string; why: UnarmedWhy; reason?: string };
+type UnarmedFact = { task: TaskId; agent: AgentId; number: number; item: string; gen: number; why: UnarmedWhy; reason?: string };
 
 /** Whether an active subscription of `module` selects this event, by the very function delivery uses (an unsubscribed module is no recipient). */
 const reads = async (w: W, module: string, event: Logged): Promise<boolean> => {
@@ -22,7 +22,7 @@ const reads = async (w: W, module: string, event: Logged): Promise<boolean> => {
   });
 };
 
-const sourceIdOf = (f: UnarmedFact) => `${UNARMED_EVENT}:${f.item}`;
+const sourceIdOf = (f: UnarmedFact) => `${UNARMED_EVENT}:${f.item}:${f.gen}`;
 
 const bodyOf = (module: string, f: UnarmedFact) => ({ module, agent: f.agent, number: f.number, item: f.item, why: f.why, ...(f.reason ? { reason: f.reason.slice(0, 1000) } : {}) });
 
