@@ -560,13 +560,16 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       mkdirSync(paths.dumps, { recursive: true, mode: 0o700 });
       rmSync(partial, { force: true });
       try {
-        // The cluster's roles beside the dump (a database dump carries none, and its grants name the module and source logins). They
-        // are read on both sides of `pg_dump`: a role created or dropped while it ran would leave a roles file the dump's grants do
-        // not match, and `restore-dump` applies the roles before it drops the database. A set that moved re-dumps rather than record
-        // a pair that cannot be restored together.
+        // The cluster's roles beside the dump (a database dump carries none, and its grants name the module and source logins). The
+        // roles the database depends on (its owners and grantees: `pg_shdepend`) are read on both sides of `pg_dump`: one created or
+        // dropped while it ran would leave a roles file the dump's grants do not match, and `restore-dump` applies the roles before it
+        // drops the database. A set that moved re-dumps rather than record a pair that cannot be restored together. A role no object
+        // of this database names (another database's login on a shared cluster) does not matter to the pair, so it does not count.
+        const dependsOn = async () =>
+          (await inPg(`psql -v ON_ERROR_STOP=1 -U ${USER} -d ${DB} -tAc 'select string_agg(distinct r.rolname, chr(10) order by r.rolname) from pg_shdepend d join pg_roles r on r.oid = d.refobjid where d.refclassid = 1260 and d.dbid in (0, (select oid from pg_database where datname = current_database()))'`, "reading the roles the database names")).out;
         let roles = "";
         for (let attempt = 1; ; attempt++) {
-          const before = (await inPg(`pg_dumpall -U ${USER} --roles-only`, "reading the cluster's roles")).out;
+          const before = await dependsOn();
           await inPg(`pg_dump -Fc -C -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
           fsyncPath(partial);
           if (statSync(partial).size === 0) throw new Error("pg_dump wrote nothing");
@@ -574,9 +577,9 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           // The table of contents can be whole while the data after it is cut short: decode the whole archive too.
           await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump's data with pg_restore", { stdinFile: partial });
           const after = (await inPg(`pg_dumpall -U ${USER} --roles-only`, "reading the cluster's roles")).out;
-          if (before === after) { roles = after; break; }
+          if (before === (await dependsOn())) { roles = after; break; }
           rmSync(partial, { force: true });
-          if (attempt >= 3) throw new Error("the cluster's roles changed while the database was dumped: it is dumped again once they settle");
+          if (attempt >= 3) throw new Error("the roles the database names changed while it was dumped: it is dumped again once they settle");
         }
         // As SQL a new server applies over its own: the superuser left out, each role made only where it is missing.
         writeWhole(`${rolesFile}.partial`, restorableRoles(roles), 0o600);
