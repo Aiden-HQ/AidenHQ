@@ -246,6 +246,8 @@ export const IssueView = Card.extend({
   description: z.string(),
   bucket: Bucket.nullable(),
   lane: Lane.nullable(),
+  /** The task's latest work stopped on an error and waits for a retry (a chat task's too, which the board's work list leaves out). */
+  failed: z.boolean(),
   comments: z.array(CommentView),
   files: z.array(FileView),
   parentRef: TaskRef.nullable(),

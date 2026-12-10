@@ -194,6 +194,16 @@ const quietAttempt = (which: string) => `exists (
     and not exists (select 1 from core.writes x where x.workspace_id = q.workspace_id and x.attempt_id = q.id))`;
 
 type PageRest = Omit<AgentPage, "settings">;
+/** Every need attributed to one agent: the board's pages until `total` is reached, so the count and the list agree. */
+async function agentNeeds(tx: Tx, who: { ws: WorkspaceId; user: UserId; now: Date }, key: string): Promise<AgentPage["needs"]> {
+  const all = await needs(tx, who.ws, who.user, who.now, { offset: 0, limit: 100 }, key);
+  while (all.rows.length < all.total) {
+    const page = await needs(tx, who.ws, who.user, who.now, { offset: all.rows.length, limit: 100 }, key);
+    if (!page.rows.length) break;
+    all.rows.push(...page.rows);
+  }
+  return all;
+}
 export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, user: UserId, now: Date, reg?: Registry): Promise<PageRest | undefined> {
   const [profile] = await roster(tx, ws, key, reg);
   if (!profile) return undefined;
@@ -258,7 +268,7 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, user: 
       const t = z.object({ id: z.string(), number: Num, title: z.string(), status: z.enum(["open", "waiting_owner", "done", "cancelled"]), updated_at: z.date() }).parse(x);
       return { task: { id: t.id, identifier: identifier(t.number), title: t.title }, status: t.status, updatedAt: iso(t.updated_at) };
     }),
-    needs: await needs(tx, ws, user, now, { offset: 0, limit: 100 }, key),
+    needs: await agentNeeds(tx, { ws, user, now }, key),
     behind: await behindRows(tx, ws, key),
     chatTask: a.chat_task,
   };

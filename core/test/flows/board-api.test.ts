@@ -54,6 +54,16 @@ test("laneOf covers the five lanes, and a wait on another agent is blocked, not 
   expect(laneOf({ status: "done", needsOwner: false }, null, null, 0)).toBe("done_today");
 });
 
+test("a task's page says its work failed, a chat task's too, though the board's work list leaves chats out", async () => {
+  const x = await open();
+  const broken = await x.agent("broken");
+  x.bodies.set(broken, async () => Promise.reject(new Error("boom")));
+  const task = await x.task(broken, { title: "Doomed" });
+  await until("failed work", async () => (await x.pending(broken, task))?.failed_rev !== null && (await x.pending(broken, task))?.live_run === null);
+  await x.q("update core.tasks set chat_agent = $2 where workspace_id = $1 and id = $3", [x.ws, broken, task]);
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body).toMatchObject({ failed: true, chat: { agent: { key: "broken" } } });
+});
+
 test("needs you holds asks, cards, people waiting and failed work, newest first, snoozes excluded", async () => {
   const { x, task: cardTask } = await cardWorld();
   const scout = await x.agent("scout");

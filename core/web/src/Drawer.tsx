@@ -74,7 +74,7 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
   };
   const open = !!issue && assignable(issue);
   const owner = issue && board ? personOf(board.assignees, issue.assignee, issue.assigneeName) : undefined;
-  const failed = !!issue && !!board?.work.find((c) => c.id === issue.id)?.failed;
+  const failed = !!issue?.failed;
   const mine = issue?.assignee === "me";
   return (
     <div className="drawer-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>

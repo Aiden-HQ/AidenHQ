@@ -400,6 +400,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
     description: r.body ?? "",
     bucket: bucketOf(r, c.today),
     lane,
+    failed: r.failed,
     comments: comments.rows.map((x) => {
       const m = CommentRow.parse(x);
       const k = m.author.kind;
