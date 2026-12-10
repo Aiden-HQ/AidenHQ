@@ -600,18 +600,18 @@ test("a module reads task ends by number and enqueues to an agent's standing tas
     await drained(s, sub);
     const moved = s.handled.flat().filter((e) => e.kind === "task.assigned");
     const n = Number((await s.w.q("select number from core.tasks where id = $1", [t]))[0].number);
-    expect(moved.map((e) => [e.taskId, e.body, e.actor])).toEqual([[t, { number: n, to: "tracker", markers: [] }, s.w.owner]]);
+    expect(moved.map((e) => [e.taskId, e.body, e.actor])).toEqual([[t, { number: n, to: "tracker", markers: [], labels: [], filings: [] }, s.w.owner]]);
     s.handled.length = 0;
     await s.w.tx((x) => close(x, t, "done", s.w.owner));
     await drained(s, sub);
     const seen = s.handled.flat().filter((e) => e.kind === "task.done");
     expect(seen.map((e) => [e.kind, e.taskId])).toEqual([["task.done", t]]);
     const number = Number((await s.w.q("select number from core.tasks where id = $1", [t]))[0].number);
-    expect(seen[0]?.body).toEqual({ number, data: { holds_write: false, reported: false, last_run: "done", last_why: null } });
+    expect(seen[0]?.body).toEqual({ number, data: { holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] });
     const created = await s.w.q("select body from events.log where kind = 'task.created' and task_id = $1", [t]);
-    expect(created.map((e) => e.body)).toEqual([{ number, markers: [] }]);
+    expect(created.map((e) => e.body)).toEqual([{ number, markers: [], labels: [], filings: [] }]);
     const inputs = await s.w.q("select body from core.inputs where task_id = $1 and key like 'sub:%'", [await r.task()]);
-    expect(inputs.map((i) => i.body)).toEqual([{ kind: "subscriber", module: "watcher", position: seen[0]?.position, body: { done: { number, data: { holds_write: false, reported: false, last_run: "done", last_why: null } } } }]);
+    expect(inputs.map((i) => i.body)).toEqual([{ kind: "subscriber", module: "watcher", position: seen[0]?.position, body: { done: { number, data: { holds_write: false, reported: false, last_run: "done", last_why: null }, labels: [], filings: [] } } }]);
     // A routine that may not run refuses an enqueue addressed to it.
     s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "tracker", routine: "tracker.watch", body: {} }));
     await s.w.q("update core.schedules set paused = true where id = $1", [r.sched]);
