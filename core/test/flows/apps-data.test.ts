@@ -73,6 +73,8 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
       return { ...answer };
     },
     ...(o.run === false ? {} : { run: async (name, gen, script, timeoutMs) => { ran.push({ name, gen, script, timeoutMs }); if (script === "slow") await held.promise; return { exitCode: 0, timedOut: false, output: `ran ${script}` }; } }),
+    restore: async () => Promise.reject(new Error("nothing kept")),
+    release: async () => undefined,
   };
   const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }) };
   const sourceVault = memVault();

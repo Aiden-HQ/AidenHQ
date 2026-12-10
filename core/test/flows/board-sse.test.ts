@@ -278,3 +278,21 @@ test("a fresh stream names its position at once, so a reconnect in a quiet spell
     await db.drop();
   }
 });
+
+test("an app's committed status change reaches an open stream as apps: the Apps page reads again on it, with no poll", async () => {
+  const { db, ws, emit } = await setup();
+  const hub = startHub(db.store, { pingMs: 50 });
+  const a = req();
+  const s = tap(hub.stream(a.r, ws, yes));
+  try {
+    await s.joined();
+    for (const [i, kind] of ["app.deploying", "app.deployed", "app.incident", "app.recovered", "app.settled", "app.unrelated"].entries()) await emit(kind, `a${i}`);
+    const got = await until("frames", async () => (s.frames().length >= 5 ? s.frames() : undefined));
+    expect(got.map((f) => f.event)).toEqual(["apps", "apps", "apps", "apps", "apps"]);
+  } finally {
+    s.stop();
+    a.abort();
+    await hub.close();
+    await db.drop();
+  }
+});

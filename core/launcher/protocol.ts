@@ -269,16 +269,22 @@ export type AppPort = {
   // Stops every generation up to `gen`, keeping its data; `remove` also deletes the container, network, secrets and data.
   stop(name: string, gen: number, o?: { remove?: boolean }): Promise<void>;
   status(name: string): Promise<AppStatus | null>;
-  // The newest `tail` lines (default 400) of `service`, or of every service of the generation when none is named.
-  logs(name: string, o?: { service?: string; tail?: number }): Promise<string>;
+  // The newest `tail` lines (default 400) of `service`, or of every service of the generation when none is named; `since`: only
+  // lines written in the last that many seconds.
+  logs(name: string, o?: { service?: string; tail?: number; since?: number }): Promise<string>;
+  // A start's verdict failed: generation `from` goes and the generation it replaced (kept stopped by the start) runs again at its
+  // own addresses. Refused when nothing is kept, or another generation than `from` runs now.
+  restore(name: string, gen: number, from: number): Promise<AppStatus>;
+  // Generation `gen` is routed: every older one's containers go (their data and network stay).
+  release(name: string, gen: number): Promise<void>;
   // Every running app's CPU and memory, by app name, in one read. A deployer that cannot read them leaves it out.
   stats?(): Promise<Record<string, AppStats>>;
   // `npm run <script>` once inside the running generation `gen`, killed at `timeoutMs`; argv only, no shell. A deployer that
   // cannot run commands in an app leaves it out.
   run?(name: string, gen: number, script: string, timeoutMs: number): Promise<AppRun>;
   // One HTTP request to the running generation `gen`, sent by the deployer from where the app's own network is reached, to the
-  // address it inspects itself (never one the caller names). A deployer that cannot reach an app leaves it out.
-  request?(name: string, gen: number, req: AppRequest, o?: { timeoutMs?: number }): Promise<AppResponse>;
+  // address it inspects itself (never one the caller names).
+  request(name: string, gen: number, req: AppRequest, o?: { timeoutMs?: number }): Promise<AppResponse>;
 };
 // What the kernel sends an app (`app_query`, `app_api`, app_check's schema probe) and what comes back, its body capped. The request
 // carries the caller's own time budget (an app that commits a write and answers late is still answered); one that names none (a kernel
@@ -521,7 +527,9 @@ export const ImageApp = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "an app na
 export const AppBuildView = z.discriminatedUnion("state", [
   z.object({ state: z.literal("ready"), image: z.string().regex(/^sha256:[0-9a-f]{64}$/) }).strict(),
   z.object({ state: z.literal("building"), since: z.number() }).strict(),
-  z.object({ state: z.literal("failed"), log: z.string() }).strict(),
+  // `deterministic`: the build ran and one of its steps exited non-zero (the commit's own failure); a timeout, a build that could
+  // not run or named no image may pass on another try.
+  z.object({ state: z.literal("failed"), log: z.string(), deterministic: z.boolean().optional() }).strict(),
   z.object({ state: z.literal("missing") }).strict(),
 ]);
 export type AppBuildView = z.infer<typeof AppBuildView>;

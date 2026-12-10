@@ -1,6 +1,8 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { z } from "zod";
-import { AppSpec, type AppStats, JOB_INPUT_MAX, type AppPort } from "../../launcher/protocol.ts";
+import { AppSpec, type AppStats, type AppStatus, JOB_INPUT_MAX, type AppPort } from "../../launcher/protocol.ts";
+import { forgedIdentity, identityProbes, probeIdentity } from "./app-identity.ts";
 import type { JobPort } from "../sandbox/index.ts";
 import { ComposeRun } from "./app-compose.ts";
 import { plainPath, publicUrl, type Lookup } from "./app-render.ts";
@@ -48,6 +50,9 @@ export type AppsHost = {
   setting?: (key: string) => unknown;
   /** Whether the kernel is closing: a watch on a build ends instead of filing into a closed store. */
   closed?: () => boolean;
+  /** Where an app's door is checked from (default `doorCheck`), and the board's origin its sign-in redirect names. */
+  doorCheck?: (origin: string, board?: string) => Promise<{ ok: boolean; why?: string }>;
+  boardOrigin?: () => string;
   /** How often a deploy waiting on its build looks at it (default 5 s). */
   watchMs?: number;
   /** Tests: sees each write the kernel files for the platform in the background, to wait for it. */
@@ -107,6 +112,10 @@ const HEALTH_LOOK_MS = 8_000;
 export const START_WINDOW_MS = 45_000;
 // Docker's graceful stop of the replaced container (up to 30 s) and the new one's run.
 const CUTOVER_MS = 45_000;
+// The identity gate's requests together, on one generation.
+const IDENTITY_MS = 30_000;
+// The vault key the deploy fingerprints are keyed with.
+const CONFIG_KEY = "apps/config-key";
 // How often a deploy waiting on its build looks at it.
 const WATCH_MS = 5_000;
 const WATCH_MAX_MS = 40 * 60_000;
@@ -165,6 +174,33 @@ export const healthHost = (d: Decl): { healthHost?: string } => {
   const h = d.health?.url ? URL.parse(d.health.url)?.hostname : undefined;
   return h ? { healthHost: h } : {};
 };
+
+// What Postgres answers a session of an app role that hit one of its limits (modhost/apps.ts ROLE_LIMITS), as the app logs it.
+const DB_LIMIT = /canceling statement due to statement timeout|temporary file size exceeds temp_file_limit|idle-in-transaction timeout|transaction timeout/i;
+// A little over the health tick's minute, so no line falls between two looks (a line seen twice joins the open incident).
+const DB_LIMIT_SINCE_S = 90;
+const errOf = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
+
+/**
+ * Whether `origin` opens: fetched as a visitor's browser would (its name through DNS, the proxy, TLS), never following a redirect. It
+ * opens when its door answered: the gate's sign-in redirect to the board, a front door's challenge (Cloudflare Access), or a refusal
+ * to an anonymous visitor (401). A `.localhost` origin resolves only on the server's own machine: it is reached through the gate.
+ */
+async function doorCheck(origin: string, board?: string): Promise<{ ok: boolean; why?: string }> {
+  const u = new URL(origin);
+  const local = u.hostname.endsWith(".localhost");
+  const r = await fetch(local ? "http://gate:3130/" : `${u.origin}/`, { redirect: "manual", headers: local ? { host: u.host } : {}, signal: AbortSignal.timeout(HEALTH_LOOK_MS - 500) }).catch((e: unknown) => {
+    const why = errOf(e);
+    throw new Error(/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(why) ? "its name didn't resolve" : /certificate|TLS|SSL/i.test(why) ? "its certificate isn't ready" : `it didn't answer (${why})`);
+  });
+  await r.body?.cancel().catch(() => undefined);
+  const to = r.headers.get("location");
+  const host = to ? URL.parse(to, u.origin)?.hostname : undefined;
+  const boardHost = board ? URL.parse(board)?.hostname : undefined;
+  if (r.status >= 300 && r.status < 400 && host && (host === boardHost || host.endsWith(".cloudflareaccess.com"))) return { ok: true };
+  if (r.status === 401) return { ok: true };
+  return { ok: false, why: `its door answered ${r.status}` };
+}
 
 // One stalled launcher request never holds the health look (nor the tick's other work) past its own bound.
 const withTimeout = <T>(p: Promise<T>, who: string) => Promise.race([p, new Promise<never>((_, reject) => void setTimeout(() => reject(new Error(`${who} did not answer in ${HEALTH_LOOK_MS / 1000} s`)), HEALTH_LOOK_MS).unref())]);
@@ -295,7 +331,20 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       }),
     );
     const used: Record<string, AppStats> = await stats;
-    return looks.map((l) => (used[l.name] ? { ...l, stats: used[l.name] } : l));
+    // Where each app opens, checked as a visitor reaches it, and the database limits an app's own log says it hit since the last look.
+    const urls = (await d.appUrls?.().catch((e: unknown) => (console.error("apps: reading the apps' addresses failed", e), undefined))) ?? new Map<string, string>();
+    const extra = await Promise.all(
+      rows.map(async (r) => {
+        const name = String(r.name);
+        const decl = Decl.safeParse(r.decl);
+        const url = urls.get(name);
+        const door = url ? await withTimeout((d.doorCheck ?? doorCheck)(url, d.boardOrigin?.()), "the door check").catch((e: unknown) => ({ ok: false, why: errOf(e) })) : undefined;
+        const log = decl.success && decl.data.database ? await withTimeout(d.port.logs(name, { tail: 200, since: DB_LIMIT_SINCE_S }), "the app's log").catch(() => "") : "";
+        const hit = log.split("\n").find((l) => DB_LIMIT.test(l));
+        return { ...(url ? { url, door } : {}), ...(hit ? { db_limit: hit.replace(/[\p{Cc}<>`]/gu, " ").trim().slice(0, 200) } : {}) };
+      }),
+    );
+    return looks.map((l, i) => ({ ...l, ...(used[l.name] ? { stats: used[l.name] } : {}), ...extra[i] }));
   });
   // The newest lines of the app's services (legacy app_logs: `tail` 1-1000, one `service` or every one).
   add("apps.logs", App.extend({ tail: z.number().int().min(1).max(1000).optional(), service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/).optional() }), async (call, a) => (await live(call, a.name), { log: await d.port.logs(a.name, { ...(a.service ? { service: a.service } : {}), ...(a.tail ? { tail: a.tail } : {}) }) }));
@@ -408,7 +457,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       return await images().image(await sourceOf(a.name, decl), a.sha, { waitMs: (a.wait_s ?? 0) * 1000, ...(a.retry === false ? { retry: false } : {}) });
     } catch (e) {
       // A build that ran and failed is the commit's own: an answer, apart from the host's refusals.
-      if (e instanceof BuildFailed) return { failed: true, detail: e.message };
+      if (e instanceof BuildFailed) return { failed: true, detail: e.message, deterministic: e.deterministic };
       throw e;
     }
   });
@@ -430,44 +479,64 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     await images().keep(a.name, a.keep);
     return { ok: true };
   });
-  // A new generation of the app at `image`, with its secrets read now and a credential staged for it (the serving one
-  // stays valid until this generation is healthy). Answers the launcher's status, the app's grace and whether it is judged
-  // by staying up (no health.url) rather than by its health path.
-  // `run`: the compose file's settings the generation was built with (apps.image's answer, kept with the generation).
-  add("apps.start", z.strictObject({ name: NAME, gen: z.number().int().positive(), image: IMAGE, cutover_by: z.number().int().positive(), run: ComposeRun.nullable().optional() }), async (call, a) => {
-    const decl = await live(call, a.name);
-    const startBy = Math.min(Date.now() + START_WINDOW_MS, a.cutover_by);
-    if (startBy <= Date.now()) throw new HostRefused(`no time is left to start app ${a.name} in this call`);
-    const dbUrl = decl.database ? `postgres://${encodeURIComponent(await host.apps.login(a.name))}:${encodeURIComponent(await host.apps.password(a.name))}@postgres:5432/${encodeURIComponent(d.database)}` : undefined;
+  // The generation's spec, assembled here from the app's live declaration and the vault (never from the worker's arguments). `stage`:
+  // the credential a starting generation carries (none while only its fingerprint is asked).
+  const specOf = async (name: string, decl: Decl, image: string, run: ComposeRun | null | undefined, startBy: number, stage?: () => Promise<string>): Promise<AppSpec> => {
+    const dbUrl = decl.database ? `postgres://${encodeURIComponent(await host.apps.login(name))}:${encodeURIComponent(await host.apps.password(name))}@postgres:5432/${encodeURIComponent(d.database)}` : undefined;
     const secrets: Record<string, string> = {};
     for (const key of decl.secrets ?? []) {
       // A declared *DATABASE_URL is the app's own login, never a pasted value.
-      const v = dbUrl && key.endsWith("DATABASE_URL") ? dbUrl : d.vault.get(`apps/${a.name}/${key}`);
-      if (v === undefined) throw new HostRefused(`app ${a.name}'s secret ${key} is not set: set it on the app's page, then deploy again`);
+      const v = dbUrl && key.endsWith("DATABASE_URL") ? dbUrl : d.vault.get(`apps/${name}/${key}`);
+      if (v === undefined) throw new HostRefused(`app ${name}'s secret ${key} is not set: set it on the app's page, then deploy again`);
       secrets[key] = v;
     }
     if (dbUrl) secrets.DATABASE_URL = dbUrl;
     const calls = Object.keys(decl.calls ?? {}).length > 0;
-    if (calls) secrets.AIDENHQ_APP_TOKEN = await host.apps.stage(a.name, a.gen);
+    if (calls && stage) secrets.AIDENHQ_APP_TOKEN = await stage();
     if (d.identityKeys) secrets.AIDENHQ_IDENTITY_KEYS = await d.identityKeys();
-    const url = await d.appUrl?.(a.name);
-    // The platform's own values win over the compose file's.
-    // Every service's (legacy gave each the platform's values).
-    const platform: Record<string, string> = { AIDENHQ_APP: a.name, ...(calls && d.toolsUrl ? { AIDENHQ_TOOLS_URL: d.toolsUrl } : {}), ...(url ? { AIDENHQ_APP_URL: url } : {}) };
-    const tier = (await d.store.pool.query("select m.tier from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and a.name = $2", [d.ws, a.name])).rows[0]?.tier;
-    const spec = AppSpec.parse({ image: a.image, ...healthOf(decl, a.run), limits: limitsOf(decl), stateful: decl.stateful === true, secrets, startBy, ...confinement(decl, tier === undefined ? undefined : String(tier)), ...runOf(a.run, platform) });
-    // The launcher keeps the running generation serving through the pull and replaces it only at the cutover. A refused
-    // or late start leaves it running and routed; only this generation's staged credential goes.
+    const url = await d.appUrl?.(name);
+    // The platform's own values win over the compose file's; every service gets them (legacy gave each the platform's values).
+    const platform: Record<string, string> = { AIDENHQ_APP: name, ...(calls && d.toolsUrl ? { AIDENHQ_TOOLS_URL: d.toolsUrl } : {}), ...(url ? { AIDENHQ_APP_URL: url } : {}) };
+    const tier = (await d.store.pool.query("select m.tier from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and a.name = $2", [d.ws, name])).rows[0]?.tier;
+    return AppSpec.parse({ image, ...healthOf(decl, run), limits: limitsOf(decl), stateful: decl.stateful === true, secrets, startBy, ...confinement(decl, tier === undefined ? undefined : String(tier)), ...runOf(run, platform) });
+  };
+  // What a deploy would run, as one keyed hash: the image, the declaration's effect, every secret's value, the compose settings and
+  // the limits; never what differs per generation (its start window, its credential). A deploy that matches the serving generation's
+  // changes nothing. Keyed, so the record never holds a digest of a secret.
+  const configOf = (spec: AppSpec): string => {
+    const { startBy: _startBy, secrets, ...rest } = spec;
+    const { AIDENHQ_APP_TOKEN: _token, ...kept } = secrets ?? {};
+    const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : typeof v === "object" && v !== null ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)).map(([k, x]) => [k, sorted(x)])) : v);
+    return createHmac("sha256", configKey()).update(JSON.stringify(sorted({ ...rest, secrets: kept }))).digest("hex");
+  };
+  const configKey = () => {
+    let k = d.vault.get(CONFIG_KEY);
+    if (!k) d.vault.put(CONFIG_KEY, (k = randomBytes(32).toString("base64url")));
+    return k;
+  };
+  // The fingerprint of what a deploy of `image` with these compose settings would run now (apps.start answers the same for what it ran).
+  add("apps.config", z.strictObject({ name: NAME, image: IMAGE, run: ComposeRun.nullable().optional() }), async (call, a) => {
+    const decl = await live(call, a.name);
+    return { config: configOf(await specOf(a.name, decl, a.image, a.run, Date.now() + START_WINDOW_MS)) };
+  });
+  // A new generation of the app at `image`, with its secrets read now and a credential staged for it (the serving one stays valid
+  // until this generation is routed, so a restore needs nothing new). Answers the launcher's status, the app's grace, whether it is
+  // judged by staying up (no health.url) rather than by its health path, and its fingerprint.
+  // `run`: the compose file's settings the generation was built with (apps.image's answer, kept with the generation).
+  add("apps.start", z.strictObject({ name: NAME, gen: z.number().int().positive(), image: IMAGE, run: ComposeRun.nullable().optional() }), async (call, a) => {
+    const decl = await live(call, a.name);
+    const startBy = Date.now() + START_WINDOW_MS;
+    const spec = await specOf(a.name, decl, a.image, a.run, startBy, () => host.apps.stage(a.name, a.gen));
+    // The launcher keeps the running generation serving through the pull and stops (keeps) it only at the cutover. A refused or late
+    // start leaves it running and routed; only this generation's staged credential goes.
     const started = d.port.start(a.name, a.gen, spec);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new HostRefused(`app ${a.name}'s image is still downloading: the running app keeps serving; deploy again in a few minutes`)), startBy - Date.now() + CUTOVER_MS);
     });
-    // The cutover happened: the gate stops sending visitors to the replaced container, and its credential stops working.
-    const cutOver = async () => {
-      await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen < $3", [d.ws, a.name, a.gen]);
-      await host.apps.replaced(a.name, a.gen);
-    };
+    // The cutover happened: the gate answers "not running" at once instead of waiting on the stopped container. The serving
+    // credential stays: a failed verdict restores that generation as it was.
+    const cutOver = () => d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen < $3", [d.ws, a.name, a.gen]);
     let s;
     try {
       s = await Promise.race([started, late]);
@@ -478,36 +547,70 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
         s = now;
       } else {
         // A start that still cuts over after this one gave up (its docker run began inside the window) replaced the routed
-        // container, with a credential already withdrawn: it leaves the gate, and the deploy the answer asks for brings
-        // the app back.
+        // container: it leaves the gate, and the deploy the answer asks for brings the app back.
         // ignore: a late start refused by its window (`startBy`) or by Docker leaves the running generation as it was.
         started.then(cutOver, () => undefined).catch((e: unknown) => console.error(`apps: retiring ${a.name}'s replaced route failed`, e));
         await host.apps.discard(a.name, a.gen);
-        // A refused cutover starts the previous container again, perhaps at a new address: the route follows it.
-        if (now?.state === "running" && now.address) await d.store.pool.query("update core.apps set address = $3 where workspace_id = $1 and name = $2 and gen = $4 and address is not null", [d.ws, a.name, now.address, now.gen]);
         throw err;
       }
     } finally {
       clearTimeout(timer);
     }
     await cutOver();
-    return { ...s, grace_sec: decl.health?.grace_sec ?? DEFAULT_GRACE_S, liveness: !decl.health?.url };
+    return { ...s, grace_sec: decl.health?.grace_sec ?? DEFAULT_GRACE_S, liveness: !decl.health?.url, config: configOf(spec) };
   });
-  // The generation proved itself: the gate routes to it and its credential becomes the app's only one. Only a generation
-  // the launcher reports running now, healthy (or, with no health path, not restarted since it was judged), is routed.
+  // What the identity gate probes on an app, from its declaration (and whether the owner shared it at a host of its own). `app`: the
+  // app whose sharing counts (a pull request preview is shared as its parent is).
+  const probesOf = async (app: string, raw: unknown) => {
+    const v = Viewed.parse(raw);
+    const shared = (await d.store.pool.query("select 1 from core.app_access where workspace_id = $1 and app = $2 and host is not null", [d.ws, app])).rows.length > 0;
+    return identityProbes({ expose: v.expose === true || shared, api_paths: v.api?.paths ?? [], health_path: v.health?.url ? healthOf(v).health : null });
+  };
+  const gateOf = async (o: { name: string; app: string; gen: number; decl: unknown; until: number }) =>
+    probeIdentity({ port: d.port, name: o.name, gen: o.gen, probes: await probesOf(o.app, o.decl), forged: forgedIdentity(o.name, agentSigner(d.vault)(o.name, "deploy-check", READ_ONLY_MEMBER)), until: o.until });
+  // The identity gate on the running generation `gen` (app_check reads it; a deploy's route runs it itself).
+  add("apps.identity", z.strictObject({ name: SEEN, gen: z.number().int().positive().optional() }), async (call, a) => {
+    const v = await viewer(call, a.name, a.gen);
+    const gen = a.gen ?? v.gen;
+    if (gen === null || (a.gen === undefined && v.address === null) || (a.gen !== undefined && v.status === null)) throw new HostRefused(`app ${a.name} isn't running: deploy or restart it first`);
+    return gateOf({ name: a.name, app: v.app, gen, decl: v.decl, until: Date.now() + IDENTITY_MS });
+  });
+  // The generation proved itself: the gate routes to it and its credential becomes the app's only one. Only a generation the launcher
+  // reports running, healthy (or, with no health path, not restarted since it was judged), whose own door refuses a request without
+  // the platform's sign-in (the identity gate, on that exact generation), and still the same after the probes, is routed. A refusal
+  // is an answer (`refused`, `open` when it served without sign-in), never a route.
   add("apps.route", z.strictObject({ name: NAME, gen: z.number().int().positive(), restarts: z.number().int().min(0) }), async (call, a) => {
     const decl = await live(call, a.name);
+    const raw = (await d.store.pool.query("select decl from core.apps where workspace_id = $1 and name = $2", [d.ws, a.name])).rows[0]?.decl;
+    const proven = (s: AppStatus | null) => !!s && s.gen === a.gen && s.state === "running" && !!s.address && (decl.health?.url ? s.healthy : s.restarts === a.restarts);
     const s = await d.port.status(a.name);
-    if (!s || s.gen !== a.gen || s.state !== "running" || !s.address) throw new HostRefused(`app ${a.name} is not running generation ${a.gen}`);
-    if (decl.health?.url ? !s.healthy : s.restarts !== a.restarts) throw new HostRefused(`app ${a.name}'s generation ${a.gen} stopped answering healthy`);
-    await d.store.pool.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and (gen is null or gen <= $4)", [d.ws, a.name, s.address, a.gen]);
+    if (!proven(s)) return { refused: s?.gen === a.gen && s.state === "running" ? `generation ${a.gen} stopped answering healthy` : `app ${a.name} is not running generation ${a.gen}`, open: false };
+    const gate = await gateOf({ name: a.name, app: a.name, gen: a.gen, decl: raw, until: Date.now() + IDENTITY_MS });
+    if (!gate.ok) return { refused: gate.findings.map((f) => f.what).join("; "), open: gate.open };
+    // Still the same generation, at the same address, as proven: the probes took time.
+    const again = await d.port.status(a.name);
+    if (!proven(again) || again?.address !== s?.address) return { refused: `generation ${a.gen} changed while its identity was checked`, open: false };
+    const routed = await d.store.pool.query("update core.apps set address = $3, gen = $4 where workspace_id = $1 and name = $2 and (gen is null or gen <= $4) returning name", [d.ws, a.name, s?.address, a.gen]);
+    if (!routed.rowCount) return { refused: `a newer generation of ${a.name} is routed`, open: false };
     await host.apps.activate(a.name, a.gen);
-    return { routed: a.gen, address: s.address };
+    // The generation it replaced was kept for a restore: no longer needed.
+    await d.port.release(a.name, a.gen).catch((e: unknown) => console.error(`apps: removing ${a.name}'s replaced generation failed`, e));
+    return { routed: a.gen, address: s?.address, identity: gate.findings.map((f) => f.what).join("; ") };
+  });
+  // A verdict on generation `from` failed: it goes, its staged credential with it, and the generation it replaced (`gen`, still
+  // routed and holding the app's credential) runs again at its own address. Answers the launcher's status.
+  add("apps.restore", z.strictObject({ name: NAME, gen: z.number().int().positive(), from: z.number().int().positive() }), async (call, a) => {
+    await live(call, a.name);
+    await host.apps.discard(a.name, a.from);
+    const s = await d.port.restore(a.name, a.gen, a.from);
+    if (s.address) await d.store.pool.query("update core.apps set address = $3 where workspace_id = $1 and name = $2 and gen = $4", [d.ws, a.name, s.address, a.gen]);
+    return s;
   });
   // Any agent may look at an app it was granted a viewing tool for (the kernel checked that grant); an app's own call only
   // at itself. The app must be enabled and routed. Answers the caller's key.
   // `gen`: a candidate generation the launcher runs but the gate does not route yet (a deploy's checks run before the route): it is
   // reached directly at the address the launcher reports, and only while it is the generation running now.
+  const Viewed = Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() });
   const viewer = async (call: LiveCall, name: string, gen?: number) => {
     const who = await callerOf(call);
     if (who.app !== undefined && who.app !== name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${name}`);
@@ -522,7 +625,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     const candidate = gen === undefined ? undefined : await d.port.status(name);
     const mine = candidate && candidate.gen === gen && candidate.state === "running" ? candidate : undefined;
     const address = gen === undefined ? z.string().nullable().parse(rows[0].address) : (mine?.address ?? null);
-    return { app: String(rows[0].name), gen: rows[0].gen === null ? null : Number(rows[0].gen), status: gen === undefined ? undefined : (mine ?? null), key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address };
+    return { app: String(rows[0].name), gen: rows[0].gen === null ? null : Number(rows[0].gen), status: gen === undefined ? undefined : (mine ?? null), key: who.key, decl: Viewed.parse(rows[0].decl), address };
   };
   // What a page check plans from: whether the app runs healthy, where its health answers, whether people open it, its agent API's paths.
   add("apps.facts", z.strictObject({ name: SEEN, gen: z.number().int().positive().optional() }), async (call, a) => {

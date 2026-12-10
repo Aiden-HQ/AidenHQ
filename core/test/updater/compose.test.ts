@@ -131,6 +131,22 @@ test("the module door has one origin per exposure, handed to the kernel and (wit
   for (const k of ["public", "tailscale"] as const) expect(renderCaddy(exposures[k]!)).not.toContain("8447");
 });
 
+test("every app has a host of its own in every mode: on a LAN or tailnet address, one http name per app on port 3130 through the gate", () => {
+  const origin = (e: Exposure) => render(e).services.kernel?.environment?.AIDENHQ_APP_ORIGIN;
+  expect(Object.fromEntries(Object.keys(exposures).map((k) => [k, origin(exposures[k]!)]))).toEqual({
+    local: "http://{app}.localhost:3130",
+    lan: "http://{app}.192-168-1-20.sslip.io:3130",
+    public: "https://{app}.203-0-113-7.sslip.io",
+    tailscale: "http://{app}.100-64-0-7.sslip.io:3130",
+    cloudflare: "https://{app}.example.test",
+  });
+  // Published on the private address only, into Caddy's outside gate listener (the loopback 3130 stays the gate's own).
+  expect(render(exposures.lan!).services.caddy?.ports).toContain("192.168.1.20:3130:3132");
+  expect(render(exposures.tailscale!).services.caddy?.ports).toContain("100.64.0.7:3130:3132");
+  expect(render(exposures.local!).services.caddy?.ports?.some((p) => p.endsWith(":3132"))).toBe(false);
+  for (const k of ["lan", "tailscale"] as const) expect(renderCaddy(exposures[k]!)).toMatch(/http:\/\/:3132 \{\n\timport gate_outside/);
+});
+
 test("postgres follows the host's RAM (pgtune's mixed profile) and keeps its query statistics; logs outlive a recreate", () => {
   const pg = (memoryBytes?: number, dataBytes?: number) => (JSON.parse(renderCompose(m, exposures.local!, { launcher: false, ...(memoryBytes ? { memoryBytes } : {}), ...(dataBytes ? { dataBytes } : {}) }).slice(HEADER.length)) as { services: Record<string, { command: string[]; logging: { driver: string } }> }).services.postgres;
   expect(pg(64 * 2 ** 30)?.command).toEqual(["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "shared_buffers=16384MB", "-c", "effective_cache_size=49152MB", "-c", "maintenance_work_mem=2048MB", "-c", "work_mem=75MB", "-c", "jit=off", "-c", "wal_compression=lz4", "-c", "track_io_timing=on"]);
