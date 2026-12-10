@@ -33,7 +33,7 @@ const delegate = (get: () => AppMint | undefined): AppMint => ({
   identity: async () => get()?.identity?.(),
 });
 
-export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint; checker?: (api: string) => AppMint; dynamicMints?: boolean; loop?: WorldOpts["loop"]; credentials?: Record<string, Record<string, string>> } = {}) {
+export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint; checker?: (api: string) => AppMint; dynamicMints?: boolean; loop?: WorldOpts["loop"]; credentials?: Record<string, Record<string, string>>; leaseSeconds?: number } = {}) {
   const vendor = await fakeHttp();
   // What a pooled world's tests vary without a new world: the review hook and the scope's `listed`.
   const hooks: { review?: (() => Promise<void>) | undefined; listed?: ((repo: string) => boolean) | undefined; app?: AppMint | undefined; checker?: AppMint | undefined } = { review: o.review, listed: o.publish?.listed };
@@ -69,6 +69,7 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
     dirs: { official: root, ...(o.localStubs ? { local } : {}) },
     livenessMs: 10_000,
     ...(o.loop ? { loop: o.loop } : {}),
+    ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}),
     // The AI reviewer approves every destructive write here: what reaches GitHub is under test, not the review.
     review: async () => (await hooks.review?.(), { decision: "approve", reason: "test" }),
     net: netPolicy({ allow: [host], allowHttp: true }),
