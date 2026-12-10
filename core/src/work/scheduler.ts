@@ -8,7 +8,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { lastSlot, nextSlot } from "../schedule/index.ts";
 import { end, parkUnclaimed } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
-import { handOverRoutine, TICK } from "./subscribe.ts";
+import { closeRetiredRoutineTasks, handOverRoutine, TICK } from "./subscribe.ts";
 import { plan } from "./board.ts";
 import { blocksAgentWork } from "./blocking.ts";
 import { rebalance } from "./rebalance.ts";
@@ -229,6 +229,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   let lastRetention = 0;
   let lastReconcile = 0;
   let lastStale = 0;
+  let lastRetired = 0;
   let lastNet = 0;
   let lastBeat = 0;
   let reconciling: Promise<void> | undefined;
@@ -549,6 +550,10 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       if (Date.now() - lastStale >= 3_600_000) {
         lastStale = Date.now();
         await stale();
+      }
+      if (Date.now() - lastRetired >= 60_000) {
+        lastRetired = Date.now();
+        await closeRetiredRoutineTasks(store, deps);
       }
       if (o.due) await o.due();
       // Reconciliation waits on vendors, so it runs beside the pass: a slow vendor never holds up due work or routines.

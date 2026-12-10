@@ -819,7 +819,8 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   // The owner's answer may make a filer's part. createTask takes the task-number lock and then the event head, so take
   // both before this comment's head (in the part-join order: the part lock, then the number), or a concurrent creation
-  // holding the number would wait on the head this transaction holds. `created_by` never changes, so it decides safely here.
+  // holding the number would wait on the head this transaction holds. `created_by`'s kind and agent never change (only a
+  // standing mark is dropped when a task is reassigned), so it decides safely here.
   const filed = ownerPrincipal
     ? z.object({ kind: z.string().nullable(), agent: AgentId.nullable(), assignee: AgentId.nullable() }).parse(
         (await w.tx.query("select created_by->>'kind' as kind, created_by->>'agent' as agent, assignee_agent_id as assignee from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0],
@@ -952,6 +953,9 @@ export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; a
   // come before the route row's, the order the rebalance takes them in.
   // The task's own lock first: its route and its assignee change under one lock, so a concurrent assignment never leaves a stale route.
   await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+  const was = z.object({ assignee_agent_id: AgentId.nullable(), assignee_user_id: UserId.nullable() }).parse(
+    (await w.tx.query("select assignee_agent_id, assignee_user_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0],
+  );
   // The task-number lock before any effect takes the event head, the order createTask takes them: a note follows this
   // assignment in the same transaction (the Board's reassignment), and its owner-reply path may make a part, which takes
   // the number lock too; holding the head while waiting for it would deadlock with a concurrent creation.
@@ -959,7 +963,9 @@ export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; a
   const ended = () => w.tx.query("delete from core.team_routes where workspace_id = $1 and task_id = $2", [w.ws, task]);
   if (!("agent" in b.to)) {
     await ended();
-    return applyTask(w, task, event(b.to), b.by, undefined, hold);
+    const out = await applyTask(w, task, event(b.to), b.by, undefined, hold);
+    await dropStandingMark(w.tx, w.ws, task, was, out.assignee);
+    return out;
   }
   // Work given to a team's address goes to one of its members.
   const t = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable(), chat: z.boolean() }).parse((await w.tx.query("select title, body, parent_id, chat_agent is not null as chat from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
@@ -971,10 +977,29 @@ export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; a
   const routed = await routeTo(w.tx, w.ws, b.to.agent, { title: t.title, body: t.body, parent: t.parent_id, task });
   await ended();
   const out = await applyTask(w, task, event({ agent: routed.agent }, routed.blocked ? true : undefined), b.by, undefined, hold);
+  await dropStandingMark(w.tx, w.ws, task, was, out.assignee);
   if (routed.decision) await notice(w, task, { body: routed.decision, by: b.by, effectKey: `routed:${task}:${routed.agent}` });
   if (routed.placed || routed.blocked) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member, blocked) values ($1, $2, $3, $4)", [w.ws, task, routed.agent, routed.blocked === true]);
   if (routed.blocked) await tellBlocked(w, task, routed.decision ?? "");
   return out;
+}
+
+// A routine's standing task moved to another agent, or to the owner, is theirs now: it is no longer the routine's to adopt
+// or retire, so the marker goes with the move. A standing task the routine keeps (an unchanged assignee) stays marked.
+async function dropStandingMark(
+  tx: Pick<Tx, "query">,
+  ws: WorkspaceId,
+  task: TaskId,
+  was: { assignee_agent_id: AgentId | null; assignee_user_id: UserId | null },
+  now: Assignee,
+): Promise<void> {
+  const moved = "agent" in now ? was.assignee_agent_id !== now.agent || was.assignee_user_id !== null : was.assignee_user_id !== now.user || was.assignee_agent_id !== null;
+  if (!moved) return;
+  await tx.query(
+    `update core.tasks set created_by = created_by - 'standing' where workspace_id = $1 and id = $2
+       and created_by->>'kind' = 'schedule' and created_by->>'standing' = 'true'`,
+    [ws, task],
+  );
 }
 
 /** A task no team member can take: the requester hears it once (the agent that asked, else the settler or the owner), as legacy told its delegator. */
