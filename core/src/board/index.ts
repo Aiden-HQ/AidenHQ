@@ -1,13 +1,14 @@
 export { InputError, isRaw, isRefusal, refusalBody, route, statusOf, type AnyRoute, type Ctx, type Method, type RawRoute, type Route, type Via } from "./route.ts";
 export { boardRoutes } from "./routes.ts";
 export { laneOf } from "./reads/tasks.ts";
+export { costLedger } from "./reads/ledger.ts";
 export type { AfterSetupPort, BoardDeps, BoardPorts, ModelsPort, PageKeysPort, RegistryPort, SourcesPort, StatusFacts, StatusPort, TodayPort } from "./ports.ts";
 export { boardEventOf, sseRoutes, startHub, type StreamBus } from "./sse.ts";
 export { authRoutes } from "./auth-routes.ts";
 export { DEVICE_HEADER, type Gate } from "./http.ts";
 export { boardListen, buildIdOf, mountBoard, type BoardMountDeps } from "./serve.ts";
 export { indexTask, queryVector, search, startSearchIndexer, type Embedded, type SearchPorts } from "./search.ts";
-export { AgentPage, Agents, ModuleContents, Scorecard, SearchResult, Teammates, type WhyHit } from "./contract.ts";
+export { AgentPage, Agents, Board, ModuleContents, Scorecard, SearchResult, Teammates, type WhyHit } from "./contract.ts";
 export { appsOwnerTools } from "./apps-tools.ts";
 export { buildKit } from "./build-kit.ts";
 export { appAccessRoutes } from "./app-access.ts";

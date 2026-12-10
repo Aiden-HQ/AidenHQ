@@ -16,6 +16,10 @@ const PAGES = 30;
 const DIFF_MAX = 4_000_000;
 const DAY = 86_400_000;
 const PER_TICK = 5;
+// The most rows one `flow.churn` call carries.
+const BATCH = 5000;
+// The most replaced PRs one call names.
+const PRS_MAX = 5000;
 // The diffs outlive the window by the longest a queued merge may wait (a week), so a late retry still finds its source PRs.
 const KEEP_DAYS = WINDOW_DAYS + 8;
 // One churn read gets this long; a stalled one is given up on (it is idempotent) with time left to record the failure.
@@ -116,7 +120,32 @@ async function churnMerge(repo: string, number: number, ctx: HostApi, gh: GitHub
   ];
   // The kept PRs' rewrite rows are replaced (a late merge can change which PR owns a removed line); added rows are put by key.
   // Only rewrites of PRs whose diffs are still kept (a PR past the window keeps the rows it already has).
-  const held = [...at.keys()];
-  for (let i = 0; i < counted.length || i === 0; i += 500) await ctx.host("flow.churn", { rows: counted.slice(i, i + 500), ...(i === 0 ? { replace: { prs: held } } : {}) });
+  const batches = churnBatches(counted, [...at.keys()]);
+  for (const b of batches) await ctx.host("flow.churn", { rows: b.rows, ...(b.prs.length ? { replace: { prs: b.prs } } : {}) });
   return true;
+}
+
+type Counted = { kind: "added" | "rewritten"; pr: string; by_pr?: string; lines: number; days?: number; merged_at: string };
+/** The recount as `flow.churn` calls: a PR's rewrites go whole in one call, named in its `replace`, so its stale rows go with the call that holds its fresh ones. A PR with more rewrites than a call holds is put by key (its stale rows stay). */
+export function churnBatches(counted: Counted[], held: string[]): { rows: Counted[]; prs: string[] }[] {
+  const batches: { rows: Counted[]; prs: string[] }[] = [];
+  let cur: { rows: Counted[]; prs: string[] } = { rows: [], prs: [] };
+  const place = (rows: Counted[], pr?: string) => {
+    if ((cur.rows.length || cur.prs.length) && (cur.rows.length + rows.length > BATCH || cur.prs.length >= PRS_MAX)) {
+      batches.push(cur);
+      cur = { rows: [], prs: [] };
+    }
+    if (rows.length > BATCH) {
+      for (let i = 0; i < rows.length; i += BATCH) batches.push({ rows: rows.slice(i, i + BATCH), prs: [] });
+      return;
+    }
+    cur.rows.push(...rows);
+    if (pr) cur.prs.push(pr);
+  };
+  const rewrites = new Map<string, Counted[]>();
+  for (const r of counted) if (r.kind === "rewritten") (rewrites.get(r.pr) ?? rewrites.set(r.pr, []).get(r.pr))?.push(r);
+  place(counted.filter((r) => r.kind === "added"));
+  for (const pr of held) place(rewrites.get(pr) ?? [], pr);
+  if (cur.rows.length || cur.prs.length) batches.push(cur);
+  return batches;
 }

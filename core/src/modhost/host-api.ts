@@ -593,8 +593,8 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     z.strictObject({
       rows: z
         .array(z.strictObject({ kind: z.enum(["added", "rewritten"]), pr: z.string().min(1).max(300), by_pr: z.string().min(1).max(300).optional(), lines: z.number().int().min(0).max(10_000_000), days: z.number().int().min(0).max(100_000).optional(), merged_at: z.iso.datetime({ offset: true }) }))
-        .max(500),
-      // A recount: the rewrite rows of these PRs (the ones whose diffs the pass still holds) are dropped first, since a late merge can move a removal from one PR to another.
+        .max(5000),
+      // A recount: the rewrite rows of these PRs (the ones whose diffs the pass still holds) that this call's rows do not name are dropped, since a late merge can move a removal from one PR to another. A replaced PR's rows all belong in the one call.
       replace: z.strictObject({ prs: z.array(z.string().min(1).max(300)).max(5000) }).optional(),
     }),
     (m) => m.tier === "official",
@@ -603,15 +603,21 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       for (const r of a.rows) {
         if (r.kind === "rewritten" && (r.by_pr === undefined || r.days === undefined)) refuse("a rewritten row names the PR that rewrote it (by_pr) and how many days after (days)");
       }
+      // One transaction per call: the rows are put by key in one statement that touches only a row whose values changed, and a replaced
+      // PR's rewrite rows that the call did not name are dropped, so a recount rewrites what moved and nothing else.
+      const byKey = new Map(a.rows.map((r) => [r.kind === "added" ? `added:${r.pr}` : `rewritten:${r.pr}:${r.by_pr}`, r]));
+      const keys = [...byKey.keys()];
+      const rows = [...byKey.values()];
       await d.store.tx(async (tx) => {
-        if (a.replace) await tx.query("delete from core.flow_churn where workspace_id = $1 and kind = 'rewritten' and pr = any($2::text[])", [d.ws, a.replace.prs]);
-        for (const r of a.rows) {
-          await tx.query(
-            `insert into core.flow_churn (workspace_id, key, kind, pr, by_pr, lines, days, merged_at) values ($1, $2, $3, $4, $5, $6, $7, $8)
-             on conflict (workspace_id, key) do update set lines = excluded.lines, days = excluded.days, merged_at = excluded.merged_at`,
-            [d.ws, r.kind === "added" ? `added:${r.pr}` : `rewritten:${r.pr}:${r.by_pr}`, r.kind, r.pr, r.by_pr ?? null, r.lines, r.days ?? null, r.merged_at],
-          );
-        }
+        if (a.replace) await tx.query("delete from core.flow_churn where workspace_id = $1 and kind = 'rewritten' and pr = any($2::text[]) and key <> all($3::text[])", [d.ws, a.replace.prs, keys]);
+        if (!rows.length) return;
+        await tx.query(
+          `insert into core.flow_churn (workspace_id, key, kind, pr, by_pr, lines, days, merged_at)
+           select $1, key, kind, pr, by_pr, lines, days, merged_at from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::int[], $8::timestamptz[]) as t(key, kind, pr, by_pr, lines, days, merged_at)
+           on conflict (workspace_id, key) do update set lines = excluded.lines, days = excluded.days, merged_at = excluded.merged_at
+           where (core.flow_churn.lines, core.flow_churn.days, core.flow_churn.merged_at) is distinct from (excluded.lines, excluded.days, excluded.merged_at)`,
+          [d.ws, keys, rows.map((r) => r.kind), rows.map((r) => r.pr), rows.map((r) => r.by_pr ?? null), rows.map((r) => r.lines), rows.map((r) => r.days ?? null), rows.map((r) => r.merged_at)],
+        );
       });
       return null;
     },

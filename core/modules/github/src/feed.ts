@@ -517,7 +517,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   // The baseline's open PRs ride on the resync (none is announced as opened), so a reader starts what each needs from now.
   if (first || (queue !== null && queue !== rs.queue)) out.push({ resource: repo, id: `${repo}:resync:${isoZ(t)}`, kind: "github.resync", data: { open: Object.values(rs.prs).slice(0, RESYNC_OPEN).map((p) => ({ number: p.n, author: p.author, draft: p.draft, head: p.head, base: p.base, base_ref: p.base_ref, fork: p.fork, author_kind: p.author_kind ?? "outside" })) } });
   rs.queue = queue;
-  rs.okAt = t;
+  // The lookback's anchor moves with the other clocks (every SETTLED_MS), so an idle pass leaves the saved state as it was; the lookback only reaches that much further back.
+  if (rs.okAt === undefined || t - rs.okAt >= SETTLED_MS) rs.okAt = t;
   return { state: rs, events: out, first, ...(loss ? { loss } : {}) };
 }
 

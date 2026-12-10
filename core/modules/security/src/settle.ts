@@ -21,6 +21,7 @@ export type Plan = {
 export const STALE_MS = 3 * 86_400_000;
 export const ABSENT = "absent from this pass's SBOM inventory: findings unverified";
 const NO_REPLACEMENT = "retired: no container runs this image and no configured image names it";
+const APP_NO_LONGER_ENABLED = "retired: app is no longer enabled";
 
 /** Retired image targets and the live target that replaced them (cross-repository renames only; a tag renamed in one repository needs no entry). */
 export const RETIRED_TARGETS: Readonly<Record<string, string>> = {
@@ -107,8 +108,10 @@ export function settle(result: ScanResult, known: Known[], nowMs: number): Plan 
       }
       if (target.startsWith("image:") || replacement) {
         plan.retire.push({ target, replacement, reason: NO_REPLACEMENT, carried: replacement ? (clean.get(replacement) ?? []).map(keyOf) : [] });
+      } else if (target.startsWith("app:")) {
+        plan.retire.push({ target, replacement: null, reason: APP_NO_LONGER_ENABLED, carried: [] });
       } else {
-        // host, repo:* and app:* stay present and unverified.
+        // host and repo:* stay present and unverified: a pass may simply not have scanned them.
         unverified();
       }
     }

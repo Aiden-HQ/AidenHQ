@@ -3,7 +3,7 @@ import { cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { BuildResult, CheckResult, CodeSessionSpec, CONTEXT_MAX, redactTokens, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
+import { BuildResult, CheckResult, CodeSessionSpec, CONTEXT_MAX, redactTokens, SessionResult, SessionRow, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
 import type { Engine } from "../engine/index.ts";
 import { append } from "../events/index.ts";
 import { SandboxId, TaskId, WorkspaceId, checkInputKey, reserveBytes } from "../kinds/index.ts";
@@ -57,6 +57,7 @@ type ReconcileDeps = {
 const AgentBox = z.looseObject({ mode: z.literal("agent") });
 const SESSION_LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
 const LOCK = "select pg_try_advisory_lock(hashtext('sandbox-reconciler')) as ok";
+const WAIT_LOCK = "select pg_advisory_lock(hashtext('sandbox-reconciler'))";
 const UNLOCK = "select pg_advisory_unlock(hashtext('sandbox-reconciler'))";
 const RETAIN_BATCH = 25;
 const RUN_DAYS = 14;
@@ -242,14 +243,14 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const checkpoint = read?.checkpoint?.n ?? null;
     const moved = await store.tx(async (tx) => {
       // An agent run keeps no checkpoint (its volume is its state): its relaunch starts from the same spec.
-      const parsed = relaunch && r.kind === "session" ? SessionSpec.parse(r.spec) : undefined;
+      const parsed = relaunch && r.kind === "session" ? SessionRow.parse(r.spec) : undefined;
       // A code session's replacement resumes from its checkpoint; an agent's resumes the thread its volume holds, which a `fresh` spec
-      // would forget (`fresh` itself stays: it marks where the thread began).
-      const spec = parsed?.mode === "agent" ? { ...parsed, replaced: true } : parsed && checkpoint !== null ? { ...parsed, resumeFrom: { sandbox: r.id, checkpoint } } : undefined;
+      // would forget (`fresh` itself stays: it marks where the thread began). Merged into the row's spec, so its texts are never read.
+      const spec = parsed?.mode === "agent" ? { replaced: true } : parsed && checkpoint !== null ? { resumeFrom: { sandbox: r.id, checkpoint } } : undefined;
       const u = await tx.query(
         `update core.sandboxes set state = $4, gen = $5, relaunches = $6, stop_reason = $7, updated_at = now(),
            started_at = case when $4 = 'running' then coalesce(started_at, now()) else started_at end,
-           queued_at = case when $8 then now() else queued_at end, spec = coalesce($9::jsonb, spec),
+           queued_at = case when $8 then now() else queued_at end, spec = case when $9::jsonb is null then spec else spec || $9::jsonb end,
            -- A provider pause the replaced generation met is its own: the replacement's end says whether it met one too.
            run_state = case when $8 then run_state - 'paused' else run_state end
          where workspace_id = $1 and id = $2 and gen = $3 and state = $10 and stop_reason is not distinct from $11`,
@@ -279,7 +280,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     if (r.kind === "check") return ensureCheck(r, gen);
     if (r.kind === "build") return ensureBuild(r, gen);
     if (r.kind !== "session") return false;
-    const { rows } = await store.pool.query("select spec, image from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, gen]);
+    const { rows } = await store.pool.query("select spec || coalesce(texts, '{}'::jsonb) as spec, image from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, gen]);
     if (!rows[0]) return false;
     const spec = SessionSpec.parse(rows[0].spec);
     // The plan login never goes to a box whose task was marked as holding outside code since this session was admitted (a
@@ -415,9 +416,9 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       );
       const plan = r.kind === "session" && r.provider === "claude" ? SessionResult.safeParse(result).data : undefined;
       // An agent run that met the plan's limit or a lost sign-in waits it out, as a gateway refusal pauses a Codex run (its run state).
-      const pause = plan?.exit === "harness_failed" && plan.harnessError && SessionSpec.safeParse(r.spec).data?.mode === "agent" ? planPause(redactTokens(plan.harnessError), plan.resetAt) : undefined;
+      const pause = plan?.exit === "harness_failed" && plan.harnessError && SessionRow.safeParse(r.spec).data?.mode === "agent" ? planPause(redactTokens(plan.harnessError), plan.resetAt) : undefined;
       if (pause) await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('paused', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, r.gen, JSON.stringify(pause)]);
-      if (r.envelope && plan?.costUsd) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd, plan.resumed !== false), SessionSpec.safeParse(r.spec).data?.model ?? "claude");
+      if (r.envelope && plan?.costUsd) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd, plan.resumed !== false), SessionRow.safeParse(r.spec).data?.model ?? "claude");
       if (r.envelope) await closeEnvelope(tx, { ws: r.workspace_id, id: r.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
       if (r.kind === "build") {
         // The repo image is ready only when the launcher loaded and tagged it; anything else is failed, with why.
@@ -450,7 +451,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   // its continuation's spec says was billed before comes off (a relaunch keeps the spec), unless the run began a new
   // conversation after all (`resumed`); a box can't claim past its budget.
   function planCost(r: Row, total: number, resumed: boolean): number {
-    const plan = SessionSpec.safeParse(r.spec).data?.plan;
+    const plan = SessionRow.safeParse(r.spec).data?.plan;
     return Math.min(Math.max(0, total - (resumed ? (plan?.billedUsd ?? 0) : 0)), plan?.budgetUsd ?? 0);
   }
 
@@ -526,15 +527,19 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   let sweeping: Promise<void> | undefined;
   let trimming: Promise<void> | undefined;
   let reclaiming: Promise<void> | undefined;
+  let reclaimAgain = false;
+  let draining: Promise<void> | undefined;
   let cappedAt = 0;
-  async function retain() {
-    if (!open || closed) return;
+  // A bounded batch per hold of the lock, so a backlog never keeps stops and launches waiting. True when more is due: a batch came
+  // back full, or (`wait` false) the pass held the lock and nothing ran.
+  async function retainBatch(wait: boolean): Promise<boolean> {
     const lock = await store.pool.connect();
     try {
-      if (!(await lock.query(LOCK)).rows[0]?.ok) return;
+      if (wait) await lock.query(WAIT_LOCK);
+      else if (!(await lock.query(LOCK)).rows[0]?.ok) return true;
       try {
-        // A bounded batch per hold of the lock, so a backlog never keeps stops and launches waiting.
-        await sandboxRetention(store, d.launcher, d.now(), RETAIN_BATCH);
+        // Volumes are reclaimed apart from this lock (below); only the records' batch holds it.
+        return await sandboxRetention(store, d.launcher, d.now(), RETAIN_BATCH);
       } finally {
         await lock.query(UNLOCK).catch(() => undefined);
         // A pass that found the lock held while retention ran did nothing: this one takes what it skipped.
@@ -543,17 +548,39 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     } finally {
       lock.release();
     }
-    // Apart from the launcher lock, and every due volume at once: each removal is rechecked under its own volume's lock, which a
+  }
+  async function retain() {
+    if (!open || closed) return;
+    const more = await retainBatch(false);
+    // Records still due are taken beside the scheduler's hour, a batch between passes, so a backlog never waits a whole hour per batch.
+    if (more) {
+      draining ??= (async () => {
+        do await loop.run();
+        while (!closed && (await retainBatch(true)));
+      })()
+        .catch((e: unknown) => console.error("sandbox: retention could not drain", e))
+        .finally(() => (draining = undefined));
+    }
+    // Volumes apart from the launcher lock, and every due volume at once: each removal is rechecked under its own volume's lock, which a
     // launch on that volume takes too, so launches and stops never wait on the backlog and the backlog never outgrows the
-    // hour (about 600 volumes are created a day on a busy install). One reclaim at a time.
-    if (!reclaiming) {
-      reclaiming = reclaimVolumes(store, d.launcher, d.now(), null, () => closed)
+    // hour (about 600 volumes are created a day on a busy install). One reclaim at a time; one asked for while another runs runs
+    // after it (the running one read what was due before this ask).
+    if (reclaiming) reclaimAgain = true;
+    else {
+      reclaiming = (async () => {
+        do {
+          reclaimAgain = false;
+          await reclaimVolumes(store, d.launcher, d.now(), null, () => closed);
+        } while (reclaimAgain && !closed);
+      })()
         .catch((e: unknown) => console.error("sandbox: volumes could not be reclaimed", e))
         .finally(() => (reclaiming = undefined));
     }
     // Apart from the launcher lock too: a trim holds its volume's lock for a whole container run, and other volumes' stops and launches must not wait on it.
+    // After the reclaim above: a volume due to go is never trimmed first, and a trim holding its lock would make the reclaim pass it over.
     if (!trimming) {
-      trimming = trimClosedVolumes(store, d.launcher, d.image(), d.now())
+      trimming = (reclaiming ?? Promise.resolve())
+        .then(() => trimClosedVolumes(store, d.launcher, d.image(), d.now()))
         .then(async () => {
           const at = d.now().getTime();
           // A cap a live session put off stays due: the next pass asks again, and only one that ran spends the hour.
@@ -587,13 +614,14 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       await loop.close();
       await sweeping;
       await reclaiming;
+      await draining;
     },
   };
 }
 
 // Retention (E7): a terminal work item's session rows go with its metadata (62 days), check and build rows after 14 days
 // (their folders went when they finished), and the launcher purges any run folder left first.
-export async function sandboxRetention(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
+export async function sandboxRetention(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<boolean> {
   const { rows } = await store.pool.query(
     `select s.workspace_id, s.id, s.gen from core.sandboxes s left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
      where s.state in ('exited', 'collected') and s.volume is null and (
@@ -606,6 +634,7 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
     await launcher.stop(z.string().parse(r.id), z.number().parse(r.gen), "purge");
     await store.pool.query("delete from core.sandboxes where workspace_id = $1 and id = $2", [r.workspace_id, r.id]);
   }
+  return rows.length >= batch;
 }
 
 // Agent volumes (legacy's engine homes, workspaces.ts): a task's volume goes 1 day after its task closed with no run started
@@ -619,8 +648,8 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
 const VOLUME_IDLE_DAYS = 3;
 const VOLUME_CLOSED_DAYS = 1;
 const LIVE = "('launching', 'running', 'stopping')";
-// `stop` ends a long pass between volumes (the kernel is shutting down).
-export async function reclaimVolumes(store: Store, launcher: LauncherClient, now: Date, batch: number | null = 500, stop: () => boolean = () => false): Promise<void> {
+// `stop` ends a long pass between volumes (the kernel is shutting down). True when a full batch made progress (more may be due).
+export async function reclaimVolumes(store: Store, launcher: LauncherClient, now: Date, batch: number | null = 500, stop: () => boolean = () => false): Promise<boolean> {
   type Ages = { idleDays: number; closedDays: number };
   const cutoff = (days: number) => new Date(now.getTime() - days * DAY);
   // The volumes no box uses whose idle or closed time has passed, closed tasks first and then the longest idle: asked for the
@@ -643,7 +672,8 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     const volume = z.string().parse(r.volume);
     try {
       return await store.tx(async (tx) => {
-        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        // A volume a trim or a launch holds is left for the next pass: waiting here would hold the reconciler's lock.
+        if (!(await tx.query("select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as ok", [volume])).rows[0]?.ok) return false;
         // The task row stays as read until the removal commits: a reopen waits for it, then finds the volume gone and starts afresh.
         if (r.task_id) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for share", [r.workspace_id, r.task_id]);
         if (!(await due(tx, ages, volume, 1)).rowCount) return false;
@@ -658,10 +688,14 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     }
   };
   const days = { idleDays: VOLUME_IDLE_DAYS, closedDays: VOLUME_CLOSED_DAYS };
-  for (const r of (await due(store.pool, days)).rows) {
-    if (stop()) return;
-    await reclaim(r, days);
+  const batched = (await due(store.pool, days)).rows;
+  let reclaimed = 0;
+  for (const r of batched) {
+    if (stop()) return false;
+    if (await reclaim(r, days)) reclaimed++;
   }
+  // Only a batch that made progress asks for another: one Docker keeps whole would be chosen again at once.
+  const more = batch !== null && batched.length >= batch && reclaimed > 0;
 
   try {
     const left = async () => {
@@ -669,19 +703,20 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
       return { free: d.free, reserve: reserveBytes(d.total) };
     };
     const first = await left();
-    if (first.free >= first.reserve) return;
+    if (first.free >= first.reserve) return more;
     const pressed = { idleDays: 0, closedDays: 0 };
     // Not in batches: this runs hourly, and a disk running out cannot wait 25 volumes an hour. A volume Docker keeps is passed over.
     for (const r of (await due(store.pool, pressed, undefined, null)).rows) {
-      if (stop()) return;
+      if (stop()) return more;
       if (!(await reclaim(r, pressed))) continue;
       const d = await left();
-      if (d.free >= d.reserve * 1.5) return;
+      if (d.free >= d.reserve * 1.5) return more;
     }
   } catch (e) {
     // The days above ran; a launcher that cannot say how much room is left is the next pass's to ask again.
     console.error("sandbox: the launcher's disk could not be read", e);
   }
+  return more;
 }
 
 // A closed task's volume is trimmed once its boxes are done (reclaimVolumes removes it a day later): dependencies, package caches
