@@ -1,5 +1,5 @@
 import { noInstanceDetails, readTool, withoutInstanceDetails, z, type HostApi } from "@aidenhq/core-sdk";
-import { errorDetail, HttpError, parse, Refused, request, splitRepo, type GitHub } from "./client.ts";
+import { errorDetail, HttpError, parse, Refused, request, splitRepo, writtenBy, type GitHub } from "./client.ts";
 import { publishable } from "./codehost.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
@@ -21,23 +21,19 @@ const NoteRow = z.looseObject({ id: z.number(), body: z.string().nullish(), issu
 const NOTE_PAGES = 10;
 /**
  * The comment to rewrite for a note: `hint` when it is still on this PR and this connection's, else the newest comment of this
- * connection's that opens with the marker (written as the App when the read went as it, else as its sign-in); none: post.
+ * connection's that opens with the marker (written by its App or by its sign-in, whichever identity the read went as); none: post.
  */
 async function ownNote(gh: GitHub, { owner, name, n, marker, hint, starts }: { owner: string; name: string; n: number; marker: string; hint?: number | undefined; starts?: string | undefined }): Promise<number | undefined> {
-  // Only a comment the edit's own identity wrote: a read that went as the App means the write goes as it too (the same route).
-  let me: string | undefined;
-  const mine = async (c: z.infer<typeof NoteRow>, app: string | undefined) => {
-    if (app !== undefined) return String(c.performed_via_github_app?.id ?? "") === app;
-    me ??= z.looseObject({ login: z.string() }).parse(await gh.get("/user")).login.toLowerCase();
-    return !c.performed_via_github_app && c.user?.login.toLowerCase() === me;
-  };
+  // Only a comment this connection wrote: its App's bot or its sign-in, whichever identity this read went as (an App read
+  // GitHub refuses on a PR is retried as the sign-in and names no App).
+  const cache: { login?: string } = {};
   if (hint) {
     const got = await gh.raw(`/repos/${owner}/${name}/issues/comments/${hint}`);
     const c = got.status < 300 ? NoteRow.safeParse(parse(got.body)) : undefined;
     // Only a note: one already carrying the marker, or one opening as the caller says its earlier notes did (`starts`).
     const body = c?.success ? (c.data.body ?? "") : "";
     const note = body.startsWith(`<!-- ${marker} -->`) || (!!starts && body.startsWith(starts));
-    if (c?.success && note && c.data.issue_url?.endsWith(`/issues/${n}`) && (await mine(c.data, got.app))) return c.data.id;
+    if (c?.success && note && c.data.issue_url?.endsWith(`/issues/${n}`) && (await writtenBy(gh, c.data, cache))) return c.data.id;
   }
   const mark = `<!-- ${marker} -->`;
   let found: number | undefined;
@@ -46,7 +42,7 @@ async function ownNote(gh: GitHub, { owner, name, n, marker, hint, starts }: { o
     const got = await gh.raw(path, { per_page: 100, page });
     if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}: ${errorDetail(parse(got.body))}`);
     const rows = z.array(NoteRow).parse(parse(got.body));
-    for (const c of rows) if ((c.body ?? "").startsWith(mark) && (await mine(c, got.app))) found = c.id;
+    for (const c of rows) if ((c.body ?? "").startsWith(mark) && (await writtenBy(gh, c, cache))) found = c.id;
     if (rows.length < 100) break;
   }
   return found;

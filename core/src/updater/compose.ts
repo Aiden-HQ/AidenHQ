@@ -1,6 +1,7 @@
 // The rendered compose file (plan p7 Task 3): the one topology a release runs. It holds only image digests, exposure ports and the
 // paths below, never a setting (spec 4.7); rendering twice with the same input is byte-identical. The body is JSON, which is valid
 // YAML, so the output has one stable shape and the updater needs no YAML library.
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { CoreManifest } from "./decide.ts";
 import type { ModuleServiceSpec } from "../kinds/index.ts";
@@ -15,6 +16,11 @@ export const Paths: Paths = {
   dumps: "/var/lib/aidenhq/dumps",
   run: "/run/aidenhq",
 };
+
+/** The master key every secret in the database is sealed with: made once by the installer, read only by the kernel's image. */
+export const masterKeyFile = (p: Pick<Paths, "data">): string => `${p.data}/master.key`;
+/** What a backup records of its master key: a hash of the key, enough to tell it from another install's and nothing to decrypt with. */
+export const keyFingerprint = (keyText: string): string => createHash("sha256").update(Buffer.from(keyText.trim(), "base64")).digest("hex");
 
 /** How the install is reached. `ip` of a tailscale mode is this host's tailnet address, where 443 is published. */
 export type Exposure =
@@ -302,9 +308,9 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       user: `${UID}:${UID}`,
       depends_on: { postgres: { condition: "service_healthy" } },
       env_file: [`${paths.opt}/kernel.env`],
-      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), AIDENHQ_DATA_DIR: `${paths.data}/kernel`, ...(appOriginOf(e) ? { AIDENHQ_APP_ORIGIN: appOriginOf(e) } : {}), ...(doorOriginOf(e) ? { AIDENHQ_DOOR_ORIGIN: doorOriginOf(e) } : {}), ...(o.launcher && m.images.computer ? { AIDENHQ_COMPUTER_IMAGE: m.images.computer, AIDENHQ_LAUNCHER_URL: `http://${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`, AIDENHQ_LAUNCHER_BOX_URL: `http://${BOX_GATEWAY}:8200`, AIDENHQ_LAUNCHER_KEY_FILE: "/run/launcher/key" } : {}) },
-      // The vault view and the updater's socket directory are the kernel process's alone: the worker's sandbox binds neither.
-      volumes: [`${paths.secrets}:${paths.secrets}`, `${paths.run}/updater:${paths.run}/updater`, `${paths.data}/kernel:${paths.data}/kernel`, ...(o.launcher && m.images.computer ? [`${paths.data}/launcher/key:/run/launcher/key:ro`] : [])],
+      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_MASTER_KEY_FILE: masterKeyFile(paths), AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), AIDENHQ_DATA_DIR: `${paths.data}/kernel`, ...(appOriginOf(e) ? { AIDENHQ_APP_ORIGIN: appOriginOf(e) } : {}), ...(doorOriginOf(e) ? { AIDENHQ_DOOR_ORIGIN: doorOriginOf(e) } : {}), ...(o.launcher && m.images.computer ? { AIDENHQ_COMPUTER_IMAGE: m.images.computer, AIDENHQ_LAUNCHER_URL: `http://${BOX_GATEWAY}:${LAUNCHER_CONTROL_PORT}`, AIDENHQ_LAUNCHER_BOX_URL: `http://${BOX_GATEWAY}:8200`, AIDENHQ_LAUNCHER_KEY_FILE: "/run/launcher/key" } : {}) },
+      // The container files, the master key and the updater's socket directory are the kernel process's alone: the worker's sandbox binds none.
+      volumes: [`${paths.secrets}:${paths.secrets}`, `${masterKeyFile(paths)}:${masterKeyFile(paths)}:ro`, `${paths.run}/updater:${paths.run}/updater`, `${paths.data}/kernel:${paths.data}/kernel`, ...(o.launcher && m.images.computer ? [`${paths.data}/launcher/key:/run/launcher/key:ro`] : [])],
       tmpfs: ["/run/kernel:uid=10001,gid=10001,mode=0700"],
       // What bubblewrap needs to build a worker's namespaces and a fresh /proc under Docker: a profile that allows `userns`, `mount`
       // and `pivot_root`, a seccomp profile that allows the namespace and mount calls, and an unmasked /proc. No added capability.

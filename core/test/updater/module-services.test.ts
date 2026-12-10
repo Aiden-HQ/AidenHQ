@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { serviceName } from "../../src/kinds/index.ts";
 import { runProvision } from "../../src/lifecycle/index.ts";
-import { fileVault } from "../../src/modhost/index.ts";
+import { vaultWorld } from "../vault-world.ts";
 import { HEADER, Paths, provisionPlan, renderCompose, volumeOwners, type CoreManifest, type Exposure } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
@@ -64,33 +64,59 @@ test("the release pins every service of every official module that declares one,
 // A cutover runs the held kernel beside legacy in the one compose project `aidenhq`, and compose (5.x) matches a project's networks by
 // their key label: a key legacy also uses makes the held kernel's `up -d kernel` remove legacy's network as a rename (exit 1 on one in
 // use, a silent delete of an idle one). Legacy's network keys are its root networks and `mod-<module>[-…]` (scripts/compiler).
-test("provision makes each module's keys, its empty token files and the gate's public keys; the volumes get their owners", () => {
+test("provision makes each module's keys, its empty token files and the gate's public keys; the volumes get their owners", async () => {
   const plan = provisionPlan(release, ["monitoring", "primer"]);
   expect(plan).toMatchObject({ gate: true, identity: true, generated: ["grafana_admin_password", "primer_connector_token", "primer_db_password"], empty: ["grafana_service_account_token"] });
   expect(plan.shared).toEqual(["grafana_admin_password", "grafana_service_account_token", "primer_connector_token", "primer_db_password"]);
   expect(volumeOwners(release, ["primer", "voice"]).map((v) => `${v.volume}=${v.owner}`)).toEqual(["primer-blobs=1000:1000", "primer-db=999:999"]);
 
-  const dir = mkdtempSync(join(tmpdir(), "ahq-provision-mods-"));
-  const env = { AIDENHQ_SECRETS: dir };
-  runProvision(env, { gate: true, adapters: [], generate: plan.generated, empty: plan.empty, shared: plan.shared, identityKeys: true });
-  const v = fileVault(dir);
-  const password = v.get("grafana_admin_password");
-  expect(password).toMatch(/^[0-9a-f]{64}$/);
-  expect(v.get("primer_connector_token")).toMatch(/^[0-9a-f]{64}$/);
-  expect(readFileSync(join(dir, "grafana_service_account_token"), "utf8")).toBe("");
-  expect(statSync(join(dir, "grafana_admin_password")).mode & 0o777).toBe(0o640);
-  // The public key set legacy's services read, made from the gate's own key.
-  const keys = JSON.parse(String(v.get("identity/keys.json"))) as { keys: { iss: string; kid: string; x: string }[] };
-  expect(keys.keys).toHaveLength(1);
-  expect(keys.keys[0]?.iss).toBe("aidenhq-gate");
-  // The kid the gate signs with: base64url(sha256(raw public key)), first 16 characters.
-  const x = keys.keys[0]?.x ?? "";
-  expect(keys.keys[0]?.kid).toBe(createHash("sha256").update(Buffer.from(x, "base64url")).digest("base64url").slice(0, 16));
-  expect((createPublicKey(createPrivateKey(String(v.get("identity/gate.pem")))).export({ format: "jwk" }) as { x: string }).x).toBe(x);
-  // A carried or earlier value is never replaced.
-  v.put("primer_db_password", "carried");
-  runProvision(env, { gate: true, adapters: [], generate: plan.generated, empty: plan.empty, shared: plan.shared, identityKeys: true });
-  expect([v.get("grafana_admin_password"), v.get("primer_db_password")]).toEqual([password, "carried"]);
+  const w = await vaultWorld();
+  try {
+    const dir = w.dir;
+    await runProvision(w.env, { gate: true, adapters: [], generate: plan.generated, empty: plan.empty, shared: plan.shared, identityKeys: true });
+    let v = await w.vault();
+    const password = v.get("grafana_admin_password");
+    expect(password).toMatch(/^[0-9a-f]{64}$/);
+    expect(v.get("primer_connector_token")).toMatch(/^[0-9a-f]{64}$/);
+    expect(readFileSync(join(dir, "grafana_admin_password"), "utf8")).toBe(String(password));
+    expect(readFileSync(join(dir, "grafana_service_account_token"), "utf8")).toBe("");
+    expect(statSync(join(dir, "grafana_admin_password")).mode & 0o777).toBe(0o640);
+    // The public key set legacy's services read, made from the gate's own key.
+    const keys = JSON.parse(String(v.get("identity/keys.json"))) as { keys: { iss: string; kid: string; x: string }[] };
+    expect(keys.keys).toHaveLength(1);
+    expect(keys.keys[0]?.iss).toBe("aidenhq-gate");
+    // The kid the gate signs with: base64url(sha256(raw public key)), first 16 characters.
+    const x = keys.keys[0]?.x ?? "";
+    expect(keys.keys[0]?.kid).toBe(createHash("sha256").update(Buffer.from(x, "base64url")).digest("base64url").slice(0, 16));
+    expect((createPublicKey(createPrivateKey(String(v.get("identity/gate.pem")))).export({ format: "jwk" }) as { x: string }).x).toBe(x);
+    // A carried or earlier value is never replaced.
+    await v.put("primer_db_password", "carried");
+    await v.close();
+    await runProvision(w.env, { gate: true, adapters: [], generate: plan.generated, empty: plan.empty, shared: plan.shared, identityKeys: true });
+    v = await w.vault();
+    expect([v.get("grafana_admin_password"), v.get("primer_db_password")]).toEqual([password, "carried"]);
+    await v.close();
+  } finally {
+    await w.db.drop();
+  }
+});
+
+// `provision --prune` removes every file of the folder it did not write for a container: the files it writes must be every file the
+// compose file mounts, for every module a release can enable, or a pruned mount source would come back as a directory.
+test("provision writes every vault file the compose file mounts, for every module of the release", async () => {
+  const w = await vaultWorld();
+  try {
+    const all = Object.keys(pins.foreign);
+    const paths = { ...Paths, secrets: w.dir };
+    const plan = provisionPlan(release, all);
+    await runProvision(w.env, { gate: plan.gate, adapters: plan.adapters, generate: plan.generated, empty: plan.empty, shared: plan.shared, identityKeys: plan.identity, prune: true });
+    const services = doc(renderCompose(release, local, { launcher: true, foreignEnabled: all, workspace: w.ws }, paths)).services;
+    const mounted = Object.values(services).flatMap((x) => x.volumes ?? []).filter((v) => v.startsWith(`${w.dir}/`)).map((v) => v.slice(w.dir.length + 1).split(":")[0] ?? "");
+    expect(mounted.length).toBeGreaterThan(5);
+    expect(mounted.filter((f) => !statSync(join(w.dir, f), { throwIfNoEntry: false })?.isFile())).toEqual([]);
+  } finally {
+    await w.db.drop();
+  }
 });
 
 test("a release may not widen a module's services: no writable host path, no socket, no other module's secret, no public port", () => {

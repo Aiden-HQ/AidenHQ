@@ -156,6 +156,26 @@ export const parse = (s: string): unknown => {
   }
 };
 
+/** How GitHub attributes a comment or issue to an author: the App whose bot wrote it, else a sign-in. */
+export type Authored = { user?: { login?: string | null } | null | undefined; performed_via_github_app?: { id: number } | null | undefined };
+
+/**
+ * Whether this connection wrote a comment or issue, whatever identity the read that showed it went as: GitHub refuses an
+ * App read of a pull request's comments when the token is short of `pull_requests` and the kernel retries it as the
+ * owner's sign-in, whose answer names no App. Its App's bot is this connection's wherever the record was read (its
+ * `performed_via_github_app`); a record no App names is the sign-in's when its login is ours. `cache` remembers the
+ * sign-in across a page of comments, and a failed App identity read throws: an unreadable identity never counts as ours.
+ */
+export async function writtenBy(gh: GitHub, c: Authored, cache: { login?: string | undefined } = {}): Promise<boolean> {
+  if (c.performed_via_github_app != null) {
+    const app = await gh.appIdentity();
+    return app !== undefined && String(c.performed_via_github_app.id) === app.id;
+  }
+  if (c.user?.login == null) return false;
+  cache.login ??= (await gh.get<{ login: string }>("/user")).login.toLowerCase();
+  return c.user.login.toLowerCase() === cache.login;
+}
+
 /** A JSON write request, optionally narrowed to the route permissions it needs. */
 export const request = (method: string, path: PlanRequest["path"], body?: unknown, permissions?: string[]): PlanRequest => ({ method, path, ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body }), ...(permissions === undefined ? {} : { permissions }) });
 

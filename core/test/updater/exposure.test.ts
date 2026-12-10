@@ -69,7 +69,7 @@ function world(o: { ufw?: string; failUp?: (e: Exposure) => boolean; vault?: Rec
     if (argv.includes("up") && o.failUp?.(current)) return { code: 1, out: "", err: "port is already allocated" };
     return { code: 0, out: "", err: "" };
   };
-  const ops: ExposureOps = { paths: { ...Paths, opt }, run, compose: ["docker", "compose"], rerender: async (e) => void ((current = e), calls.push(`rerender ${e.mode}`)), door: () => o.door ?? true, vault: (n) => o.vault?.[n] };
+  const ops: ExposureOps = { paths: { ...Paths, opt }, run, compose: ["docker", "compose"], rerender: async (e) => void ((current = e), calls.push(`rerender ${e.mode}`)), door: () => o.door ?? true, vault: async (n) => o.vault?.[n] };
   return { opt, calls, ops };
 }
 

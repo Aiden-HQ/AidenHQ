@@ -72,7 +72,7 @@ test("public keeps 8446 as a redirect with the IP's certificate, opened in ufw b
   const opt = mkdtempSync(join(tmpdir(), "ahq-kept-"));
   const calls: string[] = [];
   const run: Exec = async (argv) => (calls.push(argv.join(" ")), { code: 0, out: argv[0] === "ufw" ? "Status: active\n22/tcp ALLOW Anywhere" : "", err: "" });
-  const ops: ExposureOps = { paths: { ...Paths, opt }, run, compose: ["docker", "compose"], rerender: async () => undefined, door: () => false, vault: () => undefined };
+  const ops: ExposureOps = { paths: { ...Paths, opt }, run, compose: ["docker", "compose"], rerender: async () => undefined, door: () => false, vault: async () => undefined };
   await applyExposure(ops, e);
   expect(calls).toContain("ufw allow 8446/tcp");
   expect(existsSync(join(opt, "ufw-8446-added"))).toBe(true);

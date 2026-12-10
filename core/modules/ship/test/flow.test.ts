@@ -12,9 +12,12 @@ let g: GithubWorld | undefined;
 afterEach(async () => {
   await g?.close();
   g = undefined;
+  cur = HEAD;
 }, 30_000);
 
 const HEAD = "a".repeat(40);
+// The head the fake GitHub reports: a test moves it with a push.
+let cur = HEAD;
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const json = (r: Seen): Record<string, unknown> => JSON.parse(r.body.toString("utf8") || "null") as Record<string, unknown>;
 const STUBS = {
@@ -30,7 +33,7 @@ const mergeState = (number: number, ci: string) => ({
       defaultBranchRef: { name: "main" }, mergeQueue: null, squashMergeAllowed: true, mergeCommitAllowed: false, rebaseMergeAllowed: false,
       pullRequest: {
         number, state: "OPEN", title: "feat: a change", author: { login: "zed" }, maintainerCanModify: false, headRepository: { nameWithOwner: "acme/api" },
-        isDraft: false, isCrossRepository: false, headRefName: `topic-${number}`, headRefOid: HEAD, baseRefName: "main", isInMergeQueue: false, mergeStateStatus: ci === "SUCCESS" ? "CLEAN" : "UNSTABLE",
+        isDraft: false, isCrossRepository: false, headRefName: `topic-${number}`, headRefOid: cur, baseRefName: "main", isInMergeQueue: false, mergeStateStatus: ci === "SUCCESS" ? "CLEAN" : "UNSTABLE",
         reviewDecision: null, labels: { nodes: [{ name: "ship" }] }, latestOpinionatedReviews: { nodes: [] }, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "src/a.ts", changeType: "MODIFIED" }] },
         commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", databaseId: 10, name: "ci", status: "COMPLETED", conclusion: ci, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" }] } } } }] },
         baseRef: { target: { statusCheckRollup: { contexts: { nodes: [] } } } },
@@ -216,4 +219,30 @@ test("the tick nudges a quiet PR, then closes it through the gated pr_close with
   expect(sent(w, /\/pulls\/13$/)).toEqual([]);
   expect(w.reviews.n).toBe(0);
   expect((await w.h.q("select count(*)::int as n from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where g.key = 'ship'"))[0]?.n).toBe(0);
+}, 240_000);
+
+test("a fix task left open and idle at an older head no longer holds the PR: it ends and a red newer head gets its own fix", async () => {
+  const w = await shipWorld(() => "FAILURE");
+  await feed(w, "pull_request.labeled", { number: 10, label: "ship", actor: "maya", head: HEAD });
+  await until("the re-run", async () => (sent(w, /\/actions\/runs\/77\/rerun-failed-jobs$/).length ? true : undefined), 60_000);
+  await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
+  await feed(w, "check_run.completed", { head: HEAD, prs: [10] });
+  const old = await until("the first fix", async () => (await w.h.q("select t.id, t.status from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker like 'ship:fix:acme/api#10:%'"))[0], 60_000);
+  expect(old.status).not.toBe("done");
+  // Ship saw a run start and end on it.
+  await until("its run seen", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.fixes where number = 10 and ran and not working")).rows.length ? true : undefined), 90_000);
+  // Its run is over and nothing wakes the open task (the test box retries a failed run; each round starts from "idle for 30 minutes");
+  // the branch moved on and is red again.
+  cur = "b".repeat(40);
+  await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
+  const fresh = await until("the fix at the new head", async () => {
+    await w.h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '30 minutes' where number = 10 and head = $1 and not working", [HEAD]);
+    await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes' where head = $1", [cur]);
+    await feed(w, "check_run.completed", { head: cur, prs: [10] });
+    await new Promise((r) => setTimeout(r, 3000));
+    return (await w.h.q("select t.id from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker like $1", [`ship:fix:acme/api#10:${cur}:%`]))[0]?.id;
+  }, 90_000);
+  expect(fresh).not.toBe(old.id);
+  expect((await w.h.db.owner.pool.query("select ended from mod_ship.fixes where number = 10 and head = $1", [HEAD])).rows).toEqual([{ ended: true }]);
+  expect((await w.h.q("select status from core.tasks where id = $1", [old.id]))[0]?.status).toBe("cancelled");
 }, 240_000);

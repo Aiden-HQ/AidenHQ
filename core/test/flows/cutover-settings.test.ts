@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
-import { fileVault } from "../../src/modhost/index.ts";
+
 import { computersOpts, repoSettings } from "../../src/code/index.ts";
 import { importLegacy, legacyOffered, newInCore, stageCopy, verifyImport, type ImportReport } from "../../src/cutover/index.ts";
 import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index.ts";
@@ -13,6 +13,7 @@ import { buildLegacyMini, paperclipSnapshot, type LegacyMini } from "../fixtures
 import { fakeVault, moduleFacts, orgPorts, OWN, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
+import { fileVault } from "../file-vault.ts";
 
 let mini: LegacyMini | undefined;
 afterEach(() => {

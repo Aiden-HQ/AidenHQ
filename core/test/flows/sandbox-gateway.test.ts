@@ -131,7 +131,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
   // The gate (the only one that reaches an app's network) as the relay sees it: set by a test, else unreachable.
   const gate = { url: "http://127.0.0.1:9" };
   const clock = { skew: 0 };
-  const sessions = boxAppSessions({ now: () => Date.now() + clock.skew, gateSecret: () => "gate-secret", store: db.store, vault: { get: (k) => keys.get(k), put: (k, v) => void keys.set(k, v) }, limits: async () => limits, origin: (app) => `http://${app}.app-session.localhost:8200`, get gateUrl() { return gate.url; } });
+  const sessions = boxAppSessions({ now: () => Date.now() + clock.skew, gateSecret: () => "gate-secret", store: db.store, vault: { get: (k) => keys.get(k), put: async (k, v) => void keys.set(k, v) }, limits: async () => limits, origin: (app) => `http://${app}.app-session.localhost:8200`, get gateUrl() { return gate.url; } });
   const http: Http = startHttp({ port: 0 });
   cleanup.push(() => http.stop());
   for (const r of sandboxRoutes(db.store, {

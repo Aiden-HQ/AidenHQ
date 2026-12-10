@@ -419,7 +419,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     const decl = await live(call, a.name);
     const startBy = Math.min(Date.now() + START_WINDOW_MS, a.cutover_by);
     if (startBy <= Date.now()) throw new HostRefused(`no time is left to start app ${a.name} in this call`);
-    const dbUrl = decl.database ? `postgres://${encodeURIComponent(await host.apps.login(a.name))}:${encodeURIComponent(host.apps.password(a.name))}@postgres:5432/${encodeURIComponent(d.database)}` : undefined;
+    const dbUrl = decl.database ? `postgres://${encodeURIComponent(await host.apps.login(a.name))}:${encodeURIComponent(await host.apps.password(a.name))}@postgres:5432/${encodeURIComponent(d.database)}` : undefined;
     const secrets: Record<string, string> = {};
     for (const key of decl.secrets ?? []) {
       // A declared *DATABASE_URL is the app's own login, never a pasted value.

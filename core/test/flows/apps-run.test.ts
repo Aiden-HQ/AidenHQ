@@ -212,7 +212,7 @@ test("an app declared by a local module deploys with the spec the kernel assembl
       env: { AIDENHQ_APP: "dash", AIDENHQ_TOOLS_URL: "http://gate:3130/apps/v1" },
       secrets: {
         DASH_SALT: "salt-value",
-        DATABASE_URL: `postgres://${login}:${encodeURIComponent(a.host.apps.password("dash"))}@postgres:5432/${db}`,
+        DATABASE_URL: `postgres://${login}:${encodeURIComponent(await a.host.apps.password("dash"))}@postgres:5432/${db}`,
         AIDENHQ_APP_TOKEN: a.vault.vault.get(appTokenSecret("dash")) ?? "",
         // The gate's and the platform's public keys: the app verifies X-AidenHQ-Identity with them.
         AIDENHQ_IDENTITY_KEYS: identityKeys(a.vault.vault),

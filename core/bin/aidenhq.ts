@@ -4,11 +4,15 @@
 //                               under a watchdog that restarts it when its event loop blocks
 //   migrate                     apply the packaged migrations in one transaction (and make the install's workspace row)
 //   schema --packaged           print how many migrations this image packages (no database)
+//   schema --modules            print the fingerprint of the official modules' migrations this image packages (no database)
+//   secret get <name> [--out <file>] | put <name>   one vault secret: printed or written to a root-only file (exit 3 when unset), or set from stdin (empty unsets it)
 //   prepared                    exit 0 when the held kernel passed its gate (asks the listener)
 //   open --release <r>          insert core_meta.reopened for <r> (idempotent) and wake the held kernel
 //   ready                       exit 0 when the kernel is open and ready
 //   sandbox-args official [-- <cmd...>]   print, as JSON, the bwrap argv the bundled worker's sandbox builds for <cmd>
-//   provision [--gate] [--generate f,..] [--empty f,..] [--shared f,..] [--identity-keys] [<adapter>...]   create the vault files a container mounts (adapter bearers, the send key, the gate's secret and key, module services' keys)
+//   provision [--gate] [--generate f,..] [--empty f,..] [--shared f,..] [--identity-keys] [--prune] [<adapter>...]   make the secrets a container needs
+//                               (the kernel's keys, adapter bearers, the send key, the gate's secret and key, module services' keys) and write each
+//                               mounted file from the vault; --prune removes the folder's other files the vault holds
 //   setup-link [--hash h] [--email e] [--name n]   a one-time /setup?token= path (--hash stores the caller's own token hash instead)
 //   reset <email>               end the account's sessions, clear its authenticator, print a setup link bound to its email
 //   verify --from <legacy root> [--pc-schema s] [--warehouse-url u | --no-warehouse]   check the imported core against the frozen legacy stores
@@ -35,14 +39,14 @@
 //   says legacy has none (no warehouse container or data): the warehouse steps then carry nothing and say so in the report)
 //   launcher                    the sandbox launcher (the compose service `launcher`)
 import { z } from "zod";
-import { mkdtempSync, rmSync } from "node:fs";
+import { closeSync, constants, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Manifest } from "@aidenhq/core-sdk";
 import { loadConfig } from "../src/config/index.ts";
-import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink, watchKernel } from "../src/lifecycle/index.ts";
+import { migrationsDir, moduleMigrations, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink, watchKernel, withVault } from "../src/lifecycle/index.ts";
 import { accountsLive, appHostOf, archiveLegacy, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, instanceAtHead, instanceDir, localLine, localManifests, modulesDir, portLocalModules, type LocalModule, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
-import { bwrapSandbox, fileVault } from "../src/modhost/index.ts";
+import { bwrapSandbox } from "../src/modhost/index.ts";
 import { pingParent } from "../src/proc/index.ts";
 import { openStore } from "../src/store/index.ts";
 
@@ -62,7 +66,7 @@ function portedLocal(from: string, to?: string): { modules: LocalModule[]; manif
     if (!to) rmSync(scratch, { recursive: true, force: true });
   }
 }
-const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u | --no-warehouse] | import (--check | --apps | --connections-plan | --local-modules | --stage-copy | --archive | --stage <s> | --module <m> | --report --post) … | accounts --live | signin-check | launcher";
+const usage = "usage: aidenhq kernel | migrate | schema --packaged | schema --modules | secret get|put <name> [--out <file>] | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u | --no-warehouse] | import (--check | --apps | --connections-plan | --local-modules | --stage-copy | --archive | --stage <s> | --module <m> | --report --post) … | accounts --live | signin-check | launcher";
 const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -93,9 +97,33 @@ switch (cmd) {
     break;
   }
   case "schema":
-    if (!args.includes("--packaged")) throw new Error(usage);
-    console.log(packagedSchema(migrationsDir(process.env)));
+    if (args.includes("--modules")) console.log(moduleMigrations(modulesDir(process.env)));
+    else if (args.includes("--packaged")) console.log(packagedSchema(migrationsDir(process.env)));
+    else throw new Error(usage);
     break;
+  case "secret": {
+    const [verb, name] = args;
+    if (!name || (verb !== "get" && verb !== "put")) throw new Error(usage);
+    // The value goes only to stdout (get) or comes only from stdin (put): never argv, never a log line.
+    if (verb === "put") {
+      const value = await Bun.stdin.text();
+      await withVault(process.env, (v) => v.put(name, value));
+      break;
+    }
+    const value = await withVault(process.env, (v) => v.get(name));
+    if (value === undefined) process.exit(3);
+    // `--out`: a root-owned file on a mounted folder, so a container's log (the updater's one-offs log to the journal) never holds it.
+    const out = flag("--out");
+    if (out) {
+      const fd = openSync(out, constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW);
+      try {
+        writeSync(fd, value);
+      } finally {
+        closeSync(fd);
+      }
+    } else process.stdout.write(value);
+    break;
+  }
   case "prepared":
   case "ready":
     process.exit((await probeReady(listener(), cmd)) ? 0 : 1);
@@ -145,7 +173,7 @@ switch (cmd) {
     const valued = new Set(["--generate", "--empty", "--shared"]);
     const list = (f: string) => (args[args.indexOf(f) + 1] ?? "").split(",").filter(Boolean);
     const adapters = args.filter((a, i) => !a.startsWith("--") && !valued.has(args[i - 1] ?? ""));
-    const made = runProvision(process.env, { gate: args.includes("--gate"), adapters, generate: args.includes("--generate") ? list("--generate") : [], empty: args.includes("--empty") ? list("--empty") : [], shared: args.includes("--shared") ? list("--shared") : [], identityKeys: args.includes("--identity-keys") });
+    const made = await runProvision(process.env, { gate: args.includes("--gate"), adapters, generate: args.includes("--generate") ? list("--generate") : [], empty: args.includes("--empty") ? list("--empty") : [], shared: args.includes("--shared") ? list("--shared") : [], identityKeys: args.includes("--identity-keys"), prune: args.includes("--prune") });
     console.log(made.length ? `provisioned ${made.join(", ")}` : "nothing to provision");
     break;
   }
@@ -157,7 +185,7 @@ switch (cmd) {
     try {
       // The carried sign-ins are checked by the held kernel, which holds the module host they are bound through.
       const carried = async () => CarriedStates.parse(await askKernel(controlSocket(process.env), "/credentials", {})).carried;
-      const report = await verifyImport(owner, { root, pcSchema: flag("--pc-schema") ?? "cutover_pc", warehouseUrl }, { vault: fileVault(process.env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets"), carried });
+      const report = await withVault(process.env, (vault) => verifyImport(owner, { root, pcSchema: flag("--pc-schema") ?? "cutover_pc", warehouseUrl }, { vault, carried }));
       await writeVerifyReport(owner, report);
       console.log(JSON.stringify(report));
       process.exitCode = report.ok ? 0 : 1;

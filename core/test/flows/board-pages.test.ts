@@ -5,7 +5,7 @@ import { createOTP } from "@better-auth/utils/otp";
 import type { z } from "zod";
 import { startHttp } from "../../src/http/index.ts";
 import { allowedKeysOf, boardListen, pageRoutes, reachRoutes, type PageDecl, type PagesPort, type SecretsPort } from "../../src/board/index.ts";
-import { fileVault, secretMaps } from "../../src/modhost/index.ts";
+import { secretMaps } from "../../src/modhost/index.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,7 @@ import type { InvokeResult } from "../../src/modhost/index.ts";
 import type { Refusal } from "../../src/kinds/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { moduleFacts, settingsWorld } from "../settings-fixture.ts";
+import { fileVault } from "../file-vault.ts";
 
 // Typed out, not imported: the frame's policy is the legacy board's, byte for byte.
 const CSP =
