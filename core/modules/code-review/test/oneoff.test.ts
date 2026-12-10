@@ -96,7 +96,10 @@ test("a merged PR whose merge commit can't be read has no base to review against
 
 test("a one-off refuses a bad link, a PR closed unmerged, and a model only the owner may pick", async () => {
   h = await fresh({ code_review: { repos: [] } }, [], { state: "closed", pull_request: { head_sha: A, base: "main", merged: false } });
-  expect(await tool(h, "code_review_run", { pr_url: "acme/app#7" })).toMatchObject({ error: expect.stringContaining("pull request link") });
+  expect(await tool(h, "code_review_run", { pr_url: "https://gitlab.com/acme/app/pull/7" })).toMatchObject({ error: expect.stringContaining("pull request link") });
+  expect(await tool(h, "code_review_run", { pr_url: "https://github.com/acme/app/issues/7" })).toMatchObject({ error: expect.stringContaining("pull request link") });
+  // The forms people paste read as the same pull request.
+  for (const pr_url of ["acme/app#7", " http://www.github.com/acme/app/pull/7/files?diff=split "]) expect(await tool(h, "code_review_run", { pr_url })).toMatchObject({ error: expect.stringContaining("closed without") });
   expect(await tool(h, "code_review_run", { pr_url: URL })).toMatchObject({ error: expect.stringContaining("closed without merging") });
   expect(await tool(h, "code_review_run", { pr_url: URL, combos: [{ engine: "codex", model: "acme/pricey-model", effort: "high" }] })).toMatchObject({ error: expect.stringContaining("the owner's to choose") });
   expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.runs`)).rows).toEqual([{ n: 0 }]);
