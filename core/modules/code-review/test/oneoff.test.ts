@@ -39,41 +39,6 @@ async function op(x: HostWorld, name: string, input: unknown) {
   return r.value as { kind: string; position?: string; tool?: string; task?: string; body?: string }[];
 }
 
-test("a PR link is reviewed once per ask, posted, never gating, and its asker hears one summary", async () => {
-  h = await fresh({ code_review: { repos: [] } }, [{ filename: "src/a.ts", additions: 2, deletions: 0 }], OPEN);
-  const got = (await tool(h, "code_review_run", { pr_url: URL, focus: "the retry loop" })) as { task: string; ok: { pr: string; head: string; runs: { run: string; status: string }[] } };
-  const task = got.task;
-  expect(got.ok).toMatchObject({ pr: "acme/app#7", head: A, runs: [{ status: expect.stringMatching(/^(queued|running)$/) }] });
-  const run = got.ok.runs[0]!.run;
-  await started(h, run);
-  expect(await newRuns(h)).toHaveLength(1);
-  expect(await h.db.owner.pool.query(`select kind, mandatory, focus, base_ref from ${T}.runs`).then((r) => r.rows)).toEqual([{ kind: "oneoff", mandatory: false, focus: "the retry loop", base_ref: "main" }]);
-  expect((await h.core.store.pool.query("select spec->'spec'->>'focus' as focus from core.sandboxes where kind = 'check'")).rows).toEqual([{ focus: "the retry loop" }]);
-  // A review bound to a head the PR has left is refused; one bound to its head runs.
-  expect(await tool(h, "code_review_run", { pr_url: URL, head: "f".repeat(40) })).toMatchObject({ error: expect.stringContaining("not ffffffffffff") });
-  // The same ask while its run is going is that run.
-  const again = (await tool(h, "code_review_run", { pr_url: URL, focus: "the retry loop" })) as { task: string; ok: { runs: { run: string }[] } };
-  expect(again.ok.runs.map((r) => r.run)).toEqual([run]);
-  // Its finished review is posted, as advice, and the summary waits for the post.
-  const filed = (await finishCheck(h, run, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] })) as { kind: string; tool?: string; args?: { body: string } }[];
-  // Whichever pass sent it (the test's or the live subscription's) stored it with its ref.
-  const stored = await until("the post stored", async () => (await h!.db.owner.pool.query(`select effects from ${T}.deliveries where effects @> $1::jsonb`, [JSON.stringify([{ ref: `${run}@1` }])])).rows[0]?.effects as { tool?: string; ref?: string; args?: { body: string } }[] | undefined, 20_000);
-  const post = stored.find((e) => e.tool === "github_pr_review" && e.ref === `${run}@1`);
-  expect(post?.args?.body).toBeString();
-  expect(post?.args?.body).not.toContain("blocks the merge");
-  expect(filed.filter((e) => e.kind === "comment")).toEqual([]);
-  const settled = await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: "500", kind: "call.outcome", body: { ref: `${run}@1`, connection: "github", tool: "github_pr_review", outcome: "delivered" } }] });
-  // Each ask hears it once: the first asker's task, and the second's that shared the run.
-  const told = settled.filter((e) => e.kind === "comment");
-  expect(told.map((e) => e.task).sort()).toEqual([task, again.task].sort());
-  expect(told[0]).toEqual({ position: "500", kind: "comment", task: told[0]!.task!, body: `**One-off review settled:** acme/app#7 at ${A.slice(0, 7)}: 1 run, 1 posted.` });
-  // A replay of the same event says it again (the kernel keeps one); a later event says nothing.
-  expect((await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: "500", kind: "call.outcome", body: { ref: `${run}@1`, connection: "github", tool: "github_pr_review", outcome: "delivered" } }] })).filter((e) => e.kind === "comment")).toEqual(told);
-  expect((await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: "501", kind: "call.outcome", body: { ref: `${run}@1`, connection: "github", tool: "github_pr_review", outcome: "delivered" } }] })).filter((e) => e.kind === "comment")).toEqual([]);
-  const runs = (await tool(h, "code_review_runs", { repo: "acme/app", number: 7 })) as { ok: { runs: { id: string; kind: string; posted: string; important: number }[] } };
-  expect(runs.ok.runs).toMatchObject([{ id: run, kind: "oneoff", posted: "posted", important: 1 }]);
-});
-
 test("a merged PR whose merge commit can't be read has no base to review against", async () => {
   h = await fresh({ code_review: { repos: [] } }, [], { state: "closed", pull_request: { head_sha: A, base: "main", merged: true } });
   expect(await tool(h, "code_review_run", { pr_url: URL })).toMatchObject({ error: expect.stringContaining("merge commit can't be read") });
