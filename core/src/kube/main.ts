@@ -13,7 +13,9 @@ import { kubeHost, type Cli, type KubeHost } from "./host.ts";
 import { annotated } from "./pods.ts";
 import { startLauncher } from "./launcher.ts";
 import { kubeRuntime } from "./runtime.ts";
-import { HOSTED_RESERVED, HOST_KEYS_SECRET, UPDATER_KEY_FILE, UPDATER_PORT } from "./names.ts";
+import { FILES_DIR, HOSTED_RESERVED, HOST_KEYS_SECRET, UPDATER_KEY_FILE, UPDATER_PORT } from "./names.ts";
+import { broker } from "./builds.ts";
+import { gateHosts, syncRoutes } from "./routes.ts";
 import { hosted, mutex, type Desired, type Hosted } from "./reconcile.ts";
 import { configMapStore, configMemory, type KubeStore } from "./store.ts";
 
@@ -183,8 +185,19 @@ export async function hostMain(env: Env): Promise<boolean> {
   const fetch = hostApi({ k, store, host, rec, desired: () => desired, key: () => keys.updater, opsKey: () => readFileSync(need(env, "AIDENHQ_OPS_KEY_FILE"), "utf8").trim(), disk: () => host.disk() });
   // The launcher: boxes as pods on this node, refused while the instance is held.
   const keysDir = env.AIDENHQ_KEYS_DIR ?? dirname(UPDATER_KEY_FILE);
-  const rt = (graceS: number) => kubeRuntime(k, { placement, registry: env.AIDENHQ_REGISTRY ?? "", gen: () => 0, held: () => rec.held(), graceS });
-  const launcher = startLauncher({ rt, keyFile: join(keysDir, "launcher"), ...(desired.manifest.images.computer ? { claudeImage: desired.manifest.images.computer } : {}) });
+  const builds = env.AIDENHQ_BUILDS_BROKER ? broker({ url: env.AIDENHQ_BUILDS_BROKER }) : undefined;
+  const rt = (graceS: number) => kubeRuntime(k, { placement, registry: env.AIDENHQ_REGISTRY ?? "", gen: () => 0, held: () => rec.held(), graceS, ...(builds ? { broker: builds } : {}) });
+  const runnerImage = desired.manifest.images["ci-runner"];
+  const launcher = startLauncher({ rt, keyFile: join(keysDir, "launcher"), ...(desired.manifest.images.computer ? { claudeImage: desired.manifest.images.computer } : {}), ...(runnerImage ? { ciRunnerImage: runnerImage } : {}) });
+  // The app hostnames the gate serves, each its own route to the gate (routes.ts), looked at every 30 s.
+  const parents = z.array(z.unknown()).parse(JSON.parse(env.AIDENHQ_GATEWAY_PARENTS ?? "[]"));
+  const hosts = gateHosts({ kernelUrl: "http://kernel:3000", secretFile: join(FILES_DIR, "gate", "secret") });
+  setInterval(() => {
+    void (async () => {
+      if (await rec.held()) return;
+      await syncRoutes(k, { appDomain: need(env, "AIDENHQ_APP_DOMAIN"), parents, hosts: await hosts(), alert: (id, text) => store.alert(id, text, "alert") });
+    })().catch((e: unknown) => console.error("host: the app routes were not synced (again in 30 s):", e instanceof Error ? e.message : e));
+  }, 30_000);
   process.on("SIGTERM", () => (launcher.stop(), process.exit(0)));
   // Readiness is the process answering: the kernel reaches this API during an upgrade. Release health is `/release`.
   Bun.serve({ port: UPDATER_PORT, hostname: "0.0.0.0", development: false, fetch: (req, srv) => (srv.timeout(req, 0), fetch(req)) });

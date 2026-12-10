@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Config } from "./config.ts";
 import { type Box, docker, ensureImage, exec, EXTRA } from "./docker.ts";
-import { type LaunchInputs, type Runtime, RuntimeFailed } from "./runtime.ts";
+import { type AppBuilder, type LaunchInputs, Problem, type Runtime, RuntimeFailed } from "./runtime.ts";
 import { beginPreparing } from "./preparing.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { APP_ADDRESSES, claimAddresses, NoRoom, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
@@ -18,15 +18,6 @@ import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 import { ciNetworkReady, runnerBusy, startRunner } from "./runner.ts";
 import { appBuilds, LABELS } from "./appbuild.ts";
 
-class Problem extends Error {
-  status: number;
-  code: string;
-  constructor(status: number, code: string, message = code) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
 
 const JSON_MAX = 1024 * 1024;
 // A ranged file read is bounded here too: a caller asking for a transcript page gets bytes, never the file.
@@ -174,7 +165,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
   const ctx = (): Ctx => ({ state: cfg.state, runtime, network: cfg.network.name, boxUrl: cfg.boxUrl, user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, now: Date.now() });
   // A run's newest container: an app's main one, never one of its other services.
   const latest = (list: Box[]) => list.filter((b) => b.service === null).sort((a, b) => b.gen - a.gen)[0];
-  const builds = appBuilds({ state: cfg.state });
+  const builds: AppBuilder = rt.appBuilds ?? appBuilds({ state: cfg.state });
   const locks = new Map<string, Promise<unknown>>();
   // One mutation of a run at a time (launch, publish a context, stop, purge), so two PUTs of one generation make one container.
   // An app's requests in flight (shared): a lifecycle step on the run waits for them, and they wait for it, so a request never
@@ -486,13 +477,23 @@ export function controlServer(cfg: Config, rt: Runtime) {
     const whole = spec.kind !== "app" || (spec.services ?? []).every((x) => have.some((b) => b.gen === gen && b.service === x.name && b.state !== "created"));
     if (same && same.state !== "created" && whole) return view(same);
     if (spec.kind === "runner") return launchRunner(id, gen, spec, have);
+    // A hosted runtime runs an app as its own workload (one per generation, the serving one kept stopped for a restore).
+    if (spec.kind === "app" && rt.apps) {
+      checkServices(spec);
+      await rt.apps.start(id, gen, spec, launchInputs(id, gen, spec, ctx())).catch((e: unknown) => {
+        throw e instanceof Refused ? new Problem(400, "refused", e.message) : e instanceof RuntimeFailed ? new Problem(500, "docker_run_failed", e.message) : e;
+      });
+      const made = latest(await rt.list(id));
+      if (!made) throw new Problem(500, "docker_run_failed", "the app's workload is gone");
+      return view(made);
+    }
     // Refused before anything of the running generation changes: an untrusted app runs only under gVisor.
     if (spec.kind === "app" && spec.untrusted && runtime !== "runsc") throw new Problem(400, "refused", "this app is untrusted: it runs only under gVisor (runsc), which this server lacks; install gVisor (see the install guide)");
     // A repo image is local only: one Docker lost is refused (the kernel falls back to the computer image), never pulled
     // from a registry. Any other missing image is pulled, and a failed pull is retried.
     // A job joins an app's network only while the app has one: the launcher never makes one for it.
     const onApp = spec.kind === "job" && spec.network !== "boxes" ? ("app" in spec.network ? spec.network.app : spec.network.canary) : undefined;
-    if (onApp !== undefined && (await docker(["network", "inspect", appNetwork(appRunId(onApp))])).exitCode !== 0)
+    if (onApp !== undefined && !(rt.networks === false ? (await rt.list(appRunId(onApp))).some((b) => b.kind === "app" && b.state === "running") : (await docker(["network", "inspect", appNetwork(appRunId(onApp))])).exitCode === 0))
       throw new Problem(409, "no_app_network", `app ${onApp} has no network: it isn't running`);
     // A volume being trimmed is not mounted: the kernel asks again.
     if (spec.kind === "session" && spec.volume && (trimming.has(spec.volume) || (await trimRunning(spec.volume)))) throw new Problem(503, "busy", `${spec.volume} is being trimmed`);
@@ -511,7 +512,8 @@ export function controlServer(cfg: Config, rt: Runtime) {
     }
     // A check runs only on the snapshot the kernel sent; without it the run is refused, never started on an empty tree.
     if (spec.kind === "check" && !existsSync(join(inDir(cfg.state, id), "ws"))) throw new Problem(409, "no_context", `run ${id} has no workspace snapshot`);
-    if (spec.kind === "build" && spec.base && !existsSync(join(baseDir(cfg.state, id), "index.json"))) {
+    // A hosted build service pulls the base itself.
+    if (spec.kind === "build" && spec.base && !rt.builds && !existsSync(join(baseDir(cfg.state, id), "index.json"))) {
       if (!staging.has(id)) startStaging(id, (t) => stageBase(id, spec.base ?? "", t), "the base");
       throw new Problem(503, "busy", "staging the base image");
     }
@@ -524,7 +526,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
     }
     if (spec.kind === "app") checkServices(spec);
     // A running app keeps serving until its replacement's images, network, volumes and secrets are ready.
-    const app = spec.kind === "app" ? await prepareApp(id, gen, spec, release) : spec.kind === "job" && spec.network !== "boxes" && "canary" in spec.network ? { hosts: [`gate:${await ensureCanaryNetwork(id, cfg.apps.pool, cfg.apps.members)}`] } : undefined;
+    const app = spec.kind === "app" ? await prepareApp(id, gen, spec, release) : spec.kind === "job" && spec.network !== "boxes" && "canary" in spec.network ? { hosts: rt.canaryHosts ? await rt.canaryHosts() : [`gate:${await ensureCanaryNetwork(id, cfg.apps.pool, cfg.apps.members)}`] } : undefined;
     if (spec.kind === "app" && spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
     // A generation that will not stop never runs beside the next (an app's would share its volumes). The serving generation
     // (the newest with a container running) is stopped, not removed: it stays restorable (`restore`) until the next start,
@@ -597,7 +599,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
     const noAddress = (e: unknown) => new Problem(503, "busy", e instanceof Error ? e.message : String(e));
     const claim = spec.kind === "app"
       ? (held ?? (await claimAddresses(appNetwork(id), count, { last, reserved: prevMain ? [prevMain] : [] }).catch((e: unknown) => restore(id, back, policies, noAddress(e)))))
-      : onAppNet ? await claimAddresses(appNetwork(onAppNet), 1, { reserved: [...(await addressesOf(await rt.list(onAppNet), appNetwork(onAppNet), true)).values()] }).catch((e: unknown) => {
+      : onAppNet && rt.networks !== false ? await claimAddresses(appNetwork(onAppNet), 1, { reserved: [...(await addressesOf(await rt.list(onAppNet), appNetwork(onAppNet), true)).values()] }).catch((e: unknown) => {
           throw noAddress(e);
         })
       : undefined;
@@ -632,7 +634,13 @@ export function controlServer(cfg: Config, rt: Runtime) {
         await ready(spec.needs);
         await run(launchInputs(id, gen, spec, { ...base, hosts, blankLabels: app.blank.get(spec.image) ?? [], imageVolumes: app.volumes.get(spec.image) ?? [], ip: mainIp, labels: { [EXTRA.order]: String(order++) } }));
         for (const [i, x] of services.entries()) if (x.late) await one(x, i);
-      } else await run(launchInputs(id, gen, spec, { ...base, ...(app ? { hosts: app.hosts } : {}), ...(claim ? { ip: claim.ips[0] ?? "" } : {}) }));
+      } else {
+        const i = launchInputs(id, gen, spec, { ...base, ...(app ? { hosts: app.hosts } : {}), ...(claim ? { ip: claim.ips[0] ?? "" } : {}) });
+        if (spec.kind === "build" && rt.builds) {
+          made.push(i.name);
+          await rt.builds.start(id, gen, { context: inDir(cfg.state, id), tag: spec.tag, timeoutMs: spec.timeoutMs, ...(spec.base ? { base: spec.base } : {}) });
+        } else await run(i);
+      }
     } catch (e) {
       for (const n of made) await rt.remove(n).catch(() => undefined);
       await restore(id, back, policies, e instanceof Refused ? new Problem(400, "refused", e.message) : e);
@@ -713,6 +721,16 @@ export function controlServer(cfg: Config, rt: Runtime) {
     return appStatus(out);
   }
 
+  // A hosted runtime's restore: the same checks, its own workloads.
+  async function restoreHosted(apps: NonNullable<Runtime["apps"]>, id: string, gen: number, from: number) {
+    const now = latest(await rt.list(id));
+    if (now && now.gen !== from && now.gen !== gen) throw new Problem(409, "stale_gen", `app run ${id} runs generation ${now.gen}, not ${from}`);
+    await apps.restore(id, gen, from);
+    const out = latest(await rt.list(id));
+    if (!out) throw new Problem(500, "restore_failed", "the app's workload is gone");
+    return apps.status(out);
+  }
+
   // A service a later one waits on: healthy (its healthcheck) or finished well, within a bound, else the start fails.
   // Never past the caller's own wait for the start (its window and the cutover after it), so a start it gave up on never cuts over.
   const waitEnd = (startBy: number | undefined) => Math.min(Date.now() + WAIT_MS, (startBy ?? Infinity) + 30_000);
@@ -776,11 +794,13 @@ export function controlServer(cfg: Config, rt: Runtime) {
   async function launchRunner(id: string, gen: number, spec: RunnerSpec, have: Box[]) {
     const image = cfg.ciRunnerImage;
     if (!image) throw new Problem(409, "no_runner_image", "this release has no CI runner image");
-    if (!cfg.ciFirewall || !existsSync(cfg.ciFirewall) || !(await ciNetworkReady())) throw new Problem(503, "busy", "the CI network or its firewall rule is not in place (the updater makes both)");
-    await ensureImage(image, RUN_MS, (e) => new Problem(503, "busy", `pulling ${image}: ${e.slice(0, 300)}`));
+    const hosted = rt.runners;
+    if (!hosted && (!cfg.ciFirewall || !existsSync(cfg.ciFirewall) || !(await ciNetworkReady()))) throw new Problem(503, "busy", "the CI network or its firewall rule is not in place (the updater makes both)");
+    if (!hosted) await ensureImage(image, RUN_MS, (e) => new Problem(503, "busy", `pulling ${image}: ${e.slice(0, 300)}`));
     for (const b of have) await rmBox(b.name);
     try {
-      await startRunner({ state: cfg.state, id, gen, spec, image, timeoutMs: RUN_MS, firewall: () => Boolean(cfg.ciFirewall && existsSync(cfg.ciFirewall)) });
+      if (hosted) await hosted.start(id, gen, spec, image);
+      else await startRunner({ state: cfg.state, id, gen, spec, image, timeoutMs: RUN_MS, firewall: () => Boolean(cfg.ciFirewall && existsSync(cfg.ciFirewall)) });
     } catch (e) {
       throw new Problem(500, "docker_run_failed", e instanceof Error ? e.message : String(e));
     }
@@ -931,7 +951,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
   // inspected now, so it can't land elsewhere if the app's IP changed hands. Redirects are not followed; the body is capped.
   async function appRequest(id: string, gen: number, r: AppRequest, deadlineAt: number, gone: AbortSignal): Promise<AppResponse> {
     const run = latest(await rt.list(id));
-    const at = run?.kind === "app" && run.gen === gen ? await appAddress(run) : undefined;
+    const at = run?.kind === "app" && run.gen === gen ? await (rt.apps ? rt.apps.address(run) : appAddress(run)) : undefined;
     if (!at) throw new Problem(409, "not_running", `app run ${id} is not running generation ${gen}`);
     const base = `http://${at.address}`;
     const url = new URL(base + r.path);
@@ -1041,6 +1061,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
     const now = await builds.status(app, id);
     if (now.state === "building" || now.state === "ready") return req.resume(), now;
     if (Number(req.headers["content-length"] ?? 0) > CONTEXT_MAX) throw new Problem(413, "too_large");
+    if (await builds.held?.()) throw new Problem(503, "busy", "the instance is held (paused, upgrading or offboarded): builds start once it resumes");
     const at = builds.dir(id), tar = join(at, "context.tar"), ctx = builds.context(id);
     rmSync(at, { recursive: true, force: true });
     mkdirSync(ctx, { recursive: true });
@@ -1088,8 +1109,9 @@ export function controlServer(cfg: Config, rt: Runtime) {
     } else if (b.state === "exited" && b.kind === "job") {
       record = JobResult.parse({ exitCode: b.exitCode, timedOut: b.deadline !== null && b.finishedAt !== null && Date.parse(b.finishedAt) > b.deadline, log: await logs(b.name) });
     } else if (b.state === "exited" && b.kind === "build") {
-      const built = await serial(b.id, () => loadBuild(cfg.state, b));
-      record = BuildResult.parse({ exitCode: b.exitCode, tag: built.tag, log: `${built.why ? `${built.why}\n` : ""}${await logs(b.name)}` });
+      // A hosted build's tag is the image its build service pushed.
+      const built = rt.builds ? { tag: b.exitCode === 0 ? b.tag : null } : await serial(b.id, () => loadBuild(cfg.state, b));
+      record = BuildResult.parse({ exitCode: b.exitCode, tag: built.tag, log: `${"why" in built && built.why ? `${built.why}\n` : ""}${await logs(b.name)}` });
     }
     return { result: record, checkpoint: checkpoint(out) };
   }
@@ -1268,19 +1290,20 @@ export function controlServer(cfg: Config, rt: Runtime) {
         200,
         await serial(id, async () => {
           const run = latest(await rt.list(id));
-          if (idle && run?.kind === "runner" && run.state === "running" && (await runnerBusy(run.name))) throw new Problem(409, "busy", `runner ${id} is running a job`);
+          if (idle && run?.kind === "runner" && run.state === "running" && (await (rt.runners ? rt.runners.busy(run.name) : runnerBusy(run.name)))) throw new Problem(409, "busy", `runner ${id} is running a job`);
           return stop(id, gen, mode);
         }),
       );
     }
     if (m === "POST" && sub === "restore") {
       const a = z.strictObject({ gen: z.number().int().positive(), from: z.number().int().positive() }).parse(JSON.parse((await body(req, JSON_MAX)).toString("utf8")));
-      return json(res, 200, await serial(id, () => restoreApp(id, a.gen, a.from)));
+      return json(res, 200, await serial(id, () => (rt.apps ? restoreHosted(rt.apps, id, a.gen, a.from) : restoreApp(id, a.gen, a.from))));
     }
     if (m === "POST" && sub === "exec") {
       const a = AppExec.parse(JSON.parse((await body(req, JSON_MAX)).toString("utf8")));
       const run = latest(await rt.list(id));
       if (!run || run.kind !== "app" || run.state !== "running" || run.gen !== a.gen) throw new Problem(409, "not_running", `app run ${id} is not running generation ${a.gen}`);
+      if (rt.apps) return json(res, 200, await rt.apps.run(run, a.script, a.timeoutMs));
       // Argv only, no shell. `timeout` runs inside the container and kills the script's whole process group at the deadline
       // (killing the docker CLI alone leaves the script running); npm's cache goes to /tmp (an app's rootfs is read-only).
       const r = await docker(["exec", "-e", "npm_config_cache=/tmp/.npm", "-e", "npm_config_update_notifier=false", run.name, "timeout", "-k", "10", String(Math.ceil(a.timeoutMs / 1000)), "npm", "run", a.script], { timeoutMs: a.timeoutMs + 20_000, max: 16 * 1024 });
@@ -1326,7 +1349,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
         const tail = z.coerce.number().int().min(1).max(1000).catch(400).parse(url.searchParams.get("tail") ?? "400");
         const since = z.coerce.number().int().min(1).max(86_400).optional().catch(undefined).parse(url.searchParams.get("since") ?? undefined);
         const service = url.searchParams.get("service");
-        if (b.kind !== "app") return json(res, 200, { log: await logs(b.name, tail, since) });
+        if (b.kind !== "app" || rt.apps) return json(res, 200, { log: await logs(b.name, tail, since) });
         // An app's main service, one of its others by name, or (none named) each in turn, as `docker compose logs` gave them.
         const all = (await rt.list(id)).filter((x) => x.gen === b.gen && x.service !== null);
         const names = (await docker(["inspect", "-f", `{{index .Config.Labels "${EXTRA.services}"}}`, b.name])).stdout.trim().split(",").filter(Boolean);
@@ -1339,7 +1362,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
         return json(res, 200, { log: parts.join("\n") });
       }
       if (b.kind !== "app") throw new Problem(404, "not_found");
-      return json(res, 200, await appStatus(b));
+      return json(res, 200, await (rt.apps ? rt.apps.status(b) : appStatus(b)));
     }
     const rel = sub.slice(6);
     const asked = url.searchParams.get("max");
@@ -1413,6 +1436,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
     if (mode === "purge" && (await rt.list(id)).length === 0) {
       // A purged app (a preview torn down) takes the images built for it (legacy `compose down --rmi local`).
       if (id.startsWith("app-")) await builds.prune(id.slice("app-".length), []);
+      if (rt.apps && id.startsWith("app-")) await rt.apps.purge(id);
       if (rt.networks !== false) {
         await removeAppNetwork(appNetwork(id));
         await removeCanaryNetwork(id);

@@ -1,5 +1,5 @@
 // Boxes as pods: placement on the host's node under gVisor, only the binds' subPaths of the data claim, no token or secret volume,
-// the owner and generation labels, interactive exec, Pending past its deadline failing as recoverable, and the kinds not here yet.
+// the owner and generation labels, interactive exec, Pending past its deadline failing as recoverable, and the kinds not started as plain pods.
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -69,10 +69,10 @@ describe("kubeRuntime", () => {
     await expect(rt.start(session())).rejects.toThrow("the instance is held");
   });
 
-  test("a bind outside the data claim is refused, as are the kinds not on this host yet", async () => {
+  test("a bind outside the data claim is refused, as are the kinds the host runs its own way (apps, builds, runners)", async () => {
     const rt = kubeRuntime(fakeApi(), { placement: placement(), registry: "", dataRoot: root });
     await expect(rt.start(session({ binds: [{ source: "/etc", target: "/x", readOnly: true }] }))).rejects.toThrow("outside the install's data");
-    for (const kind of ["build", "app", "runner"]) await expect(rt.start(session({ labels: { "aidenhq.kind": kind } }))).rejects.toThrow("not on this host yet");
+    for (const kind of ["build", "app", "runner"]) await expect(rt.start(session({ labels: { "aidenhq.kind": kind } }))).rejects.toThrow("is not started as a pod");
   });
 
   test("run-scoped credentials become the pod's own Secret, gone with the pod", async () => {

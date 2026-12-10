@@ -6,6 +6,8 @@
 //   network pool is refused here, and /apps/v1/* never passes, so no app reaches another app or the kernel through it.
 // - the app door (:3131, reached only from an app network): /apps/v1/* to the kernel with the app's own Authorization and the
 //   gate secret, and nothing else. The kernel's app caller route checks the app's token (core/src/modhost/apps.ts).
+// On Kubernetes (`GATE_POOL=policy`) the chart's NetworkPolicies tell the callers apart (the Gateway on 3130, app pods on 3131, the
+// canary's browser on 3132) and an app answers at its generation's Service name (`app--…:port`).
 // App sessions (<app>.app-session.internal, relayed by the kernel for the owner's own Claude, or for a box's read-only session)
 // carry X-AidenHQ-App-Session, which the kernel checks for that app; a box's session reads only, as the identity the kernel signed. Every inbound identity header and auth cookie is stripped before an app sees anything.
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -42,28 +44,39 @@ const LIVE = "/.aidenhq/live";
 const DOOR_ASK = "/.aidenhq/door-ask";
 const OPAQUE_SHAPE = /^[A-Za-z0-9._~+/=-]{16,1024}$/;
 
-export type Pool = { a: number; b: number };
-/** LAUNCHER_APP_POOL's `a.b.0.0/16`: the launcher gives every app network a /28 from it. */
+/** The app pool (`a.b.0.0/16`), or `policy` on Kubernetes: there NetworkPolicies decide which pods reach each door, and apps
+ * answer at their Service names. */
+export type Pool = { a: number; b: number } | "policy";
+/** LAUNCHER_APP_POOL's `a.b.0.0/16`: the launcher gives every app network a /28 from it. `policy`: the Kubernetes host's gate. */
 export function parsePool(v: string): Pool {
+  if (v === "policy") return "policy";
   const m = /^(\d{1,3})\.(\d{1,3})\.0\.0\/16$/.exec(v);
   if (!m || Number(m[1]) > 255 || Number(m[2]) > 255) throw new Error(`"${v}" is not an a.b.0.0/16 pool`);
   return { a: Number(m[1]), b: Number(m[2]) };
 }
 const inPool = (ip: string, p: Pool) => {
+  if (p === "policy") return false;
   const v = ip.replace(/^::ffff:/, "");
   return isIPv4(v) && v.startsWith(`${p.a}.${p.b}.`);
 };
 /** The canary range: the top /20 of the app pool (`a.b.240.0/20`), the launcher's per-run canary networks, never an app's. */
 export const inCanary = (ip: string, p: Pool) => {
+  if (p === "policy") return false;
   const v = ip.replace(/^::ffff:/, "");
   return isIPv4(v) && v.startsWith(`${p.a}.${p.b}.`) && Number(v.split(".")[2]) >= 240;
 };
 /** An app's address (`ip:port`) only when it lies inside the pool: the gate is never pointed at the host or a core service. */
 // The module door's service: its derived name on a module's network (`aidenhq-<module>-<service>-<hash>`), which the gate joins.
 const SERVICE_ADDRESS = /^(aidenhq-[a-z0-9_-]{1,60}):(\d{1,5})$/;
+// An app generation's Service on Kubernetes (core/src/kube/apps.ts): a prefix no core or module service takes.
+const APP_SERVICE = /^(app--[a-z0-9-]{1,58}):(\d{1,5})$/;
 export function target(address: string | null, p: Pool, o: { service?: boolean } = {}): { host: string; port: number } | undefined {
   const svc = o.service && address ? SERVICE_ADDRESS.exec(address) : null;
   if (svc?.[1]) return Number(svc[2]) >= 1 && Number(svc[2]) <= 65535 ? { host: svc[1], port: Number(svc[2]) } : undefined;
+  if (p === "policy") {
+    const a = address ? APP_SERVICE.exec(address) : null;
+    return a?.[1] && Number(a[2]) >= 1 && Number(a[2]) <= 65535 ? { host: a[1], port: Number(a[2]) } : undefined;
+  }
   const m = address ? /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(address) : null;
   if (!m?.[1] || !inPool(m[1], p)) return undefined;
   const port = Number(m[2]);
@@ -528,7 +541,8 @@ export function createAppDoor(d: { kernel: string; secret: () => string; pool: P
   const server = createServer((req, res) => {
     const path = String(req.url ?? "").split("?")[0] ?? "";
     // The canary range (test-door.ts) is the canary browser's, never an app's: it reaches the test door alone.
-    if (!inPool(peerOf(req), d.pool) || inCanary(peerOf(req), d.pool)) return void res.writeHead(403, { "content-type": "text/plain" }).end("forbidden: the app door is for apps\n");
+    // With `policy`, the NetworkPolicy admits only app pods to this door.
+    if (d.pool !== "policy" && (!inPool(peerOf(req), d.pool) || inCanary(peerOf(req), d.pool))) return void res.writeHead(403, { "content-type": "text/plain" }).end("forbidden: the app door is for apps\n");
     if (!path.startsWith("/apps/v1/") || ENCODED.test(path) || path.includes("/../") || path.endsWith("/..")) return void res.writeHead(404, { "content-type": "text/plain" }).end("not found\n");
     const h: OutgoingHttpHeaders = { host: k.host, [GATE_HEADER]: d.secret() };
     for (const name of ["authorization", "content-type", "content-length", "accept"]) {

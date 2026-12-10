@@ -10,7 +10,7 @@ import { Hint, LAUNCHER_HEADER } from "../../launcher/protocol.ts";
 import type { Runtime } from "../../launcher/runtime.ts";
 import { BOX_PORT, DATA_ROOT, KERNEL_PORT, LAUNCHER_PORT } from "./names.ts";
 
-export function startLauncher(o: { rt: (stopGraceS: number) => Runtime; keyFile: string; claudeImage?: string; dataRoot?: string }): { stop(): void } {
+export function startLauncher(o: { rt: (stopGraceS: number) => Runtime; keyFile: string; claudeImage?: string; ciRunnerImage?: string; dataRoot?: string }): { stop(): void } {
   const state = join(o.dataRoot ?? DATA_ROOT, "launcher");
   mkdirSync(state, { recursive: true });
   const cfg = loadConfig({
@@ -22,6 +22,8 @@ export function startLauncher(o: { rt: (stopGraceS: number) => Runtime; keyFile:
     KERNEL_URL: `http://kernel:${KERNEL_PORT}`,
     SANDBOX_RUNTIME: "runsc",
     ...(o.claudeImage ? { LAUNCHER_CLAUDE_IMAGE: o.claudeImage } : {}),
+    // The release's CI runner image: runner pods run it.
+    ...(o.ciRunnerImage ? { LAUNCHER_CI_RUNNER_IMAGE: o.ciRunnerImage } : {}),
   });
   const rt = o.rt(cfg.stopGraceS);
   const control = controlServer(cfg, rt);
