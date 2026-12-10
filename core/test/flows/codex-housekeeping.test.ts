@@ -188,6 +188,26 @@ test("under disk pressure a recent orphan goes without the age wait", async () =
   expect([...launcher.gone]).toEqual(["ws-eeeeeeeeeeee"]);
 });
 
+test("an open task keeps the volume of an agent it ran as before a reassignment", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const was: AgentId = await x.agent("eng");
+  const next: AgentId = await x.agent("staff");
+  const task: TaskId = await x.task(was, { title: "reassigned" });
+  const volume = agentVolume(x.ws, was, task);
+  await x.db.owner.tx(async (t) => {
+    await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, 'wi-reassigned', $2, $3, 0, 1, 'wi-reassigned', 'open')", [x.ws, was, task]);
+    await t.query(
+      "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, gen) values ($1, 'sbx-reassigned', 'session', 'wi-reassigned', $2, $3, 'collected', '{}', now() - interval '2 days', now() - interval '2 days', now() - interval '2 days', 1)",
+      [x.ws, was, task],
+    );
+    await t.query("update core.tasks set assignee_agent_id = $3, updated_at = now() where workspace_id = $1 and id = $2", [x.ws, task, next]);
+  });
+  launcher.inventory.push({ name: volume, createdAt: new Date(Date.now() - 2 * DAY).toISOString() });
+  await reclaimVolumes(x.core.store, launcherClient({ url: launcher.url, key: () => "k" }), new Date());
+  expect([...launcher.gone]).toEqual([]);
+});
+
 test("a closed task's volume is trimmed once, after its boxes are done, and again after a reopen and a second closing", async () => {
   const launcher = stubLauncher();
   const x = await setup(launcher);

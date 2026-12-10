@@ -616,17 +616,33 @@ const LIVE = "('launching', 'running', 'stopping')";
 const WORKSPACE_VOLUME = /^ws-[0-9a-f]{12}$/;
 type VolumeTask = { workspace_id: string; id: string; status: string; updated_at: Date };
 // The tasks whose computed volume each `ws-<12 hex>` name could be, over the agents a task runs as: its assignee, and (for a
-// standing chat) its chat agent. A task's status and last change let an open task keep its volume, and a just-closed one keep
-// it through its closed day; the row is locked under the volume's lock, as the rowed path locks it.
-const taskVolumes = async (db: Pick<Tx, "query">): Promise<Map<string, VolumeTask[]>> => {
+// standing chat) its chat agent, and every agent it ran as before a reassignment (its sandbox rows). A task's status and last
+// change let an open task keep its volume, and a just-closed one keep it through its closed day; the row is locked under the
+// volume's lock, as the rowed path locks it.
+const taskVolumes = async (db: Pick<Tx, "query">, since: Date): Promise<Map<string, VolumeTask[]>> => {
   const { rows } = await db.query("select workspace_id, id, status, updated_at, assignee_agent_id, chat_agent from core.tasks");
+  const tasks = new Map<string, VolumeTask>();
   const volumes = new Map<string, VolumeTask[]>();
+  const add = (agent: string, task: VolumeTask) => {
+    const name = agentVolume(task.workspace_id, agent, task.id), list = volumes.get(name) ?? [];
+    if (!list.some((t) => t.workspace_id === task.workspace_id && t.id === task.id)) list.push(task);
+    volumes.set(name, list);
+  };
   for (const r of rows) {
     const task = { workspace_id: z.string().parse(r.workspace_id), id: z.string().parse(r.id), status: z.string().parse(r.status), updated_at: z.date().parse(r.updated_at) };
-    for (const agent of new Set([r.assignee_agent_id, r.chat_agent].filter((a): a is string => typeof a === "string"))) {
-      const name = agentVolume(task.workspace_id, agent, task.id);
-      volumes.set(name, [...(volumes.get(name) ?? []), task]);
-    }
+    tasks.set(`${task.workspace_id}:${task.id}`, task);
+    for (const agent of new Set([r.assignee_agent_id, r.chat_agent].filter((a): a is string => typeof a === "string"))) add(agent, task);
+  }
+  // An open task's earlier engineer keeps its volume after a reassignment, and a task closed inside the closed day keeps the
+  // volumes its runs used; a sandbox row names the agent a run was.
+  const ran = await db.query(
+    `select distinct s.workspace_id, s.task_id, s.agent_id from core.sandboxes s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id
+     where s.task_id is not null and s.agent_id is not null and (t.status not in ('done', 'cancelled') or t.updated_at >= $1)`,
+    [since],
+  );
+  for (const r of ran.rows) {
+    const task = tasks.get(`${z.string().parse(r.workspace_id)}:${z.string().parse(r.task_id)}`);
+    if (task) add(z.string().parse(r.agent_id), task);
   }
   return volumes;
 };
@@ -680,7 +696,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
   try {
     const volumes = await launcher.volumes();
     const named = new Set((await store.pool.query("select distinct volume from core.sandboxes where volume is not null")).rows.map((r) => z.string().parse(r.volume)));
-    owners = await taskVolumes(store.pool);
+    owners = await taskVolumes(store.pool, cutoff(VOLUME_CLOSED_DAYS));
     listed = true;
     for (const v of volumes) {
       if (!WORKSPACE_VOLUME.test(v.name)) continue;
