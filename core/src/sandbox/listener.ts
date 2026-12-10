@@ -160,7 +160,9 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       // An agent run waits out a provider pause (its plan limit, a lost sign-in): its box's run state says so, for this generation.
       const box = { ws: s.c.ws, id: s.c.sandbox, gen: s.c.gen };
       const paused = s.spec.mode === "agent" ? (p: Pause) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('paused', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify(p)]))) : undefined;
-      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, token: bearer(req) ?? "", web, provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), ...(paused ? { paused } : {}) }, { ...d.gateway, store });
+      // How the provider's answer ended a call for good, kept in the box's run state for the run's recovery (an agent run's own).
+      const failed = s.spec.mode === "agent" ? (kind: string, message: string) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('provider', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify({ kind, message: message.slice(0, 300) })]))) : undefined;
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, token: bearer(req) ?? "", web, provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), ...(paused ? { paused } : {}), ...(failed ? { failed } : {}) }, { ...d.gateway, store });
     }),
   }));
 

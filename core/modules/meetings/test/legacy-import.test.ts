@@ -72,7 +72,7 @@ function legacy() {
 
 const run = (x: HostWorld, root: string) => legacyInvoke(x, "meetings", root, [MEETINGS_DB], { tasks: { "legacy-issue-1": "42" }, agents: {} });
 const state = async (x: HostWorld) =>
-  (await store(x, "select (select count(*)::int from mod_meetings.sources) s, (select count(*)::int from mod_meetings.decisions) d, (select count(*)::int from mod_meetings.meetings) m, (select count(*)::int from mod_meetings.meeting_sources) l, (select count(*)::int from mod_meetings.publications) p, (select count(*)::int from mod_meetings.actions_filed) a"))[0];
+  (await store(x, "select (select count(*)::int from mod_meetings.sources) s, (select count(*)::int from mod_meetings.decisions) d, (select count(*)::int from mod_meetings.meetings) m, (select count(*)::int from mod_meetings.meeting_sources) l, (select count(*)::int from mod_meetings.publications) p"))[0];
 
 test("legacy state imports and re-imports idempotently", async () => {
   h = await fresh();
@@ -80,17 +80,16 @@ test("legacy state imports and re-imports idempotently", async () => {
   const first = await run(h, mini.root);
   expect(first).toMatchObject({ ok: true, value: { counts: { sources: { carried: 3 }, match_decisions: { carried: 2 }, meetings: { carried: 2 }, meeting_sources: { carried: 2 }, external_tasks: { carried: 1 } } } });
   const after = await state(h);
-  expect(after).toEqual({ s: 3, d: 2, m: 2, l: 2, p: 1, a: 1 });
+  expect(after).toEqual({ s: 3, d: 2, m: 2, l: 2, p: 1 });
   const value = (first as { value: { cursors?: unknown[]; obligations: { state: string }[]; dropped: { table: string }[] } }).value;
   // Sources still owed, and the open review task; the published one, the resolved task and the local transcript are not.
   expect(value.obligations.map((o) => o.state).sort()).toEqual(["external_task.meeting_review.open", "source.needs_review", "source.obsidian_write_pending"]);
   expect(value.dropped.map((d) => d.table)).toContain("sources");
-  // The published note is stored whole, with its action filed once under the new task; the unpublished meeting has none.
+  // The published note is stored whole, ; the unpublished meeting has none.
   const [m1, m2] = await store(h, "select id, note, published_at is not null as published, pub_rev is not null as pub from mod_meetings.meetings order by id");
   expect(m1).toMatchObject({ id: "evt-1", published: true, pub: true });
   expect(String(m1?.note)).toContain("Send the budget to finance");
   expect(m2).toMatchObject({ id: "evt-2", published: false, note: null });
-  expect(await store(h, "select task, key from mod_meetings.actions_filed")).toEqual([{ task: "42", key: "a".repeat(12) }]);
   expect((await store(h, "select status from mod_meetings.sources order by id")).map((r) => r.status)).toEqual(["processed", "matched", "needs_review"]);
   await run(h, mini.root);
   expect(await state(h)).toEqual(after);
@@ -136,10 +135,7 @@ test("a task completed before the cutover with only a marker still counts as a f
   const KEY = "b".repeat(12);
   const result = await legacyInvoke(h, "meetings", mini.root, [MEETINGS_DB], { tasks: { "legacy-issue-1": "42" }, markers: { [`meeting:evt-1:${KEY}`]: "17", [`meeting:evt-unknown:${KEY}`]: "18", "source:other": "19" } });
   expect(result).toMatchObject({ ok: true, value: { counts: { action_markers: { read: 2, carried: 1, skipped: { "a meeting not carried": 1 } } } } });
-  expect(await store(h, "select meeting_id, key, task from mod_meetings.actions_filed order by key")).toEqual([
-    { meeting_id: "evt-1", key: "a".repeat(12), task: "42" },
-    { meeting_id: "evt-1", key: KEY, task: "17" },
-  ]);
+  // The imported tasks' markers are the core's filing keys: Meetings keeps no table of its own for them.
 });
 
 test("a revision already published keeps no draft, so a re-render keeps the published extraction", async () => {

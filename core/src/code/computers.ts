@@ -32,6 +32,9 @@ export type SandboxOpts = {
   // Who owns a branch's open PRs (3b's code host and Ship); absent, any open PR refuses the push.
   facts?: PublishFacts;
   price: GatewayDeps["price"];
+  // A provider's account id and what the install learned about its models: the gateway's availability memory is scoped to both.
+  account?: GatewayDeps["account"];
+  memory?: GatewayDeps["memory"];
   resolve?: GatewayDeps["resolve"];
   openrouterKey(): string | undefined;
   // The values the install's vault holds, masked out of a run log before a model reads it (run_log); absent, token shapes only.
@@ -138,6 +141,8 @@ export function computersOpts(env: Env, o: { vault: Vault; models: Models; dataD
     // The publish rules' facts (a pushed branch is judged against them): the owner's settings, read live; an install that names
     // none has no instance or product repo to protect, and no platform role.
     publish: { instanceRepo: o.instanceRepo, productRepo: o.productRepo, platform: () => false, securityPrs: () => undefined },
+    account: (provider) => o.models.account(provider),
+    memory: o.models.memory,
     // A review combo may name a role (`role:checker`): the box asks the gateway for it, and its allowlist holds the id it resolves to.
     resolve: roleModel(o.models),
     openrouterKey: () => o.vault.get("openrouter_key"),
