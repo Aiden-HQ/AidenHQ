@@ -8,12 +8,13 @@ import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
 import { until } from "../until.ts";
 import { boardPart } from "../../src/board/index.ts";
+import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-type Opts = { cursor?: "time" | "token"; historyDays?: number; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl>; origin?: string };
+type Opts = { cursor?: "time" | "token"; historyDays?: number; overlapMs?: number; pageSize?: number; scopes?: ScopeDecl[]; bulk?: boolean; decl?: Partial<SourceDecl>; origin?: string; review?: ReviewHook };
 async function setup(o: Opts = {}) {
   const ref: { w?: World } = {};
   const now = () => new Date(Date.now() + (ref.w?.clock.offsetMs ?? 0));
@@ -30,6 +31,7 @@ async function setup(o: Opts = {}) {
     },
     sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: [...needs.features], appSources: needs.appSources }) },
     ...(o.origin ? { parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
+    ...(o.review ? { review: o.review } : {}),
   });
   ref.w = w;
   await w.db.owner.tx(async (tx) => {
@@ -1013,4 +1015,81 @@ test("a reconcile overlapping a pass's scope write never deadlocks", () =>
     });
     expect(await reconciled).toBeUndefined();
     expect(Number((await s.scope()).fails)).toBeGreaterThan(0);
+  }), 30_000);
+
+test("source_replay is a reviewed destructive core write that re-reads from a chosen time and keeps the live position", () => {
+  const seen: unknown[] = [];
+  return run({ historyDays: 7, overlapMs: 10 * MIN, pageSize: 3, review: async (r) => (seen.push(r.write.args), { decision: "approve" as const, reason: "checked" }) }, async (s) => {
+    await s.connect();
+    await s.idle();
+    const before = await s.scope();
+    const t0 = new Date(before.live_since).getTime();
+    const from = new Date(t0 - 3 * DAY).toISOString();
+    // Below the cursor the first history walk covered, so only a replay can read it.
+    s.vendor.add("c1", "missed", t0 - 2 * DAY);
+    await s.w.q("update core.source_scopes set module_state = '{\"kept\":true}'::jsonb where workspace_id = $1 and source = 'test' and account = 'acct' and scope = 'c1'", [s.w.ws]);
+
+    const steward = await s.w.agent("steward", true);
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'source_replay') on conflict do nothing", [s.w.ws, steward]);
+    const results: ToolResult[] = [];
+    s.w.bodies.set(steward, async (ctx) => {
+      results.push(await ctx.tool("replay", { connection: "core", tool: "source_replay", args: { source: "test", account: "acct", scope: "c1", from, reason: "backfill the missing day" } }));
+      return {};
+    });
+    const task = await s.w.task(steward, { title: "Backfill the source scope" });
+    await until("the replay result", async () => results.length > 0);
+    await s.w.settled(task);
+    expect(results[0]).toMatchObject({ kind: "ok" });
+
+    const after = await s.scope();
+    expect(after.state).toBe("history");
+    expect(after.resync.from).toBe(from);
+    expect(after.live).toEqual(before.live);
+    expect(after.live_since).toEqual(before.live_since);
+    expect(after.module_state).toEqual({ kept: true });
+    expect(after.live_run).toBeNull();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ source: "test", account: "acct", scope: "c1", reason: "backfill the missing day", bound: { from, to: expect.any(String) } });
+    expect((await s.w.q("select access, review, needs_owner from core.tools where connection = 'core' and tool = 'source_replay'"))[0]).toEqual({ access: "destructive", review: "ai", needs_owner: false });
+
+    await s.api.due();
+    await until("the replay walk ends", async () => {
+      const sc = await s.scope();
+      return sc.state === "live" && sc.live_run === null && sc.resync === null && sc;
+    });
+    const rows = await s.w.q("select baseline from src_test.message where ts = 'missed'");
+    expect(rows).toEqual([{ baseline: true }]);
+    expect(await s.events()).toEqual([]);
+
+    // A second replay of the same range re-reads the same rows: no duplicate and no news.
+    const count = Number((await s.w.q("select count(*) as n from src_test.message"))[0].n);
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
+    await s.api.due();
+    await until("the second replay walk ends", async () => {
+      const sc = await s.scope();
+      return sc.state === "live" && sc.live_run === null && sc.resync === null && sc;
+    });
+    expect(Number((await s.w.q("select count(*) as n from src_test.message"))[0].n)).toBe(count);
+    expect(await s.events()).toEqual([]);
+  });
+}, 30_000);
+
+test("source_replay clamps to the retained start: live_since - history_days, never now - history_days", () =>
+  run({ historyDays: 7 }, async (s) => {
+    await s.connect();
+    await s.idle();
+    const sc = await s.scope();
+    const floor = new Date(new Date(sc.live_since).getTime() - 7 * DAY).toISOString();
+    const tooOld = new Date(new Date(sc.live_since).getTime() - 30 * DAY).toISOString();
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", tooOld)).toMatchObject({ from: floor });
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", "start")).toMatchObject({ from: floor });
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", undefined)).toMatchObject({ from: floor });
+  }), 30_000);
+
+test("source_replay refuses superseded while a pass holds the scope", () =>
+  run({}, async (s) => {
+    await s.connect();
+    await s.idle();
+    await s.w.q("update core.source_scopes set live_run = 'held' where workspace_id = $1 and source = 'test' and account = 'acct' and scope = 'c1'", [s.w.ws]);
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", "start")).toMatchObject({ code: "superseded" });
   }), 30_000);
