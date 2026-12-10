@@ -117,6 +117,8 @@ const ModuleSub = z.object({
   tries: z.number(),
 });
 const BATCH = 100;
+// How many pages a held routine reads to tell whether the window floor passed anything it would have read.
+const MISSED_PAGES = 5;
 // The kernel events a subscriber may read: the task lifecycle, with its public body, and a check run's end (its id and
 // verdict only: its record is read through `checks.result`, by the module that started it), and a host service that stopped
 // (`host.alert`: its text and severity, which monitoring files for the fleet's operator), and a release that settled healthy
@@ -273,18 +275,17 @@ const withinWindow = async (tx: Tx, ws: WorkspaceId, from: bigint, through: bigi
   return from > floor ? from : floor < through ? floor : through;
 };
 
-// A held routine keeps its checkpoint while the replay window covers it. What the floor passes is recorded with the move
-// when it held anything the routine would have read (`missed`): one open window_expired row, extended while the floor
-// keeps passing the same held checkpoint.
+// A held routine keeps its checkpoint while the replay window covers it. What the floor passes is recorded with the move:
+// one open window_expired row for the hold, extended while the floor keeps passing its checkpoint, and opened only when the
+// passed range held something the routine would have read (`missed`).
 async function holdWithinWindow(tx: Tx, ws: WorkspaceId, sub: string, from: bigint, through: bigint, missed: (from: bigint, to: bigint) => Promise<boolean>): Promise<void> {
   const to = await withinWindow(tx, ws, from, through);
   if (to === from) return;
-  if (!(await missed(from, to))) return void (await tx.query("update core.subscriptions set position = $3 where workspace_id = $1 and id = $2", [ws, sub, to.toString()]));
   const extended = await tx.query(
     "update core.dispositions set detail = detail || jsonb_build_object('to', $4::text) where workspace_id = $1 and subject = $2 and outcome = 'window_expired' and resolved_at is null and detail ? 'held' and detail->>'to' = $3",
     [ws, `subscription:${sub}`, from.toString(), to.toString()],
   );
-  if (!extended.rowCount) await subscriptionDisposition(tx, ws, sub, { outcome: "window_expired", why: "the routine was held (its agent off or a connection it requires not connected) longer than the replay window", position: from, detail: { from: from.toString(), to: to.toString(), held: true } });
+  if (!extended.rowCount && (await missed(from, to))) await subscriptionDisposition(tx, ws, sub, { outcome: "window_expired", why: "the routine was held (its agent off or a connection it requires not connected) longer than the replay window", position: from, detail: { from: from.toString(), to: to.toString(), held: true } });
   await tx.query("update core.subscriptions set position = $3 where workspace_id = $1 and id = $2", [ws, sub, to.toString()]);
 }
 
@@ -410,7 +411,7 @@ type Access = "read" | "off" | "ungranted";
 async function moduleAccess(tx: Tx, ws: WorkspaceId, module: string, connection: string, gate: ModuleGate): Promise<Access> {
   const reads = gate.readsOf?.(connection);
   if (reads === undefined || gate.ownerOf?.(connection) === module) return "read";
-  if (!reads.length) return "off";
+  if (!reads.length && gate.ownerOf?.(connection) === undefined) return "off";
   const as = gate.callsOf?.(module)?.as;
   const agent = as ? await tx.query("select id, enabled from core.agents where workspace_id = $1 and key = $2 and module = $3", [ws, as, module]) : undefined;
   const row = agent?.rows[0];
@@ -426,7 +427,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   const readable = async (tx: Tx, ws: WorkspaceId, agent: AgentId, connection: string, scope: string[] | null): Promise<Access> => {
     const reads = ports.readsOf?.(connection);
     if (reads === undefined) return "read";
-    if (!reads.length) return "off";
+    if (!reads.length && ports.ownerOf?.(connection) === undefined) return "off";
     return (await grantedRead(tx, ws, agent, connection, scope, reads)) ? "read" : "ungranted";
   };
 
@@ -457,9 +458,11 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (s.held && s.paused) return void (await advance(through));
       const sources = s.sources.length ? [...s.sources, ...s.sources.map((x) => `${RELEASE}${x}`)] : undefined;
       const narrow = { ...(s.kinds.length ? { kinds: s.kinds } : {}), ...(sources ? { sources } : {}) };
-      // Whether events the routine would have read lie in (from, to]; a range retention already removed can't be told, so it counts.
+      // Whether events the routine would have read lie in (from, to]. A range retention already removed can't be told, and
+      // one too long to read in this pass is not read: both count.
       const missed = async (from: bigint, to: bigint): Promise<boolean> => {
-        for (let at = from; at < to; ) {
+        for (let at = from, pages = 0; at < to; pages++) {
+          if (pages === MISSED_PAGES) return true;
           const page = await read(tx, s.workspace_id, at, { ...narrow, limit: BATCH, through: to });
           if (page.gap) return true;
           if ((await agentInputs(w, s, page.rows)).owed.length) return true;
