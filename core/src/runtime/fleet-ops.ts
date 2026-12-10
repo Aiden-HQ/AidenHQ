@@ -7,12 +7,14 @@
 //   resume_source <source> <account>      clears that pause
 //   replay_events <subscription>          delivers a module subscription's set-aside (poisoned) events again, through the same
 //                                         `replay` the Board's Replay button calls
+//   resync_source <source> <account> <scope>  re-reads the scope's uncovered range, or rebuilds an empty one silently from its live cursor
 // A routine's or an agent's pause and resume are settings (`change_settings` / `change_authority`). A rollback is the updater's: a
 // failed update goes back to the previous release by itself, and a healthy release is never downgraded (the core is forward-only).
 import { z } from "zod";
 import { Actor, AgentId, AttemptId, TaskId, refuse, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { lockHead } from "../events/index.ts";
+import { loadScope, type SourcesDeps } from "../sources/index.ts";
 import { emit, notice, stop, type W, type WorkDeps } from "../work/index.ts";
 import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
 import { claimedWrite } from "./claimed-write.ts";
@@ -24,7 +26,7 @@ export type FleetHost = {
   services(): Promise<string[] | null>;
   restart(service: string): Promise<{ restarted: string } | { refused: string } | { unknown: string }>;
 };
-const OPS = ["stop_run", "restart_service", "pause_source", "resume_source", "replay_events"] as const;
+const OPS = ["stop_run", "restart_service", "pause_source", "resume_source", "replay_events", "resync_source"] as const;
 /** Most set-aside events one replay op delivers again (oldest first); the rest wait for the next op. */
 const REPLAY_MAX = 200;
 const DAY_MS = 24 * 60 * 60_000;
@@ -41,14 +43,15 @@ const Resume = z.strictObject({ op: z.literal("resume_source"), source: Name, ac
 // A subscription's id, or the `subscription:<id>` subject `fleet_status` `dead_events` names it by.
 const Sub = z.string().regex(/^(?:subscription:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 const Replay = z.strictObject({ op: z.literal("replay_events"), subscription: Sub, reason: Reason });
-const Args = z.discriminatedUnion("op", [Stop, Restart, Pause, Resume, Replay]);
+const Resync = z.strictObject({ op: z.literal("resync_source"), source: Name, account: Name, scope: Name, reason: Reason });
+const Args = z.discriminatedUnion("op", [Stop, Restart, Pause, Resume, Replay, Resync]);
 type Args = z.infer<typeof Args>;
 // What the reviewer read: the op's sentence, and for a stop the runs live when it was filed (a run started since is not this write's).
 const Bound = z.strictObject({ agent: AgentId, sentence: z.string(), runs: z.array(z.string()).optional(), task: TaskId.optional(), positions: z.array(z.string()).optional() });
-const Prepared = z.discriminatedUnion("op", [Stop.extend({ bound: Bound }), Restart.extend({ bound: Bound }), Pause.extend({ bound: Bound }), Resume.extend({ bound: Bound }), Replay.extend({ bound: Bound })]);
+const Prepared = z.discriminatedUnion("op", [Stop.extend({ bound: Bound }), Restart.extend({ bound: Bound }), Pause.extend({ bound: Bound }), Resume.extend({ bound: Bound }), Replay.extend({ bound: Bound }), Resync.extend({ bound: Bound })]);
 
 const DESCRIPTION =
-  "The fleet's settler: one fleet operation, filed as a write the AI reviewer reads first (the result says when it ran). `op`: stop_run (`target` a task, such as T-12 or 12: its running run stops, the task stays open), restart_service (`target` one of the modules' own services by its compose name, such as monitoring-grafana: recreated under the updater's lock), pause_source (`source` and `account` of a source account, an optional `scope` named for context only, and `expiry` an ISO 8601 instant after now and at most 24 hours after it: the whole account pauses, so none of its scopes starts a pass before it), resume_source (`source` and `account`, optionally `scope` for context only: clears the account's pause for every scope). replay_events (`subscription`, the id or the `subscription:<id>` subject of a `dead_events` row: delivers that module subscription's set-aside events again, oldest first up to 200, exactly as the Board's Replay does; use it once the fix for what failed them is live, since an event that fails again stays set aside). A routine's or an agent's pause and resume are change_settings / change_authority. A rollback is the updater's: a failed update goes back to the previous release by itself, and a healthy release is never downgraded, so a bad release is fixed forward. `reason`: one line, why.";
+  "The fleet's settler: one fleet operation, filed as a write the AI reviewer reads first (the result says when it ran). `op`: stop_run (`target` a task, such as T-12 or 12: its running run stops, the task stays open), restart_service (`target` one of the modules' own services by its compose name, such as monitoring-grafana: recreated under the updater's lock), pause_source (`source` and `account` of a source account, an optional `scope` named for context only, and `expiry` an ISO 8601 instant after now and at most 24 hours after it: the whole account pauses, so none of its scopes starts a pass before it), resume_source (`source` and `account`, optionally `scope` for context only: clears the account's pause for every scope). replay_events (`subscription`, the id or the `subscription:<id>` subject of a `dead_events` row: delivers that module subscription's set-aside events again, oldest first up to 200, exactly as the Board's Replay does; use it once the fix for what failed them is live, since an event that fails again stays set aside). resync_source (`source`, `account` and `scope` of one source scope: re-reads the range it does not cover yet when it has one, else rebuilds it silently from its live cursor, restoring bulk ingest where the source walks history; use it once the fix for what emptied or skipped the scope is live). A routine's or an agent's pause and resume are change_settings / change_authority. A rollback is the updater's: a failed update goes back to the previous release by itself, and a healthy release is never downgraded, so a bad release is fixed forward. `reason`: one line, why.";
 const SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -69,6 +72,7 @@ const SCHEMA = {
     { type: "object", properties: { op: { enum: ["pause_source"] } }, required: ["op", "source", "account", "expiry", "reason"] },
     { type: "object", properties: { op: { enum: ["resume_source"] } }, required: ["op", "source", "account", "reason"] },
     { type: "object", properties: { op: { enum: ["replay_events"] } }, required: ["op", "subscription", "reason"] },
+    { type: "object", properties: { op: { enum: ["resync_source"] } }, required: ["op", "source", "account", "scope", "reason"] },
   ],
 };
 
@@ -180,13 +184,13 @@ async function sourceCheck(tx: Tx, ws: WorkspaceId, a: { op: "pause_source"; sou
   return { sentence: `Pause ${accountName(a)} until ${endsAt.toISOString()}: the whole account pauses${reach}, so none of its scopes starts a pass before then.` };
 }
 
-export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; now: () => Date; host?: FleetHost; owe?: (tx: Tx, ws: WorkspaceId, source: string, account: string) => Promise<void>; replay?: (ws: WorkspaceId, subscription: string, position: bigint, ...rest: [by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>]) => Promise<void | Refusal> }) {
+export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; now: () => Date; host?: FleetHost; owe?: (tx: Tx, ws: WorkspaceId, source: string, account: string) => Promise<void>; sources?: () => SourcesDeps | undefined; resync?: (ws: WorkspaceId, source: string, account: string, scope: string) => Promise<void | Refusal>; replay?: (ws: WorkspaceId, subscription: string, position: bigint, ...rest: [by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>]) => Promise<void | Refusal> }) {
   const ports: Pick<ToolPorts, "prepare"> = {
     // The reviewer's card, from the live state: only the settler gets this far, and the runs a stop is bound to are the ones live now.
     async prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }) {
       if (!ref) return refuse("not_allowed", "a fleet operation is the settler's call");
       const a = Args.safeParse(c.args);
-      if (!a.success) return refuse("bad_args", `pass { op: ${OPS.join(" | ")}, reason } with target (stop_run, restart_service) or source, account and expiry for a pause: ${a.error.issues[0]?.path.join(".") ?? ""} ${a.error.issues[0]?.message ?? ""}`.trim());
+      if (!a.success) return refuse("bad_args", `pass { op: ${OPS.join(" | ")}, reason } with target (stop_run, restart_service), source, account and expiry for a pause, or source, account and scope for a resync: ${a.error.issues[0]?.path.join(".") ?? ""} ${a.error.issues[0]?.message ?? ""}`.trim());
       if (!(await d.store.tx((tx) => settlerName(tx, ref.ws, ref.agent)))) return NOT_SETTLER;
       const data = a.data;
       // The updater is asked outside the transaction: no lock waits on a socket.
@@ -209,6 +213,15 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
       if (data.op === "replay_events") {
         const live = await d.store.tx((tx) => replayCheck(tx, ref.ws, data.subscription));
         return "kind" in live ? live : { args: { ...data, subscription: live.subscription, bound: { agent: ref.agent, sentence: live.sentence, positions: live.positions } } };
+      }
+      if (data.op === "resync_source") {
+        const deps = d.sources?.();
+        if (!deps) return refuse("not_wired", "the source runner is not up yet: file it again");
+        if (!deps.source(data.source)) return refuse("unknown_source", `source ${data.source} is not loaded`);
+        const live = await d.store.tx((tx) => loadScope(tx, ref.ws, data, { lock: false }));
+        if (!live) return refuse("unknown_scope", `no scope ${data.scope} for ${data.source}/${data.account}`);
+        const sentence = `Resync source ${place(data)}: re-read its uncovered range if it has one, else rebuild it silently from its live cursor, restoring bulk ingest where the source walks history.`;
+        return { args: { ...data, bound: { agent: ref.agent, sentence } } };
       }
       const target = data.target;
       const live = await d.store.tx((tx) => stopCheck(tx, ref.ws, target));
@@ -347,6 +360,16 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
         await d.store.tx((tx) => done({ ...work, tx, ws: who.ws }, x.effectKey, { op: a.op, target: a.subscription, delivered }));
         return { outcome: "delivered", result: { text: `Replayed ${delivered} set-aside event${delivered === 1 ? "" : "s"}${refused ? `; the rest stayed set aside (${refused})` : ""}.` } };
       }
+      if (a.op === "resync_source") {
+        const who = await d.store.tx((tx) => claimant(tx, x.writeId));
+        if ("failed" in who) return { outcome: "failed", error: who.failed };
+        if (!d.resync) return { outcome: "failed", error: "not_wired: the source runner is not up yet: file it again" };
+        // The vendor calls run outside a transaction, as the Board route commits its owner check before sources.resync.
+        const r = await d.resync(who.ws, a.source, a.account, a.scope);
+        if (r) return { outcome: "failed", error: `${r.code}: ${r.why}` };
+        await d.store.tx((tx) => done({ ...work, tx, ws: who.ws }, x.effectKey, { op: a.op, target: place(a) }));
+        return { outcome: "delivered", result: { text: `Resynced ${place(a)}: its uncovered range is owed and read back, or it rebuilds silently from its live cursor.` } };
+      }
       const who = await d.store.tx((tx) => claimant(tx, x.writeId));
       if ("failed" in who) return { outcome: "failed", error: who.failed };
       if (!d.host) return { outcome: "failed", error: "not_wired: this install has no updater to restart a service with" };
@@ -362,8 +385,8 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
       const wrote = await d.store.pool.query("select args->>'op' as op from core.writes where workspace_id = $1 and effect_key = $2 and connection = 'core' and tool = $3", [x.ws, x.effectKey, FLEET_OPERATE]);
       if (!wrote.rowCount) return undefined;
       const { rowCount } = await d.store.pool.query("select 1 from events.log where workspace_id = $1 and source = 'core' and source_id = $2", [x.ws, `fleet_operate:${x.effectKey}`]);
-      // A restart or a replay may have acted before the kernel recorded it (a replay commits the handler's effects on its own).
-      return rowCount ? "delivered" : wrote.rows[0]?.op === "restart_service" || wrote.rows[0]?.op === "replay_events" ? "unknown" : "failed";
+      // A restart, a replay or a resync may have acted before the kernel recorded it (a replay commits the handler's effects on its own).
+      return rowCount ? "delivered" : wrote.rows[0]?.op === "restart_service" || wrote.rows[0]?.op === "replay_events" || wrote.rows[0]?.op === "resync_source" ? "unknown" : "failed";
     },
   };
   return { ports, executor };

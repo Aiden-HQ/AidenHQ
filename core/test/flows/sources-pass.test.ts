@@ -552,6 +552,42 @@ test("a fleet pause holds every scope of the account until its expiry; resume le
     for (const c of ["c1", "c2", "c3"]) await s.settled(c);
   }), 30_000);
 
+test("a fleet resync_source re-baselines one scope: the settler's card names it, an empty scope rebuilds with bulk ingest, and a non-settler or a scope with nothing to resync is refused", () => {
+  const cards: unknown[] = [];
+  return run(
+    {
+      historyDays: 7,
+      review: async (r) => {
+        cards.push(r.write.args);
+        return { decision: "approve" as const, reason: "checked" };
+      },
+    },
+    async (s, v) => {
+      await s.connect();
+      await s.idle("c1");
+      const steward = await stewardOf(s);
+      const other = await s.w.agent("other");
+      await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'fleet_operate')", [s.w.ws, other]);
+      const args = { op: "resync_source", source: "test", account: "acct", scope: "c1", reason: "the writer fix is live" };
+      expect(await fleetOp(s, other, args)).toMatchObject({ kind: "refused", code: "not_the_settler" });
+      expect(cards).toEqual([]);
+      // The scope holds no rows yet: its rebuild walks history and restores the bulk writes that walk needs.
+      const at = s.now().getTime() - DAY;
+      v.items.push({ id: "u-old", at, scope: "c1", seq: ++v.seq, item: { at: new Date(at).toISOString(), table: "users", row: { user_id: "u-old", handle: null } } });
+      expect(await fleetOp(s, steward, args)).toMatchObject({ kind: "ok" });
+      expect(cards).toContainEqual(expect.objectContaining({ bound: expect.objectContaining({ sentence: expect.stringContaining("test/acct (scope c1)") }) }));
+      expect((await s.scope()).state).toBe("history");
+      expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(true);
+      s.needs.bulk = true;
+      await s.api.due();
+      await until("the rebuild walk ends", async () => (await s.scope())?.state === "live" && (await s.scope()).live_run === null);
+      expect(await s.w.q("select user_id from src_test.users")).toEqual([{ user_id: "u-old" }]);
+      // The scope now holds rows and owes nothing: the same op names that as a refusal.
+      expect(await fleetOp(s, steward, { ...args, reason: "again" })).toMatchObject({ kind: "failed", error: expect.stringContaining("nothing_to_resync") });
+    },
+  );
+}, 30_000);
+
 // The claim honours the bound: with the vendor holding every read open, no more passes of the account are in flight than its
 // `max_passes`, however many of its scopes are due.
 test("after a limit the account's passes in flight stay within its bound", () =>
