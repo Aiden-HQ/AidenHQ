@@ -30,7 +30,7 @@ function mailModule(dir: string): void {
   mkdirSync(join(dir, "mail", "src"), { recursive: true });
   writeFileSync(join(dir, "mail", "manifest.yaml"), `protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: mail
 title: Mail
 description: A destructive write written by a test.
@@ -50,7 +50,7 @@ function root(): string {
   cpSync(here, join(dir, "channel-telegram"), { recursive: true, filter: (p) => !p.includes("/test") });
   mailModule(dir);
   mkdirSync(join(dir, "board"));
-  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
+  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
   return dir;
 }
 

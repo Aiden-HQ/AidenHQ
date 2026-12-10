@@ -23,7 +23,7 @@ const module = (name: string, connection: string, client: string, route: string,
   manifestOf(`
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: ${name}
 title: ${name}
 description: test
@@ -38,7 +38,7 @@ const GOOGLE = module("google", "google_workspace", "{ id_secret: google_client_
 const NOTION = manifestOf(`
 protocol: 2
 version: 1.0.0
-core: ^1.0.0
+core: ^2.0.0
 name: notion
 title: Notion
 description: test

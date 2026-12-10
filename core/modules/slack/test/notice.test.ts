@@ -33,7 +33,7 @@ function root(): string {
   writeFileSync(file, text);
   mkdirSync(join(dir, "board", "schemas"), { recursive: true });
   writeFileSync(join(dir, "board", "schemas", "reach.json"), JSON.stringify({ type: "object" }));
-  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: board\ntitle: board\ndescription: A stand-in for the board module.\npoints:\n  reach: { schema: schemas/reach.json }\n");
+  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: board\ntitle: board\ndescription: A stand-in for the board module.\npoints:\n  reach: { schema: schemas/reach.json }\n");
   return dir;
 }
 
