@@ -1519,7 +1519,7 @@ export async function retractRoutineSubscriptions(tx: Tx, ws: WorkspaceId, modul
 const RetiredStanding = `t.status in ('open', 'waiting_owner') and t.schedule_id is null and t.chat_agent is null
   and t.assignee_agent_id is not null and t.created_by->>'kind' = 'schedule' and t.created_by->>'standing' = 'true'
   and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id
-    and (s.task_id = t.id or s.handoff_from = t.id or s.schedule_id::text = t.created_by->>'schedule'))`;
+    and (s.task_id = t.id or s.handoff_from = t.id))`;
 
 export async function closeRetiredRoutineTasks(store: Store, deps: WorkDeps): Promise<number> {
   const found = await store.pool.query(`select t.workspace_id, t.id from core.tasks t where ${RetiredStanding} order by t.created_at limit 100`);
