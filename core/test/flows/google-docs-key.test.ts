@@ -21,6 +21,7 @@ test("the migration keys existing documents by account, copies them to every Dri
     const q = (sql: string, values: unknown[] = []) => w.db.owner.pool.query(sql, values);
     await w.apply(oldDecl(), "google");
     for (const account of ["b", "a"]) {
+      await q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'docs', $2, now())", [w.ws, account]);
       await q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, history_days, every_ms) values ($1, 'docs', $2, 'drive', 'starting', 'keep', 30, 60000)", [w.ws, account]);
     }
     await q("insert into src_docs.doc (workspace_id, source, doc_id, title, source_updated_at, revision, trashed, baseline) values ($1, 'drive', 'f1', 'Roadmap', '2030-01-01', '7', false, false)", [w.ws]);
