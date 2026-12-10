@@ -5,9 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { bindCheckFns, codePart } from "../../../src/code/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
-import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
-import { append } from "../../../src/events/index.ts";
-import { until } from "../../../test/until.ts";
+import { drainModule, holdModule, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 
@@ -100,6 +98,8 @@ export async function resetReviewWorld(h: ReviewWorld, settings: Record<string, 
     const fleet = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "github_fleet_org" }, value: settings.github_fleet_org, base: 0 }], "board");
     if ("code" in fleet) throw new Error(`could not save github_fleet_org: ${fleet.code}`);
   }
+  // The saves' `settings.changed` is delivered now, while the journey has no PR: a later `drain` must not mark its PRs due with it.
+  await drain(h);
 }
 
 export async function bootReviewWorld(): Promise<ReviewWorld> {
@@ -133,8 +133,14 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
   const store = h.core.store, limits = h.core.settings.limits;
   const reach: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
   bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async (id) => (keptFiles.has(id) ? Buffer.from(keptFiles.get(id)!, "utf8") : undefined) } });
+  // Journeys hand the module its events themselves: the kernel delivers to it only when one says so (`drain`).
+  await holdModule(h, "code-review");
   return h;
 }
+
+/** The kernel delivers what the module's subscriptions are owed (the events tools and handlers logged since the last drain), with
+ *  its real effects (calls filed, sent, their outcomes delivered back), until nothing is moving. */
+export const drain = (h: HostWorld): Promise<void> => drainModule(h, "code-review");
 
 /** The file a check left at /aidenhq-out/keep, by check id: a test sets it before the check ends. */
 export const keptFiles = new Map<string, string>();
@@ -145,8 +151,6 @@ const seen = new WeakMap<HostWorld, Set<string>>();
 export async function newRuns(h: HostWorld): Promise<{ kind: "create_task"; markers: string[] }[]> {
   const s = seen.get(h) ?? new Set<string>();
   seen.set(h, s);
-  // Another handler (the head's status subscriber, the gate) may be starting a run this moment: wait for it to have its check.
-  await until("claimed runs to get their checks", async () => (await h.db.owner.pool.query(`select 1 from "mod_code_review".runs where status = 'running' and check_id is null`)).rowCount === 0 || undefined, 20_000);
   const { rows } = await h.db.owner.pool.query(`select id from "mod_code_review".runs where check_id is not null order by created_at, id`);
   const fresh = rows.map((r) => String(r.id)).filter((id) => !s.has(id));
   for (const id of fresh) s.add(id);
@@ -154,8 +158,7 @@ export async function newRuns(h: HostWorld): Promise<{ kind: "create_task"; mark
 }
 
 let position = 900_000;
-// A run id repeats across a shared world's journeys (the same PR and head): each outcome is its own event.
-let outcomes = 0;
+let outcomePosition = 600_000;
 /** Ends a run's check as the kernel's reconciler does (the row's record and a receipt signed with the test key, or another key
  *  when `forged`), then delivers its `check.finished` to the module. Returns what the module filed. */
 export async function finishCheck(h: HostWorld, run: string, review: unknown, o: { verdict?: "pass" | "fail"; forged?: boolean; summary?: string; position?: string } = {}): Promise<unknown> {
@@ -175,15 +178,30 @@ export async function finishCheck(h: HostWorld, run: string, review: unknown, o:
 }
 
 let ticks = 0;
-/** The module's tick, delivered as the kernel's scheduler does on the module's own subscription. Returns what it filed. */
 let duePosition = 700_000;
 const noEmit = (v: unknown) => (Array.isArray(v) ? v.filter((e) => !(typeof e === "object" && e !== null && "kind" in e && e.kind === "emit")) : v);
-/** The work pass an event handler asks for with its `code-review.due` (the live subscription would run it next). */
-export async function workPass(h: HostWorld): Promise<unknown[]> {
+/** One work pass, as a `code-review.due` hands it to the module: what it filed, and whether it asked for another pass. */
+async function pass(h: HostWorld): Promise<{ filed: unknown[]; again: boolean }> {
   const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(duePosition++), kind: "code-review.due", body: {} }] }, 20_000, {});
   if (!("ok" in res)) throw new Error(res.why);
-  const out = noEmit(res.value);
-  return Array.isArray(out) ? out : [];
+  const all = Array.isArray(res.value) ? res.value : [];
+  const out = noEmit(all);
+  return { filed: Array.isArray(out) ? out : [], again: all.length !== (Array.isArray(out) ? out.length : 0) };
+}
+/** The work pass an event handler asks for with its `code-review.due` (the next one the kernel would deliver). */
+export async function workPass(h: HostWorld): Promise<unknown[]> {
+  return (await pass(h)).filed;
+}
+/** Work passes for as long as each asks for another (its own `code-review.due`: something is owed now), as the kernel would deliver
+ *  them one after another. Returns what they filed. */
+export async function settle(h: HostWorld): Promise<unknown[]> {
+  const out: unknown[] = [];
+  for (let n = 0; n < 50; n++) {
+    const p = await pass(h);
+    out.push(...p.filed);
+    if (!p.again) return out;
+  }
+  throw new Error("the work pass still asks for another after 50 passes");
 }
 
 /** Sets what the github stand-in's `pr_facts` answers for each PR named (`{ <number>: facts | "fail" }`), GitHub's state now. */
@@ -207,21 +225,28 @@ export async function deliverPr(h: HostWorld, events: unknown[]): Promise<unknow
   return [...(Array.isArray(first) ? first : []), ...(await workPass(h))];
 }
 
-/** `deadlineMs`: how long the tick's call has (the kernel gives 30 s). */
+/** The module's tick, delivered as the kernel's scheduler does on the module's own subscription. Returns what it filed.
+ *  `deadlineMs`: how long the tick's call has (the kernel gives 30 s). */
 export async function tick(h: HostWorld, deadlineMs = 20_000): Promise<unknown> {
   const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(800_000 + ticks++), kind: "code-review.tick", body: { name: "heal" } }] }, deadlineMs, {});
   if (!("ok" in res)) throw new Error(res.why);
   return res.value;
 }
 
-/** The kernel's `call.outcome` for a run's review post (what it sends the module once the post was delivered, failed or refused): appended to the log as the kernel does, so the live subscription settles the run and sets the head's status. */
-export async function postOutcome(h: HostWorld, run: string, outcome: "delivered" | "failed" | "refused" | "unknown" = "delivered", why?: string): Promise<void> {
+/** A `call.outcome`, the kernel's word on a call the module filed (`body`: its ref, connection, tool, outcome, why), delivered to
+ *  the module as the kernel does. Returns what it filed. */
+export async function callOutcome(h: HostWorld, body: { ref: string; connection: string; tool: string; outcome: "delivered" | "failed" | "refused" | "unknown"; why?: string; position?: string }): Promise<unknown[]> {
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(outcomePosition++), kind: "call.outcome", body: { position: "0", ...body } }] }, 20_000, {});
+  if (!("ok" in res)) throw new Error(res.why);
+  const out = noEmit(res.value);
+  return Array.isArray(out) ? out : [];
+}
+
+/** The kernel's `call.outcome` for a run's review post (once the post was delivered, failed or refused). Returns what it filed. */
+export async function postOutcome(h: HostWorld, run: string, outcome: "delivered" | "failed" | "refused" | "unknown" = "delivered", why?: string): Promise<unknown[]> {
   // The post's ref names its send (`run@tries`): the outcome answers the newest one.
   const tries = Number((await h.db.owner.pool.query(`select post_tries from "mod_code_review".runs where id = $1`, [run])).rows[0]?.post_tries ?? 0);
-  const body = { position: "0", ref: `${run}@${tries}`, connection: "github", tool: "github_pr_review", outcome, ...(why ? { why } : {}) };
-  await h.tx((w) => append(w.tx, w.ws, { source: "code-review", sourceId: `sub:test:${run}:${outcomes++}:call.outcome`, kind: "call.outcome", actor: { kind: "system" }, body }));
-  const settled = outcome === "unknown" ? "post_claimed_at < now() - interval '30 minutes'" : "posted <> 'pending'";
-  await until("the run's post to be settled", async () => (await h.db.owner.pool.query(`select 1 from "mod_code_review".runs where id = $1 and ${settled}`, [run])).rowCount === 1 || undefined, 20_000);
+  return callOutcome(h, { ref: `${run}@${tries}`, connection: "github", tool: "github_pr_review", outcome, ...(why ? { why } : {}) });
 }
 
 /** Sets what the github stand-in's `pr_review_runs` answers: the markers on the PR (or a failing read). */

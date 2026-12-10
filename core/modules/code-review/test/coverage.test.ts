@@ -3,9 +3,8 @@ import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { checkInputKey } from "../../../src/kinds/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { until } from "../../../test/until.ts";
 import { statusOf, type Verdict } from "../src/rubric.ts";
-import { deliverPr, finishCheck, newRuns, postOutcome, setMarkers, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, finishCheck, newRuns, postOutcome, setMarkers, settle, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
 let h: ReviewWorld;
@@ -28,9 +27,9 @@ const gate = async (x: HostWorld, head: string) => {
   if (!("ok" in r)) throw new Error(r.why);
   return r.value as Verdict;
 };
-/** The verdict once the module has classified the head (the live subscription's pass may be the one doing it). */
+/** The verdict once the work passes have classified the head. */
 const judged = async (x: HostWorld, head: string) => {
-  await until("the head classified", async () => !(await gate(x, head)).reasons.some((r) => r.code === "moved" || r.code === "not_started" && !(r.text.includes("queued"))) || undefined, 20_000);
+  await settle(x);
   return gate(x, head);
 };
 /** The spec a run's check was started with. */
@@ -39,18 +38,19 @@ const specOf = async (x: HostWorld, run: unknown) => {
   const check = (await rows(x, `select check_id from ${T}.runs where id = $1`, [run]))[0]?.check_id;
   return ((await x.core.store.pool.query("select spec from core.sandboxes where id = $1", [check])).rows[0]?.spec as { spec: Record<string, string> }).spec;
 };
-/** Waits for `n` review runs at a head (the live subscription's pass may be the one that queues them). */
+/** The work passes until nothing is owed now, then `n` review runs at a head, each started or ended. */
 const awaitRuns = async (x: HostWorld, head: string, n: number) => {
-  await until(`${n} started runs at ${head.slice(0, 7)}`, async () => (await rows(x, `select 1 from ${T}.runs where repo = $1 and number = 9 and head = $2 and (check_id is not null or status not in ('queued', 'running'))`, [REPO, head])).length >= n || undefined, 20_000);
+  await settle(x);
+  expect(await rows(x, `select 1 from ${T}.runs where repo = $1 and number = 9 and head = $2 and (check_id is not null or status not in ('queued', 'running'))`, [REPO, head])).toHaveLength(n);
   await newRuns(x);
 };
 const runsAt = (x: HostWorld, head: string) => rows(x, `select id, moment, kind, status, posted, post_tries, why from ${T}.runs where repo = $1 and number = 9 and head = $2 order by created_at`, [REPO, head]);
-/** Waits for a run's post to have been sent `n` times (the live subscription's pass and the test's own may each take it). */
-const sent = (x: HostWorld, run: string, n: number) => until(`the post sent ${n} times`, async () => (await rows(x, `select 1 from ${T}.runs where id = $1 and post_tries = $2 and post_position is not null`, [run, n])).length === 1 || undefined, 20_000);
+/** A run's post has been sent `n` times. */
+const sent = async (x: HostWorld, run: string, n: number) => expect(await rows(x, `select 1 from ${T}.runs where id = $1 and post_tries = $2 and post_position is not null`, [run, n])).toHaveLength(1);
 /** Moves the clock of a PR's rows back, as if `minutes` had passed: backoffs and the post bound read `now()`. */
 const age = async (x: HostWorld, minutes: number) => {
-  // What is due now is done first (and the live subscription's pass with it), so the clock moves under no pass in flight.
-  await until("no PR due now", async () => { await workPass(x); return (await rows(x, `select 1 from ${T}.due where ready_at <= now()`)).length === 0 || undefined; }, 20_000);
+  // What is due now is done first, so the clock moves only what waits.
+  await settle(x);
   await ageNow(x, minutes);
 };
 const ageNow = (x: HostWorld, minutes: number) => x.db.owner.pool.query(`update ${T}.runs set ended_at = ended_at - make_interval(mins => $2), created_at = created_at - make_interval(mins => $2), post_claimed_at = post_claimed_at - make_interval(mins => $2) where repo = $1`, [REPO, minutes]).then(() => x.db.owner.pool.query(`update ${T}.due set ready_at = ready_at - make_interval(mins => $2) where repo = $1`, [REPO, minutes]));
@@ -162,12 +162,14 @@ test("a review that landed while its line comment did not is posted, and the mis
   const id = String((await runsAt(h, A))[0]?.id);
   await finishCheck(h, id, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e", place: "line" }] });
   const lineSends = async () => (await rows(h, `select count(*)::int as n from ${T}.deliveries where effects @> $1::jsonb`, [JSON.stringify([{ ref: `${id}:line:f1` }])]))[0]?.n as number;
-  await until("the first send", async () => (await lineSends()) === 1 || undefined, 20_000);
+  expect(await lineSends()).toBe(1);
   // The review's outcome is lost; on the PR its marker is there, its line comment's is not.
   await setMarkers(h, { reviews: [{ run: id, commit: A }] });
   await postOutcome(h, id, "unknown");
   await tick(h);
-  await until("posted, the line comment sent again", async () => ((await rows(h, `select posted from ${T}.runs where id = $1`, [id]))[0]?.posted === "posted" && (await lineSends()) === 2) || undefined, 20_000);
+  await settle(h);
+  expect((await rows(h, `select posted from ${T}.runs where id = $1`, [id]))[0]?.posted).toBe("posted");
+  expect(await lineSends()).toBe(2);
 });
 
 test("an ended check whose record can't be settled ends its own run, and the pass goes on for every other PR", async () => {
@@ -176,7 +178,8 @@ test("an ended check whose record can't be settled ends its own run, and the pas
   await rows(h, `insert into ${T}.finished (check_id) values ('chk_unknown')`);
   await deliverPr(h, [event("pull_request.opened", A)]);
   await awaitRuns(h, A, 1);
-  await until("the broken check settled", async () => { await workPass(h); return (await rows(h, `select 1 from ${T}.finished`)).length === 0 || undefined; }, 20_000);
+  await workPass(h);
+  expect(await rows(h, `select 1 from ${T}.finished`)).toEqual([]);
   expect((await rows(h, `select status, why from ${T}.runs where id = 'cr-broken'`))[0]).toEqual({ status: "failed", why: expect.stringContaining("could not be recorded") });
 });
 

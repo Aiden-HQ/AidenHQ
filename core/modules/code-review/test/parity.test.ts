@@ -3,8 +3,7 @@ import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { until } from "../../../test/until.ts";
-import { deliverPr, finishCheck, newRuns, postOutcome, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, drain, finishCheck, newRuns, postOutcome, settle, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -25,7 +24,7 @@ async function tool(x: HostWorld, name: string, args: unknown, as: "agent" | "ow
 }
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 
-// Far above the event log's own positions: a handler keeps its deliveries by position, live ones included.
+// Far above the event log's own positions: a handler keeps its deliveries by position.
 let pos = 12_000_000;
 const event = (kind: string, head: string, over: Record<string, unknown> = {}) => ({
   position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
@@ -33,8 +32,7 @@ const event = (kind: string, head: string, over: Record<string, unknown> = {}) =
 type Effect = { kind: string; markers: string[] };
 async function deliver(x: HostWorld, ...events: ReturnType<typeof event>[]): Promise<Effect[]> {
   const tasks = ((await deliverPr(x, events)) as Effect[]).filter((e) => e.kind === "create_task");
-  // The live subscription's pass may hold the PR while the test's own pass runs: wait until nothing is due now or waits to start.
-  await until("the PR's pass to settle", async () => { await workPass(x); return (await rows(x, `select 1 from ${T}.due where ready_at <= now() union all select 1 from ${T}.runs where status = 'queued'`)).length === 0 || undefined; }, 20_000);
+  await settle(x);
   return [...tasks, ...(await newRuns(x))];
 }
 const runOf = (t: Effect | undefined) => (t?.markers[0] ?? "").replace("review:", "");
@@ -42,6 +40,8 @@ type Verdict = { verdict: string; reasons: { code: string }[]; open_important: n
 const gate = async (x: HostWorld, head: string) => ((await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: Verdict }).ok;
 const record = (x: HostWorld, run: string, findings: unknown[], fixed: string[] = []) => finishCheck(x, run, { findings, fixed });
 const posted = (x: HostWorld, run: string) => postOutcome(x, run);
+/** The states of the head statuses among what passes filed, in order. */
+const statuses = (filed: unknown[]) => (filed as { tool?: string; args?: { state?: string } }[]).filter((e) => e.tool === "github_commit_status").map((e) => e.args?.state);
 const imp = (id: string) => ({ id, severity: "important", path: "src/a.ts", line: 3, title: `bug ${id}`, why: "w", evidence: "e" });
 
 // Own means the instance's own login; the footer is text anyone can paste.
@@ -56,11 +56,12 @@ test("the owner's dismissal turns the head's status to success", async () => {
   h = await fresh({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await record(h, runOf(t), [imp("f1")]);
-  await posted(h, runOf(t));
-  const last = (state: string) => until(`status ${state}`, async () => (await h!.db.owner.pool.query("select args->>'state' as state from core.writes where tool = 'github_commit_status' order by created_at desc limit 1")).rows.find((r) => r.state === state));
-  await last("failure");
+  // The pass after the post sets the head's status: the finding fails it.
+  expect(statuses([...(await posted(h, runOf(t))), ...(await settle(h))]).at(-1)).toBe("failure");
   expect(await tool(h, "code_review_dismiss", { repo: REPO, number: 7, id: "f1", reason: "noise" }, "owner")).toEqual({ ok: { dismissed: "f1" } });
-  expect(await last("success")).toEqual({ state: "success" });
+  // The dismissal's own event reaches the module through the kernel, which writes the status it files to GitHub.
+  await drain(h);
+  expect((await rows(h, "select args->>'state' as state from core.writes where tool = 'github_commit_status' order by created_at desc limit 1"))).toEqual([{ state: "success" }]);
 });
 
 // Only the mandatory recheck lifts a blocker.
@@ -102,10 +103,10 @@ test("a refused post holds the head with not_posted and a failing status", async
   h = await fresh({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await record(h, runOf(t), []);
-  await postOutcome(h, runOf(t), "refused", "GitHub refused the review");
+  const filed = await postOutcome(h, runOf(t), "refused", "GitHub refused the review");
   expect(await rows(h, `select posted, why from ${T}.runs`)).toEqual([{ posted: "refused", why: "GitHub refused the review" }]);
   expect(await gate(h, A)).toMatchObject({ verdict: "wait", reasons: [{ code: "not_posted" }] });
-  await until("status failure", async () => (await h!.db.owner.pool.query("select 1 from core.writes where tool = 'github_commit_status' and args->>'state' = 'failure'")).rowCount);
+  expect(statuses([...filed, ...(await settle(h))]).at(-1)).toBe("failure");
 });
 
 // Findings gate once posted, never before.

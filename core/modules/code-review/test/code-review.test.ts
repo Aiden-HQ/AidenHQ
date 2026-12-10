@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
-import { append } from "../../../src/events/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 import { entryOf, readConfig } from "../src/config.ts";
 import { POST_CONFIRM_MS } from "../src/state.ts";
-import { deliverPr, finishCheck, newRuns, postOutcome, setMarkers, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { callOutcome, deliverPr, drain, finishCheck, newRuns, postOutcome, setMarkers, settle, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -40,40 +39,35 @@ async function op(x: HostWorld, name: string, input: unknown) {
 const T = '"mod_code_review"';
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 
-// Far above the event log's own positions: a handler keeps its deliveries by position, live ones included.
+// Far above the event log's own positions: a handler keeps its deliveries by position.
 let pos = 10_000_000;
 const event = (kind: string, head: string, over: Record<string, unknown> = {}) => ({
   position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base: BASE, base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
 });
 type Effects = { kind: string; markers: string[]; title: string; agent: string; tool: string; args: { sha: string; context: string; state: string; description: string } }[];
 const deliverAll = (x: HostWorld, ...events: { position: string; kind: string; body: unknown }[]) => deliverPr(x, events) as Promise<Effects>;
-/** Runs work passes until nothing is left for one now (the live subscription's pass may be taking the same work meanwhile). */
-const quiet = (x: HostWorld) => until("the work pass to have nothing left", async () => {
-  const busy = (await rows(x, `select exists (select 1 from ${T}.due where ready_at <= now()) or exists (select 1 from ${T}.inbox where ready_at <= now()) or exists (select 1 from ${T}.finished)
-    or exists (select 1 from ${T}.runs where check_id is null and status in ('queued', 'running')) or exists (select 1 from ${T}.runs where status = 'done' and posted = 'pending' and receipt is not null and post_position is null) as busy`))[0]?.busy;
-  if (busy !== true) return true;
-  await workPass(x);
-  return undefined;
-}, 20_000);
 // The work a delivery files and the review runs it started as checks; its head's status call is the other effect.
 const deliver = async (x: HostWorld, ...events: { position: string; kind: string; body: unknown }[]) => {
   const filed = (await deliverAll(x, ...events)).filter((e) => e.kind === "create_task");
-  await quiet(x);
+  await settle(x);
   return [...filed, ...(await newRuns(x))];
 };
-/** Waits for a run's check to be laid (a tool only queues; the live subscription's pass starts it). */
-const checked = (x: HostWorld, run: string) => until(`run ${run}'s check`, async () => (await rows(x, `select 1 from ${T}.runs where id = '${run}' and check_id is not null`)).length === 1 || undefined, 20_000);
+/** A tool only queues and asks for the work pass: the kernel delivers it, and the pass lays the run's check. */
+const checked = async (x: HostWorld, run: string) => {
+  await drain(x);
+  expect(await rows(x, `select 1 from ${T}.runs where id = '${run}' and check_id is not null`)).toHaveLength(1);
+};
 /**
  * Fails a mandatory review, then the retry the work pass starts for it at once: the review then waits its 5-minute backoff,
  * its failure shown. Returns the retry's id and what its failure's pass filed.
  */
 const failTwice = async (x: HostWorld, run: string, o: { summary?: string; position?: string } = {}) => {
   await finishCheck(x, run, {}, { verdict: "fail", ...(o.summary ? { summary: o.summary } : {}) });
-  await quiet(x);
-  const retry = String(await until("the retry to start", async () => (await rows(x, `select r.id from ${T}.runs r, ${T}.runs f where f.id = '${run}' and r.repo = f.repo and r.number = f.number and r.head = f.head and r.engine = f.engine and r.model = f.model and r.id <> f.id and r.status = 'running' and r.check_id is not null`))[0]?.id, 20_000));
+  await settle(x);
+  const retry = String((await rows(x, `select r.id from ${T}.runs r, ${T}.runs f where f.id = '${run}' and r.repo = f.repo and r.number = f.number and r.head = f.head and r.engine = f.engine and r.model = f.model and r.id <> f.id and r.status = 'running' and r.check_id is not null`))[0]?.id);
   await newRuns(x);
   const filed = (await finishCheck(x, retry, {}, { verdict: "fail", ...o })) as { tool?: string; ref?: string; position?: string; args?: { body: string; state?: string } }[];
-  await quiet(x);
+  await settle(x);
   return { retry, filed };
 };
 /** The calls a handler returned, its own `code-review.due` asks left out. */
@@ -344,7 +338,7 @@ test("a same-head author-kind change re-reads the tier and retires the old tier'
   // A tier stored under the old rules-only key re-reads at its current head on the PR's next pass.
   await h.db.owner.pool.query(`update ${T}.prs set tier_config = '${entry.hash}' where repo = '${REPO}' and number = 7`);
   await h.db.owner.pool.query(`insert into ${T}.due (repo, number) values ('${REPO}', 7) on conflict (repo, number) do update set ready_at = now()`);
-  await quiet(h);
+  await settle(h);
   expect(await rows(h, `select tier, tier_head, tier_config from ${T}.prs`)).toEqual([{ tier: "trivial", tier_head: A, tier_config: `${entry.hash}:member` }]);
 });
 
@@ -413,10 +407,12 @@ test("a review that left part of the change unread passes the head, said as part
   const [t] = await deliver(h, event("pull_request.opened", A));
   const run = t!.markers[0]!.replace("review:", "");
   await finishCheck(h, run, { findings: [], coverage: { reviewed: [], excluded: [], incomplete: "src/a.ts was not read" } });
-  await postOutcome(h, run);
+  // The pass after the post sets the head's status.
+  const filed = [...(await postOutcome(h, run)), ...(await settle(h))] as { tool?: string; args?: { state?: string; description?: string } }[];
   expect((await gate(h, A)).ok).toMatchObject({ verdict: "pass" });
-  const status = await until("the partial status", async () => (await rows(h!, "select args->>'description' as d from core.writes where tool = 'github_commit_status' order by created_at desc"))[0]?.d.includes("partial") || undefined);
-  expect(status).toBe(true);
+  const status = filed.filter((e) => e.tool === "github_commit_status").at(-1)?.args;
+  expect(status?.state).toBe("success");
+  expect(status?.description).toContain("partial");
 });
 
 test("each review's post carries the findings it reported, even ones a later review filed again", async () => {
@@ -477,7 +473,7 @@ test("a review GitHub refuses is refused, and not sent again before its backoff;
   expect(out.filter((e) => e.tool === "github_pr_review")).toEqual([]);
   expect(await rows(h, `select posted, why from ${T}.runs where id = '${run}'`)).toEqual([{ posted: "refused", why: "the vendor refused the write: 403 Resource not accessible" }]);
   // The next pass sends nothing yet (the post waits its backoff) and reviews nothing again.
-  await quiet(h);
+  await settle(h);
   expect(await rows(h, `select id, posted, post_tries from ${T}.runs`)).toEqual([{ id: run, posted: "refused", post_tries: 1 }]);
   expect((await gate(h, A)).ok.reasons.map((r) => r.code)).toEqual(["not_posted"]);
 });
@@ -621,12 +617,6 @@ test("the fleet's App bot can say aiden review, and only that exact command", as
 });
 
 const started = async (x: HostWorld) => (await newRuns(x)).map((e) => e.markers[0]!.replace("review:", ""));
-/** The runs a tick started: it may still be laying one's check when it returns, so this waits for at least one. */
-const startedSome = async (x: HostWorld) => {
-  const got: string[] = [];
-  await until("the tick's review to start", async () => (got.push(...(await started(x))), got.length > 0 || undefined), 20_000);
-  return got;
-};
 
 const idsOf = (effects: { markers: string[] }[]) => effects.map((e) => e.markers[0]!.replace("review:", ""));
 const ageClaim = (x: HostWorld, run: string) => x.db.owner.pool.query(`update ${T}.runs set post_claimed_at = now() - ($1::double precision * interval '1 millisecond') where id = '${run}'`, [POST_CONFIRM_MS + 60_000]);
@@ -673,8 +663,8 @@ test("a failed opening review's retry a newer head skipped: the new head gets it
   const [opened] = idsOf(await deliver(h, event("pull_request.opened", A)));
   // The opening review at A does not finish; its retry starts there at once.
   await finishCheck(h, opened!, {}, { verdict: "fail", summary: "the engine stopped (exit 1): unexpected status 404 Not Found" });
-  await quiet(h);
-  const [retry] = await startedSome(h);
+  await settle(h);
+  const [retry] = await started(h);
   expect(await rows(h, `select moment, head, kind from ${T}.runs where id = '${retry}'`)).toEqual([{ moment: "open", head: A, kind: "command" }]);
   // A newer head B supersedes the running retry and gets the tier's opening review of its own, once.
   const atB = idsOf(await deliver(h, event("pull_request.synchronize", B)));
@@ -728,7 +718,7 @@ test("a lost post is sent again, never reviewed again, while a different mandato
   // One reviewer failed (its retry starts at once); the other's post is lost past the bound.
   await finishCheck(h, codex.id, {}, { verdict: "fail" });
   await finishCheck(h, native.id, { findings: [] });
-  await quiet(h);
+  await settle(h);
   await ageClaim(h, native.id);
   await tick(h);
   expect(await rows(h, `select posted, post_tries from ${T}.runs where id = '${native.id}'`)).toEqual([{ posted: "pending", post_tries: 2 }]);
@@ -741,7 +731,8 @@ test("a push queues every opening reviewer it skipped at the new head, and no se
   const opened = (await rows(h, `select id from ${T}.runs where head = '${A}'`)).map((r) => String(r.id));
   for (const id of opened) await finishCheck(h, id, {}, { verdict: "fail" });
   // Both failed openings are retried at A at once; B then supersedes both retries, so neither review stands for B.
-  await until("both retries to start", async () => (await rows(h, `select 1 from ${T}.runs where head = '${A}' and kind = 'command' and status = 'running' and check_id is not null`)).length === 2 || undefined, 20_000);
+  await settle(h);
+  expect(await rows(h, `select 1 from ${T}.runs where head = '${A}' and kind = 'command' and status = 'running' and check_id is not null`)).toHaveLength(2);
   await started(h);
   expect(await deliver(h, event("pull_request.synchronize", B))).toHaveLength(2);
   expect((await rows(h, `select count(*)::int as n from ${T}.runs where head = '${A}' and kind = 'command' and status = 'skipped'`))[0]).toEqual({ n: 2 });
@@ -761,7 +752,7 @@ test("a push queues only the opening reviewer the PR lacks, never one whose revi
   // The codex-native opening review posts at A and stands; the codex one fails and its retry is superseded by B.
   await finish(h, native.id, []);
   await finishCheck(h, codex.id, {}, { verdict: "fail" });
-  await quiet(h);
+  await settle(h);
   await started(h);
   expect(await deliver(h, event("pull_request.synchronize", B))).toHaveLength(1);
   // Only the codex reviewer is owed at B: the codex-native review of A still stands.
@@ -777,8 +768,8 @@ test("a push review that failed and passed on its retry spends the round, so lat
   await finish(h, open!, []);
   const [push] = idsOf(await deliver(h, event("pull_request.synchronize", B)));
   await finishCheck(h, push!, {}, { verdict: "fail" });
-  await quiet(h);
-  const [retry] = await startedSome(h);
+  await settle(h);
+  const [retry] = await started(h);
   await finish(h, retry!, []);
   expect((await gate(h, B)).ok).toMatchObject({ verdict: "pass" });
   // The one push round is spent: C gets no review of its own and stands on the opening review.
@@ -869,8 +860,8 @@ test("a deepsec run's set-up files are filed once as a setup PR, only the allowe
   expect(JSON.parse(spec.combo ?? "{}")).toMatchObject({ engine: "deepsec", max_cost_usd: 150 });
   expect(spec.setup_files).toBe("{}");
   await finishCheck(h, run, { findings: [], setup: SETUP_FILES });
-  // Whichever pass filed it (the test's or the live subscription's) stored it: that pass, delivered again, returns it.
-  await until("the setup PR asked for", async () => (await rows(h!, `select 1 from ${T}.deliveries where effects @> '[{"ref": "setup:${REPO}"}]'::jsonb`)).length === 1 || undefined, 20_000);
+  // The pass that filed it stored it: delivered again, it returns it.
+  expect(await rows(h, `select 1 from ${T}.deliveries where effects @> '[{"ref": "setup:${REPO}"}]'::jsonb`)).toHaveLength(1);
   const filed = setupCalls(await passAt(h, await storedAt(h, `setup:${REPO}`)));
   expect(filed).toHaveLength(1);
   const [call] = filed;
@@ -883,8 +874,8 @@ test("a deepsec run's set-up files are filed once as a setup PR, only the allowe
   const first = await storedAt(h, `setup:${REPO}`);
   expect(setupCalls(await passAt(h, first))).toHaveLength(1);
   // The code host refused it: kept, so the next ask waits a day rather than asking at once.
-  await h.tx((w) => append(w.tx, w.ws, { source: "code-review", sourceId: "sub:test:setup:refused", kind: "call.outcome", actor: { kind: "system" }, body: { position: "0", ref: `setup:${REPO}`, connection: "github", tool: "pr_setup", outcome: "refused", why: "nothing to add" } }));
-  await until("the refusal to be kept", async () => (await rows(h!, "select answer from " + T + ".setups"))[0]?.answer?.startsWith("refused") || undefined);
+  await callOutcome(h, { ref: `setup:${REPO}`, connection: "github", tool: "pr_setup", outcome: "refused", why: "nothing to add" });
+  expect((await rows(h, "select answer from " + T + ".setups"))[0]?.answer).toStartWith("refused");
   const third = await deepsecRun(h, C);
   expect(setupCalls(await finishCheck(h, third, { findings: [], setup: SETUP_FILES }))).toEqual([]);
   await h.db.owner.pool.query(`update ${T}.setups set asked_at = now() - interval '2 days'`);
@@ -979,11 +970,11 @@ test("a combo change after the opening review queues only the newly owed opening
   expect("code" in saved).toBe(false);
   // The head would otherwise wait for its next push: the gate, asked for it, announces the head and the module queues the missing review, and only that one.
   expect((await gate(h, A)).ok.verdict).toBe("wait");
-  await until("the new opening review is queued", async () => (await rows(h!, `select 1 from ${T}.runs where engine = 'claude-code'`)).length === 1 || undefined);
+  await drain(h);
   expect(await rows(h, `select engine, moment from ${T}.runs order by created_at`)).toEqual([{ engine: "codex", moment: "open" }, { engine: "claude-code", moment: "open" }]);
   // Asking again queues nothing more.
   await gate(h, A);
-  await Bun.sleep(300);
+  await drain(h);
   expect(await rows(h, `select count(*)::int as n from ${T}.runs`)).toEqual([{ n: 2 }]);
 });
 
@@ -999,7 +990,7 @@ test("an advisory review of the head becomes the mandatory one when the tier mak
   const rev = (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0]?.rev ?? 0;
   const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { on_open: [required], on_push: [], push_rounds: 0 } } }] }, base: rev }], "board");
   expect("code" in saved).toBe(false);
-  await until("the advisory review to become the required one", async () => (await rows(h!, `select mandatory from ${T}.runs`))[0]?.mandatory === true || undefined, 20_000);
+  await drain(h);
   expect(await rows(h, `select mandatory, status, posted from ${T}.runs`)).toEqual([{ mandatory: true, status: "done", posted: "posted" }]);
   expect((await gate(h, A)).ok).toMatchObject({ verdict: "pass", requires_review: true });
 });
@@ -1062,7 +1053,8 @@ test("the page announces an open head owed an opening review, so a settings chan
   const rev = (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0]?.rev ?? 0;
   await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { on_open: [keep, second], push_rounds: 1 } } }] }, base: rev }], "board");
   await tool(h, "code_review_overview", {});
-  await until("the new opening review is queued", async () => (await rows(h!, `select 1 from ${T}.runs where engine = 'claude-code'`)).length === 1 || undefined);
+  await drain(h);
+  expect(await rows(h, `select 1 from ${T}.runs where engine = 'claude-code'`)).toHaveLength(1);
 });
 
 test("a repo of the fleet's org is reviewed with the default settings unless the setting lists it; another org's repo is not", async () => {
@@ -1115,4 +1107,94 @@ test("the PR list reads runs across repos with the PR's author, title and state,
   expect(all.ok.runs[0]).toMatchObject({ repo: REPO, pr_open: true });
   const audits = (await tool(h, "code_review_runs", { number: 0 }, "owner")) as { ok: { runs: unknown[] } };
   expect(audits.ok.runs).toEqual([]);
+});
+
+test("each head's aidenhq/review status is set when its verdict changes, and only then", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const opened = await deliverAll(h, event("pull_request.opened", A));
+  await settle(h);
+  const run = (await newRuns(h))[0]!.markers[0]!.replace("review:", "");
+  // The work pass queues the head's review, then starts it: each step's status is pending and says what the head waits on.
+  expect(opened.filter((e) => e.kind === "call")[0]?.args.description).toBe("the opening review by codex · ~deepseek/deepseek-flash-latest of aaaaaaa is queued");
+  const running = (await h.db.owner.pool.query(`select e->'args' as args from ${T}.deliveries, jsonb_array_elements(effects) e where e->>'tool' = 'github_commit_status' and e->'args'->>'description' = $1`, ["the opening review by codex · ~deepseek/deepseek-flash-latest of aaaaaaa is running"])).rows[0]?.args;
+  expect(running).toMatchObject({ sha: A, context: "aidenhq/review", state: "pending" });
+  const filed = (await finishCheck(h, run, { findings: [imp("f1")] })) as { kind: string; position: string; tool?: string; ref?: string; args: { commit_id: string; event: string; body: string; comments: { path: string; line: number; body: string }[] } }[];
+  // The verified review is posted by one call effect rendered from its stored findings, its ref naming the send: no task is filed for anyone.
+  expect(filed.filter((e) => e.kind === "create_task")).toEqual([]);
+  const post = filed.find((e) => e.tool === "github_pr_review")!;
+  expect(post).toMatchObject({ kind: "call", ref: `${run}@1`, args: { commit_id: A, event: "comment", repo: REPO, number: 7 } });
+  expect(post.args.body).toContain("1 important");
+  // Until its post lands, the head waits on it being posted, and its findings (not yet shown) don't gate.
+  expect((await gate(h, A)).ok.reasons.map((r) => r.code)).toEqual(["posting"]);
+  // The check's end delivered again (a replay, or a later event) owes no second post: the run is settled once.
+  const check = (await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]!.check_id;
+  for (const position of [post.position, "999999999"]) {
+    await op(h, "subscriber:code-review.on_check_finished", { events: [{ position, kind: "check.finished", body: { sandbox: check, verdict: "pass" } }] });
+    expect((await workPass(h)).filter((e) => (e as { tool?: string }).tool === "github_pr_review")).toEqual([]);
+  }
+  // The post lands: the pass after it sets the head's status from its open finding.
+  const landed = [...(await postOutcome(h, run)), ...(await settle(h))] as { tool?: string; args?: { state: string; description: string } }[];
+  expect(await rows(h, `select posted, post_tries from ${T}.runs`)).toEqual([{ posted: "posted", post_tries: 1 }]);
+  expect(landed.filter((e) => e.tool === "github_commit_status").at(-1)?.args).toMatchObject({ state: "failure", description: "1 important finding open" });
+  // A state change announces the head, and the module's own subscriber turns it into the next status, through the event log.
+  expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f1", word: "fixed", reason: "moved the check before the write" })).toEqual({ ok: { resolved: "f1" } });
+  await drain(h);
+  expect((await h.db.owner.pool.query("select args->>'state' as state, args->>'description' as description from core.writes where tool = 'github_commit_status' order by created_at desc limit 1")).rows).toEqual([{ state: "success", description: "code review passed" }]);
+  // A tier no combo gates still answers the repo's required check: success, as not required.
+  const advisory = { repos: [{ repo: REPO, by_tier: { standard: { on_open: [{ engine: "codex", model: "m/x", effort: "low" }], on_push: [] } } }] };
+  h = await fresh({ code_review: advisory }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const states = (await deliverAll(h, event("pull_request.opened", A))).filter((e) => e.kind === "call").map((e) => e.args.state);
+  expect(states.length).toBeGreaterThan(0);
+  expect(new Set(states)).toEqual(new Set(["success"]));
+  // A repo none of whose tiers has a mandatory combo is not gated: its heads carry no status.
+  const none = { repos: [{ repo: REPO, preset: "light", by_tier: { trivial: { on_open: [] }, standard: { on_open: [] }, sensitive: { on_open: [], on_push: [], push_rounds: 0 } } }] };
+  h = await fresh({ code_review: none }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  expect((await deliverAll(h, event("pull_request.opened", A))).filter((e) => e.kind === "call")).toEqual([]);
+});
+
+test("a post sent before a push holds the new head until it is known; with no marker past the bound it is refused as moved on", async () => {
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 0 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  // The opening review records and its post is sent; the host never reports what became of it.
+  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
+  await finishCheck(h, open!, { findings: [imp("f1")] });
+  expect(await rows(h, `select status, posted, why, post_position is not null as claimed, post_tries from ${T}.runs where id = '${open}'`)).toEqual([{ status: "done", posted: "pending", why: null, claimed: true, post_tries: 1 }]);
+  // B owes its own opening review (A's was never seen), and waits on A's sent post: it may still land.
+  const atB = idsOf(await deliver(h, event("pull_request.synchronize", B)));
+  expect(atB).toHaveLength(1);
+  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running", "posting"]);
+  // Past the bound the marker on the PR decides: absent, and the PR moved on, so it is refused, never sent again.
+  await ageClaim(h, open!);
+  await tick(h);
+  expect(await rows(h, `select posted, why, post_tries from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "refused", why: "the pull request moved on before the review was posted", post_tries: 1 }]);
+  expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["running"]);
+});
+
+test("a tick with too little of its call left starts no review: the queued one waits unclaimed and the next tick starts it", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await deliver(h, event("pull_request.opened", A));
+  // Another look at A was queued while no pass ran.
+  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ('cr-room', '${REPO}', 7, '${A}', 'open', 'command', 'codex', '~deepseek/deepseek-flash-latest', 'medium', true, 'queued')`);
+  // The tick has no room to lay its check (its call ends inside the reserve).
+  await tick(h, 10_000);
+  expect(await rows(h, `select status, check_id from ${T}.runs where id = 'cr-room'`)).toEqual([{ status: "queued", check_id: null }]);
+  await tick(h);
+  expect(await started(h)).toEqual(["cr-room"]);
+});
+
+const markerReads = async (x: HostWorld) => Number((await rows(x, "select count(*)::int as n from mod_github.reads where tool = 'pr_review_runs'"))[0]?.n);
+test("the confirmation bound is measured from the post claim, not the review's end", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
+  await finishCheck(h, open!, { findings: [] });
+  // The review recorded long before its post was claimed (the worker restarted in between): the fresh claim is not read again.
+  await h.db.owner.pool.query(`update ${T}.runs set ended_at = now() - ($1::double precision * interval '1 millisecond'), post_claimed_at = now() where id = '${open}'`, [POST_CONFIRM_MS + 60_000]);
+  const reads = await markerReads(h);
+  await tick(h);
+  expect(await rows(h, `select posted, post_tries from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "pending", post_tries: 1 }]);
+  expect(await markerReads(h)).toBe(reads);
+  // The claim past the bound is what sends the marker read (absent here: sent again).
+  await ageClaim(h, open!);
+  await tick(h);
+  expect(await markerReads(h)).toBeGreaterThan(reads);
+  expect(await rows(h, `select posted, post_tries from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "pending", post_tries: 2 }]);
 });
