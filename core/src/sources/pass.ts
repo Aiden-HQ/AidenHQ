@@ -656,7 +656,7 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
        where p.max_passes is not null and r.live_run is not null group by 1, 2, 3),
      due as (
        select s.workspace_id, s.source, s.account, s.scope, s.next_at, a.max_passes - coalesce(f.n, 0) as room, s.state = 'live' and s.live->'repair' is null as direct,
-         row_number() over (partition by s.workspace_id, s.source, s.account order by s.next_at, s.scope) as n
+         row_number() over (partition by s.workspace_id, s.source, s.account, s.state = 'live' and s.live->'repair' is null order by s.next_at, s.scope) as n
        from core.source_scopes s
        join core.source_accounts a using (workspace_id, source, account)
        left join running f using (workspace_id, source, account)
@@ -664,7 +664,8 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
        join core.connections c on c.workspace_id = s.workspace_id and c.name = l.connection and c.status = 'connected'
        where s.state in ('starting', 'history', 'live', 'needs_authorization') and s.live_run is null and s.next_at <= $1 and a.live and a.disconnected_at is null
          and (a.paused_until is null or a.paused_until <= $1))
-     -- Engine and direct passes take their own budgets, so a backlog of live polls never holds back a first sync or a walk.
+     -- Engine and direct passes take their own budgets and their own turns at an account's room (the claim rechecks the bound),
+     -- so a backlog of live polls never holds back a first sync or a walk.
      (select workspace_id, source, account, scope from due where (room is null or n <= room) and not direct order by next_at, scope limit 500)
      union all
      (select workspace_id, source, account, scope from due where (room is null or n <= room) and direct order by next_at, scope limit $4)`,
