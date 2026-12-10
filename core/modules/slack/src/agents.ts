@@ -1,4 +1,5 @@
 import { readSetting, type HostApi } from "@aidenhq/core-sdk";
+import { deliveryStored, outstanding, publish, setApps, unpublished } from "./health.ts";
 import { createHash } from "node:crypto";
 import { AGENT_APPS, appApi, asApp, botCall, botIdentity } from "./live.ts";
 import { connectLoop, errText, NotConfigured, openAddress, RECHECK_MS, sleeper, type Link } from "./link.ts";
@@ -153,7 +154,8 @@ export class AppsHealth {
   // With an app still owed (removed before it reconnected), ok is bare: it clears the row and closes nothing.
   private async say(ctx: HostApi, stuck: string[], said: string): Promise<void> {
     try {
-      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting`.slice(0, 300) } : this.owed.size || !this.outage ? { state: "ok" } : { state: "ok", evidence: "every agent's own Slack app that worked is connected again" });
+      setApps(stuck, !stuck.length && !this.owed.size && this.outage);
+      await publish(ctx);
       this.told = said;
       this.outage = stuck.length > 0 || (this.outage && this.owed.size > 0);
       for (const a of stuck) this.owed.add(a);
@@ -177,11 +179,15 @@ export class AppsHealth {
     for (const agent of this.since.keys()) if (!lost.has(agent)) this.since.delete(agent);
     for (const agent of lost) if (!this.since.has(agent)) this.since.set(agent, now);
     const stuck = [...this.since].filter(([, at]) => now - at >= LOST_MS).map(([agent]) => agent).sort();
+    // An app inside its ten minutes is no evidence of recovery, nor is one still owed.
+    const recovered = !stuck.length && !lost.size && !this.owed.size && this.outage;
     // A bare ok (an app still owed) and an ok with evidence are different things said: the second follows the first.
     const said = stuck.length ? stuck.join(",") : this.owed.size || !this.outage ? "ok:bare" : "ok";
     // `ok` is said once, and only when no worked app is disconnected (an app still inside its ten minutes is no evidence either way);
     // a degraded row is said again on every pass, since any listener ending clears the module-wide row.
     if (stuck.length) await this.say(ctx, stuck, said);
+    // A failed publish or an outstanding delivery failure is said again until it lands, as the listener's row may have been cleared.
+    else if (unpublished() || outstanding()) await this.say(ctx, stuck, said);
     // After an evidenced ok nothing is owed: a bare one would say nothing new.
     else if (!lost.size && said !== this.told && this.told !== "ok") await this.say(ctx, stuck, said);
   }
@@ -206,6 +212,8 @@ export async function runApps(ctx: HostApi, signal: AbortSignal): Promise<void> 
         // Taken off the list: nothing of it is kept. Otherwise it is only not connected now.
         const still = await wantedAgents(ctx).then((l) => l.includes(agent), () => true);
         await (still ? ctx.db.query("update mod_slack.agent_apps set state = 'disconnected' where agent = $1", [agent]) : ctx.db.query("with a as (delete from mod_slack.agent_apps where agent = $1) delete from mod_slack.agent_app_problems where agent = $1", [agent])).catch(() => undefined);
+        // A retired app can no longer commit a delivery: a failure of its stream is not outstanding any more.
+        if (!still) await deliveryStored(ctx, streamOf(agent)).catch(() => undefined);
       });
     running.set(agent, { stop, done });
   };
