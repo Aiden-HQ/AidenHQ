@@ -1,14 +1,15 @@
 // The module's three subscribers. One event is handled once, by its position (`deliveries`): the rows it changes and the effects
 // it owes commit together, so a re-delivery returns exactly what the first one did.
 //   on_github  the GitHub change feed: a PR's pushes, reviews, retargets and merge groups judge it again; `github.pr_state`
-//              marks what drifted or still waits due (DB only); any event first retries a settings pass that has not finished.
+//              marks what drifted or still waits due (DB only); any event first retries a settings pass that has not finished
+//              (it only records what is due: the open PRs, merge groups and kept dismissals).
 //   on_core    the kernel's: a judge check that finished, and a change to this module's setting (a repo newly enabled or switched).
 //   on_own     this module's events: a dismissal a person or Ship asked for, and a verdict a verify read found out of date.
-//   on_due     the module's own `approval_carry.due` (owed by a snapshot or the pass before): due PRs judged, with backoff.
+//   on_due     the module's own `approval_carry.due` (owed by a snapshot or the pass before): due PRs, merge groups and kept
+//              dismissals worked one per pass, with backoff.
 import { deliverOnce, text, z, type HostApi } from "@aidenhq/core-sdk";
-import { AppRequired, call, openPrs, pr as livePr, reviews as liveReviews, type CallEffect } from "./checker.ts";
-import { backOff, bindingOf, changedRepos, drain, evaluate, haveApp, needApp, waitingForApp, moreDue, oldestDue, groupClosed, groupRequested, groupsAgain, outcome, settle, snapshot, type Emit } from "./evaluate.ts";
-import { allRepos, readSetting, repoSetting } from "./settings.ts";
+import { AppRequired, openPrs, type CallEffect } from "./checker.ts";
+import { backOffWork, changedRepos, dismissNow, drain, evaluate, haveApp, markRepoDue, needApp, waitingForApp, moreDue, nextWork, groupClosed, groupRequested, outcome, settle, snapshot, type Emit } from "./evaluate.ts";
 
 const Event = z.object({ position: z.string(), kind: z.string(), body: z.object({ resource: z.string().default(""), author: z.string().optional(), data: z.record(z.string(), z.unknown()).optional(), sandbox: z.string().optional() }).loose() });
 const Stored = z.array(
@@ -19,8 +20,6 @@ const Stored = z.array(
 );
 type Effect = CallEffect | Emit;
 type Ev = z.infer<typeof Event>;
-
-const DISMISS_MESSAGE = "AidenHQ's approval check can't carry this approval to the current head; a fresh review is needed";
 
 const events = (input: unknown): Ev[] =>
   z.object({ events: z.array(z.unknown()) }).parse(input).events.flatMap((e) => {
@@ -50,38 +49,42 @@ const PR_KINDS = new Set(["pull_request.opened", "pull_request.synchronize", "pu
 const Group = z.object({ head: z.string(), base_ref: z.string().default(""), prs: z.array(z.object({ number: z.number(), head: z.string() })).default([]) });
 
 /**
- * A repo newly enabled, or whose mode or model changed, judges its open PRs once. A repo whose reads fail part way keeps the checks
- * it already owes (their verdicts are stored) and stays unseen, so the next event tries it again; the other repos carry on.
+ * A repo newly enabled, or whose mode or model changed, owes a judging of its open PRs. Only the list of open PRs is read (one
+ * read, which also shows the checker App works): every PR, merge group and kept dismissal is recorded due and judged by the
+ * due pass, never here. A repo whose read fails stays unseen, so the next event tries it again; the other repos carry on.
  */
-async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[]> {
-  const out: CallEffect[] = [];
+async function settingsPass(ctx: HostApi, position: string): Promise<Effect[]> {
+  let marked = false;
   const failed: string[] = [];
   const changed = await changedRepos(ctx);
   for (const repo of changed.repos) {
     try {
-      const prs = await openPrs(ctx, repo);
-      for (const p of prs) out.push(...(await evaluate(ctx, repo, p.number, position)));
-      if (await waitingForApp(ctx.db.query, repo)) {
-        out.push(...(await groupsAgain(ctx, repo, position)));
-        out.push(...(await dismissPending(ctx, repo, position)));
-      }
+      await markRepoDue(ctx.db.query, repo, await openPrs(ctx, repo));
       await haveApp(ctx.db.query, repo);
+      marked = true;
     } catch (err) {
       // The checker App missing is a set-up state: said once on the page, looked at again in an hour, never retried per event.
       if (err instanceof AppRequired) {
         await needApp(ctx.db.query, repo);
         continue;
       }
-      console.error(`approval-carry: the settings pass for ${repo} stopped part way; the next event tries it again`, err);
+      console.error(`approval-carry: the settings pass for ${repo} could not read its open PRs; the next event tries it again`, err);
       failed.push(repo);
     }
   }
   await changed.seen(failed);
-  return out;
+  return marked ? moreDue(ctx.db.query, position) : [];
 }
 
+/** One `approval_carry.due` is enough for an event: the settings pass and the event's own work may each owe it. */
+const onceDue = (effects: Effect[]): Effect[] => effects.filter((e, i) => e.kind !== "emit" || effects.findIndex((x) => x.kind === "emit") === i);
+
 export const onGithub = (input: unknown, ctx: HostApi) =>
-  each(input, ctx, async (e) => [...(await settingsPass(ctx, e.position)), ...(await pausing(ctx, () => github(ctx, e, e.body.resource.toLowerCase())))]);
+  each(input, ctx, async (e) => {
+    // The event's own work first: a snapshot prunes due rows of PRs it does not list, so it must not run after the pass that queued a newer listing.
+    const own = await pausing(ctx, () => github(ctx, e, e.body.resource.toLowerCase()));
+    return onceDue([...own, ...(await settingsPass(ctx, e.position))]);
+  });
 
 async function github(ctx: HostApi, e: Ev, repo: string): Promise<Effect[]> {
   // While the checker App is missing nothing can be read: snapshots and PRs wait, a merge group is only noted (it is never re-sent)
@@ -114,24 +117,6 @@ export const onCore = (input: unknown, ctx: HostApi) =>
 const Dismiss = z.object({ repo: z.string(), number: z.number(), head: z.string(), review_ids: z.array(z.number()) });
 const Reeval = z.object({ repo: z.string(), number: z.number() });
 
-/** The dismissal made from live facts: only approvals the current failing verdict at that head still lists. */
-async function dismissNow(ctx: HostApi, repo: string, number: number, head: string, requested: number[], position: string): Promise<CallEffect[]> {
-  const set = repoSetting((await readSetting(ctx)).value, repo);
-  if (set?.enabled !== true || set.mode !== "enforce") return [];
-  // The failure must still be the PR's current verdict: bound to its live head, reviews, target and settings.
-  const setting = await readSetting(ctx);
-  const pr = await livePr(ctx, repo, number);
-  if (pr.state !== "OPEN" || pr.head !== head) return [];
-  const { binding } = await bindingOf(ctx, pr, repo, number, await liveReviews(ctx, repo, number), setting.rev);
-  const v = (await ctx.db.query("select conclusion, uncovered from verdicts where repo = $1 and number = $2 and binding = $3 and mode = 'enforce'", [repo, number, binding])).rows[0];
-  if (v?.conclusion !== "failure") return [];
-  const uncovered = new Set(z.array(z.coerce.number()).parse(v.uncovered));
-  const ids = requested.filter((id) => uncovered.has(id));
-  if (!ids.length) return [];
-  const reviewers = [...new Set((await ctx.db.query("select reviewer from baseline where review_id = any($1)", [ids])).rows.map((r) => text(r.reviewer)))];
-  return [...ids.map((id) => call(position, "checker_dismiss_review", { repo, number, review_id: id, head, message: DISMISS_MESSAGE })), call(position, "checker_request_reviewers", { repo, number, reviewers })];
-}
-
 /** The dismissal a person or Ship asked for is never dropped: with the App gone the event finishes and the ask waits in `pending_dismissals` for the settings pass. */
 async function dismiss(ctx: HostApi, e: Ev): Promise<CallEffect[]> {
   const d = Dismiss.safeParse(e.body.data);
@@ -148,19 +133,6 @@ async function dismiss(ctx: HostApi, e: Ev): Promise<CallEffect[]> {
     );
     return [];
   }
-}
-
-/** Dismissals kept while the checker App was gone, applied now it works; a refusal leaves every row for the next look. */
-async function dismissPending(ctx: HostApi, repo: string, position: string): Promise<CallEffect[]> {
-  const waiting = (await ctx.db.query("select number, head, review_ids from pending_dismissals where repo = $1 order by at", [repo])).rows;
-  const out: CallEffect[] = [];
-  for (const r of waiting) {
-    const number = Number(r.number);
-    const head = text(r.head);
-    out.push(...(await dismissNow(ctx, repo, number, head, z.array(z.coerce.number()).parse(r.review_ids), position)));
-    await ctx.db.query("delete from pending_dismissals where repo = $1 and number = $2 and head = $3", [repo, number, head]);
-  }
-  return out;
 }
 
 export const onOwn = (input: unknown, ctx: HostApi) =>
@@ -185,19 +157,20 @@ export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
       continue;
     }
     let mine: Effect[];
+    // The item is chosen before the transaction: a failure backs off this very item, whatever else became due meanwhile.
+    const work = e.kind === "approval_carry.due" ? await nextWork(ctx.db.query) : undefined;
     try {
       mine = await ctx.db.tx(async (tx) => {
-        const owed = e.kind === "approval_carry.due" ? await drain({ ...ctx, db: { ...ctx.db, query: tx.query } }, e.position) : [];
+        const owed = work ? await drain({ ...ctx, db: { ...ctx.db, query: tx.query } }, e.position, work) : [];
         await tx.query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(owed)]);
         return owed;
       });
     } catch (err) {
-      const failed = await oldestDue(ctx.db.query);
       // The checker App cannot read the repo: its set-up state is recorded (its due rows go) instead of a backoff.
       if (err instanceof AppRequired && err.repo) await needApp(ctx.db.query, err.repo);
-      else {
-        console.error(`approval-carry: judging ${failed ? `${failed.repo}#${failed.number}` : "a due PR"} failed; it is tried again after a backoff`, err);
-        if (failed) await backOff(ctx.db.query, failed);
+      else if (work) {
+        console.error(`approval-carry: judging ${work.kind === "pr" ? `${work.pr.repo}#${work.pr.number}` : `a ${work.kind}`} failed; it is tried again after a backoff`, err);
+        await backOffWork(ctx.db.query, work);
       }
       mine = await moreDue(ctx.db.query, e.position);
       await ctx.db.query("insert into deliveries (position, effects) values ($1, $2) on conflict (position) do nothing", [e.position, JSON.stringify(mine)]);
