@@ -893,22 +893,14 @@ export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "bill
     const est = e.models.estimateUsd(req, TASK_USD);
     // Only the provider's failure is this call's own: policy, billing and storage failures end the step as usual.
     const call = (billed: string) => billedTurn(e, refOf(a), billed, req, { taskSince: e.taskSince, estimate: { usd: est.usd + (o.web ? WEB_SEARCH_RESERVE_USD : 0), maxOutput: est.maxOutput } });
-    let turn = await call(step);
-    // An upstream's rate limit is waited out once (as long as it asks, when that is well inside a tool call's time), then asked again.
-    if (turn instanceof ModelError && turn.limited && (turn.retryAfterMs ?? 0) <= SIDE_RETRY_MAX_MS) {
-      await Bun.sleep(turn.retryAfterMs ?? SIDE_RETRY_MS);
-      turn = await call(`${step}:retry`);
-    }
+    // The provider call retries itself (`billedTurn` owns that); what comes back is the answer or a failure that stays.
+    const turn = await call(step);
     if (turn instanceof ModelError) return { failed: turn.message.slice(0, 300) };
     // A cut-off or tool-calling answer is not an answer.
     return turn.kind === "final" ? (o.web ? { text: withSources(turn.text, turn.output), searched: searchRan(turn.output) } : { text: turn.text }) : { failed: turn.kind === "incomplete" ? `the answer was cut off (${turn.reason})` : "the answer was not plain text" };
   });
   return z.union([z.object({ text: z.string(), searched: z.boolean().optional() }), z.object({ failed: z.string() })]).parse(out);
 }
-
-// How long a side call waits on an upstream's rate limit before its one retry: its own ask, else a few seconds; past a minute, none.
-const SIDE_RETRY_MS = 5_000;
-const SIDE_RETRY_MAX_MS = 60_000;
 
 // What one hosted search may cost beyond its tokens (OpenRouter's Exa: about $0.007 a search, at most two a call, and the
 // results' text as input), held with the call's reservation and settled at the real cost.

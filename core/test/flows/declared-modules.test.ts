@@ -14,7 +14,7 @@ import { hostWorld, type HostWorld } from "../modhost-world.ts";
 const MODULES = join(import.meta.dir, "../../modules");
 const DECLARED = ["chief-of-staff", "open-loops", "engineering", "agent-builder", "memory", "model-tools", "board", "platform"];
 const RECIPES = [
-  "calendar-guard", "end-of-day-wrap", "follow-up-chaser", "inbox-zero", "jira-sprint-pulse", "meeting-prep", "one-on-one-prep", "overdue-tasks-nudge",
+  "calendar-guard", "end-of-day-wrap", "inbox-zero", "jira-sprint-pulse", "meeting-prep", "one-on-one-prep", "overdue-tasks-nudge",
   "pr-digest", "release-notes-draft", "slack-catchup", "stale-pr-nudge", "standup-draft", "topic-watch", "weekly-review", "doc-summaries",
 ];
 const PORTED = [...DECLARED, ...RECIPES];

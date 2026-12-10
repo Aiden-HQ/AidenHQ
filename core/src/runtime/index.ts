@@ -880,7 +880,7 @@ export async function startCore(
     return forBox(ref, item, sandbox);
   });
   // The box gateway's deps: the box routes' and the model canary's, which sends through the same path.
-  const gateway = sb ? { limits, price: sb.price, ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(sb.claude ? { claude: sb.claude } : {}), ...(sb.classify ? { classify: sb.classify } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) } : undefined;
+  const gateway = sb ? { limits, price: sb.price, ...(sb.account ? { account: sb.account } : {}), ...(sb.memory ? { memory: sb.memory } : {}), ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(sb.claude ? { claude: sb.claude } : {}), ...(sb.classify ? { classify: sb.classify } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) } : undefined;
   if (http && sb && git && reconciler && gateway) {
     const routes = sb.kit.sandboxRoutes(store, {
       launcherKey: sb.launcher.key,
