@@ -7,7 +7,7 @@ import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { routineModel } from "./routine-model.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, attachFiling, attachOnce, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filed, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, attachFiling, attachOnce, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
 import { lowest } from "../policy/index.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
@@ -968,9 +968,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: ${e.owner ? "this install has no owner" : `no agent ${e.agent}`}`, position: BigInt(e.position) });
           break;
         }
-        // A key some task already carries comes back as that task, which this batch did not lock: only an insert is its own.
-        const prior = file ? await filed(w, { key: file.key, closed: file.closed === true }) : undefined;
-        const made = await createTask(w, {
+        await createTask(w, {
           route: agent !== undefined,
           title: e.title,
           ...(e.body === undefined ? {} : { body: e.body }),
@@ -983,8 +981,9 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           authority,
           effect: { key: k, item },
           input: { key: k, body: { kind: "subscriber", module: s.module, position: e.position } },
+          // A key some task already carries comes back as that task, which this batch did not lock: only an insert is its own.
+          inserted: (t) => locked.made(t),
         });
-        if (!prior) locked.made(made);
         break;
       }
       case "comment": {

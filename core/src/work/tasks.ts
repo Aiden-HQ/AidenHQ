@@ -624,6 +624,8 @@ export async function createTask(
     // A filing: the task already carrying `file.key` as a filing (open, or in any status with `closed`) is returned instead of
     // a new one; a new task carries the key as its filing row.
     file?: Filing;
+    // Told the task's id only when this call inserted it (not when an effect replay or a filing returned an earlier one).
+    inserted?: (task: TaskId) => void;
   },
 ): Promise<TaskId> {
   if (b.effect) {
@@ -678,6 +680,7 @@ export async function createTask(
     ],
   );
   const id = TaskId.parse(rows[0]?.id);
+  b.inserted?.(id);
   // Work made from an untrusted task is untrusted too, whoever files it: the creating run's task and the parent it files under
   // hold code from outside the repository, and a task made from that say-so (a part the system files after the owner's reply, too)
   // must not start trusted. Legacy marked only the task itself.
