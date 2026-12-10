@@ -76,6 +76,21 @@ test("a waiting-on task is a loop; its due check hands the agent the claim, the 
   expect(new Date(after.next_at).getTime()).toBeGreaterThan(Date.now());
 }, 180_000);
 
+test("a Slack DM loop is read with message_ts: the thread comes back and the judgment is accepted", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "l", { origin: { connection: "slack", account: "", resource: "D0123456", thread: "1700000000.000100", at: "2026-12-01T09:00:00Z" }, counterparty: { name: "Sam" } });
+  await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:l")));
+  expect(await obligation(x, "test:l")).toMatchObject({ resource: "D0123456", conv: "slack:D0123456:1700000000.000100" });
+  const claim = await handOff(x, "test:l", "1b");
+  const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  const loop = (due?.loops as Dict[])[0] as Dict;
+  expect(loop.read_failed).toBeUndefined();
+  expect(JSON.stringify(loop.thread)).toContain("(D0123456:1700000000.000100)");
+  const [done] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key: "test:l", outcome: "waiting" } }]);
+  expect(done?.settled).toBe(true);
+}, 180_000);
+
 test("new evidence invalidates an older run's answer, and a reply is never a close", async () => {
   h = await loopsWorld();
   const x = h;

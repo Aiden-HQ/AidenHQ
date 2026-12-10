@@ -25,6 +25,7 @@ connections:
         - whatsapp_owner
         - whatsapp_notices
         - whatsapp_updates
+        - whatsapp_history
       write:
         - send_notice
       destructive:
@@ -39,6 +40,7 @@ connections:
       named:
         - whatsapp_notices
         - whatsapp_updates
+        - whatsapp_history
     sends:
       send_notice:
         none: notices to the owner's own account

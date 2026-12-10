@@ -28,7 +28,7 @@ export const scenario: Fact[] = [
   { phase: "live", u: message(CHANNEL, "13", 4 * MIN) },
   { phase: "live", u: message(DM, "14", 5 * MIN, { sender_id: "42", outgoing: true, from_owner: true }) },
   { phase: "live", u: message(DM, "15", 6 * MIN, { sender_id: "42", outgoing: true, from_owner: true, agent_sent: true }) },
-  { phase: "live", u: { kind: "edit", chat: DM, message_id: "10", text: "synthetic text 10, edited", media: null } },
+  { phase: "live", u: { kind: "edit", chat: DM, message_id: "10", text: "synthetic text 10, edited", media: null, edit_date: at(7 * MIN), revision: "1796558820:ab12cd34" } },
   { phase: "live", u: { kind: "edited", chat: DM, message_id: "10", at: at(7 * MIN) } },
   { phase: "live", u: { kind: "reaction", chat: DM, message_id: "10", reactions: [{ reaction: "👍", count: 1, mine: false }] } },
   { phase: "live", u: { kind: "delete", chat: GROUP, message_ids: ["11"] } },

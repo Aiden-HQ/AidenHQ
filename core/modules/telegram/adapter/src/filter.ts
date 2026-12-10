@@ -50,3 +50,9 @@ export function mentionsMe(m: Td.message, me: Me): boolean {
   const names = new Set(me.usernames.map((u) => `@${u.toLowerCase()}`));
   return f.entities.some((e) => (e.type._ === "textEntityTypeMentionName" && e.type.user_id === me.user_id) || (e.type._ === "textEntityTypeMention" && names.has(f.text.slice(e.offset, e.offset + e.length).toLowerCase())));
 }
+
+/** The users the message's text tags by name: ids only, for the routing facts (an @username tag names no id without a lookup). */
+export function mentionedUsers(m: Td.message): string[] {
+  const f = formatted(m.content);
+  return [...new Set((f?.entities ?? []).flatMap((e) => (e.type._ === "textEntityTypeMentionName" ? [String(e.type.user_id)] : [])))];
+}

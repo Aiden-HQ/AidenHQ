@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { RateLimited, type HostApi } from "@aidenhq/core-sdk";
+import { type HostApi } from "@aidenhq/core-sdk";
 import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
 import { portSuite, withWorld, type PortSuite } from "../../../test/fixtures/port-suite.ts";
 import relations from "./tapes/relations.legacy.json" with { type: "json" };
@@ -42,8 +42,8 @@ test("the first connect's history window is announced as Day 0 news, never poste
     expect([...byId.keys()].filter((id) => ["7:5", "8:3"].includes(id))).toEqual([]);
     // A live message is announced once, as plain live news; no event is a duplicate and nothing is sent by the module.
     expect(byId.get("7:10")).not.toHaveProperty("recovered");
-    expect(events.filter((e) => e.body.id === "7:10").length).toBe(1);
-    const ids = events.map((e) => String(e.body.id));
+    expect(events.filter((e) => e.body.id === "7:10" && e.body.revision === undefined).length).toBe(1);
+    const ids = events.map((e) => `${String(e.body.id)}/${String(e.body.revision ?? "")}`);
     expect(new Set(ids).size).toBe(ids.length);
     expect(w.requests.filter((r) => /send|post|write/i.test(r.tool))).toEqual([]);
   }), 120_000);
@@ -84,7 +84,7 @@ test("a cursor the adapter's queue never held is dead and the walk starts over f
     { wrap: (vendor) => { let lied = false; return (tool, args) => (tool === "telegram_updates" && !lied && Number(args.after) > 0 ? ((lied = true), { updates: [], next: "0", reset: true }) : vendor(tool, args)); } },
   ), 120_000);
 
-// The history walk's pacing and flood waits are the page's own fields (the runner honours them): checked on `fetch` directly.
+// The history walk's waits and losses are the page's own fields (the runner honours them): checked on `fetch` directly.
 const stub = (answer: unknown): HostApi => {
   const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "telegram_notices" ? { notices: [] } : answer }) }, host: async () => ({}), notify: async () => undefined };
   return ctx as unknown as HostApi; // as: only the host functions the source calls are scripted
@@ -92,13 +92,16 @@ const stub = (answer: unknown): HostApi => {
 const window = { since: new Date(T0.getTime() - 30 * 86_400_000).toISOString(), until: T0.toISOString() };
 const scope = { account: "a", scope: "chats" };
 
-test("a history page's pause is the page's retry delay, and the walk's position is the next page", async () => {
-  const p = await telegram().fetch(scope, { ...window }, "history", {}, stub({ updates: [], next_page: "{\"i\":1}", pause_ms: 5000 }));
-  expect(p).toMatchObject({ done: false, retryAfterMs: 5000, next: { kind: "token", page: "{\"i\":1}" } });
+test("a history page's wait holds this scope's walk only, never the account, and the walk's position is the next page", async () => {
+  const p = await telegram().fetch(scope, { ...window }, "history", {}, stub({ updates: [], next_page: "{\"i\":1}", yield_ms: 5000 }));
+  expect(p).toMatchObject({ done: false, yieldMs: 5000, next: { kind: "token", page: "{\"i\":1}" } });
+  expect(p).not.toHaveProperty("retryAfterMs");
 });
 
-test("a flood wait Telegram asked for is a rate limit with its length", async () => {
-  await expect(telegram().fetch(scope, { ...window }, "history", {}, stub({ updates: [], rate_limited_ms: 31_000 }))).rejects.toEqual(new RateLimited("Telegram asked the account to wait", 31_000));
+test("what the adapter could not reach is the page's lost range, with its exact bounds and reason", async () => {
+  const lost = [{ from: window.since, to: window.until, why: "chat 8: CHAT_NOT_FOUND" }];
+  const p = await telegram().fetch(scope, { ...window }, "history", {}, stub({ updates: [], lost }));
+  expect(p).toMatchObject({ done: true, lost });
 });
 
 // A delete reaches a message this same page stored, which no read of the warehouse can see before the page commits.
@@ -136,3 +139,96 @@ test("a malformed record and a corrupt body are visible invalid_item disposition
     await w.advance(MIN);
     expect((await w.dispositions()).filter((d) => d.outcome === "invalid_item")).toHaveLength(2);
   }), 120_000);
+
+// Recovery, end to end through the real source and the kernel's walk: the adapter reports a gap in its feed, the kernel owes the range and reads it back.
+const ms = (m: number) => new Date(T0.getTime() + m * MIN).toISOString();
+const dm = (id: string, m: number, extra: Record<string, unknown> = {}) => ({
+  kind: "message", chat: { id: "70", type: "dm", title: "New Contact", muted: false, folders: [], archived: false }, message_id: id, at: ms(m), sender_id: "70", outgoing: false, from_owner: false, bot: false,
+  text: `synthetic missed ${id}`, media: null, reply_to_message_id: null, thread_root_id: null, topic_id: null, mentions_me: false, replies_to_me: false, agent_sent: false, ...extra,
+});
+const announced = async (w: Parameters<Parameters<typeof withWorld>[1]>[0]) => (await w.w.q("select body from events.log where source = 'telegram_account' and body->>'kind' = 'message' order by position")).map((e) => e.body as Record<string, unknown>);
+
+test("a reconnect gap with a brand-new DM: every missed message is announced once as recovered, live news arrives meanwhile, and a second gap announces nothing again", () =>
+  withWorld(suite, async (w, v) => {
+    await suite.play(w, v);
+    // Two messages from a chat the account has never held arrived while TDLib was away; one live message comes through the queue as well.
+    v.history.push(dm("1", 1), dm("2", 1.2));
+    v.gap(ms(0.5));
+    v.push({ ...dm("3", 1.5), message_id: "9" }); // a live one, in the same stretch
+    await w.advance(MIN);
+    await w.advance(MIN);
+    let events = await announced(w);
+    const of = (id: string) => events.filter((e) => e.id === id);
+    expect(of("70:1")).toMatchObject([{ recovered: true }]);
+    expect(of("70:2")).toMatchObject([{ recovered: true }]);
+    expect(of("70:9")).toHaveLength(1);
+    expect(of("70:9")[0]).not.toHaveProperty("recovered");
+    // The walk read what it was owed: a window from the gap on, never a fixed floor.
+    const read = v.reads.at(-1)!;
+    expect(Date.parse(read.since)).toBeGreaterThanOrEqual(T0.getTime());
+    // A second gap over the same stretch re-reads the same messages: nothing is announced again.
+    v.gap(ms(0.5));
+    await w.advance(MIN);
+    await w.advance(MIN);
+    events = await announced(w);
+    expect(events.filter((e) => e.id === "70:1" || e.id === "70:2")).toHaveLength(2);
+    expect(v.reads.length).toBeGreaterThan(2);
+  }), 120_000);
+
+test("a walk that waits (a flood wait on a chat) is not done, and finishes when the wait is over", () =>
+  withWorld(suite, async (w, v) => {
+    await suite.play(w, v);
+    v.history.push(dm("5", 1));
+    v.yieldOnce = 3_000;
+    v.gap(ms(0.5));
+    await w.advance(MIN);
+    await w.advance(MIN);
+    await w.advance(MIN);
+    expect((await announced(w)).filter((e) => e.id === "70:5")).toMatchObject([{ recovered: true }]);
+    expect(v.yieldOnce).toBeUndefined();
+  }), 120_000);
+
+test("a stretch the adapter could not reach closes as a visible window_expired with its bounds, never as covered", () =>
+  withWorld(suite, async (w, v) => {
+    await suite.play(w, v);
+    v.lost.push({ from: ms(0.5), to: ms(1.5), why: "chat 8: CHAT_NOT_FOUND" });
+    v.gap(ms(0.5));
+    await w.advance(MIN);
+    await w.advance(MIN);
+    const gone = (await w.dispositions()).filter((d) => d.outcome === "window_expired");
+    expect(gone.length).toBeGreaterThan(0);
+    expect(JSON.stringify(gone[0]?.detail)).toContain("2026-12-06T");
+  }), 120_000);
+
+test("an event names whom the message concerns: the other person in a private chat; in a group, who it replies to and who it tags", async () => {
+  const base = { kind: "message", at: T0.toISOString(), outgoing: true, from_owner: true, bot: false, text: "please send me the deck", media: null, reply_to_message_id: null, thread_root_id: null, topic_id: null, mentions_me: false, replies_to_me: false, agent_sent: false };
+  const dmMsg = { ...base, seq: 1, chat: { id: "7", type: "dm", title: "Sam", muted: false, folders: [], archived: false }, message_id: "1", sender_id: "42" };
+  const group = { ...base, seq: 2, chat: { id: "-100", type: "group", title: "Crew", muted: false, folders: [], archived: false }, message_id: "2", sender_id: "42", reply_to_sender: "31", mentioned: ["32"] };
+  const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "telegram_notices" ? { notices: [] } : { updates: [dmMsg, group], next: "2" } }) }, host: async () => ({}), notify: async () => undefined } as unknown as HostApi; // as: only the host functions the source calls are scripted
+  const p = await telegram().fetch(scope, { token: "0" }, "live", {}, ctx);
+  const parties = p.items.flatMap((i) => i.events ?? []).map((e) => [e.id, e.parties]);
+  expect(parties).toEqual([["7:1", ["7"]], ["-100:2", ["31", "32"]]]);
+});
+
+test("the walk reads only the chats the storage policy keeps: a muted channel is never asked for under `tagged`, and is under `all`", async () => {
+  await withWorld(suite, async (w, v) => {
+    await suite.play(w, v);
+    expect(v.selected).toEqual(["7", "8"]);
+  }, {});
+  await withWorld({ ...suite, settings: { telegram_muted: "all" } }, async (w, v) => {
+    await suite.play(w, v);
+    expect(v.selected).toEqual(["7", "8", "9"]);
+  }, {});
+}, 120_000);
+
+test("a recovery walk's edit, reaction and delete carry no queue number and are applied, not discarded as invalid", async () => {
+  const chat = { id: "7", type: "dm", title: "t", muted: false, folders: [], archived: false };
+  const updates = [
+    { kind: "edit", chat, message_id: "5", text: "edited", media: null, edit_date: T0.toISOString(), revision: "1:abcd1234" },
+    { kind: "reaction", chat, message_id: "5", reactions: [{ reaction: "+", count: 1, mine: false }] },
+    { kind: "delete", chat, message_ids: ["4"] },
+  ];
+  const p = await telegram().fetch(scope, { ...window }, "history", {}, stub({ updates }));
+  expect(p.invalid ?? []).toEqual([]);
+  expect(p.items.map((i) => i.table)).toEqual(["message", "reaction", "message"]);
+});
