@@ -11,6 +11,7 @@ import type { BuildCachePrune, Result, SecretsCutoverState } from "./host.ts";
 import { errText } from "../kinds/index.ts";
 import { moduleVolume } from "./module-services.ts";
 import { renderReclaim, type ReclaimState } from "./reclaim.ts";
+import { maskLogText } from "./log-mask.ts";
 
 /** The docker volume node-exporter's `textfile` volume is (the release's `foreign.monitoring.services.node-exporter.volumes`; a test keeps them equal). */
 export const TEXTFILE_VOLUME = `${PROJECT}_${moduleVolume("monitoring", "textfile")}`;
@@ -90,18 +91,40 @@ const TAIL_CHARS = 600;
 export type ContainerExit = { finished: string; exitCode: string; signal: string; oomKilled: string; tail: string | null };
 export type ContainerExits = Map<string, ContainerExit>;
 
-/** The last logs of the run that exited, not the current run; a failed read leaves no tail and never fails the round. */
+/** A Docker `--timestamps` stamp in nanoseconds: RFC3339Nano trims the fraction's trailing zeros, so the text is not a
+ *  sort key, and `Date.parse` keeps only milliseconds, which ties two lines of the same millisecond and loses their order. */
+function stampNanos(stamp: string): bigint | null {
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})?$/.exec(stamp);
+  if (!m) return null;
+  const ms = Date.parse(`${m[1]}${m[3] ?? "Z"}`);
+  if (!Number.isFinite(ms)) return null;
+  return BigInt(ms) * 1_000_000n + BigInt((m[2] ?? "").padEnd(9, "0"));
+}
+
+/** One stream's lines, each with its entry's stamp; a multi-line entry's later lines carry none and inherit it. */
+function stampedLines(stream: string): { at: bigint | null; line: string }[] {
+  let at: bigint | null = null;
+  const out: { at: bigint | null; line: string }[] = [];
+  for (const line of stream.split("\n")) {
+    if (line.trim() === "") continue;
+    at = stampNanos(line.split(" ")[0] ?? "") ?? at;
+    out.push({ at, line });
+  }
+  return out;
+}
+
+/** The last logs of the run that exited, not the current run; a failed read leaves no tail and never fails the round.
+ *  The tail becomes a metric label, so its sensitive values are masked before the 600-character bound is taken. */
 async function tailOf(id: string, finished: string, run: Run, exits: ContainerExits): Promise<string | null> {
   const cached = exits.get(id);
   if (cached?.finished === finished) return cached.tail;
   let tail: string | null = null;
   try {
     const read = await run(["docker", "logs", "--tail", "20", "--until", finished, "--timestamps", id], { timeoutMs: 10_000 });
-    // The CLI sends the container's stdout and stderr to its own streams; the timestamps put them back in one order.
-    const lines = [...read.out.split("\n"), ...read.err.split("\n")].filter((line) => line.trim() !== "");
-    const stamped = lines.map((line, i) => ({ at: Date.parse(line.split(" ")[0] ?? ""), i, line }));
-    const ordered = stamped.every((l) => Number.isFinite(l.at)) ? stamped.sort((a, b) => a.at - b.at || a.i - b.i) : stamped;
-    if (read.code === 0) tail = ordered.map((l) => l.line).join("\n").trim().slice(-TAIL_CHARS) || null;
+    // The CLI sends the container's stdout and stderr to its own streams; their stamps put them back in one order.
+    const lines = [...stampedLines(read.out), ...stampedLines(read.err)];
+    const ordered = lines.every((l) => l.at !== null) ? lines.sort((a, b) => (a.at! < b.at! ? -1 : a.at! > b.at! ? 1 : 0)) : lines;
+    if (read.code === 0) tail = maskLogText(ordered.map((l) => l.line).join("\n").trim()).slice(-TAIL_CHARS) || null;
   } catch {
     tail = null;
   }

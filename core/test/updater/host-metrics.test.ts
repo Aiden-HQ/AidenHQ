@@ -261,6 +261,38 @@ test("the tail keeps the latest lines across stdout and stderr", async () => {
   expect(crashed).toContain("fatal: boom");
 });
 
+test("a later line in the same millisecond stays after an earlier one, so the fatal message survives the bounded tail", async () => {
+  // Date.parse keeps only the milliseconds, so both stamps tie there: only the full nanoseconds put the long stderr line first.
+  const text = await renderContainers([inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") })], async () => ({
+    code: 0,
+    out: "2026-12-10T19:09:20.123999999Z fatal: boom\n",
+    err: `2026-12-10T19:09:20.123000001Z ${"e".repeat(900)}\n`,
+  }), new Map());
+  const crashed = containerLine(text, "aidenhq_container_last_exit", "c1");
+  expect(crashed).toContain("fatal: boom");
+});
+
+test("the log tail masks credentials and the values a SQL error repeats before it becomes a label", async () => {
+  const text = await renderContainers([inspect({ id: "c1", name: "crashed", running: true, exitCode: 137, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") })], async () => ({
+    code: 0,
+    out: [
+      "2026-12-10T19:09:20.100000000Z connecting to postgres://aidenhq:sup3rs3cretpw@db:5432/core",
+      "2026-12-10T19:09:20.200000000Z Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456",
+      "2026-12-10T19:09:20.300000000Z FATAL password=hunter2hunter2hunter2",
+      "2026-12-10T19:09:20.400000000Z 2026-12-10 19:09:20.123 UTC [42] DETAIL:  Key (email)=(alice@example.com) already exists.",
+      "2026-12-10T19:09:20.500000000Z 2026-12-10 19:09:20.123 UTC [42] STATEMENT:  INSERT INTO users (email) VALUES ('alice@example.com')",
+      "2026-12-10T19:09:20.600000000Z keeping this ordinary line",
+    ].join("\n"),
+    err: "",
+  }), new Map());
+  const crashed = containerLine(text, "aidenhq_container_last_exit", "c1");
+  expect(crashed).toContain("[secret masked]");
+  for (const secret of ["sup3rs3cretpw", "abcdefghijklmnopqrstuvwxyz123456", "hunter2hunter2hunter2", "alice@example.com"]) expect(crashed).not.toContain(secret);
+  expect(crashed).toContain("Key (email)=([secret masked])");
+  expect(crashed).toContain("already exists");
+  expect(crashed).toContain("keeping this ordinary line");
+});
+
 test("reclaim.prom carries the reclaim's last run, and a file exists before it has ever run", async () => {
   const fresh = host({ reclaim: () => null });
   await fresh.round();
