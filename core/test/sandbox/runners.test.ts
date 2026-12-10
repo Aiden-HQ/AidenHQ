@@ -277,3 +277,12 @@ test("an outage an earlier kernel raised (no owner line carries it) closes once 
   expect(w.recovered).toEqual(["ci-runners-aidenhq-alpha-900000"]);
   await w.r.close();
 });
+
+test("an org the plan stops asking for has its outage resolved, not dropped with no way to close", async () => {
+  const w = world({ plan: async () => ({ runners: [], group: "", repos: [] }), outages: [{ org: "aidenhq-alpha", since: 900_000 }] });
+  await w.r.pass();
+  expect(w.recovered).toEqual(["ci-runners-aidenhq-alpha-900000"]);
+  await w.r.pass();
+  expect(w.recovered).toEqual(["ci-runners-aidenhq-alpha-900000"]);
+  await w.r.close();
+});

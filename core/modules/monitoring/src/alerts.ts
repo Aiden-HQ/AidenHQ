@@ -26,12 +26,11 @@ export function parseAlerts(body: unknown): { alerts: Alert[]; skipped: number }
 
 /** The incident's words: what fires, where, and the first step. */
 export function taskFor(a: Alert): { title: string; body: string } {
-  const what = a.summary || a.alertname;
-  const labels = Object.entries(a.labels).filter(([k]) => k !== "alertname" && k !== "severity").map(([k, v]) => `${k}=${v}`).join(", ");
-  return {
-    title: clip(`Alert (${a.severity}): ${what}`, 200),
-    body: [`${what}`, `Alert ${a.alertname}, severity ${a.severity}, firing since ${a.starts_at}.`, labels ? `Labels: ${labels}.` : "", "Find the cause with the host's metrics (prometheus_query), fix it or hand it to the agent that owns it."].filter(Boolean).join("\n\n"),
-  };
+  // A summary and label values are unbounded: hold them to the incident's limits (title 200, body 4000), or one long alert refuses every poll.
+  const what = clip(a.summary || a.alertname, 1_000);
+  const labels = clip(Object.entries(a.labels).filter(([k]) => k !== "alertname" && k !== "severity").map(([k, v]) => `${k}=${v}`).join(", "), 1_500);
+  const body = clip([what, `Alert ${clip(a.alertname, 200)}, severity ${clip(a.severity, 40)}, firing since ${a.starts_at}.`, labels ? `Labels: ${labels}.` : "", "Find the cause with the host's metrics (prometheus_query), fix it or hand it to the agent that owns it."].filter(Boolean).join("\n\n"), 4_000);
+  return { title: clip(`Alert (${a.severity}): ${what}`, 200), body };
 }
 
 
