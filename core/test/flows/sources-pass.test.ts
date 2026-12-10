@@ -1022,6 +1022,29 @@ test("the orphan sweep releases a stale running lease or a missing run, never a 
     expect((await s.scope()).live_run).toBeNull();
   }), 30_000);
 
+test("an ordinary live poll runs from the scheduler with no engine run, and the sweep releases its claim only once it expires", () =>
+  run({}, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const runs = async () => Number((await s.w.q("select count(*)::int as n from absurd.t_runs where task_name = 'source'"))[0].n);
+    const engineRuns = await runs();
+    v.add("c1", "m1", s.now().getTime() + 1000);
+    await s.nextPass();
+    expect(await runs()).toBe(engineRuns);
+    expect(await s.events()).toContain("acct/message:c1/m1");
+    const claim = async (id: string, expired: boolean) =>
+      s.w.q(`update core.source_scopes set live_run = $1, live_until = now() + interval '${expired ? "-1" : "60"} seconds' where workspace_id = $2 and source = 'test' and scope = 'c1'`, [id, s.w.ws]);
+    // A claim still renewed is left alone, however its engine lookup reads.
+    await claim("direct:held", false);
+    await s.api.due();
+    expect((await s.scope()).live_run).toBe("direct:held");
+    await claim("direct:dead", true);
+    await s.api.due();
+    const released = await s.scope();
+    expect(released.live_run).toBeNull();
+    expect(released.last_error).toBe("the pass's run ended without finishing");
+  }), 30_000);
+
 // A pass holds its scope row and writes it twice in one transaction (the second write re-checks the row's foreign key to the
 // account); a reconcile holds the account row and then wants the scope row. The write must not need what the reconcile holds.
 test("a reconcile overlapping a pass's scope write never deadlocks", () =>
