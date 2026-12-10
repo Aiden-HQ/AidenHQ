@@ -165,8 +165,16 @@ test("a crash mid-repair resumes the listing, never from now", () =>
     const T = new Date((await s.scope()).polled_at).getTime();
     for (const [id, dt] of [["r1", MIN], ["r2", 2 * MIN], ["r3", 3 * MIN]] as const) v.add("c1", id, T + dt);
     s.w.clock.offsetMs += 30 * MIN;
+    const engineRuns = async () => Number((await s.w.q("select count(*)::int as n from absurd.t_runs where task_name = 'source'"))[0].n);
+    const before = await engineRuns();
     v.script.push(() => ({ cursorInvalid: true }), () => undefined, () => undefined, () => "throw");
+    // The live poll that met the dead cursor commits its replacement and hands the listing to one engine run, which fails partway.
     await s.nextPass();
+    await until("the repair listing ran to its failure", async () => {
+      const sc = await s.scope();
+      return (sc.live?.repair?.page === "2" && sc.live_run === null) || (await s.api.due(), false);
+    });
+    expect(await engineRuns()).toBe(before + 1);
     const cursor = (await s.scope()).live;
     expect(cursor.repair.page).toBe("2");
     s.w.clock.offsetMs += 2 * HOUR;
@@ -1055,6 +1063,29 @@ test("the orphan sweep releases a stale running lease or a missing run, never a 
     await s.w.q("update core.source_scopes set live_run = $1 where workspace_id = $2 and source = 'test' and account = 'acct' and scope = 'c1'", [gone, s.w.ws]);
     await s.api.due();
     expect((await s.scope()).live_run).toBeNull();
+  }), 30_000);
+
+test("an ordinary live poll runs from the scheduler with no engine run, and the sweep releases its claim only once it expires", () =>
+  run({}, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const runs = async () => Number((await s.w.q("select count(*)::int as n from absurd.t_runs where task_name = 'source'"))[0].n);
+    const engineRuns = await runs();
+    v.add("c1", "m1", s.now().getTime() + 1000);
+    await s.nextPass();
+    expect(await runs()).toBe(engineRuns);
+    expect(await s.events()).toContain("acct/message:c1/m1");
+    const claim = async (id: string, expired: boolean) =>
+      s.w.q(`update core.source_scopes set live_run = $1, live_until = now() + interval '${expired ? "-1" : "60"} seconds' where workspace_id = $2 and source = 'test' and scope = 'c1'`, [id, s.w.ws]);
+    // A claim still renewed is left alone, however its engine lookup reads.
+    await claim("direct:held", false);
+    await s.api.due();
+    expect((await s.scope()).live_run).toBe("direct:held");
+    await claim("direct:dead", true);
+    await s.api.due();
+    const released = await s.scope();
+    expect(released.live_run).toBeNull();
+    expect(released.last_error).toBe("the pass's run ended without finishing");
   }), 30_000);
 
 // A pass holds its scope row and writes it twice in one transaction (the second write re-checks the row's foreign key to the
