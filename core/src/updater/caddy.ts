@@ -41,7 +41,7 @@ export function parseFront(v: string): Front | { problem: string } {
 }
 
 // The ports a kept legacy address can't take: the board's and the gate's loopback sites, the module door, monitoring's Grafana site
-// and the old apps-node URLs' loopback sites.
+// and the old apps-node URLs' redirect sites.
 const TAKEN = new Set([3121, 3130, DOOR_PORT, 8444]);
 const appsNodeSite = (p: number) => p >= APPS_NODE_BASE && p < APPS_NODE_BASE + APPS_NODE_MAX;
 /** The reason a port can't be one of a migrated install's kept addresses, or null. */
@@ -208,8 +208,8 @@ const APPS_OUTSIDE = `http://:3132 {
 const HEAD = "# written by aidenhq-updater; edits are replaced\n";
 const off = (global: string) => global.replace("auto_https disable_redirects", "auto_https off");
 
-/** An old apps-node URL (legacy's own tailnet node for apps): its port on that node is served here, and it sends the browser to the
- * app's door, where the owner signs in. */
+/** An old apps-node URL (legacy's own tailnet node for apps): the node serves its port to this site on the host's tailnet address, and
+ * it sends the browser to the app's door, where the owner signs in. */
 const appsNodeRedirect = (a: AppPort, i: number, appOrigin: string) => `# The old apps-node URL of ${a.app} (port ${a.port}): the app's door.
 http://:${appsNodePort(i)} {
 	redir ${appOrigin.replace("{app}", a.app)}{uri} 302

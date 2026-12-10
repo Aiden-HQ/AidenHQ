@@ -1,7 +1,9 @@
 // A legacy tailnet install served its agent-built apps on a tailnet node of their own, `https://<node>.<tailnet>.ts.net:<port>` (legacy's
 // `apps-edge`). The core opens each app at its door instead, but old links and bookmarks name the node, so its identity is kept and does
-// one thing: each old port answers with a redirect to the app's door (caddy.ts, a loopback site per port). The node is the host's own
-// tailscale package as a second userspace daemon over the carried state (docs/operations/migrate-host.md, "Moving onto the core: addresses").
+// one thing: each old port answers with a redirect to the app's door (caddy.ts, a site per port on the host's tailnet address). The node
+// is the host's own tailscale package as a second userspace daemon over the carried state (docs/operations/migrate-host.md, "Moving onto
+// the core: addresses"). A userspace daemon hands a connection to any port it does not serve to 127.0.0.1, so the unit may not reach
+// loopback at all: legacy's container had an empty loopback of its own, and the host's holds the board, the gate and Postgres.
 import { cpSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -50,15 +52,20 @@ Wants=network-online.target
 ExecStart=/usr/sbin/tailscaled --tun=userspace-networking --port=0 --statedir=${dir} --state=${dir}/tailscaled.state --socket=${SOCKET}
 RuntimeDirectory=aidenhq-apps-node
 Restart=on-failure
+IPAddressDeny=localhost
+# The resolver stub is on loopback: the daemon reads the upstream servers instead.
+BindReadOnlyPaths=-/run/systemd/resolve/resolv.conf:/etc/resolv.conf
+PrivateTmp=yes
 
 [Install]
 WantedBy=multi-user.target
 `;
 
-/** The serve commands: the carried config cleared (it still names legacy's app containers), then each old port sent to its redirect site. */
-export const appsServeArgs = (ports: AppPort[]): string[][] => [
+/** The serve commands: the carried config cleared (it still names legacy's app containers), then each old port sent to its redirect
+ * site on the host's tailnet address `ip`. */
+export const appsServeArgs = (ports: AppPort[], ip: string): string[][] => [
   ["tailscale", "--socket", SOCKET, "serve", "reset"],
-  ...ports.map((p, i) => ["tailscale", "--socket", SOCKET, "serve", "--bg", `--https=${p.port}`, `http://127.0.0.1:${appsNodePort(i)}`]),
+  ...ports.map((p, i) => ["tailscale", "--socket", SOCKET, "serve", "--bg", `--https=${p.port}`, `http://${ip}:${appsNodePort(i)}`]),
 ];
 
 /**
@@ -66,7 +73,7 @@ export const appsServeArgs = (ports: AppPort[]): string[][] => [
  * and every old port served. Idempotent: a rerun converges. `enable --now` returns before the daemon has its socket and identity, so each
  * serve is retried for up to a minute.
  */
-export async function startAppsNode(o: { run: Exec; node: LegacyAppsNode; dir: string; unitDir?: string; sleep?: (ms: number) => Promise<void> }): Promise<void> {
+export async function startAppsNode(o: { run: Exec; node: LegacyAppsNode; ip: string; dir: string; unitDir?: string; sleep?: (ms: number) => Promise<void> }): Promise<void> {
   const ok = async (argv: string[], what: string) => {
     const r = await o.run(argv, { timeoutMs: 60_000 });
     if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
@@ -76,7 +83,7 @@ export async function startAppsNode(o: { run: Exec; node: LegacyAppsNode; dir: s
   await ok(["systemctl", "daemon-reload"], "reloading systemd");
   await ok(["systemctl", "enable", "--now", APPS_NODE_UNIT], `starting ${APPS_NODE_UNIT}`);
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  for (const argv of appsServeArgs(o.node.ports)) {
+  for (const argv of appsServeArgs(o.node.ports, o.ip)) {
     for (let tries = 1; ; tries++) {
       try {
         await ok(argv, `the apps node's ${argv.slice(4).join(" ")}`);

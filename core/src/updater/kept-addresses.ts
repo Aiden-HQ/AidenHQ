@@ -113,7 +113,8 @@ type CarryDeps = {
   switch(previous: Exposure, next: Exposure): Promise<Switch>;
   /** Legacy's tailnet apps node (its old app URLs and identity), and running it as the node that only redirects (apps-node.ts). */
   appsNode(): Promise<LegacyAppsNode | null>;
-  startNode(node: LegacyAppsNode): Promise<void>;
+  /** `ip`: the host's tailnet address, where Caddy's redirect sites listen. */
+  startNode(node: LegacyAppsNode, ip: string): Promise<void>;
 };
 
 /** Legacy's exposure carried onto the core with the addresses it had; throws when the route does not verify. */
@@ -147,19 +148,19 @@ export async function carryExposure(d: CarryDeps): Promise<string[]> {
   if (mode === "tailscale") await d.retire((r) => taken.has(r.port) || legacyDoor(r) || retired(r));
   // Before the switch, so a resume (which stops at the guard once the board has moved) starts it again. Its serve reaches Caddy's
   // redirect sites once the switch renders them. A node that fails is told; it never keeps the board on local.
-  const nodeNote = next.mode === "tailscale" && next.apps?.length ? await startNode(d) : [];
+  const nodeNote = next.mode === "tailscale" && next.apps?.length ? await startNode(d, next.ip) : [];
   const r = await d.switch(d.current, next);
   if (!r.ok) throw new Error(`the board's ${mode} route did not verify (${r.hop}); it stays on local: run the installer with --exposure ${mode}`);
   const frontNote = frontAdjust.dropped.length && d.front ? [`the front door uses ${d.front.address}:${d.front.port}, so the board did not keep that address`] : [];
   return [...frontNote, ...nodeNote, ...r.notes];
 }
 
-async function startNode(d: CarryDeps): Promise<string[]> {
+async function startNode(d: CarryDeps, ip: string): Promise<string[]> {
   const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
   try {
     const node = await d.appsNode();
     if (!node) return ["the old app URLs do not redirect: legacy's apps node was not found"];
-    await d.startNode(node);
+    await d.startNode(node, ip);
     return [];
   } catch (e) {
     return [`the old app URLs do not redirect yet (${why(e)})`];

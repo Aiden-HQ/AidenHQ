@@ -485,7 +485,7 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
           retire: (pick) => legacy.retireServe(pick),
           switch: (previous, next) => install.exposure.switch(previous, next),
           appsNode: () => legacy.appsNode(),
-          startNode: (node) => startAppsNode({ run: exec, node, dir: join(Paths.data, "apps-node") }),
+          startNode: (node, ip) => startAppsNode({ run: exec, node, ip, dir: join(Paths.data, "apps-node") }),
         });
         if (notes.length) await w.store.alert("cutover:addresses", `Your board kept its address, but ${notes.join("; ")}.`);
       },

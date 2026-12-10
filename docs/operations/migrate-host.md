@@ -692,9 +692,10 @@ A tailnet install's apps node is kept too. Legacy served each agent-built app on
    pull request previews are left out) and records the old ports in `kept.json` (`apps`).
 2. It copies the node's state (`data/apps-edge/state/`) to `/var/lib/aidenhq/apps-node/` once, and runs the host's own
    tailscale package as a second userspace daemon over it (`aidenhq-apps-node.service`, its own socket). Legacy's
-   container is stopped by then, so one copy of the identity runs.
-3. The node's serve sends each old port to a loopback Caddy site (3300 and up, one per URL) that answers with a 302 to the
-   app's door, path kept.
+   container is stopped by then, so one copy of the identity runs. A userspace daemon hands a connection to any port it
+   does not serve to `127.0.0.1`, so the unit may not reach loopback (`IPAddressDeny=localhost`).
+3. The node's serve sends each old port to a Caddy site on the host's tailnet address (3300 and up, one per URL) that
+   answers with a 302 to the app's door, path kept.
 4. A node that does not start is told to the owner; it never keeps the board on local. An uninstall removes the unit.
 
 A new install has no record: its board is on 443, as before.

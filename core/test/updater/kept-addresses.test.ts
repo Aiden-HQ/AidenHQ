@@ -128,8 +128,8 @@ function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null
     retire: async (pick: (r: Served) => boolean) => void log.push(`retire ${RULES.filter(pick).map((r) => `${r.port}${r.path}`).join(",")}`),
     switch: async (_p: Exposure, next: Exposure) => (log.push("switch"), switched.push(next), o.ok === false ? { ok: false as const, hop: "tailscale: did not answer", restored: true } : { ok: true as const, url: originOf(next), notes: o.notes ?? [] }),
     appsNode: async () => (o.node === undefined ? null : o.node),
-    startNode: async (n: LegacyAppsNode) => {
-      log.push(`node ${n.name}`);
+    startNode: async (n: LegacyAppsNode, ip: string) => {
+      log.push(`node ${n.name} ${ip}`);
       if (o.nodeFails) throw new Error(o.nodeFails);
     },
   };
@@ -218,17 +218,17 @@ test("a tailnet install's old app URLs are kept: the node runs before the switch
   expect(await carryExposure(c.deps)).toEqual([]);
   expect(c.record()).toEqual({ ...KEPT, apps: NODE.ports });
   // Before the switch: a resume stops at the guard once the board moved, so the node is started where a rerun repeats it.
-  expect(c.log.slice(-2)).toEqual([`node ${NODE.name}`, "switch"]);
+  expect(c.log.slice(-2)).toEqual([`node ${NODE.name} ${ts.ip}`, "switch"]);
   const next = c.switched[0] as Extract<Exposure, { mode: "tailscale" }>;
   expect(next.apps).toEqual(NODE.ports);
   const caddy = renderCaddy(next);
   expect(caddy).toContain("http://:3300 {\n\tredir http://roadmap.100-64-0-7.sslip.io:3130{uri} 302\n}");
   expect(caddy).toContain("http://:3301 {\n\tredir http://velocity.100-64-0-7.sslip.io:3130{uri} 302\n}");
-  // Caddy publishes each redirect site on loopback only: the node's serve reaches it there, nothing else does.
+  // Caddy publishes each redirect site on the tailnet address, where the node (which may not reach loopback) sends it.
   const compose = renderCompose(manifest(), next, { launcher: false });
-  expect(compose).toContain('"127.0.0.1:3300:3300"');
-  expect(compose).toContain('"127.0.0.1:3301:3301"');
-  expect(compose).not.toContain("100.64.0.7:3300");
+  expect(compose).toContain('"100.64.0.7:3300:3300"');
+  expect(compose).toContain('"100.64.0.7:3301:3301"');
+  expect(compose).not.toContain("127.0.0.1:3300");
 });
 
 test("a node that does not start is told, and the board still moves; a public install never gets one", async () => {
@@ -287,15 +287,18 @@ test("the apps node starts over a copy of legacy's state, clears the carried ser
     return { code: 0, out: "", err: "" };
   };
   const dir = join(root, "apps-node");
-  await startAppsNode({ run, node: { ...NODE, state }, dir, unitDir: root, sleep: async () => undefined });
+  await startAppsNode({ run, node: { ...NODE, state }, ip: ts.ip, dir, unitDir: root, sleep: async () => undefined });
   expect(readFileSync(join(dir, "tailscaled.state"), "utf8")).toBe("identity");
   expect(existsSync(join(dir, "certs"))).toBe(true);
-  expect(readFileSync(join(root, APPS_NODE_UNIT), "utf8")).toContain(`--state=${dir}/tailscaled.state`);
+  const unit = readFileSync(join(root, APPS_NODE_UNIT), "utf8");
+  expect(unit).toContain(`--state=${dir}/tailscaled.state`);
+  // A userspace daemon hands unserved ports to 127.0.0.1: the unit may not reach loopback.
+  expect(unit).toContain("\nIPAddressDeny=localhost\n");
   const sock = "tailscale --socket /run/aidenhq-apps-node/tailscaled.sock serve";
-  expect(calls).toEqual(["systemctl daemon-reload", `systemctl enable --now ${APPS_NODE_UNIT}`, `${sock} reset`, ...Array(3).fill(`${sock} --bg --https=8001 http://127.0.0.1:3300`), `${sock} --bg --https=8002 http://127.0.0.1:3301`]);
+  expect(calls).toEqual(["systemctl daemon-reload", `systemctl enable --now ${APPS_NODE_UNIT}`, `${sock} reset`, ...Array(3).fill(`${sock} --bg --https=8001 http://100.64.0.7:3300`), `${sock} --bg --https=8002 http://100.64.0.7:3301`]);
   // A rerun never copies over the node's own state.
   writeFileSync(join(state, "tailscaled.state"), "older");
-  await startAppsNode({ run, node: { ...NODE, state }, dir, unitDir: root, sleep: async () => undefined });
+  await startAppsNode({ run, node: { ...NODE, state }, ip: ts.ip, dir, unitDir: root, sleep: async () => undefined });
   expect(readFileSync(join(dir, "tailscaled.state"), "utf8")).toBe("identity");
 });
 
