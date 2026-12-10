@@ -774,16 +774,17 @@ const ownerWord = (a: Actor) => a.kind === "user" || (a.kind === "connector" && 
 // The owner's word this run answers, as a channel's actor: their answer to its `ask` (the stored answer's sender), else the last of
 // the inputs it answers, else where they last wrote on the chat. Undefined when the Board is where they spoke.
 async function askedBy(w: W, r: { task: TaskId; origKey: string }, inputs: Input[]): Promise<Actor | undefined> {
-  const answered = await w.tx.query("select payload->'sender' as sender from core.wait_results where workspace_id = $1 and starts_with(wait, $2 || ':reply:') and payload ? 'sender' order by at desc limit 1", [w.ws, r.origKey]);
+  const answered = await w.tx.query("select payload->'sender' as sender, at from core.wait_results where workspace_id = $1 and starts_with(wait, $2 || ':reply:') and payload ? 'sender' order by at desc limit 1", [w.ws, r.origKey]);
   const answer = Actor.safeParse(answered.rows[0]?.sender);
   // A run the owner's word did not start (their reminder, a wait's answer) answers where they last wrote on this chat.
-  const last = async () => {
-    const { rows } = await w.tx.query(`select author from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' and authority = 'owner'
-         and (author->>'kind' = 'user' or (author->>'kind' = 'connector' and author->>'attestedOwner' = 'true')) order by at desc, id desc limit 1`, [w.ws, r.task]);
-    const a = Actor.safeParse(rows[0]?.author);
-    return a.success && ownerWord(a.data) ? a.data : undefined;
-  };
-  return answer.success && ownerWord(answer.data) ? answer.data : (inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender ?? (await last()));
+  const { rows } = await w.tx.query(`select author, at from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' and authority = 'owner'
+       and (author->>'kind' = 'user' or (author->>'kind' = 'connector' and author->>'attestedOwner' = 'true')) order by at desc, id desc limit 1`, [w.ws, r.task]);
+  const wrote = Actor.safeParse(rows[0]?.author);
+  const last = wrote.success && ownerWord(wrote.data) ? wrote.data : undefined;
+  // A wait's answer leads unless the owner wrote since (a resumed item keeps its key, so an older answer can be on it).
+  const newer = rows[0] && answered.rows[0] && new Date(rows[0].at) > new Date(answered.rows[0].at);
+  if (answer.success && ownerWord(answer.data) && !newer) return answer.data;
+  return inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender ?? last;
 }
 async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor, asked: Actor | undefined) {
   if (asked?.kind !== "connector") return;

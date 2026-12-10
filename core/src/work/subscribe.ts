@@ -7,7 +7,7 @@ import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { routineModel } from "./routine-model.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, attachFiling, attachOnce, lockNumbering, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, attachFiling, attachOnce, lockNumbering, lockQuestions, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
 import { lowest } from "../policy/index.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
@@ -232,6 +232,8 @@ export async function handOverRoutine(w: W, sub: string): Promise<void> {
   for (const r of rows.map((x) => z.object({ id: z.string(), agent_id: AgentId, task_id: TaskId.nullable(), schedule_id: z.string().nullable(), handoff_from: TaskId, due_at: z.date().nullable() }).parse(x))) {
     // Under the former task's lock and the event head, so no input reaches it between this check and its close.
     await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, r.handoff_from]);
+    // Tasks waiting on its replies are locked before the head too, as a finish that closes does: the close expires those waits.
+    await lockQuestions(w, r.handoff_from);
     await lockNumbering(w.tx, w.ws);
     await lockHead(w.tx, w.ws);
     const owed = await w.tx.query("select 1 from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id and t.assignee_agent_id = p.agent_id where p.workspace_id = $1 and p.task_id = $2 and p.revision > p.acked", [w.ws, r.handoff_from]);

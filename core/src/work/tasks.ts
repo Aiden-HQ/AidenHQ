@@ -393,7 +393,12 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
     case "retire_pending":
       await applyPending(w, { agent: fx.agent, task }, { kind: "retire" });
       // Its timed wakes go with it, under the task lock fireWake takes first. A chat's follow the agent's chat as it is now, so they stay.
-      await w.tx.query("delete from core.wakes where workspace_id = $1 and task_id = $2 and agent_id = $3 and not chat", [w.ws, task, fx.agent]);
+      const gone = await w.tx.query("delete from core.wakes where workspace_id = $1 and task_id = $2 and agent_id = $3 and not chat returning key, kind", [w.ws, task, fx.agent]);
+      if (gone.rowCount) {
+        const t = await w.tx.query("select status from core.tasks where workspace_id = $1 and id = $2", [w.ws, task]);
+        const why = t.rows[0]?.status === "done" || t.rows[0]?.status === "cancelled" ? "task_closed" : "reassigned";
+        for (const r of gone.rows) await emit(w, "wake.dropped", { task, body: { key: r.key, agent: fx.agent, kind: r.kind, why } });
+      }
       return;
     case "notice":
       await recordNotice(w.tx, w.ws, { source: "core", key: `${task}:${fx.key}`, actor: actor ?? { kind: "system" }, task, notice: fx.notice });
@@ -1047,12 +1052,14 @@ async function deliverClose(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
   const words = said ?? { earlier: await saidOn(w, task) };
   const t = z.object({ number: z.coerce.number(), created_authority: Authority }).parse((await w.tx.query("select number, created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
   const edge = freed.find((f) => f.task === r.task);
+  // Held while the requester waits on any other open task, whether or not this child was one of its blockers.
+  const blocked = edge?.still || (await w.tx.query("select 1 from core.task_blockers where workspace_id = $1 and task_id = $2 limit 1", [w.ws, r.task])).rowCount;
   const authority = lowestOf([await authorityFor(w, by), t.created_authority, ...words.earlier.map((e) => e.authority), ...(edge ? [edge.authority] : [])]);
   const scopes = (await Promise.all([by, ...words.earlier.map((e) => e.by)].map((a) => scopeOfActor(w, a)))).filter((x): x is string[] => x !== null);
   const tools = scopes.length ? scopes.reduce((a, b) => a.filter((x) => b.includes(x))) : undefined;
   const closedAt = z.date().parse((await w.tx.query("select closed_at from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.closed_at);
   const body = { kind: "child.done", child: task, number: t.number, status: as, ...(words.reply ? { reply: words.reply } : {}), ...(words.earlier.length ? { earlier: words.earlier.map((e) => e.body) } : {}) };
-  await enqueue(w, { agent: r.agent, task: r.task, key: `closed:${task}:${closedAt.toISOString()}`, ...(edge?.still ? { due: NEVER } : {}), ...(tools ? { tools } : {}), input: { sender: by, authority, body } });
+  await enqueue(w, { agent: r.agent, task: r.task, key: `closed:${task}:${closedAt.toISOString()}`, ...(blocked ? { due: NEVER } : {}), ...(tools ? { tools } : {}), input: { sender: by, authority, body } });
   return r.task;
 }
 

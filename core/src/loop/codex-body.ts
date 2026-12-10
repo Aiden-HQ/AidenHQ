@@ -417,7 +417,10 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           // 2026-12-10): the notice goes out and the item parks. The first resumes after the backoff.
           const repeated = end.stopReason === "progress" && !state.wrote && !state.created && (await stalledBefore(a, T(turn)));
           if (repeated) {
-            await a.notice(`outcome:${T(turn)}`, out.notice ?? stalledWhy(state));
+            const said = out.notice ?? stalledWhy(state);
+            // A chat is told where it asked (legacy's failure reply); a task gets the notice.
+            if (chat) return { reply: said, ...closing, unfinished: { why: out.failed, cause: "failed" as const } };
+            await a.notice(`outcome:${T(turn)}`, said);
             return { ...closing, unfinished: { why: out.failed, cause: "failed" as const } };
           }
           if (state.reported) await a.notice(`${T(turn)}:note`, state.reported);
