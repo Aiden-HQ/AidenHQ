@@ -96,8 +96,11 @@ function world(o: {
   const exec: Exec = async (argv) => {
     const line = argv.join(" ");
     if (argv[0] === "systemctl" && argv[1] === "show") {
+      if (argv.includes("Environment")) return { code: 0, out: `AIDENHQ_CIPHER=${paths.data}/vault.enc AIDENHQ_VIEW=${paths.secrets}`, err: "" };
+      if (argv.includes("EnvironmentFiles")) return { code: 0, out: "", err: "" };
       if (!o.execSpecifier && !o.execVariable) return { code: 1, out: "", err: `Unit ${argv.at(-1) ?? ""} not found` };
-      return { code: 0, out: `{ path=/usr/bin/gocryptfs ; argv[]=/usr/bin/gocryptfs ${paths.data}/vault.enc ${paths.secrets} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`, err: "" };
+      const argvText = o.execVariable ? "/usr/bin/gocryptfs ${AIDENHQ_CIPHER} ${AIDENHQ_VIEW}" : `/usr/bin/gocryptfs ${paths.data}/vault.enc ${paths.secrets}`;
+      return { code: 0, out: `{ path=/usr/bin/gocryptfs ; argv[]=${argvText} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`, err: "" };
     }
     if (argv[0] === "findmnt") {
       if (!mounted) return { code: 1, out: "", err: "" };
@@ -105,7 +108,9 @@ function world(o: {
       return { code: 0, out: JSON.stringify({ filesystems: [{ target: o.parentMount ? dirname(paths.secrets) : paths.secrets, fstype: "fuse.gocryptfs", source }] }), err: "" };
     }
     if (argv[0] === "fuser") return { code: 0, out: "4242\n", err: "" };
-    const step = line.includes(" provision ") ? `provision${line.includes("--prune") ? " --prune" : ""}` : line.includes("to_regclass") ? "table?" : line.startsWith("mountpoint") ? "mounted?" : line.replace(/^docker compose -p \S+ -f \S+ /, "compose ");
+    const step = line.includes(" provision ")
+      ? `provision${line.includes("--prune") ? " --prune" : ""}${!line.includes("--prune") && existsSync(join(paths.secrets, "delivered")) ? " extra=delivered" : ""}`
+      : line.includes("to_regclass") ? "table?" : line.startsWith("mountpoint") ? "mounted?" : line.replace(/^docker compose -p \S+ -f \S+ /, "compose ");
     log.push(`${step}${step === "compose up -d --remove-orphans" ? ` vault.enc=${existsSync(join(paths.data, "vault.enc"))}` : ""}`);
     if (step === "table?") return { code: 0, out: o.table === false ? "f\n" : "t\n", err: "" };
     if (step === "mounted?") {
@@ -453,7 +458,8 @@ test("a plain non-empty view is moved aside so the old vault mounts, then rebuil
   expect(line).toContain("removed");
   const started = w.log.indexOf("systemctl enable --now aidenhq-core-vault.service");
   expect(started).toBeGreaterThan(-1);
-  const provisioned = w.log.indexOf("provision");
+  // The file that had no database row was put into the mounted vault before provision opened it.
+  const provisioned = w.log.indexOf("provision extra=delivered");
   const rebuilt = w.log.indexOf("provision --prune");
   expect(provisioned).toBeGreaterThan(started);
   expect(rebuilt).toBeGreaterThan(provisioned);

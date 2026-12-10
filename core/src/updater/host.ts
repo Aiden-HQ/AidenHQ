@@ -2,7 +2,7 @@
 // password: the dump, the restore and the schema read all run inside the postgres container, over its own socket. Every method
 // throws on failure; the state machine (run.ts) decides what a failure means.
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
@@ -161,6 +161,59 @@ const unitExec = (file: string): { argv: string[]; raw: string } => {
   const raw = parts.map((text, i) => (i < parts.length - 1 ? text.replace(/\\\s*$/, "") : text)).join(" ").trim();
   return { argv: splitExec(raw), raw };
 };
+const assignments = (text: string): [string, string][] => splitExec(text).flatMap((word) => {
+  const at = word.indexOf("=");
+  return at > 0 ? [[word.slice(0, at), word.slice(at + 1)]] : [];
+});
+/** The environment systemd gives a unit, for the `${VAR}` words `systemctl show` leaves unexpanded. */
+const unitEnvironment = async (name: string, file: string, run: Exec): Promise<Map<string, string>> => {
+  const env = new Map<string, string>();
+  const shown = await run(["systemctl", "show", "-p", "Environment", "--value", name]);
+  if (shown.code === 0) for (const [key, value] of assignments(shown.out)) env.set(key, value);
+  const files: string[] = [];
+  const shownFiles = await run(["systemctl", "show", "-p", "EnvironmentFiles", "--value", name]);
+  if (shownFiles.code === 0) files.push(...shownFiles.out.split(/\s+/).filter(Boolean).map((path) => path.replace(/^-/, "")));
+  try {
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      const text = line.trim();
+      if (text.startsWith("Environment=")) for (const [key, value] of assignments(text.slice("Environment=".length))) env.set(key, value);
+      else if (text.startsWith("EnvironmentFile=")) files.push(...text.slice("EnvironmentFile=".length).split(/\s+/).filter(Boolean).map((path) => path.replace(/^-/, "")));
+    }
+  } catch {
+    // An unreadable unit is reported by the ExecStart read that finds no words either.
+  }
+  for (const path of files) {
+    try {
+      for (const line of readFileSync(path, "utf8").split("\n")) {
+        const text = line.trim();
+        const at = text.indexOf("=");
+        if (!text || text.startsWith("#") || at < 1) continue;
+        env.set(text.slice(0, at).trim(), text.slice(at + 1).trim().replace(/^(["'])(.*)\1$/, "$2"));
+      }
+    } catch {
+      // An optional environment file that is absent gives systemd an empty value.
+    }
+  }
+  return env;
+};
+/** systemd's `${VAR}` is one word with the exact value; a word that is only `$VAR` splits its value at whitespace. */
+const expandEnv = (argv: string[], env: Map<string, string>): string[] => {
+  const out: string[] = [];
+  for (const word of argv) {
+    const braced = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(word);
+    if (braced) {
+      out.push(env.get(braced[1] ?? "") ?? "");
+      continue;
+    }
+    const bare = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(word);
+    if (bare) {
+      out.push(...(env.get(bare[1] ?? "") ?? "").split(/\s+/).filter(Boolean));
+      continue;
+    }
+    out.push(word.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, key: string) => env.get(key) ?? "").replace(/\$([A-Za-z_][A-Za-z0-9_]*)/g, (_, key: string) => env.get(key) ?? ""));
+  }
+  return out;
+};
 /** What a vault unit's `ExecStart` says about the view it serves: its words, whether one is the view, and the ciphertext
  *  directory before it. Paths are compared as the kernel sees them, so a trailing slash, quotes or either side of a symlink
  *  still name the same path. A unit whose view words do not resolve is still the holder when `source` (the cipher findmnt says
@@ -175,17 +228,20 @@ const effectiveExec = async (name: string, file: string, run: Exec): Promise<{ a
     // `--value` prints one `{ path=... ; argv[]=... ; ignore_errors=... }` per ExecStart, oldest first: the last one is the file's.
     const argvText = [...text.matchAll(/argv\[\]=([\s\S]*?)(?=\s*;\s*(?:ignore_errors|start_time|stop_time|pid|code|status)=)/g)].at(-1)?.[1]?.trim();
     if (argvText) {
-      const argv = splitExec(argvText);
+      const words = splitExec(argvText);
+      const argv = words.some((word) => word.includes("$")) ? expandEnv(words, await unitEnvironment(name, file, run)) : words;
       if (argv.length) return { argv, raw: argvText };
     } else if (text && !text.startsWith("{")) {
-      const argv = splitExec(text);
+      const words = splitExec(text);
+      const argv = words.some((word) => word.includes("$")) ? expandEnv(words, await unitEnvironment(name, file, run)) : words;
       if (argv.length) return { argv, raw: text };
     }
   }
-  return unitExec(file);
+  const fromFile = unitExec(file);
+  return fromFile.argv.some((word) => word.includes("$")) ? { ...fromFile, argv: expandEnv(fromFile.argv, await unitEnvironment(name, file, run)) } : fromFile;
 };
-const unitWords = async (name: string, file: string, view: string, source: string | null, run: Exec): Promise<UnitWords> => {
-  const { argv, raw } = await effectiveExec(name, file, run);
+const unitWords = async (unit: { name: string; file: string }, view: string, source: string | null, run: Exec): Promise<UnitWords> => {
+  const { argv, raw } = await effectiveExec(unit.name, unit.file, run);
   const words = argv.map(inodePath);
   const viewAt = words.lastIndexOf(inodePath(view));
   const namesSource = source !== null && words.includes(source);
@@ -848,7 +904,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         const file = join(etc, "systemd", "system", name);
         if (!existsSync(file)) continue;
         try {
-          written.push({ name, file, ...(await unitWords(name, file, paths.secrets, source, run)) });
+          written.push({ name, file, ...(await unitWords({ name, file }, paths.secrets, source, run)) });
         } catch (e) {
           throw new Error(`${name} (${file}) cannot be read: ${errText(e)}`);
         }
@@ -977,10 +1033,14 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         } catch {
           return;
         }
+        const was = statSync(paths.secrets);
         let to = `${paths.secrets}.plain-${now()}`;
         for (let i = 1; existsSync(to); i++) to = `${paths.secrets}.plain-${now()}-${i}`;
         renameSync(paths.secrets, to);
-        mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
+        // gocryptfs runs as the vault's user: the empty mountpoint must keep the folder's owner and mode.
+        mkdirSync(paths.secrets, { recursive: true, mode: was.mode & 0o777 });
+        chmodSync(paths.secrets, was.mode & 0o777);
+        if (process.getuid?.() === 0) chownSync(paths.secrets, was.uid, was.gid);
         aside = to;
       };
       const discardAside = (): void => {
@@ -1003,6 +1063,47 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           console.error(`updater: restoring the plain secrets folder from ${aside} failed:`, errText(e));
         }
       };
+      // Files in the plain folder that have no row (an installer's own) are taken in when a vault opens: put those the old vault
+      // does not already hold into the mounted view before provision opens it, so moving the plain folder aside never loses them.
+      const keepAsideFiles = (): void => {
+        if (!aside) return;
+        const from = aside;
+        const own = (path: string) => {
+          if (process.getuid?.() === 0) chownSync(path, UID, UID);
+        };
+        const folder = (rel: string): string | null => {
+          let at = paths.secrets;
+          for (const part of rel.split("/").filter(Boolean)) {
+            at = join(at, part);
+            const found = lstatSync(at, { throwIfNoEntry: false });
+            if (found) {
+              if (found.isSymbolicLink() || !found.isDirectory()) return null;
+            } else {
+              mkdirSync(at, { mode: 0o700 });
+              own(at);
+            }
+          }
+          return at;
+        };
+        const walk = (rel: string): void => {
+          for (const entry of readdirSync(join(from, rel), { withFileTypes: true })) {
+            const name = rel ? `${rel}/${entry.name}` : entry.name;
+            if (entry.isDirectory()) {
+              walk(name);
+              continue;
+            }
+            if (!entry.isFile()) continue;
+            const parent = folder(rel);
+            if (!parent) continue;
+            const to = join(parent, entry.name);
+            if (lstatSync(to, { throwIfNoEntry: false })) continue;
+            copyFileSync(join(from, name), to);
+            chmodSync(to, 0o600);
+            own(to);
+          }
+        };
+        walk("");
+      };
       // A vault never opened in this cutover is started and taken in before it can go: a run resumed after the unmount has its marker.
       // Either unit may be the one that serves it, and its ciphertext is not necessarily `paths.data/vault.enc`.
       let wasMounted = mountedBefore;
@@ -1024,13 +1125,15 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       }
       // Provision opens the vault, which takes in every file of the old one it has no row for: nothing of it is left only there.
       if (wasMounted) {
+        let kept = false;
         try {
+          keepAsideFiles();
+          kept = true;
           await again();
-        } catch (e) {
-          discardAside();
-          throw e;
+        } finally {
+          // Once copied they are in the mounted old vault, so the plaintext copy is no longer the only one.
+          if (kept) discardAside();
         }
-        discardAside();
       }
       if (wasMounted) for (const u of units) if (u.cipher) covered.add(u.cipher);
       // The pre-upgrade dump predates the table: a new one, holding the secrets, replaces it before the old vault goes, so a
