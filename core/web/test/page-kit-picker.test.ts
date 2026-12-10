@@ -84,6 +84,7 @@ test("a recommended newest version doesn't make its older sibling look new, and 
   const input = el.querySelector(".mp-search input") as HTMLInputElement;
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
   await settle();
+  expect(ids(el)).toContain("openai/gpt-luna-latest"); // the catalog has arrived
   expect(ids(el)).not.toContain("openai/gpt-luna-6.1");
   expect(el.querySelector(".mp-opt[data-active='true'] .mp-id")?.textContent).toBe("moonshotai/kimi-k3");
 });
