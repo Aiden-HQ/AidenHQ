@@ -688,6 +688,8 @@ export async function createTask(
   if (owned) b = { ...b, title: maskSecrets(b.title), ...(b.body === undefined ? {} : { body: maskSecrets(b.body) }) };
   const t = taskTitle(b.title, b.body);
   b = { ...b, title: t.title, ...(t.body === undefined ? {} : { body: t.body }) };
+  // A subscriber filing's effect keeps the module too: a blocked route never enqueues its input, and the task is still the module's.
+  const subscribed = z.object({ kind: z.literal("subscriber"), module: z.string() }).safeParse(b.input?.body);
   const routed = b.route && "agent" in b.assignee && !(b.by.kind === "agent" && b.by.agent === b.assignee.agent) ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
   const assignee: Assignee = routed ? { agent: routed.agent } : b.assignee;
   await lockNumbering(w.tx, w.ws);
@@ -759,7 +761,7 @@ export async function createTask(
     const greeted = b.needsRequest === true && !b.input && !b.hold && !b.chat && (await greetEmpty(w, id));
     if (!greeted) await enqueue(w, { agent: assignee.agent, task: id, ...(b.input?.key ? { key: b.input.key } : {}), ...(b.due ? { due: b.due } : {}), ...(b.hold ? { hold: true } : {}), input });
   }
-  if (b.effect) await recordEffect(w, b.effect.key, id);
+  if (b.effect) await recordEffect(w, b.effect.key, id, subscribed.success ? { module: subscribed.data.module } : null);
   return id;
 }
 
@@ -989,8 +991,11 @@ async function tellBlocked(w: W, task: TaskId, record: string): Promise<void> {
  *  on it (the effect's own key) names the module. Input a module later enqueues on a task never makes the task its own; an
  *  agent's task_create may set any marker, so its tasks never count. */
 export const filedByModule = (param: string) =>
-  `exists (select 1 from core.effects fx join core.inputs fi on fi.workspace_id = fx.workspace_id and fi.task_id = t.id and fi.key = fx.effect_key
-     where fx.workspace_id = t.workspace_id and fx.kind = 'create_task' and fx.ref_id = t.id::text and fi.body->>'kind' = 'subscriber' and fi.body->>'module' = ${param})`;
+  `exists (select 1 from core.effects fx
+     where fx.workspace_id = t.workspace_id and fx.kind = 'create_task' and fx.ref_id = t.id::text
+       and (fx.result->>'module' = ${param}
+         or exists (select 1 from core.inputs fi where fi.workspace_id = fx.workspace_id and fi.task_id = t.id and fi.key = fx.effect_key
+           and fi.body->>'kind' = 'subscriber' and fi.body->>'module' = ${param})))`;
 
 /** The module whose own subscriber filed `task` (a create_task effect whose input names it), or undefined. */
 export async function filerModule(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<string | undefined> {
