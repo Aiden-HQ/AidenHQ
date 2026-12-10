@@ -4,53 +4,79 @@ import { effective } from "./settings.ts";
 import { readConfig } from "./subscriber.ts";
 
 // Ship's own health (legacy loop.ts healthOf): degraded while some repo's scan or PR's pass, keyed by repo or
-// `repo#number`, has failed every time it was tried for 15 minutes. The kernel's `module.health` carries it to the fleet's
-// settler (fleet_status `degraded_modules`, incident `module:ship`); a later success clears it. In memory: a restarted
-// worker starts over and reports ok once, clearing what an earlier process left.
+// `repo#number`, has failed every time it was tried for 15 minutes, or while GitHub refuses a merge. The kernel's
+// `module.health` carries it to the fleet's settler. Stored (health_failing, health_told), so a restarted worker keeps what it
+// saw: ok is told only with evidence, a success observed after the degraded report (the failing pass passed, its PR closed, the
+// refused merges ended); never at a start, never because a failure aged out.
 
 /** How long a pass may keep failing before Ship says so: a few failed passes are a blip, not a stuck loop. */
 const DEGRADED_MS = 15 * 60_000;
-/** A key with no failure this long is no longer being tried (its PR closed, its events stopped): it is dropped. */
-const STALE_MS = 60 * 60_000;
-type Failing = { since: number; last: number; count: number; err: string };
 type State = { state: "ok" } | { state: "degraded"; detail: string; what: string };
+type Db = Pick<HostApi["db"], "query">;
+const PR_KEY = /([\w.-]+\/[\w.-]+)#(\d+)$/;
+/** What a degraded report on refused merges is told as, so its end is known for what it is. */
+const REFUSED = "refused merges";
 
 export class Health {
-  private readonly failing = new Map<string, Failing>();
-  private told: string | undefined;
-
-  failed(key: string, err: unknown, now = Date.now()): void {
-    const f = this.failing.get(key);
+  async failed(db: Db, key: string, err: unknown): Promise<void> {
     const words = (err instanceof Error ? err.message : String(err)).slice(0, 200);
-    this.failing.set(key, { since: f?.since ?? now, last: now, count: (f?.count ?? 0) + 1, err: words });
+    await db.query("insert into health_failing (key, since, last, count, err) values ($1, now(), now(), 1, $2) on conflict (key) do update set last = now(), count = health_failing.count + 1, err = $2", [key, words]);
   }
 
-  passed(key: string): void {
-    this.failing.delete(key);
+  /** A pass that was failing succeeded: that is the evidence an ok carries. */
+  async passed(db: Db, key: string): Promise<void> {
+    const gone = await db.query("delete from health_failing where key = $1", [key]);
+    if (gone.rowCount) await observed(db, `${key} passed at ${new Date().toISOString()}`);
   }
 
-  state(now = Date.now()): State {
-    for (const [k, f] of this.failing) if (now - f.last > STALE_MS) this.failing.delete(k);
-    const stuck = [...this.failing].filter(([, f]) => f.last - f.since >= DEGRADED_MS).sort(([, a], [, b]) => a.since - b.since);
-    const [what, f] = stuck[0] ?? [];
-    if (!what || !f) return { state: "ok" };
-    return { state: "degraded", what, detail: `${stuck.length} failing for 15+ min; ${what}: ${f.count} passes failed since ${new Date(f.since).toISOString()}, the latest: ${f.err}`.slice(0, 300) };
+  async state(db: Db): Promise<State> {
+    // A failing PR that closed is no longer tried: its close is observed (the evidence), and it is dropped.
+    for (const key of (await db.query("select key from health_failing")).rows.map((r) => String(r.key))) {
+      const pr = PR_KEY.exec(key);
+      if (!pr) continue;
+      const args = [pr[1]!.toLowerCase(), Number(pr[2])];
+      const open = await db.query("select 1 from adoptions where repo = $1 and number = $2 and state <> 'closed' union all select 1 from watched where repo = $1 and number = $2", args);
+      if (open.rowCount) continue;
+      await db.query("delete from health_failing where key = $1", [key]);
+      await observed(db, `${key}: its pull request closed, so Ship no longer works it`);
+    }
+    const { rows } = await db.query("select key, count, err, to_json(since) #>> '{}' as since from health_failing where last - since >= $1 * interval '1 millisecond' order by since, key", [DEGRADED_MS]);
+    const f = rows[0];
+    if (!f) return { state: "ok" };
+    const what = String(f.key);
+    return { state: "degraded", what, detail: `${rows.length} failing for 15+ min; ${what}: ${String(f.count)} passes failed since ${String(f.since)}, the latest: ${String(f.err)}`.slice(0, 300) };
   }
 
-  /** Tells the kernel when the state, or the pass it names, changed (and once after a start). Never fails the pass it follows.
-   *  `refused`: the PRs whose merge GitHub refuses (`refusedMerges`), degraded while any is. */
-  async report(ctx: HostApi, now = Date.now(), refused?: State): Promise<void> {
-    const mine = this.state(now);
-    const s = mine.state === "ok" && refused ? refused : mine;
-    const said = s.state === "ok" ? "ok" : `degraded ${s.what}`;
-    if (said === this.told) return;
+  /** Tells the kernel a degraded state when it, or what it names, changed since what was last told; ok only with the evidence of a
+   *  recovery observed since. Never fails the pass it follows. `refused`: the PRs whose merge GitHub refuses (`refusedMerges`). */
+  async report(ctx: HostApi, refused?: State): Promise<void> {
     try {
-      await ctx.host("module.health", s.state === "ok" ? s : { state: s.state, detail: s.detail });
-      this.told = said;
+      const mine = await this.state(ctx.db);
+      const s = mine.state === "ok" && refused ? refused : mine;
+      const told = (await ctx.db.query("select said, evidence from health_told")).rows[0];
+      if (s.state === "degraded") {
+        const said = s === refused ? REFUSED : `degraded ${s.what}`;
+        if (said === told?.said && s !== refused) return;
+        if (s === refused && told?.said === REFUSED && told.evidence === s.detail) return;
+        await ctx.host("module.health", { state: "degraded", detail: s.detail });
+        // Evidence counts only from after this report (a refusal's words are kept, so a change of words is told again).
+        await ctx.db.query("insert into health_told (said, evidence) values ($1, $2) on conflict (one) do update set said = $1, evidence = $2", [said, s === refused ? s.detail : null]);
+        return;
+      }
+      if (!told || told.said === "ok") return;
+      // The refusals ended: each PR merged, moved to a new head, or left Ship (read from its rows).
+      const evidence = told.said === REFUSED ? "no merge GitHub refused is left: each merged, moved to a new head or left Ship" : told.evidence;
+      if (typeof evidence !== "string") return;
+      await ctx.host("module.health", { state: "ok", evidence });
+      await ctx.db.query("update health_told set said = 'ok', evidence = null");
     } catch (err) {
       console.error(`ship: its health could not be reported: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
+}
+
+async function observed(db: Db, evidence: string): Promise<void> {
+  await db.query("update health_told set evidence = $1 where said <> $2", [evidence.slice(0, 300), REFUSED]);
 }
 
 export const health = new Health();
@@ -94,13 +120,13 @@ export async function tracked<T>(handler: string, input: unknown, ctx: HostApi, 
   const keys = keysOf(handler, input);
   try {
     const out = await run();
-    for (const k of keys) h.passed(k);
+    for (const k of keys) await h.passed(ctx.db, k).catch(() => undefined);
     return out;
   } catch (err) {
     // Waiting for a reset the vendor named is not a failing pass: the kernel holds the batch until then.
-    if (retryAtOf(err) === undefined) for (const k of keys) h.failed(k, err);
+    if (retryAtOf(err) === undefined) for (const k of keys) await h.failed(ctx.db, k, err).catch(() => undefined);
     throw err;
   } finally {
-    await h.report(ctx, Date.now(), await refusedMerges(ctx).catch(() => undefined));
+    await h.report(ctx, await refusedMerges(ctx).catch(() => undefined));
   }
 }
