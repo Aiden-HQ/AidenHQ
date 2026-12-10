@@ -1,0 +1,19 @@
+# The person's two disks: `data` (every folder of the install, in the server layout) and `pg` (Postgres alone, replaceable by
+# itself). Kept when the release is uninstalled: offboarding keeps data 30 days.
+{{- range $name, $size := dict "data" .Values.storage.data "pg" .Values.storage.pg }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "core.labels" $ | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ $.Values.storage.className }}
+  resources:
+    requests:
+      storage: {{ $size }}
+{{- end }}

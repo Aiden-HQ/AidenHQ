@@ -1,19 +1,19 @@
 // aidenhq-updater: the host program outside the kernel that verifies releases and runs each upgrade as a locked, resumable
 // state machine (plan p7 Tasks 2-6). It imports only zod and core/src/kinds (`updater-standalone`).
-export { CoreManifest, FORMAT, NIGHT_RETRIES, NIGHT_WINDOW, Phase, RETRY_BACKOFF_MS, Retries, UpdaterState, chooseRelease, compareCore, dumpDue, inNightWindow, next, nightFiling, phaseSeconds, preflight, pullOnlyFailure, resumeAction, retryDue, settled, type Retry, type Sizes, type StepResult } from "./decide.ts";
+export { CoreManifest, untrustedImage, FORMAT, NIGHT_RETRIES, NIGHT_WINDOW, Phase, RETRY_BACKOFF_MS, Retries, UpdaterState, chooseRelease, compareCore, dumpDue, inNightWindow, next, nightFiling, runningOf, phaseSeconds, preflight, pullOnlyFailure, resumeAction, retryDue, settled, type Retry, type Sizes, type StepResult } from "./decide.ts";
 export { Channel, RateLimited, Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
 export { EXIT_RESTART, Restart, Uncertain, archKey, repair, replaceBinary, resume, runUpgrade, unfinished, withSettled, type Host, type RunOpts } from "./run.ts";
-export { Busy, STATE_DIR, cutoverStore, fileStore, withLock, withLockWait, type Alert, type Fs } from "./state.ts";
-export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, adaptersOf, appSitePort, appsNodeSites, originOf, provisionPlan, renderCompose, withoutFront, type AppPort, type Exposure, type Front } from "./compose.ts";
+export { Alert, Busy, STATE_DIR, cutoverStore, fileStore, withLock, withLockWait, type Fs, type Incident, type StateStore } from "./state.ts";
+export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, masterKeyFile, adaptersOf, appSitePort, appsNodeSites, originOf, provisionPlan, renderCompose, withoutFront, type AppPort, type Exposure, type Front } from "./compose.ts";
 export { renderFrontCaddy } from "./caddy.ts";
 export { adapterLine, adapterPlans, type AdapterFacts, type AdapterPlan } from "./adapters-plan.ts";
-export { CI_NET_ENV, CommandFailed, buildCachePruneFile, dockerHost, exec, failure, readBuildCachePrune, readSecretsCutover, reason, restorableRoles, secretsCutoverFile, type BuildCachePrune, type DockerHostOpts, type Exec, type Result, type SecretsCutoverState } from "./host.ts";
+export { CI_NET_ENV, CommandFailed, buildCachePruneFile, dockerHost, exec, failure, readBuildCachePrune, readSecretsCutover, reason, restorableRoles, ROLES_SQL, secretsCutoverFile, type BuildCachePrune, type DockerHostOpts, type Exec, type Result, type SecretsCutoverState } from "./host.ts";
 export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
 export { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, recoverExposure, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type Switch } from "./exposure.ts";
 export { checked, publicIPv4Problem, renderCaddy, renderCloudflared, tunnelHosts } from "./caddy.ts";
 export { verifyRoute, type Probe, type Reply } from "./route.ts";
 export { Kept, carriedAddresses, carryExposure, keptStore, serveOff, servedRules, withKept, type LegacyAddresses, type Served } from "./kept-addresses.ts";
-export { Config, createApi, RestartUnknown, serveSocket, type Available, type ApiDeps } from "./api.ts";
+export { Config, createApi, RestartUnknown, serveSocket, type Available, type ApiDeps, type ConfigResult } from "./api.ts";
 export { applyConfig, configStore, DEFAULTS } from "./config.ts";
 export { BLOCKED_MS, REBOOT_DRAIN_MS, createReboot, decideReboot, flagSince, inWindow, kernelRebootTried, newerKernel, packageLocked, type RebootDeps } from "./reboot.ts";
 export { composeServices, createHealth, publicPing, startHealth, type HealthDeps } from "./health.ts";
@@ -34,3 +34,4 @@ export { hostSetup } from "./setup.ts";
 export { TRUSTED_WEB, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 export { checkPhases, routeWatch } from "./overdue.ts";
 export { APPS_NODE_UNIT, appsNodeUnit, appsServeConfig, legacyAppsNode, loopbackProblem, startAppsNode, type LegacyAppsNode } from "./apps-node.ts";
+export { planCompose, type ComposeDoc, type ComposeOpts, type Service } from "./plan.ts";

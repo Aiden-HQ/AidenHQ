@@ -71,6 +71,8 @@ export type ApiDeps = {
   restart(service: string): Promise<void>;
   /** The clock the retry gate reads; the real one unless a test passes its own. */
   now?(): Date;
+  /** Where the last settings push and its result outlive this process (the hosted host keeps it in its ConfigMap); absent: memory only. */
+  lastConfig?: { read(): Promise<ConfigResult | null>; write(r: ConfigResult): Promise<void> };
 };
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
@@ -110,7 +112,7 @@ export function createApi(d: ApiDeps) {
       good: s && (s.phase === "good" || s.phase === "failed_forward") ? s.to.release : (s?.from?.release ?? null),
       previous: s?.from?.release ?? null,
       available: d.available(),
-      config: lastConfig,
+      config: lastConfig ?? (await d.lastConfig?.read()) ?? null,
       phase: s ? (settled(s) ? s.phase : `${s.phase}`) : "none",
       settled: s ? settled(s) : false,
       // The release whose last run failed here, and the pull-only record (its count and due time) the night re-files it by.
@@ -183,6 +185,7 @@ export function createApi(d: ApiDeps) {
     if (!release) return refuse(409, "busy", { why: "an update or another updater command is running" });
     try {
       lastConfig = await d.config(body.data);
+      await d.lastConfig?.write(lastConfig);
     } finally {
       release();
     }

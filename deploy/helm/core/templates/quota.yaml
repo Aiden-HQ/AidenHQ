@@ -1,0 +1,13 @@
+{{- if .Values.quota.enabled }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: aidenhq
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  hard:
+    limits.cpu: {{ .Values.quota.limits.cpu | quote }}
+    limits.memory: {{ .Values.quota.limits.memory | quote }}
+    requests.storage: {{ .Values.quota.requestsStorage | quote }}
+{{- end }}

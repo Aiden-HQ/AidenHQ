@@ -38,6 +38,8 @@
 //   (the legacy warehouse URL of `import` and `verify` is AIDENHQ_LEGACY_WAREHOUSE_URL, never argv; `--no-warehouse` instead
 //   says legacy has none (no warehouse container or data): the warehouse steps then carry nothing and say so in the report)
 //   launcher                    the sandbox launcher (the compose service `launcher`)
+//   settings seed               a hosted install's first settings from stdin (JSON {key: value}), each saved once: an owner's later edit is kept
+//   host                        the hosted install's host (Kubernetes): the updater's engine, its private API and the launcher (docs/hosting/kubernetes.md)
 import { z } from "zod";
 import { closeSync, constants, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -66,7 +68,7 @@ function portedLocal(from: string, to?: string): { modules: LocalModule[]; manif
     if (!to) rmSync(scratch, { recursive: true, force: true });
   }
 }
-const usage = "usage: aidenhq kernel | migrate | schema --packaged | schema --modules | secret get|put <name> [--out <file>] | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u | --no-warehouse] | import (--check | --apps | --connections-plan | --local-modules | --stage-copy | --archive | --stage <s> | --module <m> | --report --post) … | accounts --live | signin-check | launcher";
+const usage = "usage: aidenhq kernel | migrate | schema --packaged | schema --modules | secret get|put <name> [--out <file>] | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u | --no-warehouse] | import (--check | --apps | --connections-plan | --local-modules | --stage-copy | --archive | --stage <s> | --module <m> | --report --post) … | accounts --live | signin-check | launcher | settings seed | host";
 const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -273,6 +275,18 @@ switch (cmd) {
   case "launcher":
     await import("../launcher/main.ts");
     break;
+  case "settings": {
+    if (args[0] !== "seed") throw new Error(usage);
+    const { seedSettings } = await import("../src/lifecycle/seed-settings.ts");
+    const values = z.record(z.string(), z.unknown()).parse(JSON.parse(await Bun.stdin.text()));
+    console.log(JSON.stringify(await seedSettings(process.env, values)));
+    break;
+  }
+  case "host": {
+    const { hostMain } = await import("../src/kube/main.ts");
+    await hostMain(process.env);
+    break;
+  }
   default:
     console.error(usage);
     process.exit(2);

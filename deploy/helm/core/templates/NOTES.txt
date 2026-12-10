@@ -1,0 +1,3 @@
+AidenHQ for {{ .Values.handle }}: https://{{ include "core.host" . }}
+The host pod reconciles {{ .Release.Name }} to the promoted release. Release health (bearer: the instance's ops_key):
+  http://host.{{ .Release.Namespace }}.svc.cluster.local:8300/release

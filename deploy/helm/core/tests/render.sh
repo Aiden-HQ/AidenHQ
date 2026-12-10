@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Renders the chart with Polygon's values and checks it: every object valid (kubeconform -strict, with the Gateway API's
+# HTTPRoute schema), and the rules the hosted design depends on asserted on the output.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+chart="$(dirname "$here")"
+out="$(mktemp)"
+trap 'rm -f "$out"' EXIT
+helm template aidenhq-mudit "$chart" --namespace aidenhq-mudit -f "$here/values-polygon.yaml" > "$out"
+kubeconform -strict -summary \
+  -schema-location default \
+  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+  - < "$out"
+fail() { echo "render.sh: $*" >&2; exit 1; }
+# No fsGroup anywhere: folders get explicit owners.
+! grep -q "fsGroup:" "$out" || fail "an fsGroup is set"
+# Both claims are kept when the release goes.
+[ "$(grep -c 'helm.sh/resource-policy: keep' "$out")" -ge 3 ] || fail "the claims (and host keys) are not all kept"
+# Only the host pod mounts a Kubernetes token.
+[ "$(grep -c 'automountServiceAccountToken: true' "$out")" -eq 1 ] || fail "a pod other than the host mounts a token"
+grep -q 'automountServiceAccountToken: true' <(awk '/^kind: Deployment/,/^---/' "$out") || fail "the host has no token"
+# The board route goes to kernel:3000.
+grep -A3 'backendRefs' "$out" | grep -q 'name: kernel, port: 3000' || fail "the board route is not kernel:3000"
+# Policies: 3130 from the Gateway only, 3131 from apps, 3132 from canary jobs, 9464 from monitoring only, /release from aiden-system.
+for p in 3130 3131 3132 9464 8300; do grep -q "port: $p" "$out" || fail "no policy names port $p"; done
+grep -B3 'port: 9464' "$out" | grep -q 'kubernetes.io/metadata.name: monitoring' || fail "9464 is open beyond monitoring"
+grep -B3 'port: 8300 }]' "$out" | grep -q 'kubernetes.io/metadata.name: aiden-system' || fail "the host's /release is not open to aiden-system"
+# paused: true sets the operator hold at the host's start.
+grep -A1 'name: AIDENHQ_PAUSED' "$out" | grep -q '"true"' || grep -q 'AIDENHQ_PAUSED, value: "true"' "$out" || fail "paused does not reach the host"
+# Every tenant pod on the sandbox class under gVisor.
+grep -q 'runtimeClassName: gvisor' "$out" || fail "the host is not under gVisor"
+grep -q 'cloud.google.com/compute-class: aiden-sandbox' "$out" || fail "the host is not on aiden-sandbox"
+# A reserved handle is refused by the schema.
+if helm template x "$chart" -f "$here/values-polygon.yaml" --set handle=auth >/dev/null 2>&1; then fail "the reserved handle auth rendered"; fi
+echo "render.sh: ok"
