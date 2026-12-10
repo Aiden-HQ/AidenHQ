@@ -48,17 +48,19 @@ export function hosted(o: { host: KubeHost; store: KubeStore; desired: () => Des
     const { manifest: want, sha256 } = o.desired();
     // Before anything changes: this host runs the desired release's own image (the platform rolls it there first).
     host.checkImage(want);
-    // An upgrade hold an earlier host process left (killed before it could clear it): this process is the only one, so it is stale.
-    const stale = (await store.holds()).upgrade;
-    if (stale) await store.unhold("upgrade", stale.rev);
     let s = await store.read();
-    // Offboarded: everything stays stopped, whatever the state says.
+    // Offboarded: everything stays stopped, Postgres too, whatever the state says.
     if ((await store.host()).offboarded) {
       await host.pause();
+      await host.stopDatabase();
       return s;
     }
     if (s && !settled(s)) s = await resume(host, store);
     if (s?.phase === "failed_hard") s = await repair(host, store);
+    // An upgrade hold an earlier host process left (killed before it could clear it) stays while its run recovers, then goes:
+    // this process is the only one.
+    const stale = (await store.holds()).upgrade;
+    if (stale) await store.unhold("upgrade", stale.rev);
     const running = s && settled(s) ? runningOf(s) : null;
     // An operator's pause wins: nothing starts or upgrades until resume, which reconciles again.
     if ((await store.holds()).operator) {
@@ -120,7 +122,10 @@ export function hosted(o: { host: KubeHost; store: KubeStore; desired: () => Des
     /** Recorded at once (nothing starts again after this), then every workload is stopped. */
     async offboard(): Promise<void> {
       await store.setHost((h) => ({ ...h, offboarded: h.offboarded ?? new Date().toISOString() }));
-      await lock.serial(() => host.pause());
+      await lock.serial(async () => {
+        await host.pause();
+        await host.stopDatabase();
+      });
     },
     /** null when the desired release is settled, open and every object reconciled; else why not. */
     async release(): Promise<string | null> {

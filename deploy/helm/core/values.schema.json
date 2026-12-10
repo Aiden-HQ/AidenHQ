@@ -41,7 +41,7 @@
     "gateway": { "type": "object", "properties": { "parentRefs": { "type": "array" }, "namespace": { "type": "string" } } },
     "networkPolicies": {
       "type": "object",
-      "properties": { "enabled": { "type": "boolean" }, "monitoringNamespace": { "type": "string" }, "platformNamespace": { "type": "string" } }
+      "properties": { "enabled": { "type": "boolean" }, "monitoringNamespace": { "type": "string" }, "platformNamespace": { "type": "string" }, "moduleNetworks": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9-]{1,50}$" } } }
     },
     "quota": { "type": "object" },
     "host": { "type": "object" }

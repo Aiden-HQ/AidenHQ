@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { masterKeyFile, type ComposeDoc, type Paths, type Service } from "../updater/index.ts";
 import type { Obj } from "./client.ts";
-import { DATA_CLAIM, DATA_ROOT, FILES_DIR, GEN_LABEL, GATE_PORTS, HOST_KEYS_SECRET, KERNEL_PORT, MASTER_KEY_SECRET, METRICS_PORT, NAME_LABEL, PG_CLAIM, POSTGRES_PORT, POSTGRES_SECRET, SERVER_ONLY, dnsLabel } from "./names.ts";
+import { DATA_CLAIM, DATA_ROOT, FILES_DIR, GEN_LABEL, HOSTED_RESERVED, NET_LABEL, GATE_PORTS, HOST_KEYS_SECRET, KERNEL_PORT, MASTER_KEY_SECRET, METRICS_PORT, NAME_LABEL, PG_CLAIM, POSTGRES_PORT, POSTGRES_SECRET, SERVER_ONLY, dnsLabel } from "./names.ts";
 import { owned, placed, rewriteImage, subPathOf } from "./pods.ts";
 import type { Placement } from "./seam.ts";
 
@@ -138,10 +138,13 @@ function podOf(name: string, raw: Service, ctx: RenderCtx): { template: Record<s
       ...(dropAll ? { capabilities: { drop: ["ALL"] } } : {}),
     },
   };
+  const nets = svc.networks;
+  const moduleNet = new Set<string>(HOSTED_RESERVED).has(name) ? undefined : (Array.isArray(nets) ? nets : Object.keys(nets ?? {})).find((n) => n !== "internal");
   const filesHash = Object.keys(files).length ? createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 16) : undefined;
   const template = {
     // No generation label on the pod: an apply that changes nothing of a service never restarts it.
-    metadata: { labels: Object.fromEntries(Object.entries(owned(name, "release", 0)).filter(([k]) => k !== GEN_LABEL)), ...(filesHash ? { annotations: { "aidenhq.ai/files": filesHash } } : {}) },
+    // A module service's network (its module's own): the chart lets the services of one module reach each other by it.
+    metadata: { labels: { ...Object.fromEntries(Object.entries(owned(name, "release", 0)).filter(([k]) => k !== GEN_LABEL)), ...(moduleNet ? { [NET_LABEL]: moduleNet } : {}) }, ...(filesHash ? { annotations: { "aidenhq.ai/files": filesHash } } : {}) },
     spec: placed(
       {
         ...(svc.group_add ? { securityContext: { supplementalGroups: svc.group_add.map(Number) } } : {}),

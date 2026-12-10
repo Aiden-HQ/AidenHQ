@@ -123,6 +123,16 @@ describe("upgrade", () => {
     expect(await status(next)).toBe(503);
   });
 
+  test("a desired release older than the running one is refused: /reconcile answers 409", async () => {
+    const w = make({ desired: R2 });
+    await w.rec.reconcile();
+    const back = w.restart({ desired: R1 });
+    open.push(back);
+    const r = await call(back, "POST", "/reconcile", undefined, "ops");
+    expect(r.status).toBe(409);
+    expect(await r.json()).toMatchObject({ why: expect.stringContaining("a rollback is a restore") });
+  });
+
   test("a module rollout that fails keeps /release non-200", async () => {
     const w = make();
     await w.rec.reconcile();
@@ -185,6 +195,7 @@ describe("holds", () => {
     expect((await call(w, "POST", "/offboard")).status).toBe(200);
     expect((await call(w, "POST", "/resume", { owner: "operator", revision })).status).toBe(409);
     expect((await call(w, "PUT", "/config", { revision: "r1", auto_update: true, timezone: "UTC", exposure: "gateway", foreign_enabled: [] })).status).toBe(409);
+    expect(w.k.must("deployments", "postgres").spec.replicas).toBe(0);
     await w.restart().rec.reconcile();
     expect(w.k.must("deployments", "kernel").spec.replicas).toBe(0);
   });

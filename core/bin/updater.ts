@@ -7,7 +7,7 @@
 //   restore-dump                               restore the one pre-upgrade dump
 //   backup                                     dump the database now (with its roles and release record) into the dumps folder
 //   restore <folder>                           restore a backup from another server: its dump, roles, record and master key
-//   reconcile                                  hosted (Kubernetes): one pass to the release the platform names, then exit (`aidenhq host` serves and reconciles at its start)
+//   reconcile                                  hosted (Kubernetes): ask the running host for one pass to the release the platform names (exit 0 once it is settled)
 //   selftest [--dir <state dir>]               parse state.json and print the manifest format this binary reads
 //   cutover --legacy-root <dir> --release <core-…> [--connections <file>] [--owner <email>] [--rollback] [--dry-run]
 //                                              move a legacy install onto the new core, or resume or roll back one
@@ -77,8 +77,8 @@ if (cmd === "selftest") {
   });
   process.exit(code);
 } else if (cmd === "reconcile") {
-  const { hostMain } = await import("../src/kube/index.ts");
-  process.exit((await hostMain(process.env, { once: true })) ? 0 : 1);
+  const { reconcileOnce } = await import("../src/kube/index.ts");
+  process.exit((await reconcileOnce(process.env)) ? 0 : 1);
 } else if (cmd === "serve") {
   const { serve } = await import("../src/updater/serve.ts");
   await serve();

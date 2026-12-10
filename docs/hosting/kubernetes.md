@@ -11,7 +11,7 @@ One install per person: one namespace (`aidenhq-<handle>`), one release, one `da
 | claims `data`, `pg` | chart (kept on uninstall) | `data` is the server layout (`/var/lib/aidenhq`); `pg` is Postgres alone |
 | `host` Deployment + Service | chart | `aidenhq host`: the updater's engine (`core/src/updater/run.ts`) with a Kubernetes `Host` (`core/src/kube/host.ts`), its private API, the launcher |
 | Role, ServiceAccount `host` | chart | the only Kubernetes token in the namespace; this namespace only |
-| NetworkPolicies, board HTTPRoute, quota | chart | `networkPolicies.enabled: false` when the platform brings its own |
+| NetworkPolicies, board HTTPRoute, quota | chart | `networkPolicies.enabled: false` when the platform brings its own; `networkPolicies.moduleNetworks` lists the modules whose services reach each other (`aidenhq.ai/net`) |
 | Postgres, kernel, gate, module services | host | rendered from the same plan compose writes (`core/src/updater/plan.ts`), labelled `aidenhq.ai/owner=host` |
 | box pods (session, check, job, claude) | host's launcher | `core/src/kube/runtime.ts`; `build`, `app`, `runner` are not on this host yet |
 
@@ -52,7 +52,8 @@ the quota's limits when it names none.
 
 ## First boot and upgrades
 
-The host's start runs `reconcile` (also `aidenhq-updater reconcile`, one pass): with no release installed, the installer's order through the engine's own phases:
+The host's start runs `reconcile` (`aidenhq-updater reconcile` asks the running host for one more pass, `POST /reconcile`,
+under its own lock): with no release installed, the installer's order through the engine's own phases:
 Postgres (bootstrap), the (empty) dump, `migrate`, then at `started` the provision of the vault files (into the host's
 in-memory folder, then each pod's own Secret), the named inputs and `auth_secret` into the vault, the settings seed,
 the held kernel, `open`, ready. A failed first install replays from the start at the next host start (each minute
@@ -72,7 +73,7 @@ The kernel's instance pause forwards to the host (the kernel is stopped by it), 
 the `ops_key` (the kernel may be down): `POST /hold {owner: "operator", reason}`
 answers `{revision}` at once and then stops every Deployment but Postgres and every box; `POST /resume {owner:
 "operator", revision?}` starts what runs again (even with the kernel down); `POST /offboard` records offboarding, after
-which every workload is stopped and nothing restarts. While any hold is set, settings pushes are refused (the kernel pushes again later). `paused:
+which every workload, Postgres included, is stopped and nothing restarts (the claims are kept). While any hold is set, settings pushes are refused (the kernel pushes again later). `paused:
 true` sets the operator hold at the host's start. An upgrade that ends while the operator's hold is set leaves
 everything stopped.
 

@@ -41,6 +41,8 @@ networkPolicies:
   enabled: true
   monitoringNamespace: monitoring   # the only source allowed on kernel:9464
   platformNamespace: aiden-system   # the provisioner: reads the host's /release
+  # Modules whose services reach each other (a module's server and its database), each by its network's name.
+  moduleNetworks: [module-monitoring, module-primer]
 
 quota:
   enabled: true

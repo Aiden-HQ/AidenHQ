@@ -68,6 +68,8 @@ export type KubeHost = Host & {
   pause(): Promise<string[]>;
   /** Whether each workload the last apply rendered is rolled out, and the board answers with `release` ready. */
   reconciled(release: string): Promise<string | null>;
+  /** Postgres at 0 too (offboarding; its claim is kept). */
+  stopDatabase(): Promise<void>;
   /** Throws unless this host runs `release`'s own `aidenhq` image: checked before anything changes. */
   checkImage(release: CoreManifest): void;
   render(release: CoreManifest, gen: number, keep?: (service: string) => boolean): Promise<Rendered>;
@@ -362,6 +364,10 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       await applyRelease(release, {});
     },
     checkImage: (release) => own(release),
+    async stopDatabase() {
+      await scale("postgres", 0);
+      await rollout(["postgres"]);
+    },
     async bootstrap(release) {
       await applyRelease(release, { only: ["postgres"] });
       if (!(await host.dbReady(120_000))) throw new Error("postgres did not accept connections within 120 s");

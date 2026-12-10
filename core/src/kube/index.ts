@@ -2,7 +2,7 @@
 // ConfigMap, the release rendered from the shared plan, and the launcher's boxes as pods.
 export { Conflict, apply, inCluster, type ExecIo, type Kind, type KubeClient, type Obj } from "./client.ts";
 export { kubeHost, type Cli, type KubeHost } from "./host.ts";
-export { hostApi, hostMain, recordPaused } from "./main.ts";
+export { hostApi, hostMain, reconcileOnce, recordPaused } from "./main.ts";
 export { BOX_PORT, LAUNCHER_PORT, PENDING_MS, UPDATER_PORT } from "./names.ts";
 export { hosted, mutex, type Desired, type Hosted } from "./reconcile.ts";
 export { kubeRuntime } from "./runtime.ts";

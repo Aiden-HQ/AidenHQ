@@ -95,7 +95,7 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
         return json({ release: o.desired().manifest.release, settled: why === null, ...(why ? { why } : {}) }, why ? 503 : 200);
       }
       // The kernel (updater key) or the platform (ops key, the kernel may be stopped) pauses, resumes and offboards.
-      const platform = ["/hold", "/resume", "/offboard", "/holds"].includes(pathname) && authed(req, o.opsKey);
+      const platform = ["/hold", "/resume", "/offboard", "/holds", "/reconcile"].includes(pathname) && authed(req, o.opsKey);
       if (!platform && !authed(req)) return json({ error: "unauthorized" }, 401);
       if (req.method === "POST" && pathname === "/hold") {
         const b = Hold.safeParse(await req.json().catch(() => null));
@@ -108,6 +108,12 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
         if (!b.success) return json({ error: "bad_request" }, 400);
         await rec.resume(b.data.revision ?? (await store.holds()).operator?.rev ?? 0);
         return json({ resumed: true });
+      }
+      // One pass now, under the host's own lock (the updater's `reconcile` verb asks here): 200 only when the desired release is settled.
+      if (req.method === "POST" && pathname === "/reconcile") {
+        await rec.reconcile();
+        const why = await rec.release();
+        return json({ release: o.desired().manifest.release, settled: why === null, ...(why ? { why } : {}) }, why ? 409 : 200);
       }
       if (req.method === "GET" && pathname === "/holds") return json({ holds: await store.holds(), offboarded: (await store.host()).offboarded });
       if (req.method === "POST" && pathname === "/offboard") {
@@ -131,8 +137,15 @@ const need = (env: Env, name: string): string => {
   return v;
 };
 
-/** `once`: one reconcile pass and its outcome (the updater's `reconcile` verb), with no API served. */
-export async function hostMain(env: Env, o: { once?: boolean } = {}): Promise<boolean> {
+/** The updater's `reconcile` verb: the running host does one pass under its own lock (never a second writer beside it). */
+export async function reconcileOnce(env: Env): Promise<boolean> {
+  const url = env.AIDENHQ_HOST_URL ?? `http://host:${UPDATER_PORT}`;
+  const r = await fetch(`${url}/reconcile`, { method: "POST", headers: { authorization: `Bearer ${readFileSync(need(env, "AIDENHQ_OPS_KEY_FILE"), "utf8").trim()}` } });
+  console.log(await r.text());
+  return r.ok;
+}
+
+export async function hostMain(env: Env): Promise<boolean> {
   const desired = desiredOf(readFileSync(need(env, "AIDENHQ_RELEASE_FILE"), "utf8"), need(env, "AIDENHQ_RELEASE_SHA256"));
   const selfImage = need(env, "AIDENHQ_HOST_IMAGE");
   const k = inCluster();
@@ -161,10 +174,6 @@ export async function hostMain(env: Env, o: { once?: boolean } = {}): Promise<bo
   await recordPaused(store, env.AIDENHQ_PAUSED === "true");
   const keys = await hostKeys(k, env.AIDENHQ_KEYS_DIR ?? dirname(UPDATER_KEY_FILE));
   const fetch = hostApi({ k, store, host, rec, desired: () => desired, key: () => keys.updater, opsKey: () => readFileSync(need(env, "AIDENHQ_OPS_KEY_FILE"), "utf8").trim(), disk: () => host.disk() });
-  if (o.once) {
-    const s = await rec.reconcile();
-    return Boolean(s && settled(s) && s.phase === "good");
-  }
   // Readiness is the process answering: the kernel reaches this API during an upgrade. Release health is `/release`.
   Bun.serve({ port: UPDATER_PORT, hostname: "0.0.0.0", development: false, fetch: (req, srv) => (srv.timeout(req, 0), fetch(req)) });
   console.error(`host: serving on ${UPDATER_PORT}; reconciling ${desired.manifest.release}`);
