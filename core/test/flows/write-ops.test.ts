@@ -73,3 +73,25 @@ test("a write that failed sent nothing, so the same call in a later generation i
   expect(vendor.calls).toHaveLength(2);
   expect(await rows(w, task)).toEqual([{ state: "failed" }, { state: "delivered" }]);
 });
+
+test("a recovered execution of the item (its execution generation advanced) re-issuing a call is the write already made", async () => {
+  vendor.answer = () => ({ outcome: "delivered", result: { id: "m1" } });
+  const w = await fresh();
+  vendor.calls = [];
+  const agent = await w.agent("ops-recovered");
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write') on conflict do nothing", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
+  const results: ToolResult[] = [];
+  w.bodies.set(agent, async (a) => {
+    results.push(await a.tool("mcp:box:1:r1", { connection: "chat", tool: "send", args: { text: "hello" }, detachDelivery: true, epoch: "box:1" }));
+    await w.q("update core.work_items set exec_gen = exec_gen + 1 where workspace_id = $1 and id = $2", [w.ws, a.item]);
+    // The same box label after the recovery: only the item's execution generation tells the two apart.
+    results.push(await a.tool("mcp:box:1:r2", { connection: "chat", tool: "send", args: { text: "hello" }, detachDelivery: true, epoch: "box:1" }));
+    return {};
+  });
+  const task = await w.task(agent);
+  await w.settled(task);
+  expect(results).toEqual([{ kind: "ok", result: { id: "m1" } }, { kind: "ok", result: { id: "m1" } }]);
+  expect(vendor.calls).toHaveLength(1);
+  expect(await rows(w, task)).toEqual([{ state: "delivered" }]);
+});

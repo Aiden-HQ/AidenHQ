@@ -378,6 +378,9 @@ export function createWrites(d: WriteDeps) {
   // was refused or cancelled sent nothing, so the call is a new write. The first of a call's retries (the same step key) is itself.
   async function recordOp(tx: Tx, ws: WorkspaceId, owner: Owner, key: string, r: Request, rules: Rules, op?: { item: string; epoch: string; call: string }): Promise<{ kind: "write"; id: WriteId } | Refusal> {
     if (!op) return record(tx, ws, owner, key, r, rules);
+    // The item's execution generation (a recovered execution keeps the item and advances it) joins the box's own generation: either moving is a new epoch.
+    const gen = z.coerce.number().parse((await tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [ws, op.item])).rows[0]?.exec_gen ?? 0);
+    op = { ...op, epoch: `${gen}:${op.epoch}` };
     const seen = await tx.query("select o.write_id, w.digest from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id where o.workspace_id = $1 and o.step_key = $2", [ws, key]);
     // A retried step is its write; a request that now prepares differently (another default account) is refused, as record() refuses it.
     if (seen.rows[0]) return seen.rows[0].digest === r.digest ? { kind: "write", id: WriteId.parse(seen.rows[0].write_id) } : refuse("conflict", "this step already recorded a different write");
