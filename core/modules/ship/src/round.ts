@@ -89,7 +89,7 @@ export const WAITS = {
   fix_working: { owner: "engineer", bound: 3 * HOUR },
   fix_queued: { owner: "engineer", bound: HOUR },
   fix_settling: { owner: "engineer", bound: 3 * HOUR },
-  fix_capped: { owner: "engineer", bound: null, recheck: HOUR },
+  fix_capped: { owner: "person", bound: null, recheck: HOUR },
   fix_backoff: { owner: "engineer", bound: 3 * HOUR },
   updating: { owner: "github", bound: HOUR },
   update_refused: { owner: "person", bound: null, hold: true },
