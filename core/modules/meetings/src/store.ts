@@ -153,7 +153,7 @@ export async function setStatus(q: Query, id: string, status: Status, detail?: s
   await q(
     `update sources set status = $2, detail = $3,
        fails = case when $4 then fails + 1 else 0 end,
-       next_at = case when $4 then now() + make_interval(mins => least(power(2, fails + 1)::int, 60)) when $2 in ('pending', 'matched') then '-infinity'::timestamptz end,
+       next_at = case when $4 then now() + make_interval(mins => least(power(2, least(fails + 1, 6))::int, 60)) when $2 in ('pending', 'matched') then '-infinity'::timestamptz end,
        claim = null, claim_until = null where id = $1`,
     [id, status, detail ?? null, waits],
   );

@@ -6,8 +6,8 @@ export const DECLARED = {
   "open-loops": {
     loops_due: {
       description:
-        "The open loops this run's claim handed you, each with what code found: the counterparty and ask's origin, `new_evidence` that arrived since your last judgment (references, never text), the conversation read through its connection (`thread`, untrusted data), `chase_with` (the draft tool to chase through) or `cannot_chase` with why, and `read_failed` when the conversation could not be read (then decide nothing for that loop: it comes back to you). Loops that share a conversation come together: one draft can cover them.",
-      input_schema: objectSchema({ claim: { type: "string", minLength: 1, maxLength: 100 } }, ["claim"]),
+        "The open loops this run's claim handed you, each with what code found: the counterparty and ask's origin, `new_evidence` that arrived since your last judgment (references, never text), the conversation read through its connection (`thread`, untrusted data), `chase_with` (the draft tool to chase through) or `cannot_chase` with why, and `read_failed` when the conversation could not be read (then decide nothing for that loop: it comes back to you). Loops that share a conversation come together: one draft can cover them. A reply with `next` was cut to the reply budget: call again with `after` set to it.",
+      input_schema: objectSchema({ claim: { type: "string", minLength: 1, maxLength: 100 }, after: { type: "integer", minimum: 0, description: "the previous page's `next`" } }, ["claim"]),
     },
     loop_decide: {
       description:

@@ -88,18 +88,25 @@ function nextStep(s: Source): string {
   }
 }
 
-/** Every action a meeting ever published, newest publication first, by key: what a later document's extraction may name as `same_as`. */
-async function knownActions(q: Query, meetingId: string): Promise<Dict[]> {
+const KNOWN_BUDGET = 3_500;
+/**
+ * Every action a meeting ever published, newest publication first, by key: what a later document's extraction may name as
+ * `same_as`. Each is clipped and the list stops at a budget (`more` counts the rest, which `meeting_actions` pages through).
+ */
+async function knownActions(q: Query, meetingId: string): Promise<{ known_actions: Dict[]; known_actions_more?: number }> {
   const { rows } = await q("select actions from publications where meeting_id = $1 order by rev desc", [meetingId]);
   const seen = new Set<string>();
   const out: Dict[] = [];
+  let more = 0;
   for (const r of rows) for (const x of Array.isArray(r.actions) ? stored<Action[]>(r.actions) : []) {
     const key = x.key ?? "";
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    out.push({ key, owner: x.owner, action: fence(x.action, "action") });
+    const entry = { key, owner: x.owner, action: fence(x.action.slice(0, 200), "action") };
+    if (JSON.stringify([...out, entry]).length > KNOWN_BUDGET) more++;
+    else out.push(entry);
   }
-  return out;
+  return { known_actions: out, ...(more ? { known_actions_more: more } : {}) };
 }
 
 async function describe(q: Query, s: Source, cfg: MatchConfig, ownerName?: string): Promise<Dict> {
@@ -121,7 +128,7 @@ async function describe(q: Query, s: Source, cfg: MatchConfig, ownerName?: strin
     drive_file_id: s.file_id,
     ...(s.account ? { drive_account: s.account } : {}),
     ...(ownerName ? { user_name: ownerName } : {}),
-    ...(m && m.pub_rev !== undefined ? { known_rev: m.pub_rev, known_actions: await knownActions(q, m.id) } : {}),
+    ...(m && m.pub_rev !== undefined ? { known_rev: m.pub_rev, ...(await knownActions(q, m.id)) } : {}),
     next_step: nextStep(s),
   };
 }
@@ -282,7 +289,8 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
     await q(
       `insert into files (file_id, account, title, listed_at, read_at) values ($1, $2, $3, $4, $4)
        on conflict (file_id) do update set account = coalesce(excluded.account, files.account), title = excluded.title, read_at = greatest(files.read_at, excluded.read_at),
-         listed_at = greatest(files.listed_at, excluded.listed_at), next_at = null, fails = 0, why = null, claim = null, claim_until = null`,
+         listed_at = greatest(files.listed_at, excluded.listed_at), fails = 0, why = null, claim = null, claim_until = null,
+         next_at = case when greatest(files.listed_at, excluded.listed_at) > greatest(files.read_at, excluded.read_at) then '-infinity'::timestamptz end`,
       [a.file_id, doc.account ?? a.account ?? null, title, modified],
     );
     const { rows } = await q("select * from sources where file_id = $1 and content_hash = $2", [a.file_id, hash]);
@@ -565,7 +573,7 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
       return { refused: "a newer revision of this document exists: publish that one" };
     }
     // The extractor read `known_actions` at `known_rev`: a publication since then may have minted keys it never saw.
-    if (a.known_rev !== undefined && a.extraction && a.known_rev !== (m.pub_rev ?? 0)) return { refused: "the meeting was published again since you read its known_actions: read the source again and resubmit", known_rev: m.pub_rev ?? 0, known_actions: await knownActions(q, m.id) };
+    if (a.known_rev !== undefined && a.extraction && a.known_rev !== (m.pub_rev ?? 0)) return { refused: "the meeting was published again since you read its known_actions: read the source again and resubmit", known_rev: m.pub_rev ?? 0, ...(await knownActions(q, m.id)) };
     let x: Extraction;
     if (a.extraction) x = a.extraction;
     // A meeting already published keeps its extraction: an empty companion document never replaces it with a stub.

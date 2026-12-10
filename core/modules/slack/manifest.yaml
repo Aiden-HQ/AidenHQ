@@ -791,7 +791,7 @@ contributes:
       connection: slack
       prefix: slack
       conv: "{resource}:{thread}"
-      read: { tool: slack_read_thread, args: { channel_id: "{resource}", message_ts: "{thread}" } }
+      read: { tool: slack_read_thread, args: { channel_id: "{resource}", ts: "{thread}" } }
       draft: slack_send_message_draft
   intake.sources?:
     - connection: slack

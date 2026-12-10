@@ -131,7 +131,8 @@ async function file(q: Query, host: HostApi["host"], out: Out[]): Promise<boolea
     const m = ms[0];
     const actions = Array.isArray(r.actions) ? stored<Action[]>(r.actions) : [];
     const meeting = m && { id: String(m.id), title: String(m.title), start_at: m.start_at instanceof Date ? m.start_at.toISOString() : String(m.start_at), attendees: Array.isArray(m.attendees) ? stored<Attendee[]>(m.attendees) : [], ...(str(m.html_link) ? { html_link: str(m.html_link) } : {}) };
-    const wanted = meeting ? actions.flatMap((a) => { const t = taskFor(a, meeting, owner, r.legacy === true, str(r.position) ?? null); return t && t.kind === "create_task" ? [t] : []; }) : [];
+    // A meeting that lost its last source is retired: its publication settles without filing anything.
+    const wanted = meeting && m?.deleted !== true ? actions.flatMap((a) => { const t = taskFor(a, meeting, owner, r.legacy === true, str(r.position) ?? null); return t && t.kind === "create_task" ? [t] : []; }) : [];
     const have = await found(host, wanted.map((t) => t.key));
     const missing = wanted.filter((t) => !have.has(t.key));
     const fails = Number(r.fails) || 0;

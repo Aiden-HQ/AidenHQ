@@ -17,7 +17,7 @@ const PASS_ROWS = 20;
 const PASS_EFFECTS = 200;
 const PRUNE_BATCH = 100;
 
-export type Delivered = { position: string; source: string; connection?: string; kind: string; actor?: unknown; body?: unknown; at?: string; taskId?: string };
+export type Delivered = { position: string; source: string; connection?: string; kind: string; actor?: unknown; body?: unknown; at?: string; taskId?: string; route?: string };
 type Out =
   | { kind: "enqueue"; agent: string; routine: string; body: Record<string, unknown> }
   | { kind: "close_keyed"; key: string; as: "done"; body: string }
@@ -58,8 +58,10 @@ async function quiet(host: HostApi["host"]): Promise<{ days: number; timezone: s
 
 /** A waiting-on task becomes a row (or is refreshed): its origin and counterparty are the filing's evidence. */
 async function adopt(q: Query, host: HostApi["host"], t: Found, chase: Chase[]): Promise<void> {
+  // A task with no filing has no key to close it by: Open Loops follows only what a producer filed.
   const f = t.filings[0];
-  const ev = f?.evidence ?? {};
+  if (!f) return;
+  const ev = f.evidence;
   const origin = isMap(ev.origin) ? ev.origin : {};
   const party = isMap(ev.counterparty) ? ev.counterparty : {};
   // An Intake filing carries its conversation (`conv`) and sender; a producer's own filing carries an origin.
@@ -75,9 +77,9 @@ async function adopt(q: Query, host: HostApi["host"], t: Found, chase: Chase[]):
   await q(
     `insert into obligations (task_id, number, key, conn, account, resource, conv, thread, url, party_name, party_addr, asked_at, due_at, next_at)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-     on conflict (task_id) do update set closed_at = null, number = excluded.number, key = excluded.key,
+     on conflict (task_id) do update set closed_at = null, number = excluded.number,
        next_at = case when obligations.closed_at is not null then excluded.next_at else obligations.next_at end`,
-    [t.task, t.number, f?.key ?? `task:${t.task}`, str(origin.connection) ?? entry?.connection ?? null, str(origin.account) ?? str(ev.account) ?? null, parts.resource ?? null, conv ?? null,
+    [t.task, t.number, f.key, str(origin.connection) ?? entry?.connection ?? null, str(origin.account) ?? str(ev.account) ?? null, parts.resource ?? null, conv ?? null,
       str(origin.thread) ?? parts.thread ?? null, str(origin.url) ?? null, str(party.name) ?? null, str(party.address)?.toLowerCase() ?? null, askedAt.toISOString(), Number.isFinite(due) ? new Date(due).toISOString() : null, next.toISOString()],
   );
 }
@@ -90,7 +92,7 @@ async function onTask(q: Query, host: HostApi["host"], e: Delivered): Promise<Ou
   }
   if (e.kind === "task.owner_replied") {
     // The owner's own words on an obligation (a snooze, a decline, news): the agent judges it now.
-    const { rowCount } = await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, next_at = '-infinity' where task_id = $1 and closed_at is null", [e.taskId, JSON.stringify([{ at: e.at ?? new Date().toISOString(), by: "owner", kind: "owner_note", item: e.position }])]);
+    const { rowCount } = await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = '-infinity' where task_id = $1 and closed_at is null", [e.taskId, JSON.stringify([{ at: e.at ?? new Date().toISOString(), by: "owner", kind: "owner_note", item: e.position }])]);
     return rowCount ? [{ kind: "emit", event: DUE, body: {} }] : [];
   }
   const [t] = await findTasks(host, { task: e.taskId });
@@ -101,6 +103,8 @@ async function onTask(q: Query, host: HostApi["host"], e: Delivered): Promise<Ou
 
 /** A later item in an obligation's conversation, by someone else (the counterparty when one is known), is evidence: the row is due now. */
 async function onItem(q: Query, host: HostApi["host"], chase: Chase[], e: Delivered): Promise<Out[]> {
+  // A line of a summoned conversation stays with its routed task until the router releases it.
+  if (e.route) return [];
   const b = isMap(e.body) ? e.body : {};
   const data = isMap(b.data) ? b.data : {};
   const connection = e.connection ?? e.source;
@@ -122,7 +126,7 @@ async function onItem(q: Query, host: HostApi["host"], chase: Chase[], e: Delive
     if (Date.parse(at) <= Date.parse(r.asked_at instanceof Date ? r.asked_at.toISOString() : String(r.asked_at))) continue;
     const ref = object || e.position;
     if (Array.isArray(r.evidence) && r.evidence.some((x) => isMap(x) && x.item === ref)) continue;
-    await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, next_at = '-infinity' where task_id = $1", [r.task_id, JSON.stringify([{ at, by: author ?? "someone", kind: "reply", item: ref }])]);
+    await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = '-infinity' where task_id = $1", [r.task_id, JSON.stringify([{ at, by: author ?? "someone", kind: "reply", item: ref }])]);
     hit = true;
   }
   return hit ? [{ kind: "emit", event: DUE, body: {} }] : [];
@@ -159,7 +163,7 @@ async function work(q: Query, host: HostApi["host"], position: string, tick: boo
   }
   // Rows handed to this position before (a retried batch) go again; then the rows that are due, claimed.
   const claimed = await q(
-    `update obligations set claim = $1, claim_until = now() + interval '${LEASE}', fails = fails + 1, next_at = now() + make_interval(mins => least(power(2, fails)::int, 60))
+    `update obligations set claim = $1, claim_until = now() + interval '${LEASE}', fails = fails + 1, next_at = now() + make_interval(mins => least(power(2, least(fails, 6))::int, 60))
      where task_id in (select task_id from obligations where closed_at is null and decision is null and next_at <= now() and (claim is null or claim_until < now())
        order by next_at limit ${PASS_ROWS} for update skip locked) returning task_id`,
     [position],

@@ -18,9 +18,9 @@ const STUBS: Record<string, { manifest: string; main?: string; agent?: string }>
 worker: { entry: src/main.ts }
 contributes:
   open-loops.chase?:
-    - { id: slack, connection: slack, prefix: slack, conv: "{resource}:{thread}", read: { tool: slack_read_thread, args: { channel_id: "{resource}", message_ts: "{thread}" } }, draft: slack_send_message_draft }`,
+    - { id: slack, connection: slack, prefix: slack, conv: "{resource}:{thread}", read: { tool: slack_read_thread, args: { channel_id: "{resource}", ts: "{thread}" } }, draft: slack_send_message_draft }`,
     main: `export default { tools: { slack: {
-${SLACK_TOOLS.map((t) => (t === "slack_read_thread" ? `  slack_read_thread: (a) => (a.channel_id === "CFAIL" ? (() => { throw new Error("channel_not_found"); })() : "Sam: sending the quote tomorrow (" + a.channel_id + ":" + a.message_ts + ")")` : `  ${t}: () => ({})`)).join(",\n")},
+${SLACK_TOOLS.map((t) => (t === "slack_read_thread" ? `  slack_read_thread: (a) => (a.channel_id === "CFAIL" ? (() => { throw new Error("channel_not_found"); })() : "Sam: sending the quote tomorrow (" + a.channel_id + ":" + a.ts + ")")` : `  ${t}: () => ({})`)).join(",\n")},
   slack_send_message_draft: (a) => ({ draft: "d1", text: a.text }),
 } } };`,
   },

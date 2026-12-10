@@ -3,7 +3,7 @@
 create table obligations (
   task_id text primary key,
   number int not null,
-  key text not null unique,
+  key text not null,
   -- Where the ask came from: its connection and conversation (so a reply is found and a chase goes back there), when and who.
   conn text,
   account text,
@@ -33,6 +33,8 @@ create table obligations (
   closed_at timestamptz,
   seq bigserial
 );
+-- The key names one open obligation; a producer may file the same key again once its task is closed.
+create unique index obligations_key on obligations (key) where closed_at is null;
 create index obligations_conv on obligations (conv) where closed_at is null;
 create index obligations_next on obligations (next_at) where next_at is not null;
 create index obligations_closed on obligations (closed_at) where closed_at is not null;

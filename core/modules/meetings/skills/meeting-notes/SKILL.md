@@ -32,7 +32,7 @@ why in your closing note.
    `source_id`, which writes a "no content captured" stub note. A document you cannot extract: `source_mark_failed` with why. A read that says `draft_kept` has an extraction already kept for this revision: call `meeting_publish` with only `source_id` and skip extracting.
 5. **Publish:** `meeting_publish` with `source_id` and `extraction`, and `known_rev` when the source named one. An `unscheduled`
    item also passes a short `title`, names spelled as in the owner's note. When a source names `known_actions` (the meeting
-   was published from another document of it), set an action's `same_as` to that known action's key when it restates it. A
+   was published from another document of it; `known_actions_more` counts the ones cut for size, which `meeting_actions` lists), set an action's `same_as` to that known action's key when it restates it. A
    publish refused because the meeting moved gives fresh `known_actions`: submit again against them. A publish over a note the owner edited by hand can be refused with the drifted action
    lines named: add each one to the extraction's `actions` so it gets exactly one task, or list it in `keep_as_prose` when
    it is prose.
