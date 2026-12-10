@@ -11,10 +11,11 @@ type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 const KEEP_LABEL = "aidenhq.keep";
 /** The whole sweep's budget, as the `docker image prune` it replaced had: it runs under the updater lock. */
 const SWEEP_MS = 10 * 60_000;
-// Docker refuses an image a container still uses: kept, and not a failure.
-const IN_USE = /conflict|is being used|in use by|image is referenced/i;
+// Docker refuses an image a container still uses, or one tagged in several repositories (it would have to be forced): kept, and
+// not a failure. Removal goes by id only, so a tag moved to a fresh image since the listing is never touched.
+const IN_USE = /conflict|is being used|in use by|image is referenced|must be forced|referenced in multiple repositories/i;
 
-const ImageRow = z.object({ ID: z.string(), Digest: z.string(), Repository: z.string(), Tag: z.string() });
+const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 const Inspected = z.object({ labels: z.record(z.string(), z.string()).nullable(), created: z.string() });
 
 /** The digests the release manifests name: every image a rollback may need. */
@@ -24,7 +25,7 @@ export function releaseDigests(manifests: { images: Record<string, string> }[]):
 
 /**
  * Every unused image none of whose references is in `keep`, not labelled `aidenhq.keep` and created more than `minAgeMs`
- * before `now` goes (each of its tags, so a multi-tagged image goes too; never forced). An image whose labels or age cannot
+ * before `now` goes, by id and never forced. An image whose labels or age cannot
  * be read stays, and Docker itself keeps one a container still uses. A listing that failed comes back as `listing`; other
  * failures (and running out of time) as `problems`, so each caller reports them in its own terms.
  */
@@ -44,14 +45,14 @@ export async function pruneUnusedImages(run: Run, keep: ReadonlySet<string>, o: 
   }
   let removed = 0;
   for (const [id, rows] of byId) {
-    if (clock() >= end) {
-      problems.push("the image sweep ran out of time; the rest waits for the next one");
-      break;
-    }
+    if (clock() >= end) break;
     // Any reference to a release digest keeps the whole image.
     if (rows.some((r) => keep.has(r.Digest))) continue;
     const inspected = await run(["docker", "image", "inspect", "--format", '{"labels":{{json .Config.Labels}},"created":{{json .Created}}}', id], { timeoutMs: left() });
-    if (inspected.code !== 0) continue;
+    if (inspected.code !== 0) {
+      if (clock() >= end) break;
+      continue;
+    }
     let info: z.infer<typeof Inspected>;
     try {
       info = Inspected.parse(JSON.parse(inspected.out.trim()));
@@ -61,11 +62,10 @@ export async function pruneUnusedImages(run: Run, keep: ReadonlySet<string>, o: 
     // Kept when the label's key exists, whatever its value, or while it is younger than the window.
     if (info.labels && KEEP_LABEL in info.labels) continue;
     if (minAge > 0 && !(now - Date.parse(info.created) >= minAge)) continue;
-    // Each tag is a reference Docker counts: removing them all (never forced) removes the image. An untagged one goes by id.
-    const refs = rows.filter((r) => r.Repository !== "<none>" && r.Tag !== "<none>").map((r) => `${r.Repository}:${r.Tag}`);
-    const r = await run(["docker", "image", "rm", ...(refs.length ? [...new Set(refs)] : [id])], { timeoutMs: left() });
+    const r = await run(["docker", "image", "rm", id], { timeoutMs: left() });
     if (r.code === 0) removed += 1;
     else if (!IN_USE.test(r.err)) problems.push(`removing image ${id.slice(0, 19)}: ${(r.err || r.out).trim().slice(0, 200)}`);
   }
+  if (clock() >= end) problems.push("the image sweep ran out of time; the rest waits for the next one");
   return { removed, problems };
 }

@@ -208,16 +208,17 @@ test("reclaim.prom writes the last run and its counts, and unknown values are om
   expect(renderReclaim(null)).not.toMatch(/^aidenhq_docker_reclaim_last_run_timestamp/m);
 });
 
-test("a multi-tagged image goes by its tags, one a container uses stays quietly, and any other removal failure is told", async () => {
+test("images go by id; one a container uses or one tagged twice stays quietly, and any other removal failure is told", async () => {
   const w = world([], {
     images: [
-      { id: "img-tags", digest: "sha256:t", tags: ["app:a", "app:b"] },
+      { id: "img-tags", digest: "sha256:t", tags: ["app:a", "app:b"], rmErr: "Error: conflict: unable to delete img-tags (must be forced) - image is referenced in multiple repositories" },
+      { id: "img-free", digest: "sha256:f" },
       { id: "img-used", digest: "sha256:u", rmErr: "Error response from daemon: conflict: unable to remove repository reference" },
       { id: "img-broken", digest: "sha256:x", rmErr: "Error: storage driver failed" },
     ],
   });
   const out = await w.run();
-  expect(w.order().filter((c) => c.startsWith("docker image rm"))).toEqual(["docker image rm app:a app:b", "docker image rm img-used", "docker image rm img-broken"]);
+  expect(w.order().filter((c) => c.startsWith("docker image rm"))).toEqual(["docker image rm img-tags", "docker image rm img-free", "docker image rm img-used", "docker image rm img-broken"]);
   expect(out.removed_images).toBe(1);
   expect(out.problems.join(" ")).toContain("storage driver failed");
   expect(out.problems.join(" ")).not.toContain("conflict");
