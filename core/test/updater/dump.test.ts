@@ -156,6 +156,8 @@ test("the roles file keeps the named roles only, leaves the superuser out and ma
     "GRANT aidenhq_app TO postgres GRANTED BY postgres;",
     "GRANT aidenhq_app TO mod_cd_r_other WITH INHERIT TRUE GRANTED BY postgres;",
     "GRANT SET ON PARAMETER work_mem TO mod_cd_r_other;",
+    "COMMENT ON ROLE mod_cd_r_other IS 'theirs';",
+    "COMMENT ON ROLE aidenhq_app IS 'ours';",
   ].join("\n");
   expect(restorableRoles(sql, new Set(["aidenhq_app", "postgres", "mod_ab_r_code-review"])).split("\n")).toEqual([
     "DO $$ BEGIN CREATE ROLE aidenhq_app; EXCEPTION WHEN duplicate_object THEN NULL; END $$;",
@@ -163,6 +165,7 @@ test("the roles file keeps the named roles only, leaves the superuser out and ma
     'DO $$ BEGIN CREATE ROLE "mod_ab_r_code-review"; EXCEPTION WHEN duplicate_object THEN NULL; END $$;',
     'ALTER ROLE "mod_ab_r_code-review" SET statement_timeout TO \'60s\';',
     "GRANT aidenhq_app TO postgres GRANTED BY postgres;",
+    "COMMENT ON ROLE aidenhq_app IS 'ours';",
   ]);
   expect(() => restorableRoles("GRANT something odd;", new Set())).toThrow("cannot read");
 });
@@ -176,6 +179,10 @@ devPgTest("a dump keeps the roles its database names beside it: a lost login com
   await psql(`alter role "${role}" set statement_timeout = '42s'`, "postgres");
   await psql(`create role "${member}" nologin`, "postgres");
   await psql(`grant "${role}" to "${member}"`, "postgres");
+  // A role named only by a setting in this database.
+  const tuned = `mod_t_s_${db.slice(-6)}`;
+  await psql(`create role "${tuned}" nologin`, "postgres");
+  await psql(`alter role "${tuned}" in database ${db} set work_mem = '4MB'`, "postgres");
   const verifier = await psql(`select rolpassword from pg_authid where rolname = '${role}'`, "postgres");
   const host = hostFor();
   try {
@@ -183,6 +190,7 @@ devPgTest("a dump keeps the roles its database names beside it: a lost login com
     const roles = readFileSync(join(dumps, "pre-upgrade.roles.sql"), "utf8");
     expect(statSync(join(dumps, "pre-upgrade.roles.sql")).mode & 0o777).toBe(0o600);
     expect(roles).not.toMatch(/^(CREATE|ALTER) ROLE postgres/m);
+    expect(roles).toContain(`CREATE ROLE ${tuned};`);
     const lost = async () => {
       await psql(`revoke connect on database ${db} from "${role}"`, "postgres");
       await psql(`drop role "${member}"`, "postgres");
@@ -208,6 +216,8 @@ devPgTest("a dump keeps the roles its database names beside it: a lost login com
     await psql(`revoke connect on database ${db} from "${role}"`, "postgres").catch(() => undefined);
     await psql(`drop role if exists "${member}"`, "postgres");
     await psql(`drop role if exists "${role}"`, "postgres");
+    await psql(`alter role "${tuned}" in database ${db} reset all`, "postgres").catch(() => undefined);
+    await psql(`drop role if exists "${tuned}"`, "postgres");
   }
 }, 60_000);
 
