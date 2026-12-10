@@ -101,7 +101,9 @@ test("an author-kind change at the same head re-reads the row and tier from its 
   expect(await rows(h, `select tier, author, association, own, tier_head from ${T}.prs`)).toEqual([{ tier: "sensitive", author: "dev", association: "", own: false, tier_head: A }]);
   const sensitive = (await rows(h, `select count(*)::int as n from ${T}.runs where number = 7`))[0].n;
   // Re-judged as the install's own App at the same head: the row and tier re-read, and the edit queues no review.
-  await deliver(h, event("pull_request.edited", pr(7, A, { author_kind: "agent" })));
+  const edited = (await deliver(h, event("pull_request.edited", pr(7, A, { author_kind: "agent" })))) as { tool?: string; args?: { state?: string } }[];
+  // The head's old success never stands while the stricter tier is read: the edit's status is pending at once.
+  expect(edited.some((e) => e?.tool === "github_commit_status" && e.args?.state === "pending")).toBe(true);
   expect(await rows(h, `select tier, author, association, own, tier_head, tier_config like '%:member' as restamped from ${T}.prs`)).toEqual([{ tier: "trivial", author: "dev", association: "", own: true, tier_head: A, restamped: true }]);
   expect((await rows(h, `select count(*)::int as n from ${T}.runs where number = 7`))[0].n).toBe(sensitive);
   expect(await rows(h, `select status, mandatory from ${T}.runs where number = 7`)).toEqual([{ status: "skipped", mandatory: false }]);

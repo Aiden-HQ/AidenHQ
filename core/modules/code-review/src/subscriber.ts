@@ -224,10 +224,12 @@ const intentOf = (e: Delivered): string | null => (e.kind === "pull_request.open
  * The event path: the PR's row, a close's skipped runs, and the PR marked due for the work pass (`reviewDue`). One statement for
  * an ordinary event: the row before and after, the queued reviews of an older head skipped, and the due mark.
  */
-async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<{ retargeted: boolean }> {
+async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<{ retargeted: boolean; authorChanged: boolean }> {
   const p = prOf(e.body, e.kind);
+  // A re-judged author re-reads the tier at this head, so the head's old success must not stand until it does.
+  const authorChanged = e.kind === "pull_request.edited" && isMap(e.body) && isMap(e.body.data) && e.body.data.changed === "author";
   if (p && !entry && e.kind === "pull_request.closed") await closeRuns(tx, p);
-  if (!p || !entry) return { retargeted: false };
+  if (!p || !entry) return { retargeted: false, authorChanged: false };
   // A PR reopened at the head its close cut short gets those reviews again.
   if (e.kind === "pull_request.reopened") await tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status = 'skipped' and why in ('the PR was closed', 'the PR was merged')", [p.repo, p.number, p.head]);
   const closed = e.kind === "pull_request.closed" || !p.open;
@@ -266,7 +268,7 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
   );
   if (closed) await closeRuns(tx, p);
   // Only a retarget marked due gets a pending status: an overtaken head is never classified again, so it is left as it is.
-  return { retargeted: !closed && !overtaken && done.rows[0]?.retargeted === true };
+  return { retargeted: !closed && !overtaken && done.rows[0]?.retargeted === true, authorChanged: authorChanged && !closed && !overtaken };
 }
 
 /** The work pass for one due PR at its current head: the head's tier (GitHub's file list), superseded runs of older heads, and the reviews its moment asks for. */
@@ -507,10 +509,12 @@ const asWork = (x: unknown): Effect[] =>
 
 /** The PR's rows, marked due for the work pass (which sets the head's status once it has done the PR's work). */
 async function onEvent(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<CallEffect[]> {
-  const { retargeted } = await queue(tx, entry, e, overtaken);
+  const { retargeted, authorChanged } = await queue(tx, entry, e, overtaken);
   const p = prOf(e.body, e.kind);
-  // A retarget clears the head's tier: its status says so at once, so an earlier success never lets a stricter base merge early.
-  return retargeted && p ? pendingStatus(entry, p, e.position, "code review is reading the risk tier for the new base") : [];
+  // A retarget or a re-judged author clears the head's tier: its status says so at once, so an earlier success never stands while the work pass reads the stricter tier.
+  if (!p) return [];
+  if (retargeted) return pendingStatus(entry, p, e.position, "code review is reading the risk tier for the new base");
+  return authorChanged ? pendingStatus(entry, p, e.position, "code review is reading the risk tier for the new author") : [];
 }
 
 /** Whether a later event of the batch moves the same PR to another head: the diff read for this one is then the later head's, and this head is never reviewed. */
