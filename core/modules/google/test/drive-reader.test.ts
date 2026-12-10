@@ -29,7 +29,7 @@ function drive(script: Script) {
     const one = /^\/files\/(.+)$/.exec(p);
     if (one) {
       const r = script.get[one[1]!];
-      return typeof r === "number" ? j(r, { error: { code: r, message: "gone", errors: [{ reason: "notFound" }] } }) : j(200, r);
+      return typeof r === "number" ? j(r, { error: { code: r, message: "gone", errors: [{ reason: r === 403 ? "insufficientPermissions" : r === 401 ? "authError" : "notFound" }] } }) : j(200, r);
     }
     return j(404, { error: { code: 404, message: `unscripted ${p}` } });
   };
@@ -98,5 +98,23 @@ test("a relist Drive calls incomplete is read again at the next walk", async () 
     const done = script.listed.length;
     await s.advance(60_000);
     expect(script.listed.length).toBe(done);
+  });
+}, 60_000);
+
+test("an account-wide 403 while checking a removal is not a removal", async () => {
+  const script: Script = { drives: [], list: {}, listed: [], changes: [{ fileId: "w1", removed: true }], get: { w1: 403 } };
+  await world(script, async (s) => {
+    await s.connect();
+    await s.settle({ failures: true });
+    await until("the failure is recorded", async () => ((await s.w.q("select last_error from core.source_scopes"))[0]?.last_error ?? null) !== null);
+    expect(await ids(s)).toEqual([]);
+  });
+}, 60_000);
+
+test("a listing cursor saved before the partitioned reader starts that listing over", async () => {
+  const script: Script = { drives: [], list: { user: { files: [file("p1")] } }, changes: [], get: {}, listed: [] };
+  await world(script, async (s) => {
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { since: "2030-05-01T00:00:00Z", page: "oldbaretoken" }, "history", {}, s.ctx);
+    expect(page.items).toHaveLength(1);
   });
 }, 60_000);

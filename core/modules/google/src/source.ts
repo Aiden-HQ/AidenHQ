@@ -298,6 +298,9 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     return { items, ...(r.nextPageToken ? { next: r.nextPageToken } : {}) };
   }
 
+  // The Gmail page token inside a listing cursor: `m|<token>` now, `<n>|<token>` before the upgrade.
+  const listToken = (page: string | undefined) => page?.replace(/^(m|\d+)\|/, "");
+
   // A cursor page inside a label walk: `snap|<label id>|<Gmail page token>`; the mail listing's is `m|<token>`.
   const snapRef = (page: string | undefined) => {
     if (!page?.startsWith("snap|")) return undefined;
@@ -325,7 +328,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
           if (!("until" in from)) throw new Error("a history read names a window");
           const { reach, patch: reachPatch } = await reachOf(state);
           Object.assign(patch, reachPatch);
-          const r = await listing(email, from.since, from.page, await labelsOf(), reach, from.until);
+          const r = await listing(email, from.since, listToken(from.page), await labelsOf(), reach, from.until);
           return out({ items: r.items, done: r.next === undefined, ...(r.next ? { next: { kind: "token", token: "history", page: r.next } } : {}) });
         }
         if (!("token" in from)) throw new Error("the mail source reads token cursors in a live walk");
@@ -333,6 +336,10 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         const known = async () => (names ??= await labelsOf());
         const watched = await watchedOf(known);
         const tracked = trackedOf(state);
+        // A label no longer declared stops being kept: declared again, it is read in full.
+        const dropped = [...tracked.keys()].filter((id) => !watched.some((w) => w.id === id));
+        for (const id of dropped) tracked.delete(id);
+        if (dropped.length) patch.tracked = trackedJson(tracked);
         const snapState = SnapState.parse(typeof state.snap === "object" && state.snap !== null ? state.snap : {});
         // A scope the old seed pass covered already announced the threads it holds: its first label walk only fills the sets.
         const silent = state.seeded === true;
@@ -368,7 +375,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
               next = r.next;
             }
           } else {
-            const r = await listing(email, from.repair.since, from.repair.page?.slice(2), await known(), reach);
+            const r = await listing(email, from.repair.since, listToken(from.repair.page), await known(), reach);
             items = r.items;
             next = r.next ? `m|${r.next}` : watched[0] ? `snap|${watched[0].id}|` : undefined;
             if (!r.next && watched[0]) patch.snap = { seen: [], done: [] };
@@ -381,7 +388,8 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         const first = ref ? watched.find((x) => x.id === ref.label) : from.page === undefined ? watched.find((w) => !tracked.has(w.id)) : undefined;
         if (first) {
           const r = await walk(first, ref?.token, ref?.token ? snapState.seen : [], snapState.done, watched.filter((w) => !tracked.has(w.id)));
-          return out({ items: r.items, next: { kind: "token", token: from.token, ...(r.next ? { page: r.next } : {}) }, done: r.next === undefined });
+          // The label walk is not the poll: the walk goes on into History from the same token, so a poll never ends having read none.
+          return out({ items: r.items, next: { kind: "token", token: from.token, ...(r.next ? { page: r.next } : {}) }, done: false });
         }
         // A walk of a label no longer tracked ends here: the history read starts over from the committed token.
         const r = await history(email, from.token, ref ? undefined : from.page, known, reach, watched, tracked);
@@ -466,7 +474,8 @@ function docsFns(g: Google, { now }: Deps) {
   // One page of files modified at or after `since` (folders excluded), as rows at their own modified time: the corpus `user`
   // first, then each member drive. `page` = "<corpus>|<Drive page token>"; `incomplete` is Drive saying the page may lack files.
   async function listFiles(since: string, page: string | undefined): Promise<{ items: Item[]; next?: string; incomplete: boolean }> {
-    const [corpus = "user", token = ""] = page === undefined ? [] : [page.slice(0, page.indexOf("|")), page.slice(page.indexOf("|") + 1)];
+    // A bare token is a cursor saved before the partitioned reader: that listing starts over (a re-read is harmless).
+    const [corpus = "user", token = ""] = page === undefined || !page.includes("|") ? [] : [page.slice(0, page.indexOf("|")), page.slice(page.indexOf("|") + 1)];
     const r = await g.get(Files, `${DRIVE}/files`, {
       q: `modifiedTime >= '${new Date(since).toISOString()}' and mimeType != '${FOLDER}'`, pageSize: 100, pageToken: token || undefined, fields: `nextPageToken,incompleteSearch,files(${FILE_FIELDS})`,
       supportsAllDrives: true, includeItemsFromAllDrives: true, ...(corpus === "user" ? { corpora: "user" } : { corpora: "drive", driveId: corpus }),
@@ -498,7 +507,8 @@ function docsFns(g: Google, { now }: Deps) {
     try {
       return await g.get(DriveFile, `${DRIVE}/files/${encodeURIComponent(fileId)}`, { supportsAllDrives: true, fields: FILE_FIELDS });
     } catch (err) {
-      if (gone(err, 404) || (gone(err, 403) && !limited(err))) return undefined;
+      // Only a refusal that names this file is a removal; an account-wide 403 (scope, API off) fails the page to retry.
+      if (gone(err, 404) || (gone(err, 403) && !limited(err) && /insufficientFilePermissions|notFound|forbiddenForNonOrganizer/.test(err instanceof Error ? err.message : ""))) return undefined;
       throw err;
     }
   }

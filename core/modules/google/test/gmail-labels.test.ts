@@ -174,3 +174,30 @@ test("mail to an agent address filed as Updates stays dropped", async () => {
     { addresses: async () => parseAddresses([{ agent: "aria", address: "aria@example.com" }]) },
   );
 }, 60_000);
+
+test("a label declared again after it was dropped is read in full", async () => {
+  const gm = new FakeGmail();
+  gm.seed("d1", "td", ["INBOX", "Label_A"]);
+  await mailbox(gm, async (s, d) => {
+    await s.connect();
+    await s.settle();
+    expect(await crossings(s)).toEqual(["td+"]);
+    d.names = [];
+    await poll(s);
+    gm.seed("d2", "te", ["INBOX", "Label_A"]);
+    d.names = ["Aiden"];
+    await poll(s);
+    expect((await crossings(s)).sort()).toEqual(["td+", "te+"]);
+    // The thread announced before is the same receipt (same id), so it is not announced twice.
+  });
+}, 60_000);
+
+test("a listing cursor saved before the upgrade (`<n>|<token>`) is read as its Gmail token", async () => {
+  const gm = new FakeGmail();
+  for (let i = 0; i < 250; i++) gm.seed(`z${i}`, `tz${i}`, ["TRASH"]);
+  await mailbox(gm, async (s) => {
+    const page = await s.impl.fetch({ account: "acct", scope: "mail" }, { since: "2030-05-01T00:00:00Z", until: "2030-07-01T00:00:00Z", page: "12|100" }, "history", { email: MAIL }, s.ctx);
+    expect(gm.seen.some((r) => r.includes("pageToken=100"))).toBe(true);
+    expect(page.next).toBeDefined();
+  });
+}, 60_000);
