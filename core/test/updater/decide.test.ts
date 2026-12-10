@@ -51,4 +51,10 @@ describe("dumpDue, preflight, night", () => {
     expect(preflight({ free: 17e9, total: 100e9, missingImages: 2e9, dbBytes: 1e12, dumpDue: false })).toEqual({ ok: true });
   });
 
+  test("a dump is due when the counts differ: a new migration, or the first update onto the baseline (ADR 0031)", () => {
+    expect([dumpDue(manifest({ schema: 18 }), 17), dumpDue(manifest({ schema: 17 }), 17)]).toEqual([true, false]);
+    // The 103 squashed rows become the baseline's one: the ledger rewrite is a migration, so the dump is taken first.
+    expect(dumpDue(manifest({ schema: 2 }), 103)).toBe(true);
+  });
+
 });

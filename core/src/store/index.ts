@@ -132,13 +132,17 @@ export async function loginPool(databaseUrl: string, user: string, password: str
 
 const MIGRATE_LOCK = 7_204_118_001;
 
-/** A migration file: the legacy `NNNN_name.sql` (frozen at 0096) or `YYYYMMDDHHMM_name.sql`, a UTC timestamp. Both sort by full
- * file name, the numbered ones first. */
+/** A migration file: `NNNN_name.sql` (in the product only `0000_baseline.sql`) or `YYYYMMDDHHMM_name.sql`, a UTC timestamp.
+ * Both sort by full file name, the numbered ones first. */
 export const MIGRATION_FILE = /^(\d{4}|\d{12})_.+\.sql$/;
 
+/** The baseline: every migration up to core-2026.12.10.1 squashed into one file (ADR 0031). */
+export const BASELINE = "0000_baseline.sql";
+// The ledger of an install from before the squash: exactly the files the baseline replaces, the last of them included.
+const SQUASHED = { count: 103, last: "202612101100_tool_owner_actions.sql", release: "core-2026.12.10.1" };
+
 // Order and edit refusal [R:core.migration-order]. One run holds one advisory lock and one transaction, so a second
-// runner waits and then finds everything applied, and a failed file leaves nothing half-applied. The ledger is keyed by file
-// name (it was by number: an install's old `id` column is dropped on its first run here).
+// runner waits and then finds everything applied, and a failed file leaves nothing half-applied.
 export async function migrate(store: Store, dir: URL): Promise<{ applied: string[] }> {
   const files = (await readdir(dir)).filter((f) => MIGRATION_FILE.test(f)).sort();
   return store.tx(async (tx) => {
@@ -147,22 +151,33 @@ export async function migrate(store: Store, dir: URL): Promise<{ applied: string
     await tx.query(
       "create table if not exists core_meta.migrations (name text primary key, sha256 text not null, applied_at timestamptz not null default now())",
     );
-    // The old `id` column stays, nullable, so a rollback to a kernel that reads it still starts.
-    await tx.query(
-      "do $$ begin if exists (select 1 from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey) where i.indrelid = 'core_meta.migrations'::regclass and i.indisprimary and a.attname = 'id') then alter table core_meta.migrations drop constraint migrations_pkey, alter column id drop not null, add primary key (name); end if; end $$",
+    const read = await Promise.all(
+      files.map(async (name) => {
+        const sql = await readFile(new URL(name, dir), "utf8");
+        return { name, sql, sha256: createHash("sha256").update(sql).digest("hex") };
+      }),
     );
     const rows = await tx.query<{ name: string; sha256: string }>("select name, sha256 from core_meta.migrations");
     const done = new Map(rows.rows.map((r) => [r.name, r.sha256]));
+    const baseline = read.find((m) => m.name === BASELINE);
+    if (baseline && done.size > 0 && !done.has(BASELINE)) {
+      // An install the old files built: its schema is the baseline's, so the baseline is recorded as applied in their place.
+      if (done.size !== SQUASHED.count || !done.has(SQUASHED.last)) {
+        throw new Error(`this database has ${done.size} migrations from before the baseline, not the ${SQUASHED.count} it replaces: update through ${SQUASHED.release} first`);
+      }
+      await tx.query("delete from core_meta.migrations");
+      await tx.query("insert into core_meta.migrations (name, sha256) values ($1, $2)", [baseline.name, baseline.sha256]);
+      done.clear();
+      done.set(baseline.name, baseline.sha256);
+    }
     const names = new Set(files);
     for (const name of done.keys()) if (!names.has(name)) throw new Error(`applied migration ${name} has no file`);
-    const pending: { name: string; sql: string; sha256: string }[] = [];
-    for (const name of files) {
-      const sql = await readFile(new URL(name, dir), "utf8");
-      const sha256 = createHash("sha256").update(sql).digest("hex");
-      const was = done.get(name);
-      if (/^\s*(begin|commit|rollback)\s*;/im.test(sql)) throw new Error(`${name} controls its own transaction; the runner owns it`);
-      if (was !== undefined && was !== sha256) throw new Error(`${name} was edited after it was applied`);
-      if (was === undefined) pending.push({ name, sql, sha256 });
+    const pending = [];
+    for (const m of read) {
+      const was = done.get(m.name);
+      if (/^\s*(begin|commit|rollback)\s*;/im.test(m.sql)) throw new Error(`${m.name} controls its own transaction; the runner owns it`);
+      if (was !== undefined && was !== m.sha256) throw new Error(`${m.name} was edited after it was applied`);
+      if (was === undefined) pending.push(m);
     }
     for (const m of pending) {
       await tx.query(m.sql);

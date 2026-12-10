@@ -1119,7 +1119,7 @@ export const SigninRoutes = z.object({
 });
 
 
-// --- App sharing (the apps platform's page; the gate reads these rows, core/migrations/0078_app_gate.sql) ---
+// --- App sharing (the apps platform's page; the gate reads these rows) ---
 
 const APP_NAME = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
 // A role an app names (`blocked` is the gate's refusal); `admin` only for one person, never as the default everyone gets.
