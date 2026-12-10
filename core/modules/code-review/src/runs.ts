@@ -2,16 +2,15 @@
 // credential-free box with a model token of its own), and a finished one is recorded only from the kernel's record of that
 // check, after its receipt verifies against this module's recipe, that head and that result's exact bytes. Nothing an agent
 // says becomes a review. Ported from the legacy state service's runner (`kernelRunner`, `checkSpec`).
-import { createHash } from "node:crypto";
-import { EVENT_BUDGET_MS, text, type HostApi, isMap } from "@aidenhq/core-sdk";
+import { createHash, randomUUID } from "node:crypto";
+import { readTool, text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
 import { entryOf } from "./config.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf } from "./post.ts";
-import { isCall, statusCall, type CallEffect } from "./status.ts";
+import { statusCall, type CallEffect } from "./status.ts";
 import { reportHealth } from "./health.ts";
-import { failRun, recordReview, type Tx } from "./state.ts";
-import { toldAsks, type Comment } from "./asks.ts";
+import { cover, failRun, markDue, recordReview, type Tx } from "./state.ts";
 import { CATALOG } from "./catalog.ts";
 import { pendingFiles, setupCall } from "./setup.ts";
 import { absorbDeepsec, deepsecInput } from "./deepsec.ts";
@@ -19,26 +18,6 @@ import { absorbDeepsec, deepsecInput } from "./deepsec.ts";
 const CHECK = "code-review";
 // A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
 const STRANDED = "15 minutes";
-
-/** The previous findings ride in six json spec fields of at most ~15 KB each (legacy `shards`); one that fits none stays open, counted in `cut`. */
-function shards(findings: unknown[]): Record<string, string> {
-  const out: unknown[][] = Array.from({ length: 6 }, () => []);
-  let at = 0, size = 0, cut = 0;
-  for (const f of findings) {
-    const n = JSON.stringify(f).length + 1;
-    if (size + n > 15_000 && out[at]?.length) {
-      if (at === 5) {
-        cut++;
-        continue;
-      }
-      at++;
-      size = 0;
-    }
-    out[at]?.push(f);
-    size += n;
-  }
-  return Object.fromEntries(out.map((l, i) => [i ? `previous_${"bcdef"[i - 1] ?? ""}` : "previous", JSON.stringify(i ? { findings: l } : { findings: l, cut })]));
-}
 
 type RunRow = { id: string; created_at: string; repo: string; number: number; head: string; kind: string; engine: string; model: string; effort: string; mandatory: boolean; why: string | null; base_sha: string | null; base_ref: string; intent: string; focus: string };
 
@@ -57,23 +36,76 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
   // deepsec's own spend cap (its catalog option's) and, while a setup PR it opened waits for its merge, that branch's small files.
   const cap = r.engine === "deepsec" ? CATALOG.find((o) => o.id === target)?.run.max_cost_usd : undefined;
   const setup = r.engine === "deepsec" ? await pendingFiles(ctx, r.repo) : "{}";
-  // The still-open findings of the PR, rechecked by this review.
-  // A gating one (important, from a mandatory review that was posted) is always rechecked.
-  const open = tree
-    ? []
-    : (
-        await tx.query(
-          `select f.id, f.severity, f.path, f.line, f.title, f.why, f.evidence, (f.severity = 'important' and x.mandatory and x.posted = 'posted') as gating
-           from findings f join runs x on x.id = f.run where f.repo = $1 and f.number = $2 and f.outcome is null and x.posted is distinct from 'refused' order by f.id`,
-          [r.repo, r.number],
-        )
-      ).rows;
+  const previous = tree ? "" : await previousInput(tx, ctx, r);
+  const since = tree || r.kind === "oneoff" ? undefined : await baseline(tx, r);
   return {
-    base, run: r.id, incremental_from: base, pr: tree ? "" : String(r.number), target: tree ? "tree" : "pr", option: lens ? "" : target, lens,
+    base, run: r.id, incremental_from: since?.head ?? base, since: since?.head ?? "", since_base: since?.base ?? "", pr: tree ? "" : String(r.number), target: tree ? "tree" : "pr", option: lens ? "" : target, lens,
     combo: JSON.stringify({ engine: r.engine, model: r.model, effort: r.effort, ignore: entry?.ignore ?? [], max_nits: entry?.max_nits ?? 5, mandatory: r.mandatory, ...(cap ? { max_cost_usd: cap } : {}) }), setup_files: setup,
     deepsec_data: r.engine === "deepsec" ? await deepsecInput(ctx, tx, r.repo) : "",
-    focus: tree ? "" : r.focus.slice(0, 300), intent: tree ? "" : r.intent.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 2000), threads: "", area: "{}", area_map: "{}", unseen: "{}", ...shards(open),
+    focus: tree ? "" : r.focus.slice(0, 300), intent: tree ? "" : r.intent.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 2000), threads: "", area: "{}", area_map: "{}", unseen: "{}", previous,
   };
+}
+
+/**
+ * Where a review may start from instead of the merge base, only from proof (legacy `baseline`): for a mandatory review the
+ * newest head the PR has covered under its current base branch (`covered`), for an advisory one the newest head a review was
+ * posted at. The recipe still reviews whole unless that head is an ancestor of this one and the merge base is the same. A
+ * retry after a failed attempt at this head reviews whole (a head GitHub dropped can't be laid).
+ */
+async function baseline(tx: Tx, r: RunRow): Promise<{ head: string; base: string } | undefined> {
+  const failed = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and engine = $4 and model = $5 and effort = $6 and status = 'failed' and kind <> 'oneoff' limit 1", [r.repo, r.number, r.head, r.engine, r.model, r.effort])).rowCount > 0;
+  if (failed) return undefined;
+  const row = r.mandatory
+    ? (await tx.query("select c.head, c.base from covered c join prs p on p.repo = c.repo and p.number = c.number where c.repo = $1 and c.number = $2 and c.head <> $3 and c.base_ref = p.base_ref order by c.at desc limit 1", [r.repo, r.number, r.head])).rows[0]
+    : (await tx.query("select head, review->>'base' as base from runs where repo = $1 and number = $2 and head <> $3 and kind <> 'oneoff' and status = 'done' and posted = 'posted' and review->>'base' is not null order by ended_at desc limit 1", [r.repo, r.number, r.head])).rows[0];
+  return typeof row?.head === "string" && typeof row.base === "string" && row.base ? { head: row.head, base: row.base } : undefined;
+}
+
+/** Under the 2 MiB a check input holds, with room for the wrapper. */
+const PREVIOUS_MAX = 1_900_000;
+const WORDS = new Set(["fixed", "disputed", "by design", "won't fix"]);
+
+/**
+ * The PR's earlier findings as the check's `previous` input file: the open ones (rechecked; a gating one is an important one a
+ * mandatory review posted), and the ones a person or an agent answered (sent as answered with their anchor, so a finder's
+ * restatement at the same place is dropped and the answer stands). One the review itself saw fixed is not sent: if it comes back
+ * it is a regression. Nothing is cut: the file holds them all (a check input holds 2 MiB).
+ */
+async function previousInput(tx: Tx, ctx: HostApi, r: RunRow): Promise<string> {
+  const rows = (await tx.query(
+    `select f.id, f.severity, f.path, f.line, f.title, f.why, f.evidence, f.anchor, f.outcome, f.outcome_reason,
+       exists (select 1 from run_findings rf join runs x on x.id = rf.run where rf.id = f.id and x.repo = f.repo and x.number = f.number and rf.severity = 'important' and x.mandatory and x.posted = 'posted') as gating,
+       exists (select 1 from run_findings rf join runs x on x.id = rf.run where rf.id = f.id and x.repo = f.repo and x.number = f.number and x.posted is distinct from 'refused') as shown
+     from findings f where f.repo = $1 and f.number = $2 and (f.outcome is null or f.outcome_by is distinct from 'review') order by f.id`,
+    [r.repo, r.number],
+  )).rows;
+  const findings = rows.flatMap((f): Record<string, unknown>[] => {
+    const base = { id: text(f.id), severity: text(f.severity), path: text(f.path), line: Number(f.line), title: text(f.title).slice(0, 120), ...(typeof f.anchor === "string" ? { anchor: f.anchor } : {}) };
+    if (f.outcome !== null) {
+      const word = text(f.outcome_reason).split(":")[0]?.trim().toLowerCase() ?? "";
+      return [{ ...base, answered: WORDS.has(word) ? word : "dismissed" }];
+    }
+    // A finding no post ever showed can't be answered on GitHub: it isn't sent, so the review reports it again.
+    if (f.shown !== true) return [];
+    return [{ ...base, why: text(f.why).slice(0, 1000), evidence: text(f.evidence).slice(0, 1000), ...(f.gating === true ? { gating: true } : {}) }];
+  });
+  if (!findings.length) return "";
+  // A check input holds 2 MiB: gating findings first, then the other open ones, then the answered ones; what doesn't fit is
+  // counted (the review says so as a gap), never a refused start.
+  const order = [...findings.filter((f) => f.gating === true), ...findings.filter((f) => f.gating !== true && f.answered === undefined), ...findings.filter((f) => f.answered !== undefined)];
+  const kept: Record<string, unknown>[] = [];
+  let bytes = 0;
+  for (const f of order) {
+    const n = Buffer.byteLength(JSON.stringify(f)) + 1;
+    if (bytes + n > PREVIOUS_MAX) break;
+    kept.push(f);
+    bytes += n;
+  }
+  const content = JSON.stringify({ findings: kept, cut: order.length - kept.length });
+  const up = await ctx.host("checks.input", { content });
+  const sha = isMap(up) ? up.sha256 : undefined;
+  if (typeof sha !== "string" || sha !== createHash("sha256").update(content, "utf8").digest("hex")) throw new Error("the earlier findings could not be handed to the review");
+  return sha;
 }
 
 type Head = { repo: string; number: number; head: string };
@@ -100,14 +132,17 @@ export type Emit = { position: string; kind: "emit"; event: string; body: Record
 export async function wake(ctx: HostApi, position: string | undefined): Promise<Emit[]> {
   if (!position) return [];
   const owed = await ctx.db.query(
-    `select exists (select 1 from due where ready_at <= now()) or exists (select 1 from inbox where ready_at <= now()) or exists (select 1 from stops)
-       or exists (select 1 from runs where check_id is null and status = 'queued') as owed`,
+    `select exists (select 1 from due d join prs p on p.repo = d.repo and p.number = d.number where d.ready_at <= now()) or exists (select 1 from inbox where ready_at <= now()) or exists (select 1 from stops)
+       or exists (select 1 from finished) or exists (select 1 from runs where check_id is null and status = 'queued')
+       or exists (select 1 from runs where status = 'done' and posted = 'pending' and receipt is not null and post_position is null) as owed`,
   );
   return owed.rows[0]?.owed === true ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
 }
 
-/** A handler's or tool's room to start reviews: the event budget from when its call began (the minute tick starts what is left). */
-export const eventRoom = (begun: number) => () => Date.now() - begun < EVENT_BUDGET_MS;
+/** Asks for the work pass from a tool (which returns no effects): queued reviews start there, never inline. */
+export async function askPass(ctx: HostApi, key: string): Promise<void> {
+  await ctx.events.append({ kind: DUE, sourceId: `ask:${key}:${randomUUID()}`, body: {} });
+}
 /** The tick's room: it starts reviews while this much of its call is left. */
 export const tickRoom = (ctx: HostApi) => () => ctx.call.deadline() - Date.now() > TICK_RESERVE_MS;
 const TICK_RESERVE_MS = 15_000;
@@ -120,7 +155,7 @@ async function claimOne(ctx: HostApi): Promise<RunRow | undefined> {
            select r.id from runs r where r.check_id is null and (r.status = 'queued' or (r.status = 'running' and r.started_at < now() - interval '${STRANDED}'))
              -- A PR still due is classified first: an automatic review of its old tier or head never starts before the pass decides.
              -- A one-off carries its own base and needs no tier.
-             and (r.kind = 'oneoff' or not exists (select 1 from due d where d.repo = r.repo and d.number = r.number))
+             and (r.kind = 'oneoff' or not exists (select 1 from due d where d.repo = r.repo and d.number = r.number and d.ready_at <= now()))
            order by r.created_at limit 1 for update skip locked)
          returning id, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') as created_at, repo, number, head, kind, engine, model, effort, mandatory, why, focus, (select base_sha from prs p where p.repo = runs.repo and p.number = runs.number) as base_sha,
            coalesce(runs.base_ref, (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number)) as base_ref,
@@ -130,13 +165,13 @@ async function claimOne(ctx: HostApi): Promise<RunRow | undefined> {
 }
 
 /** Starts queued runs as their checks while `room` says so, one claim at a time, so a run never waits claimed past the call: claimed
- *  first, so two workers never start one twice; a run the kernel refuses fails with why, and one whose check already ended (its
- *  `check.finished` came before the link, so it found no run) is settled here. What is left waits queued for the next call or the
- *  minute tick. Returns the heads whose status changed, and the review posts owed at `position` (an event's, when the caller has one). */
-export async function startQueued(ctx: HostApi, position: string | undefined, room: () => boolean): Promise<{ heads: Head[]; posts: CallEffect[] }> {
+ *  first, so two workers never start one twice; a run the kernel refuses fails with why (its PR then retries it after a backoff),
+ *  and one whose check already ended is recorded as finished, for `settleFinished`. What is left waits queued for the next pass.
+ *  Returns the heads whose status changed. Only the work pass calls it. */
+export async function startQueued(ctx: HostApi, room: () => boolean): Promise<Head[]> {
   // A review of a PR closed or merged since it was queued never starts (a one-off may name a merged PR, so it is left).
   await ctx.db.query("update runs set status = 'skipped', why = 'the PR was closed', ended_at = now() where check_id is null and status in ('queued', 'running') and kind <> 'oneoff' and exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open)");
-  const heads: Head[] = [], posts: CallEffect[] = [];
+  const heads: Head[] = [];
   for (let r = room() ? await claimOne(ctx) : undefined; r; r = room() ? await claimOne(ctx) : undefined) {
     let check: { id: string; hash: string };
     try {
@@ -145,7 +180,12 @@ export async function startQueued(ctx: HostApi, position: string | undefined, ro
       if (!isMap(started) || typeof started.id !== "string" || typeof started.hash !== "string") throw new Error("the kernel did not start the check");
       check = { id: started.id, hash: started.hash };
       // The link names the attempt it claimed: a run skipped or re-queued while its box was being laid is not this one's any more.
-      const linked = await ctx.db.tx((tx) => tx.query("update runs set check_id = $2, check_hash = $3 where id = $1 and status = 'running' and to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') = $4 returning status", [r.id, check.id, check.hash, r.created_at]));
+      const linked = await ctx.db.tx(async (tx) => {
+        const l = await tx.query("update runs set check_id = $2, check_hash = $3 where id = $1 and status = 'running' and to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US') = $4 returning status", [r.id, check.id, check.hash, r.created_at]);
+        // The PR is looked at again in half an hour, in case the check's end is never delivered (reconcile's probe).
+        if (l.rowCount) await markDue(tx, r, new Date(Date.now() + 30 * 60_000));
+        return l;
+      });
       // A newer head superseded this run or a tier change re-queued it: its result belongs to no attempt here, so stop it and skip it.
       if (!linked.rowCount) {
         await ctx.host("checks.stop", { id: check.id });
@@ -158,29 +198,45 @@ export async function startQueued(ctx: HostApi, position: string | undefined, ro
       heads.push(r);
       continue;
     }
+    heads.push(r);
+    // A check that ended before it was linked had its `check.finished` find no run: it is settled like any other.
     const view = await ctx.host("checks.result", { id: check.id });
-    if (isMap(view) && view.state === "exited") {
-      posts.push(...(await settle(ctx, { ...r, check: check.id, hash: check.hash }, position)).filter(() => position !== undefined));
-      heads.push(r);
-    }
+    if (isMap(view) && view.state === "exited") await ctx.db.query("insert into finished (check_id) values ($1) on conflict do nothing", [check.id]);
   }
   await reportHealth(ctx);
-  return { heads, posts };
+  return heads;
 }
 
-/** One finished check: the run's verified result is recorded (or the run fails with why), and a PR's review is posted by one call effect rendered from its findings. */
-async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }, position = ""): Promise<CallEffect[]> {
+/** Each ended check (`finished`, recorded by `check.finished` or a start that found it over) settled from the kernel's record: its run's verified result recorded, or the run failed with why. The post is the post step's. */
+export async function settleFinished(ctx: HostApi, room: () => boolean): Promise<void> {
+  for (const f of (await ctx.db.query("select check_id from finished order by check_id limit 100")).rows) {
+    if (!room()) break;
+    const id = text(f.check_id);
+    const r = (await ctx.db.query("select id, repo, number, head, check_hash, status from runs where check_id = $1", [id])).rows[0];
+    // A check with no run yet (its start hasn't linked it) is recorded again by that start.
+    // One check whose record can't be settled fails its own run (retried like any failure), never the pass for every PR.
+    if (r?.status === "running") await settle(ctx, { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check: id, hash: text(r.check_hash) }).catch((e: unknown) => ctx.db.tx(async (tx) => {
+      const why = `the review's result could not be recorded: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500);
+      console.warn(`code-review: ${text(r.id)}: ${why}`);
+      if ((await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [r.id, why, id])).rowCount) await markDue(tx, { repo: text(r.repo), number: Number(r.number) });
+    }));
+    await ctx.db.query("delete from finished where check_id = $1", [id]);
+  }
+}
+
+/** One finished check: the run's verified result is recorded (or the run fails with why); a deepsec audit's setup files are filed. */
+async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }): Promise<void> {
   const view = await ctx.host("checks.result", { id: run.check });
   const receipt = isMap(view) ? view.receipt : undefined;
   const result = isMap(view) && isMap(view.result) && typeof view.result.result === "string" ? view.result.result : undefined;
-  // Only a run still waiting on its check fails: one the other path (the event, or the start after a late link) settled stays.
-  const fail = async (why: string) => {
-    await ctx.db.tx((tx) => tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [run.id, why, run.check]));
-    return [];
-  };
+  // Only a run still waiting on its check fails: one the other path settled stays.
+  const fail = (why: string) => ctx.db.tx(async (tx) => {
+    const r = await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [run.id, why, run.check]);
+    if (r.rowCount) await markDue(tx, run);
+  });
   if (!isMap(receipt)) return fail("the review check ended with no receipt");
   // deepsec's records are kept whatever the review came to (a failed or capped run still analysed files).
-  const engine = (await ctx.db.tx((tx) => tx.query("select engine from runs where id = $1", [run.id]))).rows[0]?.engine;
+  const engine = (await ctx.db.query("select engine from runs where id = $1", [run.id])).rows[0]?.engine;
   if (engine === "deepsec") await absorbDeepsec(ctx, run);
   if (receipt.verdict !== "pass" || result === undefined) return fail(`the review check failed: ${failureText(result) ?? text(receipt.summary)}`);
   const binding = { repo: run.repo, head: run.head, run: CHECK, hash: run.hash, result: createHash("sha256").update(result).digest("hex") };
@@ -193,20 +249,125 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
     return fail("the review's result is not JSON");
   }
   if (!isMap(review) || !Array.isArray(review.findings)) return fail("the review's result has no findings list");
-  const done = await ctx.db.tx(async (tx) => {
+  await ctx.db.tx(async (tx) => {
     // A result that finishes after the PR moved on files its findings but closes none: a newer head may have brought one back.
     const current = run.number === 0 || (await tx.query("select head from prs where repo = $1 and number = $2", [run.repo, run.number])).rows[0]?.head === run.head;
     await recordReview(tx, run.id, review, { closes: current, check: run.check });
     await tx.query("update runs set receipt = $2 where id = $1 and check_id = $3", [run.id, JSON.stringify(receipt), run.check]);
-    // A review that withheld important findings did not finish (recordReview fails it): there is nothing to post.
-    return (await tx.query("select status from runs where id = $1", [run.id])).rows[0]?.status === "done";
   });
-  const owed = done ? await owedPost(ctx, run.id, position) : [];
-  // deepsec set the repository up in this run: its set-up files go up as one setup PR.
-  // Only a deepsec run's `setup` counts: another engine's result carries none.
-  const deepsec = done && run.number === 0 && isMap(review) && review.setup !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select engine from runs where id = $1", [run.id])).rows[0]?.engine)) === "deepsec";
-  const setup = deepsec && isMap(review) ? await setupCall(ctx, run.repo, review.setup, position) : [];
-  return [...owed, ...setup];
+}
+
+/** How long a sent post waits for its outcome before the marker on the PR decides it. */
+const CONFIRM = "60 minutes";
+
+/**
+ * The post step: every finished PR review whose post is owed is sent (claimed at this position with its send count, so the
+ * outcome is fenced to this send), and every send left unsettled past its bound, or answered `unknown`, is decided by the
+ * markers on the PR (`pr_review_runs`): there at the run's head, posted; absent, sent again (only what is missing). A review
+ * of a head the PR has moved past is never sent (GitHub takes a review only at the current head): it is refused as such.
+ * A marker read that fails is tried again in five minutes, the gate still waiting.
+ */
+export async function postOwed(ctx: HostApi, position: string, room: () => boolean, budget: number): Promise<CallEffect[]> {
+  const out: CallEffect[] = [];
+  // The only automatic retry of a refused post, whatever its kind (mandatory, advisory or one-off), as often as it is refused:
+  // sent again after the backoff `retryAfterMs` names, the run's own review with no new model run. Its PR is marked due, so its
+  // status stops saying the post failed. A review at a head the PR has left is never sent again (GitHub takes a review only at
+  // the current head).
+  await ctx.db.query(
+    `with reset as (update runs set posted = 'pending', why = null, post_position = null
+     where status = 'done' and posted = 'refused' and receipt is not null
+       and (kind = 'oneoff' or head = (select p.head from prs p where p.repo = runs.repo and p.number = runs.number))
+       and coalesce(post_claimed_at, ended_at, created_at) + case when post_tries < 1 then interval '0'
+         else make_interval(secs => least(3600, 300 * power(2, post_tries - 1))) end <= now()
+     returning repo, number)
+     insert into due (repo, number) select distinct r.repo, r.number from reset r join prs p on p.repo = r.repo and p.number = r.number
+     on conflict (repo, number) do update set ready_at = least(due.ready_at, now())`,
+  );
+  const rows = (await ctx.db.query(
+    `select r.id, r.repo, r.number, r.head, r.kind, r.engine, r.post_tries, (r.post_tries > 0 or r.post_position is not null) as sent, r.post_position is not null as claimed, p.head as current from runs r left join prs p on p.repo = r.repo and p.number = r.number
+     where r.status = 'done' and r.posted = 'pending' and r.receipt is not null and (r.post_position is null or r.post_claimed_at < now() - interval '${CONFIRM}')
+     order by r.ended_at limit 50`,
+  )).rows;
+  const marks = new Map<string, { reviews: Set<string>; comments: Set<string> } | Error>();
+  for (const r of rows) {
+    if (!room()) break;
+    const run = { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head) };
+    // deepsec's setup PR is an audit's only post.
+    if (run.number === 0) {
+      out.push(...(await ctx.db.tx(async (tx) => {
+        const claim = (await tx.query("update runs set posted = 'posted', post_position = $2 where id = $1 and posted = 'pending' returning review->'setup' as setup", [run.id, position])).rows[0];
+        const calls = r.engine === "deepsec" && claim ? await setupCall(ctx, run.repo, claim.setup, position) : [];
+        await storeTail(tx, position, calls);
+        return calls;
+      })));
+      continue;
+    }
+    const moved = r.kind !== "oneoff" && text(r.current) !== run.head;
+    let have: { reviews: Set<string>; comments: Set<string> } | undefined;
+    // A post sent before (its outcome lost, or refused while some of its line comments landed) is checked on the PR first.
+    if (r.sent === true) {
+      const key = `${run.repo}#${run.number}`;
+      if (!marks.has(key)) marks.set(key, await markers(ctx, run).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))));
+      const got = marks.get(key);
+      if (got instanceof Error) {
+        console.warn(`code-review: the posts on ${key} could not be read, tried again in 5 minutes: ${got.message.slice(0, 200)}`);
+        await ctx.db.tx(async (tx) => {
+          // Claimed again (by this pass) with its bound five minutes off, so an unclaimed re-send waits too.
+          await tx.query(`update runs set post_position = coalesce(post_position, $2), post_claimed_at = now() - interval '${CONFIRM}' + interval '5 minutes' where id = $1`, [run.id, position]);
+          await markDue(tx, run, new Date(Date.now() + 5 * 60_000));
+        });
+        continue;
+      }
+      have = got;
+    }
+    // The review landed at its head: it is posted, and its line comments still missing (if any) are sent below.
+    const landed = have?.reviews.has(`${run.id}@${run.head}`) === true;
+    const settle = (tx: Tx) => tx.query("update runs set posted = 'posted' where id = $1 and posted = 'pending'", [run.id]).then(async (u) => {
+      if (u.rowCount) {
+        await cover(tx, run);
+        await markDue(tx, run);
+      }
+    });
+    if (landed && moved) {
+      await ctx.db.tx(settle);
+      continue;
+    }
+    if (moved) {
+      await ctx.db.tx(async (tx) => {
+        await tx.query("update runs set posted = 'refused', why = 'the pull request moved on before the review was posted' where id = $1 and posted = 'pending'", [run.id]);
+        await markDue(tx, run);
+      });
+      continue;
+    }
+    const sent = await ctx.db.tx(async (tx) => {
+      // Still owed as selected (another pass may have claimed it meanwhile): unclaimed, or its claim past the bound, at the same send.
+      const tries = Number((await tx.query(`select post_tries from runs where id = $1 and posted = 'pending' and post_tries = $2 and (post_position is null or post_claimed_at < now() - interval '${CONFIRM}') for update`, [run.id, Number(r.post_tries)])).rows[0]?.post_tries ?? -1);
+      if (tries < 0) return [];
+      const calls = (await postOf(ctx, run.id, position, tries + 1, tx)).filter((c) => (c.tool === "github_pr_review" ? !landed : !have?.comments.has(c.ref ?? "")));
+      // A reply holds a bounded number of effects: a post that doesn't fit waits for the next pass, unclaimed.
+      if (out.length + calls.length > budget) return undefined;
+      // Its review is on the PR (the findings with it, in its body): posted now, the missing line comments sent once more.
+      if (landed) {
+        await settle(tx);
+        await storeTail(tx, position, calls);
+        return calls;
+      }
+      await tx.query("update runs set post_position = $2, post_claimed_at = now(), post_tries = post_tries + 1 where id = $1", [run.id, position]);
+      await storeTail(tx, position, calls);
+      await markDue(tx, run, new Date(Date.now() + 60 * 60_000));
+      return calls;
+    });
+    if (!sent) break;
+    out.push(...sent);
+  }
+  return out;
+}
+
+/** The review and line-comment markers this install posted on the PR (github's `pr_review_runs`): reviews as `run@commit`, line comments as their call refs. */
+async function markers(ctx: HostApi, at: { repo: string; number: number }): Promise<{ reviews: Set<string>; comments: Set<string> }> {
+  const got = await readTool(ctx, "github", "pr_review_runs", { repo: at.repo, number: at.number });
+  const list = (k: string) => (isMap(got) && Array.isArray(got[k]) ? got[k].filter(isMap) : []);
+  return { reviews: new Set(list("reviews").map((x) => `${text(x.run)}@${text(x.commit)}`)), comments: new Set(list("comments").map((x) => `${text(x.run)}${LINE}${text(x.finding)}`)) };
 }
 
 /** A failed review's whole engine error: its result file carries it past the receipt's 12,000-character summary. */
@@ -218,73 +379,19 @@ function failureText(result: string | undefined): string | undefined {
   } catch { return undefined; }
 }
 
-/** The run's one post, owed to the first event that settles it (the claim); a later event, or a start with no event, owes none. */
-async function owedPost(ctx: HostApi, run: string, position: string): Promise<CallEffect[]> {
-  if (!position) return [];
-  const claim = await ctx.db.tx(async (tx) => (await tx.query("update runs set post_position = coalesce(post_position, $2), post_claimed_at = coalesce(post_claimed_at, now()) where id = $1 returning post_position", [run, position])).rows[0]?.post_position);
-  return claim === position ? postOf(ctx, run, position) : [];
-}
-
-/** A post-like call a replay must not repeat once its outcome is known; a status or a cause comment is not one. */
-function isPost(x: CallEffect): boolean {
-  return x.tool === "github_pr_review" || x.tool === "github_pr_line_comment" || x.tool === "pr_setup";
-}
-
-/** Whether a post-like call already happened: a review or line comment whose run is no longer waiting to post, or an answered setup request. */
-async function settledPost(ctx: HostApi, x: CallEffect): Promise<boolean> {
-  const asked = x.tool === "pr_setup" && x.ref?.startsWith("setup:") ? x.ref.slice("setup:".length) : undefined;
-  if (asked !== undefined) return (await ctx.db.tx(async (tx) => (await tx.query("select 1 from setups where repo = $1 and answer <> 'asking'", [asked])).rowCount > 0));
-  const run = x.ref?.split(LINE)[0];
-  return (x.tool === "github_pr_review" || x.tool === "github_pr_line_comment") && run !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [run])).rowCount === 0));
-}
-
-/** `check.finished` (the kernel's, a trigger only): each of this module's runs whose check it names is settled from the kernel's record. */
-export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(CallEffect | Comment | Emit)[]> {
+/**
+ * The kernel's events, recorded for the work pass and the pass asked for: `check.finished` (a trigger only) records the check
+ * for `settleFinished`; `settings.changed` of the code review setting marks every open PR due, so an added reviewer is
+ * queued and a retired one stopped (a repo the fleet org newly covers comes in through the feed's first look at it).
+ */
+export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<Emit[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
-  // Each position's statuses and causes come before its posts, so a replay that drops a settled post cannot shift a cause's ordinal.
-  type Bucket = { statuses: CallEffect[]; posts: CallEffect[]; stored: boolean; kept: CallEffect[] };
-  const buckets = new Map<string, Bucket>();
-  const order: string[] = [];
-  const bucket = (position: string): Bucket => {
-    let b = buckets.get(position);
-    if (!b) { b = { statuses: [], posts: [], stored: false, kept: [] }; buckets.set(position, b); order.push(position); }
-    return b;
-  };
-  let last: string | undefined;
   for (const e of events) {
-    const position = text(e.position);
-    const check = isMap(e.body) ? text(e.body.sandbox) : "";
-    if (!position || !check) continue;
-    last = position;
-    const prior = await ctx.db.tx(async (tx) => (await tx.query("select effects from deliveries where position = $1", [position])).rows[0]);
-    const b = bucket(position);
-    if (prior) {
-      // A stored row defines its calls' ordinals, so it is returned in that order minus a post GitHub already settled; a
-      // manual replay files fresh keys, so returning a settled post would post it twice.
-      b.stored = true;
-      for (const x of Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []) if (!(isPost(x) && (await settledPost(ctx, x)))) b.kept.push(x);
-      continue;
-    }
-    const r = await ctx.db.tx(async (tx) => (await tx.query("select id, repo, number, head, check_hash, status, posted, receipt from runs where check_id = $1", [check])).rows[0]);
-    const run = r ? { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check, hash: text(r.check_hash) } : undefined;
-    // A run already settled from this check (a delivery replayed after its record) only owes its post again.
-    const posts = !run ? [] : r?.status === "running" ? await settle(ctx, run, position) : r?.status === "done" && r.posted === "pending" && r.receipt ? await owedPost(ctx, run.id, position) : [];
-    // The claim and the row commit together, so a retried delivery replays this delivery's cause.
-    b.statuses.push(...(await ctx.db.tx(async (tx) => {
-      const statuses = run ? await statusFor(ctx, [run], position, tx) : [];
-      await tx.query("insert into deliveries (position, effects) values ($1, $2::jsonb) on conflict do nothing", [position, JSON.stringify([...statuses, ...posts])]);
-      return statuses;
-    })));
-    b.posts.push(...posts);
+    const b = isMap(e.body) ? e.body : {};
+    if (e.kind === "settings.changed") {
+      // The kernel hands a module only its own settings' changes, as `keys` (here `code_review`).
+      if (Array.isArray(b.keys) && b.keys.includes("code_review")) await ctx.db.query("insert into due (repo, number) select repo, number from prs where open and number > 0 on conflict (repo, number) do update set ready_at = least(due.ready_at, now())");
+    } else if (text(b.sandbox)) await ctx.db.query("insert into finished (check_id) values ($1) on conflict do nothing", [text(b.sandbox)]);
   }
-  const out: (CallEffect | Comment | Emit)[] = [];
-  for (const p of order) {
-    const b = buckets.get(p)!;
-    out.push(...(b.stored ? b.kept : [...b.statuses, ...b.posts]));
-  }
-  out.push(...(await toldAsks(ctx, events.map((e) => text(e.position)).filter(Boolean))));
-  await reportHealth(ctx);
-  // Ending a check frees nothing to start here: the work pass starts what is queued.
-  out.push(...(await wake(ctx, last)));
-  return out;
+  return wake(ctx, text(events.at(-1)?.position) || undefined);
 }

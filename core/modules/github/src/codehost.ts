@@ -8,6 +8,7 @@ import { reviewCommentId, threads } from "./reads.ts";
 import { MUTATIONS } from "./writes.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
+import { RateLimitedRead } from "./rate.ts";
 import { sweepable, sweepView } from "./sweep.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
@@ -392,6 +393,24 @@ const SWEEP_BYTES = 8_000;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(\[bot\])?$/;
 const Permission = z.looseObject({ permission: z.string(), role_name: z.string().optional() });
 
+const RUN = /<!-- aidenhq-review-run: ([\w-]{1,80}) -->/;
+const FINDING = /<!-- aidenhq-finding: ([\w-]{1,80}) -->/;
+const MAX_PAGES = 30;
+
+const Posted = z.looseObject({ user: z.looseObject({ login: z.string().nullish() }).nullish(), body: z.string().nullish(), commit_id: z.string().nullish() });
+type Posted = z.infer<typeof Posted>;
+
+/** Every item of a REST list (100 a page); more than MAX_PAGES pages throws, so a caller never takes a partial list for the whole. */
+async function allPages(gh: GitHub, path: string): Promise<Posted[]> {
+  const all: Posted[] = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const got = z.array(Posted).parse(await gh.get(path, { per_page: 100, page }));
+    all.push(...got);
+    if (got.length < 100) return all;
+  }
+  throw new Error(`${path} has more than ${MAX_PAGES} pages; not read in part`);
+}
+
 export const codehostReads: Record<string, Read> = {
   repo_permission: read(
     "What one GitHub login may do in a repository: `permission` (admin, write, read or none) and `member` (true for write access or more), from the repository's own collaborator record.",
@@ -467,6 +486,37 @@ export const codehostReads: Record<string, Read> = {
       const parents = merge ? z.looseObject({ parents: z.array(z.looseObject({ sha: z.string() })).optional() }).parse(await gh.get(`/repos/${owner}/${name}/commits/${merge}`)).parents : undefined;
       const parent = parents?.[0]?.sha;
       return { state: pr.state.toUpperCase(), head: pr.head.sha, base_ref: pr.base.ref, merged: pr.merged === true, merge_parent: parent && SHA.test(parent) ? parent : null };
+    },
+  ),
+  pr_review_runs: read(
+    "Which of code review's posts landed on a pull request, by evidence: `reviews` (each review of this install's own identities that carries a review-run marker: `run` and the `commit` it was left on) and `comments` (each line comment of theirs carrying a run and a finding marker: `run` and `finding`). Anyone else's review or comment is ignored, marker or not. Every page is read; a pull request with more than 30 pages of either fails the read rather than answer partly.",
+    z.object({ repo: repoArg, number }),
+    async (a, { gh, ctx }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const ours = new Set<string>();
+      const app = z.object({ login: z.string() }).nullable().parse(await ctx.host("app.identity", {}));
+      if (app) ours.add(app.login.toLowerCase());
+      // An App installation token has no user: GitHub answers 403 "Resource not accessible by integration", the one answer
+      // that means "no sign-in login", and the read goes on with the App's own. Any other failure (a 5xx, a 401, a timeout)
+      // leaves the marker read unsettled: an absent-looking answer would make reconciliation send a posted review again.
+      try {
+        ours.add((await gh.get<{ login: string }>("/user")).login.toLowerCase());
+      } catch (err) {
+        if (err instanceof RateLimitedRead) throw err;
+        if (!(err instanceof HttpError && err.status === 403 && /resource not accessible by integration/i.test(err.message))) throw err;
+      }
+      const mine = (u: Posted["user"]) => typeof u?.login === "string" && ours.has(u.login.toLowerCase());
+      const base = `/repos/${owner}/${name}/pulls/${a.number}`;
+      const reviews = (await allPages(gh, `${base}/reviews`)).flatMap((r) => {
+        const run = mine(r.user) ? RUN.exec(r.body ?? "")?.[1] : undefined;
+        return run && r.commit_id ? [{ run, commit: r.commit_id }] : [];
+      });
+      const comments = (await allPages(gh, `${base}/comments`)).flatMap((c) => {
+        const run = mine(c.user) ? RUN.exec(c.body ?? "")?.[1] : undefined;
+        const finding = run ? FINDING.exec(c.body ?? "")?.[1] : undefined;
+        return run && finding ? [{ run, finding }] : [];
+      });
+      return { reviews, comments };
     },
   ),
   pr_changes: read(

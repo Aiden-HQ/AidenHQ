@@ -32,7 +32,8 @@ type Run = { id: string; status: "queued" | "done" | "failed"; posted: "posted" 
  * run still to do at the PR's head is queued again under a new id (the core posts only a review it recorded from a verified receipt,
  * as its migration 0003 does for its own), so the findings of a review legacy never posted never gate through its replacement. A
  * finished push review whose post legacy had not made at an older head stands as refused there: it holds nothing, the head's own
- * review replaces it, and a push round it spent stays spent. Any other review still to run or post at an older head is not carried.
+ * review replaces it, and like any review that never posted it spends no push round. Any other review still to run or post at an older
+ * head is not carried.
  */
 function runOf(r: Record<string, unknown>, head: string): Run | { skip: string } {
   const id = str(r.id);
@@ -77,10 +78,12 @@ export default legacyImport("code-review", async (run) => {
          values ($1, $2, $3, $4, $5, $6, $7, $8, false, true, false, $9, $10, $11, $12, $13, $14, $15, coalesce($16::timestamptz, now())) on conflict (repo, number) do nothing`,
         [repo, number, head, str(cls.ref), Number(p.draft) === 1, Number(p.fork) === 1, str(p.author), str(cls.association), tier, tier ? (p.rule ?? null) : null, tier ? opt(p.why) : null, head, tier ? config && `${config}:${kind}` : null, SHA.test(str(p.base)) ? str(p.base) : null, opt(p.title), iso(p.updated)],
       );
+      // Every imported open PR is reconciled once by the work pass (its tier read, what it owes queued).
+      await q.query("insert into due (repo, number) values ($1, $2) on conflict do nothing", [repo, number]);
       t.carried("prs");
       const carried = new Set<string>();
-      // Legacy spent a push round only on an automatic push batch whose runs all finished, one with a review stored. Its other push
-      // runs are carried as `carried` (standing reviews that spent no round), so the core's round count stays legacy's.
+      // Legacy spent a push round only on an automatic push batch whose runs all finished. Its other push runs are carried as
+      // `carried` (standing reviews that spent no round); a batch's review that never posted spends none in the core either.
       const spent = new Set(src.rows(
         `select r.id from runs r join reviews v on v.run = r.id where r.repo = ? and r.number = ? and r.kind = 'auto' and r.moment = 'push' and r.status in ('done', 'failed')
          and not exists (select 1 from runs q where q.repo = r.repo and q.number = r.number and q.batch = r.batch and q.status not in ('done', 'failed'))`,
@@ -138,6 +141,8 @@ export default legacyImport("code-review", async (run) => {
            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) on conflict (repo, number, id) do nothing`,
           [repo, number, id, str(f.run), ["important", "nit", "pre_existing"].includes(str(f.severity)) ? str(f.severity) : "nit", str(f.path), Number(f.line) || 0, str(f.title).slice(0, 300), opt(f.why), opt(f.evidence), outcome, reason?.slice(0, 1500) ?? null, outcome && said ? agent(str(said.by)).slice(0, 100) : null, outcome ? iso(f.outcome_at) : null],
         );
+        // The gate reads a finding's posted evidence from its run's report (state.ts openImportant).
+        await q.query("insert into run_findings (run, id, severity, path, line, title, why, evidence) select run, id, severity, path, line, title, why, evidence from findings where repo = $1 and number = $2 and id = $3 on conflict do nothing", [repo, number, id]);
         t.carried("findings");
       }
     }
