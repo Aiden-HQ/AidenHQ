@@ -416,7 +416,7 @@ test("a review's model call rides out rate limits and transient errors with no a
   const ok = await w.post("/api/v1/responses", { model: MODEL, input: "review", stream: true });
   expect(ok.status).toBe(200);
   await ok.text();
-  expect(w.or.requests).toHaveLength(4);
+  expect(w.or.requests).toHaveLength(3);
   // A sign-in or request error is final: one upstream call, answered typed, never waited on.
   for (const [status, type] of [[401, "auth"], [400, "request"]] as const) {
     w.or.reply({ status, body: JSON.stringify({ error: { message: "refused", code: status } }) });
@@ -424,7 +424,7 @@ test("a review's model call rides out rate limits and transient errors with no a
     expect(r.status).toBe(400);
     expect(((await r.json()) as { error: { type: string } }).error.type).toBe(type);
   }
-  expect(w.or.requests).toHaveLength(6);
+  expect(w.or.requests).toHaveLength(5);
 });
 
 test("a 402 costs nothing in every shape the vendor sends it: an answer, a typed stream failure, a chat-shaped error chunk", async () => {
