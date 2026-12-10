@@ -910,7 +910,6 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     // A call another process is still sending (a claim not yet abandoned) has no outcome yet: the batch is held as it is, with no
     // try counted, and runs again on a later pass, when the write has settled (delivered, failed, or found by its claim's sweep).
     if (done.effects.some((k) => k.result?.kind === "refused" && k.result.code === "in_flight")) return false;
-    if (done.overrun !== undefined) await breached(s, batch.kind, { reason: "calls", ms: done.overrun }, batch.events);
     try {
       const moved = await oneAtATime(() => store.tx(async (tx) => {
         if (!(await stillAt(tx, s))) return false;
@@ -918,6 +917,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         await advance(tx);
         return true;
       }));
+      if (moved && done.overrun !== undefined) await breached(s, batch.kind, { reason: "calls", ms: done.overrun }, batch.events);
       return moved && batch.full;
     } catch (err) {
       // An effect the database refuses as data (class 22) or integrity (class 23) fails the same way every time: it counts

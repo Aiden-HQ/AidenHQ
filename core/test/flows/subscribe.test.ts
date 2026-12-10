@@ -22,7 +22,7 @@ async function setup() {
   const sent: { tool: string; args: unknown }[] = [];
   // `sendMs`: how long the vendor takes to answer each write.
   const vendor = { sendMs: 0 };
-  const executor: Executor = { execute: async (c) => (await Bun.sleep(vendor.sendMs), sent.push({ tool: c.tool, args: c.args }), { outcome: "delivered", result: { ok: true } }) };
+  const executor: Executor = { execute: async (c) => (vendor.sendMs && (await Bun.sleep(vendor.sendMs)), sent.push({ tool: c.tool, args: c.args }), { outcome: "delivered", result: { ok: true } }) };
   const handled: Delivered[][] = [];
   const asked: { module: string; handler: string; dbOnly: boolean; deadlineMs: number }[] = [];
   const ref: { handle: Handle; calls: { as?: string; tools: Record<string, string[]> } } = { handle: async () => [], calls: { tools: {} } };
