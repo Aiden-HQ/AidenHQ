@@ -70,9 +70,12 @@ test("a model whose endpoint refuses the request is unhealthy and named; a rate 
   expect(report.release).toBe("core-2026.12.20");
   expect(report.problems).toEqual([{ model: BROKEN, provider: "openrouter", route: "responses", status: 400, error: "Provider returned error: tool format not supported for this model" }]);
   // One request per distinct model, a second only for the refused one, each as an agent's call: a Responses stream with one small tool, ZDR on.
-  expect(w.or.requests).toHaveLength(4);
+  // The rate limited one is asked again by the gateway until the probe's deadline: how many times is the clock's.
+  const asked = w.or.requests.filter((r) => r.body["model"] !== BUSY);
+  expect(asked).toHaveLength(3);
+  expect(w.or.requests.filter((r) => r.body["model"] === BUSY).length).toBeGreaterThanOrEqual(1);
   expect(w.or.requests.filter((r) => r.body["model"] === BROKEN)).toHaveLength(2);
-  for (const r of w.or.requests) {
+  for (const r of asked) {
     expect(r.path).toBe("/responses");
     expect(r.body["stream"]).toBe(true);
     expect(r.body["provider"]).toEqual({ zdr: true });
