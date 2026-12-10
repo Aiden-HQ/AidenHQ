@@ -24,7 +24,12 @@ const DocsInput = z.object({ change: DocsChange, account });
 // Doc comments: a thread of its own, or a reply in an existing one.
 const DocComment = z.object({
   document: doc,
-  content: z.string().trim().min(1).max(10_000).describe("The comment or reply text, as it appears in the Doc's thread"),
+  content: z
+    .string()
+    .min(1)
+    .max(10_000)
+    .refine((v) => v.trim().length > 0, "content must contain text, not only whitespace")
+    .describe("The comment or reply text, as it appears in the Doc's thread"),
   account,
 });
 const DocReply = DocComment.extend({
