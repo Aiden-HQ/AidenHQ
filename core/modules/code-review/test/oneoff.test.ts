@@ -56,7 +56,10 @@ test("a PR link is reviewed once per ask, posted, never gating, and its asker he
   expect(again.ok.runs.map((r) => r.run)).toEqual([run]);
   // Its finished review is posted, as advice, and the summary waits for the post.
   const filed = (await finishCheck(h, run, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] })) as { kind: string; tool?: string; args?: { body: string } }[];
-  const post = filed.find((e) => e.tool === "github_pr_review");
+  // Whichever pass sent it (the test's or the live subscription's) stored it with its ref.
+  const stored = await until("the post stored", async () => (await h!.db.owner.pool.query(`select effects from ${T}.deliveries where effects @> $1::jsonb`, [JSON.stringify([{ ref: `${run}@1` }])])).rows[0]?.effects as { tool?: string; ref?: string; args?: { body: string } }[] | undefined, 20_000);
+  const post = stored.find((e) => e.tool === "github_pr_review" && e.ref === `${run}@1`);
+  expect(post?.args?.body).toBeString();
   expect(post?.args?.body).not.toContain("blocks the merge");
   expect(filed.filter((e) => e.kind === "comment")).toEqual([]);
   const settled = await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: "500", kind: "call.outcome", body: { ref: `${run}@1`, connection: "github", tool: "github_pr_review", outcome: "delivered" } }] });

@@ -77,8 +77,9 @@ export function need(cfg: TierCfg, runs: Run[], head: string, auto: boolean): Ne
   const rounds = [...batches.values()].filter(spent).length;
   const holds = runs.filter((r) => r.mandatory !== false && r.head !== head && r.claimed === true && r.status === "done" && r.posted === "pending");
   // The PR has an opening combo when one of its opening reviews was posted at any head, or one is under way at this head. A
-  // review of this head under another base branch (a retarget since) reviewed another change and satisfies nothing here.
-  const had = (c: Combo) => runs.some((r) => r.moment === "open" && sameCombo(r, c) && !r.otherBase && (good(r) || (r.head === head && live(r))));
+  // review of this head under another base branch (a retarget since) reviewed another change and satisfies nothing here, and an
+  // advisory review never stands for a combo the tier now makes mandatory.
+  const had = (c: Combo) => runs.some((r) => r.moment === "open" && sameCombo(r, c) && !r.otherBase && (!c.mandatory || r.mandatory !== false) && (good(r) || (r.head === head && live(r))));
   const ranHere = (c: Combo) => at.some((r) => r.moment === "open" && sameCombo(r, c));
   const mandatory = (list: Combo[]) => list.filter((c) => c.mandatory);
   // A gated tier decides by its mandatory combos (an advisory one that failed never holds the PR at its opening); an

@@ -74,6 +74,12 @@ test("a push round is spent by a batch that ended posted, under whatever setting
   expect(need(entry.tiers.standard, [run(), terra({ head: B, created: 2 }), sol({ head: B, status: "skipped", posted: null, why: "superseded: a newer push", created: 2 })], C, true).rounds).toBe(1);
 });
 
+test("an advisory opening review never stands for a combo the tier now makes mandatory", () => {
+  // The standard tier's opening combo is mandatory; an advisory run of it at an earlier head leaves the PR owing it.
+  expect(need(entry.tiers.standard, [run({ head: B, mandatory: false })], HEAD, true)).toMatchObject({ moment: "open", slots: [{ state: "missing" }] });
+  expect(need(entry.tiers.standard, [run({ head: B })], HEAD, true).moment).toBe("push");
+});
+
 test("one head gets one review: a PR lacking its opening review gets it at the new head, not a push review", () => {
   const n = need(entry.tiers.standard, [run({ status: "failed", posted: null })], B, true);
   expect(n).toMatchObject({ moment: "open", slots: [{ moment: "open", state: "missing" }] });

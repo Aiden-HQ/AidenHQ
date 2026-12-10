@@ -220,12 +220,6 @@ async function reconcile(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargeted: 
       // Keyed by the failed attempt it retries, so each failure gets exactly one retry, replayed or not.
       if (due <= now) await queueRuns(tx, p, [{ combo: slot.combo, moment: slot.moment }], `command:retry-${r.id}`);
       else at(due);
-    } else if (slot.state === "post_refused" && r) {
-      const claimed = Number((await tx.query("select extract(epoch from post_claimed_at) * 1000 as t from runs where id = $1", [r.id])).rows[0]?.t) || now;
-      const due = claimed + retryAfterMs((r.tries ?? 0) + 1);
-      // Posted again by the pass's post step: the run's own review, no new model run.
-      if (due <= now) await tx.query("update runs set posted = 'pending', why = null, post_position = null where id = $1 and posted = 'refused'", [r.id]);
-      else at(due);
     } else if (slot.state === "running" && r) {
       await probe(ctx, tx, r.id);
       at(now + PROBE_MS);

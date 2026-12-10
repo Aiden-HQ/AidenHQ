@@ -943,9 +943,12 @@ test("a deepsec run's set-up files are filed once as a setup PR, only the allowe
   const spec = (await specOf(h, run)).spec;
   expect(JSON.parse(spec.combo ?? "{}")).toMatchObject({ engine: "deepsec", max_cost_usd: 150 });
   expect(spec.setup_files).toBe("{}");
-  const effects = await finishCheck(h, run, { findings: [], setup: SETUP_FILES });
-  const [call] = setupCalls(effects);
-  expect(setupCalls(effects)).toHaveLength(1);
+  await finishCheck(h, run, { findings: [], setup: SETUP_FILES });
+  // Whichever pass filed it (the test's or the live subscription's) stored it: that pass, delivered again, returns it.
+  await until("the setup PR asked for", async () => (await rows(h!, `select 1 from ${T}.deliveries where effects @> '[{"ref": "setup:${REPO}"}]'::jsonb`)).length === 1 || undefined, 20_000);
+  const filed = setupCalls(await passAt(h, await storedAt(h, `setup:${REPO}`)));
+  expect(filed).toHaveLength(1);
+  const [call] = filed;
   expect(call).toMatchObject({ kind: "call", connection: "github", tool: "pr_setup", ref: `setup:${REPO}`, args: { repo: REPO, files: { ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/package.json": "{}\n" } } });
   expect(Object.keys(call.args.files)).not.toContain("src/evil.ts");
   // A second deepsec run finishing while the first request is out asks for no second PR.

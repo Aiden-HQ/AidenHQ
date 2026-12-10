@@ -155,6 +155,21 @@ test("an unknown post outcome is decided by the marker on the PR: there, posted;
   expect((await rows(h, `select posted, post_tries from ${T}.runs where id = $1`, [id]))[0]).toMatchObject({ posted: "posted", post_tries: 2 });
 });
 
+test("a review that landed while its line comment did not is posted, and the missing line comment is sent again", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 3, deletions: 0, patch: "@@ -1,3 +1,4 @@\n a\n+b\n c\n d" }]);
+  await deliverPr(h, [event("pull_request.opened", A)]);
+  await awaitRuns(h, A, 1);
+  const id = String((await runsAt(h, A))[0]?.id);
+  await finishCheck(h, id, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] });
+  const lineSends = async () => (await rows(h, `select count(*)::int as n from ${T}.deliveries where effects @> $1::jsonb`, [JSON.stringify([{ ref: `${id}:line:f1` }])]))[0]?.n as number;
+  await until("the first send", async () => (await lineSends()) === 1 || undefined, 20_000);
+  // The review's outcome is lost; on the PR its marker is there, its line comment's is not.
+  await setMarkers(h, { reviews: [{ run: id, commit: A }] });
+  await postOutcome(h, id, "unknown");
+  await tick(h);
+  await until("posted, the line comment sent again", async () => ((await rows(h, `select posted from ${T}.runs where id = $1`, [id]))[0]?.posted === "posted" && (await lineSends()) === 2) || undefined, 20_000);
+});
+
 test("a draft says it waits to be marked ready, and its review starts when it is", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 3, deletions: 0 }]);
   await deliverPr(h, [event("pull_request.opened", A, { draft: true })]);

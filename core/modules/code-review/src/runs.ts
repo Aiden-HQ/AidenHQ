@@ -264,15 +264,19 @@ const CONFIRM = "60 minutes";
  */
 export async function postOwed(ctx: HostApi, position: string, room: () => boolean, budget: number): Promise<CallEffect[]> {
   const out: CallEffect[] = [];
-  // A refused post is sent again after its own backoff whatever its kind: the coverage decision speaks only for a mandatory
-  // review, so an advisory or one-off post has no other owner to retry it. A review at a head the PR has left is never sent
-  // again (GitHub takes a review only at the current head).
+  // The only automatic retry of a refused post, whatever its kind (mandatory, advisory or one-off), as often as it is refused:
+  // sent again after the backoff `retryAfterMs` names, the run's own review with no new model run. Its PR is marked due, so its
+  // status stops saying the post failed. A review at a head the PR has left is never sent again (GitHub takes a review only at
+  // the current head).
   await ctx.db.query(
-    `update runs set posted = 'pending', why = null, post_position = null
+    `with reset as (update runs set posted = 'pending', why = null, post_position = null
      where status = 'done' and posted = 'refused' and receipt is not null
        and (kind = 'oneoff' or head = (select p.head from prs p where p.repo = runs.repo and p.number = runs.number))
        and coalesce(post_claimed_at, ended_at, created_at) + case when post_tries < 1 then interval '0'
-         else make_interval(secs => least(3600, 300 * power(2, post_tries - 1))) end <= now()`,
+         else make_interval(secs => least(3600, 300 * power(2, post_tries - 1))) end <= now()
+     returning repo, number)
+     insert into due (repo, number) select distinct r.repo, r.number from reset r join prs p on p.repo = r.repo and p.number = r.number
+     on conflict (repo, number) do update set ready_at = least(due.ready_at, now())`,
   );
   const rows = (await ctx.db.query(
     `select r.id, r.repo, r.number, r.head, r.kind, r.engine, r.post_tries, (r.post_tries > 0 or r.post_position is not null) as sent, r.post_position is not null as claimed, p.head as current from runs r left join prs p on p.repo = r.repo and p.number = r.number
@@ -310,15 +314,18 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
         continue;
       }
       have = got;
-      if (got?.reviews.has(`${run.id}@${run.head}`)) {
-        await ctx.db.tx(async (tx) => {
-          if ((await tx.query("update runs set posted = 'posted' where id = $1 and posted = 'pending'", [run.id])).rowCount) {
-            await cover(tx, run);
-            await markDue(tx, run);
-          }
-        });
-        continue;
+    }
+    // The review landed at its head: it is posted, and its line comments still missing (if any) are sent below.
+    const landed = have?.reviews.has(`${run.id}@${run.head}`) === true;
+    const settle = (tx: Tx) => tx.query("update runs set posted = 'posted' where id = $1 and posted = 'pending'", [run.id]).then(async (u) => {
+      if (u.rowCount) {
+        await cover(tx, run);
+        await markDue(tx, run);
       }
+    });
+    if (landed && moved) {
+      await ctx.db.tx(settle);
+      continue;
     }
     if (moved) {
       await ctx.db.tx(async (tx) => {
@@ -331,9 +338,15 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
       // Still owed as selected (another pass may have claimed it meanwhile): unclaimed, or its claim past the bound, at the same send.
       const tries = Number((await tx.query(`select post_tries from runs where id = $1 and posted = 'pending' and post_tries = $2 and (post_position is null or post_claimed_at < now() - interval '${CONFIRM}') for update`, [run.id, Number(r.post_tries)])).rows[0]?.post_tries ?? -1);
       if (tries < 0) return [];
-      const calls = (await postOf(ctx, run.id, position, tries + 1, tx)).filter((c) => (c.tool === "github_pr_review" ? !have?.reviews.has(`${run.id}@${run.head}`) : !have?.comments.has(c.ref ?? "")));
+      const calls = (await postOf(ctx, run.id, position, tries + 1, tx)).filter((c) => (c.tool === "github_pr_review" ? !landed : !have?.comments.has(c.ref ?? "")));
       // A reply holds a bounded number of effects: a post that doesn't fit waits for the next pass, unclaimed.
       if (out.length + calls.length > budget) return undefined;
+      // Its review is on the PR (the findings with it, in its body): posted now, the missing line comments sent once more.
+      if (landed) {
+        await settle(tx);
+        await storeTail(tx, position, calls);
+        return calls;
+      }
       await tx.query("update runs set post_position = $2, post_claimed_at = now(), post_tries = post_tries + 1 where id = $1", [run.id, position]);
       await storeTail(tx, position, calls);
       await markDue(tx, run, new Date(Date.now() + 60 * 60_000));
