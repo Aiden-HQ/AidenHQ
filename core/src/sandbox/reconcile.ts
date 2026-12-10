@@ -673,21 +673,21 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
   return rows.length >= batch;
 }
 
-// Agent volumes (legacy's engine homes, workspaces.ts): a task's volume goes 1 day after its task closed with no run started
-// since, or after 3 idle days (its last box's end) whatever the task's state. Never while any of its boxes is launching,
+// Agent volumes (legacy's engine homes, workspaces.ts): a task's volume goes 1 hour after its task closed with no run started
+// since (a reopen usually comes within minutes), or after 3 idle days (its last box's end) whatever the task's state. Never while any of its boxes is launching,
 // running or stopping: each is checked again under the volume's lock, which a launch on the volume takes too. The rows
 // then lose their `volume`, so the task's next run starts a fresh thread (agent-run.ts threadOf).
-// Under disk pressure those days no longer wait: with less than the updater's reserve free (kinds reserveBytes), volumes go
+// Under disk pressure those times no longer wait: with less than the updater's reserve free (kinds reserveBytes), volumes go
 // at once, closed tasks first then the longest idle, until half the reserve more is free (so the pass does not run again
-// for the next few volumes), without the batch limit. Where there is room the days stand. The disk is the launcher's state
+// for the next few volumes), without the batch limit. Where there is room they stand. The disk is the launcher's state
 // folder's, the one the updater measures.
 const VOLUME_IDLE_DAYS = 3;
-const VOLUME_CLOSED_DAYS = 1;
+const VOLUME_CLOSED_MS = 3_600_000;
 const LIVE = "('launching', 'running', 'stopping')";
 // `stop` ends a long pass between volumes (the kernel is shutting down). True when a full batch made progress (more may be due).
 export async function reclaimVolumes(store: Store, launcher: LauncherClient, now: Date, batch: number | null = 500, stop: () => boolean = () => false): Promise<boolean> {
-  type Ages = { idleDays: number; closedDays: number };
-  const cutoff = (days: number) => new Date(now.getTime() - days * DAY);
+  type Ages = { idleMs: number; closedMs: number };
+  const cutoff = (ms: number) => new Date(now.getTime() - ms);
   // The volumes no box uses whose idle or closed time has passed, closed tasks first and then the longest idle: asked for the
   // batch, and again for one volume under its lock.
   const due = (db: Pick<Tx, "query">, ages: Ages, volume?: string, limit: number | null = batch) =>
@@ -701,7 +701,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
          or (t.status in ('done', 'cancelled') and t.updated_at < $2 and v.started <= t.updated_at))
        order by (t.status in ('done', 'cancelled') and v.started <= t.updated_at) desc, v.ended
        limit $3`,
-      [cutoff(ages.idleDays), cutoff(ages.closedDays), limit, volume ?? null],
+      [cutoff(ages.idleMs), cutoff(ages.closedMs), limit, volume ?? null],
     );
   // One volume, if it is still due: a task reopened or a box queued since the batch was read keeps it. True when it went.
   const reclaim = async (r: Record<string, unknown>, ages: Ages): Promise<boolean> => {
@@ -723,7 +723,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
       return false;
     }
   };
-  const days = { idleDays: VOLUME_IDLE_DAYS, closedDays: VOLUME_CLOSED_DAYS };
+  const days = { idleMs: VOLUME_IDLE_DAYS * DAY, closedMs: VOLUME_CLOSED_MS };
   const batched = (await due(store.pool, days)).rows;
   let reclaimed = 0;
   for (const r of batched) {
@@ -740,7 +740,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     };
     const first = await left();
     if (first.free >= first.reserve) return more;
-    const pressed = { idleDays: 0, closedDays: 0 };
+    const pressed = { idleMs: 0, closedMs: 0 };
     // Not in batches: this runs hourly, and a disk running out cannot wait 25 volumes an hour. A volume Docker keeps is passed over.
     for (const r of (await due(store.pool, pressed, undefined, null)).rows) {
       if (stop()) return more;
@@ -755,7 +755,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
   return more;
 }
 
-// A closed task's volume is trimmed once its boxes are done (reclaimVolumes removes it a day later): dependencies, package caches
+// A closed task's volume is trimmed once its boxes are done (reclaimVolumes removes it an hour after it closed): dependencies, package caches
 // and build output go, the checkouts and their changes stay. Each volume once per closing: a run started later (the task reopened)
 // leaves rows not yet trimmed, so the next closing trims again. Under the volume's lock, like a launch and a removal.
 export async function trimClosedVolumes(store: Store, launcher: LauncherClient, image: string, now: Date, batch = 5): Promise<void> {
