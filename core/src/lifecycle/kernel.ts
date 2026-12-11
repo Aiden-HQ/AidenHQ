@@ -135,13 +135,29 @@ async function openRouterAccepts(key: string): Promise<boolean> {
   }
 }
 
+/** Boot stages in order, each with the time since the one before; the first is the process start to `runKernel`. */
+export function bootStages(now: () => number = performance.now.bind(performance), sinceStart = () => process.uptime() * 1000) {
+  const stages: [string, number][] = [["process", Math.round(sinceStart())]];
+  let last = now();
+  return {
+    lap(name: string) {
+      const t = now();
+      stages.push([name, Math.round(t - last)]);
+      last = t;
+    },
+    summary: () => `${stages.reduce((n, [, ms]) => n + ms, 0)} ms (${stages.map(([name, ms]) => `${name} ${ms}`).join(", ")})`,
+  };
+}
+
 /** `aidenhq kernel`: a held kernel that reports `prepared`, opens when its release has a reopen row, and drains on SIGTERM. */
 export async function runKernel(env: Env): Promise<void> {
   const release = env.AIDENHQ_RELEASE;
   if (!release) throw new Error("AIDENHQ_RELEASE names this kernel's release; the updater's compose file sets it");
+  const boot = bootStages();
   const databaseUrl = env.DATABASE_URL ?? "";
   const dir = migrationsDir(env);
   await assertMigrated(databaseUrl, dir);
+  boot.lap("migrations check");
   const sandbox = detectSandbox();
   // No worker may run unsandboxed: without a sandbox the kernel never reports prepared.
   if ("unavailable" in sandbox) throw new Error(sandbox.unavailable);
@@ -154,6 +170,7 @@ export async function runKernel(env: Env): Promise<void> {
   const vector = await upgradeVector(owner.pool);
   if (vector) console.error(`kernel: the vector extension was updated to ${vector}`);
   await owner.close();
+  boot.lap("workspace and vector");
   // Every secret decrypted now: a wrong or missing master key stops the start here, before anything could mint a replacement.
   const vault = await envVault(env, lcStore, ws, { listen: true });
   const secret = (name: string) => {
@@ -161,6 +178,7 @@ export async function runKernel(env: Env): Promise<void> {
     if (v === undefined) throw new Error(`the vault has no secret ${name}`);
     return v;
   };
+  boot.lap("vault");
   const lifecycle = createLifecycle(lcStore, release);
 
   const openrouter = createOpenRouter({ secret: { secret: (n) => vault.get(n) } });
@@ -296,6 +314,7 @@ export async function runKernel(env: Env): Promise<void> {
     modules: { ws, adapter, mints: installApps(vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
   startedCore = core;
+  boot.lap("core and modules");
   started = { registry: core.modules?.registry };
   view = core.view;
   await provisionInstanceRepo(join(dataDir, "codehost-local"), repos.instanceRepo()).catch((err: unknown) => console.error("kernel: the local instance repository could not be created", err));
@@ -311,6 +330,7 @@ export async function runKernel(env: Env): Promise<void> {
   };
   if (noList()) await refreshed;
   bound();
+  boot.lap("models");
   // A new provider's price list loads now, not at the next hourly refresh.
   view.onChange((w, keys) => {
     if (w !== ws) return;
@@ -389,8 +409,10 @@ export async function runKernel(env: Env): Promise<void> {
         work: { engine: core.engine, now: () => new Date(), attests: host.registry.attests }, isOpen: () => lifecycle.isOpen(), now: () => new Date(),
       })
     : undefined;
+  boot.lap("parts and control");
   lifecycle.markPrepared();
   console.error(`kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
+  console.error(`kernel: boot stages, ${boot.summary()}`);
   let updates: { stop(): void } | undefined;
   let attesting: ReturnType<typeof setInterval> | undefined;
   let stopping = false;
