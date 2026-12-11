@@ -264,112 +264,104 @@ test("finish commits reply, notice and close together", async () => {
   expect((await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done")).toHaveLength(1);
 });
 
-test("a child's progress replies wake its requester once, when it closes", async () => {
-  w = await world();
-  const parent = await w.agent("parent");
-  const child = await w.agent("child");
+// A parent's task files a child for `first`; each row scripts the child's runs and what the parent is told.
+type ChildRow = { name: string; attempts?: number; script: (a: { first: AgentId; second: AgentId }) => void; drive: (kid: TaskId, ptask: TaskId, second: AgentId, parent: AgentId) => Promise<void>; told: (kid: TaskId, ptask: TaskId, parent: AgentId, seen: unknown[][]) => Promise<void> };
+const drive = (kid: TaskId, n: number) => async () => {
+  await w?.tx((x) => comment(x, kid, { body: "go on", by: w?.owner ?? { kind: "system" } }));
+  await w?.settled(kid, n);
+};
+const childRows: ChildRow[] = [
+  {
+    name: "progress replies wake the requester once, when the child closes, carrying the earlier ones",
+    script: ({ first }) => {
+      let runs = 0;
+      w?.bodies.set(first, async () => (++runs < 4 ? { reply: `progress ${runs}` } : { reply: "final", close: "done" }));
+    },
+    drive: async (kid, ptask) => {
+      for (const n of [2, 3]) await drive(kid, n)();
+      // Three progress replies, and the scheduler's sweep starts nothing for them.
+      await w?.core.pass();
+      expect((await w?.attempts(ptask))?.length).toBe(1);
+      await w?.tx((x) => comment(x, kid, { body: "finish", by: w?.owner ?? { kind: "system" } }));
+      await w?.settled(ptask, 2);
+      await w?.core.pass();
+      expect((await w?.attempts(ptask))?.length).toBe(2);
+    },
+    told: async (kid, _ptask, _parent, seen) => {
+      const told = seen[1]?.filter((b) => z.object({ child: z.literal(kid) }).safeParse(b).success);
+      expect(told).toEqual([{ kind: "child.done", child: kid, number: expect.any(Number), status: "done", reply: "final", earlier: ["progress 1", "progress 2", "progress 3"] }]);
+    },
+  },
+  {
+    name: "earlier replies reach the requester when the next run fails, once for the whole parked episode",
+    attempts: 1,
+    script: ({ first }) => {
+      let runs = 0;
+      w?.bodies.set(first, async () => {
+        if (++runs === 1) return { reply: "the answer so far" };
+        if (runs === 2) return { unfinished: { why: "its box timed out", cause: "failed" as const } };
+        throw new Error("boom");
+      });
+    },
+    drive: async (kid, ptask, _second, parent) => {
+      await drive(kid, 2)();
+      // The failure and the answer posted while the child stayed open reach the requester at once.
+      const told = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
+      expect(told.map((r) => r.body)).toMatchObject([{ child: kid, why: "its box timed out", earlier: ["the answer so far"] }]);
+      // New input runs the same parked item again; it fails again (through `end`, its body threw): the episode was already told.
+      await drive(kid, 3)();
+    },
+    told: async (kid, ptask, parent) => {
+      const failed = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
+      expect(failed.map((r) => r.body)).toMatchObject([{ kind: "child.failed", child: kid, why: "its box timed out", earlier: ["the answer so far"] }]);
+      expect((await w?.attempts(kid))?.at(-1)).toMatchObject({ state: "failed", why: "boom" });
+    },
+  },
+  {
+    name: "silent notes reach the requester with the close",
+    script: ({ first }) => {
+      let runs = 0;
+      w?.bodies.set(first, async () => (++runs === 1 ? { note: "a silent note" } : { reply: "final", close: "done" }));
+    },
+    drive: async (kid) => drive(kid, 2)(),
+    told: async (kid, ptask, parent) => {
+      const told = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done");
+      expect(told.at(-1)?.body).toMatchObject({ kind: "child.done", child: kid, reply: "final", earlier: ["a silent note"] });
+    },
+  },
+  {
+    name: "a close carries a previous assignee's replies",
+    script: ({ first, second }) => {
+      w?.bodies.set(first, async () => ({ reply: "first answer" }));
+      w?.bodies.set(second, async () => ({ reply: "second answer", close: "done" }));
+    },
+    drive: async (kid, _ptask, second) => {
+      await w?.tx((x) => assign(x, kid, { to: { agent: second }, by: w?.owner ?? { kind: "system" }, authority: "owner" }));
+      await w?.settled(kid, 2);
+    },
+    told: async (kid, ptask, parent) => {
+      const told = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done");
+      expect(told.at(-1)?.body).toMatchObject({ kind: "child.done", child: kid, reply: "second answer", earlier: ["first answer"] });
+    },
+  },
+];
+
+test.each(childRows)("child reply routing: $name", async (row) => {
+  w = await world(row.attempts ? { attempts: row.attempts } : {});
+  const [parent, first, second] = [await w.agent("parent"), await w.agent("first"), await w.agent("second")];
   const kids: TaskId[] = [];
   const seen: unknown[][] = [];
   w.bodies.set(parent, async (ctx) => {
     seen.push(ctx.inputs.map((n) => n.body));
-    if (ctx.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) kids.push(await ctx.createTask("kid", { title: "watch it", assignee: { agent: child } }));
+    if (ctx.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) kids.push(await ctx.createTask("kid", { title: "watch it", assignee: { agent: first } }));
     return {};
   });
-  let runs = 0;
-  w.bodies.set(child, async () => (++runs < 4 ? { reply: `progress ${runs}` } : { reply: "final", close: "done" }));
+  row.script({ first, second });
   const ptask = await w.task(parent);
   const kid = await until("the child task", async () => kids[0]);
   await w.settled(kid);
-  for (let n = 2; n <= 3; n++) {
-    await w.tx((x) => comment(x, kid, { body: "go on", by: w?.owner ?? { kind: "system" } }));
-    await w.settled(kid, n);
-  }
-  // Three progress replies, and the scheduler's sweep starts nothing for them.
-  await w.core.pass();
-  expect((await w.attempts(ptask)).length).toBe(1);
-  await w.tx((x) => comment(x, kid, { body: "finish", by: w?.owner ?? { kind: "system" } }));
-  await w.settled(ptask, 2);
-  await w.core.pass();
-  expect((await w.attempts(ptask)).length).toBe(2);
-  const told = seen[1]?.filter((b) => z.object({ child: z.literal(kid) }).safeParse(b).success);
-  expect(told).toEqual([{ kind: "child.done", child: kid, number: expect.any(Number), status: "done", reply: "final", earlier: ["progress 1", "progress 2", "progress 3"] }]);
-});
-
-test("a child's earlier replies reach its requester when its next run fails, once for the whole parked episode", async () => {
-  w = await world({ attempts: 1 });
-  const parent = await w.agent("parent");
-  const child = await w.agent("child");
-  const kids: TaskId[] = [];
-  w.bodies.set(parent, async (ctx) => {
-    if (ctx.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) kids.push(await ctx.createTask("kid", { title: "watch it", assignee: { agent: child } }));
-    return {};
-  });
-  let runs = 0;
-  w.bodies.set(child, async () => {
-    runs++;
-    if (runs === 1) return { reply: "the answer so far" };
-    if (runs === 2) return { unfinished: { why: "its box timed out", cause: "failed" as const } };
-    throw new Error("boom");
-  });
-  const ptask = await w.task(parent);
-  const kid = await until("the child task", async () => kids[0]);
-  await w.settled(kid);
-
-  // The next run fails at finish: the failure carries the answer the child posted while it stayed open.
-  await w.tx((x) => comment(x, kid, { body: "go on", by: w?.owner ?? { kind: "system" } }));
-  await w.settled(kid, 2);
-  let failed = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
-  expect(failed.at(-1)?.body).toMatchObject({ kind: "child.failed", child: kid, why: "its box timed out", earlier: ["the answer so far"] });
-
-  // New input runs the same parked item again; it fails again (through `end`, its body threw): the episode was already told.
-  await w.tx((x) => comment(x, kid, { body: "again", by: w?.owner ?? { kind: "system" } }));
-  await w.settled(kid, 3);
-  failed = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
-  expect(failed).toHaveLength(1);
-  expect((await w.attempts(kid)).at(-1)).toMatchObject({ state: "failed", why: "boom" });
-});
-
-test("a child's silent notes reach its requester with its close", async () => {
-  w = await world();
-  const parent = await w.agent("parent");
-  const child = await w.agent("child");
-  const kids: TaskId[] = [];
-  w.bodies.set(parent, async (ctx) => {
-    if (ctx.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) kids.push(await ctx.createTask("kid", { title: "watch it", assignee: { agent: child } }));
-    return {};
-  });
-  let runs = 0;
-  w.bodies.set(child, async () => (++runs === 1 ? { note: "a silent note" } : { reply: "final", close: "done" }));
-  const ptask = await w.task(parent);
-  const kid = await until("the child task", async () => kids[0]);
-  await w.settled(kid);
-
-  await w.tx((x) => comment(x, kid, { body: "go on", by: w?.owner ?? { kind: "system" } }));
-  await w.settled(kid, 2);
-  const told = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done");
-  expect(told.at(-1)?.body).toMatchObject({ kind: "child.done", child: kid, reply: "final", earlier: ["a silent note"] });
-});
-
-test("a close carries a previous assignee's replies", async () => {
-  w = await world();
-  const parent = await w.agent("parent");
-  const first = await w.agent("first");
-  const second = await w.agent("second");
-  const kids: TaskId[] = [];
-  w.bodies.set(parent, async (ctx) => {
-    if (ctx.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) kids.push(await ctx.createTask("kid", { title: "hand over", assignee: { agent: first } }));
-    return {};
-  });
-  w.bodies.set(first, async () => ({ reply: "first answer" }));
-  w.bodies.set(second, async () => ({ reply: "second answer", close: "done" }));
-  const ptask = await w.task(parent);
-  const kid = await until("the child task", async () => kids[0]);
-  await w.settled(kid);
-
-  await w.tx((x) => assign(x, kid, { to: { agent: second }, by: w?.owner ?? { kind: "system" }, authority: "owner" }));
-  await w.settled(kid, 2);
-  const told = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done");
-  expect(told.at(-1)?.body).toMatchObject({ kind: "child.done", child: kid, reply: "second answer", earlier: ["first answer"] });
+  await row.drive(kid, ptask, second, parent);
+  await row.told(kid, ptask, parent, seen);
 });
 
 test("failed reply only after the last retry", async () => {
