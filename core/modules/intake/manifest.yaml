@@ -121,10 +121,14 @@ points:
   rules: { schema: schemas/rules.json }
   # How each source module names its items (marker prefix, label); no list lives in Intake's code.
   sources: { schema: schemas/sources.json }
-# The label that asks the agents to take an email thread: Google reports a thread crossing in or out of it.
+  # The labels Intake acts on: a source reports a label's crossings for every consumer that asked, Intake answers its own.
+  signals: { schema: schemas/signals.json }
+# The label that asks the agents to take an email thread: Google reports a thread crossing in or out of it, and Intake acts on it.
 contributes:
   google.labels?:
-    - { id: aiden, name: Aiden }
+    - { id: aiden, name: &aiden Aiden }
+  intake.signals:
+    - { id: aiden, label: *aiden }
 # Intake's page: the queue and every rule with its counts (the owner's ignore list: add and remove).
 pages:
   intake: { title: Intake, icon: list, order: 30, connection: intake, view: ui://intake/page, tools: [intake_rules, intake_rule_add, intake_rule_undo], static: true }

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { BUILTIN, conv, hit, matches, messageAt, settle, type Ctx, type Ev, type Marker, type Rule, type SourceDecl } from "../src/rules.ts";
 
 const SOURCES: SourceDecl[] = [
-  { connection: "google_workspace", prefix: "gmail", label: "Email", channels: false },
+  { connection: "google_workspace", prefix: "gmail", label: "Email", channels: false, conv: "{thread}" },
   { connection: "slack", prefix: "slack", label: "Slack" },
   { connection: "telegram_account", prefix: "telegram", label: "Telegram" },
 ];
@@ -14,23 +14,24 @@ const ctx = (o: { rules?: Rule[]; markers?: Marker[]; refuse?: () => string | un
   marker: (c) => o.markers?.find((m) => m.conv === c),
   refuse: o.refuse ?? (() => "it is not on the team"),
   sources: SOURCES,
+  labels: ["aiden"],
 });
 const mail = (over: Partial<Ev> = {}): Ev => ({ connection: "google_workspace", resource: "owner@example.com", kind: "message", thread: "t1", author: "dana@acme.com", author_name: "Dana", text: "Renewal terms\nCan you sign off?", ...over, id: `owner@example.com:${over.id ?? "m1"}` });
 const owner = (key: string, action: string): Rule => {
   const [connection = "", field, v = ""] = key.split("|");
   return { origin: "owner", match: field === "author" ? { connection, author: [v] } : { connection, resource: [v] }, action, key, source: `page:${key}` };
 };
-const label = (thread: string, data: Record<string, unknown>): Ev => ({ connection: "google_workspace", resource: "owner@example.com", id: `a:${thread}:label:5`, object: `owner@example.com:${thread}`, kind: "label_change", data });
+const label = (thread: string, kind: "label_added" | "label_removed"): Ev => ({ connection: "google_workspace", resource: "owner@example.com", id: `a:${thread}:label:5`, object: `owner@example.com:${thread}`, thread, kind, data: { label: "Aiden" } });
 
 test("rules settle in order: owner, signals, module, builtin, judgment", () => {
   expect(settle({ connection: "intake", resource: "queue", id: "x", kind: "judgment" }, ctx()).action).toBe("leave");
-  const l = settle(label("t9", { added: ["Aiden"] }), ctx());
+  const l = settle(label("t9", "label_added"), ctx());
   expect([l.action, l.target, l.source]).toEqual(["route", "owner", "gmail:label:t9"]);
   expect(settle(mail({ data: { automated: "list" } }), ctx()).action).toBe("drop");
   expect(settle(mail({ kind: "calendar_reply" }), ctx())).toMatchObject({ action: "leave", rule: "module:aria:leave" });
   expect(settle(mail(), ctx()).action).toBe("judge");
   // A conversation whose task closed gets no second task from code: re-labelling it is judged.
-  expect(settle(label("t8", { added: ["Aiden"] }), ctx({ markers: [{ conv: "gmail:t8", task: "8", number: 8, key: null, author: null, open: false, keys: [] }] })).action).toBe("judge");
+  expect(settle(label("t8", "label_added"), ctx({ markers: [{ conv: "gmail:t8", task: "8", number: 8, key: null, author: null, open: false, keys: [] }] })).action).toBe("judge");
   // The owner's rule on a sender comes before the module's rule.
   expect(settle(mail({ kind: "calendar_reply" }), ctx({ rules: [owner("google_workspace|author|dana@acme.com", "drop")] }))).toMatchObject({ action: "drop", rule: "page:google_workspace|author|dana@acme.com" });
   // A route to an agent happens in code only when the agent can take it; otherwise the item is judged.
@@ -54,23 +55,21 @@ test("a message addressed to another bot files nothing, even under a module rout
 
 test("signals: a removed label closes, the task emoji pins, a held item is left before an owner rule", () => {
   const open: Marker = { conv: "gmail:t3", task: "3", number: 3, key: null, author: null, open: true, keys: [] };
-  expect(settle(label("t3", { removed: ["aiden"] }), ctx({ markers: [open] }))).toMatchObject({ action: "close", task: "3" });
-  expect(settle(label("t4", { removed: ["Aiden"] }), ctx())).toMatchObject({ action: "close", source: "gmail:label:t4" });
-  const pin: Ev = { connection: "slack", resource: "C2", id: "C2:1700000000.000100:reaction_added:1", kind: "reaction_added", author: "U_OWNER" };
+  expect(settle(label("t3", "label_removed"), ctx({ markers: [open] }))).toMatchObject({ action: "close", task: "3" });
+  expect(settle(label("t4", "label_removed"), ctx())).toMatchObject({ action: "close", source: "gmail:label:t4" });
+  const pin: Ev = { connection: "slack", resource: "C2", id: "C2:1700000000.000100:reaction_added:1", kind: "reaction_added", thread: "1700000000.000100", author: "U_OWNER" };
   expect(conv(pin, { sources: SOURCES })).toBe("slack:pin:C2:1700000000.000100");
   expect(settle(pin, ctx())).toMatchObject({ action: "route", target: "owner", labels: ["todo"] });
   expect(settle(pin, ctx({ markers: [{ conv: "slack:C2:1700000000.000100", task: "4", number: 4, key: null, author: null, open: true, keys: [] }] })).action).toBe("leave");
   // An extra workspace's resource is <team>:<channel>: the pinned message's ts follows it.
-  const team: Ev = { connection: "slack", resource: "T2:C2", id: "T2:C2:1700000000.000200:reaction_added:1", kind: "reaction_added", author: "U_OWNER" };
+  const team: Ev = { connection: "slack", resource: "T2:C2", id: "C2:1700000000.000200:reaction_added:1", kind: "reaction_added", thread: "1700000000.000200", author: "U_OWNER" };
   expect(conv(team, { sources: SOURCES })).toBe("slack:pin:T2:C2:1700000000.000200");
-  // A team-prefixed id on the bot workspace's bare channel resource, and an edit's revision after the ts, name the same message.
-  const home: Ev = { connection: "slack", resource: "C2", id: "T1:C2:1700000000.000100:reaction_added:1700000900.000200", kind: "reaction_added", author: "U_OWNER" };
-  expect(conv(home, { sources: SOURCES })).toBe("slack:pin:C2:1700000000.000100");
-  const dm: Ev = { connection: "slack", resource: "D1", id: "T1:D1:1700000000.000100", kind: "message", author: "U1" };
-  const edited: Ev = { ...dm, id: "T1:D1:1700000000.000100:edit:1700000500.000000" };
+  // An edit is the same message's revision: its conversation is the message's, and it is news at the message's own time.
+  const dm: Ev = { connection: "slack", resource: "D1", id: "D1:1700000000.000100", object: "D1:1700000000.000100", kind: "message", author: "U1", data: { sent_at: "2023-11-14T22:13:20.000Z" } };
+  const edited: Ev = { ...dm, revision: "1700000500.000000" };
   expect(conv(edited, { sources: SOURCES })).toBe(conv(dm, { sources: SOURCES }));
   expect(messageAt(dm)).toBe(1700000000000);
-  expect(messageAt(edited)).toBe(1700000500000);
+  expect(messageAt(edited)).toBe(1700000000000);
   const held: Ev = { connection: "slack", resource: "C1", id: "C1:2.2", kind: "message", author: "U1", held: true };
   expect(settle(held, ctx({ rules: [owner("slack|author|U1", "route:owner")] })).action).toBe("leave");
 });
@@ -103,7 +102,7 @@ const declared = (module: string) => {
 test("microsoft declares its mail source and leaves OneDrive file changes, so a file is never judged as mail", () => {
   const { rules, sources } = declared("microsoft");
   expect(sources).toEqual([{ connection: "microsoft_365", prefix: "outlook", label: "Email", channels: false }]);
-  const c: Ctx = { rules: [...rules, ...BUILTIN], marker: () => undefined, refuse: () => "it is not on the team", sources };
+  const c: Ctx = { rules: [...rules, ...BUILTIN], marker: () => undefined, refuse: () => "it is not on the team", sources, labels: ["aiden"] };
   const file: Ev = { connection: "microsoft_365", resource: "owner@example.com", id: "owner@example.com:f1", kind: "drive_file", text: "Budget.xlsx" };
   expect(settle(file, c)).toMatchObject({ action: "leave", rule: "module:microsoft:microsoft-drive-files" });
   const mailEv: Ev = { connection: "microsoft_365", resource: "owner@example.com", id: "owner@example.com:m1", kind: "message", thread: "AAQk1", author: "dana@acme.com", text: "Renewal\nSign off?" };
@@ -119,7 +118,7 @@ test("Outlook items are ordered by their own sent time", () => {
 
 test("a Linear issue assigned to the owner routes to the owner through linear's own declared rule", () => {
   const { rules, sources } = declared("linear");
-  const c: Ctx = { rules: [...rules, ...BUILTIN], marker: () => undefined, refuse: () => undefined, sources };
+  const c: Ctx = { rules: [...rules, ...BUILTIN], marker: () => undefined, refuse: () => undefined, sources, labels: ["aiden"] };
   const ev: Ev = { connection: "linear", resource: "ENG", id: "ENG:issue-1:assigned", kind: "issue_assigned", text: "Fix the build" };
   expect(settle(ev, c)).toMatchObject({ action: "route", target: "owner", rule: "module:linear:route-owner" });
 });
@@ -134,5 +133,5 @@ test("an owner's ignore takes everything it matches, an @mention in an ignored c
 
 test("a Gmail message without `object` keys the same conversation as its thread", () => {
   expect(conv(mail({ thread: "t5", id: "m9" }), { sources: SOURCES })).toBe("gmail:t5");
-  expect(conv(label("t5", { added: ["Aiden"] }), { sources: SOURCES })).toBe("gmail:t5");
+  expect(conv(label("t5", "label_added"), { sources: SOURCES })).toBe("gmail:t5");
 });

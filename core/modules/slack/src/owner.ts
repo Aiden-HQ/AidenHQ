@@ -10,7 +10,8 @@
 // any later press on that message applies nothing (it only redraws the recorded result). The press's response_url never
 // rides in the event: the Slack source keeps it in `responses` under the press's trigger id.
 import { text as str, type HostApi, isMap } from "@aidenhq/core-sdk";
-import { BOT_VAULT_NAME } from "./live.ts";
+import { botCall } from "./live.ts";
+import { SlackError } from "./source.ts";
 import { noteRefused } from "./pair.ts";
 
 type Query = HostApi["db"]["query"];
@@ -95,13 +96,15 @@ async function onOutcome(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
   if (t) await redraw(q, ctx, str(t.trigger), t);
 }
 
+// Slack's own failures (a status with no error name, or the names it gives a service that is down): retried, never read as "no".
+const TRANSIENT = /^(\d+|internal_error|fatal_error|service_unavailable|request_timeout|ratelimited)$/;
+
 // Whether the DM is the bot's own with this person: the bot can open only its own DMs, so a DM the owner sent someone else
 // (delivered through their account's events) is not one.
 async function botDmWith(ctx: HostApi, channel: string, user: string): Promise<boolean> {
-  const res = await ctx.http.fetch({ url: `https://slack.com/api/conversations.info?${new URLSearchParams({ channel })}`, method: "GET", secret: BOT_VAULT_NAME });
-  if (res.status === 429 || res.status >= 500) throw new Error(`slack: conversations.info answered ${res.status}`);
-  const body: unknown = JSON.parse(res.body || "{}");
-  const c = isMap(body) && body.ok === true && isMap(body.channel) ? body.channel : undefined;
+  // Slack refusing the question (the bot is not in that conversation) answers no; its own failure (a status, a rate limit) is retried.
+  const info = await botCall(ctx, "conversations.info", { channel }).catch((err: unknown) => (err instanceof SlackError && !TRANSIENT.test(err.code) ? undefined : Promise.reject(err)));
+  const c = isMap(info?.channel) ? info.channel : undefined;
   return c?.is_im === true && c.user === user;
 }
 

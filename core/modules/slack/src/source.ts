@@ -1,5 +1,6 @@
+import { recall, remember } from "./cache.ts";
 import type { Cursor, FetchResult, Item, Json, SourceDecl, SourceEvent, StartResult, WebhookResult } from "@aidenhq/core-sdk";
-import { APP_ENTRY, BOT_ENTRY, carriesCode, conversationKind, conversationType, eventOf, eventWrite, guessType, isObj, jsonOf, mentionedUsers, messageEvent, messageWrite, objs, pinEvent, str, TASK_EMOJI, tombstone, tsAt, tsDate, type Mapped, type Obj, type Route, type Target, type Team } from "./map.ts";
+import { APP_ENTRY, BOT_ENTRY, carriesCode, conversationKind, conversationType, eventOf, eventWrite, guessType, isObj, jsonOf, list, mentionedUsers, messageEvent, messageWrite, objs, pinEvent, str, TASK_EMOJI, tombstone, tsAt, tsDate, type Mapped, type Obj, type Route, type Target, type Team } from "./map.ts";
 
 // The Slack source: gap sync (`fetch`, through the reader that can see each conversation) and the one mapping of Slack's pushed
 // deliveries (`webhook`, shared by Socket Mode and the signed HTTP route). Mapping only: the kernel owns the store, the cursors, history,
@@ -140,7 +141,6 @@ const lazy = <T>(f: () => Promise<T>): (() => Promise<T>) => {
   return () => (p ??= f());
 };
 
-const tuple = <A, B>(a: A, b: B): [A, B] => [a, b];
 const RECEIVER: Target = { to: "*", entry: BOT_ENTRY };
 // Every bot of ours by user id: the instance's, and each agent's own app (its entry names the app).
 function botsOf(o: Paired): Record<string, Target> {
@@ -150,7 +150,7 @@ function botsOf(o: Paired): Record<string, Target> {
 
 // What classification reads of the instance: the owner's DM, the bots messages may be addressed to, and the workspace's bots from the
 // ingested directory. A message's mentions are looked up in the directory when `observe` sees its text (once per user), not the
-// whole directory up front. `dm`: what the one DM being mapped is with (`dmOf`).
+// whole directory up front. `dm`: what the one DM being mapped is with (`conversationOf`).
 export function routeFor(read: Env["read"], team: string, o: Paired, dm?: Dm): Route {
   const bots = new Set<string>();
   const checked = new Set<string>();
@@ -176,24 +176,46 @@ function verifiedOwner(o: { team: string; home: string | undefined; paired: stri
 // who is in. Only a conversation positively known to be someone else's (a channel, a DM between two people) keeps it as a message.
 const guarded = (type: string | undefined, dm: Dm | undefined): boolean => type === "mpim" || type === undefined || (type === "im" && (dm?.target?.entry === BOT_ENTRY || dm?.members === undefined));
 
-// A DM is with the bot of ours that is in it, whoever reads it: the other person of the owner's own DM is asked of Slack
-// (`conversations.info`), then the bot and each agent's app each as the reader that can see it. Learned once per DM.
 type Dm = { target?: Target | undefined; members?: string[] | undefined; size?: number | undefined };
-const DMS = new Map<string, { dm: Dm; until: number; roster: string }>();
+type Asker = (reader: Reader, method: string, params: Record<string, string>) => Promise<Obj>;
 // `no_credential`: a delivery runs bound to no sign-in, so the owner's own reads are not there to ask: what is learned without them is not final.
 const FOREIGN = /^(channel_not_found|not_in_channel|access_denied|no_credential)$/;
-export async function dmOf(ask: (reader: Reader, method: string, params: Record<string, string>) => Promise<Obj>, o: Paired, channel: string, now: number): Promise<Dm> {
+
+// The instance's bot and each agent's own app, each with the user id it is in a conversation as.
+const botReaders = (o: Paired): { reader: Reader; self: string }[] => [...(o.bot ? [{ reader: BOT, self: o.bot }] : []), ...(o.apps ?? []).map((a) => ({ reader: `${APP_ENTRY}${a.app_id}`, self: a.bot_user }))];
+
+// Who may read a conversation, in the order they are tried: the one last used (`hint`: how a conversation only a bot is in keeps being read as
+// that bot), the owner's sign-in, then (`ours`: in the bot's workspace) the instance's bot and each agent's own app.
+function readersFor(o: Paired, opts: { hint?: string | undefined; ours?: boolean } = {}): { reader: Reader; self?: string }[] {
+  const all: { reader: Reader; self?: string }[] = [{ reader: USER }, ...(opts.ours === false ? [] : botReaders(o))];
+  const { hint } = opts;
+  return hint ? [all.find((r) => r.reader === hint) ?? { reader: hint }, ...all.filter((r) => r.reader !== hint)] : all;
+}
+
+// A DM is with the bot of ours that is in it, whoever reads it: the other person of the owner's own DM is asked of Slack
+// (`conversations.info`), then the bot and each agent's app each as the reader that can see it. A group DM's members are Slack's
+// (`conversations.members`), by the first reader of ours that sees it. Learned once per conversation.
+export async function conversationOf(kind: "im" | "mpim", ask: Asker, o: Paired, channel: string, now: number): Promise<Dm> {
   const bots = botsOf(o);
-  // What was learned holds for the bots of that moment: an agent app added or removed asks again.
-  const roster = JSON.stringify(Object.entries(bots).map(([u, t]) => [u, t.entry]).sort());
-  const hit = DMS.get(channel);
-  if (hit && hit.until > now && hit.roster === roster) return hit.dm;
-  const readers: [Reader, string | undefined][] = [[USER, undefined], ...(o.bot ? [tuple(BOT, o.bot)] : []), ...(o.apps ?? []).map((a): [Reader, string] => [`${APP_ENTRY}${a.app_id}`, a.bot_user])];
+  // What was learned of a DM holds for the bots of that moment: an agent app added or removed asks again.
+  const roster = kind === "im" ? JSON.stringify(Object.entries(bots).map(([u, t]) => [u, t.entry]).sort()) : "";
+  const hit = recall<{ dm: Dm; roster: string }>(`dm:${channel}`, now);
+  if (hit && hit.roster === roster) return hit.dm;
   let partial = false;
-  for (const [reader, self] of readers) {
-    let info: unknown;
+  for (const { reader, self } of readersFor(o)) {
     try {
-      info = (await ask(reader, "conversations.info", { channel })).channel;
+      let dm: Dm;
+      if (kind === "im") {
+        const info = (await ask(reader, "conversations.info", { channel })).channel;
+        const peer = isObj(info) ? str(info.user) : undefined;
+        // Who is in it: the other person Slack names, and whoever reads (the owner as paired, the bot, the app).
+        dm = { target: (peer ? bots[peer] : undefined) ?? (self ? bots[self] : undefined), members: [peer, self ?? o.user].filter((u): u is string => u !== undefined) };
+      } else {
+        const members: string[] = [];
+        for await (const m of pages((method, params) => ask(reader, method, params ?? {}), "conversations.members", { channel }, "members")) if (typeof m === "string") members.push(m);
+        dm = { members };
+      }
+      return remember(`dm:${channel}`, { dm, roster }, Number.POSITIVE_INFINITY).dm;
     } catch (err) {
       if (err instanceof SlackError && FOREIGN.test(err.code)) {
         partial ||= err.code === "no_credential";
@@ -201,60 +223,19 @@ export async function dmOf(ask: (reader: Reader, method: string, params: Record<
       }
       throw err;
     }
-    const peer = isObj(info) ? str(info.user) : undefined;
-    const target = (peer ? bots[peer] : undefined) ?? (self ? bots[self] : undefined);
-    // Who is in it: the other person Slack names, and whoever reads (the owner as paired, the bot, the app).
-    const dm = { target, members: [peer, self ?? o.user].filter((u): u is string => u !== undefined) };
-    DMS.set(channel, { dm, until: Infinity, roster });
-    return dm;
   }
   // No reader of ours sees it (yet): asked again soon, and at once by a reader that can ask as the owner.
-  DMS.set(channel, { dm: {}, until: now + (partial ? 60_000 : 10 * 60_000), roster });
-  return {};
-}
-export const forgetDms = (): void => {
-  DMS.clear();
-  CHANNEL_SIZES.clear();
-  SIZE_READS.clear();
-};
-
-// A group DM's members, as Slack lists them (`conversations.members`, by the first reader of ours that sees it): its parties. Learned once.
-export async function groupOf(ask: (reader: Reader, method: string, params: Record<string, string>) => Promise<Obj>, o: Paired, channel: string, now: number): Promise<Dm> {
-  const hit = DMS.get(channel);
-  if (hit && hit.until > now) return hit.dm;
-  let partial = false;
-  for (const reader of [USER, ...(o.bot ? [BOT] : []), ...(o.apps ?? []).map((a) => `${APP_ENTRY}${a.app_id}`)]) {
-    try {
-      const members: string[] = [];
-      for (let cursor = ""; ; ) {
-        const r = await ask(reader, "conversations.members", { channel, limit: "200", ...(cursor ? { cursor } : {}) });
-        members.push(...(Array.isArray(r.members) ? r.members.filter((m): m is string => typeof m === "string") : []));
-        cursor = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined) ?? "";
-        if (!cursor) break;
-      }
-      const dm = { members };
-      DMS.set(channel, { dm, until: Infinity, roster: "" });
-      return dm;
-    } catch (err) {
-      if (err instanceof SlackError && FOREIGN.test(err.code)) {
-        partial ||= err.code === "no_credential";
-        continue;
-      }
-      throw err;
-    }
-  }
-  DMS.set(channel, { dm: {}, until: now + (partial ? 60_000 : 10 * 60_000), roster: "" });
+  remember(`dm:${channel}`, { dm: {}, roster }, now + (partial ? 60_000 : 10 * 60_000));
   return {};
 }
 
 // A channel's member count, as Slack states it (`conversations.info` with `include_num_members`, by the first reader of ours that sees
 // it): one call per channel a day, never per message. A failed read leaves the size unknown and is asked again soon.
-const CHANNEL_SIZES = new Map<string, { size: number | undefined; until: number }>();
 const SIZE_READS = new Map<string, Promise<Dm>>();
 const SIZE_TTL = 24 * 60 * 60_000;
-export function channelSizeOf(ask: (reader: Reader, method: string, params: Record<string, string>) => Promise<Obj>, o: Paired, channel: string, now: number): Promise<Dm> {
-  const hit = CHANNEL_SIZES.get(channel);
-  if (hit && hit.until > now) return Promise.resolve({ size: hit.size });
+export function channelSizeOf(ask: Asker, o: Paired, channel: string, now: number): Promise<Dm> {
+  const hit = recall<{ size: number | undefined }>(`size:${channel}`, now);
+  if (hit) return Promise.resolve({ size: hit.size });
   // Deliveries arriving together for one channel share a single read.
   const pending = SIZE_READS.get(channel);
   if (pending) return pending;
@@ -262,14 +243,14 @@ export function channelSizeOf(ask: (reader: Reader, method: string, params: Reco
   SIZE_READS.set(channel, read);
   return read;
 }
-async function readChannelSize(ask: (reader: Reader, method: string, params: Record<string, string>) => Promise<Obj>, o: Paired, channel: string, now: number): Promise<Dm> {
+async function readChannelSize(ask: Asker, o: Paired, channel: string, now: number): Promise<Dm> {
   let partial = false;
-  for (const reader of [USER, ...(o.bot ? [BOT] : []), ...(o.apps ?? []).map((a) => `${APP_ENTRY}${a.app_id}`)]) {
+  for (const { reader } of readersFor(o)) {
     try {
       const c = (await ask(reader, "conversations.info", { channel, include_num_members: "true" })).channel;
       const n = isObj(c) ? c.num_members : undefined;
       const size = typeof n === "number" && Number.isInteger(n) && n >= 1 ? n : undefined;
-      CHANNEL_SIZES.set(channel, { size, until: now + (size === undefined ? 10 * 60_000 : SIZE_TTL) });
+      remember(`size:${channel}`, { size }, now + (size === undefined ? 10 * 60_000 : SIZE_TTL));
       return { size };
     } catch (err) {
       if (err instanceof SlackError && FOREIGN.test(err.code)) {
@@ -279,7 +260,7 @@ async function readChannelSize(ask: (reader: Reader, method: string, params: Rec
       break;
     }
   }
-  CHANNEL_SIZES.set(channel, { size: undefined, until: now + (partial ? 60_000 : 10 * 60_000) });
+  remember(`size:${channel}`, { size: undefined }, now + (partial ? 60_000 : 10 * 60_000));
   return {};
 }
 
@@ -289,12 +270,12 @@ async function conversation(env: Env, channel: string, reader: Reader = USER): P
   return isObj(c) ? c : {};
 }
 
-async function* pages(call: Call, method: string, params: Record<string, string>, key: string): AsyncGenerator<Obj> {
+async function* pages(call: Call, method: string, params: Record<string, string>, key: string): AsyncGenerator<unknown> {
   let cursor = "";
   do {
     const r = await call(method, { ...params, limit: "200", ...(cursor ? { cursor } : {}) });
     cursor = nextOf(r, method, key);
-    for (const x of objs(r[key])) yield x;
+    for (const x of list(r[key])) yield x;
   } while (cursor);
 }
 // A page is complete only if what it lists is there and, when Slack says more remains, it names where; a limited history is no history.
@@ -323,6 +304,9 @@ const spread = (n: number, floorMs: number, perHour: number) => Math.max(floorMs
 
 const createdOf = (c: Obj): string | undefined => (typeof c.created === "number" && c.created > 0 ? new Date(c.created * 1000).toISOString() : undefined);
 
+// What the owner's conversations are listed by, for the scopes and for the directory's names.
+const CONVERSATIONS = { types: "public_channel,private_channel,mpim,im", exclude_archived: "true" };
+
 export async function scopes(env: Env) {
   // The sign-in's team is learned here, as soon as the account connects, so its live events find their account.
   const { team } = await env.identity(true);
@@ -333,7 +317,7 @@ export async function scopes(env: Env) {
     if (!listed.has(id)) listed.set(id, { id, created: createdOf(c) });
   };
   const list = async (call: Call) => {
-    for await (const c of pages(call, "users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true" }, "channels")) add(c);
+    for await (const c of pages(call, "users.conversations", CONVERSATIONS, "channels")) if (isObj(c)) add(c);
   };
   await list((m, p) => env.api(m, p));
   const stored = await env.read("stored", [team]);
@@ -342,13 +326,12 @@ export async function scopes(env: Env) {
   // conversations (a scope left out of a listing is purged).
   if (home === team) {
     let kept = false;
-    const optional: [string, Call][] = [...(paired.bot ? [tuple<string, Call>(BOT, (m, p) => env.botApi(m, p))] : []), ...(paired.apps ?? []).map((a): [string, Call] => [a.agent, (m, p) => env.entryApi(`${APP_ENTRY}${a.app_id}`, m, p)])];
-    for (const [who, call] of optional) {
+    for (const { reader } of botReaders(paired)) {
       try {
-        await list(call);
+        await list(callAs(env, reader));
       } catch (err) {
         kept = true;
-        console.error(`slack: the conversations of ${who} could not be listed, so those already known are kept`, err instanceof Error ? err.message : String(err));
+        console.error(`slack: the conversations of ${reader} could not be listed, so those already known are kept`, err instanceof Error ? err.message : String(err));
       }
     }
     if (kept) for (const r of stored) add({ id: String(r.channel_id) });
@@ -386,16 +369,16 @@ const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is
 export const pinsScope = (team: string): string => `reactions:${team}`;
 const PIN = "pin:";
 
-async function who(env: Env): Promise<{ team: Team; owner: string | undefined; paired: Paired; ours: boolean }> {
-  const [me, home, paired] = await Promise.all([env.identity(), env.home(), env.owner()]);
+type Me = { team: string; domain: string; user: string };
+async function who(env: Env, me: Me): Promise<{ team: Team; owner: string | undefined; paired: Paired; ours: boolean }> {
+  const [home, paired] = await Promise.all([env.home(), env.owner()]);
   return { team: { team: me.team, domain: me.domain }, owner: verifiedOwner({ team: me.team, home, paired: paired.user, signedIn: me.user }), paired, ours: home === me.team };
 }
 
-// The reader of a conversation: the one last used first, then the owner's sign-in, then (in the bot's workspace) the instance's bot and
-// each agent's app. A conversation only a bot or an app is in is still read; one none of them sees answers `undefined`.
+// The reader of a conversation, as `readersFor` orders them. A conversation only a bot or an app is in is still read; one none of them sees
+// answers `undefined`.
 async function firstReader<T>(env: Env, paired: Paired, ours: boolean, hint: string | undefined, run: (reader: Reader, call: Call) => Promise<T>): Promise<{ reader: Reader; got: T } | undefined> {
-  const order = [...new Set([...(hint ? [hint] : []), USER, ...(ours ? [...(paired.bot ? [BOT] : []), ...(paired.apps ?? []).map((a) => `${APP_ENTRY}${a.app_id}`)] : [])])];
-  for (const reader of order) {
+  for (const { reader } of readersFor(paired, { hint, ours })) {
     try {
       return { reader, got: await run(reader, callAs(env, reader)) };
     } catch (err) {
@@ -421,8 +404,8 @@ async function knownThreads(env: Env, team: string, channel: string, owner: stri
 // One page of a conversation's history and the replies of the threads it names. The weekly scope reads the last week whole and
 // emits only the tombstones of what Slack no longer returns (deletion evidence, never an announcement: what a poll missed is the
 // ordinary walk's); its pages carry what they have seen in the scope's module state.
-async function channelPage(env: Env, channel: string, from: From, state: State, week: boolean) {
-  const { team, owner, paired, ours } = await who(env);
+async function channelPage(env: Env, me: Me, channel: string, from: From, state: State, week: boolean) {
+  const { team, owner, paired, ours } = await who(env, me);
   const hint = strings(state.reader)[0];
   const first = from.page === undefined;
   // The live and history walks of a scope share its module state across passes (a pass reads the live walk first, then resumes a
@@ -475,7 +458,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   const type = strings(state.type)[0] ?? guessType(channel) ?? conversationType(await conversation(env, channel, reader));
   // A DM's bot is learned for every copy of its messages: a pairing code is only one sent to the instance's own bot.
   const askAs = (rd: Reader, m: string, p: Record<string, string>) => callAs(env, rd)(m, p);
-  const dm = type === "im" ? await dmOf(askAs, paired, channel, now) : type === "mpim" ? await groupOf(askAs, paired, channel, now) : undefined;
+  const dm = type === "im" || type === "mpim" ? await conversationOf(type, askAs, paired, channel, now) : undefined;
   const route = routeFor(env.read, team.team, paired, dm);
   const direct = guarded(type, dm);
   // An agent app's own DMs stay out of the warehouse, whichever credential reads them.
@@ -521,7 +504,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   const readThread = async (ts: string, fromTs: string) => {
     try {
       const all: Obj[] = [];
-      for await (const m of pages(call, "conversations.replies", { channel, ts, ...(week ? {} : { oldest: fromTs }), ...(latest ? { latest } : {}) }, "messages")) all.push(m);
+      for await (const m of pages(call, "conversations.replies", { channel, ts, ...(week ? {} : { oldest: fromTs }), ...(latest ? { latest } : {}) }, "messages")) if (isObj(m)) all.push(m);
       const mine = week ? false : await participates(all.find((m) => m.ts === ts), all, ts);
       // The parent comes back with every page.
       const ownerFirst = Math.min(...all.filter((x) => owner !== undefined && x.user === owner && !x.bot_id).map((x) => Number(x.ts)));
@@ -596,11 +579,11 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
 // state: each observed transition is one event keyed by itself, so an add and a removal inside one read net to nothing. The first
 // listing announces only pins on messages newer than the account's activation (the kernel's news rule on the message's time), later
 // ones everything new. The live feed updates the same state, so a pin seen live is not announced again by the next listing.
-async function pinsPage(env: Env, team: string, from: From, state: State) {
+async function pinsPage(env: Env, me: Me, from: From, state: State) {
+  const team = me.team;
   const first = from.page === undefined;
   const now = env.now();
-  const me = (await env.identity()).user;
-  const { owner } = await who(env);
+  const { owner } = await who(env, me);
   // A live listing and a recovery walk of this scope each keep their own progress.
   const walk = from.until === undefined ? "live" : "history";
   const key = (k: string) => `${walk}.${k}`;
@@ -612,7 +595,7 @@ async function pinsPage(env: Env, team: string, from: From, state: State) {
   const found = new Set(first ? [] : strings(state[key("found")]));
   for (const x of objs(r.items)) {
     const m = isObj(x.message) ? x.message : {};
-    const mine = objs(m.reactions).some((e) => e.name === TASK_EMOJI && strings(e.users).includes(me));
+    const mine = objs(m.reactions).some((e) => e.name === TASK_EMOJI && strings(e.users).includes(me.user));
     if (x.type === "message" && mine && str(x.channel) && str(m.ts)) found.add(`${String(x.channel)}:${String(m.ts)}`);
   }
   const next = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
@@ -645,10 +628,10 @@ async function pinsPage(env: Env, team: string, from: From, state: State) {
 
 // The workspace's people, then its conversations (names and types), then the names of channels we hold messages of but
 // the owner is not in.
-async function directoryPage(env: Env, from: From) {
+async function directoryPage(env: Env, me: Me, from: From) {
   const items: Item[] = [];
-  const { team } = await env.identity();
-  const { paired, ours } = await who(env);
+  const { team } = me;
+  const { paired, ours } = await who(env, me);
   const at = iso(env.now());
   const page = from.page ?? "u:";
   const cursor = page.slice(2);
@@ -661,7 +644,7 @@ async function directoryPage(env: Env, from: From) {
     const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
     return { items, next: more ? `u:${more}` : "c:" };
   }
-  const r = await env.api("users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true", limit: "200", ...(cursor ? { cursor } : {}) });
+  const r = await env.api("users.conversations", { ...CONVERSATIONS, limit: "200", ...(cursor ? { cursor } : {}) });
   for (const c of objs(r.channels)) items.push({ at, table: "channel", row: { team_id: team, channel_id: String(c.id), name: str(c.name) ?? str(c.user) ?? null, channel_type: conversationType(c) } });
   const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
   if (more) return { items, next: `c:${more}` };
@@ -685,11 +668,11 @@ export async function fetchScope(env: Env, scope: string, from: From, state: Sta
     if (scope === me.team) {
       // The directory is a snapshot: a recovery walk has nothing to read back.
       if (from.until !== undefined) return { page: { items: [], done: true } };
-      const d = await directoryPage(env, from);
+      const d = await directoryPage(env, me, from);
       return { page: { items: d.items, done: d.next === undefined, next: d.next === undefined ? { kind: "time", high: nowIso } : { ...held, page: d.next } } };
     }
     if (scope === pinsScope(me.team)) {
-      const p = await pinsPage(env, me.team, from, state);
+      const p = await pinsPage(env, me, from, state);
       return { page: { items: p.items, done: p.done, state: p.state, next: p.done ? liveCursor(nowIso) : { ...held, page: p.cursor } } };
     }
     const week = scope.startsWith("week:");
@@ -701,7 +684,7 @@ export async function fetchScope(env: Env, scope: string, from: From, state: Sta
       if (state.inaccessible !== undefined) throw new SlackError("conversations.history", "channel_not_found");
       return { page: { items: [], done: true } };
     }
-    const p = await channelPage(env, channel, from, state, week);
+    const p = await channelPage(env, me, channel, from, state, week);
     // Nothing was read: keep the live cursor and coverage where they were, so a conversation that becomes readable is backfilled from before the skip.
     if ("unreadable" in p) return { page: { items: [], done: true, unread: true as const } };
     // A lost range keeps the cursor and coverage too: the skipped window is read when a reader can serve it again.
@@ -771,8 +754,8 @@ async function appWebhook(push: Push, payload: unknown): Promise<WebhookResult> 
   const channel = str(ev.channel);
   // The DM's members as every other copy of it says them (the DM is the app's bot's, whoever reads it).
     const dm = ev.channel_type === "im" && channel
-      ? { ...(await dmOf(push.ask(account), proven, channel, push.now())), target: receiver }
-      : ev.channel_type === "mpim" && channel ? await groupOf(push.ask(account), proven, channel, push.now()) : undefined;
+      ? { ...(await conversationOf("im", push.ask(account), proven, channel, push.now())), target: receiver }
+      : ev.channel_type === "mpim" && channel ? await conversationOf("mpim", push.ask(account), proven, channel, push.now()) : undefined;
   const route = routeFor(push.read, team, proven, dm);
   await route.observe?.(str(ev.text) ?? "");
   const e = eventOf(body, owner, route)?.event;
@@ -837,7 +820,7 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
     const channel = str(ev.channel) ?? str(isObj(ev.item) ? ev.item.channel : undefined) ?? "-";
     const type = str(ev.channel_type);
     // What a DM is with, learned for every copy of its messages (only a one-to-one DM can be with a bot).
-    const dm = channel === "-" ? undefined : type === "im" ? await dmOf(push.ask(account), paired, channel, push.now()) : type === "mpim" ? await groupOf(push.ask(account), paired, channel, push.now()) : conversationKind(type) === "channel" ? await channelSizeOf(push.ask(account), paired, channel, push.now()) : undefined;
+    const dm = channel === "-" ? undefined : type === "im" || type === "mpim" ? await conversationOf(type, push.ask(account), paired, channel, push.now()) : conversationKind(type) === "channel" ? await channelSizeOf(push.ask(account), paired, channel, push.now()) : undefined;
     // A message shaped like a pairing code is a credential: never stored or forwarded. A person's new DM to the instance's bot
     // carrying one pairs them as the owner; anywhere else it is an ordinary message.
     if (carriesCode(ev) && type !== "channel" && type !== "group" && guarded(type, dm)) {
@@ -907,7 +890,7 @@ export async function summonCheck(env: Env, conversation: string): Promise<"ok" 
   const [, , resource = conversation, , entry] = conversation.split("|");
   const channel = resource.slice(resource.lastIndexOf(":") + 1);
   try {
-    await (entry === BOT_ENTRY ? env.botApi("conversations.info", { channel }) : entry?.startsWith(APP_ENTRY) ? env.entryApi(entry, "conversations.info", { channel }) : env.api("conversations.info", { channel }));
+    await callAs(env, entry === BOT_ENTRY ? BOT : entry?.startsWith(APP_ENTRY) ? entry : USER)("conversations.info", { channel });
     return "ok";
   } catch (err) {
     if (err instanceof SlackError && /channel_not_found|not_in_channel|access_denied/.test(err.code)) return "excluded";

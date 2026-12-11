@@ -1,4 +1,4 @@
-import { readSetting, SEND_HEADER, z, type PlanRequest, type PlanResult } from "@aidenhq/core-sdk";
+import { callingAgent, readSetting, SEND_HEADER, z, type PlanRequest, type PlanResult } from "@aidenhq/core-sdk";
 import { GoogleApiError, gmailRoot, request, Refused, unlessGone, type Google } from "./client.ts";
 import { threadMessageIds } from "./gmail.ts";
 import { GmailMessage, header } from "./mail.ts";
@@ -153,9 +153,9 @@ async function messageIn(c: Ctx, thread: string, id: string): Promise<GmailMessa
 
 /** The address a conversation at an agent's address is answered from: the calling agent's own, and one the mailbox may still send as. */
 async function sendingAs(c: Ctx, address: string): Promise<void> {
-  const who = z.object({ key: z.string() }).safeParse(await c.ctx.host("agent.key", {}).catch(() => undefined));
+  const who = await callingAgent(c.ctx);
   const mine = parseAddresses(await readSetting(c.ctx, "google_agent_addresses")).find((x) => x.address === address);
-  if (!who.success || mine?.agent !== who.data.key) throw new Refused(`${address} is not this agent's email address`);
+  if (!who || mine?.agent !== who.key) throw new Refused(`${address} is not this agent's email address`);
   const list = (await c.g.get(SendAsList, `${gmailRoot(c.g)}/settings/sendAs`)).sendAs ?? [];
   const senders = list.map((x) => ({ email: x.sendAsEmail.toLowerCase(), primary: x.isPrimary === true, verified: x.isPrimary === true || x.verificationStatus === undefined || x.verificationStatus === "accepted" }));
   if (!mayUse(senders, address)) throw new Refused(`the mailbox cannot send as ${address}: add it as a verified "Send mail as" address in Gmail settings`);
@@ -332,9 +332,9 @@ export const gmailWrites: Record<string, Write> = {
       const m = await messageIn(c, at.thread, a.reply_to);
       const msgId = header(m, "Message-ID");
       const subject = header(m, "Subject") ?? "";
-      const name = at.address ? z.object({ name: z.string() }).safeParse(await c.ctx.host("agent.key", {}).catch(() => undefined)) : undefined;
+      const name = at.address ? (await callingAgent(c.ctx))?.name : undefined;
       const raw = mimeMessage({
-        ...(at.address ? { from: fromHeader(name?.success ? name.data.name : undefined, at.address) } : {}),
+        ...(at.address ? { from: fromHeader(name, at.address) } : {}),
         // The mark the mail feed reads as an agent's own send, so a reply too long to keep its signature never returns as the owner's words.
         agentToken: createHash("sha256").update(`${a.conversation}\0${a.message}\0${a.text}`).digest("hex").slice(0, 32),
         to: a.to, cc: a.cc, subject: /^re:/i.test(subject) ? subject : `Re: ${subject || "(no subject)"}`, body: a.text,

@@ -65,7 +65,7 @@ test("a batch settles in code: rows written once, effects bound to positions and
     mail("m1"),
     mail("m2", { thread: "t2", author: "eve@acme.com", url: "https://mail.test/t2" }),
     mail("m3", { data: { automated: "list" } }),
-    logged("google_workspace", "label_change", { resource: "owner@example.com", id: "a:t9:label:5", object: "owner@example.com:t9", data: { added: ["Aiden"] } }),
+    logged("google_workspace", "label_added", { resource: "owner@example.com", id: "a:t9:label:5", object: "owner@example.com:t9", thread: "t9", data: { label: "Aiden" } }),
     logged("slack", "message", { resource: "C1", id: "C1:1765000000.000100", author: "U2", text: "deploy?" }),
   ];
   const [m1, m2, , lab, sl] = events.map((e) => e.position) as [string, string, string, string, string];
@@ -91,7 +91,7 @@ test("a batch settles in code: rows written once, effects bound to positions and
   // Each item to judge is due now, unclaimed.
   expect(await sql(h, "select id from intake.items where state = 'queued' and next_at <= now() and claim is null order by id")).toEqual([{ id: "google_workspace:owner@example.com:m1" }, { id: "google_workspace:owner@example.com:m2" }, { id: "slack:C1:1765000000.000100" }]);
   // The label routes to the owner under the route's own filing key, from the event that labelled it.
-  expect(await ops(h, "route:gmail:label:t9")).toEqual([expect.objectContaining({ op: "create", key: routeKey("gmail:label:t9"), position: lab, owner: true, labels: ["todo", "email"], markers: ["source:gmail:t9"], evidence: { origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", message: "a:t9:label:5", at: T0 }, conv: "gmail:t9", account: "owner@example.com" } })]);
+  expect(await ops(h, "route:gmail:label:t9")).toEqual([expect.objectContaining({ op: "create", key: routeKey("gmail:label:t9"), position: lab, owner: true, labels: ["todo", "email"], markers: ["source:gmail:t9"], evidence: { origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", thread: "t9", message: "a:t9:label:5", at: T0 }, conv: "gmail:t9", account: "owner@example.com" } })]);
   // The same item delivered again at a later position is not settled again.
   expect(await batch(h, [{ ...events[0], position: String(pos++) }])).toEqual([]);
 }, 60_000);
@@ -112,10 +112,10 @@ test("the label back while its close waits supersedes the close", async () => {
   h = await fresh();
   const key = "intake:conv:t6";
   await coreTask(h, { markers: ["source:gmail:t6"], key, evidence: { conv: "gmail:t6", account: "owner@example.com" } });
-  const change = (n: number, data: Record<string, unknown>) => logged("google_workspace", "label_change", { resource: "owner@example.com", id: `a:t6:label:${n}`, object: "owner@example.com:t6", data });
-  await batch(h, [change(1, { removed: ["Aiden"] })]);
-  expect(await sql(h, "select filings from intake.items where id like 'close:%'")).toEqual([{ filings: [{ op: "close", key, why: "Label removed in Gmail." }] }]);
-  await batch(h, [change(2, { added: ["Aiden"] })]);
+  const change = (n: number, kind: "label_added" | "label_removed") => logged("google_workspace", kind, { resource: "owner@example.com", id: `a:t6:label:${n}`, object: "owner@example.com:t6", thread: "t6", data: { label: "Aiden" } });
+  await batch(h, [change(1, "label_removed")]);
+  expect(await sql(h, "select filings from intake.items where id like 'close:%'")).toEqual([{ filings: [{ op: "close", key, why: "Label removed in Email." }] }]);
+  await batch(h, [change(2, "label_added")]);
   expect(await sql(h, "select filings from intake.items where id like 'close:%'")).toEqual([{ filings: [] }]);
 }, 60_000);
 
@@ -150,10 +150,10 @@ test("a closed task closes its conversations: the Gmail label clear is a call as
 
 test("each label change on a thread is its own item, and the label back after a removal files afresh under its own key", async () => {
   h = await fresh();
-  const change = (n: number, data: Record<string, unknown>) => logged("google_workspace", "label_change", { resource: "owner@example.com", id: `a:t9:label:${n}`, object: "owner@example.com:t9", data });
-  await batch(h, [change(1, { added: ["Aiden"] })]);
-  await batch(h, [change(2, { removed: ["Aiden"] })]);
-  const again = change(3, { added: ["Aiden"] });
+  const change = (n: number, kind: "label_added" | "label_removed") => logged("google_workspace", kind, { resource: "owner@example.com", id: `a:t9:label:${n}`, object: "owner@example.com:t9", thread: "t9", data: { label: "Aiden" } });
+  await batch(h, [change(1, "label_added")]);
+  await batch(h, [change(2, "label_removed")]);
+  const again = change(3, "label_added");
   await batch(h, [again]);
   // Owed in order: the first filing, its close, and a new filing that a closed task can never stand for.
   expect(((await ops(h, "route:gmail:label:t9")) as { op: string; key: string }[]).map((o) => [o.op, o.key])).toEqual([

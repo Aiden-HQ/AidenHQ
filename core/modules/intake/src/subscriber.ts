@@ -7,15 +7,14 @@
 // before the checkpoint) returns exactly the effects it returned before, which the kernel keys by position and order.
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { conv, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
-import { asEv, base, find, isOpen, markers, ownFilings, type Base, type Found } from "./store.ts";
+import { conv, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, sourceOf, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
+import { asEv, base, find, isOpen, markers, ownFilings, sourceDecls, type Base, type Found } from "./store.ts";
 import { isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
 export const AGENT = "inbox-agent";
 // The event routine whose standing task Intake's work lands on (inbox-agent has more than one).
 export const ROUTINE = "intake.intake-work";
-const AIDEN = "Aiden";
 // The module's own wake for its owed filings: its handlers append it; its minute tick asks the same.
 export const DUE = "intake.due";
 const TICK = "intake.tick";
@@ -62,11 +61,27 @@ function isDelivered(v: unknown): v is Delivered {
 }
 
 /** The item a delivered event carries: the source event in its body; the kernel's attestation says when the owner sent it. */
+/**
+ * An event logged before sources went neutral is replayed for up to 7 days after an upgrade (the replay contract): a label
+ * crossing was one `label_change` (`data.added`, `data.removed`) and a pin named its message in `data.target`. Read as today's.
+ */
+function neutral(ev: Ev): void {
+  if (ev.kind === "label_change") {
+    const added = Array.isArray(ev.data?.added) ? ev.data.added.filter((l) => typeof l === "string") : [];
+    const removed = Array.isArray(ev.data?.removed) ? ev.data.removed.filter((l) => typeof l === "string") : [];
+    ev.kind = added.length ? "label_added" : "label_removed";
+    ev.data = { ...ev.data, label: added[0] ?? removed[0] ?? "" };
+  }
+  const target = isMap(ev.data?.target) ? ev.data.target.ts : undefined;
+  if (ev.kind.startsWith("reaction_") && !ev.thread && typeof target === "string") ev.thread = target;
+}
+
 export function itemOf(e: Delivered): Ev | undefined {
   if (!isMap(e.body)) return undefined;
   // The kernel's connection and kind win over anything the body carries.
   const ev = asEv({ ...e.body, connection: e.connection ?? e.source, kind: e.kind });
   if (!ev) return undefined;
+  neutral(ev);
   // The message's time is when it happened at the vendor (a recovered Day 0 message is older than its log entry); answered
   // asks compare them. Without one, the log's.
   if (ev.at === undefined) {
@@ -82,7 +97,7 @@ export function itemOf(e: Delivered): Ev | undefined {
 
 export async function contextFor(host: HostApi["host"], b: Base, ev: Ev): Promise<Ctx> {
   const own = conv(ev, b);
-  const known = await markers(host, ev.connection === "slack" && ev.kind.startsWith("reaction_") ? [own, pinnedThread(ev)] : [own]);
+  const known = await markers(host, ev.kind.startsWith("reaction_") ? [own, pinnedThread(ev, b)] : [own]);
   return { ...b, marker: (c) => known.get(c) };
 }
 
@@ -112,7 +127,8 @@ export function evidenceOf(ev: Ev, c: Pick<Ctx, "sources">, cv: string): Record<
   const k = pin ? undefined : keysOf(ev, c)[0];
   // Where it came from, as the vendor gives each part (never Intake's conversation key, which is lossy): a consumer reads
   // these fields and parses nothing.
-  const account = ev.account ?? (ev.connection === "google_workspace" || ev.connection === "microsoft_365" ? ev.resource : undefined);
+  // A source with no channels is a mailbox: its resource is the account.
+  const account = ev.account ?? (sourceOf(c, ev.connection).channels ? undefined : ev.resource);
   const origin = { connection: ev.connection, ...(account ? { account } : {}), resource: ev.resource, ...(ev.thread ? { thread: ev.thread } : {}), message: ev.id, ...(ev.url ? { url: ev.url } : {}), ...(ev.at ? { at: ev.at } : {}) };
   return {
     origin,
@@ -120,7 +136,7 @@ export function evidenceOf(ev: Ev, c: Pick<Ctx, "sources">, cv: string): Record<
     ...(k ? { key: k.key, ...(k.name ? { name: k.name } : {}) } : {}),
     ...(!pin && ev.author ? { author: ev.author } : {}),
     ...(!pin && ev.parties?.length ? { parties: ev.parties.slice(0, 20) } : {}),
-    ...(ev.connection === "google_workspace" ? { account: ev.resource } : {}),
+    ...(sourceOf(c, ev.connection).channels ? {} : { account: ev.resource }),
   };
 }
 
@@ -128,15 +144,15 @@ export function evidenceOf(ev: Ev, c: Pick<Ctx, "sources">, cv: string): Record<
  * The chat marker of a chat message with no thread (each such message is its own conversation, so a later "any update?" in
  * the same chat finds the open task through it): none for mail or a reaction.
  */
-function chatMarker(ev: Ev): string | undefined {
+function chatMarker(ev: Ev, c: Pick<Ctx, "sources">): string | undefined {
   const threaded = ev.thread ?? (typeof ev.data?.thread === "string" ? ev.data.thread : undefined);
-  if (threaded || ev.connection === "google_workspace" || ev.kind.startsWith("reaction_")) return undefined;
+  if (threaded || !sourceOf(c, ev.connection).channels || ev.kind.startsWith("reaction_")) return undefined;
   return `chat:${ev.connection}:${ev.resource}`;
 }
 
 /** The chat's newest open task filed for the same sender (or for no named sender): advisory, never a filing key. */
-export async function chatTask(host: HostApi["host"], ev: Ev): Promise<{ task: string; number: number } | undefined> {
-  const marker = chatMarker(ev);
+export async function chatTask(host: HostApi["host"], ev: Ev, c: Pick<Ctx, "sources">): Promise<{ task: string; number: number } | undefined> {
+  const marker = chatMarker(ev, c);
   if (!marker) return undefined;
   const open = (await find(host, { markers: [marker] })).filter(isOpen);
   const mine = (t: (typeof open)[number]) => ownFilings(t).some((f) => f.evidence?.author === ev.author);
@@ -146,14 +162,14 @@ export async function chatTask(host: HostApi["host"], ev: Ev): Promise<{ task: s
 }
 
 /** The finding markers a task for this item carries: its conversations, and its chat when it has no thread. */
-export function findingMarkers(ev: Ev, convs: string[]): string[] {
-  const chat = chatMarker(ev);
+export function findingMarkers(ev: Ev, convs: string[], c: Pick<Ctx, "sources">): string[] {
+  const chat = chatMarker(ev, c);
   return [...convs.map((c) => `source:${c}`), ...(chat ? [chat] : [])];
 }
 
 /** The channel marker of a threaded chat message (an unthreaded one has its chat marker): how a task is found from another thread of the channel. */
 // A source that declares no channels (mail) has no channel to share between its threads.
-const channelOk = (ev: Ev, c: Pick<Ctx, "sources">) => c.sources.find((x) => x.connection === ev.connection)?.channels !== false && ev.connection !== "google_workspace" && !ev.kind.startsWith("reaction_");
+const channelOk = (ev: Ev, c: Pick<Ctx, "sources">) => sourceOf(c, ev.connection).channels && !ev.kind.startsWith("reaction_");
 function channelMarker(ev: Ev, c: Pick<Ctx, "sources">): string | undefined {
   const threaded = ev.thread ?? (typeof ev.data?.thread === "string" ? ev.data.thread : undefined);
   return threaded && channelOk(ev, c) ? `channel:${ev.connection}:${ev.resource}` : undefined;
@@ -162,7 +178,7 @@ function channelMarker(ev: Ev, c: Pick<Ctx, "sources">): string | undefined {
 /** The markers a filed task carries: the finding markers, and its channel's when it was filed from a thread. */
 export function filingMarkers(ev: Ev, convs: string[], c: Pick<Ctx, "sources">): string[] {
   const channel = channelMarker(ev, c);
-  return [...findingMarkers(ev, convs), ...(channel ? [channel] : [])];
+  return [...findingMarkers(ev, convs, c), ...(channel ? [channel] : [])];
 }
 
 const RELATED_WINDOW_MS = 72 * 3_600_000;
@@ -211,7 +227,7 @@ async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; owner: boo
     // of its own generation, so the closed task never stands for the new one.
     const pending = (await q("select 1 from items where id = $1 and filings @> '[{\"op\": \"close\"}]'", [`route:${source}`])).rowCount > 0;
     const key = pending && it.position ? `${routeKey(source)}:${it.position}` : routeKey(source);
-    const convs = ev.connection === "slack" && ev.kind === "reaction_added" ? [cv, pinnedThread(ev)] : [cv];
+    const convs = ev.kind === "reaction_added" ? [cv, pinnedThread(ev, c)] : [cv];
     const t = taskText(ev, s, c);
     await owe(q, { id: `route:${source}`, conv: cv, ev, outcome: target === "owner" ? "owner" : `agent:${target}`, position: it.position }, [
       { op: "create", key, position: it.position, ...(target === "owner" ? { owner: true as const } : { agent: target }), title: t.title, body: t.body, ...(s.labels ? { labels: s.labels } : {}), markers: filingMarkers(ev, convs, c), evidence: evidenceOf(ev, c, cv) },
@@ -274,7 +290,7 @@ async function onItem(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
   let s = settle(ev, c);
   // A rule's route of a chat line whose chat already has an open task for the same sender would file the same ask twice: the
   // task wins, and the item is judged with it named.
-  if (s.action === "route" && !c.marker(conv(ev, c)) && (await chatTask(host, ev))) s = { action: "judge", why: `${s.why} Its chat already has an open task.`, ...(s.rule ? { rule: s.rule } : {}) };
+  if (s.action === "route" && !c.marker(conv(ev, c)) && (await chatTask(host, ev, c))) s = { action: "judge", why: `${s.why} Its chat already has an open task.`, ...(s.rule ? { rule: s.rule } : {}) };
   const r = await settleItem(q, { ev, s, c, owner, position: e.position });
   // The dispatcher asks the agent for what waits (judgment) and files what is owed: one wake for both.
   if (r.queued || r.owed) out.push({ kind: "emit", event: DUE, body: {} });
@@ -294,8 +310,8 @@ async function filingsOf(host: HostApi["host"], task: string) {
 }
 
 /**
- * The core's task events on Intake's own tasks. The owner handing one to a teammate teaches a sender rule; a closed one with a
- * Gmail thread loses `Aiden`, so the label marks open work only. A cancel is feedback on that one task: it never adds to the ignore list.
+ * The core's task events on Intake's own tasks. The owner handing one to a teammate teaches a sender rule; a closed one whose source
+ * declares a `clear` call has what asked for the agents taken off its conversation, so the label marks open work only. A cancel is feedback on that one task: it never adds to the ignore list.
  */
 async function onTask(q: Query, host: HostApi["host"], b: Base, e: Delivered): Promise<Out[]> {
   if (!e.taskId) return [];
@@ -326,11 +342,12 @@ async function onTask(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
   const seen = new Set<string>();
   for (const f of await filingsOf(host, e.taskId)) {
     const c = typeof f.conv === "string" ? f.conv : "";
-    if (!c.startsWith("gmail:") || c.startsWith("gmail:label:") || seen.has(c)) continue;
+    const src = b.sources.find((d) => d.clear && c.startsWith(`${d.prefix}:`));
+    if (!src || seen.has(c)) continue;
     seen.add(c);
     // Another open task Intake filed for the same thread still needs the label: its removal would close that one too.
     if ((await find(host, { markers: [`source:${c}`] })).some((t) => t.task !== e.taskId && isOpen(t) && ownFilings(t).length > 0)) continue;
-    await q("insert into label_clears (source, thread_id, account) values ($1, $2, $3) on conflict (source, thread_id) do nothing", [e.position, c.slice("gmail:".length), typeof f.account === "string" ? f.account : null]);
+    await q("insert into label_clears (source, connection, thread_id, account) values ($1, $2, $3, $4) on conflict (source, thread_id) do nothing", [e.position, src.connection, c.slice(src.prefix.length + 1), typeof f.account === "string" ? f.account : null]);
     owed = true;
   }
   return owed ? [{ kind: "emit", event: DUE, body: {} }] : [];
@@ -340,8 +357,8 @@ async function onTask(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
 async function clearsOwed(q: Query, position: string, stored: Out[]): Promise<Out[]> {
   let owed = false;
   for (const o of stored) {
-    if (o.kind !== "call" || o.tool !== "gmail_label" || typeof o.args.thread_id !== "string") continue;
-    await q("insert into label_clears (source, thread_id, account) values ($1, $2, $3) on conflict (source, thread_id) do nothing", [position, o.args.thread_id, typeof o.args.account === "string" ? o.args.account : null]);
+    if (o.kind !== "call" || typeof o.args.thread_id !== "string") continue;
+    await q("insert into label_clears (source, connection, thread_id, account) values ($1, $2, $3, $4) on conflict (source, thread_id) do nothing", [position, o.connection, o.args.thread_id, typeof o.args.account === "string" ? o.args.account : null]);
     owed = true;
   }
   const rest = stored.filter((o) => o.kind !== "call");
@@ -440,17 +457,17 @@ async function work(q: Query, host: HostApi["host"], position: string): Promise<
     }
     else await q("update items set filings = '[]', fails = 0, next_at = null where id = $1", [r.id]);
   }
-  // The Gmail label a closed task's thread loses (`onTask` recorded each), as the call it acts with the closing event's authority.
-  const clears = (await q("select seq, source, thread_id, account from label_clears order by seq limit $1 for update skip locked", [Math.max(PASS_EFFECTS - out.length, 0)])).rows;
+  // What asked for the agents on a closed task's conversation (`onTask` recorded each), cleared by the source's own call, as the call it acts with the closing event's authority.
+  const clears = (await q("select seq, source, connection, thread_id, account from label_clears order by seq limit $1 for update skip locked", [Math.max(PASS_EFFECTS - out.length, 0)])).rows;
+  const decls = clears.length ? await sourceDecls(host) : [];
   for (const c of clears) {
-    // Open work on the thread may have come since the close (a reopened task, another filing): the label stays for it.
-    const stillOpen = (await find(host, { markers: [`source:gmail:${String(c.thread_id)}`] })).some((t) => isOpen(t) && ownFilings(t).length > 0);
-    if (stillOpen) {
-      await q("delete from label_clears where seq = $1", [c.seq]);
-      continue;
-    }
-    out.push({ kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: String(c.thread_id), remove: [AIDEN], ...(typeof c.account === "string" ? { account: c.account } : {}) }, of: [String(c.source)] });
     await q("delete from label_clears where seq = $1", [c.seq]);
+    const src = decls.find((d) => d.connection === c.connection && d.clear);
+    if (!src?.clear) continue;
+    // Open work on the thread may have come since the close (a reopened task, another filing): the label stays for it.
+    if ((await find(host, { markers: [`source:${src.prefix}:${String(c.thread_id)}`] })).some((t) => isOpen(t) && ownFilings(t).length > 0)) continue;
+    const args = Object.fromEntries(Object.entries(src.clear.args).flatMap(([k, v]) => (v === "{thread}" ? [[k, String(c.thread_id)]] : v === "{account}" ? (typeof c.account === "string" ? [[k, c.account]] : []) : [[k, v]])));
+    out.push({ kind: "call", connection: src.connection, tool: src.clear.tool, args, of: [String(c.source)] });
   }
   if (clears.length) again ||= (await q("select 1 from label_clears limit 1")).rowCount === 1;
   // More due than one pass returns, or an ask to read back at once: the next pass is asked for now rather than at the next tick.

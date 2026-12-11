@@ -556,6 +556,9 @@ contributes:
       prefix: gmail
       label: Email
       channels: false
+      conv: "{thread}"
+      # A closed task's thread loses the `Aiden` label Intake asked it to track.
+      clear: { tool: gmail_label, args: { thread_id: "{thread}", remove: [Aiden], account: "{account}" } }
       id: google_workspace
   intake.rules?:
     - match:

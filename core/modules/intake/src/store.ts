@@ -78,8 +78,16 @@ export async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> 
   return entries(await host("points.read", { point: "sources" })).flatMap((e) => {
     if (!isMap(e.entry)) return [];
     const connection = s(e.entry.connection), prefix = s(e.entry.prefix), label = s(e.entry.label);
-    return connection && prefix && label ? [{ connection, prefix, label, ...(e.entry.channels === false ? { channels: false } : {}) }] : [];
+    if (!connection || !prefix || !label) return [];
+    const conv = s(e.entry.conv);
+    const clear = isMap(e.entry.clear) && s(e.entry.clear.tool) && isMap(e.entry.clear.args) ? { tool: String(e.entry.clear.tool), args: { ...e.entry.clear.args } } : undefined;
+    return [{ connection, prefix, label, ...(e.entry.channels === false ? { channels: false } : {}), ...(conv ? { conv } : {}), ...(clear ? { clear } : {}) }];
   });
+}
+
+/** The labels Intake acts on, lower case (its `signals` point: the manifest's own contribution). */
+async function signalLabels(host: HostApi["host"]): Promise<string[]> {
+  return entries(await host("points.read", { point: "signals" })).flatMap((e) => (isMap(e.entry) && s(e.entry.label) ? [String(e.entry.label).toLowerCase()] : []));
 }
 
 /** A core task as `tasks.find` tells it: its filings carry the producer's key and (for Intake's own) evidence. */
@@ -157,6 +165,6 @@ export async function teammateGap(host: HostApi["host"]): Promise<(agent: string
 export type Base = Omit<Ctx, "marker">;
 /** The rules in their order (owner, module, builtin), the source names and the directory for the connections. */
 export async function base(ctx: HostApi, q: Query, connections: string[] = []): Promise<Base> {
-  const [stored, mod, sources, refuse] = await Promise.all([storedRules(q), moduleRules(ctx.host), sourceDecls(ctx.host), refuser(ctx.host, connections)]);
-  return { rules: [...stored, ...mod, ...BUILTIN], refuse, sources };
+  const [stored, mod, sources, refuse, labels] = await Promise.all([storedRules(q), moduleRules(ctx.host), sourceDecls(ctx.host), refuser(ctx.host, connections), signalLabels(ctx.host)]);
+  return { rules: [...stored, ...mod, ...BUILTIN], refuse, sources, labels };
 }
