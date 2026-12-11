@@ -1,0 +1,33 @@
+# Supply chain
+
+The rule is `[R:safety.supply-chain]`; the working detail:
+
+Pin everything: lockfiles, images by digest (`name:tag@sha256:…`, the tag kept for reading), GitHub Actions by commit
+SHA with the tag in a comment, apt packages from vendor repos as `name=version` (held), `npm i -g name@1.2.3`,
+`pip install name==1.2.3`, downloads by checksum, never `curl … | sh`. Pick a version with
+`node core/modules/ci/template/.github/supply-chain/best-version.ts <npm|pypi|docker|github-action|github-release|apt|apt-gvisor> <name>`: the
+newest one 7+ days old (or the security fix, below), with the digest or SHA to pin.
+Dependabot waits 7 days before proposing a version. CI (`core/modules/ci/template/.github/supply-chain/npm-age.ts` and `pins.ts`) fails anything
+unpinned, and any lockfile entry, image, action, apt or global package a change adds or alters that is under 7 days old.
+Images are dated by the registry's own record (Docker Hub's push time, ghcr.io's GitHub Packages publish time), never by
+the image's `created` field, which its author sets; a pin no record dates (a Debian package, an image with no push record) is a printed warning, not a failure. A security
+fix is the one exception: add `{ecosystem, package, version, advisory, reason}` to `.github/supply-chain-exceptions.yaml`
+in the PR that needs it (CI reads it from the head); for npm, CI checks the advisory patches that version; the owner's review
+of the file is the approval. An owner-approved entry (`owner: approved, expires: YYYY-MM-DD`, exact version, expiring within 14 days, no
+advisory) is for when waiting would block a release of code already running elsewhere in the product. CI also scans new commits for secrets (gitleaks); fake values in tests go in `.gitleaks.toml` by exact
+value.
+
+A fix that needs a **new registry, URL or git source** (a vendor's apt repository, say, because the distro's package is too
+old) is the owner's call. A base image from Docker Hub's official-images repository (`library/<name>`) is the default
+registry and not a new source, however that repository is named: as the bare `<name>`, as `docker.io/library/<name>` (or
+another host under `docker.io`), or from the pull-through mirror `mirror.gcr.io/library/<name>` (Google's cache of that
+same repository, served at the same digest). It needs no record in `.github/supply-chain-source-exceptions.yaml`, and it is a
+pin only at a version and digest, as any image is. A record is for a package moved to some other vendor's registry, URL
+or apt/git source: any other host is that other vendor's registry whatever it calls itself and whatever image it serves
+under that name, and the same repository copied onto such a host is still a new source. When they approve one for one package and one source, record it in
+`.github/supply-chain-source-exceptions.yaml`, in the same flow style, in a PR of its own:
+`- { ecosystem: apt, package: gh, from: "Debian sid main", to: "https://cli.github.com/packages stable main", version: 2.104.0, approved_by: owner, reference: "where the owner said so", reason: "CVE-…" }`.
+The AI reviewer reads that file from the base branch, and a change to the file itself goes alone (the platform check refuses
+it bundled with other files), so no PR can record or edit its own approval. The reviewer
+treats a record that names the diff's package and its new source as satisfying its new-source rule; without one, a new
+source is still rejected. The record approves that one package and source, nothing else.
