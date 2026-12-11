@@ -814,7 +814,14 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
         if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading the PR's words");
         // A read that fails leaves the review without the PR's words rather than holding up its review.
         const said = await readTool(ctx, "github", "github_issue_read", { repo: key[0], number: key[1] }).catch(() => undefined);
-        if (isMap(said) && typeof said.title === "string") await tx.query("update prs set intent = $3 where repo = $1 and number = $2", [...key, `${said.title}\n\n${text(said.body)}`.slice(0, 2000)]);
+        if (isMap(said) && typeof said.title === "string") {
+          await tx.query("update prs set intent = $3 where repo = $1 and number = $2", [...key, `${said.title}\n\n${text(said.body)}`.slice(0, 2000)]);
+          // The words are kept even when the head's files no longer fit: the continuation classifies from them.
+          if (!hasRoom(ctx)) {
+            await markDue(tx, { repo: key[0], number: key[1] });
+            return finish([]);
+          }
+        }
       }
       const p: Pr = { repo: key[0], number: key[1], head: text(row.head), base: typeof row.base_sha === "string" ? row.base_sha : null, base_ref: text(row.base_ref), draft: row.draft === true, fork: row.fork === true, author: text(row.author), association: text(row.association), own: row.own === true, open: true, merged: false };
       const next = await reconcile(ctx, tx, entry, p, d.retargeted === true);

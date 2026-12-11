@@ -14,7 +14,7 @@ import { cover, failRun, markDue, recordReview, type Tx } from "./state.ts";
 import { CATALOG } from "./catalog.ts";
 import { pendingFiles, setupCall } from "./setup.ts";
 import { absorbDeepsec, deepsecInput } from "./deepsec.ts";
-import { hasRoom } from "./room.ts";
+import { hasRoom, NoRoom } from "./room.ts";
 
 const CHECK = "code-review";
 // A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
@@ -31,14 +31,17 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
   // commit's first parent), whose merge base with the head is what the PR changed.
   const base = tree ? r.head : r.base_ref && r.base_ref.length < 200 ? r.base_ref : r.base_sha;
   if (!base) throw new Error("the pull request's base is not known yet: its next event records it");
+  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading its settings");
   const entry = entryOf(await loadConfig(ctx), r.repo);
   const target = tree && r.why?.startsWith("audit:") ? r.why.slice("audit:".length) : "";
   const lens = LENSES.find((l) => l === target) ?? "";
   // deepsec's own spend cap (its catalog option's) and, while a setup PR it opened waits for its merge, that branch's small files.
   const cap = r.engine === "deepsec" ? CATALOG.find((o) => o.id === target)?.run.max_cost_usd : undefined;
+  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading a setup PR");
   const setup = r.engine === "deepsec" ? await pendingFiles(ctx, r.repo) : "{}";
   const previous = tree ? "" : await previousInput(tx, ctx, r);
   const since = tree || r.kind === "oneoff" ? undefined : await baseline(tx, r);
+  if (r.engine === "deepsec" && !hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading deepsec's records");
   return {
     base, run: r.id, incremental_from: since?.head ?? base, since: since?.head ?? "", since_base: since?.base ?? "", pr: tree ? "" : String(r.number), target: tree ? "tree" : "pr", option: lens ? "" : target, lens,
     combo: JSON.stringify({ engine: r.engine, model: r.model, effort: r.effort, ignore: entry?.ignore ?? [], max_nits: entry?.max_nits ?? 5, mandatory: r.mandatory, ...(cap ? { max_cost_usd: cap } : {}) }), setup_files: setup,
@@ -103,6 +106,7 @@ async function previousInput(tx: Tx, ctx: HostApi, r: RunRow): Promise<string> {
     bytes += n;
   }
   const content = JSON.stringify({ findings: kept, cut: order.length - kept.length });
+  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room handing over the earlier findings");
   const up = await ctx.host("checks.input", { content });
   const sha = isMap(up) ? up.sha256 : undefined;
   if (typeof sha !== "string" || sha !== createHash("sha256").update(content, "utf8").digest("hex")) throw new Error("the earlier findings could not be handed to the review");
@@ -201,6 +205,11 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
         continue;
       }
     } catch (e) {
+      // The room ran out inside the spec: nothing was laid, so the claim goes back to the queue for the continuation pass.
+      if (e instanceof NoRoom) {
+        await unclaim(r);
+        break;
+      }
       // Only the attempt this starter claimed fails: a tier change may have skipped and re-queued the run while its box was being
       // laid, and if a newer starter already has that attempt, its own result is the one read.
       await ctx.db.tx((tx) => failRun(tx, r.id, `the review could not start: ${e instanceof Error ? e.message : String(e)}`, r.created_at));
@@ -209,7 +218,6 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
     }
     heads.push(r);
     // A check that ended before it was linked had its `check.finished` find no run: it is settled like any other.
-    if (!hasRoom(ctx)) break;
     const view = await ctx.host("checks.result", { id: check.id });
     if (isMap(view) && view.state === "exited") await ctx.db.query("insert into finished (check_id) values ($1) on conflict do nothing", [check.id]);
   }
