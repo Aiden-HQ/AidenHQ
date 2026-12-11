@@ -1911,8 +1911,10 @@ test("a closing consumer kicks no lane from its running pass and admits no repla
       route: async () => {
         routeStarted = true;
         await blocked;
-        // The route catches up to the head while the consumer is closing.
+        // While the consumer closes, the route catches up to the head and a second module subscribes: neither gets a lane pass.
         await h.w.q("update core.subscriptions set position = (select position from events.heads) where owner_kind = 'router'");
+        await h.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "late", [{ handler: "on_core", filter: { connection: "core", resource: "*" } }]));
+        await h.w.q("update core.subscriptions set position = $1 where module = 'late'", [start.toString()]);
       },
       ports: {
         workspace: h.w.ws,
@@ -1921,14 +1923,17 @@ test("a closing consumer kicks no lane from its running pass and admits no repla
         dbOnly: () => true,
       },
     });
+    let replayed: unknown;
     try {
       await until("the lane to deliver the routed half", async () => routeStarted && String((await h.w.q("select position from core.subscriptions where id = $1", [sub]))[0]?.position) === routed.toString());
     } finally {
       const closed = consumer.close();
+      replayed = await consumer.replay(h.w.ws, sub, start + 1n, h.w.owner);
       release();
       await closed;
+      // Waits for any lane the closing pass started, so a late one shows in what was delivered.
+      await consumer.pass();
     }
-    expect(delivered.flat()).toHaveLength(5);
-    expect(await consumer.replay(h.w.ws, sub, start + 1n, h.w.owner)).toMatchObject({ code: "unavailable" });
+    expect(replayed).toMatchObject({ code: "unavailable" });
     expect(delivered.flat()).toHaveLength(5);
   }));
