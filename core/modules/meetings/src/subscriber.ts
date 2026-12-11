@@ -29,6 +29,9 @@ const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.positio
 const stored = <T>(v: unknown): T => v as T;
 const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
 
+// A meeting older than this at filing time files no tasks: backfilled notes of old meetings are history, not open loops.
+export const MAX_FILING_AGE_DAYS = 14;
+
 /** The filing key of one meeting action: the core answers for it (open or closed), so an action is never filed twice. */
 export const filingKey = (meetingId: string, actionKey: string): string => `meeting:${meetingId}:${actionKey}`;
 
@@ -81,6 +84,7 @@ const dateIn = (ms: number, timezone: string): string => new Intl.DateTimeFormat
 /** One action as the task code files for it: the owner's own (`meeting-action`), or another person's commitment (`waiting-on`). */
 export function taskFor(a: Action, m: { id: string; title: string; start_at: string; attendees: Attendee[]; html_link?: string | undefined }, owner: { name?: string; timezone: string }, legacy: boolean, position: string | null): Out | undefined {
   if (!a.key) return undefined;
+  if (Date.now() - Date.parse(m.start_at) > MAX_FILING_AGE_DAYS * 86_400_000) return undefined;
   const mine = a.mine ?? ownerMatches(a.owner, owner.name);
   // Publications made before `mine` existed file only the owner's own actions: others' commitments start from the switch.
   if (!mine && (legacy || !a.owner)) return undefined;
