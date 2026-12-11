@@ -533,6 +533,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       // A vendor's outage is not a row status (it must never read needs_connect): its answer is the check's own problem.
       const checked = await d.signin.check(id);
       const { rows } = await store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [ctx.ws, id]);
+      // Removed between the check above and this read.
+      if (!rows[0]) return refuse("unknown_connection", `no connection ${id}`);
       const row = z.object({ status: z.string(), problem: z.string().nullable() }).parse(rows[0]);
       // The status is the row's ([R:core.connection-status]); the check's own problem goes beside it when it says more.
       const live = !checked.ok && (checked.outage === true || checked.waiting === true || row.status === "connected" || row.status === "problem");
