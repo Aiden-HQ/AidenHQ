@@ -92,6 +92,61 @@ test("a team's defaults and members may describe themselves; a member's text fol
   expect(await saveTeams(x.core.settings, x.ws, ENGINEERING({ kenji: { name: "Kenji", title: "x".repeat(201) } }))).toMatchObject({ code: "invalid" });
 }, 180_000);
 
+test("a malformed teams value is refused with every problem named at its path", async () => {
+  const x = h;
+  const kenji = { name: "Kenji" };
+  const eng = (t: Record<string, unknown>) => ({ eng: { template: "engineering.engineer", members: { kenji }, ...t } });
+  const member = (m: Record<string, unknown>) => eng({ members: { kenji: { name: "Kenji", ...m } } });
+  const why = async (v: unknown) => z.object({ code: z.literal("invalid"), why: z.string() }).parse(await saveTeams(x.core.settings, x.ws, v)).why.replace(/^setting:teams: /, "");
+  const cases: [unknown, string][] = [
+    [{ Eng: { template: "engineering.engineer", members: { kenji } } }, "teams.Eng: a team's name is lowercase letters, digits and -"],
+    [{ eng: "x" }, "teams.eng: a map of template, members, defaults, routing"],
+    [eng({ colour: 1 }), "teams.eng: unknown field colour (known: template, members, defaults, routing)"],
+    [eng({ template: "engineer" }), "teams.eng.template: <module>.<agent>"],
+    [eng({ members: {} }), "teams.eng.members: at least one member"],
+    [eng({ members: { Kenji: kenji } }), "teams.eng.members.Kenji: a member's key is lowercase letters, digits and - (it is permanent)"],
+    [eng({ members: { kenji: "x" } }), "teams.eng.members.kenji: a map of name, repos, model, reasoning_effort, max_parallel, handbook, title, description"],
+    [member({ age: 3 }), "teams.eng.members.kenji: unknown field age"],
+    [eng({ members: { kenji: {} } }), "teams.eng.members.kenji.name: a short name (letters, spaces, . ' -; at most 30)"],
+    [eng({ defaults: { name: "Kenji" } }), "teams.eng.defaults: unknown field name"],
+    [member({ repos: ["a"] }), "teams.eng.members.kenji.repos: a list of at most 20 owner/name patterns (either part may be *)"],
+    [member({ repos: Array.from({ length: 21 }, (_, i) => `o/r${i}`) }), "teams.eng.members.kenji.repos: a list of at most 20 owner/name patterns (either part may be *)"],
+    [member({ model: "openrouter/ " }), "teams.eng.members.kenji.model: a model id"],
+    [member({ reasoning_effort: "HIGH" }), "teams.eng.members.kenji.reasoning_effort: an effort level"],
+    [member({ max_parallel: 11 }), "teams.eng.members.kenji.max_parallel: 1 to 10"],
+    [member({ max_parallel: 1.5 }), "teams.eng.members.kenji.max_parallel: 1 to 10"],
+    [member({ handbook: "x".repeat(301) }), "teams.eng.members.kenji.handbook: one line, at most 300 characters"],
+    [member({ handbook: " " }), "teams.eng.members.kenji.handbook: one line, at most 300 characters"],
+    [member({ title: "x".repeat(201) }), "teams.eng.members.kenji.title: a title is at most 200 characters"],
+    [eng({ defaults: { description: "" } }), "teams.eng.defaults.description: a description is non-empty text"],
+    [eng({ routing: { weights: { load: 0 } } }), "teams.eng.routing: { weights: { repo, continuity, load } } (each 0 to 10; load at least 1)"],
+    [eng({ routing: { weights: { speed: 1 } } }), "teams.eng.routing: { weights: { repo, continuity, load } } (each 0 to 10; load at least 1)"],
+    [eng({ routing: {} }), "teams.eng.routing: { weights: { repo, continuity, load } } (each 0 to 10; load at least 1)"],
+    [eng({ routing: { weights: { repo: 11 }, other: 1 } }), "teams.eng.routing: { weights: { repo, continuity, load } } (each 0 to 10; load at least 1)"],
+    [{ ...eng({}), research: { template: "chief-of-staff.assistant", members: { kenji } } }, "teams.research.members.kenji: another team already has a member kenji"],
+    // Every problem, in order: the team's own fields, then each member's, then its defaults and routing.
+    [
+      { eng: { template: "x", colour: 1, members: { Kenji: { age: 3, max_parallel: 0 } }, defaults: { name: "A" }, routing: { weights: { load: 0 } } } },
+      [
+        "teams.eng: unknown field colour (known: template, members, defaults, routing)",
+        "teams.eng.template: <module>.<agent>",
+        "teams.eng.members.Kenji: a member's key is lowercase letters, digits and - (it is permanent)",
+        "teams.eng.members.Kenji: unknown field age",
+        "teams.eng.members.Kenji.name: a short name (letters, spaces, . ' -; at most 30)",
+        "teams.eng.members.Kenji.max_parallel: 1 to 10",
+        "teams.eng.defaults: unknown field name",
+        "teams.eng.routing: { weights: { repo, continuity, load } } (each 0 to 10; load at least 1)",
+      ].join("; "),
+    ],
+  ];
+  const got = [];
+  for (const [v] of cases) got.push(await why(v));
+  expect(got).toEqual(cases.map(([, said]) => said));
+  // A null field, defaults or routing reads as left out.
+  expect(await saveTeams(x.core.settings, x.ws, eng({ members: { kenji: { name: "Kenji", repos: null, model: null } }, defaults: null, routing: null }))).toMatchObject({ revision: expect.any(String) });
+  expect(await saveTeams(x.core.settings, x.ws, ENGINEERING({ kenji: { name: "Kenji" } }))).toMatchObject({ revision: expect.any(String) });
+}, 180_000);
+
 test("work given to the team goes to the repo's owner, else the member with continuity on the parent, else the least loaded", async () => {
   const { x, settings, engineer } = await teamWorld();
   // Work delegated to the engineer (a task filed for it, a routine's run).
