@@ -16,12 +16,17 @@ export function RecoveryCodeForm({ onDone, onCancel }: { onDone(): void; onCance
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // One code per request: a second request replaces the one on screen (another tab's too), so a new one is asked for only on purpose.
+  const [asking, setAsking] = useState(false);
   const ask = () => {
+    setAsking(true);
     setCode(null);
     setTyped("");
     setCopied(false);
     setError("");
-    accountApi.recoveryCode().then((r) => setCode(r.code), (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+    accountApi
+      .recoveryCode()
+      .then((r) => setCode(r.code), (e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setAsking(false));
   };
   const asked = useRef(false);
   useEffect(() => {
@@ -56,7 +61,7 @@ export function RecoveryCodeForm({ onDone, onCancel }: { onDone(): void; onCance
       </label>
       {error && <p className="auth-error" role="alert">{error}</p>}
       <Button type="submit" variant="primary" disabled={busy || !code || !typed.trim()}>{busy ? "Saving…" : "I saved it"}</Button>
-      <button type="button" className="link-btn" disabled={busy} onClick={ask}>Show a new code</button>
+      <button type="button" className="link-btn" disabled={busy || asking} onClick={ask}>Show a new code</button>
       {onCancel && <button type="button" className="link-btn" onClick={onCancel}>Cancel</button>}
     </form>
   );
