@@ -832,9 +832,10 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       const keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:r${k}:${n}`;
       const first = events[0];
       const delivery = first ? kindOf(first, s.module) : "event";
-      // In the module's lane, so a replay never runs beside the module's live delivery; none is admitted once the consumer closes.
-      if (closed) return refuse("unavailable", "the consumer is shutting down");
+      // In the module's lane, so a replay never runs beside the module's live delivery.
       return laneOf(ws, s.module).exclusive(async () => {
+        // Checked where it starts, so a replay queued behind a busy handler never begins once the consumer closes.
+        if (closed) return refuse("unavailable", "the consumer is shutting down");
         // The lane may have waited on a busy handler while the caller's authority was revoked: recheck where the handler
         // starts. A replay that ran first has settled the row, so this one delivers nothing.
         const held = await still?.();
