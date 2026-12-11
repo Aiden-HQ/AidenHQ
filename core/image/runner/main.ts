@@ -267,7 +267,7 @@ async function main() {
   for (const pid of children) killGroup(pid, "SIGKILL");
   const exit = stopped ? "stopped" : why !== undefined || harness.exit === "failed" ? "harness_failed" : harness.exit;
   if (exit === "harness_failed") why ??= harness.final.slice(0, 2000) || "the harness failed";
-  writeResult({ exit, base: spec.base, ...state, final: harness.final, evidence, checkpoint: cp.latest(), harnessSession: harness.session, steered: [], ...(why === undefined ? {} : { why }), ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.error === undefined ? {} : { harnessError: harness.error }) });
+  writeResult({ exit, base: spec.base, ...state, final: harness.final, evidence, checkpoint: cp.latest(), harnessSession: harness.session, steered: [], ...(harness.commands?.length ? { commands: harness.commands } : {}), ...(why === undefined ? {} : { why }), ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.error === undefined ? {} : { harnessError: harness.error }) });
 }
 
 async function agentMain(spec: AgentSessionSpec, deadline: Date) {

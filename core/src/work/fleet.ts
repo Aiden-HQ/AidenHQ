@@ -522,6 +522,8 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
   const over = () => JSON.stringify(out).length > REVIEW_REPLY_MAX;
   const cutRun = () => (out.runs.pop(), (out.runs_more = true));
   const cutTrace = () => (out.traces.pop(), (out.traces_more = true));
+  // The timing lists are the first detail to go: a trace's failure reasons and last words matter more.
+  if (over()) for (const t of out.traces) delete t.slowest_commands;
   while (over() && out.runs.length > KEEP_RUNS) cutRun();
   while (over() && out.traces.length > KEEP_TRACES) cutTrace();
   while (over() && out.runs.length) cutRun();
@@ -564,6 +566,8 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…`
 /** How many of an agent's newest ended runs come with a trace, and what a trace carries of each. */
 const TRACES = 4;
 const TRACE_TEXT = 300;
+const SlowCommands = z.array(z.object({ cmd: z.string(), at: z.string(), ms: z.number(), exit: z.number().nullable() }));
+const SLOWEST = 5;
 const TraceRow = z.object({ id: z.string(), number: z.coerce.number(), state: z.string(), why: z.string().nullable(), work_item: z.string(), ended_at: z.date(), usd: z.coerce.number() });
 
 /**
@@ -584,6 +588,9 @@ async function runTraces(tx: Tx, ws: string, agent: string) {
     const failed = await tx.query("select tool, connection, state from core.writes where workspace_id = $1 and attempt_id = $2 and state in ('failed', 'refused', 'unknown') order by created_at limit 6", [ws, r.id]);
     const said = await tx.query("select output->>'text' as text from core.model_outputs where workspace_id = $1 and work_item = $2 and coalesce(output->>'text', '') <> '' order by at desc, step desc limit 3", [ws, r.work_item]);
     const steps = z.coerce.number().parse((await tx.query("select count(*) as n from core.model_outputs where workspace_id = $1 and work_item = $2", [ws, r.work_item])).rows[0]?.n ?? 0);
+    // The commands the run's boxes timed, slowest first: the box and its logs are purged soon after, the result is not.
+    const boxes = await tx.query("select result->'commands' as commands from core.sandboxes where workspace_id = $1 and work_item = $2 and launched_by = $3 and result->'commands' is not null", [ws, r.work_item, r.id]);
+    const slowest = boxes.rows.flatMap((x) => SlowCommands.catch([]).parse(x.commands)).sort((a, b) => b.ms - a.ms).slice(0, SLOWEST);
     const texts = said.rows.map((x) => z.string().parse(x.text));
     out.push({
       task: r.number,
@@ -593,6 +600,7 @@ async function runTraces(tx: Tx, ws: string, agent: string) {
       failed_writes: failed.rows.map((x) => `${z.string().parse(x.connection)}.${z.string().parse(x.tool)}: ${z.string().parse(x.state)}`),
       last_words: texts.reverse().map((x) => clip(x, TRACE_TEXT)),
       steps,
+      ...(slowest.length ? { slowest_commands: slowest.map((c) => `${(c.ms / 1000).toFixed(1)}s exit ${c.exit ?? "none"} at ${c.at}: ${c.cmd}`) } : {}),
       usd: r.usd,
     });
   }

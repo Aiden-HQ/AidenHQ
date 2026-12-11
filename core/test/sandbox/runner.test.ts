@@ -198,6 +198,12 @@ test.concurrent("evidence is bound to the head", async () => {
   expect(mutating.result.evidence[0]?.output).toContain("not bound");
 }, 180_000);
 
+test.concurrent("a code session's result keeps its command timings", async () => {
+  const { result } = await run({ script: [{ do: "timings", cmd: "npm test", ms: 4321 }] });
+  expect(result.exit).toBe("done");
+  expect(result.commands).toEqual([{ cmd: "npm test", at: expect.any(String), ms: 4321, exit: 0 }]);
+}, 180_000);
+
 // Waits until the fake has made its changes and a checkpoint holds them (it says `ready` then), then kills the container.
 async function killAfterCheckpoint(box: Box) {
   await until("the fake's changes in a checkpoint", async () => existsSync(join(box.out, "ready")), 60_000);

@@ -36,7 +36,7 @@ const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
 // A tool the thread's catalog lacks ends the run: the provider says it is not in the conversation, or the pinned registry answers `unsupported call: <name>`, and the next run starts a fresh thread.
 const MISSING_TOOL = /does not exist in this conversation|unsupported call: /;
 type Turn = { id?: string; status?: string; error?: { message?: string } | null };
-type Item = { id?: string; type?: string; status?: string; aggregatedOutput?: string | null; exitCode?: number | null; call_id?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
+type Item = { id?: string; type?: string; status?: string; aggregatedOutput?: string | null; exitCode?: number | null; durationMs?: number | null; call_id?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
 export type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; itemId?: string; delta?: unknown } };
 // A running command's output is a sign of life at most this often (the judge reads minutes, not lines).
 const BUSY_EVERY_MS = 60_000;
@@ -89,6 +89,34 @@ export function codexFacts(now: () => number = Date.now) {
   };
 }
 
+/** The slowest commands a run kept in its result, so a long run can be attributed after its box is purged. */
+// A cut in the middle of an emoji leaves half a pair, which Postgres refuses in jsonb.
+const wellFormed = (s: string) => s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd");
+const KEPT_COMMANDS = 20;
+type CommandTime = { cmd: string; at: string; ms: number; exit: number | null };
+/** Each shell command's start, duration and exit from the app-server's item events, the slowest kept. */
+export function commandTimes(now: () => number = Date.now) {
+  const began = new Map<string, { at: number; cmd: string }>();
+  const kept: CommandTime[] = [];
+  return {
+    read(m: Message) {
+      const item = m.params?.item;
+      if (item?.type !== "commandExecution" || !item.id) return;
+      if (m.method === "item/started") began.set(item.id, { at: now(), cmd: wellFormed(clip(item.command, 200)) });
+      if (m.method !== "item/completed") return;
+      const start = began.get(item.id);
+      began.delete(item.id);
+      const raw = item.durationMs ?? (start === undefined ? undefined : now() - start.at);
+      const ms = raw === undefined ? undefined : Math.max(0, raw);
+      if (ms === undefined) return;
+      kept.push({ cmd: wellFormed(clip(item.command, 200)), at: new Date(now() - ms).toISOString(), ms: Math.round(ms), exit: item.exitCode ?? null });
+      kept.sort((a, b) => b.ms - a.ms).splice(KEPT_COMMANDS);
+    },
+    // A command still running when the run ended (a timeout's, the longest of all) counts for what it ran so far, with no exit.
+    slowest: () => [...kept, ...[...began.values()].map((c) => ({ cmd: c.cmd, at: new Date(c.at).toISOString(), ms: Math.max(0, now() - c.at), exit: null }))].sort((a, b) => b.ms - a.ms).slice(0, KEPT_COMMANDS),
+  };
+}
+
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => (signal.aborted ? ok() : (signal.addEventListener("abort", () => ok(), { once: true }), void setTimeout(ok, ms))));
 // A function-call output's body: 0.166.0 serializes it directly as a string or content items, and an older build wrapped it in `{ success, body }`, whose `success` is never serialized.
 const ContentItem = z.looseObject({ text: z.string().optional() });
@@ -129,6 +157,9 @@ export const codex: Harness = {
     let turnId = "";
     const step = o.step ?? o.progress;
     const facts = codexFacts();
+    const timed = commandTimes();
+    // A run that failed or timed out is the one worth attributing: every end carries what its commands took.
+    const withTimes = (r: HarnessResult): HarnessResult => ({ ...r, commands: timed.slowest() });
     // Comments handed to the turn and not yet read, and the acknowledgements in flight (a comment is read once its user message starts).
     const unread: { id: string; text: string }[] = [];
     let acks: Promise<void> = Promise.resolve();
@@ -189,6 +220,7 @@ export const codex: Harness = {
           return;
         }
         if (m.method === "item/started" && WORK_ITEMS.has(m.params?.item?.type ?? "")) steps++;
+        timed.read(m);
         for (const f of facts.read(m)) {
           if (o.fact) o.fact(f);
           else if (f.step) step(f.line);
@@ -234,17 +266,17 @@ export const codex: Harness = {
       // A comment that arrives while the turn runs steers it (legacy engine-codex): a refused steer (the turn just ended) waits for the next run.
       void steering(id);
       const result = await Promise.race([turn, end]);
-      if (missing) return { exit: "failed", final: missing, session: null };
+      if (missing) return withTimes({ exit: "failed", final: missing, session: null });
       if ("exited" in result) {
-        if (proc.timedOut()) return { exit: "timeout", final: said, session };
-        return { exit: "failed", final: failure || `codex app-server exited (${result.exited})`, session };
+        if (proc.timedOut()) return withTimes({ exit: "timeout", final: said, session });
+        return withTimes({ exit: "failed", final: failure || `codex app-server exited (${result.exited})`, session });
       }
-      if (result.status === "completed") return { exit: "done", final: said, session, steps };
-      return { exit: "failed", final: result.error?.message || failure || `the turn ended ${result.status}`, session };
+      if (result.status === "completed") return withTimes({ exit: "done", final: said, session, steps });
+      return withTimes({ exit: "failed", final: result.error?.message || failure || `the turn ended ${result.status}`, session });
     } catch (e) {
-      if (proc.timedOut()) return { exit: "timeout", final: said, session };
-      if (missing) return { exit: "failed", final: missing, session: null };
-      return { exit: "failed", final: e instanceof Error ? e.message : String(e), session };
+      if (proc.timedOut()) return withTimes({ exit: "timeout", final: said, session });
+      if (missing) return withTimes({ exit: "failed", final: missing, session: null });
+      return withTimes({ exit: "failed", final: e instanceof Error ? e.message : String(e), session });
     } finally {
       polling.abort();
       // What the turn read before it ended is acknowledged first: the run's finish counts those comments as answered.
