@@ -1,17 +1,15 @@
 // Tasks (web/src/Tasks.tsx) on the kernel's contract shapes: Mine's sections and drag, Delegated's lanes, assigning with a
 // confirm and Undo, the quick add that hands a failed title back, and the one key map Mine, Delegated and All share.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { clearCache } from "../src/cache";
 import { TaskPage } from "../src/Drawer";
 import type { Board, Card, WorkCard } from "../src/kernel-tasks";
 import { cardsOf, delegatedOf, upcomingGroups } from "../src/own-tasks";
 import { TasksPage, type TasksTab } from "../src/Tasks";
 import { useTasks } from "../src/tasks-state";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { stubGlobal } from "./stubs";
+import { fakeEvents, mountNode, settle, typeInto } from "./render";
 
 const TODAY = new Date().toISOString().slice(0, 10);
 const plus = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
@@ -45,27 +43,7 @@ const deferred = <T,>() => {
   const promise = new Promise<T>((r) => (resolve = r));
   return { promise, resolve };
 };
-class FakeEventSource {
-  static readonly CLOSED = 2;
-  readyState = 0;
-  onerror: (() => void) | null = null;
-  constructor(readonly url: string) {}
-  addEventListener() {}
-  close() {}
-}
 
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-  clearCache();
-  localStorage.clear();
-});
-const settle = async (n = 6) => {
-  for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 25))));
-};
 /** A key press where a person's would land: on what holds focus. */
 const key = async (k: string, shiftKey = false) => (await act(async () => void (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey, bubbles: true, cancelable: true }))), await settle(3));
 const click = async (el: Element | null | undefined) => {
@@ -84,7 +62,7 @@ function Page({ view, toast }: { view: TasksTab | "task"; toast: (t: string, a?:
 /** Mounts Tasks on a view against a stub kernel; `route` answers first (return undefined to fall through). */
 async function mount(view: TasksTab | "task", route: (path: string, method: string, body: unknown, init?: RequestInit) => unknown = () => undefined) {
   const sent: Sent[] = [];
-  stubGlobal("EventSource", FakeEventSource);
+  fakeEvents();
   stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -100,11 +78,8 @@ async function mount(view: TasksTab | "task", route: (path: string, method: stri
   }));
   const toasts: string[] = [];
   const actions: { label: string; run: () => void }[] = [];
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
   location.hash = "#/tasks";
-  await act(async () => root!.render(createElement(Page, { view, toast: (t, a) => (toasts.push(t), a && actions.push(a)) })));
+  const el = await mountNode(createElement(Page, { view, toast: (t, a) => (toasts.push(t), a && actions.push(a)) }));
   await settle();
   return { el, sent, toasts, actions };
 }
@@ -283,10 +258,7 @@ describe("Tasks › All", () => {
       return undefined;
     });
     const input = el.querySelector<HTMLInputElement>('input[aria-label="Search tasks"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "x");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(input, "x");
     await settle(14);
     const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
     Object.defineProperty(drop, "dataTransfer", { value: { getData: () => uuid(1) } });
@@ -298,10 +270,7 @@ describe("Tasks › All", () => {
   it("does not rank an owner card past an agent's card", async () => {
     const { el, sent } = await mount("all", (path) => (path.startsWith("/api/search") ? answer({ rows: [uuid(2), uuid(10)].map((id) => ({ id, identifier: "WOR-0", title: "hit", status: "open" })), semantic: true }) : undefined));
     const input = el.querySelector<HTMLInputElement>('input[aria-label="Search tasks"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "x");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(input, "x");
     await settle(14);
     await key("j");
     await key("J", true);
@@ -332,10 +301,7 @@ describe("Tasks › All", () => {
   it("searches the union: one query finds the owner's task and the agent's", async () => {
     const { el } = await mount("all", (path) => (path.startsWith("/api/search") ? answer({ rows: [uuid(2), uuid(10)].map((id) => ({ id, identifier: "WOR-0", title: "hit", status: "open" })), semantic: true }) : undefined));
     const input = el.querySelector<HTMLInputElement>('input[aria-label="Search tasks"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "plan");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(input, "plan");
     await settle(14);
     expect(titles(section(el, "Today"))).toEqual(["Write the plan", "Ship invoices"]);
     expect(titles(section(el, "New"))).toEqual([]);
@@ -344,10 +310,7 @@ describe("Tasks › All", () => {
   it("lists an agent's done today under Older matches while Done is off", async () => {
     const { el } = await mount("all", (path) => (path.startsWith("/api/search") ? answer({ rows: [{ id: uuid(14), identifier: "WOR-14", title: "Sort labels", status: "done" }], semantic: true }) : undefined));
     const input = el.querySelector<HTMLInputElement>('input[aria-label="Search tasks"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "sort");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(input, "sort");
     await settle(14);
     expect(el.querySelector(".tk-elsewhere")?.textContent).toContain("Sort labels");
   });
@@ -360,10 +323,7 @@ describe("assigning a task", () => {
     await click([...document.querySelectorAll<HTMLElement>(".ap-opt")].find((b) => b.textContent?.includes("Iris")));
     // A task of yours handed to an agent asks first, with a note.
     const note = document.querySelector<HTMLTextAreaElement>(".ap-confirm textarea")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(note, "Start with the outline");
-      note.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(note, "Start with the outline");
     await click([...document.querySelectorAll<HTMLElement>(".ap-btns button")].find((b) => b.textContent === "Assign"));
     expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(2)}/assign`, body: { to: "iris", note: "Start with the outline" } });
     // Nothing is read first: the hand-over's own answer carries the place it cleared, so Undo can put it all back.
@@ -392,10 +352,7 @@ describe("quick add", () => {
     let fail = true;
     const { el, sent } = await mount("planning", (path, method) => (path === "/api/tasks" && method === "POST" && fail ? answer({ code: "invalid", why: "no" }, 400) : undefined));
     const input = el.querySelector<HTMLInputElement>('input[aria-label="Add a task to Today"]')!;
-    const type = (v: string) => act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    const type = (v: string) => typeInto(input, v);
     await type("Buy milk");
     await act(async () => void input.form!.requestSubmit());
     await settle();
@@ -465,10 +422,7 @@ describe("the task drawer", () => {
     const title = document.querySelector<HTMLInputElement>(".tk-edit input")!;
     const save = [...document.querySelectorAll<HTMLButtonElement>(".tk-edit button")].find((b) => b.textContent === "Save")!;
     expect(save.disabled).toBe(true);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(title, "Triage the shared inbox");
-      title.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(title, "Triage the shared inbox");
     await click(save);
     expect(posts(sent).find((p) => p.path.endsWith("/edit"))).toEqual({ path: `/api/tasks/${uuid(1)}/edit`, body: { title: "Triage the shared inbox" } });
   });
@@ -503,10 +457,7 @@ describe("the task drawer", () => {
     expect(Number(box.rows)).toBeGreaterThan(1);
     let scrollHeight = 120;
     Object.defineProperty(box, "scrollHeight", { get: () => scrollHeight, configurable: true });
-    const type = (v: string) => act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, v);
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    const type = (v: string) => typeInto(box, v);
     await type("one\ntwo\nthree\nfour\nfive\nsix");
     expect(box.style.height).toBe("120px");
     scrollHeight = 40;
@@ -518,196 +469,112 @@ describe("the task drawer", () => {
     expect(box.style.height).toBe("");
   });
 
-  it("asks about the task in its side chat: the question goes to the aside route, not the task's thread, and the chat then shows beside it", async () => {
-    const chat = uuid(50);
-    const state: { aside: object | null } = { aside: null };
-    const thread = { ...issue({ id: chat, identifier: "WOR-50", title: "About WOR-1: Triage the inbox" }), assignee: "chief-of-staff", assigneeName: "Aiden", chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false }, asideOf: { id: uuid(1), identifier: "WOR-1", title: "Triage the inbox" }, comments: [{ id: "q1", body: "why is it stuck?", kind: "comment", author: { kind: "me", name: "You" }, untrusted: false, createdAt: "2026-12-07T08:00:00Z" }] };
-    const { sent } = await mount("task", (path, method) => {
-      if (method === "GET" && path === `/api/tasks/${uuid(1)}`) return answer(issue({ chat: null, asideOf: null, aside: state.aside }));
-      if (method === "GET" && path === `/api/tasks/${chat}`) return answer(thread);
-      if (method === "POST" && path === `/api/tasks/${uuid(1)}/aside`) return (state.aside = { id: chat, identifier: "WOR-50", title: thread.title }, answer({ task: chat, identifier: "WOR-50", comment: "q1" }));
-      return undefined;
-    });
-    const side = document.querySelector(".side-chat")!;
-    expect(side.textContent).toContain("isn't woken");
-    await click([...side.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Ask")));
-    const box = side.querySelector<HTMLTextAreaElement>("textarea")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "why is it stuck?");
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+  // The side chat on the task page: `onAside` answers a post to the aside route; once `state.aside` is set the task reports its chat.
+  const chatId = uuid(50);
+  const state = { aside: null as object | null };
+  const asideThread = { ...issue({ id: chatId, identifier: "WOR-50", title: "About WOR-1: Triage the inbox" }), assignee: "chief-of-staff", assigneeName: "Aiden", chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false }, asideOf: { id: uuid(1), identifier: "WOR-1", title: "Triage the inbox" }, comments: [{ id: "q1", body: "why is it stuck?", kind: "comment", author: { kind: "me", name: "You" }, untrusted: false, createdAt: "2026-12-07T08:00:00Z" }] };
+  const accepted = () => ((state.aside = { id: chatId, identifier: "WOR-50", title: asideThread.title }), answer({ task: chatId, identifier: "WOR-50", comment: "q1" }));
+  const refused = () => answer({ code: "refused", why: "not right now" }, 409);
+  const lost = () => Promise.reject(new TypeError("Failed to fetch"));
+  const asideRoutes = (onAside: () => unknown) => (path: string, method: string) => {
+    if (method === "GET" && path === `/api/tasks/${uuid(1)}`) return answer(issue({ chat: null, asideOf: null, aside: state.aside }));
+    if (method === "GET" && path === `/api/tasks/${chatId}`) return answer(asideThread);
+    if (method === "POST" && path === `/api/tasks/${uuid(1)}/aside`) return onAside();
+    return undefined;
+  };
+  const side = () => document.querySelector(".side-chat")!;
+  const retry = () => click([...document.querySelectorAll<HTMLButtonElement>(".side-chat .msg.owner.pending.failed button")].find((b) => b.textContent === "Retry"));
+  const noRetry = () => [...document.querySelectorAll<HTMLButtonElement>(".side-chat button")].some((b) => b.textContent === "Retry");
+  /** Mounts the task, opens the side chat's composer and presses Enter on the question; `settled: false` stops before the answer lands. */
+  const ask = async (onAside: () => unknown, o: { settled?: boolean } = {}) => {
+    state.aside = null;
+    const mounted = await mount("task", asideRoutes(onAside));
+    await click([...side().querySelectorAll("button")].find((b) => b.textContent?.startsWith("Ask")));
+    const box = side().querySelector<HTMLTextAreaElement>("textarea")!;
+    await typeInto(box, "why is it stuck?");
     await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    if (o.settled !== false) await settle();
+    return { ...mounted, box };
+  };
+
+  it("asks about the task in its side chat: the question goes to the aside route, not the task's thread, and the chat then shows beside it", async () => {
+    state.aside = null;
+    const { sent } = await mount("task", asideRoutes(accepted));
+    expect(side().textContent).toContain("isn't woken");
+    await click([...side().querySelectorAll("button")].find((b) => b.textContent?.startsWith("Ask")));
+    await typeInto(side().querySelector<HTMLTextAreaElement>("textarea")!, "why is it stuck?");
+    await act(async () => void side().querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
     await settle();
     expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/aside`, body: { text: "why is it stuck?", agent: "chief-of-staff" } });
     // Nothing went to the task's own comments, and the side chat now shows its thread.
     expect(posts(sent).some((p) => p.path === `/api/tasks/${uuid(1)}/comments`)).toBe(false);
-    expect(document.querySelector(".side-chat")?.textContent).toContain("why is it stuck?");
+    expect(side().textContent).toContain("why is it stuck?");
   });
 
   it("shows the side chat question at once, then its thread replaces it", async () => {
-    const chat = uuid(50);
-    const state: { aside: object | null } = { aside: null };
-    const thread = { ...issue({ id: chat, identifier: "WOR-50", title: "About WOR-1: Triage the inbox" }), assignee: "chief-of-staff", assigneeName: "Aiden", chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false }, asideOf: { id: uuid(1), identifier: "WOR-1", title: "Triage the inbox" }, comments: [{ id: "q1", body: "why is it stuck?", kind: "comment", author: { kind: "me", name: "You" }, untrusted: false, createdAt: "2026-12-07T08:00:00Z" }] };
     const reply = deferred<ReturnType<typeof answer>>();
-    await mount("task", (path, method) => {
-      if (method === "GET" && path === `/api/tasks/${uuid(1)}`) return answer(issue({ chat: null, asideOf: null, aside: state.aside }));
-      if (method === "GET" && path === `/api/tasks/${chat}`) return answer(thread);
-      if (method === "POST" && path === `/api/tasks/${uuid(1)}/aside`) return reply.promise;
-      return undefined;
-    });
-    const side = document.querySelector(".side-chat")!;
-    await click([...side.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Ask")));
-    const box = side.querySelector<HTMLTextAreaElement>("textarea")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "why is it stuck?");
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    const { box } = await ask(() => reply.promise, { settled: false });
     // The aside route hasn't answered: the question is already a row, with the composer read-only behind it.
     const pending = document.querySelector(".side-chat .msg.owner.pending.sending")!;
     expect(pending.textContent).toContain("why is it stuck?");
     expect(pending.textContent).toContain("Sending…");
     expect(box.readOnly || box.disabled).toBe(true);
-    state.aside = { id: chat, identifier: "WOR-50", title: thread.title };
-    await act(async () => reply.resolve(answer({ task: chat, identifier: "WOR-50", comment: "q1" })));
+    await act(async () => reply.resolve(accepted()));
     await settle();
     expect(document.querySelector(".side-chat .msg.owner.pending")).toBeNull();
-    expect(document.querySelector(".side-chat")?.textContent).toContain("why is it stuck?");
+    expect(side().textContent).toContain("why is it stuck?");
   });
 
   it("keeps a refused side chat question as Not sent, and Retry asks it again", async () => {
-    const chat = uuid(50);
-    const state: { aside: object | null } = { aside: null };
-    const thread = { ...issue({ id: chat, identifier: "WOR-50", title: "About WOR-1: Triage the inbox" }), assignee: "chief-of-staff", assigneeName: "Aiden", chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false }, asideOf: { id: uuid(1), identifier: "WOR-1", title: "Triage the inbox" }, comments: [{ id: "q1", body: "why is it stuck?", kind: "comment", author: { kind: "me", name: "You" }, untrusted: false, createdAt: "2026-12-07T08:00:00Z" }] };
     let calls = 0;
-    const { sent } = await mount("task", (path, method) => {
-      if (method === "GET" && path === `/api/tasks/${uuid(1)}`) return answer(issue({ chat: null, asideOf: null, aside: state.aside }));
-      if (method === "GET" && path === `/api/tasks/${chat}`) return answer(thread);
-      if (method === "POST" && path === `/api/tasks/${uuid(1)}/aside`) {
-        if (++calls === 1) return answer({ code: "refused", why: "not right now" }, 409);
-        state.aside = { id: chat, identifier: "WOR-50", title: thread.title };
-        return answer({ task: chat, identifier: "WOR-50", comment: "q1" });
-      }
-      return undefined;
-    });
-    const side = document.querySelector(".side-chat")!;
-    await click([...side.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Ask")));
-    const box = side.querySelector<HTMLTextAreaElement>("textarea")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "why is it stuck?");
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
-    await settle();
-    const failed = document.querySelector(".side-chat .msg.owner.pending.failed")!;
-    expect(failed.textContent).toContain("Not sent");
-    const retry = [...failed.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Retry")!;
-    await click(retry);
+    const { sent } = await ask(() => (++calls === 1 ? refused() : accepted()));
+    expect(document.querySelector(".side-chat .msg.owner.pending.failed")!.textContent).toContain("Not sent");
+    await retry();
     const asks = posts(sent).filter((p) => p.path === `/api/tasks/${uuid(1)}/aside`);
     expect(asks).toHaveLength(2);
     expect(asks[1]).toEqual(asks[0]);
     expect(document.querySelector(".side-chat .msg.owner.pending")).toBeNull();
-    expect(document.querySelector(".side-chat")?.textContent).toContain("why is it stuck?");
+    expect(side().textContent).toContain("why is it stuck?");
     expect(localStorage.getItem(`draft:aside:${uuid(1)}`)).toBeNull();
   });
 
-  it("keeps a side chat question whose answer was lost in the composer, saying it could not be confirmed", async () => {
-    await mount("task", (path, method) => {
-      if (method === "GET" && path === `/api/tasks/${uuid(1)}`) return answer(issue({ chat: null, asideOf: null, aside: null }));
-      if (method === "POST" && path === `/api/tasks/${uuid(1)}/aside`) return Promise.reject(new TypeError("Failed to fetch"));
-      return undefined;
-    });
-    const side = document.querySelector(".side-chat")!;
-    await click([...side.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Ask")));
-    const box = side.querySelector<HTMLTextAreaElement>("textarea")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "why is it stuck?");
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
-    await settle();
+  // A lost answer or a 502 may have landed: the question stays in the composer, said to be unconfirmed, with no Retry.
+  it.each([
+    ["whose answer was lost", lost],
+    ["when the gateway fails after it may have landed", () => answer({ code: "http_error", why: "the board answered 502" }, 502)],
+  ])("keeps a side chat question %s in the composer, saying it could not be confirmed, with no Retry", async (_name, onAside) => {
+    await ask(onAside);
     expect(document.querySelector(".side-chat .msg.owner.pending")).toBeNull();
     expect(document.querySelector<HTMLTextAreaElement>(".side-chat textarea")!.value).toBe("why is it stuck?");
-    expect(document.querySelector(".side-chat")?.textContent).toContain("Couldn't confirm");
-    expect([...document.querySelectorAll<HTMLButtonElement>(".side-chat button")].some((b) => b.textContent === "Retry")).toBe(false);
-  });
-
-  it("doesn't offer Retry when the gateway fails after the question may have landed", async () => {
-    await mount("task", (path, method) => {
-      if (method === "GET" && path === `/api/tasks/${uuid(1)}`) return answer(issue({ chat: null, asideOf: null, aside: null }));
-      if (method === "POST" && path === `/api/tasks/${uuid(1)}/aside`) return answer({ code: "http_error", why: "the board answered 502" }, 502);
-      return undefined;
-    });
-    const side = document.querySelector(".side-chat")!;
-    await click([...side.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Ask")));
-    const box = side.querySelector<HTMLTextAreaElement>("textarea")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "why is it stuck?");
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
-    await settle();
-    expect(document.querySelector(".side-chat .msg.owner.pending")).toBeNull();
-    expect(document.querySelector<HTMLTextAreaElement>(".side-chat textarea")!.value).toBe("why is it stuck?");
-    expect(document.querySelector(".side-chat")?.textContent).toContain("Couldn't confirm");
-    expect([...document.querySelectorAll<HTMLButtonElement>(".side-chat button")].some((b) => b.textContent === "Retry")).toBe(false);
+    expect(side().textContent).toContain("Couldn't confirm");
+    expect(noRetry()).toBe(false);
   });
 
   it("clears a side chat question Retry sent when the page still can't show the aside", async () => {
-    const chat = uuid(50);
     let calls = 0;
-    await mount("task", (path, method) => {
-      if (method === "GET" && path === `/api/tasks/${uuid(1)}`) return answer(issue({ chat: null, asideOf: null, aside: null }));
-      if (method === "POST" && path === `/api/tasks/${uuid(1)}/aside`) return ++calls === 1 ? answer({ code: "refused", why: "not right now" }, 409) : answer({ task: chat, identifier: "WOR-50", comment: "q1" });
-      return undefined;
-    });
-    const side = document.querySelector(".side-chat")!;
-    await click([...side.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Ask")));
-    const box = side.querySelector<HTMLTextAreaElement>("textarea")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "why is it stuck?");
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
-    await settle();
-    await click([...document.querySelectorAll<HTMLButtonElement>(".side-chat .msg.owner.pending.failed button")].find((b) => b.textContent === "Retry"));
+    await ask(() => (++calls === 1 ? refused() : answer({ task: chatId, identifier: "WOR-50", comment: "q1" })));
+    await retry();
     await settle();
     // Retry sent the question, but the refresh still shows no aside: the composer drops the accepted words so a second send
     // can't post them twice.
     expect(document.querySelector(".side-chat .msg.owner.pending")).toBeNull();
     expect(document.querySelector<HTMLTextAreaElement>(".side-chat textarea")!.value).toBe("");
-    expect(document.querySelector(".side-chat")?.textContent).toContain("Your question was sent.");
+    expect(side().textContent).toContain("Your question was sent.");
     expect(localStorage.getItem(`draft:aside:${uuid(1)}`)).toBeNull();
   });
 
   it("keeps a retried side chat question when its answer is lost, beside the newer draft", async () => {
     let calls = 0;
-    await mount("task", (path, method) => {
-      if (method === "GET" && path === `/api/tasks/${uuid(1)}`) return answer(issue({ chat: null, asideOf: null, aside: null }));
-      if (method === "POST" && path === `/api/tasks/${uuid(1)}/aside`) return ++calls === 1 ? answer({ code: "refused", why: "not right now" }, 409) : Promise.reject(new TypeError("Failed to fetch"));
-      return undefined;
-    });
-    const side = document.querySelector(".side-chat")!;
-    await click([...side.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Ask")));
-    const box = side.querySelector<HTMLTextAreaElement>("textarea")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "why is it stuck?");
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
-    await settle();
+    const { box } = await ask(() => (++calls === 1 ? refused() : lost()));
     // The owner writes a different question before Retry: the refused one then has no other copy.
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "what changed?");
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await click([...document.querySelectorAll<HTMLButtonElement>(".side-chat .msg.owner.pending.failed button")].find((b) => b.textContent === "Retry"));
+    await typeInto(box, "what changed?");
+    await retry();
     await settle();
     const pending = document.querySelector(".side-chat .msg.owner.pending.unconfirmed")!;
     expect(pending.textContent).toContain("why is it stuck?");
     expect(pending.textContent).toContain("Couldn't confirm");
     expect([...pending.querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent === "Retry")).toBe(false);
-    expect(document.querySelector(".side-chat")?.textContent).toContain("Couldn't confirm");
+    expect(side().textContent).toContain("Couldn't confirm");
     expect(document.querySelector<HTMLTextAreaElement>(".side-chat textarea")!.value).toBe("what changed?");
   });
 
@@ -724,10 +591,7 @@ describe("New task", () => {
   const open = async (el: Element, title: string) => {
     await click(el.querySelector('button[aria-label="New task"]'));
     const input = document.querySelector<HTMLInputElement>(".new-title")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, title);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(input, title);
     return input;
   };
   const create = () => [...document.querySelectorAll<HTMLButtonElement>("dialog button")].find((b) => b.textContent?.startsWith("Create"))!;

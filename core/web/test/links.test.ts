@@ -1,13 +1,11 @@
 // Every address the board's own text links to (a `#/…` literal in web/src) opens a page: a link to a page the port never
 // built (or moved) falls to Home silently, which is how a dropped page goes unnoticed. [R:code.seam-tests]
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { Glob } from "bun";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRoute } from "../src/App";
-import { unmountApp } from "./app-fixture";
 
-afterEach(unmountApp);
 
 // A `#/` literal opening a string; a ${…} template expression inside counts as one piece.
 const LINK = /["'`]#\/((?:\$\{[^}]*\}|[^"'`\s<>)\\])*)/g;

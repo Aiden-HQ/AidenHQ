@@ -1,24 +1,16 @@
 // The invitation page (#/invite/<code>, no session): name and password create the account, then the sign-in page's authenticator
 // step follows with the address and password just chosen; the kernel's refusals are said as they are.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { Invite, inviteEmail } from "../src/Invite";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
+import { stubGlobal } from "./stubs";
+import { mountNode, typeInto } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-});
 const code = (claim: unknown) => `ahqi_${Buffer.from(JSON.stringify(claim)).toString("base64url")}.mac`;
 const wait = () => act(async () => void (await new Promise((r) => setTimeout(r, 25))));
 const set = async (el: HTMLElement, label: string, v: string) => {
   const input = [...el.querySelectorAll<HTMLElement>("label")].find((l) => l.textContent?.startsWith(label))!.querySelector("input")!;
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v); input.dispatchEvent(new Event("input", { bubbles: true })); });
+  await typeInto(input, v);
 };
 async function open(c: string, answers: Record<string, [number, unknown]>) {
   const sent: { path: string; body: any }[] = [];
@@ -27,10 +19,7 @@ async function open(c: string, answers: Record<string, [number, unknown]>) {
     const [status, body] = answers[path] ?? (path === "/api/sign-in" ? [200, { login: "password", issuer: null }] : [404, { code: "nope", why: path }]);
     return { ok: status < 400, status, text: async () => JSON.stringify(body) };
   }));
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement(Invite, { code: c })));
+  const el = await mountNode(createElement(Invite, { code: c }));
   await wait();
   return { el, sent };
 }
@@ -74,11 +63,8 @@ describe("password reset page", () => {
       const [status, body] = first ? ((first = false), [422, { code: "invalid_invite", why: "this link is wrong, used or has expired: ask for a new one" }]) : [200, { ok: true }];
       return { ok: status < 400, status, text: async () => JSON.stringify(body) };
     }));
-    const el = document.createElement("div");
-    document.body.append(el);
-    root = createRoot(el);
     const { PasswordReset } = await import("../src/PasswordReset");
-    await act(async () => root!.render(createElement(PasswordReset, { code: c })));
+    const el = await mountNode(createElement(PasswordReset, { code: c }));
     expect(el.textContent).toContain("kim@example.com");
     await set(el, "New password", "a long enough password");
     await submit(el);

@@ -1,44 +1,24 @@
 // Agents › Decisions (web/src/Decisions.tsx): a write the AI reviewer passed stays visible, an escalated one waits on the owner
 // (not in "Being reviewed"), and the list asks the kernel for as many writes as it serves.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { DecisionsView, groupsIn, groupTries } from "../src/Decisions";
 import type { DecisionRow } from "../src/kernel-ops";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
+import { stubGlobal } from "./stubs";
+import { fakeEvents, mountNode } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-class FakeEventSource {
-  static readonly CLOSED = 2;
-  readyState = 0;
-  onerror: (() => void) | null = null;
-  addEventListener() {}
-  close() {}
-}
 const base: DecisionRow = { id: "11111111-1111-4111-8111-111111111111", decision: null, task: null, agent: { key: "aiden", name: "Aiden" }, connection: "gmail", tool: "send", state: "delivered", decidedBy: "code", via: null, reason: null, outcome: "Delivered", createdAt: "2026-12-07T08:00:00Z" };
 const row = (id: string, over: Partial<DecisionRow>): DecisionRow => ({ ...base, id: `${id.repeat(8)}-1111-4111-8111-111111111111`, ...over });
 const decision = (state: "pending" | "approved") => ({ id: "22222222-2222-4222-8222-222222222222", state, digest: "d", expiresAt: "2026-12-08T08:00:00Z", stale: false });
 
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-});
-
 async function mount(rows: DecisionRow[]) {
   const paths: string[] = [];
-  stubGlobal("EventSource", FakeEventSource);
+  fakeEvents();
   stubGlobal("fetch", vi.fn(async (path: string) => {
     paths.push(path);
     return { ok: true, status: 200, text: async () => JSON.stringify({ rows }) };
   }));
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement(DecisionsView, { onSignIn: () => {} })));
+  const el = await mountNode(createElement(DecisionsView, { onSignIn: () => {} }));
   await act(async () => void (await new Promise((r) => setTimeout(r, 25))));
   return { el, paths };
 }

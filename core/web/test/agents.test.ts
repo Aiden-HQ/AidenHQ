@@ -1,30 +1,14 @@
 // The Agents door's people pages on the kernel's Board API: Teammates (Rename and Pause live, with Undo), All agents (Pause every
 // agent in one save, Resync on a subscription that fell behind) and Hire (add what is listed, then connect).
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { clearCache } from "../src/cache";
 import { CrewView } from "../src/Agents";
 import { Hire } from "../src/Hire";
 import { TeamView } from "../src/Team";
 import { TeammateView } from "../src/Teammate";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
+import { button, fakeEvents, mountNode, type Sent, settle, stubKernel, typeInto, unmount } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  clearCache();
-  unstubAllGlobals();
-});
-
-type Sent = { path: string; method: string; body: any };
-const settle = async (n = 8) => {
-  for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 5))));
-};
 const agent = (key: string, name: string, over: Record<string, unknown> = {}) => ({
   id: `id-${key}`, key, name, model: "openai/gpt-luna-latest", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 2, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: false, module: null, own: true, title: "", description: "", now: [], lastTask: null, ...over,
 });
@@ -36,28 +20,12 @@ const page = (a: ReturnType<typeof agent>, revs: Record<string, number> = {}) =>
   settings: ["name", "models", "enabled", "handbook", "rules", "max_parallel"].map((field) => ({ subject: { kind: "agent", agent: a.id, field }, key: `agent:${a.id}:${field}`, value: field === "enabled" ? a.state !== "paused" : a.name, rev: revs[field] ?? 0, overridden: false, active: true })),
 });
 
-function kernel(route: (path: string, method: string, body: any) => unknown): Sent[] {
-  const sent: Sent[] = [];
-  stubGlobal("EventSource", class { addEventListener() {} close() {} });
-  stubGlobal("fetch", vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
-    const method = init?.method ?? "GET";
-    const body = init?.body ? JSON.parse(init.body) : undefined;
-    sent.push({ path, method, body });
-    const r = route(path, method, body);
-    const status = r === undefined ? 404 : 200;
-    return { ok: status < 400, status, text: async () => JSON.stringify(r === undefined ? { code: "not_found", why: `unexpected ${method} ${path}` } : r) };
-  }));
-  return sent;
-}
 async function mount(node: ReturnType<typeof createElement>) {
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(node));
+  fakeEvents();
+  const el = await mountNode(node);
   await settle();
   return el;
 }
-const button = (el: Element, word: string, nth = 0) => [...el.querySelectorAll("button")].filter((b) => b.textContent === word)[nth] as HTMLButtonElement;
 const posts = (sent: Sent[], path: string) => sent.filter((s) => s.path === path && s.method === "POST");
 
 describe("Teammates", () => {
@@ -67,7 +35,7 @@ describe("Teammates", () => {
     (p === "/api/agents" ? { roster, attention: none } : p === "/api/home" ? home : p.startsWith("/api/agents/") ? page(roster.find((a) => `/api/agents/${a.key}` === p) ?? roster[0]!, { name: 7, enabled: 2 }) : undefined);
 
   it("lists the agents you can talk to, with Hire a teammate as the one primary action", async () => {
-    kernel(base());
+    stubKernel(base());
     const el = await mount(createElement(TeamView, { onSignIn: () => {} }));
     expect(el.textContent).toContain("Aiden");
     expect(el.textContent).toContain("Rhea");
@@ -79,7 +47,7 @@ describe("Teammates", () => {
   });
 
   it("keeps hidden staff out of the team even when they have a chat, and shows each teammate as Name · job", async () => {
-    kernel(base((p) => (p === "/api/agents" ? { roster: [...roster, agent("engineer", "Engineer", { hasChat: true })], attention: none } : undefined)));
+    stubKernel(base((p) => (p === "/api/agents" ? { roster: [...roster, agent("engineer", "Engineer", { hasChat: true })], attention: none } : undefined)));
     const el = await mount(createElement(TeamView, { onSignIn: () => {} }));
     expect(el.textContent).toContain("Aiden · Chief of staff");
     expect(el.textContent).not.toContain("Engineer ·");
@@ -87,16 +55,13 @@ describe("Teammates", () => {
   });
 
   it("renames at once as an agent subject on the revision its page showed, with Undo", async () => {
-    const sent = kernel(base((p, m) => (p === "/api/settings" && m === "POST" ? { revision: "rev-1", rev: {} } : p === "/api/settings/undo" ? { revision: "rev-2", rev: {} } : undefined)));
+    const sent = stubKernel(base((p, m) => (p === "/api/settings" && m === "POST" ? { revision: "rev-1", rev: {} } : p === "/api/settings/undo" ? { revision: "rev-2", rev: {} } : undefined)));
     const el = await mount(createElement(TeamView, { onSignIn: () => {} }));
     await act(async () => (el.querySelector("[aria-label='Aiden: more']") as HTMLButtonElement).click());
     await act(async () => ([...document.querySelectorAll("[role=menuitem]")].find((b) => b.textContent === "Rename") as HTMLButtonElement).click());
     const input = document.querySelector("dialog input") as HTMLInputElement;
     expect(input.maxLength).toBe(24);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Alfred");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(input, "Alfred");
     await act(async () => button(document.body as unknown as Element, "Rename").click());
     await settle();
     expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-chief-of-staff", field: "name" }, value: "Alfred", base: 7 }]);
@@ -111,7 +76,7 @@ describe("Teammates", () => {
       id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden", status: "open", priority: "none", labels: [], assignee: "id-chief-of-staff", assigneeName: "Aiden", description: "", bucket: null, lane: null, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null,
       comments: [{ id: "c2", body: "Good morning", kind: "comment", author: { kind: "agent", name: "Aiden" }, untrusted: false, createdAt: "2026-12-07T07:01:00Z" }],
     };
-    const sent = kernel(
+    const sent = stubKernel(
       base((p, m) => {
         if (p === "/api/agents/chief-of-staff") return { ...page(roster[0]!), chatTask: "t-chat" };
         if (p === "/api/tasks/t-chat") return thread;
@@ -140,10 +105,7 @@ describe("Teammates", () => {
     expect(el.querySelector<HTMLAnchorElement>("a[href='#/agents/t/chief-of-staff/c/t-old']")).not.toBeNull();
     expect(el.querySelector<HTMLAnchorElement>("a.btn[href='#/agents/t/chief-of-staff/c/new']")?.textContent).toBe("New chat");
     const box = el.querySelector("textarea") as HTMLTextAreaElement;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "What's next?");
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(box, "What's next?");
     await act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
     await settle();
     expect(posts(sent, "/api/tasks/t-chat/comments")[0]!.body).toEqual({ body: "What's next?", request: expect.any(String) });
@@ -153,7 +115,7 @@ describe("Teammates", () => {
 describe("Hire: teammates", () => {
   const mate = (over: Record<string, unknown> = {}) => ({ ref: "sales:closer", key: "closer", name: "Cleo", job: "Closes deals", sample: "I follow up on every open deal.", module: "sales", onTeam: true, connections: [], face: null, staff: [], ...over });
   it("shows each teammate's name and job; Start sets one on the team up and Connect goes to Connections", async () => {
-    const sent = kernel((p, m) => {
+    const sent = stubKernel((p, m) => {
       if (p === "/api/modules") return { modules: [], library: [], problems: [] };
       if (p === "/api/teammates") return { rows: [mate(), mate({ ref: "sales:scout", key: "scout", name: "Sam", job: "Finds leads", connections: ["hubspot"] })], first: null };
       if (p === "/api/teammates/sales%3Acloser/start" && m === "POST") return { resumed: 2 };
@@ -169,7 +131,7 @@ describe("Hire: teammates", () => {
   });
 
   it("describes a teammate in one sentence: the Agent Architect is asked, and the hire opens in its Studio", async () => {
-    const sent = kernel((p, m) => {
+    const sent = stubKernel((p, m) => {
       if (p === "/api/modules") return { modules: [], library: [], problems: [] };
       if (p === "/api/teammates") return { rows: [], first: null };
       if (p === "/api/agents") return { roster: [agent("architect", "Agent Architect")], attention: none };
@@ -181,10 +143,7 @@ describe("Hire: teammates", () => {
     expect(el.textContent).toContain("Describe the job in one sentence");
     const box = el.querySelector<HTMLInputElement>("#hire-describe")!;
     expect(button(el, "Hire").disabled).toBe(true);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "Chase open deals");
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(box, "Chase open deals");
     await act(async () => button(el, "Hire").click());
     await settle();
     expect(posts(sent, "/api/chats")[0]!.body).toEqual({ agent: "architect", text: "New teammate: Chase open deals", request: expect.any(String) });
@@ -192,7 +151,7 @@ describe("Hire: teammates", () => {
   });
 
   it("?install=<module> opens that module's teammate pane, with its connection to set up and the owner's one action", async () => {
-    kernel((p) => {
+    stubKernel((p) => {
       if (p === "/api/modules") return { modules: [{ name: "sales", title: "Sales", description: "d", tier: "official", on: false, running: false, why: null, source: null, rev: 1, requires: ["crm"], neededBy: [], advisories: [], newer: null }], library: [], problems: [] };
       if (p === "/api/teammates") return { rows: [mate({ onTeam: false, connections: [] })], first: null };
       if (p === "/api/session") return { user: "u", name: "Mudit", role: "owner", ready: true, login: "password", build: "" };
@@ -208,7 +167,7 @@ describe("Hire: teammates", () => {
 
   it("filters the marketplace listings by the marketplace they come from", async () => {
     const listing = (marketplace: string, name: string) => ({ name, marketplace, title: name, description: "", sha: "a".repeat(40), from: { url: "https://x", path: name }, consent: { lines: [], needs: [], settings: [], sample: "", recipe: false } });
-    kernel((p) => (p === "/api/modules" ? { modules: [], library: [listing("acme", "alpha"), listing("zed", "beta")], problems: [] } : p === "/api/teammates" ? { rows: [], first: null } : undefined));
+    stubKernel((p) => (p === "/api/modules" ? { modules: [], library: [listing("acme", "alpha"), listing("zed", "beta")], problems: [] } : p === "/api/teammates" ? { rows: [], first: null } : undefined));
     const el = await mount(createElement(Hire, { onSignIn: () => {} }));
     expect(el.textContent).toContain("alpha");
     expect(el.textContent).toContain("beta");
@@ -218,7 +177,7 @@ describe("Hire: teammates", () => {
   });
 
   it("says where to turn on the agent builder when it is not on the roster", async () => {
-    kernel((p) => (p === "/api/modules" ? { modules: [], library: [], problems: [] } : p === "/api/teammates" ? { rows: [], first: null } : p === "/api/agents" ? { roster: [], attention: none } : undefined));
+    stubKernel((p) => (p === "/api/modules" ? { modules: [], library: [], problems: [] } : p === "/api/teammates" ? { rows: [], first: null } : p === "/api/agents" ? { roster: [], attention: none } : undefined));
     const el = await mount(createElement(Hire, { onSignIn: () => {} }));
     expect(el.querySelector(".hire-bar-note a")?.getAttribute("href")).toBe("#/agents/modules");
     expect(button(el, "Hire").disabled).toBe(true);
@@ -227,7 +186,7 @@ describe("Hire: teammates", () => {
 
 describe("All agents", () => {
   it("splits the platform's agents from yours, links what an agent is on and has last done, and offers New agent", async () => {
-    kernel((p) => {
+    stubKernel((p) => {
       if (p === "/api/agents") {
         return {
           roster: [
@@ -250,15 +209,13 @@ describe("All agents", () => {
 
   it("says nothing needs the owner only when Home showed every Needs-you row", async () => {
     const roster = { roster: [agent("mine", "Mira", { title: "Keeps my notes" })], attention: none };
-    const withNeeds = (total: number) => kernel((p) => (p === "/api/agents" ? roster : p === "/api/home" ? { ...home, needs: { total, rows: [] } } : undefined));
+    const withNeeds = (total: number) => stubKernel((p) => (p === "/api/agents" ? roster : p === "/api/home" ? { ...home, needs: { total, rows: [] } } : undefined));
     withNeeds(0);
     let el = await mount(createElement(CrewView, { onSignIn: () => {} }));
     await act(async () => (el.querySelector(".fleet button, .fleet [role=button]") as HTMLElement | null)?.click());
     const open = () => el.textContent!.includes("Nothing needs you.");
     const full = open();
-    act(() => root?.unmount());
-    root = undefined;
-    document.body.innerHTML = "";
+    unmount();
     clearCache();
     withNeeds(12);
     el = await mount(createElement(CrewView, { onSignIn: () => {} }));
