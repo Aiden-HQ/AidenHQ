@@ -102,3 +102,5 @@ Replies in the thread are read with the Slack read tools, using the post's `ts`.
   improvement proposals.
 - Early on, glance at what it did. A new install starts at full autonomy (the AI reviewer decides destructive writes); lower the
   `autonomy` setting if you want more cards of your own. A send as you is always a reviewed, signed write.
+
+See `conventions-core-modules.md` for how the modules behind these behaviours are structured.
