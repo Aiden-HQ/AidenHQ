@@ -1,13 +1,13 @@
-# Fast updates: near-zero downtime on a self-hosted install
+# Fast updates: less downtime on a self-hosted install
 
-How a core update (a release, or a dev build through `aidenhq-updater update --build <sha>`) replaces the running kernel with
-the Board and the agents barely noticing. It applies to every Docker Compose install, in every exposure mode, with or without
-a launcher. The updater's phase machine is `core/src/updater/run.ts` and `decide.ts`. The host steps are in
+This is how a core update replaces the running kernel with the shortest possible break for the Board and the agents. A core
+update is a release, or a dev build (`aidenhq-updater update --build <sha>`, which the dev-deploy lane proposes). It applies
+to every Docker Compose install, in every exposure mode, with or without a launcher. The updater's phase machine is `core/src/updater/run.ts` and `decide.ts`. The host steps are in
 `core/src/updater/host.ts`.
 
 Out of scope: the `migrated`-phase resume (`resumeAction`'s `migrated` case stays as it is) and the distro's graduation
-harness. The Kubernetes host (`core/src/kube/host.ts`) keeps its stop-then-start steps behind the same `Host` interface, and
-its own rollout is a later lane.
+harness. The Kubernetes host (`core/src/kube/host.ts`) implements the same `Host` interface. Each step below either applies
+to it as written or is marked Compose-only.
 
 ## What an update costs today (EX44, 2026-12-10/11)
 
@@ -62,147 +62,117 @@ since #4247 landed, and the other 3 take 10-15 s. It logs nothing while it drain
 source passes. The first thing `close()` does is close the listener, so the Board is dark for the whole drain. This is why
 no-dump updates went from 32 s to 40 s after #4247: the drain now actually runs, where before it was killed at 10 s.
 
-**Room for two kernels.** One kernel uses 0.9 GB RSS. The held boot is about 14 s.
+**Failures.** No update in this window failed or rolled back (`alerts.json` has no `update:failed*` entry).
+
+**What the dump reads.** The largest table is 0.9 GB (`mod_security.findings`), and the next seven are 0.4-0.9 GB each. The
+data is spread over many tables, which is the shape a parallel dump speeds up.
 
 ## The design
 
-There are three tiers. Each one ships on its own and is measured on the EX44 before the next starts. The lead can stop
-after any tier.
+The update keeps its one kernel and its order (stop, migrate, start held, open). Every second that can happen while the old
+release still serves moves there, and every second that remains gets shorter. There are four tiers. Each one ships on its
+own and is measured on the EX44 before the next starts, so the lead can stop after any tier.
 
-### Tier 0: name the drain, and make pause stop everything
+### Tier 0: drain while the Board still serves
 
-- The kernel logs each `close()` stage that takes over 1 s, and what the drain timer cut short.
-- `pause()` stops every loop that claims or consumes: work claims, the consumer, the scheduler, source passes, the Slack and
-  other socket listeners, the host-apply poller and the update check. `close()` only waits for what is already running. Today
-  the consumer and scheduler keep running until `close()` reaches them, and the listeners keep consuming until then.
+- After `pulled`, a new `draining` phase asks the kernel to stop taking work (`POST /v1/drain`, the pause the idle-reboot
+  path already uses). The Board keeps answering.
+- The updater then waits until `GET /v1/busy` reads 0 or `DRAIN_MS` (20 s) has passed, and moves on to `stopped`. What
+  still runs at the deadline resumes after its lease expires, as it does today.
+- The phase is persisted. A killed updater resumes forward: it sends the drain again, which is idempotent, and goes on to
+  the stop. A kernel is never left paused with no update to finish. A rollback after the stop starts a fresh kernel, which
+  is not paused.
+- The kernel logs each `close()` stage that takes longer than 1 s. Today it logs nothing during its 20 s. If the stop is
+  still slow after the pre-drain, that log names the stage.
 
-Seconds saved: none by itself, unless the log finds a stage that hangs. It is the precondition for tier 2, where a paused
-old kernel runs beside an open new one and must not consume anything.
+Seconds saved: up to 20 s of Board dark time on every update. On the no-dump run, dark time goes from 42 s to about 22 s.
+Agents stop claiming when the drain starts, so their gap stays about what it is today (drain plus dark).
 
-### Tier 1: dump before the stop, while the old release serves
+Cost: a new phase in `run.ts`/`decide.ts`, and `Host.drain`/`Host.busy` calls (`wire.ts` has both for the reboot). It
+applies to every host. Kubernetes reaches the same endpoints.
 
-- `dumped` moves before the stop. `pg_dump` reads one MVCC snapshot and needs no stopped writers, so the update takes it
-  while the old release still serves.
-- `quiesce` leaves the update path. Module services, Caddy and app boxes are no longer stopped for a dump. `up` recreates
-  only the services whose definition changed, as it does on a no-dump run, and `settle` has no held services to start.
-- **Rollback no longer restores the dump** (a behaviour change). A failure before reopen stops the new release and starts
-  the old one on the database as it is. The dump stays on disk for the owner's `restore-dump`.
-  - Why this is safe: [R:core.migrations-forward] makes every migration expand-only, and the old release keeps reading the
-    old shape. A failed migration is one rolled-back transaction, so nothing changed. A migration that committed only added
-    things the old code ignores.
-  - The alternative, restoring on rollback, would lose every write the old release made after the snapshot (about 30-60 s
-    of live use). It would also need every writer stopped for the restore, which is a full outage just when something has
-    already failed.
-  - The `rollback` and `restored` phases lose their restore step. The `migrated` resume case stays as it is.
-- `dumpDue` keeps its rule (core or official-module migrations). The dump is off the dark path, so its frequency no longer
-  matters for downtime.
-- `migrate` stays where it is in this tier: after the old kernel stops.
+### Tier 1: a shorter dump with fewer services stopped
 
-Seconds saved: on a dump run, dark time goes from 65-87 s down to the no-dump 40-42 s, which is about 35-45 s. Module
-services and apps go from about 95 s down to the time their own recreate takes. The update itself gets no longer: the dump
-moves, it is not added.
+The dump stays where it is: taken with every database writer stopped, so a rollback that restores it loses nothing. An
+online dump was weighed and rejected (see Not taken). Two changes make it cheaper:
 
-Cost: the dump adds Postgres read load while the old release serves (31-45 s on this host). The rollback semantics change
-as described above.
+- **Quiesce stops only what can write the database.** A service is stopped if it can reach the install's Postgres. That
+  is decided from the rendered compose networks (on `internal`), plus the launcher's app boxes. Caddy, cloudflared, the
+  front door, monitoring and module services on their own networks keep running.
+  - Caddy keeps answering, with 502, so the Board can show that it is updating (tier 3) instead of the browser's
+    connection-refused page.
+  - A module service that is not stopped is not restarted in `settle`. That removes the messaging adapter's 10 s kill and
+    the 10-22 s restart tail after `good`.
+  - Compose-only. Kubernetes stops what its own host stops.
+- **Parallel dump and restore.** `pg_dump -Fd -j <min(8, cores)>` writes a directory, compressed per table, and
+  `pg_restore -j` reads it back. Every reader of `pre-upgrade.dump` moves to the directory: `restoreDump`, `backup`,
+  `restore`, `tidySecrets` and the docs. The swap stays atomic: the dump is written to `.partial/`, checked, then renamed.
 
-### Tier 2: the new kernel starts beside the old one, and Caddy switches
+Seconds saved on a dump run: quiesce goes from about 11 s to about 1 s. The dump goes from 31-45 s to an estimated 6-12 s,
+which the lane measures on the EX44 before it merges. Together that is about 30-45 s. Module services and apps are no longer
+down for the whole update.
 
-The kernel becomes one of two compose slots, `kernel-a` and `kernel-b`. At rest only one runs. An update starts the release
-in the free slot, and the switch happens inside Caddy, which every exposure mode already goes through.
+Cost: one change to the dump format, which every reader follows. Rollback semantics do not change.
 
-**Sequence** (`*` marks a new or moved step):
+### Tier 2: a faster restart
 
-1. `verified`, `preflight`, `pulled`. A dev build's images are built in its own step before this, so both kinds of update
-   arrive here with their images present.
-2. `dumped` (tier 1), when it is due.
-3. `migrated`*: `aidenhq migrate` runs while the old kernel serves, with `lock_timeout = 5s`. A lock timeout retries up to 3
-   times, then fails the step. The transaction rolls back, nothing changed, and the old release keeps serving.
-4. `started`*: the free slot starts with this release. The other services whose definition changed (launcher, gate, module
-   services) are recreated, each by itself. The running slot's service block is copied verbatim from the current compose
-   file, so `up` never touches it.
-5. `prepared`: the new slot reports `prepared`, then the held checks run against that slot.
-6. `switching`*: the updater sends SIGTERM to the old slot. It pauses at once (tier 0) and closes its listener, then lets its
-   in-flight steps finish (up to `DRAIN_MS`) in the background. The updater waits only until the old slot's `/ready` stops
-   answering, which takes well under a second.
-7. `reopening`: `open` for the new release, then `/ready` 200 from the new slot. Caddy's health check sees it.
-8. `good`: once the old slot has exited, its container is removed and compose is re-rendered with only the new slot. Then
-   comes the settle as today.
+The remaining dark time is stop, migrate, `up`, the 14 s held boot, and open. Three cuts:
 
-**The switch point is Caddy.**
-- The board sites and the internal `kernel` name proxy to both slots:
-  `reverse_proxy kernel-a:3000 kernel-b:3000 { lb_policy first; health_uri /ready; health_interval 1s; lb_try_duration 30s; lb_try_interval 250ms }`.
-- A held kernel answers 503 on `/ready`, and a stopped one does not answer, so only the open slot is healthy.
-- While no slot is healthy, Caddy holds each request for up to 30 s instead of answering 502. The Caddyfile names both slots
-  the same way every time, so an update never changes it and never restarts Caddy.
-- Callers inside the install (the gate's `GATE_KERNEL_URL`, module services) keep the name `kernel`. Caddy takes `kernel`
-  as a network alias on the internal network and every module network, and serves an internal site on `:3000` that passes
-  headers through unchanged. The kernel never trusts a caller's address (no `requestIP` use), so the extra hop changes no
-  check.
-- The launcher already reaches the kernel through Caddy's loopback site.
+- **No migrator when nothing is due.** When `coreDue` is false, the step checks `installedSchema()` and skips the one-off
+  container. Saves about 1 s.
+- **Boot stages logged, then the biggest one cut.** About 7 s of the boot is per-module schema setup (roles, grants,
+  ledger checks) in `modhost/moddb.ts`, repeated for every module on every start. A module whose files and roles have not
+  changed since the last start skips it, keyed by the sha256 of its migration files and grants, recorded in its ledger. The
+  lane logs every boot stage first and cuts what the log shows.
+- **Polls at 250 ms.** The `prepared` and `ready` waits poll at 250 ms (0.5 s today).
 
-**Two kernels against one database for about 20 s.** The old one is paused: it claims nothing, consumes nothing and serves
-nothing, and only its in-flight steps write, as they do in today's drain. The new one is held until `open`. These are the
-facts to check, each with a test, before this tier merges:
-- The new slot's boot writes only idempotent rows: the `install*Tools` transaction, module schema setup, module migrations,
-  settings seeds and the pgvector update. None of these may break the old kernel.
-- Official-module migrations follow the same expand-only rule as core migrations. Local and third-party modules do not change
-  with a core update.
-- Work claims respect a running step's lease, so the new kernel never claims a step the old one is finishing.
-- The two kernels share no singleton: each slot has its own `/run/kernel` tmpfs and metrics port. They share
-  `<data>/kernel` and the updater socket directory. Every file the kernel writes in `<data>/kernel` is written whole or keyed
-  by process.
-- The old kernel and the new launcher, gate and module services work together for the overlap. The launcher's control API
-  follows the same expand-only rule.
-- Source-key rewrites, the one exception in [R:core.migrations-forward], refuse the old release's writes to that table until
-  the switch. The source passes retry them, which costs one pass's delay and loses no data.
+Seconds saved: an estimated 6-9 s per update.
 
-**Rollback before reopen:** stop and remove the new slot. The old one never stopped. **After reopen:** forward only, as
-today.
+### Tier 3: the Board says it is updating
 
-**Where else it holds:**
-- All four exposure modes, cloudflared and the front door: all of them reach the kernel through the board Caddy.
-- An install with no launcher: nothing in the sequence needs one.
-- A release that changes Caddy's or Postgres's image still restarts that container once. Caddy takes about 2 s (grace
-  period). Postgres takes a checkpoint and a restart, and is rare.
-- Hosts with little RAM run a second 0.9 GB kernel for about 20 s.
+- `core/web/src/kernel.ts` throws on a 502, a 503 or a dropped connection, and the query cache does not retry. The proposal:
+  - Those three results show one quiet line, "Updating AidenHQ, back in a moment", where the page would show an error.
+  - Reads (GET) are retried every 2 s for up to 90 s.
+  - Writes are never retried automatically. A write that failed this way says so and leaves the draft in place.
+- The event stream reconnects as it does today.
+- After tier 1, Caddy stays up in every update, so the line shows for every update and for a Postgres or Caddy restart.
 
-Seconds saved: about 40 s of Board dark time becomes about 1-3 s (`open`, plus one health interval), and Caddy holds requests
-through it instead of failing them. The drain (up to 20 s), migrate, `up` and the 14 s boot all happen while the old release
-serves.
+Seconds saved: none. Board errors during the window become a calm, self-clearing state.
 
-Cost: this is the largest change. Compose rendering of two slots touches `compose.ts`, `caddy.ts`, `host.ts` (every
-`compose … kernel` call, the module network joins, the held-apps file), `run.ts`/`decide.ts` (a `switching` phase), and
-monitoring labels that name `aidenhq-kernel-1`.
+## Not taken
 
-### The Board while updating
+- **The new kernel started beside the old one, with Caddy switching between two slots.** This is the only way to near-zero,
+  and it is not safe on today's code:
+  - The held boot writes live state while the old kernel serves. It writes registry grants and tools, review policy and
+    subscription deletions (`modhost/registry.ts`, `runtime/routing.ts`), and runs official-module migrations, which commit
+    per file and can `DROP TABLE`. Removing a failed candidate cannot undo those writes.
+  - A safe handover needs persisted slot ownership, activation by generation rather than by release, and a candidate that
+    stays held on a same-release repair.
+  - Caddy's internal listener would also collide with port 3000, which an install may publish.
 
-- With tier 2, Caddy's `lb_try_duration` holds requests, so a click during the switch is slow, not failed. Event streams
-  drop and the browser reopens them.
-- `core/web/src/kernel.ts` reads a 502, a 503 or a dropped connection as a restart already. It shows one quiet line, "Updating
-  AidenHQ, back in a moment", and retries reads every second for up to 60 s before it shows an error. This also covers
-  tiers 0-1 and a Caddy or Postgres restart.
-
-### Not taken
-
-- **`pg_dump -Fd -j8`** would make the dump about 4x faster, but it changes every reader of `pre-upgrade.dump`. Once the dump
-  is off the dark path, the speed no longer matters.
-- **Shortening `DRAIN_MS`** would give in-flight steps less time, and a killed step only resumes when its lease expires.
-  Tier 2 takes the drain off the dark path instead.
-- **Dumping only when core migrations are due** would leave official-module migrations without a safety net. Taking the
-  dump online makes it cheap enough to keep.
-- **Reloading Caddy for the switch** can't be done, because admin is off. Health-checked upstreams need no reload.
+  It becomes worth designing only if the 15-25 s left after these tiers is still too much. Its precondition is a held boot
+  that writes nothing until `open`.
+- **An online dump** (taken before the stop while the old release serves, with rollback no longer restoring):
+  - A restore would erase writes acknowledged after the snapshot.
+  - Starting the old release again without a restore can fail. A release may contract a column, the source-key rewrite
+    refuses old writes, updates can skip releases, and module migrations commit per file.
+- **Shortening `DRAIN_MS`.** That gives in-flight steps less time. Tier 0 takes the drain off the Board's path instead.
+- **Dumping only for core migrations.** Official-module migrations can drop tables. The dump keeps covering them.
 
 ## Expected downtime
 
-| | today | after tier 1 | after tier 2 |
-| --- | --- | --- | --- |
-| Board, dump run | 65-87 s down (502, then connection refused) | ~41 s | ~1-3 s of held requests, no error page |
-| Board, no-dump run | 40-42 s | ~41 s | ~1-3 s held |
-| Agents (no claims) | 41-74 s; steps longer than 20 s are killed | ~41 s | ~1-3 s; in-flight steps finish |
-| Module services, apps | ~95 s on a dump run | their own recreate (1-10 s) when changed | the same |
+Estimates use the EX44's measured phases. Each tier's lane replaces its estimate with a measured update.
+
+| | today | tier 0 | + tier 1 | + tier 2 |
+| --- | --- | --- | --- | --- |
+| Board dark, no-dump run | 40-42 s | ~22 s | ~22 s | ~14 s |
+| Board dark, dump run | 65-87 s | ~50-65 s | ~22-30 s | ~15-22 s |
+| What the Board shows | error, or connection refused during a dump | the same | 502, so "Updating…" after tier 3 | the same |
+| Agents claiming nothing | 41-74 s | drain (≤20 s) + dark | the same | the same |
+| Module services and apps, dump run | ~95 s | the same | only what is recreated | the same |
 
 ## Measuring
 
-Each tier ships, the EX44 takes a release, and the "board was down N s" alert plus `last_run` (from the dev-deploy lane) give
-the number. Tier 2 also adds `switching` to the phase timings, and its dark time is measured from the old slot's SIGTERM to
-the new slot's `/ready`.
+Each tier lands, then the EX44 takes a release. The number comes from the "board was down N s" alert, from `last_run`
+(dev-deploy lane), and for tier 1 from the dump's own log line. The alert measures `stopped` to `good`. Tier 0 adds
+`draining` before it. Tier 3 is checked by loading the Board during an update.
