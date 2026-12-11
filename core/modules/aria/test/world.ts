@@ -1,15 +1,11 @@
 // Loads the real Aria module beside stand-ins for the modules it names (google, board and the chief of staff), whose own
 // ports land in their phases: each stand-in declares only what Aria's manifest reaches. Settings read the loaded modules'
 // declarations through the runtime's registry port.
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { z } from "zod";
 import type { ReviewHook } from "../../../src/writes/index.ts";
-import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { CHIEF_OF_STAFF, moduleWorld, type Stub } from "../../../test/module-world.ts";
 import { boardPart } from "../../../src/board/index.ts";
-
-const here = new URL("..", import.meta.url).pathname;
 
 const READS = ["calendar_list_events", "calendar_search_events", "calendar_get_event", "calendar_find_occurrence", "calendar_find_times", "calendar_free_busy", "calendar_check_times", "drive_list_recent_files", "drive_list_meeting_documents", "drive_search_files", "drive_read_file", "gmail_search", "gmail_read_thread", "docs_read"];
 const WRITES = ["gmail_draft", "gmail_send", "calendar_create_event", "calendar_update_event", "calendar_delete_event", "calendar_respond"];
@@ -26,7 +22,7 @@ export default { tools: { google_workspace: {
   ${WRITES.filter((t) => t !== "calendar_create_event" && t !== "gmail_send").map((t) => `${t}: (a) => ({ ok: a }),`).join(" ")}
 } } };`;
 
-const STUBS: Record<string, { manifest: string; skills?: string[]; main?: string; agent?: string }> = {
+const STUBS: Record<string, Stub> = {
   google: {
     manifest: `connections:
   google_workspace:
@@ -44,32 +40,11 @@ worker: { entry: src/main.ts }`,
     skills: ["calendar-changes", "gmail-writes"],
   },
   board: { manifest: "" },
-  "chief-of-staff": { manifest: `agents:\n  chief-of-staff: { name: Aiden }`, agent: "chief-of-staff" },
+  "chief-of-staff": CHIEF_OF_STAFF,
 };
 
-function root(): string {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-aria-"));
-  cpSync(here, join(dir, "aria"), { recursive: true, filter: (p) => !p.includes("/test") });
-  for (const [name, s] of Object.entries(STUBS)) {
-    mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
-    if (s.main) writeFileSync(join(dir, name, "src", "main.ts"), s.main);
-    if (s.agent) {
-      mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
-      writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
-    }
-    for (const skill of s.skills ?? []) {
-      mkdirSync(join(dir, name, "skills", skill), { recursive: true });
-      writeFileSync(join(dir, name, "skills", skill, "SKILL.md"), `---\nname: ${skill}\ndescription: A stand-in skill.\n---\nStand-in.\n`);
-    }
-  }
-  return dir;
-}
-
 export async function ariaWorld(o: { review?: ReviewHook; board?: boolean } = {}): Promise<HostWorld> {
-  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 30_000, ...(o.board ? { parts: { board: boardPart }, withBoard: { listen: { port: 0, hostname: "127.0.0.1" } } } : {}), review: o.review ?? (async () => ({ decision: "approve", reason: "test" })) });
-  const refused = h.host.registry.refused;
-  if (refused.size || !h.host.registry.modules.has("aria")) throw new Error(`aria did not load: ${JSON.stringify([...refused])}`);
+  const h = await moduleWorld({ module: "aria", stubs: STUBS, livenessMs: 30_000, ...(o.board ? { parts: { board: boardPart }, withBoard: { listen: { port: 0, hostname: "127.0.0.1" } } } : {}), review: o.review ?? (async () => ({ decision: "approve", reason: "test" })) });
   // Phase 5 registers the page namespace with its frame route; the page is called the way it will call it.
   if (!o.board) h.host.registerOpNamespace("page", z.string().min(1));
   return h;

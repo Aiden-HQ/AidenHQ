@@ -1,17 +1,13 @@
 // Loads the real code-review module beside stand-ins for the modules it names, the owner's saved `code_review` setting, and a github stand-in whose `github_pr_files` answers from a file the test writes.
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { z } from "zod";
 import { bindCheckFns, codePart } from "../../../src/code/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
-import { drainModule, holdModule, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { drainModule, holdModule, type HostWorld } from "../../../test/modhost-world.ts";
+import { CHIEF_OF_STAFF, moduleWorld, saveSetting, type Stub } from "../../../test/module-world.ts";
 import { append } from "../../../src/events/index.ts";
 
-const here = new URL("..", import.meta.url).pathname;
-
-const STUBS: Record<string, { manifest: string; main?: string; skills?: string[]; agent?: string }> = {
-  "chief-of-staff": { manifest: "agents:\n  chief-of-staff: { name: Aiden }", agent: "chief-of-staff" },
+const STUBS: Record<string, Stub> = {
+  "chief-of-staff": CHIEF_OF_STAFF,
   tasks: { manifest: "", skills: ["delegate-work"] },
   apps: { manifest: "connections:\n  apps:\n    transport: { kind: worker }\n    tools: { read: [app_view] }\nworker: { entry: src/main.ts }" },
   github: {
@@ -26,7 +22,9 @@ connections:
     transport: { kind: worker }
     tools:
       read: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, pr_facts, setup_pending, pr_review_runs]
-      write: [github_pr_review, github_pr_line_comment, github_issue_comment, github_commit_status, pr_setup, github_pr_thread_resolve]
+      write: [github_commit_status]
+      destructive: [github_pr_review, github_pr_line_comment, github_issue_comment, pr_setup, github_pr_thread_resolve]
+      review: { github_pr_review: none, github_pr_line_comment: none, github_issue_comment: none, pr_setup: none, github_pr_thread_resolve: none }
     sends:
       github_pr_review: { none: "a stand-in with no effect" }
       github_pr_line_comment: { none: "a stand-in with no effect" }
@@ -84,6 +82,7 @@ export default { tools: { github: {
     return f.pending;
   }
 } } };`,
+    migration: "create table answers (f jsonb not null);\n-- Each GitHub read the module made, so a test can see the event path makes none.\ncreate table reads (tool text not null);\n",
   },
 };
 
@@ -106,42 +105,16 @@ export async function resetReviewWorld(h: ReviewWorld, settings: Record<string, 
   await h.core.store.pool.query("update core.module_ticks set next_at = 'infinity' where module = 'code-review'");
   await h.db.owner.pool.query("insert into mod_github.answers (f) values ($1)", [JSON.stringify({ files, pr, pending, threads })]);
   // The owner's save is the real settings path: the module reads its setting through `settings.read`.
-  const current = (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0];
-  const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: settings.code_review ?? { repos: [] }, base: current?.rev ?? 0 }], "board");
-  if ("code" in saved) throw new Error(`could not save code_review: ${saved.code}`);
-  if (typeof settings.github_fleet_org === "string") {
-    const fleet = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "github_fleet_org" }, value: settings.github_fleet_org, base: 0 }], "board");
-    if ("code" in fleet) throw new Error(`could not save github_fleet_org: ${fleet.code}`);
-  }
+  await saveSetting(h, "code_review", settings.code_review ?? { repos: [] });
+  if (typeof settings.github_fleet_org === "string") await saveSetting(h, "github_fleet_org", settings.github_fleet_org);
   // The saves' `settings.changed` is delivered now, while the journey has no PR: a later `drain` must not mark its PRs due with it.
   await drain(h);
 }
 
 export async function bootReviewWorld(): Promise<ReviewWorld> {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-code-review-"));
-  cpSync(here, join(dir, "code-review"), { recursive: true, filter: (p) => !p.includes("/test") });
-  for (const [name, s] of Object.entries(STUBS)) {
-    mkdirSync(join(dir, name, "src"), { recursive: true });
-    if (name === "github") {
-      mkdirSync(join(dir, name, "migrations"), { recursive: true });
-      writeFileSync(join(dir, name, "migrations", "0001_stub.sql"), "create table answers (f jsonb not null);\n-- Each GitHub read the module made, so a test can see the event path makes none.\ncreate table reads (tool text not null);\n");
-    }
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
-    writeFileSync(join(dir, name, "src", "main.ts"), (s.main ?? "export default { tools: {} };\n"));
-    if (s.agent) {
-      mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
-      writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
-    }
-    for (const skill of s.skills ?? []) {
-      mkdirSync(join(dir, name, "skills", skill), { recursive: true });
-      writeFileSync(join(dir, name, "skills", skill, "SKILL.md"), `---\nname: ${skill}\ndescription: A stand-in skill.\n---\nStand-in.\n`);
-    }
-  }
-  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000, parts: { code: codePart } });
+  const h = await moduleWorld({ module: "code-review", stubs: STUBS, livenessMs: 30_000, parts: { code: codePart } });
   // The module's tick heals PRs by itself each minute: a journey delivers it when it means to (`tick`), never at random.
   await h.core.store.pool.query("update core.module_ticks set next_at = 'infinity' where module = 'code-review'");
-  const refused = h.host.registry.refused.get("code-review");
-  if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("code-review")) throw new Error(`code-review did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   // The Board registers `page` with its page routes; this world has no Board.
   h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
   // The kernel's real check host functions and check rows, with no launcher: a test ends a check as the reconciler would (finishCheck).

@@ -1,11 +1,9 @@
 // Loads the real Maintainer beside stand-ins for the modules it names. The github stand-in answers the three trust reads from a
 // table the test sets, so the subscriber's rules are under test, not GitHub's.
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
-
-const here = new URL("..", import.meta.url).pathname;
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { CHIEF_OF_STAFF, moduleWorld } from "../../../test/module-world.ts";
 
 // The stand-in answers by number so a test needs no state: an odd issue number's label event is trusted (13's timeline is too
 // long to read; 15's read fails), an even comment id's author is; issues 100 and up have an open fixing PR (500); PR 1000 + n
@@ -62,26 +60,15 @@ export default {
 
 /** `github`: the github stand-in's source (default GITHUB above); the evals' replay passes one answering from recorded traffic, with the `repos` its `maintainer_repos` setting holds. */
 export async function maintainerWorld(github = GITHUB, repos: unknown[] = REPOS): Promise<HostWorld> {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-maintainer-"));
-  cpSync(here, join(dir, "maintainer"), { recursive: true, filter: (p) => !p.includes("/test") });
-  const stub = (name: string, manifest: string, extra: (d: string) => void = () => undefined) => {
-    mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${manifest}\n`);
-    extra(join(dir, name));
-  };
-  stub("board", "");
-  stub("chief-of-staff", "agents:\n  chief-of-staff: { name: Aiden }", (d) => {
-    mkdirSync(join(d, "agents", "chief-of-staff"), { recursive: true });
-    writeFileSync(join(d, "agents", "chief-of-staff", "AGENTS.md"), "A stand-in agent.\n");
-  });
-  stub("tasks", "", (d) => {
-    mkdirSync(join(d, "skills", "delegate-work"), { recursive: true });
-    writeFileSync(join(d, "skills", "delegate-work", "SKILL.md"), "---\nname: delegate-work\ndescription: A stand-in skill.\n---\nStand-in.\n");
-  });
-  stub("apps", "connections:\n  apps:\n    transport: { kind: worker }\n    tools: { read: [app_status, app_logs, app_view, web_view] }\nworker: { entry: src/main.ts }", (d) => writeFileSync(join(d, "src", "main.ts"), "export default { tools: {} };\n"));
-  stub(
-    "github",
-    `connections:
+  const h = await moduleWorld({
+    module: "maintainer",
+    stubs: {
+      board: { manifest: "" },
+      "chief-of-staff": CHIEF_OF_STAFF,
+      tasks: { manifest: "", skills: ["delegate-work"] },
+      apps: { manifest: "connections:\n  apps:\n    transport: { kind: worker }\n    tools: { read: [app_status, app_logs, app_view, web_view] }\nworker: { entry: src/main.ts }" },
+      github: {
+        manifest: `connections:
   github:
     transport: { kind: worker }
     tools:
@@ -99,10 +86,10 @@ export async function maintainerWorld(github = GITHUB, repos: unknown[] = REPOS)
 worker: { entry: src/main.ts }
 settings:
   maintainer_repos: { title: Repos the Maintainer looks after, type: object, default: { repos: [] }, read_by: [maintainer], writers: [owner] }`,
-    (d) => writeFileSync(join(d, "src", "main.ts"), github),
-  );
-  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 5_000 });
-  if (h.host.registry.refused.size || !h.host.registry.modules.has("maintainer")) throw new Error(`maintainer did not load: ${JSON.stringify([...h.host.registry.refused])}`);
+        main: github,
+      },
+    },
+  });
   const [cur] = await h.core.settings.read(h.ws, [{ kind: "setting", key: "maintainer_repos" }]);
   const saved = await h.core.settings.save(h.ws, { changes: [{ subject: { kind: "setting", key: "maintainer_repos" }, value: { repos }, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "board" });
   if ("kind" in saved) throw new Error(`saving maintainer_repos: ${saved.why}`);

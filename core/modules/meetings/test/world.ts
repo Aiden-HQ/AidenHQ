@@ -1,12 +1,8 @@
 // Loads the real Meetings module beside the real tasks module and stand-ins for the others it names (google and the chief of staff), whose own
 // ports land in their phases. Google's stand-in serves synthetic Meet documents: `doc-1` in two pages, and `doc-rev`,
 // whose text differs from one read to the next.
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
-
-const here = new URL("..", import.meta.url).pathname;
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { CHIEF_OF_STAFF, moduleRoot as root, moduleWorld, type Stub } from "../../../test/module-world.ts";
 
 const TRANSCRIPT = [
   "Launch review transcript.",
@@ -98,7 +94,7 @@ export default { tools: { google_workspace: {
   },
 } } };`;
 
-const STUBS: Record<string, { manifest: string; main?: string; agent?: string; skills?: string[] }> = {
+const STUBS: Record<string, Stub> = {
   google: {
     manifest: `connections:
   google_workspace:
@@ -107,32 +103,11 @@ const STUBS: Record<string, { manifest: string; main?: string; agent?: string; s
 worker: { entry: src/main.ts }`,
     main: GOOGLE_MAIN,
   },
-  "chief-of-staff": { manifest: `agents:\n  chief-of-staff: { name: Aiden }`, agent: "chief-of-staff" },
+  "chief-of-staff": CHIEF_OF_STAFF,
 };
 
-export function moduleRoot(): string {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-meetings-"));
-  cpSync(here, join(dir, "meetings"), { recursive: true, filter: (p) => !p.includes("/test") });
-  cpSync(join(here, "../tasks"), join(dir, "tasks"), { recursive: true });
-  for (const [name, s] of Object.entries(STUBS)) {
-    mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
-    if (s.main) writeFileSync(join(dir, name, "src", "main.ts"), s.main);
-    if (s.agent) {
-      mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
-      writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
-    }
-    for (const skill of s.skills ?? []) {
-      mkdirSync(join(dir, name, "skills", skill), { recursive: true });
-      writeFileSync(join(dir, name, "skills", skill, "SKILL.md"), `---\nname: ${skill}\ndescription: A stand-in skill.\n---\nStand-in.\n`);
-    }
-  }
-  return dir;
-}
+export const moduleRoot = (): string => root({ module: "meetings", stubs: STUBS, real: ["tasks"] });
 
 export async function meetingsWorld(): Promise<HostWorld> {
-  const h = await hostWorld({ dirs: { official: moduleRoot() }, livenessMs: 5_000, review: async () => ({ decision: "approve", reason: "test" }) });
-  const refused = h.host.registry.refused;
-  if (refused.size || !h.host.registry.modules.has("meetings")) throw new Error(`meetings did not load: ${JSON.stringify([...refused])}`);
-  return h;
+  return moduleWorld({ module: "meetings", stubs: STUBS, real: ["tasks"], review: async () => ({ decision: "approve", reason: "test" }) });
 }
