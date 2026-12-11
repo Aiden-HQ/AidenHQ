@@ -34,7 +34,8 @@ says so.
 
 `status` shows the update's phase and the reason. Two phases need a decision:
 
-- `failed_forward`: the new release stays and is fixed forward. Read the log, fix the cause and let the update finish.
+- `failed_forward`: the new release stays and is fixed forward. It is terminal: nothing retries it. Read the log, fix the
+  cause, then retry with `sudo aidenhq-updater update <release> --force` (for a release installed by hand, `sudo aidenhq-updater install --release <release>`).
 - `failed_hard`: the rollback itself did not finish. Follow the alert's text.
 
 Use `sudo aidenhq-updater restore-dump` only to return deliberately to the pre-upgrade database. It replaces the database

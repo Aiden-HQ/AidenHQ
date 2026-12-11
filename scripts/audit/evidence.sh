@@ -15,8 +15,9 @@ git log --since="$SINCE" --pretty=tformat:COMMIT --name-only | awk -v ext="$EXT"
  END{for(k in pair) if(pair[k]>=8) print pair[k], k}' | sort -rn | head -120 > "$OUT/cochange.txt"
 # 4. special cases
 SRC=$(git ls-files -- core/src core/modules core/sdk core/launcher core/web/src | grep -E '\.(ts|tsx)$' | grep -vE "$TEST")
-git grep -nE 'setTimeout\(|sleep\(|retry|retries|catch *(\([^)]*\))? *\{ *\}|\.skip\(|test\.todo|// *TODO|FIXME|HACK|workaround' -- $SRC 2>/dev/null > "$OUT/special-cases.txt"
-git grep -noiE '"(slack|github|google|telegram|whatsapp|jira|notion|hubspot|linear|microsoft|primer)"' -- $(git ls-files -- core/src | grep -E '\.ts$' | grep -vE "$TEST") 2>/dev/null > "$OUT/vendor-names-in-kernel.txt"
+KSRC=$(git ls-files -- core/src | grep -E '\.ts$' | grep -vE "$TEST")
+if [ -n "$SRC" ]; then git grep -nE 'setTimeout\(|sleep\(|retry|retries|catch *(\([^)]*\))? *\{ *\}|\.skip\(|test\.todo|// *TODO|FIXME|HACK|workaround' -- $SRC 2>/dev/null; fi > "$OUT/special-cases.txt"
+if [ -n "$KSRC" ]; then git grep -noiE '"(slack|github|google|telegram|whatsapp|jira|notion|hubspot|linear|microsoft|primer)"' -- $KSRC 2>/dev/null; fi > "$OUT/vendor-names-in-kernel.txt"
 # 5. ratio per area
 # Test-only buckets get their own rows (no production lines to divide by): flow tests cover several areas, so no mapping is made.
 awk '{split($3,p,"/"); a=p[1]"/"p[2]; if(p[2]=="modules"||p[2]=="src"||p[2]=="test") a=a"/"p[3]; if($2=="P") pp[a]+=$1; else tt[a]+=$1} END{for(a in pp) printf "%d %d %s %s\n", pp[a], tt[a], (pp[a]?sprintf("%.2f",tt[a]/pp[a]):"-"), a; for(a in tt) if(!(a in pp)) printf "0 %d - %s\n", tt[a], a}' "$OUT/files.txt" | sort -rn > "$OUT/areas.txt"
