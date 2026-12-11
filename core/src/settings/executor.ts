@@ -50,7 +50,7 @@ const EXAMPLE_JSON = JSON.stringify(EXAMPLE);
 function badShape(e: z.ZodError): Refusal {
   const i = e.issues[0];
   const at = i?.path.length ? i.path.join(".").slice(0, 100) : "(the call)";
-  return refuse("bad_args", `${at}: ${(i?.message ?? "invalid").slice(0, 200)}. A valid call (this one pauses a schedule: send the schedule's full id and its `paused_rev` from fleet_status as `base`) looks like ${EXAMPLE_JSON}; a subject's \`kind\` is one of setting, agent, grant, schedule, module, marketplace, each with exactly its own fields`);
+  return refuse("bad_args", `${at}: ${(i?.message ?? "invalid").slice(0, 200)}. A valid call (this one pauses a schedule: send the schedule's full id and its \`paused_rev\` from fleet_status as \`base\`) looks like ${EXAMPLE_JSON}; a subject's \`kind\` is one of setting, agent, grant, schedule, module, marketplace, each with exactly its own fields`);
 }
 
 const STALE_VALUE_CHARS = 400;
