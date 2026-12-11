@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { append } from "../events/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
+import { serialLane } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 
 /**
@@ -13,7 +14,6 @@ const RETRY_MS = 2_000;
 const RETRY_MAX_MS = 60_000;
 
 export async function startModuleConvergence(store: Store, host: ModuleHost, changed: (modules: string[]) => Promise<void>) {
-  let running: Promise<void> = Promise.resolve();
   let closed = false;
   // Modules started or stopped whose subscriptions and sources are not updated yet: kept until `changed` succeeds.
   const owed = new Set<string>();
@@ -35,10 +35,8 @@ export async function startModuleConvergence(store: Store, host: ModuleHost, cha
     await store.tx((tx) => append(tx, host.registry.ws, { source: "modhost", sourceId: `module.live:${randomUUID()}`, kind: "module.live", actor: { kind: "system" }, body: { modules: names } }));
     for (const n of names) owed.delete(n);
   };
-  const kick = (): Promise<void> => {
-    running = running.then(pass).catch((err: unknown) => console.error("modhost: converging the modules on their revisions failed", err));
-    return running;
-  };
+  const lane = serialLane("modhost: converging the modules on their revisions", () => pass().then(() => false));
+  const kick = lane.kick;
   const sub = await store.listen("core_settings", { notify: (ws) => void (ws === host.registry.ws && kick()), reconnected: () => void kick() });
   void kick();
   return {
@@ -46,7 +44,7 @@ export async function startModuleConvergence(store: Store, host: ModuleHost, cha
     async close() {
       closed = true;
       await sub.close();
-      await running;
+      await lane.close();
     },
   };
 }

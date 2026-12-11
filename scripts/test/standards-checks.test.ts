@@ -111,6 +111,17 @@ test("the UTC rules: host date parts, a zone-less format, a zone-less wall clock
   reset();
 });
 
+test("a promise raced against a timer outside proc fails; proc's own deadline passes", () => {
+  const lint = (file: string, src: string) => { put(file, src); return run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", file]); };
+  // The planted lines are split so this file holds none itself.
+  const raced = `export const a = (p: Promise<number>) => Promise.${"race"}([p, new Promise((r) => set${"Timeout"}(r, 10))])\n`;
+  fails(lint("core/src/t.ts", raced), /no-race-timeout[\s\S]*within/);
+  fails(lint("core/src/t.ts", `export const a = (p: Promise<number>) => Promise.${"race"}([p, Bun.${"sleep"}(10)])\n`), /no-race-timeout/);
+  const own = lint("core/src/proc/t.ts", raced);
+  assert.ok(own.ok, own.out);
+  reset();
+});
+
 test("the image policy: a final stage with no upgrade, a stray pin and an expired apt-source marker fail", () => {
   // The check expects the repo's own images to be found: a stand-in set of upgrade-free scratch images.
   put("core/Dockerfile", "FROM scratch\n");

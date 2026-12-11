@@ -12,6 +12,7 @@ import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { NetPolicy } from "./netpolicy.ts";
 import { errText, isMap } from "../kinds/index.ts";
+import { within } from "../proc/index.ts";
 
 // OAuth 2.1 for a connection on the MCP SDK's client helpers: discovery (RFC 9728, RFC 8414), dynamic client
 // registration (RFC 7591), PKCE, the code exchange and refresh; the device flow (RFC 8628) is ours. Every request goes
@@ -395,10 +396,9 @@ export async function revoke(d: OAuthNet, t: StoredToken, endpoint: string, time
   };
   // The grant is revoked when its refresh token is (the RFC's way to end it); a grant with none, when its access token is.
   const attempt = (token: string, hint: string) => one(token, hint).catch(() => false);
-  const timeout = new Promise<false>((resolve) => void setTimeout(() => resolve(false), timeoutMs));
   const access = attempt(t.access_token, "access_token");
   const grant = t.refresh_token ? attempt(t.refresh_token, "refresh_token") : access;
-  const [ended] = await Promise.all([Promise.race([grant, timeout]), Promise.race([access, timeout])]);
+  const [ended] = await Promise.all([within(grant, timeoutMs, () => false), within(access, timeoutMs, () => false)]);
   return ended;
 }
 

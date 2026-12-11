@@ -275,6 +275,26 @@ test("a missing secret or a disabled app starts nothing, a switched-off app stop
   expect(r.ok ? [] : r.errors).toEqual(["powers: apps_host is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it"]);
 }, 60_000);
 
+test("the owner turns a running app's module off: the app stops at once, not at the next minute's check", async () => {
+  const a = await runWorld();
+  expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: true, app: "dash" });
+  const subject = { kind: "module" as const, module: "dash" };
+  const save = async (on: boolean) => {
+    const cur = (await a.core.settings.read(a.ws, [subject]))[0];
+    const r = await a.core.settings.ownerSave(a.ws, a.ownerId, [{ subject, value: { on }, base: cur?.rev ?? 0 }], "board");
+    if ("code" in r) throw new Error(`${r.code}: ${r.why}`);
+  };
+  await save(false);
+  try {
+    // Well inside the minute between the scheduler's checks: only the module's own change can have stopped it.
+    const retired = async () => a.fake.stops.some((s) => s.name === "dash") && (await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws]))[0]?.address === null;
+    await until("the app stops and leaves the gate", retired, 10_000);
+  } finally {
+    await save(true);
+    await until("the module runs again", async () => a.host.registry.modules.has("dash"));
+  }
+}, 60_000);
+
 test("an agent reads every app, acts only on the apps it owns, and an app only on itself", async () => {
   const a = await runWorld();
   const dashBot = { module: "dash", agent: "dash-bot" };

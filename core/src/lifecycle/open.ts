@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { Http } from "../http/index.ts";
 import { readyState } from "../kinds/index.ts";
+import { within } from "../proc/index.ts";
 import { MIGRATION_FILE, type Store } from "../store/index.ts";
 
 // The reopen gate (plan p7, "Rollback rule"). A new kernel starts held: it reports `prepared` and opens its writers only when
@@ -83,7 +83,7 @@ export function createLifecycle(store: Store, release: string, o: { backstopMs?:
       // the race covers a pool that hands out none.
       const probe = { text: "select 1", query_timeout: DB_TIMEOUT_MS };
       asking ??= store.pool.query(probe).then(() => true, () => false).finally(() => (asking = undefined));
-      const ok: boolean = await Promise.race([asking, sleep(DB_TIMEOUT_MS, false, { ref: false })]);
+      const ok = await within(asking, DB_TIMEOUT_MS, () => false);
       answered = { at: Date.now(), ok };
       return ok;
     },

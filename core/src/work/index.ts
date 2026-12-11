@@ -1,5 +1,4 @@
 export { BUCKETS, edit, PRIORITIES, markRead, merge, order, plan, seen, skipStep, snooze, tips, type Bucket, type Plan, type Planned, type Priority } from "./board.ts";
-export { serialPass } from "./loop.ts";
 export { annotateClosedTasks, namedTasks } from "./stale-refs.ts";
 export { askNotice, attemptHandler, ONE_RUN, boxAttempt, itemOwner, type AttemptBody, type AttemptCtx, type Outcome, type ReplyTarget, type Unfinished } from "./attempt.ts";
 export { pendingStep, taskStep, type Filer, type PendingState, type Requester, type TaskState, type WaitOn } from "./decide.ts";
@@ -9,7 +8,8 @@ export { coachDue, dueList, fleetDue, linkedAsks, linkedSaid, ownerCards, ownerR
 export { block } from "./blockers.ts";
 export { armFactWait, endFactWaits, taskWaits } from "./fact-waits.ts";
 export { readTeams, routeTo, teamsProblems, type TeamMember } from "./teams.ts";
-export { RECORD_DAYS, runAfterSetup, retryTrial, runNow, runTrial, trialRuns, type TrialRun, startScheduler } from "./scheduler.ts";
+export { runAfterSetup, retryTrial, runNow, runTrial, trialRuns, type TrialRun, startScheduler } from "./scheduler.ts";
+export { RECORD_DAYS } from "./retention.ts";
 export { matches, Selector } from "./selector.ts";
 export { connectionOf, moduleOwnsEvent, moduleSelects, DELIVERY, deliveryCause, HandlerBreach, HandlerRetry, startConsumer, type ConsumerPorts, type ModuleGate } from "./subscribe/deliver.ts";
 export { Effect, type Delivered } from "./subscribe/effects.ts";

@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { append, pagedSince } from "../events/index.ts";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { onceEvery, type WorkspaceId } from "../kinds/index.ts";
+import { singleFlight } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { needSubject, signinPageKey, signinSubjects } from "../work/index.ts";
 import { reservedNameClaim } from "../modhost/index.ts";
@@ -248,8 +249,7 @@ type ProblemDeps = { store: Store; ws: WorkspaceId; owner: OwnerNotice; decl: De
  * again, so it never holds or fails the update.
  */
 export function upgradeProblems(d: ProblemDeps) {
-  let running = false;
-  let last = Number.NEGATIVE_INFINITY;
+  const due = onceEvery(PASS_MS, () => d.now().getTime());
   const q = async (sql: string, params: unknown[]) => (await d.store.pool.query(sql, params)).rows;
   async function pass(release: string, product: string): Promise<void> {
     const opened = (await q("select at from core_meta.reopened where release = $1", [release]))[0]?.at;
@@ -363,20 +363,12 @@ export function upgradeProblems(d: ProblemDeps) {
       await d.store.pool.query("update core.upgrade_problems set told = true where workspace_id = $1 and (scope, fingerprint) in (select * from unnest($2::text[], $3::text[]))", [d.ws, shown.map((r) => String(r.scope)), shown.map((r) => String(r.fingerprint))]);
     }
   }
+  const passing = singleFlight(pass);
   return {
     /** One pass for the running, healthy release; a pass already running is not doubled. */
     async run(release: string, product: string): Promise<void> {
-      const t = d.now().getTime();
-      if (running || t - last < PASS_MS) return;
-      running = true;
-      last = t;
-      try {
-        await pass(release, product);
-      } catch (e) {
-        console.error("upgrade check: pass failed", e);
-      } finally {
-        running = false;
-      }
+      if (passing.busy || !due()) return;
+      await passing.run(release, product).catch((e: unknown) => console.error("upgrade check: pass failed", e));
     },
   };
 }

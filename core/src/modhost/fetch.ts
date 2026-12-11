@@ -8,6 +8,7 @@ import { join, posix, relative } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { errText, isMap, MarketplacePin, PIN_URL, type WorkspaceId } from "../kinds/index.ts";
+import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { consentOf, type Consent } from "./consent.ts";
 import { treeDigest, type PinnedDir } from "./registry.ts";
@@ -408,17 +409,6 @@ export type Listing = { name: string; marketplace: string; title: string; descri
 // The whole browse step across marketplaces, so a dead remote never holds a request.
 const BROWSE_MS = 90_000;
 
-/** `p`'s answer, or undefined once `deadline` passes: the read goes on (and is kept) when its asker stops waiting. */
-async function within<T>(p: Promise<T>, deadline: number): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const out = new Promise<undefined>((res) => void (timer = setTimeout(res, Math.max(0, deadline - Date.now()), undefined)));
-  try {
-    return await Promise.race([p, out]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** Every marketplace's listings at its pin (each module's manifest read, nothing run), the `skip` names left out. Each index and each listing is kept by its pin, a failure a minute. A broken entry or an unreadable marketplace is skipped with a problem line; it never throws. */
 export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Set<string>): Promise<{ listings: Listing[]; problems: string[] }> {
   const deadline = Date.now() + BROWSE_MS;
@@ -427,7 +417,7 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
   for (const m of marketplaces) {
     let entries: Entries;
     try {
-      const got = await within(entriesOf(f, m), deadline);
+      const got = await within(entriesOf(f, m), deadline - Date.now());
       if (got === undefined) {
         problems.push(`marketplace ${m.name}: browse ran out of time reading its listing`);
         continue;
@@ -464,7 +454,7 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
           },
           (v) => ("problem" in v ? FAILED_MS : undefined),
         ),
-        deadline,
+        deadline - Date.now(),
       );
       if (one === undefined) {
         problems.push(`marketplace ${m.name}: browse ran out of time before ${e.name}`);
