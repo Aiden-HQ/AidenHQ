@@ -7,11 +7,22 @@ when it has migrations, moves to the new release and records each phase.
 
 | Command | Does |
 |---|---|
-| `sudo aidenhq-updater status` | Running release, update phase, exposure, unacknowledged alerts (JSON). |
-| `sudo aidenhq-updater update <release>` | Update to a release. `--force` re-runs the running release (after a restore). |
+| `sudo aidenhq-updater status` | Running release (and `dev`: the commit, on a dev build), update phase, the last run's phase timings, exposure, unacknowledged alerts (JSON). |
+| `sudo aidenhq-updater update <release>` | Update to a release. Does nothing when it already runs; `--force` re-runs it (after a restore). |
+| `sudo aidenhq-updater update --build <sha>` | Build a product main commit (full sha, `ci-required` green) on this server and update to it as the release `dev-<sha12>`. |
 | `sudo aidenhq-updater restore-dump` | Restore the one pre-upgrade dump, and stop the services. Then start the release it names. |
 | `sudo aidenhq-updater backup` | Dump the database now, with its roles and release record. |
 | `sudo aidenhq-updater selftest` | Check the state file parses and print the manifest format this binary reads. |
+
+An update runs in its own systemd unit (`aidenhq-update-<time>`), so it carries on if the SSH session drops; the command
+follows its log and exits with its result (`--detach` returns at once). A second update queues behind a running one. The end
+of each run prints its phase timings.
+
+A dev build ([design](../design/dev-deploy.md)) needs Docker's containerd image store and a host on a release with this
+command. Only an update forward along product main is taken. While a dev build runs, nothing automatic updates the server:
+the next `update <release>` (a manual release: `install --release <release>`), for a release cut at or after that commit,
+returns it to the release line. The updater binary
+stays the installed one.
 
 ## A stuck update
 
