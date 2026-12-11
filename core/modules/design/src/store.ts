@@ -106,9 +106,9 @@ export async function spentToday(q: Query, app: string): Promise<number> {
   return Number((await q("select coalesce(sum(cost_usd), 0) as usd from runs where kind = 'pass' and app = $1 and started > now() - interval '1 day'", [app])).rows[0]?.usd ?? 0);
 }
 
-/** The pass holding an app's slot, if any: one past PASS_MS no longer holds it. */
-export async function activePass(q: Query, app: string): Promise<{ id: string; started: string } | undefined> {
-  const r = (await q("select id, started from runs where kind = 'pass' and slot = 1 and app = $1 and started > now() - ($2 || ' milliseconds')::interval", [app, String(PASS_MS)])).rows[0];
+/** The pass holding an app's slot, if any: one past PASS_MS no longer holds it, though a view (`stale`) still shows it until a claim clears it. */
+export async function activePass(q: Query, app: string, stale = false): Promise<{ id: string; started: string } | undefined> {
+  const r = (await q(`select id, started from runs where kind = 'pass' and slot = 1 and app = $1${stale ? "" : " and started > now() - ($2 || ' milliseconds')::interval"}`, stale ? [app] : [app, String(PASS_MS)])).rows[0];
   return r ? { id: String(r.id), started: new Date(String(r.started)).toISOString() } : undefined;
 }
 

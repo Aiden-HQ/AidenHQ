@@ -19,6 +19,12 @@ const some = (text: string, out: Raw[], what: string) => { if (!out.length && te
 // as: an integer, checked on this line
 const num = (v: unknown, fallback = 1) => (Number.isInteger(v) && (v as number) >= 1 ? (v as number) : fallback);
 
+function sarifRules(run: { tool?: { driver?: { rules?: unknown } } } | undefined): SarifRule[] {
+  const rules = run?.tool?.driver?.rules;
+  if (rules === undefined) return [];
+  if (!Array.isArray(rules)) throw new Error("not SARIF: driver.rules is not a list");
+  return rules;
+}
 type SarifRule = { id?: unknown; defaultConfiguration?: { level?: unknown }; help?: { text?: unknown } };
 
 /** SARIF 2.1: level error is important, warning and note are nits; `cap: "nit"` (a tool that marks everything an error) makes all nits. */
@@ -28,7 +34,7 @@ function readSarif(text: string, root: string, cap?: "nit" | undefined): Raw[] {
   const out: Raw[] = [];
   for (const run of doc.runs) {
     const tool = String(run?.tool?.driver?.name ?? "tool");
-    const rules = new Map<string, SarifRule>((Array.isArray(run?.tool?.driver?.rules) ? run.tool.driver.rules : []).map((r: SarifRule) => [String(r?.id), r]));
+    const rules = new Map<string, SarifRule>(sarifRules(run).map((r: SarifRule) => [String(r?.id), r]));
     for (const res of Array.isArray(run?.results) ? run.results : []) {
       const rule = String(res?.ruleId ?? res?.rule?.id ?? "?");
       const level = String(res?.level ?? rules.get(rule)?.defaultConfiguration?.level ?? "warning");

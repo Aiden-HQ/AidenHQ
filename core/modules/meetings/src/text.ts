@@ -1,10 +1,11 @@
-/** Lowercased letter and digit runs, accents stripped: the one way meeting text is split into words. */
+/** Lowercased letter and digit runs, accents kept: the one way meeting text is split into words. */
 export function words(text: string): string[] {
-  return text.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 }
 
+/** Title words with accents stripped, so "Café" and "Cafe" match; stopwords, one-letter and all-digit words dropped. */
 export function normalizeTokens(text: string, stopwords: Set<string>): string[] {
-  return [...new Set(words(text).filter((t) => t.length > 1 && !stopwords.has(t) && !/^\d+$/.test(t)))];
+  return [...new Set(words(text.normalize("NFKD").replace(/[̀-ͯ]/g, "")).filter((t) => t.length > 1 && !stopwords.has(t) && !/^\d+$/.test(t)))];
 }
 
 function editDistanceAtMostOne(a: string, b: string): boolean {

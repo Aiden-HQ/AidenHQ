@@ -80,7 +80,7 @@ export const designTools: Record<string, (input: unknown, ctx: HostApi) => Promi
     const apps = await appsOf(ctx);
     const out = [];
     for (const a of apps) {
-      const active = await activePass(ctx.db.query, a.name);
+      const active = await activePass(ctx.db.query, a.name, true);
       const last = (await ctx.db.query("select id, ended, status, cost_usd from runs where app = $1 and status <> 'running' order by started desc limit 1", [a.name])).rows[0];
       const today = await spentToday(ctx.db.query, a.name);
       out.push({ ...a, today_usd: Math.round(today * 100) / 100, login: await loginSet(ctx, a.name), ...(active ? { active: { run: active.id, started: active.started } } : {}), ...(last ? { last: { run: String(last.id), status: String(last.status), cost_usd: last.cost_usd ?? 0 } } : {}) });
