@@ -121,6 +121,8 @@ test("a gap sync of the tape leaves the expected rows and events", async () => {
       connection: "slack",
       impl: { decl },
       rows: async (table) => rows(table),
+      // The relations a user may query, as written out by hand below (the warehouse itself is checked against them in its own test).
+      relations: async () => Object.fromEntries(Object.keys(RELATIONS).map((rel) => [rel, { kind: "table", cols: [] }])),
       events: async () => [...events].map(([source_id, e]) => ({ source_id, kind: e.kind })),
     },
     slack,

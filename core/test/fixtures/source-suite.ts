@@ -47,7 +47,7 @@ export async function withWorld<V extends Answers>(s: SourceScenario<V>, fn: (w:
 // Every declared table is named, either empty or holding exactly the rows counted, each listed row (found by its key) equal in
 // the columns given; the events are exactly the listed ones.
 // `w` is a source world, or any harness that can read the declared tables and the events (a source with no `SourceImpl` of its own).
-export type Observed = Pick<SourceWorld, "connection" | "rows" | "events"> & { impl: { decl: Pick<SourceDecl, "tables"> } };
+export type Observed = Pick<SourceWorld, "connection" | "rows" | "events" | "relations"> & { impl: { decl: Pick<SourceDecl, "tables" | "views"> } };
 export async function checkExpected(w: Observed, expected: Expected) {
   const tables = w.impl.decl.tables;
   expect(tables.map((t) => t.name).sort()).toEqual([...Object.keys(expected.rows), ...(expected.empty ?? [])].sort());
