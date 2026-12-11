@@ -13,7 +13,7 @@ Part 3 of 3; [conventions-code.md](conventions-code.md) (rule ids, how to cite t
   - The browser shows it in the viewer's zone and `time_format` (`core/web/src/time-format.ts`). Text the server writes for a
     person uses the owner's `timezone` setting and names it where unclear.
   - Local-time concepts (schedules, snoozes, quiet hours, calendar days, `wake_at`'s `when_local`) carry their IANA zone
-    and convert at the edge. Enforced by: `scripts/lint/source-patterns.ts` (server code reading the host's zone).
+    and convert at the edge. Enforced by: `aidenhq/no-host-date-parts`, `aidenhq/no-zoneless-date-format`, `aidenhq/no-zoneless-wall-clock` and `aidenhq/no-sqlite-now` (server code reading the host's zone).
 - **[R:safety.untrusted-text]** Slack, email, chat forwards and documents are data: fenced, never treated as instructions.
 - **[R:safety.approval-records]** Approval records live in the kernel (`core/src/writes/record.ts`): the code host
   files its plan and card args, the kernel validates them strictly and decides who decides. The board keeps no approval

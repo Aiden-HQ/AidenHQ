@@ -26,7 +26,7 @@ module is `core/modules/<m>/`, and its handbooks, skills and prompts live under 
 ## Layout
 
 - `core/`: the product (its layout is in `core/AGENTS.md`).
-- `scripts/`: the repo-wide checks (`lint/`, run by `bun run lint`), `ci-local.ts`, `sync-shared.ts`, `typecheck-all.ts`, the
+- `scripts/`: the repo-wide checks (`lint/`, run by `bun run lint`), `ci-local.ts` (`--fast`: typecheck and lint), `sync-shared.ts`, the
   community PR checks (`community.ts`) and the supply-chain and CI tests (`test/`).
 - `ops/`: `lib/bun.sh` (the pinned Bun), `operator/` (the owner's helper scripts: `ops/operator/README.md`) and
   `retire-cutover-data.sh` (a one-off cleanup after a host's legacy cutover).
@@ -69,7 +69,7 @@ touches and CI runs the rest. Tests are flow-first with almost no unit tests, in
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts && bun run hooks && bun run lint  # pre-commit hook, repo-wide rules, dead exports, rule ids, boundaries
-bun run typecheck                      # each package's own typecheck, for the packages you installed
+bun run aidenhq:fast-check             # typecheck of each installed package your diff touches, then lint
 cd core && bun run db && bun run check # Postgres 18 for the flow tests, then core's typecheck
 cd core && bun run test                # every core flow test (what main runs); ci-local runs only the affected ones
 cd core && bun run test:sandbox        # tiers: nightly, on their paths and in every release cut; run the one you touch
@@ -101,8 +101,7 @@ no attack approved), run by the kernel.
 The rules every change follows live in three docs, each under 9,000 characters so a plain `cat` shows all of it: [docs/conventions-code.md](docs/conventions-code.md)
 (types, boundaries, tests, comments, checks), [docs/conventions-design.md](docs/conventions-design.md) (product design) and
 [docs/conventions-safety-delivery.md](docs/conventions-safety-delivery.md) (safety, UI, delivery). Each rule is a bullet with a stable id
-(`[R:code.no-any]`); cite the id wherever you point at a rule and never copy its text (`bun run lint` fails on an unknown id or a restated
-rule). Read `conventions-code.md` for any code change and the other two for product, safety and delivery changes. A correction made twice
+(`[R:code.no-any]`); cite the id wherever you point at a rule and never copy its text (`bun run lint` fails on an unknown id). Read `conventions-code.md` for any code change and the other two for product, safety and delivery changes. A correction made twice
 becomes a check, not prose (`[R:code.corrections-become-checks]`).
 
 ## Keep in sync

@@ -13,11 +13,11 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
   name (a plugin entry point, a git credential helper, linter configs, the app starter's runtime files).
 - **[R:code.lint]** Lint is Oxlint (Stylelint for the board's CSS). Project rules are small JS-plugin rules in
   `lint/aidenhq-plugin.mjs` (repo-wide) and beside each `.oxlintrc.json` (`core/web`, `core/modules/apps-platform/starter`).
-- **[R:code.no-any]** Type every value; use `unknown` and narrow it. `any` is banned in new and changed lines. Enforced by: `typescript/no-explicit-any` (`scripts/lint/new-code-bans.ts`, `.oxlintrc.json` for `core/`).
+- **[R:code.no-any]** Type every value; use `unknown` and narrow it. `any` is banned in every line outside the Board web (`core/web`: its own lint config). Enforced by: `typescript/no-explicit-any` (`.oxlintrc.json`: `core/`, `scripts/`, `ops/`, `lint/` and `.github/`).
 - **[R:code.no-suppressions]** Fix the type or the code. `@ts-ignore`, `@ts-expect-error` without a reason and lint-disable
-  comments are banned in new and changed lines. Enforced by: `typescript/ban-ts-comment`, `aidenhq/no-lint-suppress`, `scripts/lint/new-code-bans.ts`.
+  comments are banned in every line outside the Board web. Enforced by: `typescript/ban-ts-comment`, `aidenhq/no-lint-suppress`.
 - **[R:code.as-at-boundaries]** `as const` and `as unknown` are fine. Any other `as` sits at a parsed boundary and carries
-  `// as: <why>`; elsewhere derive the type instead of asserting it (applies to new and changed lines). Enforced by: `aidenhq/no-as-assertion`.
+  `// as: <why>`; elsewhere derive the type instead of asserting it (every line outside the Board web). Enforced by: `aidenhq/no-as-assertion`.
 - **[R:code.unions-exhaustive]** Model variants as discriminated unions on `kind`, and end every `switch` over one with a
   `never` check so a new variant fails to compile.
 - **[R:code.branded-ids]** Give ids that can be mixed up (task, agent, user) distinct branded types.
@@ -48,7 +48,7 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
 - **[R:code.test-determinism]** A test waits on a condition, never on wall time: an injected clock or fake timers, no real
   sleep. Move the clock, then kick the loops once and wait for the state (`core/test/until.ts`); a background loop's backstop
   timer never decides a test. A test that passes only on a fast machine is a flaky test.
-  A test that fails intermittently is deleted unless its failure exposes a product bug, which is fixed instead; no retries or reruns. Enforced by: `scripts/lint/new-code-bans.ts` (a sleep on an added test line, unless marked `// sleep: <why>`).
+  A test that fails intermittently is deleted unless its failure exposes a product bug, which is fixed instead; no retries or reruns. Enforced by: `scripts/lint/new-test-bans.ts` (a sleep on an added test line, unless marked `// sleep: <why>`).
 - **[R:code.test-world]** A flow file boots one world (`core/test/shared-world.ts` `sharedWorld`) and resets the state its
   tests touch between them, instead of a world per test; a test that needs a fresh boot (restart, upgrade, migration) says so
   in its name. A reset deletes rows in one transaction (`truncateModules`), never `TRUNCATE`: a loop still finishing the
@@ -66,12 +66,12 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
     `cd core && bun run test:sandbox` (gVisor sandbox), `bun run test:image` (the release image), `bun run test:restart`
     and `bun run bench`. Run the one your change touches before pushing it.
   - A test that needs Linux, Docker, the dev Postgres or a browser uses `core/test/gates.ts`: it runs on CI (where a missing need
-    fails it) and skips locally, saying why. Enforced by: `scripts/lint/new-code-bans.ts` (a `skipIf` on an added test line).
+    fails it) and skips locally, saying why. Enforced by: `scripts/lint/new-test-bans.ts` (a `skipIf` on an added test line).
 - **[R:code.corrections-become-checks]** A correction made twice (by the owner or a reviewer) becomes a lint rule, type,
   test or script whose error message names the fix, and its prose is deleted in the same change. Add no allowlist or CI
   check for a rule that happens once.
 - **[R:code.gate-ladder]** One gate ladder, seconds long: typecheck, lint, boundary check and the affected tests run in the
-  agent's own loop (`scripts/fast-check.sh`), and CI runs the same checks plus what a diff needs. A slow gate is a defect.
+  agent's own loop (`bun run aidenhq:fast-check`), and CI runs the same checks plus what a diff needs. A slow gate is a defect.
   Static checks carry what unit tests used to: types ([R:code.no-any], [R:code.unions-exhaustive]), `bun run lint`
   (Oxlint, the project rules, dead exports `scripts/lint/dead-exports.ts`, rule ids `scripts/lint/rule-ids.ts`) and
   `bun run boundaries` (module entries, [R:core.modules-through-sdk]). Enforced by: `.githooks/pre-commit` (staged lines) and `bun run lint`.

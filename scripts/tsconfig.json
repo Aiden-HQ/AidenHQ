@@ -15,50 +15,15 @@
       "node"
     ],
     "paths": {
-      "yaml": ["./node_modules/yaml/dist/index.d.ts"]
+      "yaml": [
+        "./node_modules/yaml/dist/index.d.ts"
+      ]
     }
   },
   "include": [
     "*.ts",
-    "dev/*.ts",
-    "lean/*.ts",
-    "../.github/ci/select.ts",
-    "../modules/agent-builder/scripts/agent-eval.ts",
-    "../modules/ai-reviewer/scripts/reviewer-eval.ts",
-    "../modules/ai-reviewer/service/src/review-files.ts",
-    "../modules/ai-reviewer/service/src/review.ts",
-    "../modules/ai-reviewer/service/src/server.ts",
-    "../modules/aria/service/src/main.ts",
-    "../modules/ci/runner/job-started.ts",
-    "../modules/ci/template/.github/supply-chain/best-version.ts",
-    "../modules/ci/template/.github/supply-chain/image-scan.ts",
-    "../modules/ci/template/.github/supply-chain/npm-age.ts",
-    "../modules/ci/template/.github/supply-chain/pins.ts",
-    "../modules/code-review/recipe/code-review.ts",
-    "../modules/code-review/recipe/engines.ts",
-    "../modules/code-review/recipe/gateway-fetch.ts",
-    "../modules/code-review/recipe/review-checklist.ts",
-    "../modules/code-review/recipe/review-tools.ts",
-    "../modules/code-review/recipe/review.ts",
-    "../modules/github/service/src/best-version.ts",
-    "../modules/github/service/src/evidence.ts",
-    "../modules/github/service/src/merge-gate.ts",
-    "../modules/github/service/src/plan.ts",
-    "../modules/github/service/src/release.ts",
-    "../modules/github/service/src/review-files.ts",
-    "../modules/github/service/src/siblings.ts",
-    "../modules/github/service/src/sources.ts",
-    "../modules/grading/service/src/loop.ts",
-    "../modules/platform/src/check.ts",
-    "../modules/primer/server/start.ts",
-    "../modules/tasks/connections/tasks-mcp/src/main.ts",
-    "../modules/tasks/connections/tasks-mcp/src/models.ts",
-    "../modules/tasks/connections/tasks-mcp/src/tools.ts",
-    "../ops/ci-runner-token.ts",
-    "../ops/slack-live-move.ts",
-    "../services/board/web/dev/mock-api.ts",
-    "../services/computer/launcher.ts",
-    "../services/computer/lib.ts",
-    "../services/shared/review-files.ts"
+    "lint/*.ts",
+    "test/*.ts",
+    "../.github/ci/*.ts"
   ]
 }

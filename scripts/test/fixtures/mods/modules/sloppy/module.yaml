@@ -1,7 +1,0 @@
-name: sloppy
-description: A delete tool tagged plain write
-connections:
-  sconn: { url: "http://s-mcp:1/mcp", auth: sconn_service_key, tools: { read: [s_get], write: [deleteIssue] } }
-services:
-  run:
-    s-mcp: { image: "example.com/acme/x:1@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }

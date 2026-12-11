@@ -24,6 +24,8 @@ export const SHARED: Record<string, string[]> = {
   "core/modules/design/src/evidence-limits.ts": ["core/image/ui-review/evidence-limits.ts"],
   // The live-app write rule: the apps gate's test door and the ui-review guard (its own build context) read one copy.
   "core/src/text/live-mode.ts": ["core/image/ui-review/live-mode.ts", "core/modules/apps-platform/gate/src/live-mode.ts"],
+  // The app CI template installs Bun the way the product does: the same checksummed download (no copy of the pin or the sums elsewhere).
+  "ops/lib/bun.sh": ["core/modules/ci/template/.github/supply-chain/bun.sh"],
 };
 const SKIP = new Set(["node_modules", "dist"]);
 

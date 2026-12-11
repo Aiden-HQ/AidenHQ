@@ -6,9 +6,7 @@ import { readFileSync } from "node:fs";
 export { assert };
 export const failures: string[] = [];
 export const root = new URL("../../", import.meta.url);
-// Bun's own YAML parser: the root lint install has no other dependency.
-export const YAML = { parse: (text: string): any => (globalThis as any).Bun.YAML.parse(text) };
 export const read = (path: string) => readFileSync(new URL(path, root), "utf8");
 export function check(name: string, fn: () => void) {
-  try { fn(); } catch (e) { failures.push(`${name}\n    ${String((e as Error).message).split("\n").join("\n    ")}`); }
+  try { fn(); } catch (e) { failures.push(`${name}\n    ${(e instanceof Error ? e.message : String(e)).split("\n").join("\n    ")}`); }
 }
