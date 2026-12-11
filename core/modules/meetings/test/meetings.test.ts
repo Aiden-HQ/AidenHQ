@@ -274,6 +274,17 @@ test("an ambiguous match waits for the owner's pick, and an off-calendar meeting
   expect(String(noNote?.refused)).toMatch(/note/);
   expect(off).toMatchObject({ status: "matched", unscheduled: true });
   expect(stub).toMatchObject({ title: "Coffee with Dana", actions: 0, state: "published" });
+  // The owner's words for an off-calendar meeting are content: an extraction built from them is kept, not stubbed.
+  const [emptySecond] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-empty-second" } }]);
+  const [ownerOff, ownerPub] = await run(h, [
+    { tool: "meeting_resolve", args: { source_id: String(emptySecond?.source_id), choice: "unscheduled", note: "Agreed to send the budget to finance by Friday" } },
+    { tool: "meeting_publish", args: { source_id: String(emptySecond?.source_id), title: "Budget catch-up", extraction: { ...EXTRACTION, actions: [EXTRACTION.actions[0]] } } },
+  ]);
+  expect(ownerOff).toMatchObject({ status: "matched", unscheduled: true });
+  expect(ownerPub).toMatchObject({ title: "Budget catch-up", actions: 1, state: "published" });
+  expect(await store(h, `select extraction->>'summary' as summary from mod_meetings.meetings where id = '${String(ownerPub?.meeting_id)}'`)).toEqual([
+    { summary: EXTRACTION.summary },
+  ]);
 }, 60_000);
 
 test("a transcript and Gemini notes of one meeting both land on it, and a correction rewrites prose only", async () => {
@@ -369,6 +380,17 @@ test("a Gemini notes document holding only generated-notes boilerplate publishes
   expect(await store(h, "select published_at is not null as published, extraction->>'summary' as summary from mod_meetings.meetings where id = 'evt-1'")).toEqual([
     { published: true, summary: "No content captured in this recording; the source document was empty or contained no usable transcript." },
   ]);
+  // A model-supplied extraction never turns boilerplate into content: the module publishes the stub.
+  const secondEvent = { ...EVENT, id: "evt-board", title: "Board sync", start: "2026-12-08T06:00:00Z", end: "2026-12-08T06:45:00Z" };
+  const [second] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-boilerplate-second" } }]);
+  const [, secondPub] = await run(h, [
+    { tool: "meeting_match", args: { source_id: String(second?.source_id), calendar_status: "ok", events: [secondEvent] } },
+    { tool: "meeting_publish", args: { source_id: String(second?.source_id), extraction: { ...EXTRACTION, actions: [EXTRACTION.actions[0]] } } },
+  ]);
+  expect(secondPub).toMatchObject({ meeting_id: "evt-board", actions: 0, state: "published" });
+  expect(await store(h, "select extraction->>'summary' as summary from mod_meetings.meetings where id = 'evt-board'")).toEqual([
+    { summary: "No content captured in this recording; the source document was empty or contained no usable transcript." },
+  ]);
 }, 60_000);
 
 test("the backfill re-queues only the newest boilerplate revision linked to an unpublished meeting, never an owner's or agent's drop", async () => {
@@ -392,7 +414,9 @@ test("the backfill re-queues only the newest boilerplate revision linked to an u
       ${meeting("evt-bf-agent", "Agent set aside", "12")},
       ${meeting("evt-bf-real", "Real summary", "13")},
       ${meeting("evt-bf-pub", "Already published", "14")},
-      ${meeting("evt-bf-empty", "Whitespace empty", "15")};
+      ${meeting("evt-bf-empty", "Whitespace empty", "15")},
+      ${meeting("evt-bf-rematch", "Unmatched decision", "07")},
+      ${meeting("evt-bf-trailing", "Trailing newline", "16")};
     insert into mod_meetings.sources (id, file_id, version, title, modified_at, content, content_hash, status, detail, fails, next_at) values
       ('bf-older','drive-bf','r1','Liquidity - Notes by Gemini','2026-11-26T08:00:00Z','${boilerplate}','h-older','ignored','no usable content',2,null),
       ('bf-newest','drive-bf','r2','Liquidity - Notes by Gemini','2026-11-26T08:00:00Z','${boilerplate}','h-newest','ignored','no usable content',3,null),
@@ -400,7 +424,9 @@ test("the backfill re-queues only the newest boilerplate revision linked to an u
       ('bf-agent','drive-agent','r1','Agent set aside - Notes by Gemini','2026-11-26T11:00:00Z','${boilerplate}','h-agent','ignored','agent set it aside',0,null),
       ('bf-real','drive-real','r1','Real summary - Notes by Gemini','2026-11-26T12:00:00Z','Summary: The team agreed to ship the beta.','h-real','ignored','not matched',0,null),
       ('bf-published','drive-pub','r1','Already published - Notes by Gemini','2026-11-26T13:00:00Z','${boilerplate}','h-pub','processed','published',0,null),
-      ('bf-empty','drive-empty','r1','Whitespace empty - Notes by Gemini','2026-11-26T14:00:00Z',E' \\n\\t ','h-empty','processed',null,0,null);
+      ('bf-empty','drive-empty','r1','Whitespace empty - Notes by Gemini','2026-11-26T14:00:00Z',E' \\n\\t ','h-empty','processed',null,0,null),
+      ('bf-rematch','drive-rematch','r1','Unmatched decision - Notes by Gemini','2026-11-26T06:00:00Z','${boilerplate}','h-rematch','ignored','not matched',0,null),
+      ('bf-trailing','drive-trailing','r1','Trailing newline - Notes by Gemini','2026-11-26T15:00:00Z',E'Summary\\nNo summary was generated.\\nDetails\\nNo details were generated.\\nNext steps\\nNo next steps were generated\\n','h-trailing','ignored','no usable content',0,null);
     insert into mod_meetings.decisions (source_id, status, decided_by) values
       ('bf-older','matched','matcher'),
       ('bf-newest','matched','matcher'),
@@ -408,7 +434,9 @@ test("the backfill re-queues only the newest boilerplate revision linked to an u
       ('bf-agent','ignored','agent'),
       ('bf-real','ignored','matcher'),
       ('bf-published','matched','matcher'),
-      ('bf-empty','matched','matcher');
+      ('bf-empty','matched','matcher'),
+      ('bf-rematch','unmatched','matcher'),
+      ('bf-trailing','matched','matcher');
     insert into mod_meetings.meeting_sources (meeting_id, source_id) values
       ('evt-bf-new','bf-newest'),
       ('evt-bf-old','bf-older'),
@@ -416,7 +444,9 @@ test("the backfill re-queues only the newest boilerplate revision linked to an u
       ('evt-bf-agent','bf-agent'),
       ('evt-bf-real','bf-real'),
       ('evt-bf-pub','bf-published'),
-      ('evt-bf-empty','bf-empty');
+      ('evt-bf-empty','bf-empty'),
+      ('evt-bf-rematch','bf-rematch'),
+      ('evt-bf-trailing','bf-trailing');
     insert into mod_meetings.publications (meeting_id, rev, actions) values ('evt-bf-pub', 1, '[]');
   `);
 
@@ -429,15 +459,23 @@ test("the backfill re-queues only the newest boilerplate revision linked to an u
   `);
   expect(rows).toEqual([
     { id: "bf-agent", status: "ignored", detail: "agent set it aside", fails: 0, claim: null, claim_until: null, due: false, off: true },
-    { id: "bf-empty", status: "unmatched", detail: null, fails: 0, claim: null, claim_until: null, due: true, off: false },
-    { id: "bf-newest", status: "unmatched", detail: null, fails: 0, claim: null, claim_until: null, due: true, off: false },
+    { id: "bf-empty", status: "matched", detail: null, fails: 0, claim: null, claim_until: null, due: true, off: false },
+    { id: "bf-newest", status: "matched", detail: null, fails: 0, claim: null, claim_until: null, due: true, off: false },
     { id: "bf-older", status: "ignored", detail: "no usable content", fails: 2, claim: null, claim_until: null, due: false, off: true },
     { id: "bf-owner", status: "ignored", detail: "owner ignored it", fails: 0, claim: null, claim_until: null, due: false, off: true },
     { id: "bf-published", status: "processed", detail: "published", fails: 0, claim: null, claim_until: null, due: false, off: true },
     { id: "bf-real", status: "ignored", detail: "not matched", fails: 0, claim: null, claim_until: null, due: false, off: true },
+    { id: "bf-rematch", status: "unmatched", detail: null, fails: 0, claim: null, claim_until: null, due: true, off: false },
+    { id: "bf-trailing", status: "matched", detail: null, fails: 0, claim: null, claim_until: null, due: true, off: false },
   ]);
   const [scan] = await run(h, [{ tool: "meetings_scan", args: {} }]);
-  expect(((scan?.work ?? []) as Dict[]).map((w) => w.source_id)).toEqual(["bf-newest", "bf-empty"]);
+  // A matched revision is owed a publish (the boilerplate now stubs); an unmatched one is re-matched.
+  expect(((scan?.work ?? []) as Dict[]).map((w) => [w.source_id, w.next_step])).toEqual([
+    ["bf-newest", "read the source with source_read, then call meeting_publish with the extraction"],
+    ["bf-empty", "read the source with source_read, then call meeting_publish with the extraction"],
+    ["bf-rematch", "fetch calendar events in calendar_window (as drive_account), then call meeting_match"],
+    ["bf-trailing", "read the source with source_read, then call meeting_publish with the extraction"],
+  ]);
 }, 60_000);
 
 test("each publication's actions stay readable by the revision its event named, and ignoring the last revision retires the note", async () => {

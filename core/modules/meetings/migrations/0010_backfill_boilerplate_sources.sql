@@ -5,15 +5,19 @@
 -- Boilerplate mirrors hasUsableText(): strip the Summary / Details / Next steps headings, then the document has no content left
 -- only when every sentence names a section (or nothing) and says it was not generated, or is the "not enough conversation in a
 -- supported language" reason. A decision the owner made, or an agent's set-aside, is left alone, as is any revision whose file
--- has a newer one.
+-- has a newer one. A revision the matcher already matched keeps `matched`, so the next scan publishes it (its boilerplate now
+-- yields a stub); re-queueing it as `unmatched` would not re-match, since meeting_match returns the existing matched decision
+-- without moving the source, and the revision would be listed again every scan.
 with candidates as (
   select s.id,
-    regexp_replace(
+    btrim(
       regexp_replace(
-        regexp_replace(s.content, '(?in)^[[:space:]]*(summary|details|next steps)[[:space:]]*:?[[:space:]]*$', '', 'g'),
-        '(?in)^[[:space:]]*(summary|details|next steps)[[:space:]]*:[[:space:]]*', '', 'g'
-      ),
-      '[[:space:]]+', ' ', 'g'
+        regexp_replace(
+          regexp_replace(s.content, '(?in)^[[:space:]]*(summary|details|next steps)[[:space:]]*:?[[:space:]]*$', '', 'g'),
+          '(?in)^[[:space:]]*(summary|details|next steps)[[:space:]]*:[[:space:]]*', '', 'g'
+        ),
+        '[[:space:]]+', ' ', 'g'
+      )
     ) as body
   from sources s
   where s.status in ('ignored', 'processed', 'superseded')
@@ -36,6 +40,7 @@ recovering as (
   )
 )
 update sources s
-set status = 'unmatched', detail = null, fails = 0, next_at = '-infinity', claim = null, claim_until = null
+set status = case when exists (select 1 from decisions d where d.source_id = s.id and d.status = 'matched') then 'matched' else 'unmatched' end,
+    detail = null, fails = 0, next_at = '-infinity', claim = null, claim_until = null
 from recovering r
 where s.id = r.id;
