@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { codeHostFor, localCodeHost, type JobPort } from "../../../src/sandbox/index.ts";
 import { readFileSync } from "node:fs";
 import { parseManifest, z } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { designWorld } from "./world.ts";
@@ -458,7 +457,7 @@ test("the UI testing page is a served view over tools Design declares, with the 
   h = await fresh();
   // The Board registers `page` with its page routes; this world has no Board.
   h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
-  const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  const r = parseManifest(Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
   if (!r.ok) throw new Error(JSON.stringify(r));
   const page = r.manifest.pages?.["ui-testing"];
   expect(page).toMatchObject({ connection: "design", view: "ui://design/page", settings: ["ui_testing"] });

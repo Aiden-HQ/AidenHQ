@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import { validateDecl } from "../../../src/sources/index.ts";
 import { fingerprintOf, taskFor, type Alert } from "../src/alerts.ts";
 import { monitoringWorld, type MonitoringWorld } from "./world.ts";
@@ -138,7 +137,7 @@ test("the read tools reach only the module's own services", async () => {
 });
 
 test("mcp_grafana_url's default host is the one the release lets mcp-grafana serve (--allowed-hosts)", () => {
-  const manifest = parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")) as { settings: { mcp_grafana_url: { default: string } } };
+  const manifest = Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")) as { settings: { mcp_grafana_url: { default: string } } };
   const pins = JSON.parse(readFileSync(new URL("../../../release-pins.json", import.meta.url), "utf8")) as { foreign: { monitoring: { services: { "mcp-grafana": { entrypoint: string[] } } } } };
   const argv = pins.foreign.monitoring.services["mcp-grafana"].entrypoint;
   const allowed = argv[argv.indexOf("--allowed-hosts") + 1];

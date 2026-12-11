@@ -4,7 +4,7 @@
 // pairs the browser as a device (`core.devices`): its key, returned once, is what the worker's Approve and Reject decide
 // with (`POST /api/decisions/:id`). Removing the device, or enrolling it again, revokes that key in the database.
 import { randomUUID } from "node:crypto";
-import webpush from "web-push";
+import { generateVAPIDKeys } from "web-push";
 import { z } from "zod";
 import type { Identity } from "../identity/index.ts";
 import { refuse, type WorkspaceId } from "../kinds/index.ts";
@@ -35,7 +35,7 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       }
     })();
     if (have?.success) return have.data;
-    const keys = webpush.generateVAPIDKeys();
+    const keys = generateVAPIDKeys();
     const made = { subject: `mailto:${email}`, publicKey: keys.publicKey, privateKey: keys.privateKey };
     await d.vault.put("vapid.json", JSON.stringify(made));
     return made;

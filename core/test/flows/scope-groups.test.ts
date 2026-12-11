@@ -2,12 +2,11 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import { declsOf } from "../../src/board/index.ts";
 
 // What each shipped module's Connect offers the owner to pick (the picker reads these), from the real manifests.
 const decls = (module: string) => {
-  const parsed = parseManifest(parse(readFileSync(join(import.meta.dir, "../../modules", module, "manifest.yaml"), "utf8")), "official");
+  const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "../../modules", module, "manifest.yaml"), "utf8")), "official");
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   return declsOf([{ name: module, manifest: parsed.manifest }], undefined).flatMap((d) => (d.signin ? [d.signin] : []));
 };
@@ -22,7 +21,7 @@ test("every optional scope group of a shipped module has words of its own, and C
 
 test("GitHub's CI group starts ticked while the ci module that requires it is loaded, and not otherwise", () => {
   const load = (module: string) => {
-    const parsed = parseManifest(parse(readFileSync(join(import.meta.dir, "../../modules", module, "manifest.yaml"), "utf8")), "official");
+    const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "../../modules", module, "manifest.yaml"), "utf8")), "official");
     if (!parsed.ok) throw new Error(parsed.errors.join("; "));
     return { name: module, manifest: parsed.manifest };
   };

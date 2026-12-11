@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
@@ -70,7 +69,7 @@ test("the facts decide first: a task closed on a run that did not finish is unme
 });
 
 test("grading's one line is declared for the task drawer over its own read tool", () => {
-  const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  const r = parseManifest(Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
   if (!r.ok) throw new Error(JSON.stringify(r));
   const [line] = r.manifest.contributes?.["board.task_lines?"] ?? [];
   expect(line).toEqual({ id: "grade", label: "Check", connection: "grading", tool: "grading_line" });

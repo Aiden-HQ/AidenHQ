@@ -2,12 +2,11 @@
 // real argument names of the real tool, so a rename here fails CI instead of the owner's chase.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { parse } from "yaml";
 import { z } from "zod";
 import { reads } from "../src/reads.ts";
 
 test("the declared chase read validates against outlook_read_thread's schema, and its draft is a tool of this connection", () => {
-  const m = parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")) as { contributes: Record<string, { connection: string; read: { tool: string; args: Record<string, string> }; draft: string }[]>; connections: Record<string, { tools: Record<string, string[]> }> };
+  const m = Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")) as { contributes: Record<string, { connection: string; read: { tool: string; args: Record<string, string> }; draft: string }[]>; connections: Record<string, { tools: Record<string, string[]> }> };
   const [entry] = m.contributes["open-loops.chase?"] ?? [];
   expect(entry).toBeDefined();
   const schema = reads[entry!.read.tool]?.input;

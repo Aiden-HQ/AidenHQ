@@ -2,7 +2,6 @@
 // mod_aria, her page, and a booking and its reply through the kernel's reviewed, signed writes.
 import { afterAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { parse } from "yaml";
 import { AgentId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
@@ -22,7 +21,7 @@ afterAll(async () => {
   await boardWorld?.close();
 });
 
-const manifest = parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8"));
+const manifest = Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")) as { settings: Record<string, { default: unknown; writers: unknown }>; pages: { aria: { settings: string[] } }; routines: Record<string, { description: string }> };
 
 const ariaId = async (x: HostWorld) => AgentId.parse((await x.q("select id from core.agents where workspace_id = $1 and key = 'aria'", [x.ws]))[0]?.id);
 // One task of Aria's whose attempt makes the given tool calls in order; resolves with their results.
@@ -46,16 +45,16 @@ const page = async (x: HostWorld, tool: string, args: unknown) => {
 const setting = async (x: HostWorld, key: string) => (await x.core.settings.read(x.ws, [{ kind: "setting", key }]))[0];
 
 test("the manifest's defaults, the tools' defaults and every setting the page edits agree", () => {
-  for (const k of KEYS) expect(manifest.settings[k].default).toEqual(DEFAULTS[k]);
+  for (const k of KEYS) expect(manifest.settings[k]!.default).toEqual(DEFAULTS[k]);
   expect(Object.keys(manifest.settings).sort()).toEqual([...KEYS].sort());
   expect([...manifest.pages.aria.settings].sort()).toEqual([...KEYS].sort());
-  for (const k of KEYS) expect(manifest.settings[k].writers).toEqual(["owner", "aria.aria_configure"]);
+  for (const k of KEYS) expect(manifest.settings[k]!.writers).toEqual(["owner", "aria.aria_configure"]);
   expect(problems(DEFAULTS)).toEqual({});
   expect(problem("aria_working_hours", { ...(DEFAULTS.aria_working_hours as object), mon: "18:00-09:00" })).toMatch(/ends before/);
   expect(problem("aria_optimizer_prompt", "a\nb")).toBe(problem("aria_optimizer_prompt", "x".repeat(501)));
   // The nightly tidy-up is declared paused; its brief is the owner's saved prompt, read live.
   expect(manifest.routines["optimize-calendar"]).toMatchObject({ status: "paused", schedules: [{ schedule: "0 2 * * *" }] });
-  expect(manifest.routines["optimize-calendar"].description).toContain("aria_optimizer_prompt");
+  expect(manifest.routines["optimize-calendar"]!.description).toContain("aria_optimizer_prompt");
 });
 
 test("prefill: four weeks of meetings give hours covering at least 90% of them", () => {

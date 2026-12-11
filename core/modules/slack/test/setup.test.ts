@@ -2,13 +2,12 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import { setupArgs, setupFlows } from "../../../src/board/index.ts";
 import { ownerAction, type ModuleHost } from "../../../src/modhost/index.ts";
 import { MANIFESTS } from "../src/app-manifests.ts";
 
 const manifest = () => {
-  const parsed = parseManifest(parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
+  const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   return parsed.manifest;
 };

@@ -453,5 +453,5 @@ test.concurrent("the test image's Chrome and gh pins are the computer image's", 
   const image = readFileSync(join(ROOT, "core/image/Dockerfile"), "utf8");
   const fake = readFileSync(join(ROOT, "core/test/sandbox/fake/tools.Dockerfile"), "utf8");
   for (const pin of [...fake.matchAll(/sum=([0-9a-f]{64})/g)].map((m) => m[1] ?? "")) expect(image).toContain(pin);
-  for (const v of ["chrome-for-testing-public/158.0.8127.107/", "gh_2.105.0_linux"]) expect([v, image.includes(v)]).toEqual([v, true]);
+  for (const v of ["chrome-for-testing-public/158.0.8127.107/", "gh_2.106.1_linux"]) expect([v, image.includes(v)]).toEqual([v, true]);
 });

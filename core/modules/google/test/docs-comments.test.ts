@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest, writeDigest, type HostApi } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import { checkPlan, createExecutor } from "../../../src/modhost/index.ts";
 import { GOOGLE, type Google } from "../src/client.ts";
 import { docsReads } from "../src/docs.ts";
@@ -224,7 +223,7 @@ describe("docs comment writes", () => {
 
   /** The real manifest, parsed once: what the executor reads for the connection's optional scopes. */
   function manifest() {
-    const parsed = parseManifest(parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
+    const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
     if (!parsed.ok) throw new Error(parsed.errors.join("; "));
     return parsed.manifest;
   }
@@ -349,7 +348,7 @@ describe("docs comment writes", () => {
 
   /** The connection's declared verify for a tool, parsed from the real manifest. */
   function verifyOf(tool: string) {
-    const parsed = parseManifest(parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
+    const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
     if (!parsed.ok) throw new Error(parsed.errors.join("; "));
     const sends = parsed.manifest.connections?.google_workspace?.sends?.[tool];
     if (!sends?.verify) throw new Error(`no sends block for ${tool}`);

@@ -5,7 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "nod
 import { createECDH, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import webpush from "web-push";
+import { generateVAPIDKeys } from "web-push";
 import { z } from "zod";
 import { UserId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
@@ -110,7 +110,7 @@ settings:
   await h.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'channels', $2)", [h.ws, JSON.stringify(["channel-push"])]);
   await h.db.owner.pool.query("select pg_notify('core_settings', $1)", [h.ws]);
   await until("the channels setting", async () => JSON.stringify(h.core.view.get(h.ws, "channels")) === JSON.stringify(["channel-push"]));
-  h.vault.put("vapid.json", JSON.stringify({ ...webpush.generateVAPIDKeys(), subject: "mailto:owner@example.com" }));
+  h.vault.put("vapid.json", JSON.stringify({ ...generateVAPIDKeys(), subject: "mailto:owner@example.com" }));
 
   // A phone turns notifications on from the Board, as phone.ts does: its subscription, and the key the worker keeps.
   const phone = async (name: string, o: { rekey?: string } = {}) => {

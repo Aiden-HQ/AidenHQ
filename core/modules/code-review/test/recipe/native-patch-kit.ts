@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { runEngine } from "../../recipe/engines.ts";
 
 export const sh = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8" }).trim();
-export const PIN = "0.166.0";
+export const PIN = "0.174.0";
 
 /** The directory of the pinned codex to put on PATH ("" when PATH's is it); null when it is not there and can't be fetched (offline). */
 export function codexDir() {

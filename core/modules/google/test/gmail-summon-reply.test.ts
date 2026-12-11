@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest, type HostApi } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import { checkPlan } from "../../../src/modhost/index.ts";
 import { type Api, GoogleApiError, type Google, GOOGLE } from "../src/client.ts";
 import { gmailWrites } from "../src/gmail-writes.ts";
@@ -77,7 +76,7 @@ test("a conversation at the agent's address: the hook freezes a reply-all from t
   expect(Buffer.from(text.split("\r\n\r\n")[1]!, "base64").toString("utf8")).toBe(a.text);
   expect((plan as { requests: { body: { threadId: string } }[] }).requests[0]!.body.threadId).toBe("t1");
   // The manifest's own verify accepts what the hook filled and the plan sent, and refuses a recipient the hook did not.
-  const parsed = parseManifest(parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
+  const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   const sends = parsed.manifest.connections?.google_workspace?.sends?.gmail_summon_reply;
   const c = { transport: { kind: "http" as const, base: api.gmail, auth: "none" as const }, tools: { read: [], write: [], destructive: ["gmail_summon_reply"] }, sends: {} } as never;

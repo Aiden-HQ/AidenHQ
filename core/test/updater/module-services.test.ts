@@ -3,7 +3,6 @@ import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parse as parseYaml } from "yaml";
 import { serviceName } from "../../src/kinds/index.ts";
 import { runProvision } from "../../src/lifecycle/index.ts";
 import { vaultWorld } from "../file-vault.ts";
@@ -34,7 +33,7 @@ const declaring = readdirSync(modulesDir)
     const file = join(modulesDir, m, "manifest.yaml");
     const y = (() => {
       try {
-        return parseYaml(readFileSync(file, "utf8")) as { services?: Record<string, { image: string; port: number; env?: Record<string, string>; when?: Record<string, string> }> };
+        return Bun.YAML.parse(readFileSync(file, "utf8")) as { services?: Record<string, { image: string; port: number; env?: Record<string, string>; when?: Record<string, string> }> };
       } catch {
         return undefined;
       }

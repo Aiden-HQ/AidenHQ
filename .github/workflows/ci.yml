@@ -540,7 +540,8 @@ jobs:
           # DOCKERFILES is split on spaces, never globbed: the find step refused any path with whitespace or a leading -, and --
           # ends the options.
           set -f
-          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" --advisory --exceptions "$RUNNER_TEMP/exceptions.yaml" --accepted "$RUNNER_TEMP/accepted.yaml" -- $DOCKERFILES
+          # The computer image also installs deepsec from .deepsec's lockfile (its build context is the repository root): scanned with it.
+          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" --advisory --exceptions "$RUNNER_TEMP/exceptions.yaml" --accepted "$RUNNER_TEMP/accepted.yaml" --context core/image/Dockerfile:deepsec=.deepsec -- $DOCKERFILES
 
   # The one result a merge waits for, and the one the release cut reads on main: every job above passed (a job with nothing to do
   # passes; image-scan is skipped when no image could change, and fails only when it couldn't scan: its findings exit 0). Jobs
