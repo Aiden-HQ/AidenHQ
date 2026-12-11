@@ -10,6 +10,8 @@ export type EventName = "approvals" | "tasks" | "chat" | "fleet" | "connections"
 /** What an event names besides its task: a `connections` event names the connection and its module. */
 type EventInfo = { connection?: string; module?: string };
 type Handler = (task?: string, info?: EventInfo) => void;
+/** A `subscribe` reader: `heard` is called after a burst settles; a reset or the backstop calls `h` at once (no event, so no task). */
+type Reader = { h: Handler; heard: Handler };
 
 const NAMES: EventName[] = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings", "updates", "apps"];
 const LIVE_MS = 60_000;
@@ -19,7 +21,7 @@ const SETTLE_MS = 250;
 /** A burst that never goes quiet still reads this often. */
 const MOST_MS = 6_000;
 let reconciled = Date.now();
-const handlers = new Map<EventName, Set<Handler>>();
+const handlers = new Map<EventName, Set<Reader>>();
 let source: EventSource | null = null;
 let heard = 0;
 let backstop: ReturnType<typeof setInterval> | undefined;
@@ -45,7 +47,7 @@ function changed(name: EventName, task?: string) {
 /** Reads every query a mounted view shows again, and asks every `subscribe` reader (a reset, the backstop, the freshness strip's Refresh). */
 export const refetchMounted = () => {
   for (const q of activeQueries()) void readAgain(q.key);
-  for (const h of new Set([...handlers.values()].flatMap((s) => [...s]))) h();
+  for (const r of new Set([...handlers.values()].flatMap((s) => [...s]))) r.h();
 };
 
 /** Opens the stream (once) and the backstop. */
@@ -75,7 +77,7 @@ export function listen() {
       // ignore: an event with no JSON names nothing
       } catch {}
       changed(name, task);
-      for (const h of handlers.get(name) ?? []) h(task, info);
+      for (const r of handlers.get(name) ?? []) r.heard(task, info);
     });
   // The browser reconnects a dropped stream itself; a refused one (401, 404) closes for good, so the backstop opens it again.
   s.onerror = () => {
@@ -89,19 +91,22 @@ export const live = () => Date.now() - heard < LIVE_MS;
 /** Calls `h` on each of these events, after a short pause so a burst calls it once. Returns the unsubscribe. */
 export function subscribe(names: EventName[], h: Handler): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const debounced: Handler = (task, info) => {
-    clearTimeout(timer);
-    timer = setTimeout(() => h(task, info), SETTLE_MS);
+  const reader: Reader = {
+    h,
+    heard: (task, info) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => h(task, info), SETTLE_MS);
+    },
   };
   for (const n of names) {
     if (!handlers.has(n)) handlers.set(n, new Set());
-    handlers.get(n)!.add(debounced);
+    handlers.get(n)!.add(reader);
   }
   listen();
   return () => {
     clearTimeout(timer);
     for (const n of names) {
-      handlers.get(n)?.delete(debounced);
+      handlers.get(n)?.delete(reader);
       if (!handlers.get(n)?.size) handlers.delete(n);
     }
   };

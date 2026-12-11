@@ -30,9 +30,9 @@ export function BatchReview({ rows, onClose, onDecided }: { rows: CardRow[]; onC
         setDone((s) => new Set(s).add(r.decision.id));
         onDecided(r, "approve");
       } catch (e) {
-        // The session ended: Sign in replaces the board, and the rest are not sent.
-        if (e instanceof SignInRequired) return;
         setErrors((x) => ({ ...x, [r.decision.id]: (e as Error).message }));
+        // Signed out: the rest are not sent.
+        if (e instanceof SignInRequired) break;
       }
     }
     setBusy(false);
