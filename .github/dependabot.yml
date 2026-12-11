@@ -26,6 +26,14 @@ updates:
     ignore:
       - dependency-name: typescript
         versions: [">= 7.1.0-0, < 7.1.0"]
+  - package-ecosystem: uv
+    directory: /core/modules/voice/whisper
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: build, include: scope } # "build(deps): bump …", a Conventional Commit title (title.yml)
+    groups:
+      uv: { patterns: ["*"] }
   - package-ecosystem: gomod
     directories:
       - /core/image/gitleaks
