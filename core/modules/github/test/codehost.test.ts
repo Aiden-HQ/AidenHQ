@@ -612,6 +612,23 @@ test("a PR over 100 files whose image scan was skipped merges unless a page of i
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok", result: { merged: true } });
 }, 90_000);
 
+test("a PR over 100 files whose image scan ran reads none of its file pages", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  let pages = 0;
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/graphql") return { status: 200, body: mergeState({ filesCut: true, checks: [{ name: "ci", conclusion: "SUCCESS" }, { name: "image-scan", conclusion: "SUCCESS" }] }) };
+    if (p === "/repos/acme/api/pulls/7/files") {
+      pages++;
+      return { status: 200, body: [] };
+    }
+    return { status: 404 };
+  };
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge" } } });
+  expect(pages).toBe(0);
+}, 60_000);
+
 test("a merge whose PR changed while it waited is rechecked before sending, and nothing is sent", async () => {
   let state = mergeState();
   g = await world("main", MAIN);

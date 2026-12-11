@@ -160,11 +160,17 @@ function judgedCheck(checks: Check[], name: string): Check | undefined {
 }
 
 const IMAGE_FILE = /(^|\/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$/i;
-/** `image-scan` skipped on a PR that changes an image definition, or whose file list was cut: nothing was scanned. */
-function skippedImageScan(pr: Pr): boolean {
+/** Whether the rule reads the PR's whole file list: only when its `image-scan` was skipped. Paging a huge PR's files (up to
+ *  GitHub's 3,000, 30 reads) for any other PR would only spend the reader's time. */
+export function readsFiles(pr: Pr): boolean {
   const reports = contextChecks(rollupOf(pr)).filter((c) => c.name === "image-scan");
   const real = reports.filter((c) => c.status === "SUCCESS");
-  if (!latestChecks(real.length ? real : reports).some((c) => c.skipped)) return false;
+  return latestChecks(real.length ? real : reports).some((c) => c.skipped);
+}
+
+/** `image-scan` skipped on a PR that changes an image definition, or whose file list was cut: nothing was scanned. */
+function skippedImageScan(pr: Pr): boolean {
+  if (!readsFiles(pr)) return false;
   if (!pr.files || pr.files.pageInfo.hasNextPage) return true;
   return pr.files.nodes.some((f) => IMAGE_FILE.test(f.path) && f.changeType !== "DELETED");
 }

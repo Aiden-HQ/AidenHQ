@@ -21,6 +21,9 @@ const DUE_PER_PASS = 20;
 const EFFECTS_PER_PASS = 150;
 /** Room a pass keeps after its reads: the calls it returns are filed inline before the handler answers, inside the same deadline. */
 const PASS_RESERVE_MS = 5_000;
+/** Room a pass keeps past its last PR's round: its returned calls file inline, and its health and stuck PRs are told
+ *  (health.ts `tracked`), all inside the call. A round still running past it is left to a later pass. */
+const TAIL_RESERVE_MS = PASS_RESERVE_MS + 3_000;
 /** What one returned call is given of that room: a pass stops returning calls once the rest can no longer file in time. */
 const EFFECT_RESERVE_MS = 1_000;
 const QUIET_PER_TICK = 100;
@@ -36,7 +39,7 @@ type Halt = { at?: number; calls: number; stopped?: boolean; left?: number | und
 /** The call effects a pass has gathered so far: their inline filing shares the handler's deadline. */
 const callEffects = (effects: Effect[]) => effects.reduce((n, e) => n + (e.kind === "call" ? 1 : 0), 0);
 /** How many more returned call effects fit before the deadline's reserve. */
-const roomCalls = (ctx: HostApi, calls: number) => Math.floor((ctx.call.deadline() - Date.now() - PASS_RESERVE_MS) / EFFECT_RESERVE_MS) - calls;
+const roomCalls = (ctx: HostApi, calls: number) => Math.floor((ctx.call.deadline() - Date.now() - TAIL_RESERVE_MS) / EFFECT_RESERVE_MS) - calls;
 /** Whether this call has room for one more returned call effect after the reads a phase has done. */
 const roomForCalls = (ctx: HostApi, calls: number) => roomCalls(ctx, calls) > 0;
 /** One duty's share of that room: a duty with a long backlog leaves the duties after it a turn. */
@@ -223,6 +226,8 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
  * The work pass's PRs: those due a round, and those with intents waiting, longest due first, a page a pass. Each is worked in its own
  * transaction, its effects kept under its own key (`<pass>|<repo>#<n>`) so a pass tried again returns them and works the rest. One
  * that fails is rolled back alone and backs off (doubling to an hour, or to the reset GitHub named), and its intents wait with it.
+ * One whose round outlives its share of the call (a huge PR's slow reads) is left running, its claim still standing: the pass
+ * returns in time, and the PR backs off the same way: without it, the oldest due PR ran every pass out and nothing behind it moved.
  */
 async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Promise<Effect[]> {
   const out: Effect[] = [];
@@ -240,7 +245,8 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
        union all
        select repo, number, next_at from adoptions a where state <> 'closed' and next_at <= now()
          and not exists (select 1 from pending p where p.repo = a.repo and p.number = a.number and p.ready_at > now())
-     ) d group by repo, number order by min(due), repo, number limit ${DUE_PER_PASS}`,
+     ) d where not exists (select 1 from round_claims c where c.repo = d.repo and c.number = d.number and c.until > now())
+     group by repo, number order by min(due), repo, number limit ${DUE_PER_PASS}`,
   );
   if (rows.length === DUE_PER_PASS) pass.more = true;
   for (const r of rows) {
@@ -252,8 +258,27 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
       halt.stopped = true;
       break;
     }
+    const where = [pr.repo, pr.number];
     try {
-      const got = await ctx.db.tx(({ query: q }) => deliverOnce(q, key, storedEffects, () => workPr(q, ctx, position, pr, cfg)));
+      await ctx.db.query(
+        "insert into round_claims (repo, number, until) values ($1, $2, now() + interval '1 minute') on conflict (repo, number) do update set tries = round_claims.tries + 1, until = now() + least(power(2, round_claims.tries), 60) * interval '1 minute'",
+        where,
+      );
+      const round = ctx.db.tx(async ({ query: q }) => {
+        const got = await deliverOnce(q, key, storedEffects, () => workPr(q, ctx, position, pr, cfg));
+        await q("delete from round_claims where repo = $1 and number = $2", where);
+        return got;
+      });
+      const got = await within(round, ctx.call.deadline() - TAIL_RESERVE_MS);
+      if (got === undefined) {
+        // Its transaction rolls back when the call ends; the claim backs it off, so the next pass starts on the PRs after it.
+        round.catch(() => undefined);
+        pass.more = true;
+        halt.stopped = true;
+        await health.failed(ctx.db, `the round of ${passKey(pr)}`, new Error("its round outlived the work pass's call and backs off")).catch(() => undefined);
+        console.error(`ship: the round of ${passKey(pr)} outlived the work pass's call and backs off`);
+        break;
+      }
       out.push(...got);
       halt.calls += callEffects(got);
       await health.passed(ctx.db, `the round of ${passKey(pr)}`).catch(() => undefined);
@@ -261,6 +286,8 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
       // GitHub's budget is used up until a known reset: the PR waits for it, as does the rest of the pass.
       const at = retryAtOf(err);
       const wait = [pr.repo, pr.number, at ?? null];
+      // The rows below back it off instead.
+      await ctx.db.query("delete from round_claims where repo = $1 and number = $2", where);
       await ctx.db.query("update adoptions set fails = fails + 1, next_at = coalesce(to_timestamp($3::double precision / 1000), now() + least(power(2, fails), 60) * interval '1 minute') where repo = $1 and number = $2", wait);
       await ctx.db.query("update pending set tries = tries + 1, ready_at = coalesce(to_timestamp($3::double precision / 1000), now() + least(power(2, tries), 60) * interval '1 minute') where repo = $1 and number = $2", wait);
       if (at !== undefined) {
@@ -273,6 +300,17 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
     }
   }
   return out;
+}
+
+/** `p`'s answer, or undefined once `deadline` (epoch ms) passes first. */
+async function within<T>(p: Promise<T>, deadline: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((r) => void (timer = setTimeout(r, Math.max(0, deadline - Date.now()), undefined)));
+  try {
+    return await Promise.race([p, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The tick's handler, and `ship.due`'s (`asked`: the event handlers' ask, which runs no daily duty); nothing runs while Ship
