@@ -16,7 +16,7 @@ type TaskFacts = { status: "open" | "waiting_owner" | "done" | "cancelled"; need
  * is `needs_you`; one waiting on another agent, or holding open child tasks or blockers (`waits`) with no live run, is `blocked`; a live run is
  * `working`; everything else open is `queued` (work owed, failed and waiting for a retry, or idle).
  */
-export function laneOf(t: TaskFacts, attempt: { state: string } | null, waits: number): Lane {
+function laneOf(t: TaskFacts, attempt: { state: string } | null, waits: number): Lane {
   if (t.status === "done" || t.status === "cancelled") return "done_today";
   if (t.status === "waiting_owner") return t.needsOwner ? "needs_you" : "blocked";
   if (attempt?.state === "running") return "working";
