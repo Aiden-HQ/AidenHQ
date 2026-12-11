@@ -45,6 +45,7 @@ export default { tools: { github: {
     await ctx.db.query("insert into reads (tool) values ('github_pr_files')");
     const answer = await ans(ctx);
     if (answer.slow) await new Promise((r) => setTimeout(r, Number(answer.slow)));
+    if (Array.isArray(answer.pages)) return a.patches ? { files: answer.pages.flatMap((x) => x.files ?? []) } : answer.pages[Number(a.offset) || 0] ?? { files: [] };
     // A journey may hold a classification between its row read and its write: the file read waits on a named advisory lock.
     if (answer.hold) await ctx.db.query("select pg_advisory_xact_lock($1)", [Number(answer.hold)]);
     const FILES = answer.files;
@@ -261,6 +262,11 @@ export async function postOutcomeLogged(h: HostWorld, run: string, outcome: "del
   const body = { position: "0", ref: `${run}@${tries}`, connection: "github", tool: "github_pr_review", outcome, ...(why ? { why } : {}) };
   await h.tx((w) => append(w.tx, w.ws, { source: "code-review", sourceId: `sub:test:${run}:${outcomePosition++}:call.outcome`, kind: "call.outcome", actor: { kind: "system" }, body }));
   await drain(h);
+}
+
+/** Makes `github_pr_files` answer these pages, one per offset, as GitHub does a large change. */
+export async function setPages(h: HostWorld, pages: unknown[]): Promise<void> {
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{pages}', $1::jsonb)", [JSON.stringify(pages)]);
 }
 
 /** Makes every github read the stand-in answers take `ms`, as a slow code host does. */

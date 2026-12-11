@@ -47,12 +47,22 @@ function prOf(body: unknown, kind: string): Pr | undefined {
 const prFromRow = (repo: string, number: number, r: Record<string, unknown>): Pr => ({ repo, number, head: text(r.head), base: null, base_ref: text(r.base_ref), draft: r.draft === true, fork: r.fork === true, author: text(r.author), association: text(r.association), own: r.own === true, open: true, merged: false });
 
 
+/** A PR's diff page from the cache the pass filled before it ran out of room; a head's page never changes for a base. */
+async function diffPage(ctx: HostApi, p: Pr, kind: "files" | "patch", offset: number): Promise<unknown> {
+  const at = [p.repo, p.number, p.head, p.base ?? p.base_ref] as const;
+  const hit = (await ctx.db.query("select answer from diff_cache where repo = $1 and number = $2 and head = $3 and base = $4 and kind = $5 and page = $6 and at > now() - interval '15 minutes'", [...at, kind, offset])).rows[0];
+  if (hit) return hit.answer;
+  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading the PR's diff");
+  const got = await readTool(ctx, "github", "github_pr_files", kind === "files" ? { repo: p.repo, number: p.number, offset } : { repo: p.repo, number: p.number, patches: true, offset });
+  await ctx.db.query("insert into diff_cache (repo, number, head, base, kind, page, answer) values ($1, $2, $3, $4, $5, $6, $7) on conflict (repo, number, head, base, kind, page) do update set answer = $7, at = now()", [...at, kind, offset, JSON.stringify(got)]);
+  return got;
+}
+
 /** The PR's changed files, every page the GitHub module's reader gives (at most TOO_MANY_FILES); null when the PR has more. */
 async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
   const out: FileChange[] = [];
   for (let offset = 0; offset <= TOO_MANY_FILES; ) {
-    if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading the PR's files");
-    const page = await readTool(ctx, "github", "github_pr_files", { repo: p.repo, number: p.number, offset });
+    const page = await diffPage(ctx, p, "files", offset);
     const files = isMap(page) && Array.isArray(page.files) ? page.files : [];
     // A rename names its old path too, so a rule on either path sees the change.
     for (const f of files) if (isMap(f) && typeof f.filename === "string") out.push({ path: f.filename, ...(typeof f.previous_filename === "string" ? { previous: f.previous_filename } : {}), additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 });
@@ -92,8 +102,7 @@ async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargete
 async function patchPrint(ctx: HostApi, p: Pr): Promise<string | null> {
   const parts: unknown[] = [];
   for (let offset = 0, page = 0; page < 10; page++) {
-    if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading the PR's patch");
-    const got = await readTool(ctx, "github", "github_pr_files", { repo: p.repo, number: p.number, patches: true, offset });
+    const got = await diffPage(ctx, p, "patch", offset);
     const files = isMap(got) && Array.isArray(got.files) ? got.files : [];
     for (const f of files) {
       if (!isMap(f) || typeof f.filename !== "string" || f.patch_clipped !== undefined || f.status === "renamed" || typeof f.patch !== "string" || !f.patch) return null;
@@ -701,6 +710,8 @@ type WorkEffect = Effect | CallEffect | Comment | Emit;
  */
 async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
   const cfg = await loadConfig(ctx);
+  // Diff pages a pass read before it stopped are resumed from for a while; older ones are dropped.
+  await ctx.db.query("delete from diff_cache where at < now() - interval '1 hour'");
   const room = tickRoom(ctx);
   const prior: unknown = (await ctx.db.query("select effects from deliveries where position = $1", [position])).rows[0]?.effects;
   const out: WorkEffect[] = Array.isArray(prior) ? prior.flatMap(asEffect) : [];
@@ -773,15 +784,27 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
       if (!entry) return [];
       const at = (head: string) => ({ repo: key[0], number: key[1], head });
       const verdicts = async (except?: string) => (await Promise.all(owed.filter((o) => text(o.head) !== except).map((o) => statusCall(tx, entry, at(text(o.head)), position)))).flat();
-      const finish = async (rest: (Effect | CallEffect)[], except?: string) => kept(tx, [...rest, ...(await verdicts(except))]);
+      const finish = async (rest: (Effect | CallEffect)[], except?: string) => {
+        // The pages this item read helped it finish: a later classification of the same head reads the files afresh.
+        await tx.query("delete from diff_cache where repo = $1 and number = $2", key);
+        return kept(tx, [...rest, ...(await verdicts(except))]);
+      };
       // A PR a snapshot showed drifted is read live first: what it missed is handled as the event it missed, which writes the
       // row and marks it due again, so the drain's next item reconciles it (carrying this mark's flags).
-      const missed = d.drift === true ? await driftEvent(ctx, key, row, d, position) : undefined;
-      // A live read that found the row right still fences the events logged before it.
-      // The live read is at least as new as the snapshot that asked for it, even when this pass's own position is older.
-      const readAt = String(BigInt(position) > BigInt(String(d.drift_pos ?? 0)) ? position : String(d.drift_pos));
-      if (d.drift === true && !missed && row) await tx.query("update prs set state_pos = greatest(state_pos, $3::bigint) where repo = $1 and number = $2", [...key, readAt]);
-      if (missed) {
+      if (d.drift === true) {
+        const missed = await driftEvent(ctx, key, row, d, position);
+        // A live read that found the row right still fences the events logged before it.
+        // The live read is at least as new as the snapshot that asked for it, even when this pass's own position is older.
+        const readAt = String(BigInt(position) > BigInt(String(d.drift_pos ?? 0)) ? position : String(d.drift_pos));
+        if (!missed) {
+          if (row) await tx.query("update prs set state_pos = greatest(state_pos, $3::bigint) where repo = $1 and number = $2", [...key, readAt]);
+          // Classifying the head is the next item, so this item's own live read is never repeated for lack of room.
+          await tx.query(
+            "insert into due (repo, number, intent, retargeted) values ($1, $2, $3, $4) on conflict (repo, number) do update set ready_at = least(due.ready_at, now()), intent = due.intent or excluded.intent, retargeted = due.retargeted or excluded.retargeted",
+            [...key, d.intent === true, d.retargeted === true],
+          );
+          return finish([]);
+        }
         const clears = await onEvent(tx, entry, missed.event, false, { authorAt: missed.authorAt, stateAt: readAt });
         await tx.query("update due set intent = intent or $3, retargeted = retargeted or $4 where repo = $1 and number = $2", [...key, d.intent === true || missed.event.kind === "pull_request.opened", d.retargeted === true]);
         return finish(clears ? pendingStatus(entry, clears.at, position, clears.pending) : []);
