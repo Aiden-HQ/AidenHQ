@@ -1,7 +1,7 @@
 import { OnlyIf } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { engineUpkeep } from "../engine/index.ts";
-import { append, prune, pruneKeys } from "../events/index.ts";
+import { append, LOG_DAYS, prune, pruneKeys } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -494,7 +494,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   // (tasks, comments, attachments) are never pruned here.
   const retention = async () => {
     const now = deps.now().getTime();
-    const events = new Date(now - 14 * DAY);
+    const events = new Date(now - LOG_DAYS * DAY);
     const record = new Date(now - RECORD_DAYS * DAY);
     const wss = await store.pool.query("select id from core.workspaces");
     for (const ws of wss.rows.map((r) => WorkspaceId.parse(r.id))) {

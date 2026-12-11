@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { Actor, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, TaskId, UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
 export { Actor };
@@ -31,6 +32,8 @@ export type HeldHead = z.infer<typeof Head> & { readonly [held]: true };
  */
 /** The one event kind an owner notice is; only `recordNotice` writes it, so module code can never forge one. */
 export const NOTICE_EVENT = "notice.owner";
+/** How long the event log and the audit that reads it keep an entry. */
+export const LOG_DAYS = 14;
 export const NOTICE_KINDS = ["decision", "done", "info", "alert", "report", "reply"] as const;
 export const OwnerNotice = z.strictObject({
   kind: z.enum(NOTICE_KINDS),
@@ -105,6 +108,19 @@ export async function append(tx: Tx, ws: WorkspaceId, e: NewEvent, o: { head?: H
   // never tell the owner something.
   if (e.kind === NOTICE_EVENT) throw new Error(`${NOTICE_EVENT} is written only through recordNotice`);
   return write(tx, ws, e, o.head);
+}
+
+/** One board-account action, for the audit log: the actor is the signed-in person and the body carries only the short target and detail. */
+export async function recordUserAction(
+  tx: Tx,
+  ws: WorkspaceId,
+  user: UserId,
+  kind: string,
+  target: string,
+  detail: string,
+  extra: Record<string, unknown> = {},
+): Promise<void> {
+  await append(tx, ws, { source: "audit", sourceId: `${kind}:${randomUUID()}`, kind, actor: { kind: "user", user }, body: { ...extra, target, detail } });
 }
 
 async function write(tx: Tx, ws: WorkspaceId, e: NewEvent, head?: HeldHead): Promise<{ position: bigint } | { duplicate: true }> {

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { allowedKeysOf, declaredPages, mcpPagesPort, pageRoutes, type PageDecl, type PagesPort, type SecretsPort } from "./pages.ts";
 import { appAccessRoutes } from "./app-access.ts";
+import { auditRoutes } from "./audit.ts";
 import { appsOwnerTools } from "./apps-tools.ts";
 import { listed, connectionRoutes, connectionStatusPort, setupTripRoutes, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type SetupPort } from "./connections.ts";
 import type { AnyRoute } from "./route.ts";
@@ -449,6 +450,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
     ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, secrets }),
     ...appAccessRoutes({ store, origin: () => origin }),
+    ...auditRoutes({ store }),
     ...pushRoutes({ store, devices: p.identity, ...(p.vault ? { vault: p.vault } : {}), ...(p.notices ? { notices: p.notices } : {}) }),
     ...reachRoutes({
       store,

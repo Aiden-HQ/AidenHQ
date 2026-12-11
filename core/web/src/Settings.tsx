@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AccountsView } from "./Accounts";
+import { AuditView } from "./Audit";
 import { accountApi } from "./kernel-account";
 import { PoweredBy } from "./components";
 import { ModelProviderPage } from "./ModelProvider";
@@ -95,6 +96,7 @@ function Pane({ cat, settings, onSignIn }: { cat: Category; settings: SettingsHo
     if (cat === "general" && owner) void accountApi.people().then((r) => setSignInEmail(r.people.find((p) => p.role === "owner")?.email ?? null), () => {});
   }, [cat, owner]);
   if (cat === "accounts") return session.data ? <AccountsView session={session.data} onSignIn={onSignIn} /> : null;
+  if (cat === "audit") return <AuditView onSignIn={onSignIn} />;
   if (cat === "model") return <ModelProviderPage owner={owner} models={models} settings={settings} onSignIn={onSignIn} />;
   if (cat === "autonomy") return <AutonomyPage settings={settings} onSignIn={onSignIn} />;
   if (cat === "skills") return <SkillsPage settings={settings} onSignIn={onSignIn} />;

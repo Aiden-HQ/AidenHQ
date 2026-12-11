@@ -2,7 +2,7 @@
 // the owner sees once, and the routes below render it for the Connections door, the reconnect banner and Home's Get started.
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { append } from "../events/index.ts";
+import { append, recordUserAction } from "../events/index.ts";
 import { AUTH_FAILS, HISTORY_ALL_DAYS } from "../sources/index.ts";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { reportStatus, STATUS_COLS, StatusRow as Row, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
@@ -233,6 +233,8 @@ const localPath = (p: string) => p.startsWith("/") && !p.startsWith("//") && !p.
 
 export function connectionRoutes(d: ConnectionDeps): Route[] {
   const { store } = d;
+  const audit = (ws: WorkspaceId, user: UserId, kind: string, target: string, detail: string) =>
+    store.tx((tx) => recordUserAction(tx, ws, user, kind, target, detail));
   async function owner(ctx: Ctx<unknown>): Promise<boolean> {
     if (!ctx.user || ctx.via !== "board") return false;
     const { rows } = await store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ctx.ws, ctx.user]);
@@ -374,15 +376,21 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: ConnectInput,
     output: ConnectStarted,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
+      if (!(await owner(ctx)) || !ctx.user) return noOwner;
       const id = ctx.params.id ?? "";
       if (!localPath(ctx.input.returnTo)) return refuse("invalid", "return to a page on this board");
-      if (id === "chatgpt" || id === "claude") return d.provider ? d.provider.connect(ctx.ws, id) : notWired("plan sign-in");
+      if (id === "chatgpt" || id === "claude") {
+        const r = d.provider ? await d.provider.connect(ctx.ws, id) : notWired("plan sign-in");
+        if ("kind" in r) return r;
+        await audit(ctx.ws, ctx.user, "connection.connected", id, "Connect started");
+        return r;
+      }
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
       if (!d.signin) return notWired("sign-in");
       const { account, groups, paste, phone } = ctx.input;
       const r = await d.signin.start(id, { host: new URL(ctx.req.url).host, returnTo: ctx.input.returnTo, ...(account ? { account } : {}), ...(groups ? { groups } : {}), ...(paste ? { paste: true } : {}), ...(phone ? { phone } : {}) });
       if ("kind" in r) return r;
+      await audit(ctx.ws, ctx.user, "connection.connected", id, "Connect started");
       // A loopback return may not load in this browser: the owner pastes the address it ended on into Test.
       if ("url" in r) return r.route.via === "loopback" ? { url: r.url, paste: "url" as const } : { url: r.url };
       if ("device" in r) return { device: r.device };
@@ -398,11 +406,19 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: DisconnectInput,
     output: Disconnected,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
+      if (!(await owner(ctx)) || !ctx.user) return noOwner;
       const id = ctx.params.id ?? "";
-      if (id === "chatgpt" || id === "claude") return d.provider ? d.provider.disconnect(ctx.ws, id) : notWired("plan sign-in");
+      if (id === "chatgpt" || id === "claude") {
+        const r = d.provider ? await d.provider.disconnect(ctx.ws, id) : notWired("plan sign-in");
+        if ("kind" in r) return r;
+        await audit(ctx.ws, ctx.user, "connection.disconnected", id, "Disconnected");
+        return r;
+      }
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      return d.signin ? d.signin.disconnect(id, ctx.input.account) : notWired("sign-in");
+      const r = d.signin ? await d.signin.disconnect(id, ctx.input.account) : notWired("sign-in");
+      if ("kind" in r) return r;
+      await audit(ctx.ws, ctx.user, "connection.disconnected", id, "Disconnected");
+      return r;
     },
   });
 
@@ -643,11 +659,14 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: AddedSave,
     output: AddedSaved,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
+      if (!(await owner(ctx)) || !ctx.user) return noOwner;
       if (!d.added) return notWired("adding connections");
       const { name, revision, value, clientId, clientSecret, guide, reviewAll, testPath, ...rest } = ctx.input;
       const def = { ...rest, ...(guide ? { guide } : {}), ...(reviewAll ? { reviewAll } : {}), ...(testPath ? { testPath } : {}) };
-      return d.added.save(name, def, { ...(value ? { value } : {}), ...(clientId ? { clientId } : {}), ...(clientSecret ? { clientSecret } : {}) }, revision);
+      const r = await d.added.save(name, def, { ...(value ? { value } : {}), ...(clientId ? { clientId } : {}), ...(clientSecret ? { clientSecret } : {}) }, revision);
+      if ("kind" in r) return r;
+      await audit(ctx.ws, ctx.user, revision === undefined ? "connection.added" : "connection.changed", name, revision === undefined ? "Added" : "Changed");
+      return r;
     },
   });
   const addedRemove = route({
@@ -657,9 +676,13 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: AddedRemove,
     output: Ok,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
+      if (!(await owner(ctx)) || !ctx.user) return noOwner;
       if (!d.added) return notWired("adding connections");
-      return d.added.remove(ctx.params.name ?? "", ctx.input.revision);
+      const name = ctx.params.name ?? "";
+      const r = await d.added.remove(name, ctx.input.revision);
+      if ("kind" in r) return r;
+      await audit(ctx.ws, ctx.user, "connection.removed", name, "Removed");
+      return r;
     },
   });
   const addedRefresh = route({
