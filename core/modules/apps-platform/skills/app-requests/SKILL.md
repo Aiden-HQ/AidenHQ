@@ -1,5 +1,6 @@
 ---
 name: app-requests
+tools: [ apps.app_list, apps.app_status, apps.app_logs, apps.app_check, apps.app_restart, apps.app_rollback, apps.app_requests, apps.app_roles, apps.app_request_reply, apps.app_role_set, core.task_create, core.task_close ]
 description: "How the App builder handles an `app-incident` (diagnose, restart or roll back, verify healthy) and in-app requests (an `app-request` task: access questions). Use on an app incident or an app-request task."
 ---
 
@@ -16,7 +17,7 @@ description: "How the App builder handles an `app-incident` (diagnose, restart o
    they already recovered: `task_close` with a one-line note and notify no one. Then `app_status` and `app_logs`; read the app's `AGENTS.md` (in its
    repo) if the logs aren't enough.
 2. Fix the smallest thing that works, in this order: a crash or hung process, `app_restart`; a bad release (healthy before
-   the last deploy), `app_rollback`; a config or code defect, a code change (below). A `rolled_back` incident is a bad
+   the last deploy), `app_rollback`; a config or code defect, a code change (skill `app-code-changes`). A `rolled_back` incident is a bad
    auto-deploy the platform already rolled back (its detail names the commit, why and the commit now running): the app is
    healthy on the previous commit. Find the cause in `app_logs` and hand the fix to an Engineer; the incident closes when a
    fixed commit deploys healthy.

@@ -1,7 +1,7 @@
 ---
 name: security-triage
 description: "Triages new vulnerability findings: reads what is new from src_security, verifies each critical or high one against the web, records verdicts, files one fix task per remediation target, tells the owner only what is theirs and logs the day's posture. Use on the Security scan triage routine and on a task about a scanner finding."
-tools: [ security.scan_status, security.finding_verdict, security.security_app_audit, security.security_audit_started, core.task_create, core.task_search, core.task_comment, core.task_close, core.team, core.notify, core.remind_at ]
+tools: [ security.scan_status, security.finding_verdict, security.security_app_audit, security.security_audit_started, apps.source_new, apps.source_ack, apps.warehouse_query, apps.app_list, apps.app_status, core.task_create, core.task_search, core.task_comment, core.task_close, core.team, core.notify, core.remind_at ]
 ---
 
 # Security scan triage
