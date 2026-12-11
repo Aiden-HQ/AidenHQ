@@ -1,6 +1,6 @@
 // SIGTERM (plan p7, Task 1): stop claiming at once, give in-flight steps up to `graceMs` to finish, then exit 0. A step still
 // running resumes from the journal when its lease expires.
-export const DRAIN_MS = 20_000;
+import { DRAIN_MS } from "../kinds/index.ts";
 
 // When the pause began (`POST /v1/drain` or this drain, whichever came first): a kernel the updater already drained spends only
 // what is left of the grace on SIGTERM.

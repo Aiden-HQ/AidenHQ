@@ -1,6 +1,6 @@
 import { SILENT, supervise } from "../proc/index.ts";
 import { LEASE_SECONDS } from "../runtime/index.ts";
-import { DRAIN_MS } from "./drain.ts";
+import { DRAIN_MS } from "../kinds/index.ts";
 
 // Absurd's lease timer shares the kernel's event loop, so a blocked loop is caught from this parent: silence for two leases
 // kills the kernel and starts a new one. Any other exit ends this process with the kernel's code; compose restarts the container.
