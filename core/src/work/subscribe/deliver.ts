@@ -310,16 +310,19 @@ function readGate(tx: Tx, ws: WorkspaceId, gate: ModuleGate, who: Reader, named:
 }
 
 /**
- * An agent subscription's row under its lock (`skip`: a row another pass holds is left to it), with the live pass's guards:
- * `gone` when there is no row (or it is held elsewhere), `off` when it is not active or its fixed standing task belongs to
- * another agent now (nothing is queued for a former assignee; the share lock orders this against a reassignment).
- * Locked first, then read in a fresh statement, so the schedule columns are as current as the row: a publish that changed
- * the routine since the listing is seen.
+ * An agent subscription's row under its lock, with the live pass's guards: `gone` when there is no row (or, with `skip`,
+ * another pass holds it), `off` when it is not active or its fixed standing task belongs to another agent now (nothing is
+ * queued for a former assignee; the share lock orders this against a reassignment). The live pass reads the row in the
+ * statement that locks it, so a publish since the listing is seen; one that waits on the lock (`wait`) reads it again in
+ * a fresh statement, so the schedule columns are as current as the row.
  */
 async function lockedAgentSub(w: W, id: string, lock: "skip" | "wait"): Promise<z.infer<typeof AgentSub> | "gone" | "off"> {
-  const locked = await w.tx.query(`select 1 from core.subscriptions where workspace_id = $1 and id = $2 for update${lock === "skip" ? " skip locked" : ""}`, [w.ws, id]);
-  if (!locked.rowCount) return "gone";
-  const s = AgentSub.parse((await w.tx.query(`select ${AGENT_COLS} from core.subscriptions s where s.workspace_id = $1 and s.id = $2`, [w.ws, id])).rows[0]);
+  const read = `select ${AGENT_COLS} from core.subscriptions s where s.workspace_id = $1 and s.id = $2`;
+  let row: unknown;
+  if (lock === "skip") row = (await w.tx.query(`${read} for update of s skip locked`, [w.ws, id])).rows[0];
+  else if ((await w.tx.query("select 1 from core.subscriptions where workspace_id = $1 and id = $2 for update", [w.ws, id])).rowCount) row = (await w.tx.query(read, [w.ws, id])).rows[0];
+  if (!row) return "gone";
+  const s = AgentSub.parse(row);
   if (s.state !== "active") return "off";
   if (!s.routine && !(await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [w.ws, s.task_id, s.agent_id])).rowCount) return "off";
   return s;
