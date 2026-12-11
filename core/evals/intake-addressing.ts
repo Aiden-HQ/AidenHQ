@@ -112,8 +112,8 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
       const l = byChannel.get(ch) ?? [];
       const last = [...l].reverse().find((m) => m.root === root && human(m) && m.t <= t.created);
       // The message the task was filed from: its author (a DM's task is offered to that sender's later messages) and its id
-      // (a task the gate would have refused to file is no cover under the gate).
-      open.set(ch, [...(open.get(ch) ?? []), { root, from: t.created, to: t.closed ?? Infinity, author: last?.user ?? null, origin: last && !pin ? `${ch}:${last.ts}` : null }]);
+      // (a needs-response task the gate would have refused to file is no cover under the gate; a pin or a waiting task is never refused).
+      open.set(ch, [...(open.get(ch) ?? []), { root, from: t.created, to: t.closed ?? Infinity, author: last?.user ?? null, origin: last && !pin && !t.labels.includes("waiting-on") ? `${ch}:${last.ts}` : null }]);
       if (pin || !last) continue;
       const k = `${ch}:${last.ts}`;
       if (!(filed.get(k) ?? []).some((x) => x.number === t.number)) filed.set(k, [...(filed.get(k) ?? []), t]);

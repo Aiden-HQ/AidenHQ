@@ -52,6 +52,8 @@ beforeAll(() => {
       // C6: wide too, with the owner's own pin on its first message: cover that no gate can take away.
       ...["U5", "U6", "U7", "U8", "U9", "U10", "U11"].map((u, n) => msg("C6", "public", at("2026-11-27", n), u, { text: "quiet" })),
       msg("C6", "public", at("2026-11-27", 90), "U6", { thread: at("2026-11-27"), text: "reply" }),
+      ...["U5", "U6", "U7", "U8", "U9", "U10", "U11"].map((u, n) => msg("C7", "public", at("2026-11-28", n), u, { text: "quiet" })),
+      msg("C7", "public", at("2026-11-28", 90), "U6", { thread: at("2026-11-28"), text: "reply" }),
       // C5's wide channel: a task filed from its gated first message is no cover once the gate would have refused it.
       msg("C5", "public", at("2026-11-24", 90), "U6", { thread: at("2026-11-24"), text: "reply" }),
     ]
@@ -60,6 +62,7 @@ beforeAll(() => {
         task(2, { labels: ["waiting-on"], created: at("2026-11-23", 5), closed: null, markers: [`source:slack:D1:${ts(at("2026-11-23"))}`, "source:gmail:thread-x"] }),
         task(3, { created: at("2026-11-25", 5), closed: null, markers: [`source:slack:D2:${ts(at("2026-11-25"))}`] }),
         task(5, { created: at("2026-11-27", 30), closed: null, markers: [`source:slack:pin:C6:${ts(at("2026-11-27"))}`] }),
+        task(6, { labels: ["waiting-on"], created: at("2026-11-28", 30), closed: null, markers: [`source:slack:C7:${ts(at("2026-11-28"))}`] }),
         task(4, { created: at("2026-11-24", 30), closed: null, markers: [`source:slack:C5:${ts(at("2026-11-24"))}`] }),
       ])
       .join("\n"),
@@ -100,7 +103,7 @@ test("a channel's size is the people seen writing: a small channel's quiet messa
   expect([wide?.addressing.conversation_size, wide?.gated, wide?.gatedUnsized]).toEqual([7, true, true]);
 });
 
-test("a DM's open task covers a later message from the same sender only, and the gate's cover needs a task the gate lets be filed", () => {
+test("a DM's open task covers a later message from the same sender only, and the gate's cover needs a needs-response task the gate lets be filed", () => {
   const all = items();
   expect(all.get(`D2:${ts(at("2026-11-25", 60))}`)?.covered).toBe(false);
   expect(all.get(`D2:${ts(at("2026-11-25", 120))}`)?.covered).toBe(true);
@@ -109,6 +112,8 @@ test("a DM's open task covers a later message from the same sender only, and the
   expect(all.get(`C2:${ts(D + 3600)}`)?.coveredGate).toBe(true);
   const pinned = all.get(`C6:${ts(at("2026-11-27", 90))}`);
   expect([pinned?.gated, pinned?.covered, pinned?.coveredGate]).toEqual([true, true, true]);
+  const waiting = all.get(`C7:${ts(at("2026-11-28", 90))}`);
+  expect([waiting?.gated, waiting?.coveredGate]).toEqual([true, true]);
 });
 
 test("an ask is answered fast only by the owner in its own conversation", () => {
