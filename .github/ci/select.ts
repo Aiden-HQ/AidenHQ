@@ -75,7 +75,7 @@ export function coreScope(map: AreaMap, files: string[] | null): "none" | "some"
 const FLOW_ALIASES: Record<string, string[]> = { "apps-platform": ["apps"] };
 // Flows that guard an upgrade across every module, so any module change runs them: the real modules' load and
 // the check that reports an upgrade's problems.
-const UPGRADE_GUARDS = ["test/flows/real-modules-load.test.ts", "test/flows/upgrade-problems.test.ts"];
+const UPGRADE_GUARDS = ["test/flows/real-modules-load.test.ts", "test/flows/upgrade-problems.test.ts", "test/flows/module-world.test.ts"];
 
 /**
  * The flow test files (core-relative) a "some" change runs besides Bun's import graph: each changed test file, and for each module
