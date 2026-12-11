@@ -3,7 +3,7 @@ import type { Store } from "../store/index.ts";
 import { deliveryTrouble } from "./fleet-detector.ts";
 import { openIncidents, raiseIncident, resolveIncident } from "./incidents.ts";
 import { serialPass } from "./loop.ts";
-import { DELIVERY, type ModuleGate } from "./subscribe.ts";
+import { DELIVERY, type ModuleGate } from "./subscribe/deliver.ts";
 import type { WorkDeps } from "./tasks.ts";
 
 const QUIET_MS = 10 * 60_000;

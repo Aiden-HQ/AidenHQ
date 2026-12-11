@@ -2,7 +2,7 @@ import { clip } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { setBySql, sourceEmpty, type Tx } from "../store/index.ts";
 import { cut, detectorLists, HOUR, LIMIT, TITLE, type DetectorLists, type List } from "./fleet-detector.ts";
-import type { ModuleGate } from "./subscribe.ts";
+import type { ModuleGate } from "./subscribe/deliver.ts";
 import { unarmedSql } from "./unarmed-sql.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and

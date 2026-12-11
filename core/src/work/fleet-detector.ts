@@ -3,7 +3,7 @@ import { LoggedRow, type Logged } from "../events/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { Selector } from "./selector.ts";
-import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe.ts";
+import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe/deliver.ts";
 
 // The legacy Fleet Steward detector's rules that no core mechanism owns (modules/fleet-steward/service/src/detector.ts), read from
 // the core's own rows at each `fleet_status`: thresholds as legacy had them. Each list holds at most LIMIT rows (`more` when cut)

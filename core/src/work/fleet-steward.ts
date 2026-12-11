@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Tx } from "../store/index.ts";
 import { DAY, HOUR } from "./fleet-detector.ts";
 import { fleetStatus, STEWARD_SKIPS } from "./fleet.ts";
-import type { ModuleGate } from "./subscribe.ts";
+import type { ModuleGate } from "./subscribe/deliver.ts";
 
 // The settler's own reads beyond `fleet_status`, ported from the legacy Fleet Steward (its kernel's `ownerCards`, the Coach's
 // `coach_due` / `coach_record`, and `owner_tasks_recheck`). Code decides who is due and what to recheck; judging stays with the agent.
