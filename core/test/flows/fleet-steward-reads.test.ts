@@ -525,7 +525,7 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   expect(r?.traces.slice(0, 2).map((x) => x.state)).toEqual(["done", "failed"]);
   expect(r?.traces[0]).toMatchObject({ last_words: ["Exported 12 rows."], steps: 1, usd: 0.5 });
   expect(r?.traces[1]).toMatchObject({ why: "the tool refused", failed_writes: ["sheets.append: refused"], last_words: ["Trying the export."], steps: 2, usd: 0.25 });
-  expect(r?.traces[1]?.slowest_commands?.map((c) => c.replace(/ at .*?:/, ":"))).toEqual(["900.0s exit none: bun run ci-local", "300.0s exit 1: bun test core", "2.0s exit 0: git status"]);
+  expect(r?.traces[1]?.slowest_commands?.map((c) => c.replace(/ at \S+:/, ":"))).toEqual(["900.0s exit none: bun run ci-local", "300.0s exit 1: bun test core", "2.0s exit 0: git status"]);
   expect(r?.traces[0]).not.toHaveProperty("slowest_commands");
   expect(r?.spend.total_usd).toBe(0.75);
   expect(r?.spend.days[0]).toMatchObject({ calls: 2, usd: 0.75 });
