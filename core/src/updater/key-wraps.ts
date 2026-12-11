@@ -89,6 +89,10 @@ export async function askSecret(what: string, fromStdin: boolean): Promise<strin
     if (!process.stdin.isTTY) throw new Error(`no terminal to type the ${what} on: pipe it with --password-stdin`);
     // Echo goes off before the prompt shows, so nothing typed or pasted at it lands in the terminal's transcript.
     if (Bun.spawnSync(["stty", "-echo"], { stdin: "inherit" }).exitCode !== 0) throw new Error(`the terminal's echo could not be turned off: pipe the ${what} with --password-stdin`);
+    // Echo comes back however the prompt ends: an answer, an error, or Ctrl+C (whose default exit would skip `finally`).
+    const echo = () => Bun.spawnSync(["stty", "echo"], { stdin: "inherit" });
+    const interrupted = () => (echo(), process.stderr.write("\n"), process.exit(130));
+    process.once("SIGINT", interrupted);
     process.stderr.write(`the owner's ${what}: `);
     try {
       for await (const line of console) {
@@ -96,7 +100,8 @@ export async function askSecret(what: string, fromStdin: boolean): Promise<strin
         break;
       }
     } finally {
-      Bun.spawnSync(["stty", "echo"], { stdin: "inherit" });
+      process.off("SIGINT", interrupted);
+      echo();
       process.stderr.write("\n");
     }
   }

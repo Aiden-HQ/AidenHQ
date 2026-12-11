@@ -44,7 +44,8 @@ export function paintedOf(d: Home | HomePainted): HomePainted {
 
 export const QUERIES = {
   // Who is signed in: a 401 shows sign-in (kernel.ts onSignedOut). Memory only.
-  session: q("session", frameApi.session),
+  // The sign-in setting moves `login` and `recoveryNeeded`: a switch to the identity provider shows the recovery step at once.
+  session: q("session", frameApi.session, { on: ["settings"] }),
   // The one Home entry: Home, the top bar's badge and the notifications read it (one event, one server build). The device keeps only what
   // paints a reload (`paintedOf`); Home shows it as such until the live read lands.
   home: q<Home | HomePainted>("home", homeApi.read, { persist: paintedOf, on: ["home", "approvals", "tasks"], settleMs: 2_000 }),
