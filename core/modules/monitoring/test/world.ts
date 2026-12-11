@@ -40,8 +40,8 @@ export async function monitoringWorld(): Promise<MonitoringWorld> {
   // The kernel's own start-up poll of the alerts source runs once the account sync has: a test that moves the module's state by hand waits for it to end.
   try {
     await until("the start-up poll of the alerts source has run", async () => {
-      const r = await h.q("select count(*) filter (where state not in ('completed', 'failed', 'cancelled'))::int as open, count(*) filter (where task_name = 'source')::int as polls from absurd.t_runs");
-      return r[0]?.polls >= 1 && r[0]?.open === 0;
+      const r = await h.q("select count(*) filter (where runs > 0)::int as polled, count(*) filter (where live_run is not null)::int as running from core.source_scopes");
+      return r[0]?.polled >= 1 && r[0]?.running === 0;
     }, 20_000);
   } catch (e) {
     server.stop(true);

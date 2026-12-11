@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { AgentId, TaskId, type Actor, type WorkspaceId } from "../kinds/index.ts";
-import { canonicalKey, conversationKey, spawnSettle } from "../sources/index.ts";
+import { spawnSettle } from "../conversation/index.ts";
+import { canonicalKey } from "../sources/index.ts";
 import type { Tx } from "../store/index.ts";
-import { comment, enqueue } from "../work/index.ts";
+import { comment, conversationKey, enqueue } from "../work/index.ts";
 import { claimState, routeOfLegacy, type SeqMap } from "./decide.ts";
 import { KIND, listed, mapped, upsertMapped } from "./idmap.ts";
 import { legacyTime, openSqlite } from "./legacy.ts";

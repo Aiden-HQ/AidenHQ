@@ -1,7 +1,8 @@
 import { dbOnlyEvents } from "@aidenhq/core-sdk";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
-import { reactions, reactTarget, type LoadedSource } from "../sources/index.ts";
+import { reactions, reactTarget } from "../conversation/index.ts";
+import type { LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { dropParked, HandlerBreach, HandlerRetry, Selector, syncModuleSubscriptions, type ConsumerPorts, type ModuleGate, type WorklistPorts } from "../work/index.ts";
 import { tapFromChannel, type TapDeps } from "../notify/index.ts";
