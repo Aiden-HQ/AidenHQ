@@ -2,6 +2,7 @@
 // call never reaches Telegram and a replay sends once. Authorizations are made as the kernel makes them (signSendAuth).
 import { generateKeyPairSync } from "node:crypto";
 import { adapterGuard, argsDigest, effectLedger, SendAnswer, signSendAuth, STATUS_TOOL, type SendAuth } from "@aidenhq/core-sdk/adapter";
+import { adapterContract } from "../../../../test/fakes/adapter-contract.ts";
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import type { Auth } from "../src/auth.js";
@@ -43,94 +44,66 @@ const signed = { chat_id: "-1", text: `hello\n\n${SIG}` };
 const VENDOR = ["sendMessage", "addMessageReaction", "deleteMessages", "editMessageText", "setChatDraftMessage", "setMessageSenderBlockList"];
 const vendorCalls = (w: ReturnType<typeof world>) => VENDOR.reduce((n, t) => n + w.calls(t), 0);
 
-test("an authorized, signed send is delivered once, with the final message id", async () => {
+test("a signed send is delivered with the final message id", async () => {
   const w = world();
   const r = await call(await w.client(), "telegram_send", signed, w.sign("telegram_send", signed));
   expect(r).toEqual({ outcome: "delivered", result: { message_id: 1000 } });
-  expect(w.calls("sendMessage")).toBe(1);
 });
 
-test("a send with no authorization is refused unsigned, and nothing reaches Telegram", async () => {
-  const w = world();
-  expect(await call(await w.client(), "telegram_send", signed)).toEqual({ outcome: "refused", why: "unsigned" });
-  expect(vendorCalls(w)).toBe(0);
-});
+const READS = ["telegram_owner", "telegram_list_chats", "telegram_read_chat", "telegram_search", "telegram_get_message", "telegram_chat_info", "telegram_notices", STATUS_TOOL, "aidenhq_account"];
+const WRITES: Record<string, Record<string, unknown>> = {
+  telegram_block_user: { chat_id: "-1" },
+  telegram_delete_incoming: { chat_id: "-1", message_id: "2" },
+  telegram_delete_own: { chat_id: "-1", message_id: "2" },
+  telegram_edit_own: { chat_id: "-1", message_id: "2", text: "x" },
+  telegram_forward: { from_chat_id: "-2", chat_id: "-1", message_id: "2" },
+  telegram_react: { chat_id: "-1", message_id: "2", emoji: "👍" },
+  telegram_reply: { chat_id: "-1", reply_to_message_id: "2", text: "x" },
+  telegram_save_draft: { chat_id: "-1", text: "x" },
+  telegram_send: { chat_id: "-1", text: "x" },
+  telegram_summon_reply: { conversation: "telegram_account|a|-1|", message: "-1:2", text: "x" },
+  telegram_summon_react: { conversation: "telegram_account|a|-1|", message: "-1:2", emoji: "eyes" },
+};
 
-test("an altered, expired or other-connection authorization is refused", async () => {
-  const w = world();
-  const c = await w.client();
-  expect(await call(c, "telegram_send", { ...signed, text: `hellp\n\n${SIG}` }, w.sign("telegram_send", signed))).toEqual({ outcome: "refused", why: "altered" });
-  expect(await call(c, "telegram_send", signed, w.sign("telegram_reply", signed))).toEqual({ outcome: "refused", why: "altered" });
-  expect(await call(c, "telegram_send", signed, w.sign("telegram_send", signed, { connection: "other" }))).toEqual({ outcome: "refused", why: "altered" });
-  expect(await call(c, "telegram_send", signed, w.sign("telegram_send", signed, { exp: Date.now() - 1 }))).toEqual({ outcome: "refused", why: "expired" });
-  expect(vendorCalls(w)).toBe(0);
-});
-
-test("text without the agent signature is refused even with a valid authorization; the owner's own action carries their words unsigned; an agent forward never dispatches", async () => {
-  const w = world();
-  const c = await w.client();
-  const bare = { chat_id: "-1", text: "hello" };
-  expect(await call(c, "telegram_send", bare, w.sign("telegram_send", bare))).toEqual({ outcome: "refused", why: "no_agent_signature" });
-  expect(vendorCalls(w)).toBe(0);
-  expect((await call(c, "telegram_send", bare, w.sign("telegram_send", bare, { owner: true, effectKey: "k2" }))).outcome).toBe("delivered");
-  const fwd = { from_chat_id: "-2", chat_id: "-1", message_id: "2" };
-  w.td.on("forwardMessages", { messages: [] });
-  expect(await call(c, "telegram_forward", fwd, w.sign("telegram_forward", fwd, { effectKey: "k3" }))).toMatchObject({ outcome: "refused", why: "refused" });
-  expect(await call(c, "telegram_forward", fwd)).toMatchObject({ outcome: "refused", why: "refused" });
-  expect(w.calls("forwardMessages")).toBe(0);
-});
-
-test("a replayed authorization sends once and answers the recorded result", async () => {
-  const w = world();
-  const c = await w.client();
-  const token = w.sign("telegram_send", signed);
-  const first = await call(c, "telegram_send", signed, token);
-  expect(await call(c, "telegram_send", signed, token)).toEqual(first);
-  expect(w.calls("sendMessage")).toBe(1);
-});
-
-test("every write tool the server registers is in the guarded table, and none runs unsigned", async () => {
-  const w = world();
-  const c = await w.client();
-  const { tools } = await c.listTools();
-  const reads = ["telegram_owner", "telegram_list_chats", "telegram_read_chat", "telegram_search", "telegram_get_message", "telegram_chat_info", "telegram_notices", STATUS_TOOL, "aidenhq_account"];
-  const signin = tools.map((t) => t.name).filter((n) => n.startsWith("aidenhq_pair_") || n === "aidenhq_unpair");
-  const writes = tools.map((t) => t.name).filter((n) => ![...reads, ...signin].includes(n));
-  expect(writes.sort()).toEqual(["telegram_block_user", "telegram_delete_incoming", "telegram_delete_own", "telegram_edit_own", "telegram_forward", "telegram_react", "telegram_reply", "telegram_save_draft", "telegram_send", "telegram_summon_react", "telegram_summon_reply"]);
-  const args: Record<string, Record<string, unknown>> = {
-    telegram_block_user: { chat_id: "-1" },
-    telegram_delete_incoming: { chat_id: "-1", message_id: "2" },
-    telegram_delete_own: { chat_id: "-1", message_id: "2" },
-    telegram_edit_own: { chat_id: "-1", message_id: "2", text: "x" },
-    telegram_forward: { from_chat_id: "-2", chat_id: "-1", message_id: "2" },
-    telegram_react: { chat_id: "-1", message_id: "2", emoji: "👍" },
-    telegram_reply: { chat_id: "-1", reply_to_message_id: "2", text: "x" },
-    telegram_save_draft: { chat_id: "-1", text: "x" },
-    telegram_send: { chat_id: "-1", text: "x" },
-    telegram_summon_reply: { conversation: "telegram_account|a|-1|", message: "-1:2", text: "x" },
-    telegram_summon_react: { conversation: "telegram_account|a|-1|", message: "-1:2", emoji: "eyes" },
-  };
-  for (const name of writes) expect(await call(c, name, args[name]!), name).toMatchObject({ outcome: "refused" });
-  expect(vendorCalls(w)).toBe(0);
-});
-
-test("each signed text tool needs the signature, the others only the authorization", async () => {
-  const w = world();
-  const c = await w.client();
-  const cases: [string, Record<string, unknown>][] = [
+adapterContract({
+  name: "telegram",
+  workspace: WS,
+  connection: "telegram_account",
+  signature: SIG,
+  async make() {
+    const w = world();
+    const c = await w.client();
+    return {
+      call: (tool, args, token) => call(c, tool, args, token),
+      sign: (tool, args, o) => w.sign(tool, args, o),
+      vendorCalls: () => vendorCalls(w),
+      tools: async () => (await c.listTools()).tools.map((x) => x.name),
+    };
+  },
+  send: "telegram_send",
+  reply: "telegram_reply",
+  forward: "telegram_forward",
+  text: (text) => ({ chat_id: "-1", text }),
+  elsewhere: { chat_id: "-2", text: `hello\n\n${SIG}` },
+  forwardArgs: WRITES.telegram_forward!,
+  nonWrites: READS,
+  writes: WRITES,
+  signedTools: [
     ["telegram_reply", { chat_id: "-1", reply_to_message_id: "2", text: `x\n\n${SIG}` }],
     ["telegram_edit_own", { chat_id: "-1", message_id: "2", text: `x\n\n${SIG}` }],
+  ],
+  bareTools: [
     ["telegram_react", { chat_id: "-1", message_id: "2", emoji: "👍" }],
     ["telegram_delete_own", { chat_id: "-1", message_id: "2" }],
     ["telegram_save_draft", { chat_id: "-1", text: "an unsigned draft" }], // drafts carry no footer
-  ];
-  let n = 0;
-  for (const [name, args] of cases) expect((await call(c, name, args, w.sign(name, args, { effectKey: `k${n++}` }))).outcome, name).toBe("delivered");
-  const bare = { chat_id: "-1", text: "x" };
-  for (const name of ["telegram_reply", "telegram_edit_own"]) {
-    const args = { ...bare, ...(name === "telegram_reply" ? { reply_to_message_id: "2" } : {}), ...(name === "telegram_edit_own" ? { message_id: "2" } : {}) };
-    expect((await call(c, name, args, w.sign(name, args, { effectKey: `k${n++}` }))).outcome, name).toBe("refused");
-  }
+  ],
+  async ownerFails(state) {
+    const keys = generateKeyPairSync("ed25519");
+    const guard = adapterGuard({ workspace: WS, connection: "telegram_account", publicKey: keys.publicKey, ledger: effectLedger(tmp("e.sqlite")) });
+    const auth = { td: () => new FakeTd(), me: () => ME, status: () => ({ state, configured: true, since: "" }) } as unknown as Auth;
+    const c = await connect(buildServer({ auth, guard, send: sender({ td: () => undefined, me: () => undefined, excluded: new Set(), confirmations: confirmations() }) }));
+    return ((await c.callTool({ name: "telegram_owner", arguments: {} })) as { isError?: boolean }).isError === true;
+  },
 });
 
 test("the kernel's summoned reply answers the message it names, in its chat, signed", async () => {
@@ -146,17 +119,4 @@ test("the kernel's summoned reply answers the message it names, in its chat, sig
   expect(w.td.calls.filter((c) => c._ === "sendMessage").at(-1)).toMatchObject({ topic_id: { _: "messageTopicForum", forum_topic_id: 7 } });
   const bare = { ...args, text: "the plan" };
   expect((await call(await w.client(), "telegram_summon_reply", bare, w.sign("telegram_summon_reply", bare, { effectKey: "k2" }))).outcome).toBe("refused");
-});
-
-test("telegram_owner, the connection's health read, fails while the account is not signed in or was revoked", async () => {
-  const keys = generateKeyPairSync("ed25519");
-  const guard = adapterGuard({ workspace: WS, connection: "telegram_account", publicKey: keys.publicKey, ledger: effectLedger(tmp("e.sqlite")) });
-  const owner = async (state: string) => {
-    const auth = { td: () => new FakeTd(), me: () => ME, status: () => ({ state, configured: true, since: "" }) } as unknown as Auth;
-    const c = await connect(buildServer({ auth, guard, send: sender({ td: () => undefined, me: () => undefined, excluded: new Set(), confirmations: confirmations() }) }));
-    return (await c.callTool({ name: "telegram_owner", arguments: {} })) as { isError?: boolean };
-  };
-  expect((await owner("ok")).isError).toBeFalsy();
-  expect((await owner("missing")).isError).toBe(true);
-  expect((await owner("expired")).isError).toBe(true);
 });

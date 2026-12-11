@@ -86,27 +86,6 @@ async function world() {
 
 const writeIn = (task: TaskId, state: string) => until(`a ${state} write`, async () => (await g?.q("select * from core.writes where task_id = $1 and state = $2", [task, state]))?.[0], 30_000);
 
-test("adapter refuses an unauthorized send", async () => {
-  const w = await world();
-  expect(await w.send(SIGNED)).toEqual({ outcome: "refused", why: "unsigned" });
-  expect(await w.send(SIGNED, "not-a-token")).toEqual({ outcome: "refused", why: "bad_signature" });
-  // Well formed, but signed by a key that is not the kernel's.
-  const forged = signSendAuth(generateKeyPairSync("ed25519").privateKey, { workspace: w.g.ws, writeId: "w1", effectKey: "k1", connection: "t", tool: "telegram_send", digest: argsDigest(SIGNED), exp: Date.now() + 60_000, signature: SIG });
-  expect(await w.send(SIGNED, forged)).toEqual({ outcome: "refused", why: "bad_signature" });
-  expect(await w.g.vendorCalls()).toBe(0);
-}, 60_000);
-
-test("adapter refuses an altered send", async () => {
-  const w = await world();
-  const token = w.auth(SIGNED);
-  expect(await w.send({ ...SIGNED, text: SIGNED.text.replace("hello", "hellp") }, token)).toEqual({ outcome: "refused", why: "altered" });
-  expect(await w.send({ ...SIGNED, chat_id: "43" }, token)).toEqual({ outcome: "refused", why: "altered" });
-  // Every adapter trusts the same key: an authorization for another connection's tool of the same name is refused.
-  expect(await w.send(SIGNED, w.auth(SIGNED, { connection: "whatsapp" }))).toEqual({ outcome: "refused", why: "altered" });
-  expect(await w.send(SIGNED, w.auth(SIGNED, { workspace: "another-workspace" }))).toEqual({ outcome: "refused", why: "altered" });
-  expect(await w.g.vendorCalls()).toBe(0);
-}, 60_000);
-
 test("a read goes through the adapter client with the adapter's bearer; an unplaced adapter and a wrong bearer fail", async () => {
   const w = await world();
   const ok = await w.client.read("t", "telegram_read", { chat_id: "42" });
@@ -135,30 +114,6 @@ test("the kernel learns the account an adapter is signed in as, to tie a write t
   expect(await w.client.account("unplaced")).toBeUndefined();
 }, 60_000);
 
-test("adapter refuses an expired send", async () => {
-  const w = await world();
-  expect(await w.send(SIGNED, w.auth(SIGNED, { exp: Date.now() - 1 }))).toEqual({ outcome: "refused", why: "expired" });
-  expect(await w.g.vendorCalls()).toBe(0);
-}, 60_000);
-
-test("adapter refuses a message without the agent signature", async () => {
-  const w = await world();
-  const unsigned = { chat_id: "42", text: "hello" };
-  expect(await w.send(unsigned, w.auth(unsigned))).toEqual({ outcome: "refused", why: "no_agent_signature" });
-  // Quoted, or not its own paragraph, the signature is not the text's own.
-  for (const text of [`hello\n\n> ${SIG}`, `hello ${SIG}`]) expect(await w.send({ chat_id: "42", text }, w.auth({ chat_id: "42", text }))).toEqual({ outcome: "refused", why: "no_agent_signature" });
-  // An authorization naming no signature never passes a signed tool.
-  expect(await w.send(SIGNED, w.auth(SIGNED, { signature: "" }))).toEqual({ outcome: "refused", why: "no_agent_signature" });
-  expect(await w.g.vendorCalls()).toBe(0);
-}, 60_000);
-
-test("the owner's own action sends the owner's words unsigned, as the kernel's authorization says", async () => {
-  const w = await world();
-  const words = { chat_id: "42", text: "hello from the owner" };
-  expect(await w.send(words, w.auth(words, { owner: true }))).toEqual({ outcome: "delivered", result: { message_id: "m1" } });
-  expect(await w.g.vendorCalls()).toBe(1);
-}, 60_000);
-
 test("the kernel sends an owner's own action unsigned, and args the adapter's schema rejects fail", async () => {
   const w = await world();
   expect(await w.ownerWrite({ chat_id: "42", text: "hello from the owner" })).toEqual({ outcome: "delivered", result: { message_id: "m1" } });
@@ -174,27 +129,11 @@ test("the adapter checks the signature recorded at intent, not one rebuilt from 
   expect(await w.g.vendorCalls()).toBe(1);
 }, 60_000);
 
-test("a refused tool never dispatches, even when authorized", async () => {
-  const w = await world();
-  const args = { chat_id: "42", message_id: "7" };
-  expect(await w.send(args, w.auth(args, { tool: "telegram_forward" }), "telegram_forward")).toMatchObject({ outcome: "refused", why: "refused" });
-  expect(await w.g.vendorCalls()).toBe(0);
-}, 60_000);
-
 test("reads need the adapter's bearer", async () => {
   const w = await world();
   expect(await w.call("telegram_read", { chat_id: "42" }, undefined, "wrong-bearer")).toMatchObject({ sent: false });
   expect(await w.call(STATUS_TOOL, { workspace: w.g.ws, effectKey: "k1" }, undefined, "")).toMatchObject({ sent: false });
   expect(await w.call("telegram_read", { chat_id: "42" })).toEqual({ chat: "42", messages: [] });
-}, 60_000);
-
-test("adapter refuses a replayed authorization", async () => {
-  const w = await world();
-  const token = w.auth(SIGNED);
-  const first = await w.send(SIGNED, token);
-  expect(first).toEqual({ outcome: "delivered", result: { message_id: "m1" } });
-  expect(await w.send(SIGNED, token)).toEqual(first);
-  expect(await w.g.vendorCalls()).toBe(1);
 }, 60_000);
 
 test("concurrent replay sends once", async () => {
