@@ -69,6 +69,7 @@ async function ask(w: World, a: Ask) {
 // On a copy: a passing toMatchObject writes the asymmetric matchers into what it received.
 const matches = (rows: unknown[], want: unknown[]) => {
   try {
+    expect(rows).toHaveLength(want.length);
     expect(structuredClone(rows)).toMatchObject(want);
     return true;
   } catch {
@@ -77,6 +78,7 @@ const matches = (rows: unknown[], want: unknown[]) => {
 };
 async function spend(read: () => Promise<unknown[]>, s: Spend) {
   const rows = s.now ? await read() : await until("the spend rows match", async () => ((r) => (matches(r, s.want) ? r : undefined))(await read()));
+  expect(rows).toHaveLength(s.want.length);
   expect(rows).toMatchObject(s.want);
 }
 
@@ -305,7 +307,7 @@ const rows: Row[] = [
 ];
 
 for (const row of rows) {
-  test(row.title, { timeout: row.timeout ?? 30_000 }, async () => {
+  test(row.title, async () => {
     const up = row.serve ? upstream(row.serve) : undefined;
     const w = await world({ ...row.world, ...(up ? { upstream: up.url } : {}) });
     if (row.replies) w.or.reply(...row.replies);
@@ -317,7 +319,7 @@ for (const row of rows) {
     if (row.children) await spend(w.children, row.children);
     if (row.runState) expect(await runState(w)).toMatchObject(row.runState);
     await row.then?.(w, count);
-  });
+  }, row.timeout);
 }
 
 test("gateway forces ZDR and the model list", async () => {
