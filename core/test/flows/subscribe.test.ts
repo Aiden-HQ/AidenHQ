@@ -1,11 +1,12 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { assign, close, closeRetiredRoutineTasks, dropParked, episodeKey, enqueue, conversationChat, filerModule, matches, moduleOwnsEvent, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerBreach, HandlerRetry, type Delivered } from "../../src/work/index.ts";
+import { assign, close, closeRetiredRoutineTasks, dropParked, episodeKey, enqueue, conversationChat, matches, moduleOwnsEvent, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerBreach, HandlerRetry, type Delivered } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -244,6 +245,15 @@ const shipFiles = async (s: S, agent = "worker") => {
   ]);
   return { file: file!, push: push!, seen };
 };
+const filedBy = async (s: S, task: TaskId) => (await s.w.q("select filed_by from core.tasks where id = $1", [task]))[0]?.filed_by;
+// Every task's stamped filer equals what the migration derives for tasks filed before the column, from the effect that inserted each.
+const backfillAgrees = async (s: S) => {
+  const stamped = await s.w.q("select id, filed_by from core.tasks order by id");
+  const ids = stamped.map((r) => r.id);
+  await s.w.q("update core.tasks set filed_by = null where id = any($1)", [ids]);
+  await s.w.db.owner.pool.query(readFileSync(new URL("../../migrations/202612111854_task_filed_by.sql", import.meta.url), "utf8"));
+  expect(await s.w.q("select id, filed_by from core.tasks where id = any($1) order by id", [ids])).toEqual(stamped);
+};
 const logged = (taskId: TaskId) => ({ position: 0n, source: "core", sourceId: "ship-push", kind: "code.pushed", actor: { kind: "system" as const }, taskId, body: {}, at: new Date() });
 
 test("a code.pushed receipt reaches only the module whose own subscriber filed the task it names", () =>
@@ -303,8 +313,9 @@ test("a filing that only deduplicated onto another module's task grants its modu
     const fix = await taskBy(s, "ship's fix");
     // The deduplicated filing's effect names the other module's subscription, but it did not create the task: it grants no
     // ownership, so neither the push receipt nor a close_marked reaches the module that only attached evidence.
-    expect(await s.w.tx((x) => filerModule(x, fix))).toBe("ship");
+    expect(await filedBy(s, fix)).toBe("ship");
     expect(await s.w.tx((x) => moduleOwnsEvent(x.tx, x.ws, "other", logged(fix)))).toBe(false);
+    await backfillAgrees(s);
     await s.pushed("ship-push", fix);
     await drained(s, ship.push, otherPush!);
     expect(ship.seen.map((x) => [x.handler, x.events.map((e) => e.taskId)])).toEqual([["on_push", [fix]]]);
@@ -332,7 +343,31 @@ test("a push receipt reaches a module whose filing was parked on an empty team r
     await s.pushed("ship-push", fix);
     await drained(s, ship.push);
     expect(ship.seen.flatMap((x) => x.events.map((e) => e.taskId))).toEqual([fix]);
-    expect(await s.w.tx((x) => filerModule(x, fix))).toBe("ship");
+    expect(await filedBy(s, fix)).toBe("ship");
+    await backfillAgrees(s);
+  }));
+
+test("a module's subscriber filing stamps the module on the task it inserts, and on no task it only touched", () =>
+  run(async (s) => {
+    const worker = await s.w.agent("worker");
+    const ship = await shipFiles(s);
+    await s.send({ id: "m1" });
+    await drained(s, ship.file);
+    const fix = await taskBy(s, "ship's fix");
+    // A keyless filing for the owner: no filing row and no input, only the effect that inserted it.
+    s.ref.handle = async (events, handler) => (handler === "file" ? events.map((e) => ({ kind: "create_task", position: e.position, owner: true, title: "for the owner" })) : []);
+    await s.send({ id: "m2" });
+    await drained(s, ship.file);
+    const forOwner = await taskBy(s, "for the owner");
+    // A system task the module only enqueued on, and the owner's, are no module's.
+    const enqueued = await s.w.task(worker, { title: "an app's conversation", by: { kind: "system" } });
+    s.ref.handle = async (events, handler) => (handler === "file" ? events.map((e) => ({ kind: "enqueue", position: e.position, agent: "worker", task: enqueued, body: { look: true } })) : []);
+    await s.send({ id: "m3" });
+    await drained(s, ship.file);
+    expect(await s.w.q("select 1 from core.inputs where task_id = $1 and body->>'module' = 'ship'", [enqueued])).toHaveLength(1);
+    const owners = await s.w.task(worker, { title: "the owner's" });
+    expect([await filedBy(s, fix), await filedBy(s, forOwner), await filedBy(s, enqueued), await filedBy(s, owners)]).toEqual(["ship", "ship", null, null]);
+    await backfillAgrees(s);
   }));
 
 test("a task naming a GitHub issue carries its issue marker, found by a module's comment_marked", () =>

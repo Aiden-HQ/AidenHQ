@@ -252,8 +252,8 @@ describe("dispatch rules (shells)", () => {
   test("a module-filed owner task's answer emits task.owner_replied and makes no part", async () => {
     w = await fresh();
     const a = await w.agent("a");
-    // A module files it for an agent (its subscriber input names the module), and the owner takes it over.
-    const task = await w.tx((x) => createTask(x, { title: "Window", assignee: { agent: a }, by: { kind: "system" }, authority: "owner", input: { body: { kind: "subscriber", module: "security", position: "1" } } }));
+    // A module's subscriber files it for an agent, and the owner takes it over.
+    const task = await w.tx((x) => createTask(x, { title: "Window", assignee: { agent: a }, by: { kind: "system" }, authority: "owner", input: { body: { kind: "subscriber", module: "security", position: "1" } }, filedBy: "security" }));
     await w.settled(task);
     await w.tx((x) => assign(x, task, { to: { user: w.ownerId }, by: w.owner, authority: "owner" }));
     await w.tx((x) => comment(x, task, { body: "02:00 works", by: w.owner }));
