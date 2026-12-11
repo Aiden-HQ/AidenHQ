@@ -61,7 +61,8 @@ async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
     if (!isMap(page) || typeof page.more !== "string" || !files.length) break;
     offset += files.length;
   }
-  return out.length > TOO_MANY_FILES ? null : out;
+  // GitHub stops at TOO_MANY_FILES, so a list that reaches it may be cut: it is never classified from.
+  return out.length >= TOO_MANY_FILES ? null : out;
 }
 
 /**
