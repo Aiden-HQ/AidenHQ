@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
 import { loadConfig } from "../../src/config/index.ts";
 import { cleanupLag, engineUpkeep, handler, startEngine, waitName, type Handler } from "../../src/engine/index.ts";
@@ -23,7 +23,7 @@ const marks = async (s: Store, name: string) =>
   (await s.tx((tx) => tx.query("select n from public.marks where name = $1", [name]))).rows[0]?.n ?? 0;
 const taskState = async (s: Store, id: string) =>
   (await s.tx((tx) => tx.query("select state from absurd.t_runs where task_id = $1", [id]))).rows[0]?.state;
-async function engineOn(s: Store, handlers: Record<string, Handler>, o: { backstopMs?: number } = {}) {
+async function engineOn(s: Store, handlers: Record<string, Handler>, o: { backstopMs?: number; leaseSeconds?: number } = {}) {
   const e = await startEngine(s, () => handlers, { leaseSeconds: 30, retry: { attempts: 3, baseSeconds: 0 }, ...o });
   cleanups.push(() => e.close());
   return e.engine;
@@ -169,3 +169,53 @@ test("cleanup removes finished runs past the TTL, in batches sized above what ar
   expect(await taskState(d.store, ids[1] ?? "")).toBe("completed");
   expect(await cleanupLag(d.store)).toBe(0);
 });
+
+// The SDK arms a process-killing timer at twice the lease and re-arms it on every heartbeat or checkpoint, even one that lands
+// after the run completed. Work a handler left behind (a deadline race the handler won) must never reach the run again.
+test("work that outlives its handler never re-arms the lease watchdog, and a long run that heartbeats keeps its lease", async () => {
+  const d = await db();
+  const exits: unknown[] = [];
+  const exit = spyOn(process, "exit").mockImplementation(((code?: number) => void exits.push(code)) as typeof process.exit);
+  cleanups.push(async () => exit.mockRestore());
+  let orphan: Promise<unknown> | undefined;
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const engine = await engineOn(
+    d.store,
+    {
+      orphaned: handler({
+        contract: 1,
+        input: z.object({}),
+        async run(_i, ctx) {
+          orphan = ctx.step("late", () => released.then(() => "late")).catch((err: unknown) => err);
+          return "returned first";
+        },
+      }),
+      long: handler({
+        contract: 1,
+        input: z.object({}),
+        async run(_i, ctx) {
+          for (let i = 0; i < 6; i++) {
+            await Bun.sleep(500);
+            await ctx.heartbeat();
+          }
+          return "done";
+        },
+      }),
+    },
+    { leaseSeconds: 1 },
+  );
+  const a = await d.store.tx((tx) => engine.spawn(tx, spec("orphaned", "o:1")));
+  const b = await d.store.tx((tx) => engine.spawn(tx, spec("long", "l:1")));
+  await until("both complete", async () => (await taskState(d.store, a)) === "completed" && (await taskState(d.store, b)) === "completed", 6_000);
+  // The orphan's step finishes only after its run completed, as a pass abandoned at its deadline does.
+  release();
+  expect(await orphan).toBeInstanceOf(Error);
+  // Past twice the lease from the orphan's late step, a re-armed watchdog would have fired by now.
+  await Bun.sleep(2_500);
+  expect(exits).toEqual([]);
+  const late = await d.store.tx((tx) => tx.query("select 1 from absurd.c_runs where task_id = $1 and checkpoint_name like 'late%'", [a]));
+  expect(late.rowCount).toBe(0);
+  const attempts = await d.store.tx((tx) => tx.query("select attempts from absurd.t_runs where task_id = $1", [b]));
+  expect(attempts.rows[0].attempts).toBe(1);
+}, 15_000);
