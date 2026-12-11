@@ -14,7 +14,7 @@ test("a refused local module, and one the waiting release would refuse, are the 
   const steward = await w.tx((x) => createAgent(x, { key: "fleet-steward", name: "Steward", model: "m", settler: true }));
   const run: IncidentPort = (_ws, fn) => w.tx(fn);
   const owner = (sql: string, p: unknown[] = []) => w.db.owner.pool.query(sql, [w.ws, ...p]);
-  const stale = "core: this module works with module API ^1.0.0, and this AidenHQ provides 2.2.0: once the module works with module API 2, set `core: ^2.0.0` in its manifest.yaml";
+  const stale = "core: this module works with module API ^1.0.0, and this AidenHQ provides 2.3.0: once the module works with module API 2, set `core: ^2.0.0` in its manifest.yaml";
   await owner(
     `insert into core.modules (workspace_id, name, tier, digest, state, why) values
        ($1, 'library', 'local', 'd', 'refused', $2),
