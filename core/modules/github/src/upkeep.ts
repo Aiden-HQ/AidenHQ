@@ -1,5 +1,5 @@
 import { noInstanceDetails, readTool, withoutInstanceDetails, RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
-import { errorDetail, HttpError, parse, Refused, request, splitRepo, writtenBy, type GitHub } from "./client.ts";
+import { errorDetail, HttpError, parse, Refused, request, SHA, splitRepo, writtenBy, type GitHub } from "./client.ts";
 import { publishable } from "./codehost.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
@@ -9,7 +9,6 @@ import { read, within, write, type Ctx, type Read, type Write } from "./tool.ts"
 // (`tools.gated`): each is bound to the head it was decided at and checked again right before sending, so a module that lists
 // it under its own `calls` makes it with no agent and no review. The note and the assignment are reversible.
 
-const SHA = /^[0-9a-f]{40}$/;
 const repoArg = RepoInput.describe("owner/repo, or the repository's GitHub address");
 const number = z.number().int().min(1).max(9_999_999_999);
 const head = z.string().regex(SHA).describe("The head commit it is for (40 hex): nothing is sent once the PR has moved past it");
@@ -169,9 +168,13 @@ async function wedgedJobs(gh: GitHub, owner: string, name: string, at: string): 
   }
   return out.sort((a, b) => a - b);
 }
+/** A PR run of #`n` still going (not completed, nor held pending or waiting). */
+const activePrRun = (x: z.infer<typeof Run>, n: number) => x.event.startsWith("pull_request") && namedBy(x, n) && x.status !== "completed" && x.status !== "pending" && x.status !== "waiting";
+/** A run idle-stuck: no job running or held for an approval (a whole-run cancel would destroy that work), and one queued past `STALLED_MS` (a job's own `created_at` is its attempt's, so a job queued by an earlier attempt never makes a fresh attempt look stuck). */
+const idleStuck = (jobs: z.infer<typeof Job>[]) => !jobs.some((j) => j.status === "in_progress" || j.status === "waiting") && jobs.some((j) => j.status === "queued" && Date.now() - Date.parse(j.created_at ?? "") >= STALLED_MS);
 /** The PR's runs at the head whose job has sat queued past `STALLED_MS`: each is cancelled and the tick re-runs it once GitHub finished cancelling it; a run with a job `waiting` for approval or `in_progress` is left alone, its work not destroyed. */
 async function stalledRuns(ctx: HostApi, gh: GitHub, owner: string, name: string, n: number, at: string, all: z.infer<typeof Run>[]): Promise<{ cancel: { run: number; attempt: number }[]; more: boolean; failure?: unknown; capped?: number[] }> {
-  const active = all.filter((x) => x.event.startsWith("pull_request") && namedBy(x, n) && x.status !== "completed" && x.status !== "pending" && x.status !== "waiting").sort((a, b) => a.id - b.id);
+  const active = all.filter((x) => activePrRun(x, n)).sort((a, b) => a.id - b.id);
   if (!active.length) return { cancel: [], more: false };
   // The window rotates on every intent, so a head with more active runs than `PROBES` still reaches the rest on a later call.
   const { rows } = await ctx.db.query("insert into rerun_probe (repo, head, next) values ($1, $2, 1) on conflict (repo, head) do update set next = rerun_probe.next + 1, updated_at = now() returning next", [`${owner}/${name}`.toLowerCase(), at]);
@@ -188,11 +191,7 @@ async function stalledRuns(ctx: HostApi, gh: GitHub, owner: string, name: string
       failure ??= err;
       continue;
     }
-    if (!jobs) continue;
-    // A running job, or one held for an approval, is work a whole-run cancel would destroy; the run is not idle-stuck.
-    if (jobs.some((j) => j.status === "in_progress" || j.status === "waiting")) continue;
-    // A job's own `created_at` is its attempt's: a job queued by an earlier attempt never makes a fresh attempt look stuck.
-    if (!jobs.some((j) => j.status === "queued" && Date.now() - Date.parse(j.created_at ?? "") >= STALLED_MS)) continue;
+    if (!jobs || !idleStuck(jobs)) continue;
     // After two re-runs (attempt 3), a job still never picked up is the repository's runner problem, not this tick's to keep cycling.
     if (r.run_attempt >= MAX_ATTEMPT) capped.push(r.id);
     else out.push({ run: r.id, attempt: r.run_attempt });
@@ -204,11 +203,9 @@ async function stalledRuns(ctx: HostApi, gh: GitHub, owner: string, name: string
 async function stillStalled(gh: GitHub, owner: string, name: string, n: number, all: z.infer<typeof Run>[], cancel: { run: number; attempt: number }[]): Promise<boolean> {
   for (const c of cancel) {
     const r = all.find((x) => x.id === c.run);
-    if (!r || r.run_attempt !== c.attempt || !r.event.startsWith("pull_request") || !namedBy(r, n) || r.status === "completed" || r.status === "pending" || r.status === "waiting") return false;
+    if (!r || r.run_attempt !== c.attempt || !activePrRun(r, n)) return false;
     const jobs = await runJobs(gh, owner, name, r.id);
-    if (!jobs) return false;
-    if (jobs.some((j) => j.status === "in_progress" || j.status === "waiting")) return false;
-    if (!jobs.some((j) => j.status === "queued" && Date.now() - Date.parse(j.created_at ?? "") >= STALLED_MS)) return false;
+    if (!jobs || !idleStuck(jobs)) return false;
   }
   return true;
 }
@@ -217,6 +214,17 @@ const same = (a: number[] | undefined, b: number[]) => (a ?? []).length === b.le
 const deny = (why: string): never => {
   throw new Refused(why);
 };
+
+/** A note's arguments as they will be sent: the marker opens it, and the product repo's public text holds no owner data. */
+async function noteArgs(a: { repo: string; number: number; marker: string; body: string }, ctx: HostApi) {
+  const { owner, name } = splitRepo(a.repo);
+  const repo = `${owner}/${name}`;
+  const mark = `<!-- ${a.marker} -->`;
+  const text = withoutInstanceDetails(a.body.startsWith(mark) ? a.body.slice(mark.length).trimStart() : a.body);
+  const p = await publicTerms(ctx);
+  const clean = p.repo === repo.toLowerCase() ? publicText(text, p.terms, "note") : text;
+  return { repo, number: a.number, marker: a.marker, body: `${mark}\n${clean}` };
+}
 
 export const upkeepWrites: Record<string, Write> = {
   pr_update_branch: write(
@@ -316,15 +324,7 @@ export const upkeepWrites: Record<string, Write> = {
       noInstanceDetails(a.body, "note", deny);
       return { requests: [request("POST", `/repos/${owner}/${name}/issues/${a.number}/comments`, { body: a.body })] };
     },
-    async (a, { ctx }) => {
-      const { owner, name } = splitRepo(a.repo);
-      const repo = `${owner}/${name}`;
-      const mark = `<!-- ${a.marker} -->`;
-      const text = withoutInstanceDetails(a.body.startsWith(mark) ? a.body.slice(mark.length).trimStart() : a.body);
-      const p = await publicTerms(ctx);
-      const clean = p.repo === repo.toLowerCase() ? publicText(text, p.terms, "note") : text;
-      return { repo, number: a.number, marker: a.marker, body: `${mark}\n${clean}` };
-    },
+    async (a, { ctx }) => noteArgs(a, ctx),
   ),
   pr_note_put: write(
     "Post your one note on a pull request, or edit it in place: the newest comment of yours on the PR that opens with `<!-- marker -->` (or `comment`, an earlier note of yours on this PR that opens as `starts` says) is rewritten; with none, a new one is posted. Signed by you.",
@@ -337,15 +337,7 @@ export const upkeepWrites: Record<string, Write> = {
       const id = await ownNote(gh, { owner, name, n: a.number, marker: a.marker, hint: a.comment, starts: a.starts });
       return { requests: [id ? request("PATCH", `/repos/${owner}/${name}/issues/comments/${id}`, { body: a.body }) : request("POST", `/repos/${owner}/${name}/issues/${a.number}/comments`, { body: a.body })] };
     },
-    async (a, { ctx }) => {
-      const { owner, name } = splitRepo(a.repo);
-      const repo = `${owner}/${name}`;
-      const mark = `<!-- ${a.marker} -->`;
-      const text = withoutInstanceDetails(a.body.startsWith(mark) ? a.body.slice(mark.length).trimStart() : a.body);
-      const p = await publicTerms(ctx);
-      const clean = p.repo === repo.toLowerCase() ? publicText(text, p.terms, "note") : text;
-      return { repo, number: a.number, marker: a.marker, body: `${mark}\n${clean}`, ...(a.comment ? { comment: a.comment } : {}), ...(a.starts ? { starts: a.starts } : {}) };
-    },
+    async (a, { ctx }) => ({ ...(await noteArgs(a, ctx)), ...(a.comment ? { comment: a.comment } : {}), ...(a.starts ? { starts: a.starts } : {}) }),
   ),
   pr_assign: write(
     "Assign a person to a pull request (GitHub login), so it shows in their own list.",

@@ -1,5 +1,5 @@
 import { isoZ, NeedsAuthorization, z, type FetchFrom, type FetchResult, type Json, type ScopeDecl, type StartResult } from "@aidenhq/core-sdk";
-import { client, CursorRejected, RateLimited, sec, Yield, type Config, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
+import { client, CursorRejected, OVERLAP_MS, RateLimited, sec, Yield, type Config, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
 import { DECL } from "./decl.ts";
 import { emailsFetch } from "./emails.ts";
 import { eventOf, feedPass, parseState, storable, tokenOf } from "./feed.ts";
@@ -26,7 +26,6 @@ const REPO = /^[\w.-]+\/[\w.-]+$/;
 const BRANCH = /^[^\s\x00-\x1f\x7f~^:?*[\\]{1,200}$/;
 const VELOCITY_DAYS = 365;
 // Where org and velocity walks put a live cursor's high: two hours past the `since` they were handed (org.ts, velocity.ts).
-const OVERLAP_MS = 2 * 3_600_000;
 
 
 

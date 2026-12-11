@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { AUTHORITIES, closedIssues, DECISION_LABEL, RepoInput, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
-import { errorDetail, HttpError, parse, Refused, request, splitRepo, writtenBy, UNTRUSTED, type GitHub } from "./client.ts";
+import { branchArg, errorDetail, HttpError, parse, Refused, request, SHA, splitRepo, UNTRUSTED, writtenBy, type GitHub } from "./client.ts";
 import { checksOf, decide, hasPrGate, HOLD_LABEL, isHold, MergeState, readsFiles, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
@@ -18,7 +18,6 @@ import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 // intent and bound to that head; its commit message carries this write's own mark, the one thing that proves a lost
 // answer delivered (`status`).
 
-const SHA = /^[0-9a-f]{40}$/;
 // The file paths one repo_head page carries (bytes), so a reply stays near the ~8k characters an agent is handed; the tree last read is kept briefly so the next page costs no request.
 const PATH_PAGE_BYTES = 7_000;
 /** A page of `pr_state`'s checks by name: a head with hundreds of distinct names stays within the agent-facing reply budget. */
@@ -30,8 +29,6 @@ const repoArg = RepoInput.describe("owner/repo, or the repository's GitHub addre
 // A repository exactly as GitHub names it (no trailing slash or extra segment): what a creation or setting change is checked and sent for.
 const plainRepo = RepoInput.describe("owner/repo, or the repository's GitHub address");
 const number = z.number().int().min(1).max(9_999_999_999);
-// A branch name GitHub takes: no spaces, no `..`, no leading `-` or `/`.
-const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^\s~^:?*[\\]+$/, "a branch name");
 
 const Ok = z.object({ ok: z.literal(true) });
 // What code review says beside its verdict: its important findings still open and the head's risk tier, when it knows them.

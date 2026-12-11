@@ -1,4 +1,4 @@
-import { NeedsAuthorization, type AuthNeed, type FetchFrom, type HttpRequest, type HttpResponse, type Json } from "@aidenhq/core-sdk";
+import { HOUR_MS, NeedsAuthorization, type AuthNeed, type FetchFrom, type HttpRequest, type HttpResponse, type Json } from "@aidenhq/core-sdk";
 import { dig, isRec, str } from "./json.ts";
 import { Rates, type Tier } from "./rate.ts";
 
@@ -248,3 +248,5 @@ export type Read = { gh: Gh; from: FetchFrom; mode: "live" | "history"; state: R
 export type Tuning = { page?: number; window?: number; searchPage?: number; searchPages?: number };
 // A time as GitHub's search qualifiers and ours spell it: whole seconds.
 export const sec = (t: string): string => t.replace(/\.\d+Z$/, "Z");
+// How far a live walk reads back past its cursor (the source decl's `overlapMs`): a change GitHub lists late is still seen.
+export const OVERLAP_MS = 2 * HOUR_MS;

@@ -1,5 +1,5 @@
 import { isoZ, DAY_MS, type Cursor, type Item, type Json, type Page } from "@aidenhq/core-sdk";
-import { edgeWait, READ_ATTEMPTS, sec, Yield, type Config, type Gh, type Read, type Tuning } from "./api.ts";
+import { edgeWait, OVERLAP_MS, READ_ATTEMPTS, sec, Yield, type Config, type Gh, type Read, type Tuning } from "./api.ts";
 import { dig, isRec, list, str, type Row } from "./json.ts";
 import { completed, previousPaths } from "./complete.ts";
 import { commitRow, deploymentRow, jobRow, prRows, releaseRow, runRow, wholeLists } from "./rows.ts";
@@ -17,7 +17,6 @@ import { commitRow, deploymentRow, jobRow, prRows, releaseRow, runRow, wholeList
 // walk keeps its window start and its phase in the scope's module state, committed with each page: a page cursor GitHub
 // rejects restarts that phase of the window (the host drops the page), never the year.
 const PAGE = 25;
-const OVERLAP_MS = 2 * 3_600_000;
 const WINDOW_RESULTS = 1000;
 const REFRESH_RUNS = 20;
 const PART_PAGE = 50;
