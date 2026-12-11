@@ -195,12 +195,14 @@ test("the daily sweep files only what changed since the last look, never sweeps 
   h = await fresh();
   const tick = () => invoke(h, "on_own", [own("maintainer.tick", { name: "daily", slot: String(pos) })]);
   const first = await tick();
-  // One resolved-check task for the day; triage for 21, 40 and 42 (no fix label yet, never looked at); the labelled-issue task for
+  // One resolved-check task for the day; triage for 21, 40, 42 and 44 (no fix label yet, never looked at); the labelled-issue task for
   // the trusted 23; a review of the decision issue 25 (someone wrote since); the bundle 27 gets both its fix and its review; nothing
-  // for 31 (its newest change is the Maintainer's own comment); a no-reply proposal for the quiet 40 and none for 42 (protected).
+  // for 31 (its newest change is the Maintainer's own comment); a no-reply proposal for the quiet 40 and none for 42 (protected) or
+  // 44 (its history carries a removed needs-decision, which the verdict would refuse).
   // On acme/web (new issues only) the reply to the Maintainer's request on 33 is triaged again; 34 still waits on its reporter.
-  expect(tasks(first).map((t) => t.key)).toEqual([`maintainer-resolved:${new Date().toISOString().slice(0, 10)}`, "maintainer-triage:acme/api#21", "maintainer-issue:acme/api#23", "maintainer-decision-recheck:acme/api#25", "maintainer-review:acme/api#25", "maintainer-issue:acme/api#27", "maintainer-review:acme/api#27", "maintainer-triage:acme/api#40", "maintainer-triage:acme/api#42", "maintainer-triage:acme/web#33"]);
+  expect(tasks(first).map((t) => t.key)).toEqual([`maintainer-resolved:${new Date().toISOString().slice(0, 10)}`, "maintainer-triage:acme/api#21", "maintainer-issue:acme/api#23", "maintainer-decision-recheck:acme/api#25", "maintainer-review:acme/api#25", "maintainer-issue:acme/api#27", "maintainer-review:acme/api#27", "maintainer-triage:acme/api#40", "maintainer-triage:acme/api#42", "maintainer-triage:acme/api#44", "maintainer-triage:acme/web#33"]);
   expect(first.filter((e) => e.kind === "call").map((e) => e.args)).toEqual([{ repo: "acme/api", number: 40, verdict: "no_reply" }]);
+  expect(first.some((e) => e.kind === "call" && e.args?.number === 44)).toBe(false);
   expect(await rows(h, "select number from mod_maintainer.decisions order by number")).toEqual([{ number: 25 }, { number: 27 }]);
   // Nothing changed: the next day files nothing new on the issues (40 is proposed again until a refusal for good says otherwise).
   const again = await tick();
