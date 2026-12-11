@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./adapter": "./src/adapter.ts",
     "./fence": "./src/fence.ts",
+    "./reviewer": "./src/reviewer.ts",
     "./manifest.schema.json": "./manifest.schema.json"
   },
   "dependencies": {
