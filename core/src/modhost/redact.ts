@@ -37,23 +37,27 @@ const jsonSpelling = (s: string): RegExp =>
 type Cut = (t: string) => string;
 // Each secret's patterns are built once per answer, not once per string in it.
 const cutter = (secrets: readonly string[]): Cut => {
-  const each = secrets.map((s) => ({ url: encodeURIComponent(s), json: jsonSpelling(s) }));
+  // An empty value (a cleared secret) would match everywhere.
+  const each = secrets.filter((s) => s !== "").map((s) => ({ url: encodeURIComponent(s), json: jsonSpelling(s) }));
   return (t) => each.reduce((x, { url, json }) => x.split(url).join("<redacted>").replace(json, "<redacted>"), t);
 };
 
-/** One text with every secret replaced: as sent, URL-encoded, and in any JSON-escaped spelling (an undecoded body). */
-export const redactText = (t: string, secrets: readonly string[]): string => cutter(secrets)(t);
-
-/** A decoded answer with every string and key redacted, and a number that is a secret replaced: it stays valid JSON. */
-export function redactValue(v: unknown, secrets: readonly string[]): unknown {
-  if (!secrets.length) return v;
-  const cut = cutter(secrets);
+/** Every secret replaced, with each secret's patterns built once for all the texts of one answer: in a text as sent,
+ *  URL-encoded, and in any JSON-escaped spelling (so a JSON body is redacted as text, never parsed and rewritten: its
+ *  numbers keep their digits, and one holding a secret leaves the body unparseable rather than carrying it); in a decoded
+ *  value's strings and keys, and a number holding a secret (so it stays valid JSON). */
+export function redactor(secrets: readonly string[]): { text(t: string): string; value(v: unknown): unknown } {
+  const live = secrets.filter((s) => s !== "");
+  const cut = cutter(live);
   const walk = (x: unknown): unknown => {
     if (typeof x === "string") return cut(x);
-    if (typeof x === "number") return secrets.includes(String(x)) ? "<redacted>" : x;
+    if (typeof x === "number") return live.some((s) => String(x).includes(s)) ? "<redacted>" : x;
     if (Array.isArray(x)) return x.map(walk);
     if (typeof x === "object" && x !== null) return Object.fromEntries(Object.entries(x).map(([k, y]) => [cut(k), walk(y)]));
     return x;
   };
-  return walk(v);
+  return { text: cut, value: (v) => (live.length ? walk(v) : v) };
 }
+
+export const redactText = (t: string, secrets: readonly string[]): string => redactor(secrets).text(t);
+export const redactValue = (v: unknown, secrets: readonly string[]): unknown => redactor(secrets).value(v);
