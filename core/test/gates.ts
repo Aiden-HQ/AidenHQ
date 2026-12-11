@@ -29,10 +29,11 @@ export const dockerTest = gate(() => (spawnSync("docker", ["info"], { stdio: "ig
 // core-pg starts it). CORE_PG_COMPOSE and CORE_PG_PROJECT point a local run at a private copy (its own project and port).
 const devCompose = process.env.CORE_PG_COMPOSE ?? fileURLToPath(new URL("../compose.dev.yaml", import.meta.url));
 export const compose = ["docker", "compose", "-p", process.env.CORE_PG_PROJECT ?? "core", "-f", devCompose];
-// Only a probe that ran and found nothing means "down"; a probe that could not run (no docker, a bad CORE_PG_COMPOSE) throws.
+// No docker or a probe that ran and found nothing means "down"; a probe docker refused (a bad CORE_PG_COMPOSE) throws.
 export const pgTest = gate(() => {
   const probe = spawnSync(compose[0] as string, [...compose.slice(1), "ps", "--status", "running", "-q", "postgres"], { encoding: "utf8", timeout: 15_000 });
-  if (probe.error || probe.status !== 0) throw new Error(`the dev Postgres probe failed: ${probe.error?.message ?? probe.stderr}`);
+  if (probe.error) return `no Docker to reach the dev Postgres (${probe.error.message})`;
+  if (probe.status !== 0) throw new Error(`the dev Postgres probe failed: ${probe.stderr}`);
   return probe.stdout.trim() ? undefined : "the dev Postgres is not running (`cd core && bun run db`)";
 });
 

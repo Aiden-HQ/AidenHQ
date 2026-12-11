@@ -128,8 +128,8 @@ check("new code adds no any, unmarked as, ts directive or lint suppression", () 
 // Added test lines wait on state, not wall time, and gate what CI must run ([R:code.test-determinism], [R:code.test-tiers]). A pause
 // that is the behaviour under test (a slow vendor) says so with a `// sleep: <why>` comment on or just above it.
 const TEST_BANS: { find: RegExp; fix: string; marker?: string }[] = [
-  { find: /\bBun\.sleep\(|\bsetTimeout\(\s*(r|res|resolve)\s*,/, fix: "Wait for the state with `until` (core/test/until.ts), not a fixed sleep. [R:code.test-determinism]", marker: "// sleep:" },
-  { find: /\.skipIf\(|\?\s*test\s*:\s*test\.skip\b/, fix: "Gate the test with core/test/gates.ts (linuxTest, dockerTest, pgTest, withBrowser): it fails on CI and skips locally saying why. [R:code.test-tiers]" },
+  { find: /\bBun\.sleep\(|new Promise\(\(?\s*(\w+)\s*\)?\s*=>\s*setTimeout\(\s*\1\s*,/, fix: "Wait for the state with `until` (core/test/until.ts), not a fixed sleep. [R:code.test-determinism]", marker: "// sleep:" },
+  { find: /\.(skipIf|runIf)\(|\?\s*test\s*:\s*test\.skip\b/, fix: "Gate the test with core/test/gates.ts (linuxTest, dockerTest, pgTest, withBrowser): it fails on CI and skips locally saying why. [R:code.test-tiers]" },
 ];
 const testFile = (f: string) => source(f) && /(\.test\.tsx?$|(^|\/)test\/)/.test(f) && f !== "core/test/gates.ts";
 
@@ -140,7 +140,7 @@ check("new test code adds no fixed sleep and no ungated skip", () => {
   for (const f of [...added.keys()].filter(testFile)) {
     const lines = (staged ? git("show", `:${f}`) : readFileSync(join(cwd, f), "utf8")).split("\n");
     lines.forEach((text, i) => {
-      if (!isAdded(added, f, i + 1)) return;
+      if (!isAdded(added, f, i + 1) || /^\s*(\/\/|\*)/.test(text)) return;
       for (const b of TEST_BANS) if (b.find.test(text) && !(b.marker && (text.includes(b.marker) || lines[i - 1]?.includes(b.marker)))) found.push(`${f}:${i + 1}: ${b.fix}`);
     });
   }

@@ -51,7 +51,8 @@ test("an added test line that sleeps or skips without a gate fails; a marked pau
   put("app/test/old.test.ts", OLD_TEST); git("add", "-A"); git("commit", "-q", "-m", "old test", "--no-verify");
   const addTest = (line: string) => { put("app/test/old.test.ts", `${OLD_TEST}${line}\n`); git("add", "app/test/old.test.ts"); return run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]); };
   fails(addTest(`await Bun.${"sleep"}(50);`), /\[R:code\.test-determinism\]/);
-  fails(addTest(`await new Promise((r) => setTimeout(${"r"}, 50));`), /until/);
+  fails(addTest(`await new Promise((done) => setTimeout(${"done"}, 50));`), /until/);
+  fails(addTest(`test.${"runIf"}(hasDocker)("x", () => {});`), /gates\.ts/);
   fails(addTest(`test.${"skipIf"}(!linux)("x", () => {});`), /\[R:code\.test-tiers\]/);
   fails(addTest(`const bw = linux ? test : test.${"skip"};`), /gates\.ts/);
   for (const ok of [`// sleep: the vendor answers slowly, which is what this test is about\nawait Bun.${"sleep"}(50);`, 'linuxTest("x", () => {});']) {

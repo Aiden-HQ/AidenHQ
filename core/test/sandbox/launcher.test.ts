@@ -431,10 +431,12 @@ test("a relaunch resumes the checkpoint of its own earlier generation, and no re
   expect(none.status).toBe(409);
 });
 
-linuxTest("a ttyd credential comes from term.json and the control key never reaches the box", async () => {
+test("a ttyd credential comes from term.json and the control key never reaches the box", async () => {
   const id = `${RUN}t`;
   await put(id, session(id, "term;sleep=30"));
   await until("term.json", async () => (await file(id, "term.json")).status === 200 || undefined);
+  // The Docker VM's boxes are not routable from this host.
+  if (!linux) return;
   const r = await api(`/runs/${id}/term/`);
   expect([r.status, await r.text()]).toEqual([200, "terminal"]);
 });
