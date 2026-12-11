@@ -9,16 +9,17 @@ import { twoFactor } from "better-auth/plugins";
 import type pg from "pg";
 import { z } from "zod";
 
-// The session of an owner the OIDC provider vouched for: Better Auth makes and signs the cookie; server-only, no HTTP path.
-const oidcSession = () => ({
-  id: "aidenhq-oidc-session",
+// A session for a user the core has already authenticated (an owner the OIDC provider vouched for, a password just changed):
+// Better Auth makes and signs the cookie; server-only, no HTTP path.
+const newSession = () => ({
+  id: "aidenhq-new-session",
   endpoints: {
-    oidcSession: createAuthEndpoint.serverOnly({ method: "POST", body: z.object({ user: z.uuid() }) }, async (ctx) => {
+    newSession: createAuthEndpoint.serverOnly({ method: "POST", body: z.object({ user: z.uuid() }) }, async (ctx) => {
       const user = await ctx.context.internalAdapter.findUserById(ctx.body.user);
-      if (!user) return ctx.json({ ok: false });
+      if (!user) return ctx.json({ ok: false, session: null });
       const session = await ctx.context.internalAdapter.createSession(user.id);
       await setSessionCookie(ctx, { session, user });
-      return ctx.json({ ok: true });
+      return ctx.json({ ok: true, session: session.id });
     }),
   },
 });
@@ -64,7 +65,7 @@ const twoFactorPlugin = () =>
   });
 
 export function makeAuth(pool: pg.Pool, secret: string, https = false) {
-  return betterAuth({ ...options(pool, secret, https), plugins: [twoFactorPlugin(), oidcSession()] });
+  return betterAuth({ ...options(pool, secret, https), plugins: [twoFactorPlugin(), newSession()] });
 }
 
 const OAUTH_SCHEMA = {

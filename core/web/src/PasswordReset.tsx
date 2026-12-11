@@ -32,7 +32,7 @@ export function PasswordReset({ code }: { code: string }) {
       <main className="auth-screen">
         <img src="/icon.png" alt="" />
         <h1>Password changed</h1>
-        <p className="muted">You were signed out everywhere. Sign in with your new password and your authenticator.</p>
+        <p className="muted">You were signed out everywhere and your devices were unpaired. Sign in with your new password and your authenticator, then pair your devices again.</p>
         <a className="btn primary" href="#/sign-in">Sign in</a>
       </main>
     );
