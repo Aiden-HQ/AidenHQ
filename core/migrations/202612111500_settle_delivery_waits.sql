@@ -41,7 +41,7 @@ with held as (
 ), noted as (
   insert into core.comments (workspace_id, task_id, author, authority, body, kind)
   select o.workspace_id, o.id, '{"kind":"system"}'::jsonb, 'external',
-         'This task waited for the owner to say whether a write was delivered. It is open again and nothing was sent again; it runs again when the write''s module proves the outcome.',
+         'This task waited for the owner to say whether a write was delivered. It is open again and nothing was sent again. If the write''s module can prove the outcome, the task runs again when it does.',
          'notice'
     from opened o
 )
