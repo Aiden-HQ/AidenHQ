@@ -498,10 +498,11 @@ export function startWorkers(d: WorkersDeps): Workers {
         if (prev) slots.add(prev.id);
         if (m.bundle) slots.add(slotOf(m));
       }
-      // A slot absent here already runs the code the whole pass would give it (only the revisions' manifests change);
-      // `undefined`: the slot is left with no module.
+      // The worker started for each slot the pass changes. Absent: the slot already runs the pass's code; undefined: none is
+      // running it, and the commit starts what the admitted revisions need.
       const staged = new Map<string, Worker | undefined>();
       const refused = new Map<string, string>();
+      const didNotStart = (m: LoadedModule, why: string) => refused.set(m.name, `module ${m.name}'s code did not start: ${why}`);
       for (const slot of slots) {
         const want = serving(slot, () => true);
         if (same(want, workers.get(slot)?.modules ?? [])) continue;
@@ -509,43 +510,67 @@ export function startWorkers(d: WorkersDeps): Workers {
         staged.set(slot, next);
         if (!next) continue;
         const own = [...pass.values()].filter((m) => m.bundle && slotOf(m) === slot);
-        // A slot left to its peers needs only to answer a ping; the revisions leaving it can't go if it doesn't.
-        const leaving = [...pass.values()].filter((m) => byModule.get(m.name)?.id === slot && !own.includes(m));
-        const checks = own.length ? own.map((m) => ({ ms: [m], answer: ready(next, m) })) : [{ ms: leaving, answer: ready(next) }];
-        for (const c of checks) {
-          const bad = await c.answer;
-          if (bad) for (const m of c.ms) refused.set(m.name, `module ${m.name}'s code did not start: ${bad}`);
+        if (!own.length) {
+          // A slot left to its peers needs only to answer a ping; the revisions leaving it can't go if it doesn't.
+          const bad = await ready(next);
+          if (bad) for (const m of pass.values()) if (byModule.get(m.name)?.id === slot) didNotStart(m, bad);
+          continue;
+        }
+        const answers = await Promise.all(own.map(async (m) => ({ m, bad: await ready(next, m) })));
+        const failed = answers.flatMap((a) => (a.bad ? [{ m: a.m, bad: a.bad }] : []));
+        if (failed.length < 2) {
+          for (const f of failed) didNotStart(f.m, f.bad);
+          continue;
+        }
+        // Several failing together may be one revision holding the whole worker up (an import that never returns): each is
+        // tried beside the slot's others alone, so only its own code refuses it. The commit starts the slot again.
+        await retire(next);
+        staged.set(slot, undefined);
+        const others = want.filter((x) => !failed.some((f) => f.m.name === x.name));
+        for (const { m } of failed) {
+          const alone = spawnWorker(slot, [...others, m]);
+          const bad = await ready(alone, m);
+          await retire(alone);
+          if (bad) didNotStart(m, bad);
         }
       }
       return {
         refused,
         async commit(admitted) {
           const ok = (m: LoadedModule) => admitted.has(m.name) && !refused.has(m.name);
-          for (const slot of slots) {
-            const cur = workers.get(slot);
-            const want = serving(slot, ok);
-            let next = staged.get(slot);
-            if (next && !same(want, next.modules)) {
-              await retire(next);
-              next = undefined;
-              if (cur && same(want, cur.modules)) staged.delete(slot);
-              else if (want.length) {
-                // Some of the pass was not admitted: the slot starts once more without it (its peers answered already).
-                next = spawnWorker(slot, want);
-                const bad = await ready(next);
-                if (bad) {
-                  await retire(next);
-                  throw new Error(`modhost: the ${slot} worker did not start again without the refused revisions: ${bad}`);
-                }
+          // Every slot's worker is ready before any route moves: a slot that can't start leaves every worker as it was.
+          const plan: { slot: string; cur: Worker | undefined; want: LoadedModule[]; next?: Worker | undefined }[] = [];
+          const started: Worker[] = [];
+          try {
+            for (const slot of slots) {
+              const cur = workers.get(slot);
+              const want = serving(slot, ok);
+              const next = staged.get(slot);
+              if (!staged.has(slot) || (cur && same(want, cur.modules))) plan.push({ slot, cur, want });
+              else if (next && same(want, next.modules)) plan.push({ slot, cur, want, next });
+              else if (!want.length) plan.push({ slot, cur, want, next: undefined });
+              else {
+                // Not all of the pass was admitted: the slot starts once more with what was (each answered already).
+                const again = spawnWorker(slot, want);
+                started.push(again);
+                const bad = await ready(again);
+                if (bad) throw new Error(`modhost: the ${slot} worker did not start again with the admitted revisions: ${bad}`);
+                plan.push({ slot, cur, want, next: again });
               }
             }
-            if (!staged.has(slot)) {
-              if (cur) route(Object.assign(cur, { modules: want }));
+          } catch (err) {
+            for (const w of [...started, ...staged.values()]) if (w) await retire(w);
+            throw err;
+          }
+          for (const w of staged.values()) if (w && !plan.some((p) => p.next === w)) await retire(w);
+          for (const p of plan) {
+            if (!("next" in p)) {
+              if (p.cur) route(Object.assign(p.cur, { modules: p.want }));
               continue;
             }
-            if (next) route(next);
-            else if (cur && workers.get(slot) === cur) workers.delete(slot);
-            if (cur) void drain(cur);
+            if (p.next) route(p.next);
+            else if (p.cur && workers.get(p.slot) === p.cur) workers.delete(p.slot);
+            if (p.cur) void drain(p.cur);
           }
           for (const m of pass.values()) if (ok(m) && !m.bundle) byModule.delete(m.name);
         },
