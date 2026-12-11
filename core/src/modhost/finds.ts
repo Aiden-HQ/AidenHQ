@@ -1,12 +1,14 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
+import { echoOf, wholeId } from "../writes/index.ts";
 import { HostRefused, type HostFn } from "./workers.ts";
 
 // Lookups a module needs: which task made the thing its source's news is about (Primer's comment on a document an agent
 // published), and the tasks a marker or filing names. Never an argument or a vendor's answer.
 
 const Found = z.strictObject({ tools: z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,79}$/)).min(1).max(10), contains: z.string().regex(/^[\w:.-]{1,200}$/) });
+const Echo = z.strictObject({ target: z.string().regex(/^[\w:.-]{1,200}$/), text: z.string().min(1).max(262_144) });
 type Hit = { task: string; agent: string; open: boolean } | null;
 const PAGE = 100;
 const Strs = z.array(z.string().min(1).max(500)).min(1).max(100);
@@ -33,7 +35,7 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
              join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
             where w.workspace_id = $1 and w.connection = any($2) and w.tool = any($3) and w.state = 'delivered' and w.outcome::text ~ $4
             order by w.updated_at limit 1`,
-          [d.ws, own, a.tools, `(^|[^A-Za-z0-9_:.-])${a.contains.replace(/[.\-]/g, "\\$&")}($|[^A-Za-z0-9_:.-])`],
+          [d.ws, own, a.tools, wholeId(a.contains)],
         );
         const r = rows[0];
         return r ? { task: String(r.task_id), agent: String(r.key), open: r.open === true } : null;
@@ -52,6 +54,17 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
           [d.ws, own, a.tools, a.contains],
         );
         return rows.length > 0;
+      },
+    },
+    // Whether text the module's source reports at `target` is the echo of one of its own connections' writes (N16): `own` once
+    // that write's answer names the target and its text matches, `pending` while a write with that text is still being sent.
+    "writes.echo": {
+      args: Echo,
+      declared,
+      async run(call, args): Promise<{ echo: "own" | "pending" | "none"; task?: string }> {
+        const a = Echo.parse(args);
+        const e = await echoOf(d.store, d.ws, Object.keys(call.module.manifest.connections ?? {}), a.target, a.text);
+        return e.kind === "own" && e.task ? { echo: "own", task: e.task } : { echo: e.kind };
       },
     },
     // Tasks by their markers and filings (C4), newest first, a page at a time: by filing `keys`, by plain `markers` (a

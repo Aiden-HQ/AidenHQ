@@ -112,7 +112,7 @@ const HUNG_WINDOW_MS = 5 * 60_000;
 // What a module's event delivery may call: the kernel's own state, never anything that reaches a network, a vendor, a model or
 // a box (those belong in the module's work pass). Exact names; a function not listed is refused, so a new one is refused here
 // until it is known to be database work.
-const DB_WORK = ["db.query", "db.tx", "settings.read", "incident.raise", "incident.resolve", "incident.open", "module.health", "points.read", "tasks.find", "writes.found", "writes.pending", "agents.directory", "notices.answered", "checks.result", "apps.auto_deploying"];
+const DB_WORK = ["db.query", "db.tx", "settings.read", "incident.raise", "incident.resolve", "incident.open", "module.health", "points.read", "tasks.find", "writes.found", "writes.pending", "writes.echo", "agents.directory", "notices.answered", "checks.result", "apps.auto_deploying"];
 const HANDLER_FNS: ReadonlyMap<string, (args: unknown) => boolean> = new Map([
   ...DB_WORK.map((n): [string, (args: unknown) => boolean] => [n, () => true]),
   // Without a check id, verify hashes the recipe's files in the kernel.
