@@ -323,7 +323,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     await toolHost.refreshStrict(name);
     unfinished.delete(name);
   };
-  // `final`: its code does not start, which no later try in the same pass changes.
+  // `final`: its code can't start (its tier, or tried alone), which no later try in the same pass changes.
   type Published = { ok: true } | { refused: string; final?: true } | { error: unknown };
   // One revision's rows, then its own schema, migrated before its code can be reached. A migration that fails puts the
   // running revision's rows back, so its code keeps its own declarations; a first revision is refused on its row.
@@ -365,7 +365,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       for (const m of publishOrder(runnable)) {
         const bad = code.refused.get(m.name);
         if (bad) {
-          out.set(m.name, { refused: bad, final: true });
+          out.set(m.name, code.alone.has(m.name) ? { refused: bad, final: true } : { refused: bad });
           continue;
         }
         try {

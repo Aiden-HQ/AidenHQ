@@ -81,7 +81,8 @@ export type Workers = {
   stage(mods: readonly LoadedModule[]): Promise<Staged>;
   stop(): Promise<void>;
 };
-export type Staged = { refused: ReadonlyMap<string, string>; commit(admitted: ReadonlySet<string>): Promise<void>; abort(): Promise<void> };
+// `alone`: the refused revisions whose code was tried with nothing else of the pass beside it, which another try won't change.
+export type Staged = { refused: ReadonlyMap<string, string>; alone: ReadonlySet<string>; commit(admitted: ReadonlySet<string>): Promise<void>; abort(): Promise<void> };
 type WorkersDeps = {
   runDir: string;
   lib: string;
@@ -502,6 +503,7 @@ export function startWorkers(d: WorkersDeps): Workers {
       // running it, and the commit starts what the admitted revisions need.
       const staged = new Map<string, Worker | undefined>();
       const refused = new Map<string, string>();
+      const alone = new Set<string>();
       const didNotStart = (m: LoadedModule, why: string) => refused.set(m.name, `module ${m.name}'s code did not start: ${why}`);
       for (const slot of slots) {
         const want = serving(slot, () => true);
@@ -528,14 +530,17 @@ export function startWorkers(d: WorkersDeps): Workers {
         staged.set(slot, undefined);
         const others = want.filter((x) => !failed.some((f) => f.m.name === x.name));
         for (const { m } of failed) {
-          const alone = spawnWorker(slot, [...others, m]);
-          const bad = await ready(alone, m);
-          await retire(alone);
-          if (bad) didNotStart(m, bad);
+          const one = spawnWorker(slot, [...others, m]);
+          const bad = await ready(one, m);
+          await retire(one);
+          if (!bad) continue;
+          didNotStart(m, bad);
+          alone.add(m.name);
         }
       }
       return {
         refused,
+        alone,
         async commit(admitted) {
           const ok = (m: LoadedModule) => admitted.has(m.name) && !refused.has(m.name);
           // Every slot's worker is ready before any route moves: a slot that can't start leaves every worker as it was.
