@@ -236,9 +236,16 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       await tx.query(`set local lock_timeout = '${LOCK_MS} ms'`);
       return fn({ ...deps, tx, ws });
     });
+  // A step whose work outlived its deadline stays here until it settles: the next pass skips that name rather than stacking
+  // another copy of the same abandoned database work and draining the pool.
+  const inflight = new Map<string, Promise<unknown>>();
   // One step under its own deadline. Abandoned or failed work is logged with the step's duration and the pass goes on: the
   // schedule lane must never wait for an earlier step, and a stall must name itself.
   const step = async <T>(name: string, budgetMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> => {
+    if (inflight.has(name)) {
+      console.warn(JSON.stringify({ msg: "scheduler step", step: name, ms: 0, outcome: "skipped", why: "an earlier run is still in flight" }));
+      return undefined;
+    }
     const began = performance.now();
     const ctl = new AbortController();
     const over = Promise.withResolvers<true>();
@@ -250,6 +257,11 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     try {
       const work = run(ctl.signal);
       work.catch(() => undefined);
+      inflight.set(name, work);
+      const settle = () => {
+        if (inflight.get(name) === work) inflight.delete(name);
+      };
+      work.then(settle, settle);
       const first = await Promise.race([
         work.then((value) => ({ done: true as const, value })),
         over.promise.then(() => ({ done: false as const })),
@@ -375,11 +387,14 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   // needs is not connected: catch-up covers downtime, never time the routine was turned off.
   const schedules = async (signal?: AbortSignal) => {
     const now = deps.now();
-    const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1", [now]);
+    const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1 order by next_at, id", [now]);
+    // Pre-checks share one window per pass: once it is spent, the remaining slots file without one rather than starve behind
+    // slow vendors (a check that cannot answer already says nothing, and its slot files).
+    const checkBy = Date.now() + CHECK_MS;
     for (const r of rows.map((x) => Key.pick({ workspace_id: true }).extend({ id: z.uuid() }).parse(x))) {
       if (signal?.aborted) return;
       // A tool pre-check (Drive, a vendor) runs once for the pass, before the row's lock is taken: it can take seconds.
-      const checked = await precheck(r.workspace_id, r.id);
+      const checked = Date.now() > checkBy ? undefined : await precheck(r.workspace_id, r.id);
       await inWs(r.workspace_id, async (w) => {
         const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 for update skip locked", [w.ws, r.id, now]);
         if (!locked.rowCount) return;
