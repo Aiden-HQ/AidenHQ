@@ -1,25 +1,27 @@
+// The module's work pass and its tick: reviews superseded by a newer head, a crash between a check and its record, and waits past
+// their bound (src/stuck.ts). The pass's call budget (slow reads) has its own files: each runs real delays.
 import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { deliverPr, finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
-
-// A new head supersedes the reviews of older heads (legacy), and one head gets one review.
+import { bootReviewWorld, deliverPr, finishCheck, newRuns, postOutcome, resetReviewWorld, settle, tick, workPass, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
 let h: ReviewWorld;
 
 const [A, B, C] = ["a", "b", "c"].map((x) => x.repeat(40)) as [string, string, string];
+const E = "e".repeat(40);
 const REPO = "acme/app";
 const T = '"mod_code_review"';
 const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
+const GATE = { engine: "codex", model: "m/gate", effort: "low", mandatory: true };
 const watched = (standard: Record<string, unknown>) => ({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard } }] } });
+const STUCK = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE] } } }] };
 
 // Far above the event log's own positions: a handler keeps its deliveries by position, live ones included.
 let pos = 14_000_000;
-const event = (kind: string, head: string, over: Record<string, unknown> = {}) => ({
-  position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
-});
+const pr = (number: number, head: string, over: Record<string, unknown> = {}) => ({ number, head, base: E, base_ref: "main", author: "dev", author_kind: "owner", draft: false, fork: false, ...over });
+const event = (kind: string, head: string, over: Record<string, unknown> = {}) => ({ position: String(pos++), kind, body: { resource: REPO, author: "dev", data: pr(7, head, over) } });
 async function deliver(x: HostWorld, ...events: ReturnType<typeof event>[]): Promise<string[]> {
   await deliverPr(x, events);
   return (await newRuns(x)).map((e) => e.markers[0]!.replace("review:", ""));
@@ -31,6 +33,7 @@ const gate = async (x: HostWorld, head: string) => {
   return r.value as { verdict: string; reasons: { code: string }[] };
 };
 
+// --- A new head supersedes the reviews of older heads (legacy), and one head gets one review.
 test("a push supersedes the review of the head it replaced: it posts nothing, and the newest head gets the push round", async () => {
   h = await fresh(watched({ push_rounds: 1 }), FILES);
   const [open] = await deliver(h, event("pull_request.opened", A));
@@ -108,4 +111,92 @@ test("a PR reopened at the head its close cut short gets that review again", asy
   expect((await runs(h)).map((r) => r.status)).toEqual(["skipped"]);
   await deliver(h, event("pull_request.reopened", A));
   expect(await runs(h)).toEqual([{ head: A, moment: "open", status: "running", why: null }]);
+});
+
+// --- A crash between the kernel starting a run's check and the run recording it must not start a second paid check on reclaim.
+test("a reclaim after a crash between checks.run and the record update finds the first check", async () => {
+  h = await fresh(watched({ push_rounds: 1 }), FILES);
+  await deliver(h, event("pull_request.opened", A));
+  const checks = async () => (await h.core.store.pool.query("select id from core.sandboxes where kind = 'check' order by id")).rows.map((r) => String(r.id));
+  const first = await checks();
+  expect(first).toHaveLength(1);
+  // The crash: the check exists, but the run never recorded it and its claim has gone stale.
+  await h.db.owner.pool.query(`update ${T}.runs set check_id = null, check_hash = null, status = 'running', started_at = now() - interval '20 minutes'`);
+  await deliver(h, event("pull_request.opened", A));
+  expect(await checks()).toEqual(first);
+  expect((await h.db.owner.pool.query(`select check_id from ${T}.runs`)).rows.map((r) => r.check_id)).toEqual(first);
+});
+
+// --- Code review's waits past their bound: each its own incident for the fleet's settler, raised once a tick, never again for the same episode, and resolved only on observed progress.
+/** This module's incidents of PR 7, as the kernel keeps them: one task per cause. */
+const incidents = async () => (await h.core.store.pool.query("select substr(m.marker, length('incident:code-review|') + 1) as cause, t.status from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker like 'incident:code-review|pr:acme/app/7:%' order by m.marker")).rows as { cause: string; status: string }[];
+const open = async () => (await incidents()).filter((i) => i.status === "open").map((i) => i.cause);
+
+test("a review waiting past its bound raises one incident, a replay raises nothing, and progress resolves it", async () => {
+  h = await fresh({ code_review: STUCK }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await deliverPr(h, [event("pull_request.opened", A)]);
+  await newRuns(h);
+  const run = String((await h.db.owner.pool.query(`select id from ${T}.runs where status = 'running' and check_id is not null`)).rows[0]?.id);
+  // Running, but within its bound: nothing is raised.
+  await tick(h);
+  expect(await incidents()).toEqual([]);
+  // Running far past anything the check takes: one incident, never critical, and the next tick raises no other.
+  await h.db.owner.pool.query(`update ${T}.runs set started_at = now() - interval '5 hours', created_at = now() - interval '5 hours'`);
+  await tick(h);
+  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
+  await tick(h);
+  expect(await incidents()).toHaveLength(1);
+  // The review ends but its post is not confirmed yet: still the same owed review, the same incident, nothing resolved.
+  await finishCheck(h, run, { findings: [] });
+  await workPass(h);
+  await tick(h);
+  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
+  // Its post lands: the review is no longer owed, and the incident is resolved.
+  await postOutcome(h, run);
+  await settle(h);
+  expect((await h.db.owner.pool.query(`select 1 from ${T}.runs where posted = 'posted'`)).rowCount).toBe(1);
+  await tick(h);
+  expect(await open()).toEqual([]);
+  expect(await incidents()).toEqual([{ cause: "pr:acme/app/7:review-open", status: "done" }]);
+});
+
+test("a stuck review's incident is resolved when the PR's head moves on", async () => {
+  h = await fresh({ code_review: STUCK }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await deliverPr(h, [event("pull_request.opened", A)]);
+  await newRuns(h);
+  await h.db.owner.pool.query(`update ${T}.runs set started_at = now() - interval '5 hours', created_at = now() - interval '5 hours'`);
+  await tick(h);
+  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
+  await deliverPr(h, [event("pull_request.synchronize", B)]);
+  await workPass(h);
+  await tick(h);
+  expect(await open()).toEqual([]);
+});
+
+test("a review one reviewer posted does not hide the wait of another mandatory reviewer", async () => {
+  const two = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE, { ...GATE, model: "m/second" }] } } }] };
+  h = await fresh({ code_review: two }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await deliverPr(h, [event("pull_request.opened", A)]);
+  await newRuns(h);
+  await h.db.owner.pool.query(`update ${T}.runs set created_at = now() - interval '5 hours'`);
+  // The first reviewer's review posted (later than the second's attempt); the second is still owed.
+  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', posted = 'posted', created_at = now() - interval '4 hours' where model = 'm/gate'`);
+  await h.db.owner.pool.query(`update ${T}.runs set status = 'running', started_at = now() - interval '5 hours' where model = 'm/second'`);
+  await tick(h);
+  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
+});
+
+test("the incident stays open while another mandatory review is still owed after the oldest one posts", async () => {
+  const two = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE, { ...GATE, model: "m/second" }] } } }] };
+  h = await fresh({ code_review: two }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await deliverPr(h, [event("pull_request.opened", A)]);
+  await newRuns(h);
+  await h.db.owner.pool.query(`update ${T}.runs set status = 'running', started_at = now() - interval '6 hours', created_at = now() - interval '5 hours'`);
+  await h.db.owner.pool.query(`update ${T}.runs set created_at = now() - interval '6 hours' where model = 'm/gate'`);
+  await tick(h);
+  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
+  // The older review posts; the other is still owed from a later start: the same stuck PR, the incident stays.
+  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', posted = 'posted' where model = 'm/gate'`);
+  await tick(h);
+  expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
 });
