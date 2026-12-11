@@ -120,6 +120,11 @@ test("the meetings source is connected when the module loads, with nothing to si
     return r?.[0]?.state === "live" && r;
   });
   expect(scope).toEqual({ account: "local", scope: "meetings", state: "live" });
+  // A clean install records the restored 0006 and its 0007 together and has the worklist shape the code reads.
+  expect(await ledger(h)).toContainEqual({ file: "0006_worklist.sql", sha256: A_SHA });
+  expect((await ledger(h)).map((r) => r.file)).toContain("0007_worklist_converge.sql");
+  expect(await worklistShape(h)).toEqual(WORKLIST);
+  expect(await worklist(h)).toEqual([{ skipped: null, actions: null, attempts: 0 }]);
 }, 60_000);
 
 test("with bulk ingest off, a Meet transcript read in pages becomes one note, one src_meetings row and one routine run", async () => {
@@ -526,7 +531,9 @@ for (const row of HAND_ROWS) {
     }
     expect(pub).toMatchObject({ meeting_id: "evt-1", state: row.state, actions: 2 });
     expect(((acts?.actions ?? []) as Dict[]).map((a) => a.owner)).toEqual(row.owners ?? []);
-    expect((await meeting())[0]).toMatchObject({ note, pubs: row.pubs ?? 2 });
+    const [after] = await meeting();
+    expect(after).toMatchObject({ note, pubs: row.pubs ?? 2 });
+    if (row.extraction?.keep_as_prose) expect((after?.extraction as { keep_as_prose?: string[] }).keep_as_prose).toEqual(row.extraction.keep_as_prose);
   }, 60_000);
 }
 
@@ -539,7 +546,7 @@ const bob = { name: "Bob Example", email: "bob@example.test" };
 const LGROUP = "L-Group Staff Meeting (bi-weekly)";
 const LGROUP_SERIES = "pm6cps9i4lppnqppdh3tc0573g";
 type Ev = { id: string; title: string; start: string; end: string; series_id?: string; attendees?: unknown[]; attached?: string };
-const cal = (e: Ev) => ({ ...EVENT, id: e.id, title: e.title, start: e.start, end: e.end, ...(e.series_id ? { series_id: e.series_id } : {}), attendees: e.attendees ?? [dana], attachments: e.attached ? attachedTo(e.attached) : [] });
+const cal = (e: Ev) => ({ ...EVENT, id: e.id, title: e.title, start: e.start, end: e.end, ...(e.series_id ? { series_id: e.series_id } : {}), attendees: e.attendees ?? EVENT.attendees, attachments: e.attached ? attachedTo(e.attached) : [] });
 const lg = (day: string, attached?: string): Ev => ({ id: `${LGROUP_SERIES}_${day.replaceAll("-", "")}T170000Z`, series_id: LGROUP_SERIES, title: LGROUP, start: `${day}T17:00:00Z`, end: `${day}T18:00:00Z`, ...(attached ? { attached } : {}) });
 const SOLO = { title_guesses: [], people: ["Dana Example"] };
 
@@ -627,9 +634,11 @@ const MATCH_ROWS: MatchRow[] = [
 for (const row of MATCH_ROWS) {
   test(`matching: ${row.name}`, async () => {
     h = await fresh();
+    const registered: string[] = [];
     const match = async (file: string, events: Ev[], hints: MatchRow["hints"], publish = false) => {
       const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: file } }]);
       const source_id = String(d?.source_id);
+      registered.push(source_id);
       const [m] = await run(h, [
         { tool: "meeting_match", args: { source_id, calendar_status: "ok", events: events.map(cal), ...(hints ? { hints } : {}) } },
         ...(publish ? [{ tool: "meeting_publish", args: { source_id, extraction: EXTRACTION } }] : []),
@@ -638,9 +647,11 @@ for (const row of MATCH_ROWS) {
     };
     if (row.after) {
       const first = await match(row.after.file ?? row.file, row.after.events, row.after.hints, row.after.publish);
-      expect(first?.status).toBe("matched");
+      expect(first).toMatchObject({ status: "matched", event_id: row.after.events[0]?.id });
     }
     const m = await match(row.file, row.events, row.hints);
+    // A revised file is a new source, never the one already matched.
+    if (row.after && (row.after.file ?? row.file) === row.file) expect(registered[1]).not.toBe(registered[0]);
     if (row.matches) {
       expect(m).toMatchObject({ status: "matched", event_id: row.matches });
       if (row.strong) expect(Number(m?.score)).toBeGreaterThanOrEqual(75);
@@ -1045,8 +1056,8 @@ const release = (dir: string) => {
 };
 
 // An install whose ledger holds either shape of 0006 loads on the restored 0006, and the upgrade applies only its new 0007.
-const LEDGER_ROWS = [
-  { name: "the released 0006", expandOnly: false, sha: A_SHA, first: { skipped: null, actions: null, attempts: 0 } },
+const LEDGER_ROWS: { name: string; expandOnly: boolean; sha: string; first?: Dict }[] = [
+  { name: "the released 0006", expandOnly: false, sha: A_SHA },
   { name: "the .12 expand-only 0006, which the file's declared predecessor accepts", expandOnly: true, sha: B_SHA, first: { skipped: "mod_meetings.skipped_files", actions: "mod_meetings.actions_filed", attempts: 1 } },
 ];
 for (const row of LEDGER_ROWS) {
@@ -1056,8 +1067,10 @@ for (const row of LEDGER_ROWS) {
     let again: Awaited<ReturnType<HostWorld["restart"]>> | undefined;
     try {
       expect(Object.fromEntries(w.host.registry.refused)).toEqual({});
+      expect(w.host.registry.modules.has("meetings")).toBe(true);
+      expect(sha256(readFileSync(join(dir, "0006_worklist.sql")))).toBe(row.sha);
       expect(await ledger(w)).toContainEqual({ file: "0006_worklist.sql", sha256: row.sha });
-      expect(await worklist(w)).toEqual([row.first]);
+      if (row.first) expect(await worklist(w)).toEqual([row.first]);
       release(dir);
       again = await w.restart();
       expect(Object.fromEntries(again.modules?.registry.refused ?? [])).toEqual({});
