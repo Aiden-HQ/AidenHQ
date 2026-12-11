@@ -6,7 +6,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { PROVIDER_CONNECTIONS } from "../models/index.ts";
-import { connectionView, type StatusRow, type ViewDecl } from "./connections.ts";
+import { CONNECTION_LABELS, connectionView, type StatusRow, type ViewDecl } from "./connections.ts";
 import { AgentState, Bucket, DecisionState, Explanation, Lane, NotifyTestResult as NotifyTestOut, Priority, SettingsSave, Teammates as TeammatesOut, WriteState } from "./contract.ts";
 import { type Actor, errText, type Refusal, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";
@@ -108,6 +108,7 @@ const VALID = new Map<string, Valid>([
   ["digest", re(/^[0-9a-f]{16,128}$/)],
   ["status", oneOf("open", "waiting_owner", "done", "cancelled", "connected", "needs_connect", "problem", "disabled")],
   ["state", oneOf(...STATES)],
+  ["label", oneOf(...CONNECTION_LABELS)],
   ["kind", oneOf("answer", "approval", "open", "failed", "delivery", "done", "closed", "fyi", "me", "user", "agent", "connector", "schedule", "system", "comment", "notice", "reply", "decision", "code", "reviewer", "owner", "pending-owner", "none", "setting", "module", "grant", "tool")],
   ["lane", oneOf(...Lane.options)],
   ["bucket", oneOf(...Bucket.options)],

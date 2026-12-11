@@ -79,6 +79,9 @@ export type ProviderInfo = { id: ProviderId; label: string; terms: string; key?:
 export type StatusRow = { status: Status; problem: string | null; lastOkAt: Date | null };
 export type ViewDecl = Partial<Pick<ConnectionDecl, "module" | "signin" | "setup" | "builtin" | "why" | "optional">>;
 
+/** Every label `connectionView` gives: fixed words, so the owner MCP passes them through unfenced. */
+export const CONNECTION_LABELS = ["Off", "Not checked yet", "Built in", "Connected", "Not working", "Optional", "Not set up", "Not connected", "Needs reconnecting"] as const;
+
 /**
  * What a connection means for the owner, from its status and declaration alone. One that was never connected is "not
  * connected", never "needs reconnecting"; a sign-in that signs in to nothing never offers a reconnect.

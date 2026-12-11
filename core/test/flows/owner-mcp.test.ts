@@ -365,6 +365,8 @@ test("MCP reads each connection through the Board's connectionView: an unchecked
   const x = await setup({ ports: fakes().ports });
   const rows = z.array(z.object({ connection: z.string(), status: z.string(), state: z.string(), label: z.string() })).parse(z.object({ connections: z.unknown() }).parse(await x.data("connect")).connections);
   expect(Object.fromEntries(rows.map((r) => [r.connection, r.label]))).toEqual({ "kit-api": "Not connected", "kit-old": "Needs reconnecting", "kit-fine": "Connected", "kit-new": "Not checked yet", "kit-extra": "Optional" });
+  // The label reaches the client as its plain words, not wrapped as untrusted data.
+  expect(JSON.stringify((await x.tool("connect")).structuredContent)).toContain('"label":"Not checked yet"');
   // The raw status enum stays for callers that match on it; the new state is the Board's.
   expect(rows.find((r) => r.connection === "kit-new")).toMatchObject({ status: "connected", state: "unchecked" });
   expect(rows.find((r) => r.connection === "kit-old")).toMatchObject({ status: "needs_connect", state: "needs_reconnect" });
