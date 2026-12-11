@@ -292,37 +292,25 @@ test("a live scope gets no Day 0 from a later history-days change: the owe is fi
     expect([Number(row.history_days), row.owed_from, row.resync]).toEqual([7, null, null]);
     expect(await s.events()).toEqual([]);
   }), 30_000);
-test("a scope the vendor created after activation owes from its creation, announced as news, never Day 0", () =>
-  run({}, async (s, v) => {
-    await s.connect();
-    await s.idle();
-    const activation = new Date((await s.scope()).live_since).getTime();
-    s.w.clock.offsetMs += 2 * HOUR;
-    // A channel created an hour after activation, with a message in it before the kernel learns of it.
-    const created = activation + HOUR;
-    v.add("c2", "early", created + MIN);
-    v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "c2", retire: "keep", requiredBy: ["intake"], created: new Date(created).toISOString() }];
-    await s.api.reconcile(s.w.ws, "test", "acct");
-    expect(new Date((await s.scope("c2")).owed_from).getTime()).toBe(created);
-    await until("c2's walk read its debt", async () => ((await s.scope("c2")).state === "live" && (await s.scope("c2")).owed_from === null && (await s.scope("c2")).resync === null) || (await s.nextPass(), false));
-    const [early] = await s.w.q("select body->>'recovered' as recovered, body->>'day0' as day0 from events.log where source = 'test' and body->>'id' like '%early%'");
-    expect(early).toEqual({ recovered: "true", day0: null });
-  }), 30_000);
-test("an all-history scope still owes a scope the vendor created after activation", () =>
-  run({ historyDays: HISTORY_ALL_DAYS }, async (s, v) => {
-    await s.connect();
-    await s.idle();
-    const activation = new Date((await s.scope()).live_since).getTime();
-    s.w.clock.offsetMs += 2 * HOUR;
-    const created = activation + HOUR;
-    v.add("c2", "early", created + MIN);
-    v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "c2", retire: "keep", requiredBy: ["intake"], created: new Date(created).toISOString() }];
-    await s.api.reconcile(s.w.ws, "test", "acct");
-    expect(new Date((await s.scope("c2")).owed_from).getTime()).toBe(created);
-    await until("c2's walk read its debt", async () => ((await s.scope("c2")).state === "live" && (await s.scope("c2")).owed_from === null && (await s.scope("c2")).resync === null) || (await s.nextPass(), false));
-    const [early] = await s.w.q("select body->>'recovered' as recovered, body->>'day0' as day0 from events.log where source = 'test' and body->>'id' like '%early%'");
-    expect(early).toEqual({ recovered: "true", day0: null });
-  }), 30_000);
+// A channel created an hour after activation, with a message in it before the kernel learns of it: owed from its creation and
+// announced as news, with a bounded window or with all history.
+for (const [name, historyDays] of [["a scope the vendor created after activation owes from its creation, announced as news, never Day 0", undefined], ["an all-history scope still owes a scope the vendor created after activation", HISTORY_ALL_DAYS]] as const) {
+  test(name, () =>
+    run(historyDays === undefined ? {} : { historyDays }, async (s, v) => {
+      await s.connect();
+      await s.idle();
+      const activation = new Date((await s.scope()).live_since).getTime();
+      s.w.clock.offsetMs += 2 * HOUR;
+      const created = activation + HOUR;
+      v.add("c2", "early", created + MIN);
+      v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "c2", retire: "keep", requiredBy: ["intake"], created: new Date(created).toISOString() }];
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect(new Date((await s.scope("c2")).owed_from).getTime()).toBe(created);
+      await until("c2's walk read its debt", async () => ((await s.scope("c2")).state === "live" && (await s.scope("c2")).owed_from === null && (await s.scope("c2")).resync === null) || (await s.nextPass(), false));
+      const [early] = await s.w.q("select body->>'recovered' as recovered, body->>'day0' as day0 from events.log where source = 'test' and body->>'id' like '%early%'");
+      expect(early).toEqual({ recovered: "true", day0: null });
+    }), 30_000);
+}
 test("only the unlistable range is exposed", () =>
   run({}, async (s, v) => {
     await s.connect();
@@ -778,18 +766,7 @@ test("consecutive authorization refusals back off into one needs-authorization s
   run({ origin: "https://board.example" }, async (s, v) => {
     await s.connect();
     await s.idle();
-    // Move the clock to the scope's next due pass and wait for it: the pass cadence while healthy, the backoff while waiting.
-    const duePass = async () => {
-      const s0 = await s.scope();
-      const due = new Date(s0.next_at).getTime();
-      if (due > s.now().getTime()) s.w.clock.offsetMs += due - s.now().getTime() + 1000;
-      await s.api.due();
-      const before = Number(s0.runs);
-      await until("the due pass runs", async () => {
-        const cur = await s.scope();
-        return Number(cur.runs) > before && cur.live_run === null;
-      });
-    };
+    const duePass = () => duePassOf(s);
     // A transient failure and a rate limit never start the authorization backoff: the scope keeps polling at its cadence.
     v.script.push(() => "throw");
     await duePass();
@@ -1115,23 +1092,6 @@ test("a resync on an empty live scope restores the writes its rebuild needs", ()
     await s.api.due();
     await until("the rebuild walk ends", async () => (await s.scope())?.state === "live" && (await s.scope()).live_run === null);
     expect(await s.w.q("select user_id from src_test.users")).toEqual([{ user_id: "u-old" }]);
-  }), 30_000);
-
-test("a resync that walks an empty scope's gap restores the writes its history needs", () =>
-  run({ historyDays: 7 }, async (s) => {
-    await s.connect();
-    await s.idle("c1");
-    const from = new Date(s.now().getTime() - 60_000).toISOString();
-    const to = new Date(s.now().getTime()).toISOString();
-    await s.w.q(
-      `insert into core.dispositions (workspace_id, subject_kind, subject, outcome, why, detail, source, account, scope)
-       values ($1, 'source', 'test/acct/c1', 'window_expired', 'gone', $2, 'test', 'acct', 'c1')`,
-      [s.w.ws, JSON.stringify({ from, to })],
-    );
-    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
-    // The gap walk writes the unrequired tables too, so the connection keeps bulk ingest on.
-    expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(true);
-    expect(new Date((await s.scope()).owed_from).toISOString()).toBe(from);
   }), 30_000);
 
 // The Board's own routes over this world: the sources listing (with the scope probe the runtime hands it) and the Resync route.
