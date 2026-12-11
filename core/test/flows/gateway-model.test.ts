@@ -662,6 +662,47 @@ test("healthy output is never held, and an empty tool call is still recorded as 
   expect(up.count()).toBe(1);
 });
 
+test("an upstream that drops a required tool argument is asked around once, and the run avoids it", async () => {
+  const w = await world({ gw: { holdMs: 2_000 } });
+  const ns = (n: number) => ({ type: "namespace", name: "mcp__aidenhq", tools: Array.from({ length: n }, (_, i) => ({ type: "function", name: `t${i}`, parameters: { type: "object", properties: {} } })) });
+  const exec = { type: "function", name: "exec_command", parameters: { type: "object", properties: { cmd: { type: "string" } }, required: ["cmd"] } };
+  const lost = sse(
+    { type: "response.created", response: { id: "gen-lost1" } },
+    { type: "response.output_item.done", item: fnCall("c1", "exec_command", "{}") },
+    { type: "response.completed", response: { id: "gen-lost1", usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } },
+  );
+  const fixed = sse(
+    { type: "response.created", response: { id: "gen-good" } },
+    { type: "response.output_item.done", item: fnCall("c2", "exec_command", JSON.stringify({ cmd: "ls" })) },
+    { type: "response.completed", response: { id: "gen-good", usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } },
+  );
+  w.or.served("gen-lost1", "BadHost", "badhost");
+  w.or.reply({ ...lost, headers: { "x-generation-id": "gen-lost1" } }, fixed, { events: answer("later") });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools: [exec, ns(99)] });
+  const text = await r.text();
+  // The box never sees the call with its arguments gone; it gets the retry's call instead.
+  expect(text).not.toContain("c1");
+  expect(text).not.toContain('"arguments":"{}"');
+  expect(text).toContain("c2");
+  // The retry asks OpenRouter for another upstream and bills as its own child.
+  expect(w.or.requests).toHaveLength(2);
+  expect(w.or.requests[1]?.body["provider"]).toEqual({ ...ZDR_ROUTING, ignore: ["badhost"] });
+  const kids = await until("both attempts settle as their own child rows", async () => {
+    const k = await w.children();
+    return k.length === 2 && k.every((c) => c.status === "settled") ? k : undefined;
+  });
+  expect(kids.map((k) => k.generation_id)).toEqual(["gen-lost1", "gen-good"]);
+  // The lost call is still recorded for telemetry.
+  const recorded = await until("the lost call is recorded", async () => {
+    const q = (await w.db.store.pool.query("select body from events.log where workspace_id = $1 and kind = 'tool.args_lost'", [w.ws])).rows;
+    return q.length ? q : undefined;
+  });
+  expect(recorded.map((q) => q.body)).toEqual([{ agent: "a", model: MODEL, tool: "exec_command", offered: 100 }]);
+  // Later calls in the same run avoid the learned upstream too, whatever they carry.
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true })).text();
+  expect(w.or.requests[2]?.body["provider"]).toEqual({ ...ZDR_ROUTING, ignore: ["badhost"] });
+});
+
 // Last in the file: an account that refuses the protocol is remembered for the process.
 test("OpenRouter is asked to defer none of a run's tools, unless there are too many or its account refuses the ask", async () => {
   const w = await world();

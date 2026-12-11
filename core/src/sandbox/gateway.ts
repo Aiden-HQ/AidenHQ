@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import { GENERATION, backoffMs, createMemory, deadlines, judged, FIRST_TOKEN_MS, STREAM_IDLE_MS, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ranNothing, refusedInBand, retryAfterMs, ZDR_ROUTING, type CallRecord, type CatalogModel, type Classified, type Memory, type ModelErrorKind, type Provider } from "../models/index.ts";
+import { GENERATION, backoffMs, createMemory, deadlines, judged, FIRST_TOKEN_MS, STREAM_IDLE_MS, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ranNothing, refusedInBand, retryAfterMs, servedBy, ZDR_ROUTING, type CallRecord, type CatalogModel, type Classified, type Memory, type ModelErrorKind, type Provider } from "../models/index.ts";
 import { chargeChild, leaveUnpriced, noteCall, releaseUnstarted, settle as settleRow, stampGeneration, type LimitsOf, type SpendRef, type SpendRow, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { append } from "../events/index.ts";
@@ -47,6 +47,8 @@ export type GatewayDeps = {
   /** A call's deadlines: its first output, then each event after the last (defaults in `models`). */
   firstTokenMs?: number;
   idleMs?: number;
+  /** How long an answer that may need a re-ask is held before it goes on unjudged (well inside the harness's own idle cut). */
+  holdMs?: number;
 };
 
 /** The Anthropic-format body fields a call may carry (what Claude Code sends); any other is dropped (legacy MESSAGE_FIELDS). */
@@ -62,6 +64,7 @@ const OUTPUT_FIELD: Record<ModelRoute, string> = { responses: "max_output_tokens
 // billed per use outside the reservation, so it is refused.
 const CLIENT_TOOLS: Record<ModelRoute, Set<string>> = { responses: new Set(["function", "custom", "local_shell"]), "chat/completions": new Set(["function"]), messages: new Set(["custom"]) };
 const DEFAULT_TOOL: Record<ModelRoute, string | undefined> = { responses: undefined, "chat/completions": undefined, messages: "custom" };
+const HOLD_MS = 90_000;
 const JSON_MAX = 8 * 1024 * 1024;
 const UNCONNECTED = new Set(["ConnectionRefused", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "FailedToOpenSocket"]);
 
@@ -324,7 +327,9 @@ const pause = (ms: number, signal: AbortSignal) =>
     signal.addEventListener("abort", onAbort, { once: true });
   });
 
-type Out = { res: Response } | { retry: { afterMs?: number | undefined } } | { reask: true };
+// The answer as it ended: what the hold needs to judge it, read after the body is drained.
+type Inspect = () => { generation: string | undefined; lost: string[]; failure: string | undefined };
+type Out = { res: Response; inspect?: Inspect } | { retry: { afterMs?: number | undefined } } | { reask: true };
 
 export async function forwardModel(call: { confirm?: boolean; env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void>; failed?(kind: ModelErrorKind, message: string): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
@@ -368,12 +373,17 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   if (req.signal.aborted) return error(499, "client_closed_request", "the client closed the request");
   // Only OpenRouter picks among upstreams, and only a Responses answer (what an agent's harness speaks) is judged.
   const needs = provider === "openrouter" && route === "responses" ? needsArguments(body["tools"]) : new Set<string>();
+  const avoidKey = `${env.ws}:${env.id}`;
+  // A request that could not ask OpenRouter to defer no tools may be served by an upstream that drops a required argument:
+  // its answer is held and asked around once. A request that carried `deferred_tools` stays on the pass-through path.
+  const mayLose = provider === "openrouter" && route === "responses" && needs.size > 0;
   const read = (status: number, text: string): Classified => d.classify?.(provider, status, text) ?? byStatus(status, text);
   for (let n = 1; ; ) {
     const out = await attempt();
     if ("res" in out) {
       // A confirming probe that the provider took clears what the first probe remembered: the model is back.
       if (call.confirm && out.res.ok) memory.remove(scope("unavailable"), model);
+      if (mayLose && body["deferred_tools"] === undefined && out.res.ok && out.res.body && out.inspect) return await askAround(out.res, out.res.body, out.inspect);
       return out.res;
     }
     // The request's shape was corrected: asked again at once.
@@ -385,8 +395,40 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     if (req.signal.aborted) return error(499, "client_closed_request", "the client closed the request");
   }
 
+  // One held answer, judged once: a whole answer that lost a required argument is asked again from another upstream; every
+  // other answer, and any fallback, goes on exactly as it came.
+  async function askAround(first: Response, stream: ReadableStream<Uint8Array>, inspect: Inspect): Promise<Response> {
+    const held = await hold(stream, d.holdMs ?? HOLD_MS);
+    const { generation, lost } = inspect();
+    if (!held.whole || !lost.length) return replay(first, held);
+    const upstream = generation && key ? await servedBy({ upstream: d.upstream ?? OPENROUTER, key, generation, signal: req.signal }) : undefined;
+    if (!upstream) {
+      console.error("sandbox gateway: an answer called a tool without its required arguments, and OpenRouter did not say which upstream served it: passed on as it came");
+      return replay(first, held);
+    }
+    if (req.signal.aborted) return replay(first, held);
+    const avoid = [...new Set([...(AVOIDED.get(avoidKey) ?? []), upstream])];
+    const second = await attempt(avoid);
+    // No other upstream would take it (or the retry failed): the first answer goes on, and the run keeps its routing.
+    if (!("res" in second) || !second.res.ok || !second.res.body) {
+      if ("res" in second) await second.res.body?.cancel().catch(() => undefined);
+      console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it failed: passed on as it came`);
+      return replay(first, held);
+    }
+    // A 200 can still be a failed stream: judged before the box is promised the fallback.
+    const retried = await hold(second.res.body, d.holdMs ?? HOLD_MS);
+    if (retried.whole && second.inspect?.().failure !== undefined) {
+      await retried.reader.cancel().catch(() => undefined);
+      console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it failed in its stream: passed on as it came`);
+      return replay(first, held);
+    }
+    rememberAvoided(avoidKey, upstream);
+    console.warn(`sandbox gateway: ${upstream} answered a tool call without its required arguments; asked again without it, and this run avoids it from now on`);
+    return replay(second.res, retried);
+  }
+
   // One upstream call, billed as its own child of the envelope.
-  async function attempt(): Promise<Out> {
+  async function attempt(avoid: readonly string[] = []): Promise<Out> {
     const child = await chargeChild(d.store, env, usd, model, d.limits);
     if ("kind" in child) return { res: error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why) };
     const c: SpendRow = { ws: env.ws, id: child.id, child: true };
@@ -394,8 +436,9 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       await d.store.tx((tx) => releaseUnstarted(tx, c));
       return { res: provider === "openrouter" ? error(503, "no_upstream_key", "no OpenRouter key is set for this install") : error(503, "no_provider", `this kernel serves no ${provider} calls`) };
     }
-    // ZDR is written last, so nothing in the body can unset it.
-    const sent = provider === "openrouter" ? { ...body, provider: ZDR_ROUTING } : body;
+    // ZDR is written last, so nothing in the body can unset it; the run's learned upstreams are ignored beside it.
+    const ignored = [...new Set([...(AVOIDED.get(avoidKey) ?? []), ...avoid])];
+    const sent = provider === "openrouter" ? { ...body, provider: { ...ZDR_ROUTING, ...(ignored.length ? { ignore: ignored } : {}) } } : body;
     const t0 = Date.now();
     let firstAt: number | undefined;
     const rec = (outcome: string, status?: number): CallRecord => ({ latencyMs: Date.now() - t0, ...(firstAt === undefined ? {} : { firstTokenMs: firstAt - t0 }), outcome, ...(status === undefined ? {} : { httpStatus: status }) });
@@ -658,8 +701,82 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       },
     });
     // A non-streamed answer has no first output: its one deadline is for the whole body, and `settle` ends it.
-    return { res: new Response(stream, { status: res.status, headers: { "content-type": res.headers.get("content-type") ?? (streamed ? "text/event-stream" : "application/json"), "cache-control": "no-cache" } }) };
+    return {
+      res: new Response(stream, { status: res.status, headers: { "content-type": res.headers.get("content-type") ?? (streamed ? "text/event-stream" : "application/json"), "cache-control": "no-cache" } }),
+      inspect: () => ({ generation, lost: tap.lost(), failure }),
+    };
   }
+}
+
+// The upstreams each run avoids (keyed by its envelope), learned from its own lost-argument answers; the oldest run is forgotten past the cap.
+const AVOIDED = new Map<string, string[]>();
+const AVOIDED_MAX = 1000;
+function rememberAvoided(key: string, upstream: string): void {
+  // Merged with what the run learned meanwhile (another call may have retried at the same time).
+  const learned = [...new Set([...(AVOIDED.get(key) ?? []), upstream])];
+  AVOIDED.delete(key);
+  AVOIDED.set(key, learned);
+  if (AVOIDED.size > AVOIDED_MAX) AVOIDED.delete(AVOIDED.keys().next().value ?? "");
+}
+
+// Text the model writes for a reader ends the hold at once (its harness shows it live): that answer goes on unjudged.
+const VISIBLE_TEXT = "response.output_text.delta";
+type Held = { chunks: Uint8Array[]; whole: boolean; reader: ReadableStreamDefaultReader<Uint8Array>; pending?: ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> | undefined; failed?: unknown };
+// An answer read ahead before any of it goes on: `whole` when it ended inside the bound, else what is left to read (`pending`:
+// the read in flight when the time ran out; `failed`: the stream broke).
+async function hold(body: ReadableStream<Uint8Array>, ms: number): Promise<Held> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  const deadline = Date.now() + ms;
+  const dec = new TextDecoder();
+  let visible = false;
+  const parser = createParser({ onEvent: (e) => void (visible ||= e.event === VISIBLE_TEXT || e.data.includes(`"type":"${VISIBLE_TEXT}"`)) });
+  let size = 0;
+  let pending: ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> | undefined;
+  try {
+    while (size < JSON_MAX) {
+      pending ??= reader.read();
+      const left = deadline - Date.now();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const r = left > 0 ? await Promise.race([pending, new Promise<undefined>((ok) => (timer = setTimeout(() => ok(undefined), left)))]) : undefined;
+      clearTimeout(timer);
+      if (!r) return { chunks, whole: false, reader, pending };
+      pending = undefined;
+      if (r.done) return { chunks, whole: true, reader };
+      chunks.push(r.value);
+      size += r.value.byteLength;
+      parser.feed(dec.decode(r.value, { stream: true }));
+      if (visible) return { chunks, whole: false, reader };
+    }
+    return { chunks, whole: false, reader };
+  } catch (failed) {
+    return { chunks, whole: false, reader, failed };
+  }
+}
+
+// A held answer as the box gets it: what was read ahead, then the rest as it comes. A box that hangs up cancels the
+// reader, which reads the answer to its end and bills it.
+function replay(res: Response, h: Held): Response {
+  const queue = [...h.chunks];
+  let pending = h.pending;
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(c) {
+      const next = queue.shift();
+      if (next) return c.enqueue(next);
+      if (h.failed !== undefined) return c.error(h.failed);
+      if (h.whole) return c.close();
+      try {
+        const r = await (pending ?? h.reader.read());
+        pending = undefined;
+        if (r.done) c.close();
+        else c.enqueue(r.value);
+      } catch (e) {
+        c.error(e);
+      }
+    },
+    cancel: (why) => h.reader.cancel(why),
+  });
+  return new Response(stream, { status: res.status, headers: res.headers });
 }
 
 // The tools a request offers whose schema requires arguments, as `<namespace>/<name>` (Codex groups MCP tools in a namespace).
