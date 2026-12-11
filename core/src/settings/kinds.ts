@@ -187,7 +187,8 @@ const agent: SubjectKind = {
     const all = rows.map((r) => z.object({ id: z.string(), key: z.string(), name: z.string() }).parse(r));
     const me = all.find((a) => a.id === s.agent);
     if (!me || me.name === after) return undefined;
-    const renamed = new Map(batch.flatMap((c) => (c.subject.kind === "agent" && c.subject.field === "name" && typeof c.value === "string" ? [[c.subject.agent as string, c.value.trim()] as const] : [])));
+    const renamed = new Map<string, string>();
+    for (const c of batch) if (c.subject.kind === "agent" && c.subject.field === "name" && typeof c.value === "string") renamed.set(c.subject.agent, c.value.trim());
     const why = teammateNameProblem(after, me.key, Object.fromEntries(all.map((a) => [a.key, { name: renamed.get(a.id) ?? a.name }])));
     return why ? refuse("invalid", why) : undefined;
   },
