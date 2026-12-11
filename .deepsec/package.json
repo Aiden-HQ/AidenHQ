@@ -7,7 +7,7 @@
   "workspaces": [],
   "packageManager": "npm@11.21.2",
   "dependencies": {
-    "deepsec": "2.3.12"
+    "deepsec": "2.3.16"
   },
   "overrides": {
     "@vercel/cli-config": {
