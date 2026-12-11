@@ -54,19 +54,7 @@ function fakeHost(pages: PageDecl[]) {
   const port: PagesPort = {
     pages: () => host.pages,
     digestOf: (module) => host.digests[module],
-    // The host answers a timeout at the call's deadline, as the worker pool does.
-    invoke: async (module, op, input, ms) => {
-      calls.push({ module, op, input });
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<InvokeResult>((res) => {
-        timer = setTimeout(() => res({ error: "timeout", why: "no answer before the call's deadline" }), ms);
-      });
-      try {
-        return await Promise.race([host.serve(module, op, input), late]);
-      } finally {
-        clearTimeout(timer);
-      }
-    },
+    invoke: (module, op, input) => (calls.push({ module, op, input }), host.serve(module, op, input)),
     // The host's read path, scripted by the same `serve` (a test page's module and connection share a name).
     async read(connection, tool, input) {
       calls.push({ module: connection, op: `read:${connection}.${tool}`, input });
@@ -288,17 +276,14 @@ test("proposal outside the page's keys refused at save", async () => {
   expect(await b.x.value("kit_mode")).toBe("b");
 });
 
-test("a hung module page times out and Board routes still answer", async () => {
-  const b = await setup({ frameMs: 400 });
-  b.host.serve = () => new Promise<InvokeResult>(() => {});
-  const started = Date.now();
-  const frame = b.get("/api/pages/kit/frame");
-  const session = await b.get("/api/session");
-  expect(session.status).toBe(200);
-  const r = await frame;
+// The host holds every call to its deadline (modhost.test.ts), so a page that missed it arrives as a timeout.
+test("a module page that times out answers 504 and Board routes still answer", async () => {
+  const b = await setup();
+  b.host.serve = async () => ({ error: "timeout", why: "no answer before the call's deadline" });
+  const r = await b.get("/api/pages/kit/frame");
   expect(r.status).toBe(504);
   expect((await r.json()).code).toBe("page_timeout");
-  expect(Date.now() - started).toBeLessThan(3_000);
+  expect((await b.get("/api/session")).status).toBe(200);
 });
 
 test("a cleared secret key goes to validate and fails closed", async () => {

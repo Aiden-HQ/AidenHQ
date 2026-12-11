@@ -84,8 +84,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
   // The agent a request names (its key, or its id), or with none named the team's lead (the one agent that reports to no one).
   // `live`: only one that is on and not internal; the lead always is.
   async function teammate(tx: Tx, ws: WorkspaceId, named: string | undefined, live = true): Promise<AgentId | undefined> {
-    const which = named === undefined ? "reports_to is null and enabled and not internal" : `(key = $2 or id::text = $2)${live ? " and enabled and not internal" : ""}`;
-    const { rows } = await tx.query(`select id from core.agents where workspace_id = $1 and ${which}`, named === undefined ? [ws] : [ws, named]);
+    const which = named === undefined ? "reports_to is null and enabled and not internal" : `(key = $2 or id = $3::uuid)${live ? " and enabled and not internal" : ""}`;
+    const { rows } = await tx.query(`select id from core.agents where workspace_id = $1 and ${which}`, named === undefined ? [ws] : [ws, named, AgentId.safeParse(named).data ?? null]);
     return rows.length === 1 ? AgentId.parse(rows[0].id) : undefined;
   }
   const identifierOf = async (tx: Tx, ws: WorkspaceId, task: string) => identifier(Num.parse((await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, task])).rows[0]?.number));

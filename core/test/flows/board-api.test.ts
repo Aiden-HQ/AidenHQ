@@ -1109,6 +1109,8 @@ test("a module's internal identity is not a Board assignee and takes no task", a
   // A normal agent still takes work.
   const worker = await x.agent("worker");
   expect((await x.call("POST", "/api/tasks", { input: { title: "work", assignee: worker } })).status).toBe(200);
+  // An id in capitals is the same agent.
+  expect((await x.call("POST", "/api/tasks", { input: { title: "work again", assignee: worker.toUpperCase() } })).status).toBe(200);
 });
 
 test("an internal identity's tasks (the kernel's release proofs) are nobody's delegated work, nor on Home's digest or team strip", async () => {

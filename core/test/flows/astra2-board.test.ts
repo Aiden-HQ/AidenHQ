@@ -67,7 +67,7 @@ async function setup() {
     invoke: async (_m, op): Promise<InvokeResult> => ({ ok: true, value: { contents: [{ uri: "ui://kit/page", mimeType: "text/html;profile=mcp-app", text: op === "page:kit" ? HTML : "" }] } }),
     read: async (_c, tool) => ({ kind: "ok", result: { tool, repos: ["a/b"] } }),
   };
-  const first = firstRunRoutes({ store: x.core.store, identity: x.core.identity, ws: x.ws, vault: { put: () => {}, get: () => undefined }, setKey: async () => ({ connected: true as const }) });
+  const first = firstRunRoutes({ store: x.core.store, identity: x.core.identity, ws: x.ws, vault: { get: () => undefined }, setKey: async () => ({ connected: true as const }) });
   const routes = pageRoutes({ store: x.core.store, pages: port, settings: x.s, modules: () => x.facts, writes: x.core.writes, secrets: { keys: async () => [], put: async () => ({ ok: true }) } });
   const http = boardHttp({
     store: x.core.store,

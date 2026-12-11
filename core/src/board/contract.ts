@@ -937,9 +937,8 @@ export const ModuleRow = z.object({
   newer: z.strictObject({ url: z.string(), path: z.string(), sha: z.string() }).nullable(),
 });
 export type ModuleRow = z.infer<typeof ModuleRow>;
-/** A module a marketplace lists at its pin that isn't installed (the Library). */
 const ConsentLine = z.object({ text: z.string(), class: z.enum(["serious", "notable", "plain"]) });
-/** `consent`: what installing it hands out (serious lines first), the connections it needs and the settings it asks for, read from its manifest; `from` is the source to read before trusting it. */
+/** A module a marketplace lists at its pin that isn't installed (the Library). `consent`: what installing it hands out (serious lines first), the connections it needs and the settings it asks for, read from its manifest; `from` is the source to read before trusting it. */
 const LibraryListing = z.object({
   name: z.string(),
   marketplace: z.string(),
@@ -954,10 +953,7 @@ export type ModulesList = z.infer<typeof ModulesList>;
 /** The official modules that fit what is connected now (at most three): each `because` names the connected modules it waits on and `rev` is its `module` setting's revision (the base of Turn on). */
 export const LibrarySuggestions = z.object({ suggestions: z.array(z.object({ name: z.string(), title: z.string(), description: z.string(), because: z.array(z.string()), rev: z.number() })) });
 export type LibrarySuggestions = z.infer<typeof LibrarySuggestions>;
-/**
- * `base`: the `module` setting's revision the web showed; absent, the current one.
- * The repository, folder and commit a listing shows or an update moves to.
- */
+/** The repository, folder and commit a listing shows or an update moves to. */
 const ListedPin = z.strictObject({ url: z.string().max(2048), path: z.string().max(2048), sha: z.string().regex(/^[0-9a-f]{40}$/) });
 /** `pin` (required: a request without it, or from a board tab that still sends `sha`, is refused as invalid): the repository, folder and commit the dialog showed; if the marketplace lists another since, the install is refused (`moved`) before anything is recorded, so what the owner read is what installs. */
 export const LibraryInstall = z.strictObject({
@@ -1074,8 +1070,8 @@ const AddedToolSetting = z.object({ name: z.string().regex(/^[A-Za-z0-9_.-]{1,12
 const AddedView = z.object({ label: z.string(), kind: z.enum(["mcp", "http"]), url: z.string(), auth: AddedAuth, tools: z.array(AddedToolSetting), guide: z.string().nullable(), reviewAll: z.boolean(), testPath: z.string().nullable(), revision: z.number().int() });
 /** A tool the vendor offers, with the class its hints propose; `known`: on as saved. */
 const AddedTool = z.object({ name: z.string(), description: z.string(), proposed: ToolClass, known: z.boolean().optional() });
-/** Tries a draft before it is saved. `value`: the header's key, used for this try only. `testPath`: an HTTP API's path to GET. */
 const TestPath = z.string().regex(/^\/\S{0,500}$/);
+/** Tries a draft before it is saved. `value`: the header's key, used for this try only. `testPath`: an HTTP API's path to GET. */
 export const AddedTry = z.object({ kind: z.enum(["mcp", "http"]), url: z.string().max(500), auth: AddedAuth, value: z.string().max(4096).optional(), testPath: TestPath.optional() });
 /** `signin`: an OAuth server is tried after its sign-in; `sample`: the start of an HTTP API's answer. */
 export const AddedTried = z.union([

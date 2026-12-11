@@ -324,7 +324,7 @@ setup_flows:
 
 test("first run is mounted on the Board's listener: a setup link makes the owner, a session and the vault key", async () => {
   const vault = new Map<string, string>();
-  const w = await world({ parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" }, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault: { put: (n, v) => void vault.set(n, v), get: (n) => vault.get(n) }, setKey: async (key) => (vault.set("openrouter_key", key), { connected: true as const }) }) } });
+  const w = await world({ parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" }, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault: { get: (n) => vault.get(n) }, setKey: async (key) => (vault.set("openrouter_key", key), { connected: true as const }) }) } });
   cleanups.push(() => w.close());
   const http = w.core.http;
   if (!http) throw new Error("the board option starts the listener");

@@ -56,8 +56,8 @@ export type FirstRunDeps = {
   store: Store;
   identity: Identity;
   ws: WorkspaceId;
-  /** The vault, written in place (a container mounts each secret file, so a rename would leave it holding the old one). */
-  vault: { put(name: string, value: string): void; get(name: string): string | undefined };
+  /** The vault: the key the owner already holds. */
+  vault: { get(name: string): string | undefined };
   /** OpenRouter accepts this key (false only when it rejects it; an unreachable service passes, so an offline install can finish). */
   verifyKey?(key: string): Promise<boolean>;
   /** The provider's own key path: checks the key, saves it and reports the connection. A refusal is `key_rejected`; an
