@@ -2,7 +2,8 @@
 // reviewer reads first, filed only by the fleet's settler (the agent of the module providing `fleet_ops`), checked at prepare and
 // again right before it acts, since an approved write runs later. The ops core keeps:
 //   stop_run <task>                       the task's live run stops; the task stays open, with a note that wakes nobody
-//   restart_service <name>                one of the modules' own services (a compose service), recreated by the updater under its lock
+//   restart_service <name>                a service this host can restart (a module's own or a core service such as postgres), recreated
+//                                         by the updater under its lock
 //   pause_source <source> <account>       the account's `paused_until` (the runner's own pause), for a required expiry of at most a day
 //   resume_source <source> <account>      clears that pause
 //   replay_events <subscription>          delivers a module subscription's set-aside (poisoned) events again, through the same
@@ -20,8 +21,8 @@ import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
 import { claimedWrite } from "./claimed-write.ts";
 
 export const FLEET_OPERATE = "fleet_operate";
-/** The modules' own services, each by its compose name, through the updater: an updater from before these verbs answers `null`, and a
- * restart is refused with that reason. */
+/** The services this host can restart, each by its compose name, through the updater: an updater from before these verbs answers `null`,
+ * and a restart is refused with that reason. */
 export type FleetHost = {
   services(): Promise<string[] | null>;
   restart(service: string): Promise<{ restarted: string } | { refused: string } | { unknown: string }>;
@@ -51,7 +52,7 @@ const Bound = z.strictObject({ agent: AgentId, sentence: z.string(), runs: z.arr
 const Prepared = z.discriminatedUnion("op", [Stop.extend({ bound: Bound }), Restart.extend({ bound: Bound }), Pause.extend({ bound: Bound }), Resume.extend({ bound: Bound }), Replay.extend({ bound: Bound }), Resync.extend({ bound: Bound })]);
 
 const DESCRIPTION =
-  "The fleet's settler: one fleet operation, filed as a write the AI reviewer reads first (the result says when it ran). `op`: stop_run (`target` a task, such as T-12 or 12: its running run stops, the task stays open), restart_service (`target` one of the modules' own services by its compose name, such as monitoring-grafana: recreated under the updater's lock), pause_source (`source` and `account` of a source account, an optional `scope` named for context only, and `expiry` an ISO 8601 instant after now and at most 24 hours after it: the whole account pauses, so none of its scopes starts a pass before it), resume_source (`source` and `account`, optionally `scope` for context only: clears the account's pause for every scope). replay_events (`subscription`, the id or the `subscription:<id>` subject of a `dead_events` row: delivers that module subscription's set-aside events again, oldest first up to 200, exactly as the Board's Replay does; use it once the fix for what failed them is live, since an event that fails again stays set aside). resync_source (`source`, `account` and `scope` of one source scope: re-reads the range it does not cover yet when it has one, else rebuilds it silently from its live cursor, restoring bulk ingest for the connection where the source walks history; use it once the fix for what emptied or skipped the scope is live). A routine's or an agent's pause and resume are change_settings / change_authority. A rollback is the updater's: a failed update goes back to the previous release by itself, and a healthy release is never downgraded, so a bad release is fixed forward. `reason`: one line, why.";
+  "The fleet's settler: one fleet operation, filed as a write the AI reviewer reads first (the result says when it ran). `op`: stop_run (`target` a task, such as T-12 or 12: its running run stops, the task stays open), restart_service (`target` a service this host can restart, such as monitoring-grafana or postgres, by its compose name: recreated under the updater's lock), pause_source (`source` and `account` of a source account, an optional `scope` named for context only, and `expiry` an ISO 8601 instant after now and at most 24 hours after it: the whole account pauses, so none of its scopes starts a pass before it), resume_source (`source` and `account`, optionally `scope` for context only: clears the account's pause for every scope). replay_events (`subscription`, the id or the `subscription:<id>` subject of a `dead_events` row: delivers that module subscription's set-aside events again, oldest first up to 200, exactly as the Board's Replay does; use it once the fix for what failed them is live, since an event that fails again stays set aside). resync_source (`source`, `account` and `scope` of one source scope: re-reads the range it does not cover yet when it has one, else rebuilds it silently from its live cursor, restoring bulk ingest for the connection where the source walks history; use it once the fix for what emptied or skipped the scope is live). A routine's or an agent's pause and resume are change_settings / change_authority. A rollback is the updater's: a failed update goes back to the previous release by itself, and a healthy release is never downgraded, so a bad release is fixed forward. `reason`: one line, why.";
 const SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -122,7 +123,7 @@ async function restartCheck(host: FleetHost | undefined, target: string): Promis
   if (!host) return refuse("not_wired", "this install has no updater to restart a service with");
   const services = await host.services();
   if (services === null) return refuse("not_supported", "this host's updater has no restart yet: it comes with the next update");
-  if (!services.includes(target)) return refuse("unknown_service", `no module service ${target} (a compose service a module runs${services.length ? `: ${services.slice(0, 20).join(", ")}` : ""})`);
+  if (!services.includes(target)) return refuse("unknown_service", `no service ${target} (a service this host can restart${services.length ? `: ${services.slice(0, 20).join(", ")}` : ""})`);
   return { sentence: `Restart service ${target} (recreated under the updater's lock).` };
 }
 

@@ -36,7 +36,7 @@ function setup(o: { check?: ApiDeps["check"]; verify?: ApiDeps["verify"]; lock?:
     available: () => avail,
     config: async (c) => ({ revision: c.revision, state: "applied" }),
     disk: async () => ({ free: 100e9, reserve: 15e9 }),
-    moduleServices: async () => ["code-review", "monitoring-grafana"],
+    moduleServices: async () => ["code-review", "monitoring-grafana", "postgres"],
     restart: o.restart ?? (async (service) => void restarted.push(service)),
     ...(o.now ? { now: o.now } : {}),
   });
@@ -48,16 +48,19 @@ function setup(o: { check?: ApiDeps["check"]; verify?: ApiDeps["verify"]; lock?:
 }
 const review = { manifest_sha256: SHA, verdict: "approved" } as const;
 
-// Legacy fleet_operate restart_service (kernel/test/fleet-ops.test.ts "only a module's service"): one module service by its compose
-// name, recreated under the updater's lock; a release service, a name it doesn't run or a shell string is refused and nothing restarts.
-test("a restart recreates only a module's own service, under the lock", async () => {
+// Legacy fleet_operate restart_service: one service this host can restart, by its compose name, recreated under the updater's lock; a
+// service it cannot restart (kernel, launcher), a name it doesn't run or a shell string is refused and nothing else restarts.
+test("a restart recreates a service this host can restart, under the lock", async () => {
   const w = setup();
-  expect((await w.call("GET", "/services")).body).toEqual({ services: ["code-review", "monitoring-grafana"] });
+  expect((await w.call("GET", "/services")).body).toEqual({ services: ["code-review", "monitoring-grafana", "postgres"] });
   expect(await w.call("POST", "/restart", { service: "monitoring-grafana" })).toEqual({ status: 200, body: { restarted: "monitoring-grafana" } });
-  expect((await w.call("POST", "/restart", { service: "kernel" })).body).toMatchObject({ error: "refused", why: "no module service kernel (a compose service a module runs)" });
+  expect(await w.call("POST", "/restart", { service: "postgres" })).toEqual({ status: 200, body: { restarted: "postgres" } });
+  const list = "code-review, monitoring-grafana, postgres";
+  expect((await w.call("POST", "/restart", { service: "kernel" })).body).toMatchObject({ error: "refused", why: `no service kernel (a service this host can restart: ${list})` });
+  expect((await w.call("POST", "/restart", { service: "launcher" })).body).toMatchObject({ error: "refused", why: `no service launcher (a service this host can restart: ${list})` });
   expect((await w.call("POST", "/restart", { service: "a; rm -rf /" })).status).toBe(400);
   expect((await w.call("POST", "/restart", { service: "x", extra: 1 })).status).toBe(400);
-  expect(w.restarted).toEqual(["monitoring-grafana"]);
+  expect(w.restarted).toEqual(["monitoring-grafana", "postgres"]);
   const busy = setup({ lock: async () => null });
   expect((await busy.call("POST", "/restart", { service: "code-review" })).body).toMatchObject({ error: "busy" });
   expect(busy.restarted).toEqual([]);

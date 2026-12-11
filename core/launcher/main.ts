@@ -7,7 +7,7 @@ import { daemonGone, docker, dockerRuntime } from "./docker.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrubPreparing } from "./preparing.ts";
 import { boxServer } from "./forward.ts";
-import { joinMembers } from "./appnet.ts";
+import { joinCanary, joinMembers } from "./appnet.ts";
 import { retireOldRunners, scrubStartFiles } from "./runner.ts";
 import { Hint, LABEL, LAUNCHER_HEADER } from "./protocol.ts";
 
@@ -56,13 +56,14 @@ async function followExits(cfg: Config, rt: Runtime, signal: AbortSignal) {
 }
 
 // A check, build or job past its time limit is killed (timedOut is read back from when it finished), and a job long past it removed.
-// Every app network's members rejoin after an apply recreates them.
+// Every app network's members and every canary network's gate rejoin after an apply recreates them.
 const sweep = async (cfg: Config, rt: Runtime) => {
   const list = await rt.list();
   for (const b of list) if (b.state === "running" && b.deadline !== null && b.deadline < Date.now()) await docker(["kill", b.name]);
   await sweepJobs(rt, cfg.state, list, Date.now());
   await retireOldRunners(list, cfg.ciRunnerImage);
   await joinMembers(cfg.apps.members);
+  await joinCanary(cfg.apps.members);
 };
 
 async function main() {
