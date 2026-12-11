@@ -1,6 +1,7 @@
 // The one model reader every first-party caller uses: Responses format, streamed, through the model gateway (evals: OpenRouter's /api/v1/responses). Each call sends the full history (`store: false`, never previous_response_id) so it works on every provider; reasoning items come back unchanged and go up again.
-// respondLoop runs function tools until the model answers without one. Errors are typed by kind (errorKind): a plan limit (`quota`) is never retried here. Only types come from provider.ts, so every package's build takes it.
-import type { ErrorKind, Usage } from "./provider.ts";
+// respondLoop runs function tools until the model answers without one. Errors are typed by kind (errorKind): a plan limit (`quota`) is never retried here.
+type ErrorKind = "quota" | "auth" | "ineligible" | "unsupported" | "unavailable";
+type Usage = { input: number; cached: number; output: number; costUsd?: number | undefined; model: string };
 
 const ERROR_KINDS: readonly ErrorKind[] = ["quota", "auth", "ineligible", "unsupported", "unavailable"];
 /** A vendor's error code (or the gateway's `type`, which is the kind itself) -> its kind; the one table adapters and the reader both use. */

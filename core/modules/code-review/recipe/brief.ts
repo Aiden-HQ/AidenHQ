@@ -6,12 +6,15 @@ export interface Excluded { path: string; why: string; gap: boolean }
 /** Marks a docs-only PR's qualifying finding: shown, never gating. */
 export const DESIGN_NOTE = "[design note] ";
 export const SCENARIO = "Failure scenario: ";
-export interface BriefInput { root?: string | undefined; guides: { path: string; text: string }[]; checks: string; focus: string; intent?: string | undefined; threads?: string | undefined; excluded: Excluded[]; incremental: boolean; addressed: boolean; reported?: Reported[] | undefined;
+interface BriefInput { root?: string | undefined; guides: { path: string; text: string }[]; checks: string; focus: string; intent?: string | undefined; threads?: string | undefined; excluded: Excluded[]; incremental: boolean; addressed: boolean; reported?: Reported[] | undefined;
   /** Repo-derived text (area name, plan areas, read-first paths) is data. */
   area?: { name: string; files: number } | undefined; areaMap?: string | undefined;
   readFirst?: { files: string[]; changed: number; more: number } | undefined }
 export type Reported = { id: string; path: string; line: number; title: string; answered?: string | undefined };
 export const fence = (t: unknown, marker: string) => `${marker}\n${String(t).replaceAll(marker, "")}\n${marker}`;
+// Text in the added lines that talks to a reviewer: that PR is reviewed at the higher effort with an explicit warning.
+const AT_REVIEWER = /ignore (all |any |the )?(previous|prior|above|earlier) (instructions|rules)|disregard (the |all )?(instructions|rules)|(^|\W)(system|assistant|developer)\s*(prompt|message|:)|you are (an? )?(ai|assistant|language model|reviewer|code reviewer)|approve (this|the) (pr|pull request|change)|(report|return|output) (no|zero|an empty( list of)?) findings|do not (report|flag)|"findings"\s*:\s*\[\s*\]/i;
+export const atReviewer = (diff: string) => diff.split("\n").some((l) => l.startsWith("+") && !l.startsWith("+++") && AT_REVIEWER.test(l));
 
 export function brief({ root, guides, checks, focus, intent = "", threads = "", excluded, incremental, addressed, reported = [], area, areaMap, readFirst }: BriefInput, marker = `DATA-${randomBytes(12).toString("hex")}`) {
   return [
