@@ -85,3 +85,16 @@ test("the feed's doorbell answers the head at once when it moved, on a push, or 
   // The doorbell trimmed nothing: the feed still pages both updates.
   expect(feed.page(0, 10).updates).toHaveLength(2);
 });
+
+test("a doorbell rung by a push that rolled back keeps waiting for a committed one", async () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(UPDATES_TABLE);
+  const feed = updateFeed(db);
+  const parked = feed.wait(0, 10_000);
+  db.exec("begin");
+  feed.push({ kind: "rolled back" });
+  db.exec("rollback");
+  setTimeout(() => feed.push({ kind: "kept" }), 20);
+  expect(await parked).toBe(1);
+  expect(feed.page(0, 10).updates).toEqual([expect.objectContaining({ kind: "kept" })]);
+});

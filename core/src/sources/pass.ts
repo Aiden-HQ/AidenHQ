@@ -737,7 +737,7 @@ export async function wake(deps: SourcesDeps, ws: WorkspaceId, source: string, a
     `update core.source_scopes s set wakes = s.wakes + 1,
        next_at = case when s.live_run is null and s.state in ('live', 'history') and s.fails = 0 and s.auth is null then least(coalesce(s.next_at, $4), $4) else s.next_at end
      where s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.state <> 'retired'
-       and exists (select 1 from core.source_accounts a where a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account and a.lease_holder = $5 and a.live and a.disconnected_at is null)`,
+       and exists (select 1 from core.source_accounts a where a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account and a.lease_holder = $5 and a.lease_until > $4 and a.live and a.disconnected_at is null)`,
     [ws, source, account, deps.now(), holder],
   );
   if (!r.rowCount) return false;

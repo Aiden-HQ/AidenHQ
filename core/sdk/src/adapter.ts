@@ -333,13 +333,13 @@ export function updateFeed(db: DatabaseSync) {
     return obj.success ? { ...obj.data, invalid: undefined, seq } : { seq, invalid: "the stored update is not a JSON object" };
   };
   const head = () => z.object({ head: z.number() }).parse(q.head.get()).head;
-  // Callers parked in `wait`: each push rings them all. A push inside a transaction rings before its commit, but node:sqlite is
-  // synchronous, so the waiter's answer runs only after the transaction has ended.
+  // Callers parked in `wait`: each push rings them all. A push may sit in a transaction that rolls back, so a ring reads the head
+  // only once the push's synchronous transaction has ended (a macrotask later), and a head that did not move keeps waiting.
   const waiters = new Set<() => void>();
   return {
     push: (update: unknown): void => {
       q.add.run(JSON.stringify(update));
-      for (const ring of [...waiters]) ring();
+      for (const ring of [...waiters]) setImmediate(ring);
     },
     /**
      * The doorbell (`<service>_wait`): the queue's head as soon as it differs from `after` (a push, or a replaced file's lower head),
@@ -349,15 +349,18 @@ export function updateFeed(db: DatabaseSync) {
       const now = head();
       if (after === undefined || now !== after || signal?.aborted) return Promise.resolve(now);
       return new Promise((resolve) => {
-        const done = () => {
+        const end = () => {
           clearTimeout(timer);
-          waiters.delete(done);
-          signal?.removeEventListener("abort", done);
+          waiters.delete(ring);
+          signal?.removeEventListener("abort", end);
           resolve(head());
         };
-        const timer = setTimeout(done, ms);
-        waiters.add(done);
-        signal?.addEventListener("abort", done, { once: true });
+        const ring = () => {
+          if (head() !== after) end();
+        };
+        const timer = setTimeout(end, ms);
+        waiters.add(ring);
+        signal?.addEventListener("abort", end, { once: true });
       });
     },
     page(after: number, limit: number): { updates: unknown[]; next: string; reset?: true } {
