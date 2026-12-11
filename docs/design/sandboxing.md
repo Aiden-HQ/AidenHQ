@@ -54,6 +54,11 @@ trusted) with `--memory`/`--memory-swap`, `--cpus` and `--pids-limit` set, `--sh
 - **Lifecycle.** `core.sandboxes` is the one record of a box and the launcher keeps no state ([ADR 0022](../adr/0022-sandbox-launcher-and-coding-tool.md)):
   one reconciler drives the launcher toward the row, a relaunch commits `gen + 1` before it spawns, and a box is found by its
   id and generation. A kernel restart or deploy loses no session.
+- **Recorded calls.** Every MCP call a session box makes is recorded with what the box was answered (`core.tool_calls`: the
+  tool, its arguments, the answer's text and digest), in the transaction that counts the call on the box's run state. A box
+  answered anything the record lacks (a refusal for a lost task, a result withheld after the call ran) is marked `unrecorded`, so
+  a record is whole only when its rows match the run's count and it carries no mark. The recorded-task eval (`core/evals`)
+  replays from these rows. They go with the run's model outputs, 30 days after its work item ends.
 
 ## Build box
 

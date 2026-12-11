@@ -22,6 +22,8 @@ export type AgentCalls = {
   // A call's answer went back to the box (it cleared the release check), answered without error.
   released(caller: SandboxCaller, name: string, args: Record<string, unknown>): Promise<void>;
   call(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }, name: string, args: Record<string, unknown>, id?: string): Promise<{ text: string; isError: boolean; images?: string[]; as?: string; ack?: boolean }>;
+  // The box got an answer the run's recorded calls do not hold (a refusal for a lost task, an answer withheld after the call ran).
+  unrecorded(caller: SandboxCaller): Promise<void>;
   // Whether the run can call `name` now, listed or not.
   offers(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }, name: string): Promise<boolean>;
 };
@@ -67,9 +69,16 @@ export async function serveAgentMcp(caller: SandboxCaller, req: Request, o: { ca
     const name = r.params.name;
     const out = await serial(`${caller.sandbox}:${caller.gen}`, async () => {
       const now = await o.again();
-      if (!now || now.kind !== "session" || now.gen !== caller.gen || !now.ref) return { text: "error: stale_authority: this run no longer holds its task; retry shortly", isError: true, untrusted: true };
+      if (!now || now.kind !== "session" || now.gen !== caller.gen || !now.ref) {
+        await o.calls.unrecorded(caller);
+        return { text: "error: stale_authority: this run no longer holds its task; retry shortly", isError: true, untrusted: true };
+      }
       const at = { ...now, ref: now.ref };
       return { ...(await o.calls.call(at, name, r.params.arguments ?? {}, String(extra.requestId))), untrusted: at.untrusted, at };
+    }).catch(async (e: unknown) => {
+      // The box gets an error no record holds.
+      await o.calls.unrecorded(caller).catch(() => undefined);
+      throw e;
     });
     // A result is released only while the token still resolves to the attempt that ran it, and a task marked untrusted while a
     // call ran gets nothing back from a tool an untrusted run is not offered. The core's acknowledgement of its own write always
@@ -81,9 +90,11 @@ export async function serveAgentMcp(caller: SandboxCaller, req: Request, o: { ca
     if ("at" in out && out.at && !ack) {
       const after = await o.again();
       if (!after?.ref || after.gen !== out.at.gen || after.ref.attempt !== out.at.ref.attempt || after.ref.fence !== out.at.ref.fence) {
+        await o.calls.unrecorded(out.at);
         return { content: [{ type: "text", text: "error: stale_authority: this run no longer holds its task" }], isError: true };
       }
       if (!out.untrusted && after.untrusted && !(await o.calls.offers({ ...out.at, untrusted: true }, real))) {
+        await o.calls.unrecorded(out.at);
         return { content: [{ type: "text", text: `unknown tool ${real.slice(0, 80)}` }], isError: true };
       }
     }

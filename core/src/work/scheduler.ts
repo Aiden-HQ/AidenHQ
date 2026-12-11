@@ -474,7 +474,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     }
   };
 
-  // Model outputs go OUTPUT_DAYS after their work item ends (the rest of its record keeps RECORD_DAYS). Batches keep each delete short;
+  // Model outputs (and the tool calls a run recorded) go OUTPUT_DAYS after their work item ends (the rest of its record keeps RECORD_DAYS). Batches keep each delete short;
   // a pass takes at most OUTPUT_BATCHES of them and the next hour's continues.
   const prunedOutputs = async (before: Date) => {
     for (const ws of await workspaces(store)) {
@@ -482,6 +482,16 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         const done = await store.pool.query(
           `delete from core.model_outputs where ctid = any(array(
              select m.ctid from core.work_items i join core.model_outputs m on m.workspace_id = i.workspace_id and m.work_item = i.id
+              where i.workspace_id = $1 and i.state in ('done', 'abandoned') and i.ended_at < $2 limit $3))`,
+          [ws, before, OUTPUT_BATCH],
+        );
+        if ((done.rowCount ?? 0) < OUTPUT_BATCH) break;
+      }
+      // A run's recorded tool calls go with its outputs.
+      for (let i = 0; i < OUTPUT_BATCHES; i++) {
+        const done = await store.pool.query(
+          `delete from core.tool_calls where ctid = any(array(
+             select c.ctid from core.work_items i join core.tool_calls c on c.workspace_id = i.workspace_id and c.work_item = i.id
               where i.workspace_id = $1 and i.state in ('done', 'abandoned') and i.ended_at < $2 limit $3))`,
           [ws, before, OUTPUT_BATCH],
         );
