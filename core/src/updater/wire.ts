@@ -35,6 +35,8 @@ import { keptStore, withKept } from "./kept-addresses.ts";
 import { RestartUnknown, type ApiDeps, type Available, type Config, type ConfigResult } from "./api.ts";
 
 const RESTART_MS = 5 * 60_000;
+/** How long a background job waits for its turn at the updater lock. */
+const TURN_MS = 60_000;
 /** The kernel asks for these restarts (restarting it would kill the caller), and the launcher owns live session computers: neither is restartable. */
 const NOT_RESTARTABLE = new Set(["kernel", "launcher"]);
 /** Module networks are the updater's (`joinModuleNetworks`), never the launcher's sweep: a kernel restart rejoins them itself. */
@@ -433,13 +435,21 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return "";
     }
   };
-  // The background jobs that take the updater lock run one at a time in this process: on their own timers they would otherwise
-  // find each other holding it and skip their turn every round. A holder outside the jobs (an update, a kernel verb) is still Busy.
-  let lane: Promise<unknown> = Promise.resolve();
-  const inTurn = <T>(fn: () => Promise<T>): Promise<T> => {
-    const run = lane.then(fn, fn);
-    lane = run.catch(() => undefined);
-    return run;
+  // The background jobs that take the updater lock take turns in this process: on their own timers they would otherwise find each
+  // other holding it and skip their turn every round. One waits a minute at most (a long sweep never holds back the low-disk alert),
+  // then is Busy; so is any holder outside the jobs (an update, a kernel verb).
+  let lane: Promise<void> = Promise.resolve();
+  const inTurn = async <T>(fn: () => Promise<T>): Promise<T> => {
+    const before = lane;
+    let release!: () => void;
+    const mine = new Promise<void>((r) => (release = r));
+    lane = before.then(() => mine);
+    try {
+      if (!(await Promise.race([before.then(() => true), Bun.sleep(TURN_MS).then(() => false)]))) throw new Busy("another of the updater's jobs holds the lock");
+      return await fn();
+    } finally {
+      release();
+    }
   };
   const settledJob = <T>(fn: () => Promise<T>): Promise<T> => inTurn(() => withSettled(dir, store, fn));
 
