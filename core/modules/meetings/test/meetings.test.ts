@@ -533,7 +533,8 @@ for (const row of HAND_ROWS) {
     expect(((acts?.actions ?? []) as Dict[]).map((a) => a.owner)).toEqual(row.owners ?? []);
     const [after] = await meeting();
     expect(after).toMatchObject({ note, pubs: row.pubs ?? 2 });
-    if (row.extraction?.keep_as_prose) expect((after?.extraction as { keep_as_prose?: string[] }).keep_as_prose).toEqual(row.extraction.keep_as_prose);
+    const prose = row.extraction?.keep_as_prose as string[] | undefined;
+    if (prose) expect((after?.extraction as { keep_as_prose?: string[] }).keep_as_prose).toEqual(prose);
   }, 60_000);
 }
 
