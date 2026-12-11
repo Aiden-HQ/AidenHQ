@@ -1,15 +1,14 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DESTRUCTIVE_NAME } from "@aidenhq/core-sdk";
 import { installCoreTools } from "../../src/settings/index.ts";
 import { runAfterSetup } from "../../src/work/index.ts";
-import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import type { HostWorld } from "../modhost-world.ts";
+import { loadWithout } from "../official-load.ts";
 
-// Phase 3b Task 2: the declaration-only modules and the 15 recipes, loaded from core/modules/ as they ship. What they
-// name that is not ported yet (connection modules, the tasks skills) is served by stand-ins generated from the
-// manifests themselves, so each test proves the real manifest, handbook, skills and prompts load and run.
+// The declaration-only modules and the 15 recipes, loaded from core/modules/ as they ship, on the same full official load as
+// `official-modules-load`, so each test proves the real manifest, handbook, skills and prompts load and run.
 
 const MODULES = join(import.meta.dir, "../../modules");
 const DECLARED = ["chief-of-staff", "open-loops", "engineering", "agent-builder", "memory", "model-tools", "board", "platform"];
@@ -18,9 +17,6 @@ const RECIPES = [
   "pr-digest", "release-notes-draft", "slack-catchup", "stale-pr-nudge", "standup-draft", "topic-watch", "weekly-review", "doc-summaries",
 ];
 const PORTED = [...DECLARED, ...RECIPES];
-// The module that will declare each legacy connection; any other connection's module has the connection's name.
-const CONNECTION_MODULE: Record<string, string> = { google_workspace: "google", google_docs: "google", microsoft_365: "microsoft", telegram_account: "telegram", ops_mcp: "meetings", apps: "apps-platform", code_review: "code-review" };
-
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const manifestOf = (m: string): Obj => {
@@ -28,76 +24,14 @@ const manifestOf = (m: string): Obj => {
   if (!isObj(parsed)) throw new Error(`${m}: manifest is not a map`);
   return parsed;
 };
-const bare = (k: string) => k.replace(/\?$/, "");
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-
-/** A stand-in module per dependency the ported manifests name: its connection with every tool they grant, and its skills. */
-function standIns(): Map<string, { manifest: Obj; skills: string[] }> {
-  const tools = new Map<string, Set<string>>();
-  const want = (c: string, list: unknown) => {
-    const set = tools.get(c) ?? new Set<string>();
-    for (const t of strings(list)) set.add(t);
-    if (typeof list === "string") set.add(`${c}_sample_read`);
-    tools.set(c, set);
-  };
-  const skills = new Map<string, string[]>();
-  for (const m of PORTED) {
-    const man = manifestOf(m);
-    for (const a of Object.values(isObj(man.agents) ? man.agents : {})) {
-      if (!isObj(a)) continue;
-      for (const [k, g] of Object.entries(isObj(a.connections) ? a.connections : {})) want(bare(k), g);
-      for (const s of strings(a.skills)) {
-        const [owner = "", name = ""] = bare(s).split(".");
-        if (!PORTED.includes(owner)) skills.set(owner, [...new Set([...(skills.get(owner) ?? []), name])]);
-      }
-    }
-    for (const [k, g] of Object.entries(isObj(man.uses) ? man.uses : {})) if (bare(k) !== "core") want(bare(k), g);
-  }
-  const out = new Map<string, { manifest: Obj; skills: string[] }>();
-  const moduleOf = (c: string) => CONNECTION_MODULE[c] ?? c.replace(/_/g, "-");
-  for (const [c, ts] of tools) {
-    const name = moduleOf(c);
-    if (PORTED.includes(name)) continue;
-    const destructive = [...ts].filter((t) => DESTRUCTIVE_NAME.test(t)).sort();
-    const read = [...ts].filter((t) => !DESTRUCTIVE_NAME.test(t)).sort();
-    // A module with several connections gets one stand-in holding them all.
-    const prior = out.get(name)?.manifest.connections;
-    out.set(name, {
-      manifest: {
-        protocol: 2, version: "1.0.0", core: "^2.0.0", name, title: `${name} stand-in`, description: `Stands in for the ${name} module until it is ported.`,
-        connections: { ...(isObj(prior) ? prior : {}), [c]: { transport: { kind: "mcp", url: `https://${c}.${name}.standin.invalid/mcp`, auth: "none" }, tools: { read, destructive }, sends: Object.fromEntries(destructive.map((t) => [t, { none: "a stand-in tool in a test fixture" }])) } },
-      },
-      skills: [],
-    });
-  }
-  for (const [owner, names] of skills) {
-    const e = out.get(owner) ?? { manifest: { protocol: 2, version: "1.0.0", core: "^2.0.0", name: owner, title: `${owner} stand-in`, description: `Stands in for the ${owner} module's skills until it is ported.` }, skills: [] };
-    e.skills.push(...names);
-    out.set(owner, e);
-  }
-  return out;
-}
-
-/** One official root: the ported modules as they ship, plus the stand-ins. */
-function root(): string {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-declared-"));
-  for (const m of PORTED) cpSync(join(MODULES, m), join(dir, m), { recursive: true });
-  for (const [name, s] of standIns()) {
-    mkdirSync(join(dir, name), { recursive: true });
-    // YAML is a superset of JSON.
-    writeFileSync(join(dir, name, "manifest.yaml"), JSON.stringify(s.manifest, null, 2));
-    for (const k of s.skills) {
-      mkdirSync(join(dir, name, "skills", k), { recursive: true });
-      writeFileSync(join(dir, name, "skills", k, "SKILL.md"), `---\nname: ${k}\ndescription: The ${name} module's ${k} skill (stand-in).\n---\n\nStand-in.\n`);
-    }
-  }
-  return dir;
-}
 
 let h: HostWorld;
 beforeAll(async () => {
-  h = await hostWorld({ dirs: { official: root() } });
-}, 120_000);
+  ({ h } = await loadWithout([]));
+  // The recipes' routines wait on the connections they need: no sign-in is made here, so every one reads as connected.
+  await h.q("update core.connections set status = 'connected'");
+}, 300_000);
 afterAll(async () => {
   await h?.close();
 });
@@ -222,11 +156,11 @@ test("board points accept their contributors", async () => {
   // The board.reach kinds modules contribute (an address setting, an own app with its secret map), and a task line as grading declares it.
   const contributes: Record<string, (Obj & { id: string })[]> = {
     "board.reach": [
-      { id: "google_address", label: "Email", kind: "address", setting: "google_agent_addresses" },
-      { id: "slack_app", label: "Own Slack app", kind: "app", setting: "slack_agent_apps", secret_map: "slack_agent_apps" },
+      { id: "contrib_address", label: "Email", kind: "address", setting: "google_agent_addresses" },
+      { id: "contrib_app", label: "Own Slack app", kind: "app", setting: "slack_agent_apps", secret_map: "slack_agent_apps" },
     ],
   };
-  contributes["board.task_lines"] = [{ id: "grade", label: "Check", connection: "grading", tool: "grading_line" }];
+  contributes["board.task_lines"] = [{ id: "contrib_grade", label: "Check", connection: "grading", tool: "grading_line" }];
   expect(Object.values(contributes).flat().length).toBeGreaterThan(0);
   const board = h.host.registry.modules.get("board");
   if (!board) throw new Error("board did not load");

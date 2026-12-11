@@ -6,7 +6,7 @@ import { z } from "zod";
 import { hostWorld } from "./modhost-world.ts";
 
 // Every official module loaded the way the live loader loads it (the real folders, the real publish with its declaration checks),
-// optionally without some of them. A load publishes some sixty modules one after another, so each file boots one.
+// optionally without some of them. A load publishes some sixty modules one after another, so each test boots one.
 const official = new URL("../modules/", import.meta.url).pathname;
 const Man = z.looseObject({ requires: z.array(z.string()).optional(), kind: z.string().optional(), needs: z.array(z.string()).optional() });
 export const SOURCES = ["slack", "google", "telegram", "whatsapp", "microsoft", "notion", "linear", "primer", "glean"];
