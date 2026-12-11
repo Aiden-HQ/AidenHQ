@@ -119,6 +119,8 @@ test("one event each for a decision, a setting, a comment, accounts, connections
   // Nothing but the ops route's own system event may read as Operator: a module cannot forge the audit trail.
   await w.tx((t) => append(t.tx, t.ws, { source: "vendor", sourceId: `forged:${randomUUID()}`, kind: "ops.audit", actor: { kind: "connector", connection: "slack", externalId: "U1", attestedOwner: false }, body: { route: "pause" } }));
   await w.tx((t) => append(t.tx, t.ws, { source: "test", sourceId: `system:${randomUUID()}`, kind: "ops.audit", actor: { kind: "system" }, body: { route: "pause" } }));
+  // A connection's own status action names the connection and what changed.
+  await w.tx((t) => append(t.tx, t.ws, { source: "connections", sourceId: `bulk:${randomUUID()}`, kind: "connection.status", actor: { kind: "user", user: owner }, body: { connection: "vendor", module: "vendor", bulkIngest: true } }));
   // Accounts: a member added, an invitation, a reset authenticator, a password link, off and back on.
   expect(await call(routes, "POST", "/api/people", { email: "member@example.com", name: "Member", password: "correct horse battery" })).toMatchObject({ id: expect.any(String) });
   const [member] = await w.q("select id from core.users where workspace_id = $1 and email = 'member@example.com'", [w.ws]);
@@ -129,7 +131,7 @@ test("one event each for a decision, a setting, a comment, accounts, connections
   await call(routes, "POST", "/api/people/:id", { disabled: false }, { id: String(member?.id) });
   // Connections: a module sign-in connects and disconnects; an added one is saved and removed.
   await call(routes, "POST", "/api/connections/:id/connect", { returnTo: "/settings/connections" }, { id: "vendor" });
-  await call(routes, "POST", "/api/connections/:id/disconnect", {}, { id: "vendor" });
+  await call(routes, "POST", "/api/connections/:id/disconnect", { account: "work" }, { id: "vendor" });
   await call(routes, "POST", "/api/connections/added", { name: "acme_api", label: "Acme", kind: "mcp", url: "https://acme.example.com/mcp", auth: { mode: "none" }, tools: [] });
   await call(routes, "POST", "/api/connections/added/:name/remove", { revision: 1 }, { name: "acme_api" });
   // Apps: one sharing save and one person's role.
@@ -175,7 +177,8 @@ test("one event each for a decision, a setting, a comment, accounts, connections
   expect(by("account.disabled")[0]).toMatchObject({ target: "member@example.com", detail: "Turned off" });
   expect(by("account.enabled")[0]).toMatchObject({ target: "member@example.com", detail: "Turned on" });
   expect(by("connection.connect_started")[0]).toMatchObject({ target: "vendor", detail: "Connect started" });
-  expect(by("connection.disconnected")[0]).toMatchObject({ target: "vendor", detail: "Disconnected" });
+  expect(by("connection.disconnected")[0]).toMatchObject({ target: "vendor", detail: "Disconnected work" });
+  expect(by("connection.status")[0]).toMatchObject({ target: "vendor", detail: "Bulk ingest on" });
   expect(by("connection.added")[0]).toMatchObject({ target: "acme_api", detail: "Added" });
   expect(by("connection.removed")[0]).toMatchObject({ target: "acme_api", detail: "Removed" });
   expect(by("app.access")[0]).toMatchObject({ target: "alpha", detail: "host alpha.team.example.com · default role member" });

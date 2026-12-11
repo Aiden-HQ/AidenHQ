@@ -408,16 +408,17 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     async handle(ctx) {
       if (!(await owner(ctx)) || !ctx.user) return noOwner;
       const id = ctx.params.id ?? "";
+      const said = ctx.input.account ? `Disconnected ${ctx.input.account}` : "Disconnected";
       if (id === "chatgpt" || id === "claude") {
         const r = d.provider ? await d.provider.disconnect(ctx.ws, id) : notWired("plan sign-in");
         if ("kind" in r) return r;
-        await audit(ctx.ws, ctx.user, { kind: "connection.disconnected", target: id, detail: "Disconnected" });
+        await audit(ctx.ws, ctx.user, { kind: "connection.disconnected", target: id, detail: said });
         return r;
       }
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
       const r = d.signin ? await d.signin.disconnect(id, ctx.input.account) : notWired("sign-in");
       if ("kind" in r) return r;
-      await audit(ctx.ws, ctx.user, { kind: "connection.disconnected", target: id, detail: "Disconnected" });
+      await audit(ctx.ws, ctx.user, { kind: "connection.disconnected", target: id, detail: said });
       return r;
     },
   });

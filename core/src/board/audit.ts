@@ -65,6 +65,11 @@ function targetOf(row: Row): { target: string; detail: string } {
       const result = text(body, "result");
       return { target: clip(text(body, "route") ?? "Operator"), detail: clip([agent, result].filter(Boolean).join(" · ") || "Operator action") };
     }
+    case "connection.status": {
+      const ingest = body["bulkIngest"];
+      const detail = typeof ingest === "boolean" ? (ingest ? "Bulk ingest on" : "Bulk ingest off") : "Set aside";
+      return { target: clip(text(body, "connection") ?? "Connection"), detail };
+    }
     default:
       return { target: taskLabel(row) ?? "", detail: "" };
   }
