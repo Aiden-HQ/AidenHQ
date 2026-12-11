@@ -29,7 +29,7 @@ cite them) for any change under `core/`.
   the attempt that asked. An attempt acks exactly the snapshot it read, so input that arrives during a run is the next
   work item. A module's news whose subject (module, body, authority, tools) matches news still unclaimed on the row merges
   into it; once a run claims it, later news is owed again. Enforced by: `core/test/flows/work.test.ts`, `core/test/flows/attempt.test.ts`.
-- **[R:core.transitions]** Every lifecycle move is a row of the phase-1 transition table, applied under the task lock as
+- **[R:core.transitions]** Every lifecycle move is a row of the transition table, applied under the task lock as
   a conditional update on run, fence, state and current assignee; a move that loses changes nothing else. Authority is
   rechecked at entry, before every local write and at finish, never frozen at admission. Enforced by:
   `core/test/flows/attempt.test.ts`.
@@ -43,7 +43,7 @@ cite them) for any change under `core/`.
   result is released only if authority still holds after it returns. Every paid call reserves spend before it runs,
   against the install's day and month limits (summed over every workspace) and, for an attempt, its task's cap
   (`ModelStep`, `billedCall`, `reserveKeyed`); a call refused before any generation started settles at zero. The day and
-  month limits read the kernel's running total (`src/policy/meter.ts`, ADR 0032), with no lock and no database read: a
+  month limits read the kernel's running total (`core/src/policy/meter.ts`, ADR 0032), with no lock and no database read: a
   kernel may pass a limit by about its concurrent calls times the largest call. Enforced by: `core/test/flows/policy.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.authority-from-sender]** Authority follows the verified sender (`authorityOf`): the owner's own session, or a
   connector that attests the owner; an agent carries the authority of the attempt that acted. An attempt runs with the
@@ -63,11 +63,6 @@ cite them) for any change under `core/`.
   still in `intent` an hour after its run ended, with no decision, no self-task and no live run of its item, is refused by the
   reconciler (`core/test/flows/writes.test.ts`).
   Enforced by: `core/test/restart/gate-*.test.ts`, `core/test/flows/amendments.test.ts`, `core/test/flows/cutover-effects.test.ts`.
-- **[R:core.side-by-side]** New-core module files live only under `core/modules/<m>/` (`manifest.yaml`, `src/`, `test/`),
-  never under `modules/`, and a port never edits a file the old core reads, so `main` stays releasable until phase 9
-  deletes the legacy part; new-core code imports nothing outside `core/` (a helper it needs is copied in with its tests).
-  See the rebuild roadmap, "Where the code lives". Enforced by: `scripts/test/legacy-unaffected.test.ts`,
-  `.dependency-cruiser.mjs` (`core-standalone`).
 - **[R:core.modules-through-sdk]** Module code reaches the kernel only through the SDK (`core/sdk`, `@aidenhq/core-sdk`)
   and the host calls it declares, never `core/src` or `core/test`: the host runs it as a separate, sandboxed worker.
   A module's own tests may import the kernel and its fixtures. Enforced by: `.dependency-cruiser.mjs` (`modules-through-sdk`).
@@ -106,7 +101,7 @@ cite them) for any change under `core/`.
   only the public key and their own session; every call carries the adapter's own bearer. An adapter whose vendor pushes
   (a chat account) keeps a durable queue of normalized updates (`updateFeed`) that its module's source reads as a token
   cursor through a `named` tool; the read with `after` is the acknowledgement, so rows go only after the kernel committed.
-  Enforced by: `core/test/restart/signed-send.test.ts`, and each adapter's `test/signed.test.ts` (over its real server).
+  Enforced by: `core/test/restart/signed-send.test.ts`, and each adapter's signed-send test (over its real server).
 - **[R:core.one-executor]** Every vendor write, whatever its origin, is sent by the module host's one executor. It
   re-reads the write row, recomputes its digest, checks a signing tool's field against the signature recorded at
   intent (`core.writes.signed`), then sends exactly the stored request with the row's own connection and account. Once a
@@ -137,14 +132,13 @@ cite them) for any change under `core/`.
   a labelled `fence` block: an agent's comment (whatever authority it carries), a notice, connector input, a fenced
   tool's result, and the task and parent text (hidden comments stripped, at most 12,000 characters). Enforced by:
   `core/test/flows/context.test.ts`.
-- **[R:core.loop-steps]** The agent loop is phase 1's attempt body. Its step names are positional: `context`, `m<i>`
-  for a model call, `fix<k>` for a corrective one, `t<i>.<j>` for a tool call, and `pause:<call>:<n>` for a plan-limit
-  timer. Every effect sits in a step or behind an effect-key claim. The reply and the own-task close are committed by
-  `finish`. A child wakes its requester when it really closes, whoever closes it (`child.done`, once per close, from `close`;
-  a requester still blocked on other open tasks keeps it owed until its last blocker closes), when its work parks
-  (`child.failed`, once per parked item) or when it asks something (`child.needs`). A reply (or silent note) from a child
-  that stays open wakes no one: a later close or failure carries what it said before (`earlier`; `child.done` also carries
-  the answer that closed it). Streamed text is an in-memory preview, never a record.
+- **[R:core.loop-steps]** The agent loop is the attempt body. Every effect sits in a durable step or behind an effect-key
+  claim. The reply and the own-task close are committed by `finish`. A child wakes its requester when it really closes,
+  whoever closes it (`child.done`, once per close, from `close`; a requester still blocked on other open tasks keeps it owed
+  until its last blocker closes), when its work parks (`child.failed`, once per parked item) or when it asks something
+  (`child.needs`). A reply (or silent note) from a child that stays open wakes no one: a later close or failure carries what
+  it said before (`earlier`; `child.done` also carries the answer that closed it). Streamed text is an in-memory preview,
+  never a record.
   Enforced by: `core/test/flows/loop.test.ts`, `core/test/flows/amendments.test.ts`, `core/test/flows/work-lifecycle.test.ts`.
 - **[R:core.strict-output]** Model output is parsed strictly and never repaired. A call's arguments go through its
   tool's `input_schema`; a bad call gets a typed `error:` result, and a bad final gets one corrective user turn. After a
@@ -274,7 +268,7 @@ cite them) for any change under `core/`.
   (`202612101930_google_docs_account.sql`, `src_docs.doc` by account). No migration edits or deletes an applied file. A squash into a baseline lands only in
   a required stop release ([R:core.release-stops]), so every host runs the squashed files before it.
 - **[R:core.release-stops]** A required stop is a core release that a promoted release names as `min_from`. Every release the
-  stable channel (`core/stable.json` in the distro) lists, its `newest` and each stop, keeps its GitHub release, assets and
+  stable channel (the distro's `stable.json`) lists, its `newest` and each stop, keeps its GitHub release, assets and
   images; a stop keeps them forever. No prune, retention job or registry policy may delete them. Other cuts may be pruned.
 - **[R:core.parts-opt-in]** The Board, the apps, the cutover and the code part (computers, code sessions, pushes, checks,
   CI runners) are optional parts, handed to the runtime as values (`parts: { board, apps, cutover, code }`; the loop comes as

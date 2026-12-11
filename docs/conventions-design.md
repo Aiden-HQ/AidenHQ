@@ -18,7 +18,7 @@ them), `conventions-safety-delivery.md` follows.
     window (one major), and the major ships a codemod that rewrites modules to the new form (as `core/scripts/port-module.ts`).
   - Bumping zod's major, or any SDK dependency whose types modules see, is a breaking change.
   - Every manifest names its `version` and the `core` range it works with. A local module written before module API 1.0.0
-    named them loads as `version: 1.0.0`, `core: ^2.0.0` (the current major's base: the legacy-header window ended with module API 2.0.0, which no longer keeps a `^1` default).
+    named them loads as `version: 1.0.0`, `core: ^2.0.0` (the current major's base).
     `core/sdk/manifest.schema.json` is regenerated with the schema (`bun core/scripts/manifest-schema.ts --write`). Product-only keys stay on `PRODUCT_ONLY`, outside the contract.
   - Enforced by: `core/sdk/test/manifest.test.ts`.
 - **[R:design.simplest]** Build the least code and fewest moving parts that meet the need.
@@ -34,13 +34,23 @@ them), `conventions-safety-delivery.md` follows.
   - Keep [R:safety.supply-chain] for every dependency you add. Avoid obscure or unmaintained packages.
 - **[R:design.one-authority]** A new caller uses the owner below and never adds a second:
   - The kernel: identity, credentials, policy, write records and their tier (`gateOf` in `core/src/settings/decide.ts` routes them).
-  - github (its code host part, `service/`): the only holder of the owner's GitHub token and the GitHub App's key; it picks
-    the identity of every GitHub write (`docs/design/github-identity.md`). Others use the kernel's
-    `/v1/codehost/:op`.
+  - The github module: the only holder of the owner's GitHub token and the GitHub App's key; it picks the identity of every
+    GitHub write (`docs/design/github-identity.md`). Others use the kernel's `/v1/codehost/:op`.
   - `notify`: the only path to the owner.
   - The wake inbox and dispatch: the only way an agent job starts.
-  - Paperclip: tasks and schedules only.
   - A repository a person or agent gives: the SDK's `repoName` / `numberedRef` / `RepoInput` / `repoNumberArgs` (`core/sdk/src/repo-ref.ts` over the import-free `repo-name.ts`; the board's web and the computer's `aidenhq` CLI run `repo-name.ts` itself, module pages use the copy in `page-kit.js`, all held to the same table by `repo-ref.test.ts`). Every input takes `owner/name` or any github.com address of it and stores `owner/name`; never a new regex. A setting that holds repositories declares `repo: true` beside its `pattern`, and the save path normalises a pasted address first.
+- **[R:design.deep-modules]** SHOULD: a lot of behaviour sits behind a small interface (types, order, errors and config are
+  all of it).
+  - Deletion test: if deleting a module makes its complexity vanish, inline it; if it reappears in several callers, keep it.
+  - A seam needs two adapters (production plus a fake the test really needs); an interface, port, factory or setting that
+    nothing varies is deleted.
+  - Checked by: code review.
+- **[R:design.one-owner-state]** SHOULD: each fact is stored once and everything else derives from it. State kept in
+  several places (a copy, a cache, a mirrored flag) is collapsed to one owner. Checked by: code review.
+- **[R:design.locality]** SHOULD: what changes together lives together, and dependencies point toward code that changes less.
+  Look for a hidden link (copies or conventions that must change in step with nothing in the code saying so), a needless
+  link (code tied to something that changes for other reasons), surplus (a wrapper or setting that never changes alone) and a
+  switch repeated across files (one table or union instead). Checked by: code review.
 - **[R:design.rules-once]** A rule's text lives in the conventions; skills, handbooks and docs cite its id.
   - `write-code` and `publish` keep procedure only. How work is delegated lives in `delegate-work`. Whom to route work to
     lives in each agent's one-line `description:` (served by `team`).
@@ -49,6 +59,8 @@ them), `conventions-safety-delivery.md` follows.
   fixed, and one end-to-end test proves it where it is reachable in normal use. The reviewer eval gates `REVIEWER_CODE`.
 - **[R:design.generic-core]** The core knows nothing about specific workflows. New behaviour is an agent definition, a
   tool or module code, never a special-case branch. Code finds an agent by its role (grants `roles`), never its key.
+  - MUST: no branch, list or constant names one vendor, host, agent, task, person or eval case; measure and fix generally.
+    Checked by: code review.
 - **[R:design.code-over-prompt]** Everything that can be deterministic code is code (owner, 2026-12-08).
   - Code owns routing, matching, dedupe, waits and wakes, retries, argument validation, limits, signatures and checks
     that a claimed action happened. A tool's shape, defaults and errors steer the model, not handbook sentences.
@@ -72,16 +84,12 @@ them), `conventions-safety-delivery.md` follows.
 - **[R:design.judgment-gates]** Judgment lives in agents, gates in code. Matching, routing, writes and approvals are
   enforced below the model; gate only real risk (writes, spend, auth and security boundaries, the sandbox, untrusted text)
   and set a default at its source, never re-enforce it downstream.
-  - A new non-security gate ships in observe mode (`mode: observe`, `kernel/src/gates.ts`), logs `gate.would_block`, and
-    is promoted after reviewing those entries. Security gates (`HARD_GATES`: secrets, outbound sends,
-    unapproved merges and pushes, credential scoping) enforce from day one.
   - Writes are core records routed by `gateOf` (`core/src/settings/decide.ts`) from the write's access class (`write` or
     `destructive`) and the install's autonomy: a reversible write runs, a destructive one gets the AI reviewer or the owner
     ([R:core.destructive-only-review]). Agents are
     trusted: the reviewer blocks only explicit malice, fails open after one retry, and a reject goes back to the agent. A
     reviewer false reject becomes a planted case in `core/modules/ai-reviewer/cases/`.
-  - With `auto_update` on, the updater installs each verified release without the owner: turning it on accepts that risk
-   .
+  - With `auto_update` on, the updater installs each verified release without the owner: turning it on accepts that risk.
 - **[R:design.cross-agent-in-module]** Cross-agent behaviour goes in a module, not in each handbook. Before changing an
   agent, skill, routine or memory, read `core/modules/agent-anatomy.md`. A skill (`core/modules/<m>/skills/<name>/SKILL.md`) is the
   on-demand mechanism (an agent gets the skills its `skills:` lists; each one-line description is in its handbook index); a
