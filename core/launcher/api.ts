@@ -490,7 +490,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
     if (spec.kind === "runner") return launchRunner(id, gen, spec, have);
     if (spec.kind === "app") {
       checkServices(cfg, spec);
-      await apps.start(id, gen, spec, launchInputs(id, gen, spec, ctx())).catch((e: unknown) => {
+      await (async () => apps.start(id, gen, spec, launchInputs(id, gen, spec, ctx())))().catch((e: unknown) => {
         throw e instanceof Refused ? new Problem(400, "refused", e.message) : e instanceof RuntimeFailed ? new Problem(500, "docker_run_failed", e.message) : e;
       });
       const made = latest(await rt.list(id));

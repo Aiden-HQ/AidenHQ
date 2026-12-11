@@ -166,6 +166,8 @@ export function kubeApps(k: KubeClient, o: AppsOpts): Apps & { boxes(id?: string
     async start(id: string, gen: number, spec: AppSpec, i: LaunchInputs) {
       if (spec.services?.length || spec.healthService || spec.needs?.length) throw new Problem(400, "refused", "a multi-service app (compose services beside the main one) does not run on this host yet: deploy its main service alone");
       if (await o.held?.()) throw new Problem(503, "busy", "the instance is held (paused, upgrading or offboarded): no app starts until it resumes");
+      // A start whose window passed (it waited its turn) never cuts over, and never makes a lookup pod.
+      if (spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
       if (spec.user && !NUMERIC.test(spec.user)) i = { ...i, user: await userIds(i.image, spec.user) };
       // The lookup can be cold (its image pulled): a start whose window passed while it ran never cuts over the serving generation.
       if (spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
