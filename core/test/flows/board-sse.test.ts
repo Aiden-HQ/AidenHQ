@@ -78,62 +78,53 @@ test("a comment reaches an open stream as tasks and home", async () => {
   }
 });
 
-test("reconnect resumes from Last-Event-ID", async () => {
+// One stream's life: it names its position at once (so a reconnect in a quiet spell misses nothing), a reconnect resumes from
+// Last-Event-ID with nothing missed or repeated, and a Last-Event-ID the log no longer holds, or one ahead of it, resets.
+test("a stream names its position at once, resumes from Last-Event-ID, and resets over a pruned gap or an id ahead", async () => {
   const { db, ws, emit } = await setup();
   const hub = startHub(db.store);
-  const first = req();
-  const s1 = tap(hub.stream(first.r, ws, yes));
+  const open = (last?: bigint) => {
+    const a = req();
+    const s = tap(hub.stream(a.r, ws, yes, ...(last === undefined ? [] : [last])));
+    return { ...s, close: () => (s.stop(), a.abort()) };
+  };
   try {
-    await s1.joined();
     await emit("attempt.started", "a1");
     await emit("attempt.done", "a2");
-    await until("two", async () => (s1.frames().filter((f) => f.event === "fleet").length === 2 ? true : undefined));
-    expect(s1.frames().filter((f) => f.event === "fleet").map((f) => f.id)).toEqual(["1", "2"]);
-    s1.stop();
-    first.abort();
+    const first = open();
+    // An id with no event: the browser keeps it as its Last-Event-ID and dispatches nothing.
+    await until("checkpoint", async () => (first.raw().includes("id: 2\n\n") ? true : undefined));
+    expect(first.frames()).toEqual([]);
     await emit("attempt.done", "a3");
-    await emit("agent.updated", "a4");
+    expect(await until("live", async () => (first.frames().some((f) => f.id) ? first.frames() : undefined))).toEqual([
+      // One position, several names: only the last frame carries its id, so a cut between them replays them all.
+      { event: "tasks", data: "{}" },
+      { event: "home", data: "{}" },
+      { id: "3", event: "fleet", data: "{}" },
+    ]);
+    first.close();
 
-    const second = req();
-    const s2 = tap(hub.stream(second.r, ws, yes, 2n));
-    await emit("attempt.done", "a5");
-    const got = await until("resumed", async () => (s2.frames().filter((f) => f.event === "fleet").length === 3 ? s2.frames() : undefined));
-    expect(got.filter((f) => f.event === "fleet").map((f) => f.id)).toEqual(["3", "4", "5"]);
-    expect(got.some((f) => f.event === "reset")).toBe(false);
-    // Ids across the gap are exactly 3, 4, 5: nothing missed, nothing repeated.
-    expect(got.flatMap((f) => (f.id ? [f.id] : []))).toEqual(["3", "4", "5"]);
-    s2.stop();
-    second.abort();
-  } finally {
-    await hub.close();
-    await db.drop();
-  }
-});
+    await emit("attempt.done", "a4");
+    await emit("agent.updated", "a5");
+    const second = open(3n);
+    await emit("attempt.done", "a6");
+    const resumed = await until("resumed", async () => (second.frames().filter((f) => f.event === "fleet").length === 3 ? second.frames() : undefined));
+    // Ids across the gap are exactly 4, 5, 6: nothing missed, nothing repeated.
+    expect(resumed.flatMap((f) => (f.id ? [f.id] : []))).toEqual(["4", "5", "6"]);
+    expect(resumed.some((f) => f.event === "reset")).toBe(false);
+    second.close();
 
-test("pruned gap sends reset", async () => {
-  const { db, ws, emit } = await setup();
-  const hub = startHub(db.store);
-  try {
-    await emit("task.created", "a");
-    await emit("task.created", "b");
-    await emit("task.created", "c");
     await db.owner.tx((tx) => tx.query("update events.log set at = at - interval '1 day' where position <= 2"));
     expect(await prune(db.store, ws, new Date(Date.now() - 3_600_000))).toBe(2);
-
-    const old = req();
-    const s = tap(hub.stream(old.r, ws, yes, 1n));
-    const got = await until("reset", async () => (s.frames().length >= 3 ? s.frames() : undefined));
-    expect(got[0]?.event).toBe("reset");
-    expect(got.slice(1).map((f) => f.id)).toEqual([undefined, "3"]);
-    s.stop();
-
-    const ahead = req();
-    const s2 = tap(hub.stream(ahead.r, ws, yes, 99n));
-    await until("reset ahead", async () => (s2.frames().length >= 1 ? true : undefined));
-    expect(s2.frames()).toEqual([{ event: "reset", data: "{}" }]);
-    s2.stop();
-    old.abort();
-    ahead.abort();
+    const old = open(1n);
+    const reset = await until("reset", async () => (old.frames().some((f) => f.id === "6") ? old.frames() : undefined));
+    expect(reset[0]?.event).toBe("reset");
+    expect(reset.flatMap((f) => (f.id ? [f.id] : []))).toEqual(["3", "4", "5", "6"]);
+    old.close();
+    const ahead = open(99n);
+    await until("reset ahead", async () => (ahead.frames().length >= 1 ? true : undefined));
+    expect(ahead.frames()).toEqual([{ event: "reset", data: "{}" }]);
+    ahead.close();
   } finally {
     await hub.close();
     await db.drop();
@@ -248,32 +239,6 @@ test("a stream joining while the last one leaves still gets live events", async 
   } finally {
     hold?.resolve();
     await holder;
-    await hub.close();
-    await db.drop();
-  }
-});
-
-test("a fresh stream names its position at once, so a reconnect in a quiet spell misses nothing", async () => {
-  const { db, ws, emit } = await setup();
-  const hub = startHub(db.store);
-  try {
-    await emit("attempt.started", "a1");
-    await emit("attempt.done", "a2");
-    const first = req();
-    const s1 = tap(hub.stream(first.r, ws, yes));
-    // An id with no event: the browser keeps it as its Last-Event-ID and dispatches nothing.
-    await until("checkpoint", async () => (s1.raw().includes("id: 2\n\n") ? true : undefined));
-    expect(s1.frames()).toEqual([]);
-    s1.stop();
-    first.abort();
-    await emit("attempt.done", "a3");
-    const second = req();
-    const s2 = tap(hub.stream(second.r, ws, yes, 2n));
-    const got = await until("missed", async () => (s2.frames().some((f) => f.id) ? s2.frames() : undefined));
-    expect(got.map((f) => [f.event, f.id])).toEqual([["tasks", undefined], ["home", undefined], ["fleet", "3"]]);
-    s2.stop();
-    second.abort();
-  } finally {
     await hub.close();
     await db.drop();
   }

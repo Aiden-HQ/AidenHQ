@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { Journeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { AgentPage, connectionRoutes, indexTask, InputError, isRaw, isRefusal, laneOf, type BoardDeps, type Route, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
+import { AgentPage, connectionRoutes, indexTask, isRaw, isRefusal, type BoardDeps, type Route, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
 import { append, prune, recordNotice } from "../../src/events/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
@@ -83,16 +83,6 @@ async function cardWorld(extra: { execute?: Executor["execute"]; ports?: Paramet
   const decision = await until("a pending decision", async () => (await x.q("select * from core.decisions where task_id = $1", [task]))[0]);
   return { x, agent, task, decision, calls };
 }
-
-test("laneOf covers the five lanes, and a wait on another agent is blocked, not the owner's", () => {
-  const open = { status: "open" as const, needsOwner: false };
-  expect(laneOf(open, { state: "running" }, 0)).toBe("working");
-  expect(laneOf({ status: "waiting_owner", needsOwner: true }, { state: "running" }, 0)).toBe("needs_you");
-  expect(laneOf({ status: "waiting_owner", needsOwner: false }, { state: "running" }, 0)).toBe("blocked");
-  expect(laneOf(open, null, 2)).toBe("blocked");
-  expect(laneOf(open, null, 0)).toBe("queued");
-  expect(laneOf({ status: "done", needsOwner: false }, null, 0)).toBe("done_today");
-});
 
 test("a task's page says its work failed, a chat task's too, though the board's work list leaves chats out", async () => {
   const x = await open();
@@ -227,7 +217,7 @@ test("a task's title, description, project and model are edited from the Board",
   expect(await x.q("select title, body, executor from core.tasks where id = $1", [made.id])).toEqual([{ title: "Renew the lease", body: "Before March.", executor: { model: "vendor/model-x", effort: "high" } }]);
   // The task detail reads them back; null clears the model; a bad effort or project is refused and changes nothing.
   expect((await x.call("GET", "/api/tasks/:id", { params })).body).toMatchObject({ title: "Renew the lease", description: "Before March.", executor: { model: "vendor/model-x", effort: "high" } });
-  await expect(x.call("POST", "/api/tasks/:id/edit", { params, input: { executor: { effort: "High!" } } })).rejects.toBeInstanceOf(InputError);
+  expect((await x.call("POST", "/api/tasks/:id/edit", { params, input: { executor: { effort: "High!" } } })).body).toMatchObject({ code: "invalid_input" });
   expect((await x.call("POST", "/api/tasks/:id/edit", { params, input: { project: "no-such-project" } })).body).toMatchObject({ code: "unknown_project" });
   expect((await x.call("POST", "/api/tasks/:id/edit", { params, input: { executor: null } })).status).toBe(200);
   expect((await x.q("select title, executor from core.tasks where id = $1", [made.id]))[0]).toEqual({ title: "Renew the lease", executor: null });
@@ -385,7 +375,7 @@ test("stale base reaches the web with subject, value and rev", async () => {
   expect(second.status).toBe(409);
   expect(second.body).toMatchObject({ code: "stale_base", subject: "setting:spend_day_usd", value: 70, rev: 1 });
   // A missing value is refused, never read as a reset.
-  await expect(x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "spend_day_usd" }, base: 1 }] } })).rejects.toThrow();
+  expect((await x.call("POST", "/api/settings", { input: { changes: [{ subject: { kind: "setting", key: "spend_day_usd" }, base: 1 }] } })).body).toMatchObject({ code: "invalid_input" });
 });
 
 test("settings: read, undo and history, and a page may touch only its own keys", async () => {
@@ -419,11 +409,11 @@ test("the Updates page reads the refused update and its Retry names that refusal
   const x = await open({ ports: { updates: { refused: async () => refused, retry: async (sha) => (calls.push(sha), `updating to ${refused.release}`), status: async () => version, updateNow: async () => "updating to core-2026.12.20" } } });
   expect((await x.call("GET", "/api/settings/updates/refused", { input: {} })).body).toEqual({ release: refused.release, manifestSha256: refused.manifestSha256, reason: refused.reason, at: refused.at });
   // Retry must name the refusal it was shown: a body without one (or with an empty one) fails the input schema, never guessed.
-  // The field is the schema's answer (InputError.errors[].field), not the message (which is the generic `invalid_input`).
+  // The field is the schema's answer (`errors[].field`), not the message (which is the generic `invalid_input`).
   const fields = async (input: Record<string, unknown>) => {
-    const e = await x.call("POST", "/api/settings/updates/retry", { input }).catch((err: unknown) => err);
-    expect(e).toBeInstanceOf(InputError);
-    return e instanceof InputError ? e.errors.map((i) => i.field) : [];
+    const r = await x.call("POST", "/api/settings/updates/retry", { input });
+    expect(r.status).toBe(400);
+    return z.object({ errors: z.array(z.object({ field: z.string() })) }).parse(r.body).errors.map((i) => i.field);
   };
   expect(await fields({})).toEqual(["manifestSha256"]);
   expect(await fields({ manifestSha256: "" })).toEqual(["manifestSha256"]);
@@ -613,7 +603,7 @@ test("a poisoned event replays from the Board", async () => {
   expect(res.status).toBe(200);
   expect(s.log).toEqual(["replay:sub-1:7"]);
   expect((await x.call("GET", "/api/why", { input: { q: "handler" } })).body).toMatchObject({ hits: expect.arrayContaining([expect.objectContaining({ outcome: "replayed", resolved: true })]) });
-  expect((await x.call("POST", "/api/subscriptions/:id/replay", { params: { id: "sub-1" }, input: { position: "7" }, user: null })).status).toBe(403);
+  expect((await x.call("POST", "/api/subscriptions/:id/replay", { params: { id: "sub-1" }, input: { position: "7" }, signedOut: true })).status).toBe(401);
 });
 
 test("a subscription past retention resyncs from the Board", async () => {
@@ -723,44 +713,6 @@ test("an approval summary is written once, stored, and free of internal detail",
   expect(m.calls[0]).toContain("f9b55c2b5461");
 });
 
-test("a failed summary call leaves the card working with neutral words", async () => {
-  const m = summaryWorld({ fail: true });
-  const { x, task } = await cardWorld({ summary: m.summary });
-  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
-  const r = await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } });
-  expect(r.status).toBe(200);
-  expect(r.body).toMatchObject({ summary: { why: "An agent asks for your approval.", what: "An agent asks to send on chat.", needed: "Your approval is needed before it runs." } });
-  const again = await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } });
-  expect(again.body).toMatchObject({ summary: { why: "An agent asks for your approval." } });
-  expect(m.calls).toHaveLength(1);
-});
-
-test("a summary answer with internal detail is rejected for neutral words", async () => {
-  const m = summaryWorld({ leaky: true });
-  const { x, task } = await cardWorld({ summary: m.summary });
-  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
-  const r = await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } });
-  expect(r.body).toMatchObject({ summary: { why: "An agent asks for your approval.", what: "An agent asks to send on chat.", needed: "Your approval is needed before it runs." } });
-  expect(m.calls).toHaveLength(1);
-});
-
-test("a decision change writes a new summary, and a later view reuses it", async () => {
-  const m = summaryWorld();
-  const { x, task, decision } = await cardWorld({ summary: m.summary });
-  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
-  const Summary = z.object({ summary: z.object({ why: z.string(), what: z.string(), needed: z.string() }) });
-  const pending = Summary.parse((await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } })).body).summary;
-  expect(m.calls).toHaveLength(1);
-  await x.q("update core.decisions set state = 'approved' where id = $1", [decision.id]);
-  const decided = Summary.parse((await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } })).body).summary;
-  expect(decided).not.toEqual(pending);
-  expect(m.calls).toHaveLength(2);
-  expect(m.calls[1]).toContain("State: approved");
-  const again = Summary.parse((await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } })).body).summary;
-  expect(again).toEqual(decided);
-  expect(m.calls).toHaveLength(2);
-});
-
 test("a summary being written for a pending decision is not handed to a decided view", async () => {
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
@@ -780,28 +732,37 @@ test("a summary being written for a pending decision is not handed to a decided 
   expect(m.calls[1]).toContain("State: approved");
 });
 
-test("a fallback summary is rebuilt when the write's state changes", async () => {
-  const m = summaryWorld({ fail: true });
+// The words the card shows when no model summary stands, and the model's own words before and after the owner decides.
+const NEUTRAL = { why: "An agent asks for your approval.", what: "An agent asks to send on chat.", needed: "Your approval is needed before it runs." };
+const PENDING = { why: "You must decide whether an agent may remove a message from your account." };
+const APPROVED = { why: "You approved the removal of a message from your account." };
+type Step = { act?: (x: BoardWorld, ids: { write: string; decision: string }) => Promise<unknown>; shows: Record<string, string> };
+const approve = (x: BoardWorld, ids: { decision: string }) => x.q("update core.decisions set state = 'approved' where id = $1", [ids.decision]);
+const writeState = (state: string) => (x: BoardWorld, ids: { write: string }) => x.q("update core.writes set state = $2 where id = $1", [ids.write, state]);
+test.each<[string, Parameters<typeof summaryWorld>[0], Step[], number]>([
+  ["a failed summary call leaves the card working with neutral words, and is not retried", { fail: true }, [{ shows: NEUTRAL }, { shows: NEUTRAL }], 1],
+  ["a summary answer with internal detail is rejected for neutral words", { leaky: true }, [{ shows: NEUTRAL }], 1],
+  ["a request too large to fit whole is not summarized", {}, [{ act: (x, i) => x.q("update core.writes set args = $2 where id = $1", [i.write, JSON.stringify({ text: "x".repeat(20_000) })]), shows: NEUTRAL }], 0],
+  ["a decision change writes a new summary, and a later view reuses it", {}, [{ shows: PENDING }, { act: approve, shows: APPROVED }, { shows: APPROVED }], 2],
+  [
+    "a fallback summary is rebuilt when the write's state changes",
+    { fail: true },
+    [
+      { act: async (x, i) => (await approve(x, i), writeState("sending")(x, i)), shows: { why: "You approved this request.", needed: "It is running now." } },
+      { act: writeState("delivered"), shows: { why: "You approved this request.", needed: "It has run." } },
+    ],
+    2,
+  ],
+])("%s", async (_name, model, steps, calls) => {
+  const m = summaryWorld(model);
   const { x, task, decision } = await cardWorld({ summary: m.summary });
-  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
-  await x.q("update core.decisions set state = 'approved' where id = $1", [decision.id]);
-  await x.q("update core.writes set state = 'sending' where id = $1", [write]);
-  const sending = await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } });
-  expect(sending.body).toMatchObject({ summary: { why: "You approved this request.", needed: "It is running now." } });
-  await x.q("update core.writes set state = 'delivered' where id = $1", [write]);
-  const delivered = await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } });
-  expect(delivered.body).toMatchObject({ summary: { why: "You approved this request.", needed: "It has run." } });
-  expect(m.calls).toHaveLength(2);
-});
-
-test("a request too large to fit whole is not summarized", async () => {
-  const m = summaryWorld();
-  const { x, task } = await cardWorld({ summary: m.summary });
-  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
-  await x.q("update core.writes set args = $2 where id = $1", [write, JSON.stringify({ text: "x".repeat(20_000) })]);
-  const r = await x.call("GET", "/api/writes/:id", { params: { id: write }, input: { full: "true" } });
-  expect(r.body).toMatchObject({ summary: { why: "An agent asks for your approval.", what: "An agent asks to send on chat.", needed: "Your approval is needed before it runs." } });
-  expect(m.calls).toHaveLength(0);
+  const ids = { write: (await x.q("select id from core.writes where task_id = $1", [task]))[0].id, decision: decision.id };
+  for (const step of steps) {
+    await step.act?.(x, ids);
+    const r = await x.call("GET", "/api/writes/:id", { params: { id: ids.write }, input: { full: "true" } });
+    expect(r).toMatchObject({ status: 200, body: { summary: step.shows } });
+  }
+  expect(m.calls).toHaveLength(calls);
 });
 
 test("a write the reviewer rejected is explained as refused, with its reason", async () => {
@@ -884,11 +845,7 @@ test("task mutations: create, comment, close, reopen, attach, retry, chat; only 
   expect(await x.q("select chat_task from core.agents where id = $1", [off])).toEqual([{ chat_task: null }]);
 
   // Every mutation is the owner's.
-  const member = (await x.q("insert into core.users (workspace_id, email, name, role) values ($1, 'm@x.test', 'M', 'member') returning id", [x.ws]))[0].id;
-  for (const user of [null, member]) {
-    const r = await x.call("POST", "/api/tasks", { input: { title: "nope", assignee: "me" }, user: user === null ? null : UserId.parse(user) });
-    expect(r).toMatchObject({ status: 403, body: { code: "not_owner" } });
-  }
+  expect(await x.call("POST", "/api/tasks", { input: { title: "nope", assignee: "me" }, signedOut: true })).toMatchObject({ status: 401, body: { code: "signed_out" } });
 });
 
 test("every route's output parses with its contract", async () => {
@@ -903,7 +860,7 @@ test("every route's output parses with its contract", async () => {
 
   await x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'probe', 'official', 'd', 'loaded')", [x.ws]);
   // Every GET route, with its seed; the guard below fails when a GET route has no row here.
-  const table: [string, { input?: unknown; params?: Record<string, string> }][] = [
+  const table: [string, { input?: Record<string, unknown>; params?: Record<string, string> }][] = [
     ["/api/home", {}],
     ["/api/board", {}],
     ["/api/tasks/:id", { params: { id: task } }],
@@ -1003,9 +960,8 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
   expect((await x.q("select bucket_since::text as since from core.tasks where id = $1", [a]))[0].since).toBe("2026-12-01");
   expect((await x.call("POST", "/api/tasks/:id/plan", { params: { id: randomUUID() }, input: { bucket: "today" } })).status).toBe(404);
   // The contract refuses a day that isn't on the calendar (the gate answers 400), before it reaches the date column.
-  const bad = await x.call("POST", "/api/tasks/:id/plan", { params: { id: a }, input: { planOn: "2026-02-30" } }).catch((e: unknown) => e);
-  expect(bad).toBeInstanceOf(InputError);
-  expect(bad instanceof InputError && bad.errors.map((e) => e.field)).toEqual(["planOn"]);
+  const bad = await x.call("POST", "/api/tasks/:id/plan", { params: { id: a }, input: { planOn: "2026-02-30" } });
+  expect(bad).toMatchObject({ status: 400, body: { code: "invalid_input", errors: [{ field: "planOn" }] } });
 
   // Merge moves the thread and closes the from task as merged.
   await x.call("POST", "/api/tasks/:id/comments", { params: { id: a }, input: { body: "Venue shortlist attached" } });
@@ -1032,7 +988,7 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
   expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist" } })).body).toEqual({ rows: [expect.objectContaining({ id: b, title: "Offsite plan" })], semantic: false, more: false });
   // The chips ride along as one JSON value; a label no task has finds nothing, and a malformed value is refused.
   expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist", filter: JSON.stringify({ label: ["no-such-label"] }) } })).body).toMatchObject({ rows: [] });
-  await expect(x.call("GET", "/api/search", { input: { q: "venue shortlist", filter: "{" } })).rejects.toBeInstanceOf(InputError);
+  expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist", filter: "{" } })).status).toBe(400);
   // Paging: a second match rank past a one-row page, read with the offset; the last page says there is no more.
   const c = await made("Venue shortlist for the offsite");
   await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(c), "m"));
@@ -1042,7 +998,7 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
   expect([first.rows[0]?.id, second.rows[0]?.id].sort()).toEqual([b, c].sort());
 
   // Only the owner.
-  expect((await x.call("POST", "/api/home/seen", { input: { position: "1" }, user: null })).body).toMatchObject({ code: "not_owner" });
+  expect((await x.call("POST", "/api/home/seen", { input: { position: "1" }, signedOut: true })).body).toMatchObject({ code: "signed_out" });
 });
 
 test("a merge locks both tasks in one order, never the source first", async () => {

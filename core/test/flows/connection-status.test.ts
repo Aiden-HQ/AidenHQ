@@ -384,61 +384,47 @@ const w2 = async (c: Awaited<ReturnType<typeof setup>>) => {
 describe("connectionView", () => {
   const at = new Date("2026-01-01T00:00:00Z");
   const redirect = { id: "g", label: "G", callbackPath: "/g/callback", mode: "redirect" as const, route: { via: "callback" as const, why: "" } };
-  const v = (status: "connected" | "needs_connect" | "problem" | "disabled", ok: Date | null, d: Parameters<typeof connectionView>[1] = {}, problem: string | null = null) => connectionView({ status, problem, lastOkAt: ok }, d);
-
-  test("a sign-in that stopped fitting says why when it was given a reason, else the plain line", () => {
-    const base = { status: "needs_connect" as const, lastOkAt: at };
-    expect(connectionView({ ...base, problem: "Your Microsoft 365 app changed since it was connected: Connect again" }, { signin: redirect }).why).toBe("Your Microsoft 365 app changed since it was connected: Connect again");
-    expect(connectionView({ ...base, problem: null }, { signin: redirect }).why).toBe("The sign-in stopped working.");
-    // Replaced before its first check ever passed: it still says why.
-    expect(connectionView({ status: "needs_connect", lastOkAt: null, problem: "Your Microsoft 365 app changed since it was connected: Connect again" }, { signin: redirect })).toMatchObject({ state: "not_connected", why: "Your Microsoft 365 app changed since it was connected: Connect again" });
-  });
+  const picks = { ...redirect, groups: [{ id: "write", label: "Change things as you", scopes: ["post"], on: false }] };
+  const changed = "Your Microsoft 365 app changed since it was connected: Connect again";
   // An extra the module works without (Slack's 12-hour app setup token, an agent's own app) never needs the owner, even once it lapsed.
-  test("an optional connection is Optional, not Needs you, whether or not it ever worked", () => {
-    const setup = { flow: "slack", done: false };
-    for (const ok of [null, at]) expect(v("needs_connect", ok, { optional: true, setup, module: "slack" })).toMatchObject({ state: "not_connected", label: "Optional", action: { kind: "setup" } });
-    expect(bannerRows([{ name: "slack_config", row: { status: "needs_connect", problem: null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: at }, decl: { name: "slack_config", module: "slack", title: "Slack (app setup)", kind: "connection", optional: true, setup } }])).toEqual([]);
-    // A real problem still shows.
-    expect(v("problem", at, { optional: true })).toMatchObject({ state: "problem" });
+  const optional = { optional: true, setup: { flow: "slack", done: false }, module: "slack" };
+  type Status = "connected" | "needs_connect" | "problem" | "disabled";
+  test.each<[string, Status, Date | null, Parameters<typeof connectionView>[1], string | null, { action?: Record<string, string> | undefined; [k: string]: unknown }]>([
+    // A sign-in that stopped fitting says why when it was given a reason, else the plain line; replaced before its first check passed, it still says why.
+    ["a stopped sign-in says the reason it was given", "needs_connect", at, { signin: redirect }, changed, { why: changed }],
+    ["a stopped sign-in with no reason says the plain line", "needs_connect", at, { signin: redirect }, null, { why: "The sign-in stopped working." }],
+    ["a sign-in replaced before it ever worked says why", "needs_connect", null, { signin: redirect }, changed, { state: "not_connected", why: changed }],
+    ["an optional connection never connected is Optional", "needs_connect", null, optional, null, { state: "not_connected", label: "Optional", action: { kind: "setup" } }],
+    ["an optional connection that lapsed is Optional, not Needs you", "needs_connect", at, optional, null, { state: "not_connected", label: "Optional", action: { kind: "setup" } }],
+    ["an optional connection with a real problem shows it", "problem", at, { optional: true }, null, { state: "problem" }],
+    ["never connected is Connect", "needs_connect", null, { signin: redirect }, null, { state: "not_connected", action: { kind: "connect" } }],
+    ["stopped is Reconnect", "needs_connect", at, { signin: redirect }, null, { state: "needs_reconnect", action: { kind: "reconnect" } }],
+    ["a sign-in to nothing never connected offers no action", "needs_connect", null, { signin: { ...redirect, mode: "none" } }, null, { action: undefined }],
+    ["a connected sign-in carries Reconnect", "connected", at, { signin: redirect }, null, { state: "connected", action: { kind: "reconnect", label: "Reconnect" } }],
+    ["a connected sign-in that offers scopes carries Change access", "connected", at, { signin: { ...redirect, offer: true } }, null, { action: { label: "Change access" } }],
+    ["scope groups read Change access while connected", "connected", at, { signin: picks }, null, { action: { label: "Change access" } }],
+    ["scope groups read Reconnect once stopped", "needs_connect", at, { signin: picks }, null, { action: { label: "Reconnect" } }],
+    ["scope groups read Reconnect on a problem", "problem", at, { signin: picks }, "x", { action: { label: "Reconnect" } }],
+    ["a connection with no sign-in has no action", "connected", at, {}, null, { action: undefined }],
+    ["a built-in connection reads Built in", "connected", at, { builtin: true }, null, { label: "Built in" }],
+    ["connected from the start but never checked is not checked yet", "connected", null, {}, null, { state: "unchecked", label: "Not checked yet" }],
+    ["a built-in connection is connected though never checked", "connected", null, { builtin: true }, null, { state: "connected" }],
+    ["a failure with no sign-in of its own says why and has no reconnect", "problem", at, {}, "health check answered HTTP 401", { state: "problem", why: "health check answered HTTP 401", action: undefined }],
+    ["a failure on a sign-in that never worked offers no reconnect", "problem", null, { signin: redirect }, "x", { action: undefined }],
+    ["a failure on a sign-in that worked offers reconnect", "problem", at, { signin: redirect }, "x", { action: { kind: "reconnect" } }],
+    // Local Grafana's token: fixed where it lives.
+    ["a failure on a sign-in to nothing offers no reconnect", "problem", at, { signin: { ...redirect, mode: "none" } }, "401", { action: undefined }],
+    ["not set up yet asks for setup first, with the declared note", "needs_connect", null, { module: "slack", setup: { flow: "app", done: false }, signin: redirect, why: "Aiden's bot is a separate connection." }, null, { state: "not_connected", label: "Not set up", why: "Aiden's bot is a separate connection.", action: { kind: "setup", href: "#/connections/setup/slack?flow=app" } }],
+    ["set up but never connected is not connected", "needs_connect", null, { setup: { flow: "app", done: true }, signin: redirect }, null, { state: "not_connected" }],
+    ["disabled is disabled", "disabled", null, {}, null, { state: "disabled" }],
+  ])("%s", (_name, status, lastOkAt, d, problem, want) => {
+    const view = connectionView({ status, problem, lastOkAt }, d);
+    // An expected `action: undefined` means the view carries none.
+    const { action, ...rest } = want;
+    expect(view).toMatchObject(rest);
+    if ("action" in want) expect(view.action).toEqual(action === undefined ? undefined : expect.objectContaining(action));
   });
-  test("never connected is Connect, never Reconnect; stopped is Reconnect", () => {
-    expect(v("needs_connect", null, { signin: redirect })).toMatchObject({ state: "not_connected", action: { kind: "connect" } });
-    expect(v("needs_connect", at, { signin: redirect })).toMatchObject({ state: "needs_reconnect", action: { kind: "reconnect" } });
-    expect(v("needs_connect", null, { signin: { ...redirect, mode: "none" } }).action).toBeUndefined();
-  });
-  test("a connected sign-in carries Reconnect, Change access where the service offers scopes", () => {
-    expect(v("connected", at, { signin: redirect })).toMatchObject({ state: "connected", action: { kind: "reconnect", label: "Reconnect" } });
-    expect(v("connected", at, { signin: { ...redirect, offer: true } }).action?.label).toBe("Change access");
-    // Access to choose (scope groups) is "Change access" while it works and plain "Reconnect" once it stopped.
-    const picks = { ...redirect, groups: [{ id: "write", label: "Change things as you", scopes: ["post"], on: false }] };
-    expect(v("connected", at, { signin: picks }).action?.label).toBe("Change access");
-    expect(v("needs_connect", at, { signin: picks }).action?.label).toBe("Reconnect");
-    expect(v("problem", at, { signin: picks }).action?.label).toBe("Reconnect");
-    expect(v("connected", at).action).toBeUndefined();
-    expect(v("connected", at, { builtin: true }).label).toBe("Built in");
-  });
-  test("a lapsed sign-in with optional scope groups still reaches the banner", () => {
-    const g: ConnectionDecl = { name: "gw", module: "gw", title: "Google", kind: "connection", signin: { ...redirect, groups: [{ id: "calendar", label: "Calendar", scopes: ["cal"], on: false }] } };
-    expect(bannerRows([{ name: "gw", row: { status: "needs_connect", problem: null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: at }, decl: g }])).toEqual([{ connection: "gw", name: "Google" }]);
-  });
-  test("connected from the start but never checked is not checked yet, and never a banner", () => {
-    expect(v("connected", null)).toEqual({ state: "unchecked", label: "Not checked yet" });
-    expect(v("connected", null, { builtin: true }).state).toBe("connected");
-    expect(bannerRows([{ name: "x", row: { status: "connected", problem: null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: null }, decl: undefined }])).toEqual([]);
-  });
-  test("a failure with no sign-in of its own has no reconnect, and one that never worked offers none", () => {
-    expect(v("problem", at, {}, "health check answered HTTP 401")).toMatchObject({ state: "problem", why: "health check answered HTTP 401" });
-    expect(v("problem", at, {}, "x").action).toBeUndefined();
-    expect(v("problem", null, { signin: redirect }, "x").action).toBeUndefined();
-    expect(v("problem", at, { signin: redirect }, "x").action?.kind).toBe("reconnect");
-    // A sign-in to nothing (local Grafana's token) is fixed where it lives.
-    expect(v("problem", at, { signin: { ...redirect, mode: "none" } }, "401").action).toBeUndefined();
-  });
-  test("not set up yet asks for setup first; a declared note explains the absence", () => {
-    expect(v("needs_connect", null, { module: "slack", setup: { flow: "app", done: false }, signin: redirect, why: "Aiden's bot is a separate connection." })).toMatchObject({ state: "not_connected", label: "Not set up", why: "Aiden's bot is a separate connection.", action: { kind: "setup", href: "#/connections/setup/slack?flow=app" } });
-    expect(v("needs_connect", null, { setup: { flow: "app", done: true }, signin: redirect }).state).toBe("not_connected");
-    expect(v("disabled", null).state).toBe("disabled");
-  });
+
   test("the banner names one row per short name and skips what has no way back", () => {
     const row = (name: string, status: "connected" | "needs_connect" | "problem", ok: Date | null, decl?: ConnectionDecl) => ({ name, row: { status, problem: status === "problem" ? "x" : null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: ok }, decl });
     const d = (name: string, short?: string, signin = true): ConnectionDecl => ({ name, module: name, title: `${name} long`, ...(short ? { short } : {}), kind: "connection", ...(signin ? { signin: redirect } : {}) });
@@ -453,8 +439,12 @@ describe("connectionView", () => {
       row("tv", "needs_connect", at, { ...d("tv"), signin: { ...redirect, mode: "device" } }),
       row("phone", "needs_connect", at, { ...d("phone"), signin: { ...redirect, mode: "qr" } }),
       row("drive", "needs_connect", at, { ...d("drive"), signin: { ...redirect, offer: true } }),
+      // A lapsed optional extra, and a connection never checked, are no banner; a lapsed sign-in with optional scope groups is.
+      row("slack_config", "needs_connect", at, { name: "slack_config", title: "Slack (app setup)", kind: "connection", ...optional }),
+      row("x", "connected", null),
+      row("gw", "needs_connect", at, { name: "gw", module: "gw", title: "Google", kind: "connection", signin: { ...redirect, groups: [{ id: "calendar", label: "Calendar", scopes: ["cal"], on: false }] } }),
     ];
-    expect(bannerRows(rows)).toEqual([{ connection: "slack", name: "Slack" }, { connection: "glean", name: "glean long" }]);
+    expect(bannerRows(rows)).toEqual([{ connection: "slack", name: "Slack" }, { connection: "glean", name: "glean long" }, { connection: "gw", name: "Google" }]);
   });
 });
 

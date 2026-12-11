@@ -304,10 +304,17 @@ test("oidc login closes the password doors", async () => {
   expect(await (await b.at("/api/sign-in")).json()).toEqual({ login: "oidc", issuer: null });
 });
 
-test("a committed switch to OIDC closes backup codes before the view catches up", async () => {
+test("a committed switch to OIDC closes password sign-in and backup codes before the view catches up", async () => {
   const b = await setup();
   const cookie = await b.signIn();
   await b.row("login", "oidc");
+  // Sign-in rechecks the login policy as the session is issued.
+  for (const second of [{ totp: await b.totp() }, { backupCode: "unused" }]) {
+    const r = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: owner.email, password: owner.password, ...second }) });
+    expect(r.status).toBeGreaterThanOrEqual(400);
+    expect(r.headers.getSetCookie()).toEqual([]);
+  }
+  expect((await b.w.core.identity.sessions(b.user)).length).toBe(1);
   const r = await b.post("/api/backup-codes", cookie, { password: owner.password });
   expect([r.status, (await r.json()).code]).toEqual([403, "oidc_only"]);
   // Nor is a password member added: they could never enrol or sign in.
@@ -432,18 +439,6 @@ test("a backup code recovers the account once", async () => {
   await b.row("login", "oidc");
   const late = await use(codes[2]);
   expect([late.status, late.headers.getSetCookie()]).toEqual([403, []]);
-});
-
-test("password sign-in rechecks the login policy as the session is issued", async () => {
-  const b = await setup();
-  // Committed, but the view has not reloaded yet.
-  await b.row("login", "oidc");
-  for (const second of [{ totp: await b.totp() }, { backupCode: "unused" }]) {
-    const r = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: owner.email, password: owner.password, ...second }) });
-    expect(r.status).toBeGreaterThanOrEqual(400);
-    expect(r.headers.getSetCookie()).toEqual([]);
-  }
-  expect(await b.w.core.identity.sessions(b.user)).toEqual([]);
 });
 
 test("an account of another workspace signs in only on its own listener", async () => {
@@ -642,7 +637,7 @@ test("a person the owner demoted from owner can't change anyone", async () => {
   expect(r).toMatchObject({ code: "not_owner" });
 });
 
-test("an invitation link is one person's, once, and expires", async () => {
+test("an invitation link is one person's, once, expires, and a newer one for the address replaces it", async () => {
   const b = await setup();
   const cookie = await b.signIn();
   const made = await b.post("/api/invites", cookie, { email: "Pat@Example.com" });
@@ -667,21 +662,16 @@ test("an invitation link is one person's, once, and expires", async () => {
   // Pat then enrols and signs in as any member does.
   const json = { "content-type": "application/json" };
   expect((await b.at("/api/sign-in/enroll", { method: "POST", headers: json, body: JSON.stringify({ email: "pat@example.com", password: pat.password }) })).status).toBe(200);
-});
 
-test("a new invitation for an address replaces the older link", async () => {
-  const b = await setup();
-  const cookie = await b.signIn();
+  // A new invitation for an address replaces the older link, minted in the same millisecond or not; another address's is unaffected.
   const mint = async (email: string) => decodeURIComponent(((await (await b.post("/api/invites", cookie, { email })).json()) as { link: string }).link.split("#/invite/")[1] ?? "");
   const first = await mint("sam@example.com");
   const second = await mint("Sam@Example.com");
-  // Minted in the same millisecond or not, the second is the newer.
   expect(second).not.toBe(first);
   const sam = { name: "Sam", password: "sam chose this one" };
   const stale = await b.post("/api/invites/accept", "", { ...sam, code: first });
   expect([stale.status, (await stale.json()).code]).toEqual([422, "invalid_invite"]);
   expect((await b.post("/api/invites/accept", "", { ...sam, code: second })).status).toBe(200);
-  // Another address's link is unaffected.
   const other = await mint("kit@example.com");
   await mint("sam@example.com");
   expect((await b.post("/api/invites/accept", "", { ...sam, code: other })).status).toBe(200);

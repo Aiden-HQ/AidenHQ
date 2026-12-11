@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { InputError, type ModelsPort } from "../../src/board/index.ts";
+import { type ModelsPort } from "../../src/board/index.ts";
 import { AttemptId } from "../../src/kinds/index.ts";
 import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import { boardWorld, type BoardWorld } from "../board-world.ts";
@@ -142,8 +142,8 @@ test("Tips: one dismissed, all hidden and brought back, kept per user", async ()
   expect((await x.call("POST", "/api/get-started/tips", { input: { hidden: false } })).status).toBe(200);
   expect((await tips()).hidden).toBe(false);
   // One thing at a time, and an id is a plain word.
-  expect(await x.call("POST", "/api/get-started/tips", { input: { hidden: true, dismiss: "cc" } }).catch((e: unknown) => e)).toBeInstanceOf(InputError);
-  expect(await x.call("POST", "/api/get-started/tips", { input: { dismiss: "No Way!" } }).catch((e: unknown) => e)).toBeInstanceOf(InputError);
+  expect((await x.call("POST", "/api/get-started/tips", { input: { hidden: true, dismiss: "cc" } })).status).toBe(400);
+  expect((await x.call("POST", "/api/get-started/tips", { input: { dismiss: "No Way!" } })).status).toBe(400);
 });
 
 test("Home says a live provider plan limit is a quota pause, from the run's own wait record", async () => {
@@ -175,7 +175,7 @@ test("Get started: a step skipped and brought back, per user, and the teammate's
   expect((await started()).teammate?.look).toBe("none");
   expect((await x.call("POST", "/api/get-started/skip", { input: { step: "reach" } })).status).toBe(200);
   expect((await started()).steps.find((s) => s.id === "reach")?.state).toBe("skipped");
-  expect(await x.call("POST", "/api/get-started/skip", { input: { step: "model" } }).catch((e: unknown) => e)).toBeInstanceOf(InputError);
+  expect((await x.call("POST", "/api/get-started/skip", { input: { step: "model" } })).status).toBe(400);
   // Skipping the teammate too leaves nothing to do, but the card stays open until the owner finishes Get started.
   await x.call("POST", "/api/get-started/skip", { input: { step: "teammate" } });
   expect((await started()).phase).toBe("open");

@@ -1,19 +1,26 @@
 import { expect } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
+import { hashPassword } from "better-auth/crypto";
 import { allowInsecureRequests } from "openid-client";
-import { boardListen, boardRoutes, isRaw, isRefusal, mountBoard, refusalBody, sseRoutes, startHub, statusOf, type AnyRoute, type BoardDeps, type BoardMountDeps, type BoardPorts, type RawRoute, type Route } from "../src/board/index.ts";
+import { boardListen, boardRoutes, isRaw, mountBoard, serveBoard, sseRoutes, startHub, type AnyRoute, type BoardDeps, type BoardMountDeps, type BoardPorts, type RawRoute, type Route } from "../src/board/index.ts";
 import { startHttp, type Http, type HttpOptions } from "../src/http/index.ts";
 import { createIdentity } from "../src/identity/index.ts";
-import type { UserId } from "../src/kinds/index.ts";
 import { world, type World } from "./fixture.ts";
 
-// The Board's test worlds: its routes called without HTTP (`boardWorld`), a listener with only the Board on it (`boardHttp`), and a
-// signed-in owner on such a listener (`signIn`, `setup`).
+// The Board's test worlds: its routes behind the Board's gate with no listener (`boardWorld`), a listener with only the Board on it
+// (`boardHttp`), and a signed-in owner on such a listener (`signIn`, `setup`).
 
 type Opts = Parameters<typeof world>[0] & { ports?: BoardPorts; summary?: BoardDeps["summary"] };
 
-/** A running core with the Board's routes composed over it. `call` is the gate without the HTTP: it runs a route's handler and parses the answer with the route's own output schema. */
+// The origin the Board's own page is served from, in worlds with no listener.
+const BOARD = "http://board.test";
+
+/**
+ * A running core with the Board's routes composed over it. `call` goes through the Board's one gate (`serveBoard`) as the
+ * signed-in owner's page would, without a listener: `signedOut` sends no cookie. A route's params fill its path; a GET's
+ * input rides the query string, a POST's the JSON body.
+ */
 export async function boardWorld(o: Opts = {}) {
   const w = await world(o);
   const now = () => new Date(Date.now() + w.clock.offsetMs);
@@ -26,18 +33,21 @@ export async function boardWorld(o: Opts = {}) {
     ...(o.summary ? { summary: o.summary } : {}),
   });
   const json = all.filter((r): r is Route => !isRaw(r));
-  const find = (method: string, path: string): Route => {
-    const r = json.find((x) => x.method === method && x.path === path);
-    if (!r) throw new Error(`no route ${method} ${path}`);
-    return r;
-  };
-  async function call(method: "GET" | "POST", path: string, c: { input?: unknown; params?: Record<string, string>; user?: UserId | null } = {}) {
-    const r = find(method, path);
-    const user = c.user === null ? undefined : (c.user ?? w.ownerId);
-    const out = await r.handle({ ws: w.ws, ...(user ? { user } : {}), via: "board", input: c.input ?? {}, params: c.params ?? {}, req: new Request("http://board.test/") });
-    if (isRefusal(out)) return { status: statusOf(out.code), body: refusalBody(out) };
-    // What the web receives: wire JSON, parsed by the route's own contract.
-    return { status: 200, body: r.output.parse(JSON.parse(JSON.stringify(out))) };
+  const serve = serveBoard({ identity: w.core.identity, ws: w.ws, origin: () => BOARD }, all);
+  let session: Promise<string> | undefined;
+  // Signs in once per world, on the first call that needs it.
+  const cookie = () => (session ??= enrolOwner(w).then(({ totp }) => signInWith(w, totp)));
+  async function call(method: "GET" | "POST", path: string, c: { input?: Record<string, unknown>; params?: Record<string, string>; signedOut?: boolean } = {}): Promise<{ status: number; body: unknown }> {
+    const url = new URL(path.replace(/:(\w+)/g, (_, k: string) => encodeURIComponent(c.params?.[k] ?? "")), BOARD);
+    const headers: Record<string, string> = c.signedOut ? {} : { cookie: await cookie() };
+    let body: string | undefined;
+    if (method === "GET") for (const [k, v] of Object.entries(c.input ?? {})) url.searchParams.set(k, String(v));
+    else {
+      body = JSON.stringify(c.input ?? {});
+      Object.assign(headers, { origin: BOARD, "content-type": "application/json" });
+    }
+    const res = await serve(new Request(url, { method, headers, ...(body === undefined ? {} : { body }) }));
+    return { status: res.status, body: await res.json() };
   }
   return { ...w, routes: all as AnyRoute[], json, call, now };
 }
@@ -54,16 +64,25 @@ export function boardHttp(d: BoardMountDeps & { listen: HttpOptions }): Http {
 export const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
 export const cookieOf = (r: Response) => r.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
 type Signable = Pick<World, "db" | "ownerId" | "ws" | "core">;
+// One hash for every world in the file: each costs a deliberate slow hash.
+let hashed: Promise<string> | undefined;
 
-// The fixture's owner has no password: this replaces it with one who signs in for real, with a password and a TOTP.
+// The fixture's owner has no password: this gives it `owner`'s address and password, and an authenticator, so it signs in for real.
 async function enrolOwner(h: Signable) {
-  await h.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [h.ownerId]));
-  const user = await h.core.identity.signUp(h.ws, owner);
-  if (typeof user !== "string") throw new Error(user.why);
+  await h.db.owner.tx(async (tx) => {
+    await tx.query("update core.users set email = $2, name = $3 where id = $1", [h.ownerId, owner.email, owner.name]);
+    await tx.query(`insert into auth.account ("accountId", "providerId", "userId", password, "updatedAt") values ($1::text, 'credential', $1::uuid, $2, now())`, [h.ownerId, await (hashed ??= hashPassword(owner.password))]);
+  });
   const enrolled = await h.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const totp = () => createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
-  return { user, totp };
+  return { user: h.ownerId, totp };
+}
+
+async function signInWith(h: Signable, totp: () => Promise<string>): Promise<string> {
+  const r = await h.core.identity.signIn({ ...owner, totp: await totp() });
+  if ("kind" in r) throw new Error(r.why);
+  return r.cookie;
 }
 
 /** Signs the fixture's owner in for real on a mounted Board and returns the session cookie. */
