@@ -92,3 +92,19 @@ announce each one.
 [R:core.migration-order] covers names and order, and [R:core.migrations-forward] covers forward-only changes, expand then
 contract, and squashing. A dump is taken before any upgrade that packages a new migration (`schema`). A squash is the
 separate baseline lane's work, and it lands only in a stop release.
+
+## The update's downtime
+
+An update stops the running kernel, migrates, starts the new release held, and opens it. The board is dark from the stop to
+the new release's first `/ready`. To keep that short, the kernel's drain runs before the stop, while the board still serves
+(`draining`, after the pull):
+
+- The updater persists one deadline, the phase's start plus the kernel's `DRAIN_MS` (20 s). It asks the kernel to stop
+  starting work (`POST /v1/drain`), and polls `GET /v1/busy` until it reads 0 or the deadline passes. A resumed updater keeps
+  the deadline, asks again (the pause is idempotent) and always goes on to the stop. A rollback starts a fresh kernel, which
+  is not paused.
+- A kernel without the probe, or one whose answer is lost, never fails the update. A kernel that did not take the drain is
+  stopped at once, and its SIGTERM drain gets the whole grace, as before.
+- A kernel that took the drain spends only what is left of `DRAIN_MS` on SIGTERM.
+- Only the kernel's own work counts. The idle reboot also counts CI runner jobs, but an update does not stop those.
+- A fresh install has no kernel to drain, so it skips the phase.

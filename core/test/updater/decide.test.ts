@@ -9,11 +9,17 @@ const fail: StepResult = { ok: false, why: "boom" };
 const after = (s: UpdaterState, r: StepResult) => next(s, r).phase;
 
 describe("next: the state table", () => {
+  test("a running release drains after the pull, a fresh install does not, and the drain always goes on to the stop", () => {
+    expect(after(state("pulled"), ok)).toBe("draining");
+    expect(after(state("pulled", { from: null }), ok)).toBe("stopped");
+    expect(after(state("draining"), ok)).toBe("stopped");
+    expect(after(state("draining"), fail)).toBe("stopped");
+  });
 });
 
 describe("resumeAction: from the recorded phase only", () => {
   test("the resume table", () => {
-    for (const p of ["verified", "preflight", "pulled", "started", "prepared", "reopening", "rollback", "restored", "reverting"] as const) expect(resumeAction(state(p), 0)).toBe(p);
+    for (const p of ["verified", "preflight", "pulled", "draining", "started", "prepared", "reopening", "rollback", "restored", "reverting"] as const) expect(resumeAction(state(p), 0)).toBe(p);
     expect(resumeAction(state("good"), 19)).toBe("reopening");
     // Nothing migrated yet: the stop and the dump run again, forward.
     expect(resumeAction(state("stopped"), 19)).toBe("stopped");

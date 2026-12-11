@@ -16,7 +16,8 @@ when it has migrations, moves to the new release and records each phase.
 
 An update runs in its own systemd unit (`aidenhq-update-<time>`), so it carries on if the SSH session drops; the command
 follows its log and exits with its result (`--detach` returns at once). A second update queues behind a running one. The end
-of each run prints its phase timings.
+of each run prints its phase timings. `draining` (up to 20 s) lets the kernel finish its work in flight while the board still
+serves; `board dark` runs from `stopped` to the first `/ready`.
 
 A dev build ([design](../design/dev-deploy.md)) needs Docker's containerd image store and a host on a release with this
 command. Only an update forward along product main is taken. While a dev build runs, nothing automatic updates the server:

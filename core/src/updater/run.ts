@@ -2,6 +2,7 @@
 // it, and feeds the result to the reducer. The rollback rule: before `reopening` a failure goes back to the previous release;
 // from `reopening` on it only recovers forward. Callers hold the updater lock (withLock) around runUpgrade and resume.
 import { createHash } from "node:crypto";
+import { DRAIN_MS } from "../lifecycle/drain.ts";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, isDev, nightFiling, next, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
@@ -12,7 +13,12 @@ import { Busy, type StateStore, nodeFs, openEpisodes, withLock } from "./state.t
 /** What the updater does to the host. Each method throws on failure; the step's result carries the message. */
 export interface Host {
   pull(images: string[]): Promise<void>;
-  /** Stop `kernel` and `launcher` (SIGTERM, 30 s grace). */
+  /** The running kernel stops starting work (`POST /v1/drain`, idempotent; the board keeps serving), bounded by `timeoutMs`. Throws
+   * when the kernel did not take it. */
+  drain(timeoutMs: number): Promise<void>;
+  /** The running kernel's work in flight (`GET /v1/busy`), bounded by `timeoutMs`; undefined when it cannot be read. */
+  busy(timeoutMs: number): Promise<number | undefined>;
+  /** Stop `kernel` and `launcher` (SIGTERM, 30 s grace; a kernel drained first spends only what is left of its DRAIN_MS). */
   stop(): Promise<void>;
   /** Every database writer stops before a dump a rollback may restore: every service but Postgres and the app boxes, the running
    * apps recorded first (`resumeApps` starts them again); `all` stops every launcher box too, before a restore drops the database
@@ -82,6 +88,8 @@ export class Uncertain extends Error {}
 const NEEDS_DB = new Set<Phase>(["preflight", "dumped", "migrated", "started", "prepared", "reopening", "rollback", "restored", "reverting", "good"]);
 const DB_WAIT_MS = 120_000;
 const GATE_MS = 180_000;
+/** How often `draining` reads the kernel's work in flight. */
+const BUSY_POLL_MS = 500;
 
 export const archKey = (): "linux-amd64" | "linux-arm64" => (process.arch === "arm64" ? "linux-arm64" : "linux-amd64");
 const images = (m: CoreManifest) => Object.values(m.images);
@@ -149,7 +157,30 @@ async function settle(host: Host, store: StateStore, s: UpdaterState): Promise<s
   return hop;
 }
 
-async function step(host: Host, store: StateStore, s: UpdaterState): Promise<StepResult> {
+type Clock = { now: () => Date; sleep: (ms: number) => Promise<void> };
+
+// The kernel finishes its work in flight while the board still serves: it is paused, then the stop follows once nothing runs or
+// the phase's one deadline (its first start, persisted before this step, plus DRAIN_MS) has passed. A resume keeps that deadline
+// and asks again (the pause is idempotent). Nothing here fails the update: a kernel that did not take the pause is stopped at once
+// (its SIGTERM drain gets the whole grace, as before), and an unreadable count waits on to the deadline.
+async function drainKernel(host: Host, s: UpdaterState, clock: Clock): Promise<void> {
+  const started = Date.parse(s.phases?.draining ?? "");
+  const by = Number.isNaN(started) ? 0 : started + DRAIN_MS;
+  const left = () => by - clock.now().getTime();
+  try {
+    await host.drain(Math.max(1_000, Math.min(10_000, left())));
+  } catch (e) {
+    console.error(`updater: draining the kernel failed (${why(e)}); it is stopped now`);
+    return;
+  }
+  while (left() > 0) {
+    const busy = await host.busy(Math.max(1_000, Math.min(5_000, left()))).catch(() => undefined);
+    if (busy === 0) return;
+    await clock.sleep(Math.min(BUSY_POLL_MS, Math.max(0, left())));
+  }
+}
+
+async function step(host: Host, store: StateStore, s: UpdaterState, clock: Clock): Promise<StepResult> {
   // A database that does not answer yet (a boot, a restarting Postgres) is not this step failing: it waits, and if Postgres stays
   // down the phase is kept for the resume loop's next try.
   const dbDown = async () => NEEDS_DB.has(s.phase) && !(await host.dbReady(DB_WAIT_MS));
@@ -179,6 +210,9 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
           const pf = preflight({ ...(await host.disk()), missingImages: 0, dbBytes: await host.dbBytes(), dumpDue: true });
           return pf.ok ? { ok: true, dumpDue: true } : { ...pf, as: "preflight" };
         }
+        break;
+      case "draining":
+        await drainKernel(host, s, clock);
         break;
       // A dump a rollback may restore is taken with every writer stopped, and they stay stopped until the reopen decision.
       case "stopped":
@@ -292,7 +326,7 @@ async function tell(host: Host, store: StateStore, s: UpdaterState) {
   return Promise.resolve();
 }
 
-async function drive(host: Host, store: StateStore, from: UpdaterState, now: () => Date): Promise<UpdaterState> {
+async function drive(host: Host, store: StateStore, from: UpdaterState, now: () => Date, sleep: (ms: number) => Promise<void> = Bun.sleep): Promise<UpdaterState> {
   let s = from;
   for (;;) {
     const at = now().toISOString();
@@ -304,7 +338,7 @@ async function drive(host: Host, store: StateStore, from: UpdaterState, now: () 
       await tell(host, store, s);
       return s;
     }
-    const r = await step(host, store, s);
+    const r = await step(host, store, s, { now, sleep });
     // A finish that could not record its alert is left unsettled for the next start, never retried in a loop.
     if (s.phase === "good" && !r.ok) throw new Error(`finishing ${s.to.release} failed: ${r.why}`);
     s = next(s, r);
@@ -331,7 +365,7 @@ export async function withSettled<T>(dir: string, store: StateStore, fn: () => P
   });
 }
 
-export type RunOpts = { origin: UpdaterState["origin"]; manifestSha256: string; force?: boolean; nightly?: boolean; now?: () => Date };
+export type RunOpts = { origin: UpdaterState["origin"]; manifestSha256: string; force?: boolean; nightly?: boolean; now?: () => Date; sleep?: (ms: number) => Promise<void> };
 
 /** Starts an upgrade to a verified release and runs it to a settled state. */
 export async function runUpgrade(host: Host, store: StateStore, target: CoreManifest, o: RunOpts): Promise<UpdaterState> {
@@ -359,19 +393,19 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   // backoff.
   const nightly = o.origin === "kernel" ? o.nightly !== false : false;
   const start: UpdaterState = { phase: "verified", to: target, from, origin: o.origin, manifestSha256: o.manifestSha256, attempt: now().toISOString(), force, nightly, dumpDue: false, dumped: false, replaced: false, why: null, at: "", phases: {} };
-  return drive(host, store, start, now);
+  return drive(host, store, start, now, o.sleep);
 }
 
 /** The installer's repair of a failed_hard run: the step that failed runs again (the restore only if the restore itself
  * failed; once the previous release has started, it is only started again). */
-export async function repair(host: Host, store: StateStore, now: () => Date = () => new Date()): Promise<UpdaterState | null> {
+export async function repair(host: Host, store: StateStore, now: () => Date = () => new Date(), sleep?: (ms: number) => Promise<void>): Promise<UpdaterState | null> {
   const s = await store.read();
   if (s?.phase !== "failed_hard") return s;
-  return drive(host, store, { ...s, phase: s.last }, now);
+  return drive(host, store, { ...s, phase: s.last }, now, sleep);
 }
 
 /** At updater start (a reboot, a kill, the restart after a self-update): carry an unfinished run on from its recorded phase. */
-export async function resume(host: Host, store: StateStore, now: () => Date = () => new Date()): Promise<UpdaterState | null> {
+export async function resume(host: Host, store: StateStore, now: () => Date = () => new Date(), sleep?: (ms: number) => Promise<void>): Promise<UpdaterState | null> {
   const s = await store.read();
   if (!s) return s;
   // A failure's alert may not have been recorded before the kill: its id makes telling again a no-op, and its retry record
@@ -387,7 +421,7 @@ export async function resume(host: Host, store: StateStore, now: () => Date = ()
   // An unsettled `good` had reopened: `reopening` starts its services again first (an older state has no phase times: its last
   // write stands for the reopen).
   const phases = s.phase === "good" ? { ...s.phases, good: s.phases?.good ?? s.at } : s.phases;
-  return drive(host, store, { ...s, phase: p, ...(phases ? { phases } : {}) }, now);
+  return drive(host, store, { ...s, phase: p, ...(phases ? { phases } : {}) }, now, sleep);
 }
 
 /** An executable written whole and fsynced, so a power loss never leaves a half binary behind a later rename. */

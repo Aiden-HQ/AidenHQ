@@ -133,6 +133,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return r.ok ? { ok: true } : { ok: false, hop: r.hop };
     },
     selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir }),
+    // The update's drain reads the kernel's work only: a CI runner's job (the idle reboot counts those) outlives the update.
+    drain: (timeoutMs) => kernelDrain(timeoutMs),
+    busy: (timeoutMs) => kernelBusy(timeoutMs),
     // The dump remembers which release it is the database of: `restore-dump` records that release, never a guess.
     // Its roles file too (`roles`), so a dump restored on another server comes with the roles it was made with.
     // And the master key's fingerprint (`key`), so a restore refuses another install's key before it changes anything.
@@ -309,7 +312,16 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   };
 
   const probeKey = () => envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
-  const kernelCall = (path: string, method: "GET" | "POST") => fetch(`http://127.0.0.1:3121${path}`, { method, redirect: "manual", signal: AbortSignal.timeout(10_000), headers: probeKey() ? { "x-aidenhq-probe": probeKey() ?? "" } : {} });
+  const kernelCall = (path: string, method: "GET" | "POST", timeoutMs = 10_000) => fetch(`http://127.0.0.1:3121${path}`, { method, redirect: "manual", signal: AbortSignal.timeout(timeoutMs), headers: probeKey() ? { "x-aidenhq-probe": probeKey() ?? "" } : {} });
+  // The kernel's own probes, shared by the update's `draining` and the idle reboot.
+  const kernelDrain = async (timeoutMs?: number) => {
+    const r = await kernelCall("/v1/drain", "POST", timeoutMs);
+    if (r.status !== 200) throw new Error(`the kernel answered ${r.status}`);
+  };
+  const kernelBusy = async (timeoutMs?: number) => {
+    const r = await kernelCall("/v1/busy", "GET", timeoutMs).catch(() => undefined);
+    return r?.status === 200 ? z.object({ busy: z.number() }).parse(await r.json()).busy : undefined;
+  };
   const bootId = (): string => {
     try {
       return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
@@ -368,9 +380,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     // The kernel's running work, and the self-hosted CI runners holding a job (the launcher's own test: only a job starts Runner.Worker;
     // a runner Docker cannot read counts as busy). The kernel unreadable is unknown, never idle.
     busy: async () => {
-      const r = await kernelCall("/v1/busy", "GET").catch(() => undefined);
-      if (r?.status !== 200) return undefined;
-      const work = z.object({ busy: z.number() }).parse(await r.json()).busy;
+      const work = await kernelBusy();
+      if (work === undefined) return undefined;
       const ps = await exec(["docker", "ps", "--filter", "label=aidenhq.kind=runner", "--format", "{{.ID}}"], { timeoutMs: 15_000 });
       if (ps.code !== 0) return undefined;
       let jobs = 0;
@@ -412,10 +423,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
     // Held for the minutes the queued shutdown takes to arrive: an update never starts under it.
     hold: () => Bun.sleep(5 * 60_000),
-    drain: async () => {
-      const r = await kernelCall("/v1/drain", "POST");
-      if (r.status !== 200) throw new Error(`the kernel answered ${r.status}`);
-    },
+    drain: () => kernelDrain(),
     // An update or an apply holds the lock for its whole run: the reboot never starts under one, and nothing starts under it.
     locked: async (fn) => {
       try {

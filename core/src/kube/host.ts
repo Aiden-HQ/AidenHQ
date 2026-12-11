@@ -257,6 +257,11 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     return Number(rows[0]?.n ?? 0);
   };
 
+  const probe = async (path: string, method: "GET" | "POST", timeoutMs: number) => {
+    const key = b64((await k.get("secrets", KERNEL_ENV_SECRET))?.data?.AIDENHQ_PROBE_KEY ?? "");
+    return fetch(new URL(path, kernel), { method, signal: AbortSignal.timeout(timeoutMs), headers: key ? { "x-aidenhq-probe": key } : {} });
+  };
+
   const host: KubeHost = {
     platform: true,
     render,
@@ -277,6 +282,15 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
         await k.delete("pods", pod, { graceSeconds: 0 });
         if (missing) throw new Error(`pulling ${rewriteImage(ref, o.registry)} failed (${missing})`);
       }
+    },
+    // The kernel's probes, as on a server (`updater/wire.ts`): the probe key is in the kernel's env Secret.
+    async drain(timeoutMs) {
+      const r = await probe("/v1/drain", "POST", timeoutMs);
+      if (r.status !== 200) throw new Error(`the kernel answered ${r.status}`);
+    },
+    async busy(timeoutMs) {
+      const r = await probe("/v1/busy", "GET", timeoutMs).catch(() => undefined);
+      return r?.status === 200 ? z.object({ busy: z.number() }).parse(await r.json()).busy : undefined;
     },
     async stop() {
       await scale("kernel", 0);
