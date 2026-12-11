@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { pacedUntil } from "@aidenhq/core-sdk/adapter";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
 import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, type Refusal, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { admit, boxHolds, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
@@ -130,6 +131,10 @@ export type Filed = z.infer<typeof Filed>;
 const AskRecord = z.object({ requester: z.unknown(), expiresAt: z.string() });
 const EXPIRED = { expired: true };
 const Expired = z.object({ expired: z.literal(true) }).strict();
+/** A pacer refusal this near is a wait, not a lost send: the account may act again within half a minute. */
+const PACED_WAIT_MS = 30_000;
+/** Re-send this much after the pacer's instant, so the adapter's own clock has surely passed it. */
+const PACED_MARGIN_MS = 500;
 const SNAPSHOT = `select n.sender, n.authority, n.body, wi.to_rev from core.work_items wi
   join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev`;
 
@@ -498,6 +503,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       let sent = to.first ? await send(name, to.first) : undefined;
       let last = name;
       if (!sent || sent.kind === "failed" || (sent.kind === "refused" && sent.code === "not_connected")) sent = await send((last = to.first ? `${name}:owner` : name), to);
+      let target = to;
       // The vendor turned the reply away because its target went (deleted while the reply was on its way): the claim now answers
       // through the summoner's line that stands, once.
       // Compared with the message the failed write named (a replay may already read the new target), and journaled, so a replay
@@ -512,7 +518,15 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
             }),
           ),
         );
-        if (moved) sent = await send(`${name}:retarget`, moved, moved);
+        if (moved) sent = await send(`${name}:retarget`, moved, (target = moved));
+      }
+      // The account's per-chat pacer names when the same words may go again: when that is near, wait it out and re-send under
+      // its own key (the refused write stays failed under its own). The hourly cap, or a far instant, keeps today's alert.
+      for (let retry = 1; retry <= 2 && sent.kind === "failed"; retry++) {
+        const until = pacedUntil(sent.error);
+        if (!until || until.getTime() - deps.now().getTime() > PACED_WAIT_MS) break;
+        await a.sleepUntil(`${name}:pace:wait:${retry}`, new Date(until.getTime() + PACED_MARGIN_MS));
+        sent = await send(`${name}:pace${retry === 1 ? "" : `:${retry}`}`, target, target);
       }
       // The answer went into the conversation, may have (its delivery is unknown), or is held by a self-task for the owner's word: the
       // finish step then sends no notice of the same words. A refused or failed write left the conversation unanswered, so the channel

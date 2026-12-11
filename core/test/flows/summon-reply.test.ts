@@ -98,6 +98,7 @@ async function setup(o: Opts = {}) {
 
 const signed = (text: string) => `${text}\n\nSent by Ada from [AidenHQ](https://aidenhq.ai)`;
 const replyOf = (rows: Record<string, unknown>[]) => z.object({ conversation: z.string(), message: z.string(), text: z.string(), account: z.string().optional() }).parse(rows[0]?.["args"]);
+const pacerRefused = (at: number, cap = "one action per chat every 10 s") => `Send cap reached (${cap}): try again after ${new Date(at).toISOString()}.`;
 
 test("Telegram: the owner's `cc Ada` in their own chat is answered there, from their account and signed, as a reply to it", async () => {
   const s = await setup();
@@ -597,6 +598,61 @@ test("a reply the conversation turns away is noted on the task and the owner is 
   const told = await s.lw.q("select body from events.log where kind = 'notice.owner' and source_id = $1", [`summon-reply:${task}`]);
   expect(told).toHaveLength(1);
   expect(String(z.object({ text: z.string() }).parse(told[0]?.["body"]).text)).toContain("The reply was not posted in the conversation: Telegram refused: Not Found.");
+});
+
+test("a per-chat pacer refusal is waited out and the reply posts, with no alert", async () => {
+  let refused = false;
+  const s = await setup({ fails: (tool) => {
+    if (tool !== "telegram_summon_reply" || refused) return undefined;
+    refused = true;
+    return pacerRefused(Date.now() + 150);
+  } });
+  s.lw.replyAs(s.ada, { events: answer("Here it is.") });
+  await s.post({ connection: "telegram_account", id: "-1001:91", resource: "-1001", text: "cc Ada send it", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  const rows = await s.writes("telegram_summon_reply");
+  expect(rows.map((r) => r["state"])).toEqual(["failed", "delivered"]);
+  expect(replyOf(rows.slice(1)).text).toBe(signed("Here it is."));
+  expect(await s.lw.q("select 1 from events.log where kind = 'notice.owner' and source_id = $1", [`summon-reply:${task}`])).toEqual([]);
+  expect((await s.lw.comments(task)).some((c) => c.body.startsWith("The reply was not posted"))).toBe(false);
+});
+
+test("a paced retry that fails again is noted on the task and the owner is told", async () => {
+  let refused = false;
+  const s = await setup({ fails: (tool) => {
+    if (tool !== "telegram_summon_reply") return undefined;
+    if (refused) return "Telegram refused: Not Found";
+    refused = true;
+    return pacerRefused(Date.now() + 150);
+  } });
+  s.lw.replyAs(s.ada, { events: answer("Here it is.") });
+  await s.post({ connection: "telegram_account", id: "-1001:92", resource: "-1001", text: "cc Ada send it", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  expect((await s.writes("telegram_summon_reply")).map((r) => r["state"])).toEqual(["failed", "failed"]);
+  expect((await s.lw.comments(task)).some((c) => c.body === "The reply was not posted in the conversation: Telegram refused: Not Found.")).toBe(true);
+  const told = await s.lw.q("select body from events.log where kind = 'notice.owner' and source_id = $1", [`summon-reply:${task}`]);
+  expect(told).toHaveLength(1);
+  expect(String(z.object({ text: z.string() }).parse(told[0]?.["body"]).text)).toContain("The reply was not posted in the conversation: Telegram refused: Not Found.");
+});
+
+test("the hourly cap's refusal alerts at once instead of waiting", async () => {
+  let sends = 0;
+  const s = await setup({ fails: (tool) => {
+    if (tool !== "telegram_summon_reply") return undefined;
+    sends++;
+    return pacerRefused(Date.now() + 5_000, "30 an hour");
+  } });
+  s.lw.replyAs(s.ada, { events: answer("Here it is.") });
+  await s.post({ connection: "telegram_account", id: "-1001:93", resource: "-1001", text: "cc Ada send it", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  expect(sends).toBe(1);
+  expect((await s.writes("telegram_summon_reply")).map((r) => r["state"])).toEqual(["failed"]);
+  const told = await s.lw.q("select body from events.log where kind = 'notice.owner' and source_id = $1", [`summon-reply:${task}`]);
+  expect(told).toHaveLength(1);
+  expect(String(z.object({ text: z.string() }).parse(told[0]?.["body"]).text)).toContain("Send cap reached (30 an hour)");
 });
 
 test("Slack: a deletion that names no thread still moves the reply to the summoner's line that stands in that thread", async () => {
