@@ -16,6 +16,12 @@ export const isRefused = (err: unknown): err is Refused => err instanceof Error 
 /** A plain JSON object (not null, not an array). */
 export const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** The key and name of the agent this call runs as (the kernel's, never an argument), or undefined when no agent's own call is asking. */
+export async function callingAgent(ctx: Pick<HostApi, "host">): Promise<{ key: string; name: string } | undefined> {
+  const who = await ctx.host("agent.key", {}).catch(() => undefined);
+  return isMap(who) && typeof who.key === "string" && typeof who.name === "string" ? { key: who.key, name: who.name } : undefined;
+}
+
 /** A GitHub repository as `owner/name`. */
 export const REPO_NAME = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 

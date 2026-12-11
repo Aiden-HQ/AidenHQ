@@ -91,7 +91,7 @@ test("a batch settles in code: rows written once, effects bound to positions and
   // Each item to judge is due now, unclaimed.
   expect(await sql(h, "select id from intake.items where state = 'queued' and next_at <= now() and claim is null order by id")).toEqual([{ id: "google_workspace:owner@example.com:m1" }, { id: "google_workspace:owner@example.com:m2" }, { id: "slack:C1:1765000000.000100" }]);
   // The label routes to the owner under the route's own filing key, from the event that labelled it.
-  expect(await ops(h, "route:gmail:label:t9")).toEqual([expect.objectContaining({ op: "create", key: routeKey("gmail:label:t9"), position: lab, owner: true, labels: ["todo", "email"], markers: ["source:gmail:t9"], evidence: { origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", message: "a:t9:label:5", at: T0 }, conv: "gmail:t9", account: "owner@example.com" } })]);
+  expect(await ops(h, "route:gmail:label:t9")).toEqual([expect.objectContaining({ op: "create", key: routeKey("gmail:label:t9"), position: lab, owner: true, labels: ["todo", "email"], markers: ["source:gmail:t9"], evidence: { origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", thread: "t9", message: "a:t9:label:5", at: T0 }, conv: "gmail:t9", account: "owner@example.com" } })]);
   // The same item delivered again at a later position is not settled again.
   expect(await batch(h, [{ ...events[0], position: String(pos++) }])).toEqual([]);
 }, 60_000);

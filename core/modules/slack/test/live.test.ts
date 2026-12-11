@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { netPolicy } from "../../../src/modhost/index.ts";
 import { accountsSynced, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
-import { bot, envFor, forgetBot, pushFor, type Host } from "../src/live.ts";
+import { forgetAll } from "../src/cache.ts";
+import { bot, envFor, pushFor, type Host } from "../src/live.ts";
 
 // The worker's own host calls, against a scripted host: the bot is optional, and the owner's command DM is learned when
 // they pair, never opened from a read.
-afterEach(forgetBot);
+afterEach(forgetAll);
 
 const Manifest = z.object({
   settings: z.record(z.string(), z.object({ default: z.unknown(), values: z.array(z.string()).optional(), doc: z.string().optional() })),
@@ -40,14 +41,14 @@ function host(o: { fetch?: Host["http"]["fetch"]; paired?: boolean } = {}) {
 test("no bot installed is no bot; a real API failure is still a failure", async () => {
   const unset = host({ fetch: async () => Promise.reject(new Error("secret slack_live_bot_token is not set")) });
   expect(await bot(unset.ctx)).toBeUndefined();
-  forgetBot();
+  forgetAll();
   expect(await bot(host({ fetch: async () => reply({ ok: false, error: "invalid_auth" }) }).ctx)).toBeUndefined();
-  forgetBot();
+  forgetAll();
   // Slack's own trouble says nothing of the installation: it is not "no bot" (which would call every payload foreign).
   await expect(bot(host({ fetch: async () => reply({ ok: false, error: "internal_error" }) }).ctx)).rejects.toThrow("internal_error");
-  forgetBot();
+  forgetAll();
   await expect(bot(host({ fetch: async () => Promise.reject(new Error("network down")) }).ctx)).rejects.toThrow("network down");
-  forgetBot();
+  forgetAll();
   expect(await bot(host().ctx)).toBe("T1");
 });
 

@@ -1,14 +1,17 @@
 import { Envelope, z, type HostApi } from "@aidenhq/core-sdk";
 import { conversationKind, isObj, retryAfterMs, str, type Obj } from "./map.ts";
+import { forgetAll, recall, remember } from "./cache.ts";
 import { APP_ENTRY } from "./map.ts";
-import { channelSizeOf, decl, dmOf, fetchScope, groupOf, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
+import { channelSizeOf, conversationOf, decl, fetchScope, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
 
 // What the Slack calls use of the host.
 export type Host = { http: Pick<HostApi["http"], "fetch">; db: Pick<HostApi["db"], "query">; host: HostApi["host"] };
 
 const API = "https://slack.com/api/";
-export const BOT_VAULT_NAME = "slack_live_bot_token";
+const BOT_VAULT_NAME = "slack_live_bot_token";
+export const APP_VAULT_NAME = "slack_live_app_token";
 const HOME_TTL_MS = 10 * 60_000;
+const IDENTITY_TTL_MS = 60 * 60_000;
 // How long a Socket Mode holder stays the holder without a beat (its listen renews it every half minute).
 export const HOLD_SECONDS = 90;
 const NO_BOT = /^(invalid_auth|not_authed|account_inactive|token_revoked|token_expired|no_permission)$/;
@@ -32,13 +35,9 @@ async function call(ctx: Host, method: string, params: Record<string, string>, a
   return json;
 }
 
-// Forgets the bot workspace the module remembers (a test starts without it).
-export const forgetBot = (): void => {
-  homeCache = undefined;
-};
-let homeCache: { bot: { team: string; user: string } | undefined; expires: number } | undefined;
 const botOf = async (ctx: Host): Promise<{ team: string; user: string } | undefined> => {
-  if (homeCache && homeCache.expires > Date.now()) return homeCache.bot;
+  const known = recall<{ team: string; user: string }>("home");
+  if (known) return known;
   let found: { team: string; user: string } | undefined;
   try {
     const me = await call(ctx, "auth.test", {}, { secret: BOT_VAULT_NAME });
@@ -53,15 +52,13 @@ const botOf = async (ctx: Host): Promise<{ team: string; user: string } | undefi
     if (!unset && !(err instanceof SlackError && NO_BOT.test(err.code))) throw err;
   }
   // Only a present bot is remembered: the owner may install it at any moment, and the next delivery must see it.
-  if (found) homeCache = { bot: found, expires: Date.now() + HOME_TTL_MS };
+  if (found) remember("home", found, Date.now() + HOME_TTL_MS);
   return found;
 };
 export const bot = async (ctx: Host): Promise<string | undefined> => (await botOf(ctx))?.team;
 // The instance bot's workspace and user, and one Web API call with its token.
 export const botIdentity = botOf;
 export const botCall = (ctx: Host, method: string, params: Record<string, string> = {}): Promise<Obj> => call(ctx, method, params, { secret: BOT_VAULT_NAME });
-
-const identities = new Map<string, { team: string; domain: string; user: string }>();
 
 // The address Slack serves this sign-in's workspace under, as `auth.test` reports it: `acme.slack.com` for a workspace,
 // `acme.enterprise.slack.com` for an Enterprise Grid organization, or whatever host Slack gives.
@@ -90,7 +87,7 @@ export function envFor(ctx: Host, account: string): Env {
     },
     read: (name, params) => readOf(ctx, name, params),
     async identity(refresh = false) {
-      const known = identities.get(account);
+      const known = recall<{ team: string; domain: string; user: string }>(`identity:${account}`);
       if (known && !refresh) return known;
       const me = await call(ctx, "auth.test", {}, { credential: true });
       const host = workspaceHost(str(me.url));
@@ -100,7 +97,7 @@ export function envFor(ctx: Host, account: string): Env {
       // The webhook maps a verified team back to the account that signed in to it. Every reconcile of a connected account
       // learns it again, so the newest mapping of a team belongs to an account that is still connected.
       await ctx.db.query("insert into mod_slack.teams (account, team, user_id) values ($1, $2, $3) on conflict (account) do update set team = excluded.team, user_id = excluded.user_id, learned_at = now()", [account, team, id.user || null]);
-      identities.set(account, id);
+      remember(`identity:${account}`, id, Date.now() + IDENTITY_TTL_MS);
       // The board opens this workspace's links in the Slack app, which names a workspace by its id, not its address: an
       // organization-wide install's address belongs to the organization (E-id), a workspace's to its team.
       const linkId = me.is_enterprise_install === true ? (str(me.enterprise_id) ?? team) : team;
@@ -203,5 +200,5 @@ export async function learnDm(ctx: HostApi, account: string, payload: unknown): 
   const ask = (reader: string, method: string, params: Record<string, string>) => (reader === "user" ? env.api(method, params) : reader === "bot" ? env.botApi(method, params) : env.entryApi(reader, method, params));
   const paired = await pairedOwner(ctx);
   const now = Date.now();
-  await (type === "im" ? dmOf(ask, paired, channel, now) : type === "mpim" ? groupOf(ask, paired, channel, now) : channelSizeOf(ask, paired, channel, now));
+  await (type === "im" || type === "mpim" ? conversationOf(type, ask, paired, channel, now) : channelSizeOf(ask, paired, channel, now));
 }

@@ -1,17 +1,14 @@
 // Slack's payloads as rows and events (nothing here touches a store or a socket).
-import { capText, GROUP_GATE, type Addressing, type Json, type Row, type SourceEvent } from "@aidenhq/core-sdk";
+import { capText, GROUP_GATE, retryAfterMs as retryAfterOf, type Addressing, type Json, type Row, type SourceEvent } from "@aidenhq/core-sdk";
 
 export type Obj = Record<string, unknown>;
 export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 export const str = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
-/** How long Slack asked a 429 caller to wait (its `Retry-After` is seconds, any header case); 30 s when it says nothing usable. */
-export const retryAfterMs = (headers: Record<string, string>): number => {
-  const sent = Object.entries(headers).find(([k]) => k.toLowerCase() === "retry-after")?.[1];
-  return (Number(sent) || 30) * 1000;
-};
+/** How long Slack asked a 429 caller to wait; 30 s when it says nothing usable. */
+export const retryAfterMs = (headers: Record<string, string>): number => retryAfterOf(headers) || 30_000;
 export const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 export const objs = (v: unknown): Obj[] => list(v).filter(isObj);
-const asJson = (v: unknown): Json | undefined => {
+export const jsonOf = (v: unknown): Json | undefined => {
   try {
     return JSON.parse(JSON.stringify(v)) ?? undefined;
   } catch {
@@ -63,15 +60,14 @@ function messageRow(team: Team, channel: string, m: Obj, type: string | undefine
   };
 }
 
-const tombstoneRow = (team: Team, channel: string, ts: string, type?: string): Row => ({ team_id: team.team, channel_id: channel, ts, ...(type ? { channel_type: type } : {}), text: null, text_truncated: false, deleted: true, permalink: permalink(channel, ts, team.domain) });
-export const tombstone = tombstoneRow;
+export const tombstone = (team: Team, channel: string, ts: string, type?: string): Row => ({ team_id: team.team, channel_id: channel, ts, ...(type ? { channel_type: type } : {}), text: null, text_truncated: false, deleted: true, permalink: permalink(channel, ts, team.domain) });
 
 export type Write = { row: Row; tombstone: boolean };
 
 // A Slack message object as its write: a message row, or a tombstone for a deleted thread parent. A pairing code in the DM with the
 // instance's own bot (`direct`) keeps its metadata and loses its text.
 export function messageWrite(team: Team, channel: string, m: Obj, type: string | undefined, direct: boolean): Write {
-  if (m.subtype === "tombstone") return { row: tombstoneRow(team, channel, String(m.ts), type), tombstone: true };
+  if (m.subtype === "tombstone") return { row: tombstone(team, channel, String(m.ts), type), tombstone: true };
   if (direct && carriesCode(m)) return { row: { ...messageRow(team, channel, { ...m, text: "" }, type), text: null }, tombstone: false };
   return { row: messageRow(team, channel, m, type), tombstone: false };
 }
@@ -84,7 +80,7 @@ export function eventWrite(body: unknown, team: Team, direct: boolean): Write | 
   const type = channelType(ev.channel_type);
   if (ev.subtype === "message_deleted") {
     const ts = str(ev.deleted_ts);
-    return ts ? { row: tombstoneRow(team, channel, ts, type), tombstone: true } : null;
+    return ts ? { row: tombstone(team, channel, ts, type), tombstone: true } : null;
   }
   // An edit's new text lives under `message`; the DM-ness is the outer event's.
   const m = ev.subtype === "message_changed" ? (isObj(ev.message) ? ev.message : undefined) : ev;
@@ -259,4 +255,3 @@ export function messageEvent(m: Obj, channel: string, type: string | undefined, 
   return { needed: mapped.needed, event: { ...e, url: permalink(channel, String(m.ts), o.team.domain), ...(Object.keys(data).length ? { data } : {}) } };
 }
 
-export const jsonOf = asJson;
