@@ -14,13 +14,25 @@ import { cover, failRun, markDue, recordReview, type Tx } from "./state.ts";
 import { CATALOG } from "./catalog.ts";
 import { pendingFiles, setupCall } from "./setup.ts";
 import { absorbDeepsec, deepsecInput } from "./deepsec.ts";
-import { hasRoom, NoRoom } from "./room.ts";
+import { hasRoom, NoRoom, readWithin } from "./room.ts";
 
 const CHECK = "code-review";
 // A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
 const STRANDED = "15 minutes";
 
 type RunRow = { id: string; created_at: string; repo: string; number: number; head: string; kind: string; engine: string; model: string; effort: string; mandatory: boolean; why: string | null; base_sha: string | null; base_ref: string; intent: string; focus: string };
+
+/**
+ * One piece of a queued run's spec: a piece an earlier pass read is kept for the continuation, so a slow read is never
+ * repeated from the beginning.
+ */
+async function specPiece<T>(ctx: HostApi, run: string, piece: string, read: () => Promise<T>): Promise<T> {
+  const hit = (await ctx.db.query("select value from spec_cache where run = $1 and piece = $2 and at > now() - interval '15 minutes'", [run, piece])).rows[0];
+  if (hit) return hit.value as T; // as: the run's own jsonb piece, written by this function
+  const value = await read();
+  await ctx.db.query("insert into spec_cache (run, piece, value) values ($1, $2, $3::jsonb) on conflict (run, piece) do update set value = excluded.value, at = now()", [run, piece, JSON.stringify(value)]);
+  return value;
+}
 
 /** The check's spec (every declared field, each a string of its kind): a PR's change against its base, or a whole tree for an audit. */
 async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, string>> {
@@ -31,21 +43,18 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
   // commit's first parent), whose merge base with the head is what the PR changed.
   const base = tree ? r.head : r.base_ref && r.base_ref.length < 200 ? r.base_ref : r.base_sha;
   if (!base) throw new Error("the pull request's base is not known yet: its next event records it");
-  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading its settings");
-  const entry = entryOf(await loadConfig(ctx), r.repo);
+  const entry = entryOf(await specPiece(ctx, r.id, "config", () => readWithin(ctx, "reading its settings", () => loadConfig(ctx))), r.repo);
   const target = tree && r.why?.startsWith("audit:") ? r.why.slice("audit:".length) : "";
   const lens = LENSES.find((l) => l === target) ?? "";
   // deepsec's own spend cap (its catalog option's) and, while a setup PR it opened waits for its merge, that branch's small files.
   const cap = r.engine === "deepsec" ? CATALOG.find((o) => o.id === target)?.run.max_cost_usd : undefined;
-  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading a setup PR");
-  const setup = r.engine === "deepsec" ? await pendingFiles(ctx, r.repo) : "{}";
-  const previous = tree ? "" : await previousInput(tx, ctx, r);
+  const setup = r.engine === "deepsec" ? await specPiece(ctx, r.id, "setup", () => pendingFiles(ctx, r.repo)) : "{}";
+  const previous = tree ? "" : await specPiece(ctx, r.id, "previous", () => previousInput(tx, ctx, r));
   const since = tree || r.kind === "oneoff" ? undefined : await baseline(tx, r);
-  if (r.engine === "deepsec" && !hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading deepsec's records");
   return {
     base, run: r.id, incremental_from: since?.head ?? base, since: since?.head ?? "", since_base: since?.base ?? "", pr: tree ? "" : String(r.number), target: tree ? "tree" : "pr", option: lens ? "" : target, lens,
     combo: JSON.stringify({ engine: r.engine, model: r.model, effort: r.effort, ignore: entry?.ignore ?? [], max_nits: entry?.max_nits ?? 5, mandatory: r.mandatory, ...(cap ? { max_cost_usd: cap } : {}) }), setup_files: setup,
-    deepsec_data: r.engine === "deepsec" ? await deepsecInput(ctx, tx, r.repo) : "",
+    deepsec_data: r.engine === "deepsec" ? await specPiece(ctx, r.id, "deepsec", () => deepsecInput(ctx, tx, r.repo)) : "",
     focus: tree ? "" : r.focus.slice(0, 300), intent: tree ? "" : r.intent.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 2000), threads: "", area: "{}", area_map: "{}", unseen: "{}", previous,
   };
 }
@@ -107,7 +116,7 @@ async function previousInput(tx: Tx, ctx: HostApi, r: RunRow): Promise<string> {
   }
   const content = JSON.stringify({ findings: kept, cut: order.length - kept.length });
   if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room handing over the earlier findings");
-  const up = await ctx.host("checks.input", { content });
+  const up = await readWithin(ctx, "handing over the earlier findings", () => ctx.host("checks.input", { content }));
   const sha = isMap(up) ? up.sha256 : undefined;
   if (typeof sha !== "string" || sha !== createHash("sha256").update(content, "utf8").digest("hex")) throw new Error("the earlier findings could not be handed to the review");
   return sha;
@@ -189,7 +198,7 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
         await unclaim(r);
         break;
       }
-      const started = await ctx.host("checks.run", { check: CHECK, repo: r.repo, sha: r.head, spec, key: `${r.id}:${r.created_at}` });
+      const started = await readWithin(ctx, "laying its check", () => ctx.host("checks.run", { check: CHECK, repo: r.repo, sha: r.head, spec, key: `${r.id}:${r.created_at}` }));
       if (!isMap(started) || typeof started.id !== "string" || typeof started.hash !== "string") throw new Error("the kernel did not start the check");
       check = { id: started.id, hash: started.hash };
       // The link names the attempt it claimed: a run skipped or re-queued while its box was being laid is not this one's any more.
@@ -204,6 +213,7 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
         await ctx.host("checks.stop", { id: check.id });
         continue;
       }
+      await ctx.db.query("delete from spec_cache where run = $1", [r.id]);
     } catch (e) {
       // The room ran out inside the spec: nothing was laid, so the claim goes back to the queue for the continuation pass.
       if (e instanceof NoRoom) {
@@ -248,8 +258,18 @@ export async function settleFinished(ctx: HostApi, room: () => boolean): Promise
 
 /** One finished check: the run's verified result is recorded (or the run fails with why); a deepsec audit's setup files are filed. */
 async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }): Promise<boolean> {
+  try {
+    return await settleRun(ctx, run);
+  } catch (e) {
+    // No room: the check stays in `finished` for the continuation pass to settle, never failed for it.
+    if (e instanceof NoRoom) return false;
+    throw e;
+  }
+}
+
+async function settleRun(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }): Promise<boolean> {
   if (!hasRoom(ctx)) return false;
-  const view = await ctx.host("checks.result", { id: run.check });
+  const view = await readWithin(ctx, "reading a review check's result", () => ctx.host("checks.result", { id: run.check }));
   const receipt = isMap(view) ? view.receipt : undefined;
   const result = isMap(view) && isMap(view.result) && typeof view.result.result === "string" ? view.result.result : undefined;
   // Only a run still waiting on its check fails: one the other path settled stays.
@@ -270,7 +290,7 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   }
   const binding = { repo: run.repo, head: run.head, run: CHECK, hash: run.hash, result: createHash("sha256").update(result).digest("hex") };
   if (!hasRoom(ctx)) return false;
-  const v = await ctx.host("checks.verify", { receipt, binding, id: run.check });
+  const v = await readWithin(ctx, "verifying a review's receipt", () => ctx.host("checks.verify", { receipt, binding, id: run.check }));
   if (!isMap(v) || v.ok !== true) return fail(`the review's receipt is refused: ${isMap(v) ? text(v.why) : "no answer"}`);
   let review: unknown;
   try {
@@ -354,6 +374,7 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
         marks.set(key, await markers(ctx, run).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))));
       }
       const got = marks.get(key);
+      if (got instanceof NoRoom) break;
       if (got instanceof Error) {
         // The post may have landed even though its markers cannot be read now: settle nothing, so a later read can still
         // confirm it posted (and its findings gate) or show it never landed.
@@ -435,9 +456,11 @@ export async function resolveThreads(ctx: HostApi, position: string, room: () =>
     const at = { repo: text(p.repo), number: Number(p.number) };
     let roots: { finding: string; comment: number }[];
     try {
-      const got = await readTool(ctx, "github", "pr_review_runs", at);
+      const got = await readWithin(ctx, "reading a PR's review threads", () => readTool(ctx, "github", "pr_review_runs", at));
       roots = (isMap(got) && Array.isArray(got.comments) ? got.comments.filter(isMap) : []).flatMap((c) => (typeof c.comment === "number" ? [{ finding: text(c.finding), comment: c.comment }] : []));
     } catch (err) {
+      // No room: the thread stays due, for the continuation pass to resolve.
+      if (err instanceof NoRoom) break;
       console.warn(`code-review: the threads of ${at.repo}#${at.number} could not be read, tried again in 5 minutes: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`);
       await ctx.db.query("update thread_due set ready_at = now() + interval '5 minutes' where repo = $1 and number = $2", [at.repo, at.number]);
       continue;
@@ -485,7 +508,7 @@ export async function resolveThreads(ctx: HostApi, position: string, room: () =>
 
 /** The review and line-comment markers this install posted on the PR (github's `pr_review_runs`): reviews as `run@commit`, line comments as their call refs. */
 async function markers(ctx: HostApi, at: { repo: string; number: number }): Promise<{ reviews: Set<string>; comments: Set<string> }> {
-  const got = await readTool(ctx, "github", "pr_review_runs", { repo: at.repo, number: at.number });
+  const got = await readWithin(ctx, "reading a PR's posted reviews", () => readTool(ctx, "github", "pr_review_runs", { repo: at.repo, number: at.number }));
   const list = (k: string) => (isMap(got) && Array.isArray(got[k]) ? got[k].filter(isMap) : []);
   return { reviews: new Set(list("reviews").map((x) => `${text(x.run)}@${text(x.commit)}`)), comments: new Set(list("comments").map((x) => `${text(x.run)}${LINE}${text(x.finding)}`)) };
 }

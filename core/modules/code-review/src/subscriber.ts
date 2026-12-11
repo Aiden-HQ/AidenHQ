@@ -10,7 +10,7 @@ import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { announce, CONTEXT, headOf, isCall, pendingStatus, statusCall, type CallEffect } from "./status.ts";
 import { DUE, postOwed, resolveThreads, settleFinished, startQueued, statusFor, storeTail, wake, type Emit } from "./runs.ts";
-import { hasRoom, NoRoom, tickRoom } from "./room.ts";
+import { hasRoom, NoRoom, readWithin, tickRoom } from "./room.ts";
 import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
@@ -47,22 +47,62 @@ function prOf(body: unknown, kind: string): Pr | undefined {
 const prFromRow = (repo: string, number: number, r: Record<string, unknown>): Pr => ({ repo, number, head: text(r.head), base: null, base_ref: text(r.base_ref), draft: r.draft === true, fork: r.fork === true, author: text(r.author), association: text(r.association), own: r.own === true, open: true, merged: false });
 
 
-/** A PR's diff page from the cache the pass filled before it ran out of room; a head's page never changes for a base. */
-async function diffPage(ctx: HostApi, p: Pr, kind: "files" | "patch", offset: number): Promise<unknown> {
-  const at = [p.repo, p.number, p.head, p.base ?? p.base_ref] as const;
-  const hit = (await ctx.db.query("select answer from diff_cache where repo = $1 and number = $2 and head = $3 and base = $4 and kind = $5 and page = $6 and at > now() - interval '15 minutes'", [...at, kind, offset])).rows[0];
+type Diff = { head: string; base: string };
+// The PR's live facts, read once a pass: the drift item and the classification that follows it share one read.
+const lives = new WeakMap<HostApi, Map<string, Promise<unknown>>>();
+
+/** The PR's facts as GitHub answers them now, one read a pass. */
+async function liveRaw(ctx: HostApi, repo: string, number: number): Promise<unknown> {
+  let seen = lives.get(ctx);
+  if (!seen) {
+    seen = new Map();
+    lives.set(ctx, seen);
+  }
+  const held = seen;
+  const key = `${repo}#${number}`;
+  let got = held.get(key);
+  if (!got) {
+    got = readWithin(ctx, "reading the PR's facts", () => readTool(ctx, "github", "pr_facts", { repo, number }));
+    held.set(key, got);
+    got.catch(() => held.delete(key));
+  }
+  return got;
+}
+
+/** The live facts a drift item acts on; a malformed answer fails it, as GitHub being unreadable does. */
+async function liveFacts(ctx: HostApi, repo: string, number: number): Promise<z.infer<typeof Live>> {
+  return Live.parse(await liveRaw(ctx, repo, number));
+}
+
+/** The head and base GitHub is diffing now: the base branch moves without a PR event, so cached pages are bound to the base they were read against. */
+async function diffAt(ctx: HostApi, p: Pr): Promise<Diff> {
+  // A live read GitHub refuses leaves the row's own base in place; only the room running out stops the item.
+  const live = await liveRaw(ctx, p.repo, p.number).catch((e: unknown) => {
+    if (e instanceof NoRoom) throw e;
+    return undefined;
+  });
+  const m = isMap(live) ? live : {};
+  // The head being classified is the row's: a drift item settles a newer head before this one reads its diff.
+  const base = typeof m.base === "string" && m.base ? m.base : p.base ?? p.base_ref;
+  return { head: p.head, base };
+}
+
+/** A PR's diff page from the cache the pass filled before it ran out of room; a page is reused only for the head and base GitHub is diffing now. */
+async function diffPage(ctx: HostApi, p: Pr, kind: "files" | "patch", offset: number, at: Diff): Promise<unknown> {
+  const key = [p.repo, p.number, at.head, at.base] as const;
+  const hit = (await ctx.db.query("select answer from diff_cache where repo = $1 and number = $2 and head = $3 and base = $4 and kind = $5 and page = $6 and at > now() - interval '15 minutes'", [...key, kind, offset])).rows[0];
   if (hit) return hit.answer;
-  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading the PR's diff");
-  const got = await readTool(ctx, "github", "github_pr_files", kind === "files" ? { repo: p.repo, number: p.number, offset } : { repo: p.repo, number: p.number, patches: true, offset });
-  await ctx.db.query("insert into diff_cache (repo, number, head, base, kind, page, answer) values ($1, $2, $3, $4, $5, $6, $7) on conflict (repo, number, head, base, kind, page) do update set answer = $7, at = now()", [...at, kind, offset, JSON.stringify(got)]);
+  const got = await readWithin(ctx, "reading the PR's diff", () => readTool(ctx, "github", "github_pr_files", kind === "files" ? { repo: p.repo, number: p.number, offset } : { repo: p.repo, number: p.number, patches: true, offset }));
+  await ctx.db.query("insert into diff_cache (repo, number, head, base, kind, page, answer) values ($1, $2, $3, $4, $5, $6, $7) on conflict (repo, number, head, base, kind, page) do update set answer = $7, at = now()", [...key, kind, offset, JSON.stringify(got)]);
   return got;
 }
 
 /** The PR's changed files, every page the GitHub module's reader gives (at most TOO_MANY_FILES); null when the PR has more. */
 async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
   const out: FileChange[] = [];
+  const at = await diffAt(ctx, p);
   for (let offset = 0; offset <= TOO_MANY_FILES; ) {
-    const page = await diffPage(ctx, p, "files", offset);
+    const page = await diffPage(ctx, p, "files", offset, at);
     const files = isMap(page) && Array.isArray(page.files) ? page.files : [];
     // A rename names its old path too, so a rule on either path sees the change.
     for (const f of files) if (isMap(f) && typeof f.filename === "string") out.push({ path: f.filename, ...(typeof f.previous_filename === "string" ? { previous: f.previous_filename } : {}), additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 });
@@ -101,8 +141,9 @@ async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargete
  */
 async function patchPrint(ctx: HostApi, p: Pr): Promise<string | null> {
   const parts: unknown[] = [];
+  const at = await diffAt(ctx, p);
   for (let offset = 0, page = 0; page < 10; page++) {
-    const got = await diffPage(ctx, p, "patch", offset);
+    const got = await diffPage(ctx, p, "patch", offset, at);
     const files = isMap(got) && Array.isArray(got.files) ? got.files : [];
     for (const f of files) {
       if (!isMap(f) || typeof f.filename !== "string" || f.patch_clipped !== undefined || f.status === "renamed" || typeof f.patch !== "string" || !f.patch) return null;
@@ -280,8 +321,7 @@ const PROBE_MS = 30 * 60_000;
 async function probe(ctx: HostApi, tx: Tx, run: string): Promise<void> {
   const r = (await tx.query("select check_id, started_at < now() - interval '30 minutes' as old from runs where id = $1", [run])).rows[0];
   if (typeof r?.check_id !== "string" || r.old !== true) return;
-  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room probing a review");
-  const view = await ctx.host("checks.result", { id: r.check_id });
+  const view = await readWithin(ctx, "probing a review", () => ctx.host("checks.result", { id: r.check_id }));
   if (isMap(view) && view.state === "exited") await tx.query("insert into finished (check_id) values ($1) on conflict do nothing", [r.check_id]);
 }
 
@@ -400,10 +440,18 @@ export async function reviewFork(input: unknown, ctx: HostApi): Promise<{ queued
 /** Whether a login has write access to the repo, as GitHub's collaborator record says (legacy's WRITERS read). */
 async function writer(ctx: HostApi, repo: string, login: string): Promise<boolean> {
   if (login.endsWith("[bot]")) return false;
-  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading a permission");
   // A read that fails throws: the comment stays in the inbox and is tried again, never taken as no access.
-  const got = await readTool(ctx, "github", "repo_permission", { repo, login });
+  const got = await readWithin(ctx, "reading a permission", () => readTool(ctx, "github", "repo_permission", { repo, login }));
   return isMap(got) && got.member === true;
+}
+
+/** One page of the PR's threads, kept per reply and page so a pass that ran out of room resumes the lookup instead of reading it again. */
+async function threadPage(ctx: HostApi, repo: string, number: number, root: number, offset: number): Promise<unknown> {
+  const hit = (await ctx.db.query("select answer from thread_cache where repo = $1 and number = $2 and root = $3 and page = $4 and at > now() - interval '15 minutes'", [repo, number, root, offset])).rows[0];
+  if (hit) return hit.answer;
+  const got = await readWithin(ctx, "reading a PR's threads", () => readTool(ctx, "github", "github_pr_threads", { repo, number, include_resolved: true, offset }));
+  await ctx.db.query("insert into thread_cache (repo, number, root, page, answer) values ($1, $2, $3, $4, $5) on conflict (repo, number, root, page) do update set answer = $5, at = now()", [repo, number, root, offset, JSON.stringify(got)]);
+  return got;
 }
 
 // A top-level answer's reason starts with the finding id it answers.
@@ -422,13 +470,14 @@ async function onReply(ctx: HostApi, tx: Tx, entry: Entry, r: { repo: string; nu
   if (!said || !pr) return undefined;
   let thread: Record<string, unknown> | undefined;
   for (let offset = 0, page = 0; !thread && page < 20; page++) {
-    if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading a PR's threads");
-    const got = await readTool(ctx, "github", "github_pr_threads", { repo: r.repo, number: r.number, include_resolved: true, offset });
+    const got = await threadPage(ctx, r.repo, r.number, r.root, offset);
     const list = isMap(got) && Array.isArray(got.threads) ? got.threads.filter(isMap) : [];
     thread = list.find((t) => t.comment === r.root);
     if (!isMap(got) || typeof got.more !== "string" || !list.length) break;
     offset += list.length;
   }
+  // The lookup ended: a later answer starts its own.
+  await ctx.db.query("delete from thread_cache where repo = $1 and number = $2 and root = $3", [r.repo, r.number, r.root]);
   const finding = typeof thread?.finding === "string" ? thread.finding : "";
   const run = RUN_MARK.exec(text(thread?.first))?.[1];
   if (!finding || !run) return undefined;
@@ -641,8 +690,7 @@ const rowKind = (r: Record<string, unknown>) => (r.own === true ? "agent" : r.as
  * feed's judgement: the snapshot's when it is newer than the row's (`authorAt`, its log position), else the row's.
  */
 async function driftEvent(ctx: HostApi, key: [string, number], row: Record<string, unknown> | undefined, d: Record<string, unknown>, position: string): Promise<{ event: Delivered; authorAt: string } | undefined> {
-  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading the PR's facts");
-  const live = Live.parse(await readTool(ctx, "github", "pr_facts", { repo: key[0], number: key[1] }));
+  const live = await liveFacts(ctx, key[0], key[1]);
   const open = live.state === "OPEN";
   const snapshot = typeof d.author_kind === "string" && d.author_pos !== null && d.author_pos !== undefined && (!row || row.author_pos === null || BigInt(String(row.author_pos)) < BigInt(String(d.author_pos)));
   const kind = snapshot ? text(d.author_kind) : row ? rowKind(row) : "outside";
@@ -710,8 +758,10 @@ type WorkEffect = Effect | CallEffect | Comment | Emit;
  */
 async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
   const cfg = await loadConfig(ctx);
-  // Diff pages a pass read before it stopped are resumed from for a while; older ones are dropped.
+  // Pages and spec pieces a pass read before it stopped are resumed from for a while; older ones are dropped.
   await ctx.db.query("delete from diff_cache where at < now() - interval '1 hour'");
+  await ctx.db.query("delete from thread_cache where at < now() - interval '1 hour'");
+  await ctx.db.query("delete from spec_cache where at < now() - interval '1 hour'");
   const room = tickRoom(ctx);
   const prior: unknown = (await ctx.db.query("select effects from deliveries where position = $1", [position])).rows[0]?.effects;
   const out: WorkEffect[] = Array.isArray(prior) ? prior.flatMap(asEffect) : [];
@@ -811,9 +861,11 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
       }
       if (row?.open !== true) return finish([]);
       if (d.intent === true && row.wordless === true) {
-        if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading the PR's words");
         // A read that fails leaves the review without the PR's words rather than holding up its review.
-        const said = await readTool(ctx, "github", "github_issue_read", { repo: key[0], number: key[1] }).catch(() => undefined);
+        const said = await readWithin(ctx, "reading the PR's words", () => readTool(ctx, "github", "github_issue_read", { repo: key[0], number: key[1] })).catch((e: unknown) => {
+          if (e instanceof NoRoom) throw e;
+          return undefined;
+        });
         if (isMap(said) && typeof said.title === "string") {
           await tx.query("update prs set intent = $3 where repo = $1 and number = $2", [...key, `${said.title}\n\n${text(said.body)}`.slice(0, 2000)]);
           // The words are kept even when the head's files no longer fit: the continuation classifies from them.

@@ -12,3 +12,21 @@ export const tickRoom = (ctx: HostApi) => () => hasRoom(ctx);
 
 /** Thrown inside a claimed item when the room runs out, so its transaction rolls back and the row stays owed. */
 export class NoRoom extends Error {}
+
+/**
+ * One host or network read, bounded so it ends with the reserve still in the call: a read that starts with too little
+ * room, or runs past it, stops the item (NoRoom) instead of letting the kernel kill the pass before it returns.
+ */
+export async function readWithin<T>(ctx: HostApi, what: string, read: () => Promise<T>): Promise<T> {
+  const room = ctx.call.deadline() - Date.now() - TICK_RESERVE_MS;
+  if (room <= 0) throw new NoRoom(`the work pass ran out of its call's room ${what}`);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stopped = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new NoRoom(`the work pass ran out of its call's room ${what}`)), room);
+  });
+  try {
+    return await Promise.race([read(), stopped]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}

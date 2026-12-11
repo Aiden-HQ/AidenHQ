@@ -53,12 +53,17 @@ export default { tools: { github: {
   },
   repo_permission: (a) => ({ member: a.login === "maya" }),
   repo_head: (a) => ({ repo: a.repo, branch: "main", sha: a.ref ?? "f".repeat(40), truncated: false, paths: [["src/a.ts", "package.json"][a.from ?? 0]], ...((a.from ?? 0) === 0 ? { next_from: 1 } : {}) }),
-  github_pr_threads: async (_a, ctx) => (await ans(ctx)).threads, github_issue_read: async (_a, ctx) => (await ans(ctx)).pr,
+  github_pr_threads: async (a, ctx) => {
+    await ctx.db.query("insert into reads (tool) values ('github_pr_threads')");
+    const f = await ans(ctx);
+    if (f.thread_slow) await new Promise((r) => setTimeout(r, Number(f.thread_slow)));
+    if (Array.isArray(f.thread_pages)) return f.thread_pages[Number(a.offset) || 0] ?? { threads: [] };
+    return f.threads;
+  }, github_issue_read: async (_a, ctx) => (await ans(ctx)).pr,
   // A PR the test names in \`live\` (\`{ "<number>": facts }\`, or "fail" for a failing read) answers as GitHub has it now; any other answers from \`pr\`.
   pr_facts: async (a, ctx) => {
     await ctx.db.query("insert into reads (tool) values ('pr_facts')");
     const f = await ans(ctx);
-    if (f.slow) await new Promise((r) => setTimeout(r, Number(f.slow)));
     const live = (f.live ?? {})[String(a.number)];
     if (live === "fail") throw new Error("GitHub is down");
     if (live) return { state: "OPEN", base: "e".repeat(40), base_ref: "main", draft: false, fork: false, author: "dev", merged: false, merge_parent: null, ...live };
@@ -71,7 +76,12 @@ export default { tools: { github: {
   // The review and line-comment markers on the PR, as the test names them ({ reviews: [{ run, commit }], comments: [...] }); \`fail\` makes the read fail.
   pr_review_runs: async (_a, ctx) => { await ctx.db.query("insert into reads (tool) values ('pr_review_runs')"); const m = (await ans(ctx)).markers ?? { reviews: [], comments: [] }; if (m.fail) throw new Error("GitHub is down"); return m; },
   // The open setup PR the test names (or none): { pr: { number, files } }.
-  setup_pending: async (_a, ctx) => (await ans(ctx)).pending
+  setup_pending: async (_a, ctx) => {
+    await ctx.db.query("insert into reads (tool) values ('setup_pending')");
+    const f = await ans(ctx);
+    if (f.setup_slow) await new Promise((r) => setTimeout(r, Number(f.setup_slow)));
+    return f.pending;
+  }
 } } };`,
   },
 };
@@ -187,16 +197,16 @@ let ticks = 0;
 let duePosition = 700_000;
 const noEmit = (v: unknown) => (Array.isArray(v) ? v.filter((e) => !(typeof e === "object" && e !== null && "kind" in e && e.kind === "emit")) : v);
 /** One work pass, as a `code-review.due` hands it to the module: what it filed, and whether it asked for another pass. */
-async function pass(h: HostWorld): Promise<{ filed: unknown[]; again: boolean }> {
-  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(duePosition++), kind: "code-review.due", body: {} }] }, CALL_MS, {});
+async function pass(h: HostWorld, deadlineMs = CALL_MS): Promise<{ filed: unknown[]; again: boolean }> {
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(duePosition++), kind: "code-review.due", body: {} }] }, deadlineMs, {});
   if (!("ok" in res)) throw new Error(res.why);
   const all = Array.isArray(res.value) ? res.value : [];
   const out = noEmit(all);
   return { filed: Array.isArray(out) ? out : [], again: all.length !== (Array.isArray(out) ? out.length : 0) };
 }
 /** The work pass an event handler asks for with its `code-review.due` (the next one the kernel would deliver). */
-export async function workPass(h: HostWorld): Promise<unknown[]> {
-  return (await pass(h)).filed;
+export async function workPass(h: HostWorld, deadlineMs = CALL_MS): Promise<unknown[]> {
+  return (await pass(h, deadlineMs)).filed;
 }
 /** Work passes for as long as each asks for another (its own `code-review.due`: something is owed now), as the kernel would deliver
  *  them one after another. Returns what they filed. */
@@ -269,7 +279,7 @@ export async function setPages(h: HostWorld, pages: unknown[]): Promise<void> {
   await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{pages}', $1::jsonb)", [JSON.stringify(pages)]);
 }
 
-/** Makes every github read the stand-in answers take `ms`, as a slow code host does. */
+/** Makes every `github_pr_files` read take `ms`, as a slow code host answers a large diff. */
 export async function setSlow(h: HostWorld, ms: number): Promise<void> {
   await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{slow}', $1::jsonb)", [JSON.stringify(ms)]);
 }
@@ -277,4 +287,29 @@ export async function setSlow(h: HostWorld, ms: number): Promise<void> {
 /** Sets what the github stand-in's `pr_review_runs` answers: the markers on the PR (or a failing read). */
 export async function setMarkers(h: HostWorld, markers: { reviews?: { run: string; commit: string }[]; comments?: { run: string; finding: string; comment?: number }[]; fail?: boolean }): Promise<void> {
   await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{markers}', $1::jsonb)", [JSON.stringify({ reviews: [], comments: [], ...markers })]);
+}
+
+/** Makes `github_pr_threads` answer these pages, one per offset, as GitHub does a PR with many review threads. */
+export async function setThreadPages(h: HostWorld, pages: unknown[]): Promise<void> {
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{thread_pages}', $1::jsonb)", [JSON.stringify(pages)]);
+}
+
+/** Makes every `github_pr_threads` read take `ms`, as a slow code host does. */
+export async function setThreadSlow(h: HostWorld, ms: number): Promise<void> {
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{thread_slow}', $1::jsonb)", [JSON.stringify(ms)]);
+}
+
+/** Makes every `setup_pending` read take `ms`, as a slow code host does. */
+export async function setSetupSlow(h: HostWorld, ms: number): Promise<void> {
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{setup_slow}', $1::jsonb)", [JSON.stringify(ms)]);
+}
+
+/** How many GitHub reads the stand-in answered for `tool`. */
+export async function reads(h: HostWorld, tool: string): Promise<number> {
+  return Number((await h.db.owner.pool.query("select count(*)::int as n from mod_github.reads where tool = $1", [tool])).rows[0]?.n ?? 0);
+}
+
+/** Whether the due row for this PR is ready now. */
+export async function dueNow(h: HostWorld, repo: string, number: number): Promise<boolean> {
+  return Number((await h.db.owner.pool.query(`select 1 from "mod_code_review".due where repo = $1 and number = $2 and ready_at <= now()`, [repo, number])).rowCount ?? 0) > 0;
 }
