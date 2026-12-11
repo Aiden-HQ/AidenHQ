@@ -132,6 +132,23 @@ test("the packaged schema is the migration count, with no database", async () =>
   expect(readFileSync(new URL("0100_upgrade_probe.sql", merged), "utf8")).toContain("upgrade_probe");
 });
 
+test("a module manifest that is an alias bomb is refused, not expanded", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-modules-"));
+  try {
+    // Nine anchors each listing the one before nine times: 9^9 nodes once expanded.
+    let bomb = "a: &a [x,x,x,x,x,x,x,x,x]\n";
+    for (let i = 0; i < 9; i++) {
+      const prev = String.fromCharCode(97 + i);
+      bomb += `${String.fromCharCode(98 + i)}: &${String.fromCharCode(98 + i)} [${Array(9).fill(`*${prev}`).join(",")}]\n`;
+    }
+    mkdirSync(join(dir, "m"), { recursive: true });
+    writeFileSync(join(dir, "m", "manifest.yaml"), bomb);
+    expect(() => moduleMigrations(dir)).toThrow();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a module's migrations flag is part of the migration fingerprint", () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-modules-"));
   try {
