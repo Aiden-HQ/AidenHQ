@@ -361,10 +361,13 @@ test("change_settings through MCP is the owner's own save, and a stale base is r
   expect(now.value).toBe("Lab");
 });
 
-test("MCP reads each connection in the Board's words: an unchecked one says not checked yet, an optional one optional", async () => {
+test("MCP reads each connection through the Board's connectionView: an unchecked one is not checked yet, an optional one optional", async () => {
   const x = await setup({ ports: fakes().ports });
-  const rows = z.array(z.object({ connection: z.string(), status: z.string() })).parse(z.object({ connections: z.unknown() }).parse(await x.data("connect")).connections);
-  expect(Object.fromEntries(rows.map((r) => [r.connection, r.status]))).toEqual({ "kit-api": "not connected", "kit-old": "needs reconnecting", "kit-fine": "connected", "kit-new": "not checked yet", "kit-extra": "optional" });
+  const rows = z.array(z.object({ connection: z.string(), status: z.string(), state: z.string(), label: z.string() })).parse(z.object({ connections: z.unknown() }).parse(await x.data("connect")).connections);
+  expect(Object.fromEntries(rows.map((r) => [r.connection, r.label]))).toEqual({ "kit-api": "Not connected", "kit-old": "Needs reconnecting", "kit-fine": "Connected", "kit-new": "Not checked yet", "kit-extra": "Optional" });
+  // The raw status enum stays for callers that match on it; the new state is the Board's.
+  expect(rows.find((r) => r.connection === "kit-new")).toMatchObject({ status: "connected", state: "unchecked" });
+  expect(rows.find((r) => r.connection === "kit-old")).toMatchObject({ status: "needs_connect", state: "needs_reconnect" });
   // An optional extra asks nothing of the owner: it is never listed as down.
   const down = z.array(z.object({ connection: z.string() })).parse(z.object({ connections: z.unknown() }).parse(await x.data("status")).connections).map((c) => c.connection);
   expect(down.sort()).toEqual(["kit-api", "kit-old"]);

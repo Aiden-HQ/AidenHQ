@@ -85,7 +85,7 @@ const settingKey: Valid = (s, k) => k.settings.has(s.startsWith("setting:") ? s.
 const ZONES: ReadonlySet<string> = new Set([...Intl.supportedValuesOf("timeZone"), "UTC"]);
 const FIELDS = Subject.options.flatMap((o) => ("field" in o.shape ? o.shape.field.options : []));
 const link: Valid = (s, k) => s.startsWith(`${k.origin}/`) && /^https?:\/\/[A-Za-z0-9_.:/@+#?&=%~-]{1,300}$/.test(s);
-const STATES = [...DecisionState.options, ...WriteState.options, ...AgentState.options, "todo", "done", "ready", "quota", "auth", "pending", "running", "succeeded", "failed", "connected", "needs_connect", "problem", "disabled", "loaded", "refused", "off"];
+const STATES = [...DecisionState.options, ...WriteState.options, ...AgentState.options, "todo", "done", "ready", "quota", "auth", "pending", "running", "succeeded", "failed", "connected", "needs_connect", "problem", "disabled", "unchecked", "not_connected", "needs_reconnect", "needs_setup", "loaded", "refused", "off"];
 const VALID = new Map<string, Valid>([
   ...["id", "task", "comment", "schedule", "agentId", "projectId", "parent", "write", "revision", "chatTask", "current", "attempt"].map((k): [string, Valid] => [k, any(uuid, re(IDENT))]),
   ...["identifier", "chat"].map((k): [string, Valid] => [k, re(IDENT)]),
@@ -677,7 +677,7 @@ function boardTools(): OwnerTool[] {
         // Each connection's link opens its own Connect on Settings › Connections; the add link opens the Add connection form.
         const rows = (await port.tiles(c.ws)).filter((t) => !a.module || t.module === a.module).map((t) => {
           const v = connectionView(t.row, t.decl);
-          return { module: t.module, connection: t.connection, title: t.title, status: v.label.toLowerCase(), ...(v.why ? { problem: v.why } : {}), ...(t.row.lastOkAt ? { since: t.row.lastOkAt.toISOString() } : {}), link: `${c.origin}/#/settings/connections?connect=${encodeURIComponent(t.connection)}` };
+          return { module: t.module, connection: t.connection, title: t.title, status: t.row.status, state: v.state, label: v.label, ...(v.why ? { problem: v.why } : {}), ...(t.row.lastOkAt ? { since: t.row.lastOkAt.toISOString() } : {}), link: `${c.origin}/#/settings/connections?connect=${encodeURIComponent(t.connection)}` };
         });
         return { text: rows.length ? `${rows.length} connections.` : "No connection for that.", data: { connections: rows, add_connection: `${c.origin}/#/settings/connections/add` } };
       },
