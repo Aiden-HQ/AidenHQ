@@ -1,5 +1,5 @@
 import { Envelope, z, type HostApi } from "@aidenhq/core-sdk";
-import { conversationKind, isObj, str, type Obj } from "./map.ts";
+import { conversationKind, isObj, retryAfterMs, str, type Obj } from "./map.ts";
 import { APP_ENTRY } from "./map.ts";
 import { channelSizeOf, decl, dmOf, fetchScope, groupOf, RateLimited, scopes, SlackError, start, summonCheck, webhook, type Env, type Paired, type Push } from "./source.ts";
 
@@ -26,7 +26,7 @@ const parse = (body: string): Obj => {
 // refusals are the source's own error types; the kernel decides the backoff.
 async function call(ctx: Host, method: string, params: Record<string, string>, as: { secret: string; secret_key?: string; secret_field?: string } | { credential: true }): Promise<Obj> {
   const res = await ctx.http.fetch({ url: `${API}${method}?${new URLSearchParams(params)}`, method: "GET", ...as });
-  if (res.status === 429) throw new RateLimited((Number(res.headers["retry-after"]) || 30) * 1000);
+  if (res.status === 429) throw new RateLimited(retryAfterMs(res.headers));
   const json = parse(res.body);
   if (json.ok !== true) throw new SlackError(method, str(json.error) ?? String(res.status));
   return json;

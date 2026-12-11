@@ -1,4 +1,4 @@
-import { z } from "@aidenhq/core-sdk";
+import { z, Refused } from "@aidenhq/core-sdk";
 
 // A Google Doc as module code reads it: Docs' structural content (parsed loosely), its markdown and paragraph offsets.
 
@@ -165,6 +165,18 @@ export function cutText(text: string, room: number): string {
 
 export function flattenTabs(tabs: DocsTab[] = [], depth = 0): { id: string; title: string; depth: number; tab: DocsTab }[] {
   return tabs.flatMap((t) => [{ id: t.tabProperties?.tabId ?? "", title: t.tabProperties?.title ?? "", depth, tab: t }, ...flattenTabs(t.childTabs, depth + 1)]);
+}
+
+type FlatTab = ReturnType<typeof flattenTabs>[number];
+
+/** The tab a read or an edit names, by id or title: a title two tabs share is refused, never guessed, and an unknown tab is never replaced by the first. */
+export function findTab(tabs: FlatTab[], wanted: string): FlatTab {
+  const byId = tabs.find((t) => t.id === wanted);
+  if (byId) return byId;
+  const byTitle = tabs.filter((t) => t.title.toLowerCase() === wanted.toLowerCase());
+  if (byTitle.length === 1) return byTitle[0]!;
+  const list = tabs.map((t) => `"${t.title}" (${t.id})`).join(", ") || "none";
+  throw new Refused(byTitle.length > 1 ? `several tabs are titled "${wanted}": use the tab id; the document's tabs are ${list}` : `no tab "${wanted}" in this document (it may have been deleted): the document's tabs are ${list}`);
 }
 
 export function docIdFrom(input: string): { id: string; tab?: string | undefined } {

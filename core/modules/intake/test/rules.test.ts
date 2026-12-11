@@ -131,3 +131,8 @@ test("an owner's ignore takes everything it matches, an @mention in an ignored c
   expect(settle(msg({ data: { catch_up: true } }), ctx({ rules: [owner("slack|resource|C1", "drop")] })).action).toBe("drop");
   expect(settle(msg({}), ctx({ rules: [owner("slack|author|U_GB", "drop")] })).action).toBe("drop");
 });
+
+test("a Gmail message without `object` keys the same conversation as its thread", () => {
+  expect(conv(mail({ thread: "t5", id: "m9" }), { sources: SOURCES })).toBe("gmail:t5");
+  expect(conv(label("t5", { added: ["Aiden"] }), { sources: SOURCES })).toBe("gmail:t5");
+});

@@ -5,6 +5,11 @@ import { capText, GROUP_GATE, type Addressing, type Json, type Row, type SourceE
 export type Obj = Record<string, unknown>;
 export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 export const str = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
+/** How long Slack asked a 429 caller to wait (its `Retry-After` is seconds, any header case); 30 s when it says nothing usable. */
+export const retryAfterMs = (headers: Record<string, string>): number => {
+  const sent = Object.entries(headers).find(([k]) => k.toLowerCase() === "retry-after")?.[1];
+  return (Number(sent) || 30) * 1000;
+};
 export const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 export const objs = (v: unknown): Obj[] => list(v).filter(isObj);
 const asJson = (v: unknown): Json | undefined => {

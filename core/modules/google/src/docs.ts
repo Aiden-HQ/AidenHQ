@@ -1,6 +1,6 @@
 import { z } from "@aidenhq/core-sdk";
 import { fileIdFrom, GoogleApiError, Refused, type Google } from "./client.ts";
-import { cutText, docBlocks, docIdFrom, DocsDocument, docsMarkdown, flattenTabs, hasSuggestionsDeep, pageText, PARAGRAPH_TEXT_CHARS } from "./doc-text.ts";
+import { cutText, docBlocks, docIdFrom, DocsDocument, docsMarkdown, findTab, flattenTabs, hasSuggestionsDeep, pageText, PARAGRAPH_TEXT_CHARS } from "./doc-text.ts";
 import { read } from "./gmail.ts";
 import { UNTRUSTED } from "./mail.ts";
 import { account, type Ctx, type Read } from "./tool.ts";
@@ -213,8 +213,7 @@ async function readDoc(g: Google, a: z.infer<typeof DocsRead>) {
   const tabs = flattenTabs(doc.tabs);
   const wanted = a.tab_id ?? urlTab;
   // The first tab only when none was asked for: a tab that was named and is gone is reported, never replaced.
-  const chosen = wanted ? tabs.find((t) => t.id === wanted || t.title.toLowerCase() === wanted.toLowerCase()) : tabs[0];
-  if (wanted && !chosen) throw new Refused(`no tab "${wanted}" in this document (it may have been deleted): the document's tabs are ${tabs.map((t) => `"${t.title}" (${t.id})`).join(", ") || "none"}`);
+  const chosen = wanted ? findTab(tabs, wanted) : tabs[0];
   const revision = doc.revisionId;
   // Suggestion runs are marked whenever Google left them in the tab (its default for an editor is inline too); offsets stay unmarked.
   const body = chosen?.tab.documentTab?.body?.content ?? [];
