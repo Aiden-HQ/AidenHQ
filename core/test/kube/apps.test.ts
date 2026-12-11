@@ -190,15 +190,53 @@ describe("apps on Kubernetes", () => {
     expect((await gateHosts({ kernelUrl: `http://127.0.0.1:${kernel.port}`, secretFile: secret })()).sort()).toEqual([`apps.${DOMAIN}`, `door.${DOMAIN}`, `notes.${DOMAIN}`]);
   });
 
-  test("a multi-service app and a named user are refused with their reasons; a held instance starts no app", async () => {
+  test("a multi-service app is refused with its reason; a held instance starts no app", async () => {
     const k = fakeApi();
     let held = false;
     const a = kubeApps(k, { placement, registry: "", dataRoot: root, held: async () => held });
     await expect(a.start("app-notes", 1, { ...spec, service: "web", services: [{ name: "db", image: IMAGE, env: {} }] } as AppSpec, inputs(1))).rejects.toThrow("multi-service");
-    await expect(a.start("app-notes", 1, { ...spec, user: "node" }, inputs(1))).rejects.toThrow("is a name");
     held = true;
     await expect(a.start("app-notes", 1, spec, inputs(1))).rejects.toThrow("held");
     expect(k.writes).toEqual([]);
+  });
+
+  test("a user given by name is read once per image digest from a short pod of that image, and the Deployment runs as its ids; an unknown name is refused", async () => {
+    const k = fakeApi();
+    const lookups = () => k.writes.filter((w) => w.startsWith("create pods/aidenhq-uid-aaaaaaaaaaaa-node-")).length;
+    k.podPhase = (pod) => (pod.metadata.name.startsWith("aidenhq-uid-") ? { phase: pod.metadata.name.includes("ghost") ? "Failed" : "Succeeded" } : { phase: "Running" });
+    const logs = k.logs.bind(k);
+    k.logs = (pod, o) => (pod.startsWith("aidenhq-uid-") ? (async function* () { yield "ids=1000:1000\n"; })() : logs(pod, o));
+    const a = kubeApps(k, { placement, registry: "", dataRoot: root, waitMs: 1000, pollMs: 5 });
+    const named = { ...spec, user: "node" };
+    await a.start("app-notes", 1, named, { ...inputs(1), user: "node" });
+    expect([...k.objects.keys()].some((n) => n.startsWith("pods/aidenhq-uid-"))).toBe(false);
+    expect(lookups()).toBe(1);
+    const sc = k.must("deployments", "app--app-notes-g1").spec.template.spec.containers[0].securityContext;
+    expect([sc.runAsUser, sc.runAsGroup, sc.runAsNonRoot]).toEqual([1000, 1000, true]);
+    await a.start("app-notes", 2, named, { ...inputs(2), user: "node" });
+    expect(lookups()).toBe(1);
+    expect(k.must("deployments", "app--app-notes-g2").spec.template.spec.containers[0].securityContext.runAsUser).toBe(1000);
+    await expect(a.start("app-ghost", 1, { ...spec, user: "ghost" }, { ...inputs(1), user: "ghost" })).rejects.toThrow("is not known in the app's image");
+    expect(k.objects.has("deployments/app--app-ghost-g1")).toBe(false);
+  });
+
+  test("a user lookup that ends after its start window never cuts over the serving generation", async () => {
+    const k = fakeApi();
+    k.podPhase = (pod) => (pod.metadata.name.startsWith("aidenhq-uid-") ? { phase: "Succeeded" } : { phase: "Running" });
+    const logs = k.logs.bind(k);
+    k.logs = (pod, o) => (pod.startsWith("aidenhq-uid-") ? (async function* () { yield "ids=1000:1000\n"; })() : logs(pod, o));
+    const get = k.get.bind(k);
+    // A cold lookup: reading the lookup pod's phase takes a moment, so the start outlives the window it was given.
+    k.get = async (kind, name) => {
+      if (kind === "pods" && name.startsWith("aidenhq-uid-")) await Bun.sleep(30);
+      return get(kind, name);
+    };
+    const a = kubeApps(k, { placement, registry: "", dataRoot: root, waitMs: 1000, pollMs: 1 });
+    await a.start("app-late", 1, spec, { ...inputs(1), name: "app-late" });
+    await expect(a.start("app-late", 2, { ...spec, user: "node", startBy: Date.now() + 10 }, { ...inputs(2), name: "app-late" })).rejects.toThrow("start window passed");
+    expect(k.must("deployments", "app--app-late-g1").spec.replicas).toBe(1);
+    expect(k.objects.has("deployments/app--app-late-g2")).toBe(false);
+    expect(k.objects.has("services/app--app-late-g2")).toBe(false);
   });
 
   test("a pause stops every app; the start after it (or a node move) brings back only the generations that ran, on the new node", async () => {

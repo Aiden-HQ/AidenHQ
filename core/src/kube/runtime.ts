@@ -36,6 +36,8 @@ type KubeRuntimeOpts = {
   fetch?: typeof fetch;
   /** An app's health look (tests answer it themselves). */
   probe?: (url: string) => Promise<boolean>;
+  /** The host's memory of a user name's ids in an image (by digest). */
+  ids?: { get(key: string): Promise<string | undefined>; set(key: string, ids: string): Promise<void> };
 };
 
 const envSecretOf = (pod: string) => `${pod}-env`;
@@ -77,7 +79,7 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
   const root = o.dataRoot ?? DATA_ROOT;
   const now = o.now ?? Date.now;
   const reported = new Set<string>();
-  const apps = kubeApps(k, { placement: o.placement, registry: o.registry, dataRoot: root, ...(o.gen ? { gen: o.gen } : {}), ...(o.held ? { held: o.held } : {}), ...(o.probe ? { probe: o.probe } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}) });
+  const apps = kubeApps(k, { placement: o.placement, registry: o.registry, dataRoot: root, ...(o.gen ? { gen: o.gen } : {}), ...(o.held ? { held: o.held } : {}), ...(o.probe ? { probe: o.probe } : {}), ...(o.ids ? { ids: o.ids } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}) });
   const state = join(root, "launcher");
   const noBroker = { submit: async () => Promise.reject(new Error("this install has no build broker (the chart's builds.brokerUrl): images are not built here")), get: async () => Promise.reject(new Error("no build broker")) } satisfies Broker;
   const broker = o.broker ?? noBroker;
