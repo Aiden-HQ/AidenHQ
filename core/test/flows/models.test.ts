@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { ModelError, ROLES, createModels, createOpenRouter, disposition, type Models, type Picks, type TurnRequest } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, listed, message } from "../fake-openrouter.ts";
 
-const MODELS = { data: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "amazon/ergo-1.0", "~openai/gpt-sol-latest", "~z-ai/glm-flash-latest", "openrouter/auto", "~anthropic/claude-x"].map((id) => listed(id)) };
+const MODELS = { data: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "amazon/ergo-1.0", "~moonshotai/kimi-pro-latest", "~z-ai/glm-flash-latest", "openrouter/auto", "~anthropic/claude-x"].map((id) => listed(id)) };
 let stop: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const s of stop) await s();
@@ -89,12 +89,12 @@ describe("models: the OpenRouter provider", () => {
     expect(c === "cold" ? c : c.models[0]).toMatchObject({ id: "google/gemini-4-neon", reasoning: true, reasoningMandatory: true, reasoningEfforts: ["low", "medium", "high"] });
   });
 
-  test("the vision role keeps Sol for the UI Reviewer, independent of the advisor pick", async () => {
+  test("the vision role is Kimi Pro, an open model with ZDR endpoints that reads images", async () => {
     const { or, models } = setup();
     const pick = models.resolve("role:vision");
-    expect(pick).toEqual({ model: "~openai/gpt-sol-latest", effort: "medium" });
+    expect(pick).toEqual({ model: "~moonshotai/kimi-pro-latest", effort: "high" });
     await models.turn(req(pick.model, { effort: pick.effort }), ports().x);
-    expect(or.requests.at(-1)?.body["model"]).toBe("~openai/gpt-sol-latest");
+    expect(or.requests.at(-1)?.body["model"]).toBe("~moonshotai/kimi-pro-latest");
   });
 
   test("session affinity header is per agent", async () => {
