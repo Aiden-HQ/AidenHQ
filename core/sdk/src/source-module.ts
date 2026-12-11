@@ -22,6 +22,15 @@ export type SourceImpl = {
   listen?(at: { account: string; position: string | null }, ctx: ListenCtx): Promise<void>;
 };
 
+// A source that is only pushed (a `listen` or a webhook) has no scopes and no polling read: it names its decl and its push, and the
+// three the kernel's source ops expect are the same for every such source.
+export function pushedSource(impl: Pick<SourceImpl, "decl" | "webhook" | "listen">): SourceImpl {
+  const unpolled = (): never => {
+    throw new Error(`source ${impl.decl.name} is pushed: it has no polling read`);
+  };
+  return { ...impl, scopes: async () => [], start: unpolled, fetch: unpolled };
+}
+
 // The part of a call's host API a `listen` uses: its cancellation, the stream it holds and the host's functions.
 export type ListenCtx = { call: { signal: AbortSignal }; stream: HostApi["stream"]; host: HostApi["host"]; tools: HostApi["tools"] };
 
