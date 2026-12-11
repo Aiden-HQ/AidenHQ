@@ -155,7 +155,7 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
     // A named query document (graphql/<name>.graphql) with its variables. A cursor GitHub rejects is CursorRejected; any
     // other error GitHub answers with fails the read, except errors that name single nodes (`partial`), which the caller reads.
     async graphql(document: string, variables: Record<string, unknown>, o: { partial?: boolean } = {}): Promise<{ data: unknown; errors: unknown[] }> {
-      const r = authorized(await t.send({ url: `${rest}/graphql`, credential: true, graphql: { document, variables }, headers: { "user-agent": "aidenhq" } }, "/graphql", true), "/graphql");
+      const r = authorized(await t.send({ url: `${rest}/graphql`, credential: true, graphql: { document, variables }, headers: HEADERS }, "/graphql", true), "/graphql");
       if (r.status >= 300) throw new Error(`GitHub GraphQL ${document}: ${r.status} ${str(dig(r.body, "message")).slice(0, 120)}`.trim());
       const errors = list(dig(r.body, "errors"));
       const text = JSON.stringify(errors).slice(0, 400);

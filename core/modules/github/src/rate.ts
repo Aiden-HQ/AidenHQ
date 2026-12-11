@@ -1,4 +1,4 @@
-import { retryAfterMs, type HttpRequest, type HttpResponse } from "@aidenhq/core-sdk";
+import { backoff, retryAfterMs, type HttpRequest, type HttpResponse } from "@aidenhq/core-sdk";
 import { dig, list, parse, str } from "./json.ts";
 
 // GitHub's rate limits as this worker last saw them, one record per identity and resource (the owner's sign-in, or the
@@ -84,7 +84,7 @@ export const READ_ATTEMPTS = 3;
 const EDGE_BACKOFF_MS = 200;
 
 /** The pause before a read GitHub's edge failed is sent again: 200ms after the first attempt, 400ms after the second. */
-export const edgeWait = (attempt: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, EDGE_BACKOFF_MS * 2 ** (attempt - 1)));
+export const edgeWait = (attempt: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, backoff(attempt - 1, { firstMs: EDGE_BACKOFF_MS, maxMs: 2 * EDGE_BACKOFF_MS })));
 
 /** A read GitHub's edge failed as a whole (a 502 or 504 on a heavy page, a request-level GraphQL 5xx) sent again, a bounded
  *  number of times, a short backoff between: a read creates nothing, and one blink must not cut a whole pass. Never for a write. */

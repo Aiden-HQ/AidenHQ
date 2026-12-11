@@ -164,14 +164,18 @@ test("the tool and source faces read GitHub's answers alike", async () => {
     }
   };
   const seen: Record<string, [string, string]> = {};
-  for (const [name, answers, graphql] of rows) {
-    const serve = (queue: HttpResponse[]) => async () => queue.shift() ?? { status: 200, headers: {}, body: "{}" };
-    const { ctx } = toolCtx(serve([...answers]), Date.now() + 50_000);
-    const tool = toolClient(ctx, GITHUB, new Rates());
-    const source = sourceClient({ http: serve([...answers]), now: () => Date.now() }, new Rates(), "call");
-    seen[name] = graphql
-      ? [await outcome(() => tool.graphql("q", {})), await outcome(() => source.graphql("q", {}))]
-      : [await outcome(() => tool.get("/repos/acme/api")), await outcome(() => source.get("/repos/acme/api"))];
+  try {
+    for (const [name, answers, graphql] of rows) {
+      const serve = (queue: HttpResponse[]) => async () => queue.shift() ?? { status: 200, headers: {}, body: "{}" };
+      const { ctx } = toolCtx(serve([...answers]), Date.now() + 50_000);
+      const tool = toolClient(ctx, GITHUB, new Rates());
+      const source = sourceClient({ http: serve([...answers]), now: () => Date.now() }, new Rates(), "call");
+      seen[name] = graphql
+        ? [await outcome(() => tool.graphql("q", {})), await outcome(() => source.graphql("q", {}))]
+        : [await outcome(() => tool.get("/repos/acme/api")), await outcome(() => source.get("/repos/acme/api"))];
+    }
+  } finally {
+    setSystemTime();
   }
   const failed = (s: string) => expect.stringMatching(new RegExp(`^failed: ${s}`));
   expect(seen).toEqual({
@@ -189,5 +193,4 @@ test("the tool and source faces read GitHub's answers alike", async () => {
     "gql retry-after": ["rate_limited 40s", "rate_limited 40s"],
     "gql bare": ["rate_limited 60s", "rate_limited unnamed"],
   });
-  setSystemTime();
 });
