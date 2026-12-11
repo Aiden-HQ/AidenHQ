@@ -50,7 +50,7 @@ export function LaterButton({ card, t, board, size }: { card: Card; t: TasksStat
 }
 
 /** Merge a task into another of yours: a find field over the owner's open tasks. */
-export function MergeButton({ card, targets, onPick }: { card: Card; targets: Card[]; onPick: (into: Card) => void }) {
+function MergeButton({ card, targets, onPick }: { card: Card; targets: Card[]; onPick: (into: Card) => void }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const ref = useRef<HTMLButtonElement>(null);

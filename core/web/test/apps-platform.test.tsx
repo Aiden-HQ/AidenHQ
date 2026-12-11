@@ -8,6 +8,7 @@ import { Sharing } from "../src/modules/apps-platform/Sharing";
 import { stubGlobal } from "./stubs";
 import { useQuery } from "../src/cache";
 import { APP_QUERIES } from "../src/modules/apps-platform/hooks";
+import { until } from "../../test/until";
 import { fakeEvents, mountNode, toastTexts, unmount } from "./render";
 
 const flush = async () => {
@@ -57,9 +58,7 @@ describe("teammate builds", () => {
     stage = "live";
     await events.emit("apps");
     // Events settle into one read after a quiet moment.
-    await act(async () => void (await new Promise((r) => setTimeout(r, 400))));
-    await flush();
-    expect(el.textContent).toBe("live");
+    await until("the build read again", async () => (await flush(), el.textContent === "live"));
   });
 });
 

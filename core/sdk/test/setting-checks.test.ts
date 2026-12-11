@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { hostMatches, settingProblem, teammateNameProblem, urlProblem } from "../src/setting-checks.ts";
-import type { SettingDecl } from "../src/manifest.ts";
+import type { ValueDecl } from "../src/setting-checks.ts";
 
 const SHAPE = "a name is 1 to 24 letters, digits, spaces or -, at most 4 words";
 
@@ -34,7 +34,7 @@ test("one host reading, two policies: a credential's host is one label and its p
 });
 
 // The rules the kernel refuses a save by and the Board form checks before Save: [declaration, value, why or null].
-const decl = (d: Record<string, unknown>) => d as SettingDecl;
+const decl = (d: Record<string, unknown>) => d as ValueDecl;
 const CASES: [Record<string, unknown>, unknown, string | null][] = [
   [{ type: "number", min: 0, exclusiveMin: true, max: 100_000 }, 0, "a number above 0 and at most 100,000"],
   [{ type: "number", whole: true }, 2.5, "a whole number"],

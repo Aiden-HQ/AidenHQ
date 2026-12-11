@@ -1,5 +1,4 @@
-// Setting-value and host checks shared by the kernel, the manifest loader and the Board. This file imports nothing at runtime: the Board web bundles it.
-import type { SettingDecl } from "./manifest.ts";
+// Setting-value and host checks shared by the kernel, the manifest loader and the Board. This file imports nothing: the Board web bundles it.
 
 const bound = (n: number) => n.toLocaleString("en-US");
 type NumberBounds = { min?: number | undefined; max?: number | undefined; whole?: boolean | undefined; exclusiveMin?: boolean | undefined };
@@ -26,8 +25,18 @@ export function numberProblem(value: unknown, b: NumberBounds): string | null {
 
 // ---- A setting's value: the one rule the kernel refuses by and the Board form checks before Save.
 
+/** The parts of a setting's declaration (`SettingDecl`) its value rules read. */
+export type ValueDecl = {
+  type?: "string" | "number" | "boolean" | "url" | "timezone" | "object" | "array" | undefined;
+  default?: unknown;
+  values?: readonly (string | number | boolean)[] | undefined;
+  pattern?: string | undefined;
+  host?: string | undefined;
+  entry?: string | undefined;
+} & NumberBounds;
+
 /** The declared type, or the one `default` (or a number range) implies; otherwise one line of text. */
-export function typeOf(d: SettingDecl): NonNullable<SettingDecl["type"]> {
+export function typeOf(d: ValueDecl): NonNullable<ValueDecl["type"]> {
   if (d.type) return d.type;
   if (Array.isArray(d.default)) return "array";
   if (typeof d.default === "boolean") return "boolean";
@@ -76,7 +85,7 @@ function boundedProblem(v: unknown): string | null {
 }
 
 /** Why `v` can't be this setting's value, in words that follow "<key>: " (the form: "Needs …"), or null. `null` (reset) always passes. */
-export function settingProblem(d: SettingDecl, v: unknown): string | null {
+export function settingProblem(d: ValueDecl, v: unknown): string | null {
   if (v === null) return null;
   const type = typeOf(d);
   if (type === "object") return !isMap(v) ? "a map" : boundedProblem(v);
@@ -101,7 +110,8 @@ export function settingProblem(d: SettingDecl, v: unknown): string | null {
   if (each.length > 50 || each.some((x) => !(typeof x === "string" || typeof x === "number" || typeof x === "boolean") || (typeof x === "string" && (x.length > 500 || !plain(x))))) return "plain values only";
   if (type === "boolean" && typeof v !== "boolean") return "true or false";
   if (type === "string" && typeof v !== "string") return "text";
-  if (d.values && each.some((x) => !(d.values as unknown[]).includes(x))) return `one of ${d.values.join(", ")}`;
+  const allowed: readonly unknown[] | undefined = d.values;
+  if (allowed && each.some((x) => !allowed.includes(x))) return `one of ${allowed.join(", ")}`;
   if (type === "timezone" && (typeof v !== "string" || !ianaZone(v))) return "an IANA time zone, such as Asia/Dubai";
   if (type === "url") {
     const p = urlProblem(v, d.host);
