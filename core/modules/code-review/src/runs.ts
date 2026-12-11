@@ -215,9 +215,6 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
         continue;
       }
       await ctx.db.query("delete from spec_cache where run = $1", [r.id]);
-      // A check that ended before it was linked had its `check.finished` find no run: it is settled like any other.
-      const view = await readWithin(ctx, "reading the started check's state", () => ctx.host("checks.result", { id: check.id }));
-      if (isMap(view) && view.state === "exited") await ctx.db.query("insert into finished (check_id) values ($1) on conflict do nothing", [check.id]);
     } catch (e) {
       // The room ran out inside the spec: nothing was laid, so the claim goes back to the queue for the continuation pass.
       if (e instanceof NoRoom) {
@@ -231,6 +228,13 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
       continue;
     }
     heads.push(r);
+    // A check that ended before it was linked had its `check.finished` find no run: it is settled like any other. The check is
+    // linked and running, so with no room left to ask, its own finish event or the 30-minute probe settles it.
+    const view = await readWithin(ctx, "reading the started check's state", () => ctx.host("checks.result", { id: check.id })).catch((e: unknown) => {
+      if (e instanceof NoRoom) return undefined;
+      throw e;
+    });
+    if (isMap(view) && view.state === "exited") await ctx.db.query("insert into finished (check_id) values ($1) on conflict do nothing", [check.id]);
   }
   if (hasRoom(ctx)) await reportHealth(ctx);
   return heads;

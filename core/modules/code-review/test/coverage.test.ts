@@ -304,8 +304,10 @@ test("a run stored under an engine this build does not know is not current: the 
   h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { on_open: [codex], on_push: [], push_rounds: 0 } } }] } }, [{ filename: "src/a.ts", additions: 3, deletions: 0 }]);
   const run = await opened(h);
   expect((await gate(h, A)).verdict).toBe("pass");
-  await rows(h, `update ${T}.runs set engine = 'gone-engine' where id = $1`, [run]);
+  // As an earlier build left it: the id names the engine the run was made under.
+  await rows(h, `update ${T}.runs set engine = 'gone-engine', id = 'cr-gone-engine' where id = $1`, [run]);
   await tick(h);
-  // The unknown run is no review of the head: the gate waits for one rather than reading it as a codex run.
-  expect((await judged(h, A)).reasons[0]).toMatchObject({ code: "not_started" });
+  // The unknown run is no review of the head: the gate waits for one rather than reading it as a codex run, and one is started.
+  expect((await judged(h, A)).verdict).not.toBe("pass");
+  await awaitRuns(h, A, 2);
 });
