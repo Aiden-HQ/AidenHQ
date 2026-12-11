@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { DIRECT_TOOLS, inputSchema, modelToolName, TOOL_RESULT_MAX, type WorkspaceId } from "../kinds/index.ts";
+import { suspends } from "../sandbox/index.ts";
 import type { Tx } from "../store/index.ts";
 import { LEGACY_TOOLS } from "../tool-rows/index.ts";
 import { cap, fence, head } from "./fence.ts";
-import { oneLine, suspends, type ToolView } from "./render.ts";
+import { oneLine, type ToolView } from "./render.ts";
 
 // The hybrid tool offering (legacy Code Mode V1's surface as tools of the run): a run lists its DIRECT_TOOLS most used tools
 // and reaches the rest, its tail, by name through three tools of its own. A tail call is the same call as a listed one

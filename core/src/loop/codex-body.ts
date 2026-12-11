@@ -4,7 +4,7 @@ import { recordNotice } from "../events/index.ts";
 import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
 import { AgentModels, disposition, type Disposition, type ProviderId } from "../models/index.ts";
 import { PolicyRefused, scopeOf } from "../policy/index.ts";
-import { sandboxIdOf, thirdPartyAgent, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
+import { fromComputer, sandboxIdOf, suspends, thirdPartyAgent, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx, Unfinished } from "../work/index.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
@@ -20,7 +20,6 @@ import { fence, head } from "./fence.ts";
 import { leaksMarkup, NO_REPLY } from "./parse.ts";
 import { runProof } from "./proof.ts";
 import { searchesWeb } from "./web.ts";
-import { fromComputer, suspends, type Context } from "./render.ts";
 import { sideCall } from "./tools.ts";
 import type { StreamBus } from "./stream.ts";
 
