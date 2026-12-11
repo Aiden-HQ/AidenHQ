@@ -306,6 +306,7 @@ test("a row still waiting to embed takes the new model's hash before it is bille
 // A scripted chat model: every task it is asked about gets the same summary, or the call fails.
 function summarizer(state: { on: boolean; fail: boolean }) {
   const asked: string[] = [];
+  const efforts: string[] = [];
   const nope = () => {
     throw new Error("not used by task search");
   };
@@ -315,6 +316,7 @@ function summarizer(state: { on: boolean; fail: boolean }) {
     estimateUsd: () => ({ usd: 0.001, maxOutput: 600 }),
     turn: async (r) => {
       asked.push(JSON.stringify(r.input));
+      efforts.push(r.effort);
       if (state.fail) throw new Error("the model is down");
       return { value: { kind: "final", text: JSON.stringify({ summary: "Reconciled the quarterly zeppelin ledger.", tags: ["Finance", "Ledger"] }), output: [] }, receipt: { model: "cheap/model", tokens: { input: 5, cached: 0, output: 5 }, costUsd: 0.00001 } };
     },
@@ -329,7 +331,7 @@ function summarizer(state: { on: boolean; fail: boolean }) {
     catalog: nope,
     close: () => undefined,
   };
-  return { asked, summaries: { on: () => state.on, models } };
+  return { asked, efforts, summaries: { on: () => state.on, models } };
 }
 
 test("a summary written for a changed task joins its document, is found by its words, and turning summaries off drops it", async () => {
@@ -346,6 +348,8 @@ test("a summary written for a changed task joins its document, is found by its w
   await s.indexer.pass();
   expect(m.asked).toHaveLength(2);
   expect(m.asked[1]).toContain("Match the invoices");
+  // Reasoning would eat the output cap: the call asks for none.
+  expect(m.efforts).toEqual(["none", "none"]);
   expect((await w.q("select summary, tags from core.task_search where task_id = $1", [t]))[0]).toEqual({ summary: "Reconciled the quarterly zeppelin ledger.", tags: ["finance", "ledger"] });
   expect((await s.find("zeppelin")).rows.map((x) => x.id)).toEqual([t]);
   // The task's own words unchanged: nothing is summarised again. A change of words drops the old summary and the pass writes a new one.

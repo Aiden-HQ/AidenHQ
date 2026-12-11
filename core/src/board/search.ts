@@ -219,16 +219,17 @@ const Summary = z.object({ summary: z.string().trim().min(1), tags: z.array(z.st
 
 const summaryRequest = (models: Models, text: string): TurnRequest => {
   const pick = models.resolve("role:default");
-  return { model: pick.model, effort: pick.effort, instructions: SUMMARY_INSTRUCTIONS, input: [{ role: "user", content: fence(text, "the task") }], tools: [], affinity: "search-summary", maxOutput: SUMMARY_TOKENS };
+  // Reasoning would eat the output cap and leave no JSON; a summary needs none.
+  return { model: pick.model, effort: "none", instructions: SUMMARY_INSTRUCTIONS, input: [{ role: "user", content: fence(text, "the task") }], tools: [], affinity: "search-summary", maxOutput: SUMMARY_TOKENS };
 };
 
 /** The model's raw answer for one task's summary, with its receipt (settled whatever the answer turns out to be). */
-async function summarise(store: Store, models: Models, text: string, at: { ws: WorkspaceId; key: string; reservation: string }): Promise<{ answer: string; receipt: Receipt }> {
+async function summarise(store: Store, models: Models, text: string, at: { ws: WorkspaceId; key: string; reservation: string }): Promise<{ answer: string; cutOff?: string; receipt: Receipt }> {
   const req = summaryRequest(models, text);
   const est = models.estimateUsd(req, 0.05);
   const out = await modelCall(models, { ...req, maxOutput: est.maxOutput }, { stamp: (id, gen) => store.tx((tx) => stampGeneration(tx, at.ws, id, gen)), release: (id) => store.tx((tx) => releaseUnstarted(tx, at.ws, id)) })(AbortSignal.timeout(SUMMARY_TIMEOUT_MS), at.key, at.reservation);
   const turn = Turn.parse(out.value);
-  return { answer: turn.kind === "final" ? turn.text : "", receipt: out.receipt };
+  return { answer: turn.kind === "final" ? turn.text : "", ...(turn.kind === "incomplete" ? { cutOff: turn.reason } : {}), receipt: out.receipt };
 }
 
 /** A summary answer as the row stores it; a cut-off, malformed or empty answer throws. */
@@ -280,7 +281,7 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
       if (held.status !== "reserved") await store.tx(later);
       continue;
     }
-    let got: { answer: string; receipt: Receipt };
+    let got: { answer: string; cutOff?: string; receipt: Receipt };
     try {
       got = await summarise(store, s.models, text, { ws, key, reservation: held.id });
     } catch (e) {
@@ -295,6 +296,7 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
     // The call's charge is settled with its answer (one transaction), or on its own when the answer is no summary or no longer wanted.
     let done: { summary: string; tags: string[] } | undefined;
     try {
+      if (got.cutOff !== undefined) throw new Error(`cut off (${got.cutOff})`);
       done = summaryOf(got.answer);
     } catch (e) {
       console.error("search: summary answer unusable", String(e instanceof Error ? e.message : e).slice(0, 200));
