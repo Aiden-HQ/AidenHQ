@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { git, run } from "./proc.ts";
 
 /** The kernel couldn't send a bundle now (unreachable, a 5xx): the run fails, a command line exits 75. */
@@ -88,7 +88,7 @@ export async function syncRepo(repo: string, o: { ws: string; out: string; bundl
 async function main(argv: string[]): Promise<number> {
   const say = (s: string) => console.error(`aidenhq: ${s}`);
   const [verb, ...rest] = argv;
-  const ws = process.env.AIDENHQ_WORKSPACE ?? "/workspace";
+  const ws = resolve(process.env.AIDENHQ_WORKSPACE ?? "/workspace");
   if (verb === "origin" && rest.length === 1) {
     const repo = originRepo(rest[0] ?? "");
     if (repo) console.log(repo);
@@ -113,7 +113,10 @@ async function main(argv: string[]): Promise<number> {
       const why = `the bundle of ${r} was refused (${res.status}): ${(await res.text().catch(() => "")).slice(0, 300)}`;
       throw res.status >= 500 ? new BundleUnavailable(why) : new Error(why);
     }
-    await Bun.write(to, res);
+    // A transfer cut off mid-body is as retryable as no answer (the runner's own download treats it so).
+    await Bun.write(to, res).catch(() => {
+      throw new BundleUnavailable("the bundle download was cut off");
+    });
   };
   const out = mkdtempSync(join(tmpdir(), "aidenhq-clone-"));
   try {

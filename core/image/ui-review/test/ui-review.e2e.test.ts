@@ -64,6 +64,7 @@ test("test-write refuses a destructive path however it is percent-encoded, and o
   assert.equal(guard.refuses("test-write", "POST", "https://acme.example.com/api/%zz"), true);
   assert.equal(guard.refuses("test-write", "POST", "https://acme.example.com/api/notes"), false);
   assert.equal(guard.refuses("test-write", "GET", "https://acme.example.com/api/%64elete"), false);
+  assert.equal(guard.refuses("test-write", "OPTIONS", "https://acme.example.com/api/billing/status"), false);
   assert.equal(guard.refuses("test-write", "POST", "https://acme.example.com/api/feedback/send"), false);
   assert.equal(guard.refuses("test-write", "POST", "https://acme.example.com/api/feedback/1/delete"), true);
 });

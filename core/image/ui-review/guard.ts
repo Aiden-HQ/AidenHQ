@@ -18,7 +18,8 @@ export type StorageState = {
 export const RISKY_LABEL = [...WRITE_WORDS, "discard", "sign ?out", "log ?out", "reset", "purchase", "buy", "submit", "confirm"].join("|");
 
 export function refuses(mode: Mode, method: string, url: string): boolean {
-  if (mode === "any") return false;
+  // A CORS preflight carries no write: the page's own request that follows is judged.
+  if (mode === "any" || (mode === "test-write" && method.toUpperCase() === "OPTIONS")) return false;
   let path = url;
   try { path = new URL(url).pathname; } catch { /* ignore: not a URL: the whole string */ }
   return !allowedIn(mode, method.toUpperCase(), path);
