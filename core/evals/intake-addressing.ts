@@ -66,6 +66,9 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
   const byChannel = new Map<string, M[]>();
   for (const m of msgs) byChannel.set(m.channel, [...(byChannel.get(m.channel) ?? []), m]);
   for (const l of byChannel.values()) l.sort((a, b) => a.t - b.t);
+  // A group DM's size: Slack's member list as its name spells it; where the warehouse holds no name, the people seen writing
+  // there (a lower bound, so the gate is if anything under-applied here).
+  const seen = new Map([...byChannel].map(([ch, l]) => [ch, new Set(l.filter((m) => !m.bot && m.user).map((m) => m.user)).size]));
   const isOwner = (m: M) => m.user === owner && !m.bot && (!m.subtype || OWN_SUBTYPES.has(m.subtype));
   const human = (m: M) => !m.bot && m.user !== null && m.user !== owner && !notHuman.has(m.user) && (!m.subtype || OWN_SUBTYPES.has(m.subtype));
   // Every owner task filed from a Slack message (Intake's filings, its agent's, and the Slack triage agents' before it), each
@@ -95,7 +98,7 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
         owner,
         reply,
         parentUser: parent && parent.ts === m.root ? (parent.user ?? undefined) : undefined,
-        members: m.type === "mpim" ? (m.members ?? undefined) : undefined,
+        members: m.type === "mpim" ? (m.members ?? seen.get(channel)) : undefined,
         earlier: thread.some((x) => x.t < m.t && isOwner(x)),
         recent: before.some((x) => isOwner(x) && x.t >= m.t - DAY),
       });
@@ -207,7 +210,9 @@ function metrics(rows: Row[], arm: string) {
   const fp = rows.filter((r) => !r.asked && r.arms[arm]).reduce((s, r) => s + r.weight, 0);
   const fn = rows.filter((r) => r.asked && !r.arms[arm]).reduce((s, r) => s + r.weight, 0);
   const n = rows.filter((r) => r.arms[arm]).length;
-  return { precision: tp + fp ? Number((tp / (tp + fp)).toFixed(3)) : null, recall: tp + fn ? Number((tp / (tp + fn)).toFixed(3)) : null, filed: n, filed_weighted: Math.round(tp + fp) };
+  // The sample's own counts too: a stratum's weight can make one item swing the weighted rates.
+  const count = (asked: boolean, filed: boolean) => rows.filter((r) => r.asked === asked && r.arms[arm] === filed).length;
+  return { precision: tp + fp ? Number((tp / (tp + fp)).toFixed(3)) : null, recall: tp + fn ? Number((tp / (tp + fn)).toFixed(3)) : null, filed: n, filed_weighted: Math.round(tp + fp), tp: count(true, true), fp: count(false, true), fn: count(true, false) };
 }
 
 async function main() {
