@@ -15,8 +15,9 @@ const SEARCH_TOOLS = new Set(["slack_search_public", "slack_search_public_and_pr
 
 // One answer is one `reactions.list` page, small enough that an agent reads all of it (its tool results are cut at 16,000
 // characters) and so always sees `next_cursor`.
-const MAX_LIMIT = 30;
+const MAX_LIMIT = 20;
 const DEFAULT_LIMIT = 20;
+// A message's text as serialized (JSON escapes count), so the page's size is bounded whatever the text holds.
 const TEXT_MAX = 240;
 // Errors meaning the sign-in itself is refused, not the read. `missing_scope` is not one: the sign-in works but lacks a permission.
 const AUTH_ERROR = /invalid_auth|not_authed|token_expired|token_revoked|account_inactive/;
@@ -157,7 +158,8 @@ const messageOf = (item: Obj, emoji: string, userId: string, noBots: boolean): R
   // A `full=true` list carries the complete user array; without the signed-in user in it the reaction isn't theirs.
   if (!reaction || !Array.isArray(reaction.users) || !reaction.users.includes(userId)) return undefined;
   const thread_ts = strOf(m.thread_ts), text = strOf(m.text), user = strOf(m.user), permalink = strOf(m.permalink);
-  const shown = text !== undefined && text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)} [cut]` : text;
+  let shown = text;
+  while (shown !== undefined && JSON.stringify(shown).length > TEXT_MAX) shown = `${shown.slice(0, Math.floor(Math.min(shown.length - 1, TEXT_MAX) * 0.8))} [cut]`;
   return { channel, ts, ...(thread_ts !== undefined ? { thread_ts } : {}), ...(shown !== undefined ? { text: shown } : {}), ...(user !== undefined ? { user } : {}), ...(permalink !== undefined ? { permalink } : {}) };
 };
 
@@ -224,7 +226,11 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
     }
     messages.push(message);
   }
-  return { ok: true, messages, nextCursor: strOf(obj(r.json.response_metadata).next_cursor) || null };
+  const nextCursor = strOf(obj(r.json.response_metadata).next_cursor) || null;
+  // Only Slack's cursor continues this read: a numbered page with more behind it would end the set short, so it is a failure.
+  const paging = obj(r.json.paging);
+  if (!nextCursor && Number(paging.pages) > Number(paging.page)) return { ok: false, detail: "reactions.list answered numbered pages, which this search can't continue", method: "reactions.list" };
+  return { ok: true, messages, nextCursor };
 }
 
 /** The search tool's result shape: `next_cursor: null` only when the set is complete. */

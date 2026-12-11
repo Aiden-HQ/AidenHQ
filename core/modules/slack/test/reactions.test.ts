@@ -38,7 +38,7 @@ const describing = (info: (channel: string | null) => ReturnType<typeof json>, i
 // What the planner takes as the owner's own reaction set (`mine`), leaves to Slack's search (`pass`) or refuses to guess (`unsupported`).
 test("a filters-only hasmy:: search is ours; a term, another tool or any modifier we can't compute is passed on or refused, never answered short", () => {
   const rows: [string, Record<string, unknown>, Record<string, unknown>][] = [
-    ["slack_search_public_and_private", { filters: "hasmy::pushpin:", limit: 40 }, { kind: "mine", emoji: "pushpin", filter: "hasmy::pushpin:", publicOnly: false, limit: 30 }],
+    ["slack_search_public_and_private", { filters: "hasmy::pushpin:", limit: 40 }, { kind: "mine", emoji: "pushpin", filter: "hasmy::pushpin:", publicOnly: false, limit: 20 }],
     ["slack_search_public", { filters: "  hasmy::eyes:  " }, { kind: "mine", emoji: "eyes", filter: "hasmy::eyes:", publicOnly: true }],
     ["slack_search_public", { keywords: [], natural_language_query: "", filters: "hasmy::pushpin:" }, { kind: "mine", emoji: "pushpin" }],
     ["slack_search_public_and_private", { query: "hasmy::pushpin:" }, { kind: "mine", emoji: "pushpin" }],
@@ -110,6 +110,13 @@ test("follows next_cursor to the last page and reports the set complete", async 
   const long = fakeSlackByCursor({ start: page([item("C1", "1.1", "pushpin", [ME], { text: "x".repeat(5000) })]) });
   const cut = await scanMyReactions({ emoji: "pushpin" }, { slack: long.slack, userId: ME });
   expect(cut.ok && cut.messages[0]?.text?.length).toBeLessThan(300);
+  // Escapes count: a message of quotes is cut by its serialized size.
+  const quotes = fakeSlackByCursor({ start: page([item("C1", "1.1", "pushpin", [ME], { text: '"'.repeat(1000) })]) });
+  const escaped = await scanMyReactions({ emoji: "pushpin" }, { slack: quotes.slack, userId: ME });
+  expect(escaped.ok && JSON.stringify(escaped.messages[0]?.text).length).toBeLessThan(300);
+  // Numbered pages can't be continued: a failure, never a set that ends short.
+  const numbered = fakeSlackByCursor({ start: { ...page([item("C1", "1.1")]), paging: { page: 1, pages: 3 } } });
+  expect(await scanMyReactions({ emoji: "pushpin" }, { slack: numbered.slack, userId: ME })).toMatchObject({ ok: false });
 });
 
 test("what a scan may show follows the sign-in's scopes, and it refuses with the set unknown, never an empty page", async () => {
