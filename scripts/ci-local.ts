@@ -1,12 +1,13 @@
 // Runs locally what CI would run for your diff: node scripts/ci-local.ts [--base <ref>] [--list]
 // The selection and each command are CI's own (.github/ci/select.ts, areas.json, `run`): the suites the diff touches and core's
-// affected flow tests (`select.ts core`, on the Postgres `cd core && bun run db` starts). The diff is the merge-base with the base (default origin/main) plus uncommitted and untracked files. Supply-chain checks always run. --list prints the selection only.
+// affected flow tests (`select.ts core`, on the Postgres `cd core && bun run db` starts); in a checkout `aidenhq ship checkout` made
+// (a ship fix round), core's flows are only the changed tests and the touched modules' own, and CI runs the rest. The diff is the merge-base with the base (default origin/main) plus uncommitted and untracked files. Supply-chain checks always run. --list prints the selection only.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { suitesFor, type AreaMap, type Suite } from "../.github/ci/select.ts";
+import { coreExtra, coreTests, suitesFor, type AreaMap, type Suite } from "../.github/ci/select.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -18,7 +19,7 @@ const git = (...a: string[]) => execFileSync("git", a, { cwd: root, encoding: "u
 const lines = (s: string) => s.split("\n").filter(Boolean);
 
 function changedFiles(mergeBase: string) {
-  return [...new Set([...lines(git("diff", "--name-only", mergeBase)), ...lines(git("ls-files", "--others", "--exclude-standard"))])];
+  return [...new Set([...lines(git("diff", "--name-only", "--no-renames", mergeBase)), ...lines(git("ls-files", "--others", "--exclude-standard"))])];
 }
 
 export function select(files: string[]) {
@@ -27,8 +28,21 @@ export function select(files: string[]) {
   return { ...sel, suites: map.suites.filter((s: Suite) => sel.names.includes(s.name)) };
 }
 
+// `aidenhq ship checkout` records each PR's head as `refs/ship/base/pr-<n>` and its branch as `ship.pr-<n>.branch` in the clone's git config:
+// a checkout descending from one is a ship fix round's, and the round's diff starts there. A clone left for another branch is not.
+function shipFixBase(): string | undefined {
+  try {
+    for (const l of lines(git("config", "--get-regexp", "^ship\\.pr-[0-9]+\\.branch$"))) {
+      const ref = `refs/ship/base/pr-${/^ship\.pr-(\d+)\./.exec(l)?.[1]}`;
+      try { git("merge-base", "--is-ancestor", ref, "HEAD"); return git("rev-parse", ref); } catch { /* not this PR's */ }
+    }
+  } catch { /* no ship checkout in this clone */ }
+  return undefined;
+}
+
 async function main() {
-  const mergeBase = git("merge-base", base, "HEAD");
+  const fixBase = shipFixBase();
+  const mergeBase = fixBase ?? git("merge-base", base, "HEAD");
   if (!list) {
     // Shared copies are synced first, so the selection covers the diff this run leaves behind and drift never reaches CI.
     const before = new Set(lines(git("diff", "--name-only")));
@@ -38,7 +52,7 @@ async function main() {
   }
   const files = changedFiles(mergeBase);
   const sel = select(files);
-  console.log(`Diff against ${base} (merge-base ${mergeBase.slice(0, 12)}): ${files.length} file(s)`);
+  console.log(`Diff against ${fixBase ? "the PR head" : base} (merge-base ${mergeBase.slice(0, 12)}): ${files.length} file(s)`);
   console.log(sel.all ? `Every suite: ${sel.why}` : sel.names.length ? "Suites touched by the changed files" : "No suite needs testing");
   for (const s of sel.suites) console.log(`  ${s.name}: ${s.run ?? "bun run test"}`);
 
@@ -50,7 +64,9 @@ async function main() {
   const selectCore = (cmd: string) => execFileSync("node", [".github/ci/select.ts", cmd], { cwd: root, encoding: "utf8", env: { ...process.env, BASE: mergeBase } }).trim();
   const scope = selectCore("core-scope");
   if (!list && scope !== "none" && !existsSync(join(root, "core/node_modules"))) install("core");
-  const flows = scope === "none" ? [] : lines(selectCore("core"));
+  const fix = fixBase !== undefined;
+  const flows = scope === "none" ? [] : fix ? coreExtra(files, coreTests(join(root, "core"))).map((f) => `./${f}`) : lines(selectCore("core"));
+  if (fix) console.log("Ship fix round: what changed since the PR head; core flows are the changed tests and the touched modules' own, and CI runs the rest.");
   for (const f of flows) console.log(`  core flow ${f}`);
   console.log("  supply-chain (always): npm-age.ts, pins.ts");
   if (list) return;
@@ -87,11 +103,14 @@ async function main() {
   const jobs = sel.suites.map((s: Suite) => ({ name: s.name, cwd: join(root, s.dir ?? s.name), cmd: s.run ?? "bun run test" }));
   if (flows.length) jobs.push({ name: "core-pg#flows", cwd: join(root, "core"), cmd: `bun test --parallel=4 --timeout 30000 ${flows.join(" ")}` });
   jobs.push({ name: "supply-chain", cwd: root, cmd: `s=0; node modules/ci/template/.github/supply-chain/npm-age.ts ${mergeBase} HEAD || s=1; node modules/ci/template/.github/supply-chain/pins.ts ${mergeBase} HEAD || s=1; exit $s` });
+  // Module workers abort under an agent computer's gVisor with Bun's JIT on (seen on core's flows), so only that job runs JIT-off there:
+  // every other suite and the typecheck keep the JIT, and no caller sets the variable for a whole shell.
+  const inBox = process.env["AIDENHQ_SANDBOX_TOKEN"] !== undefined;
   const run = (j: { name: string; cwd: string; cmd: string }) => new Promise<boolean>((done) => {
     const log = join(tmp, `${j.name.replace(/\W/g, "_")}.log`);
     const t0 = Date.now();
     const out: Buffer[] = [];
-    const p = spawn("bash", ["-eo", "pipefail", "-c", j.cmd], { cwd: j.cwd, env });
+    const p = spawn("bash", ["-eo", "pipefail", "-c", j.cmd], { cwd: j.cwd, env: inBox && j.name.endsWith("#flows") ? { ...env, BUN_JSC_useJIT: "0" } : env });
     // A job's output is held for its end, so a quiet terminal alone cannot tell a long suite from a hung one: every minute each
     // running job says how long it has run and how long since it last printed, which is the hang to look for.
     let last = t0;
