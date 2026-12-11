@@ -276,7 +276,10 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
     chain = p.catch(() => undefined);
     return p;
   };
-  const timer = setInterval(() => void pass().catch((err: unknown) => console.error("sources: the lease keeper failed", errText(err).slice(0, 500))), RENEW_MS);
+  const keep = () => void pass().catch((err: unknown) => console.error("sources: the lease keeper failed", errText(err).slice(0, 500)));
+  const timer = setInterval(keep, RENEW_MS);
+  // The first pass at once: a listen (a doorbell) is up as the kernel starts, not a renewal period later.
+  keep();
   return {
     holder,
     pass,

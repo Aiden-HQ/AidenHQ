@@ -23,7 +23,7 @@ export type SourceImpl = {
 };
 
 // The part of a call's host API a `listen` uses: its cancellation, the stream it holds and the host's functions.
-export type ListenCtx = { call: { signal: AbortSignal }; stream: HostApi["stream"]; host: HostApi["host"] };
+export type ListenCtx = { call: { signal: AbortSignal }; stream: HostApi["stream"]; host: HostApi["host"]; tools: HostApi["tools"] };
 
 // Thrown by a `fetch`: the vendor no longer knows the cursor (S4), or asks the caller to wait.
 export class CursorInvalid extends Error {}
@@ -220,6 +220,23 @@ export async function feedPage(ctx: HostApi, connection: string, tool: string, t
   const r = z.object({ updates: z.array(z.unknown()), next: z.string(), reset: z.literal(true).optional() }).parse(toolObject(tool, await readTool(ctx, connection, tool, { after: token, limit })));
   if (r.reset) throw new CursorInvalid(`${tool}: the adapter's queue no longer holds the cursor`);
   return { updates: r.updates, next: r.next, full: r.updates.length >= limit };
+}
+
+// How long one doorbell call parks on the adapter: well inside the listen's renewed deadline and the tool call's own bound.
+const DOORBELL_MS = 20_000;
+
+// A pulled source's doorbell, run as its `listen`: it parks on the adapter's `<service>_wait` and asks the kernel for a live pass
+// (`sources.wake`) whenever the queue's head moves, so new updates are read as they arrive rather than at the scope's cadence. The
+// first answer rings too: whatever was queued before this listen began is read at once. The head moves on only after the kernel took
+// the ring, so a refused ring is asked again by the next holder.
+export async function feedDoorbell(ctx: ListenCtx, connection: string, tool: string): Promise<void> {
+  let head: string | undefined;
+  while (!ctx.call.signal.aborted) {
+    const r = z.object({ head: z.string() }).parse(toolObject(tool, await readTool(ctx, connection, tool, { ...(head === undefined ? {} : { after: head }), wait_ms: DOORBELL_MS })));
+    if (r.head === head) continue;
+    await ctx.host("sources.wake", {});
+    head = r.head;
+  }
 }
 
 // What the owner is to be told about an adapter's session (`<service>_notices`), each under its own stable key, so a repeat tells them once.

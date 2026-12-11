@@ -15,6 +15,22 @@ import { until } from "../until.ts";
 const CONN = "attesting";
 const SIG = "Sent by {agent} from [AidenHQ](https://aidenhq.ai)";
 type Answer = "ok" | "excluded" | "throw";
+// The source's answers held until `open`: every question asked before it waits. With `keep`, every one after takes the same
+// answer too (a message that names a teammate already holding the conversation asks as well, for its own 👀).
+function gated() {
+  const waiting: ((a: Answer) => void)[] = [];
+  let given: Answer | undefined;
+  return {
+    answer: () => (given === undefined ? new Promise<Answer>((r) => waiting.push(r)) : given),
+    get asked() {
+      return waiting.length > 0;
+    },
+    open(a: Answer, keep = false) {
+      if (keep) given = a;
+      for (const r of waiting.splice(0)) r(a);
+    },
+  };
+}
 
 async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reaction?: boolean; reactOutcome?: "failed" | "unknown" } = {}) {
   const reacts: unknown[] = [];
@@ -116,8 +132,8 @@ test("unattested owner fields are stripped and recorded", () =>
 
 test("owner summons an agent", async () => {
   // The source's answer waits until all three lines are routed and seen pending, so a fast settle never races them.
-  const gate: { open?: (a: Answer) => void } = {};
-  await run({ answer: () => new Promise<Answer>((r) => (gate.open = r)) }, async (s) => {
+  const gate = gated();
+  await run({ answer: gate.answer }, async (s) => {
     await s.post({ id: "m1", text: "cc Ada can you check the invoice", owner: true });
     await s.post({ id: "m2", text: "it's the one from March", owner: true });
     await s.post({ id: "m3", text: "thanks", owner: true });
@@ -125,8 +141,8 @@ test("owner summons an agent", async () => {
     await until("the lines reach the subscriber", async () => s.seen.length === 3 || (await pass(s.w), false));
     const [claim] = await s.claims();
     expect(claim?.state).toBe("pending");
-    await until("the source is asked", async () => gate.open !== undefined && true);
-    gate.open?.("ok");
+    await until("the source is asked", async () => gate.asked);
+    gate.open("ok", true);
     await claimIs(s, "filed");
     const [task] = await s.tasksOf(s.ada);
     const comments = await s.comments(task.id);
@@ -219,14 +235,14 @@ test("the owner's reply in a DM thread opens that thread's chat, apart from the 
 
 test("a thread reply that arrives while the DM's summons is pending opens its own chat", async () => {
   // The source's answer waits, so the follow-up is appended to the pending claim before it files: both are one summons.
-  const gate: { open?: (a: Answer) => void } = {};
-  await run({ answer: () => new Promise<Answer>((r) => (gate.open = r)) }, async (s) => {
+  const gate = gated();
+  await run({ answer: gate.answer }, async (s) => {
     await s.post({ id: "D2:1", text: "cc Ada start here", owner: true, resource: "D2" });
     await pass(s.w);
-    await until("the source is asked", async () => gate.open !== undefined, 15_000);
+    await until("the source is asked", async () => gate.asked, 15_000);
     await s.post({ id: "D2:2", text: "cc Ada under the first line", owner: true, resource: "D2", thread: "1" });
     await pass(s.w);
-    gate.open?.("ok");
+    gate.open("ok", true);
     await claimIs(s, "filed");
     await until("both chats exist", async () => (await s.chats(s.ada)).length === 2, 15_000);
     const chats = await s.chats(s.ada);
@@ -351,14 +367,14 @@ test("the owner's early reply in a colleague's thread after filing lands on that
 test("the owner's early reply before a colleague's thread summons files lands on the same task once it files", async () => {
   // The source's answer waits, so the owner's reply is appended to the pending claim before it files. It must land on that
   // one task when the claim files, whether it arrived before or after.
-  const gate: { open?: (a: Answer) => void } = {};
-  await run({ answer: () => new Promise<Answer>((r) => (gate.open = r)) }, async (s) => {
+  const gate = gated();
+  await run({ answer: gate.answer }, async (s) => {
     await s.post({ id: "C0TEAM:11.1", text: "Ada, options A and B", owner: false, author: "U9", resource: "C0TEAM", thread: "11.1", to_agent: "ada" });
     await pass(s.w);
-    await until("the source is asked", async () => gate.open !== undefined, 15_000);
+    await until("the source is asked", async () => gate.asked, 15_000);
     await s.post({ id: "C0TEAM:11.2", text: "cc Ada go with B", owner: true, resource: "C0TEAM", thread: "11.1" });
     await pass(s.w);
-    gate.open?.("ok");
+    gate.open("ok", true);
     await claimIs(s, "filed");
     const [task] = await s.tasksOf(s.ada);
     const comments = (await s.w.q("select body from core.comments where task_id = $1 order by at", [task.id])).map((r) => String(r.body));
@@ -372,15 +388,15 @@ test("a thread chat opened while grouped filing carries the thread's summons", a
   // The source's answer waits, so several lines attach to one pending DM summons before it files. A line threaded under a later
   // top-level message makes its own thread chat in `file()`'s grouping; that chat must start on the thread's own conversation,
   // channel, root and message, never a placeholder.
-  const gate: { open?: (a: Answer) => void } = {};
-  await run({ answer: () => new Promise<Answer>((r) => (gate.open = r)) }, async (s) => {
+  const gate = gated();
+  await run({ answer: gate.answer }, async (s) => {
     await s.post({ id: "D1:1", text: "cc Ada start here", owner: true, resource: "D1" });
     await pass(s.w);
-    await until("the source is asked", async () => gate.open !== undefined, 15_000);
+    await until("the source is asked", async () => gate.asked, 15_000);
     await s.post({ id: "D1:2", text: "cc Ada a second top-level message", owner: true, resource: "D1" });
     await s.post({ id: "D1:3", text: "cc Ada threaded under the second", owner: true, resource: "D1", thread: "2" });
     await pass(s.w);
-    gate.open?.("ok");
+    gate.open("ok", true);
     await claimIs(s, "filed");
     await until("the thread chat exists", async () => (await s.chats(s.ada)).some((c) => c.conversation_thread === "2"), 15_000);
     const thread = (await s.chats(s.ada)).find((c) => c.conversation_thread === "2");
@@ -482,16 +498,16 @@ test("an explicit mention on an entry-less MPIM follow-up wakes its agent, not a
   }));
 
 test("while a summons is pending, an owner line for others after another sender spoke files as context, and a named one as the owner's words", async () => {
-  const gate: { open?: (a: Answer) => void } = {};
-  await run({ answer: () => new Promise<Answer>((r) => (gate.open = r)) }, async (s) => {
+  const gate = gated();
+  await run({ answer: gate.answer }, async (s) => {
     await s.post({ id: "m1", text: "cc Ada can you check the invoice", owner: true });
     await s.post({ id: "m2", text: "which invoice?", owner: false, author: "U9" });
     await s.post({ id: "m3", text: "an FYI for everyone: a rewrite is coming", owner: true });
     await s.post({ id: "m4", text: "cc Ada the March one", owner: true });
     await pass(s.w);
     await until("the lines reach the subscriber", async () => s.seen.length === 4 || (await pass(s.w), false));
-    await until("the source is asked", async () => gate.open !== undefined && true);
-    gate.open?.("ok");
+    await until("the source is asked", async () => gate.asked);
+    gate.open("ok", true);
     await claimIs(s, "filed");
     const [task] = await s.tasksOf(s.ada);
     const comments = await s.comments(task.id);
@@ -502,8 +518,8 @@ test("while a summons is pending, an owner line for others after another sender 
 });
 
 test("while a summons is pending, an entry-less MPIM mention that names its agent is the owner's words", async () => {
-  const gate: { open?: (a: Answer) => void } = {};
-  await run({ answer: () => new Promise<Answer>((r) => (gate.open = r)) }, async (s) => {
+  const gate = gated();
+  await run({ answer: gate.answer }, async (s) => {
     // An MPIM mention has no bot entry (`entry: ""`): the agent is addressed only through `to_agent`.
     await s.post({ id: "G9:1", resource: "G9", text: "<@UADABOT> please look", owner: true, to_agent: "ada" });
     await s.post({ id: "G9:2", resource: "G9", text: "which one?", owner: false, author: "U9" });
@@ -511,8 +527,8 @@ test("while a summons is pending, an entry-less MPIM mention that names its agen
     await s.post({ id: "G9:4", resource: "G9", text: "<@UADABOT> the March one", owner: true, to_agent: "ada" });
     await pass(s.w);
     await until("the lines reach the subscriber", async () => s.seen.length === 4 || (await pass(s.w), false));
-    await until("the source is asked", async () => gate.open !== undefined && true);
-    gate.open?.("ok");
+    await until("the source is asked", async () => gate.asked);
+    gate.open("ok", true);
     await claimIs(s, "filed");
     const [task] = await s.tasksOf(s.ada);
     const comments = await s.comments(task.id);
@@ -548,11 +564,11 @@ test("agent echo is dropped", () =>
   }));
 
 test("excluded chat never starts work", async () => {
-  const gate: { open?: (a: Answer) => void } = {};
-  await run({ answer: () => new Promise<Answer>((r) => (gate.open = r)) }, async (s) => {
+  const gate = gated();
+  await run({ answer: gate.answer }, async (s) => {
     await s.post({ id: "m1", text: "cc Ada what about this", owner: true });
     await pass(s.w);
-    await until("the source is asked", async () => gate.open !== undefined && true);
+    await until("the source is asked", async () => gate.asked);
     // Later than the 5 s debounce, the owner adds a line; it waits with the summons.
     s.w.clock.offsetMs += 40_000;
     await s.post({ id: "m2", text: "and this", owner: true });
@@ -560,7 +576,7 @@ test("excluded chat never starts work", async () => {
     const sub = (await s.w.q("select position from core.subscriptions where task_id = $1", [s.standing]))[0];
     const originals = await s.w.q("select position from events.log where source = $1 order by position", [CONN]);
     expect(BigInt(sub.position)).toBeGreaterThanOrEqual(BigInt(originals.at(-1)?.position));
-    gate.open?.("excluded");
+    gate.open("excluded");
     await claimIs(s, "released");
     await pass(s.w);
     expect(await s.w.q("select 1 from core.tasks where assignee_agent_id = $1", [s.ada])).toEqual([]);
@@ -591,7 +607,7 @@ test("excluded chat never starts work", async () => {
     await pass(s.w);
     expect((await s.claims()).filter((c) => c.state === "pending")).toHaveLength(1);
     await until("the new summons is asked", async () => s.checks.length === 2 && true);
-    gate.open?.("excluded");
+    gate.open("excluded");
     await claimIs(s, "released", 2);
   });
 });
@@ -632,7 +648,8 @@ test("captured releases deliver once", async () => {
 });
 
 test("one message summons two agents", async () => {
-  await run({ answer: (n) => (n <= 2 ? "ok" : n === 3 ? "ok" : "excluded") }, async (s) => {
+  // Asked in order: m1's two claims, m2's own 👀 (both teammates already hold the conversation), then n1's two claims.
+  await run({ answer: (n) => (n <= 4 ? "ok" : "excluded") }, async (s) => {
     const bob = await s.agent("bob", "Bob");
     await s.post({ id: "m1", text: "cc Ada and cc Bob, both of you", owner: true });
     await pass(s.w);
@@ -646,6 +663,7 @@ test("one message summons two agents", async () => {
     await s.post({ id: "m2", text: "cc Ada and cc Bob, one more detail", owner: true });
     await pass(s.w);
     for (const t of [ta, tb]) expect((await s.comments(t.id)).at(-1)).toEqual({ body: "cc Ada and cc Bob, one more detail", authority: "owner" });
+    await until("the later line is acknowledged too", async () => s.reacts.length === 2, 15_000);
     // Another conversation: one teammate's chat is answered, the other's is excluded; the message stays held.
     const cy = await s.agent("cy", "Cy");
     const di = await s.agent("di", "Di");
@@ -853,4 +871,27 @@ test("a reaction of unknown outcome releases the summons to triage", () =>
     await pass(s.w);
     await claimIs(s, "released");
     expect((await s.dispositions()).some((d) => d.why.includes("the reaction was not delivered"))).toBe(true);
+  }));
+
+test("a summons re-sent while the teammate holds the conversation takes its own 👀 and opens no second claim", () =>
+  run({}, async (s) => {
+    await s.post({ id: "D7:1", text: "what's on today @Ada", owner: true, resource: "D7" });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    // Pending or filed, the teammate holds the conversation: the re-send lands on its task and is acknowledged like the first.
+    await s.post({ id: "D7:2", text: "what's on today cc Ada", owner: true, resource: "D7" });
+    await pass(s.w);
+    await until("both messages are acknowledged", async () => s.reacts.length === 2, 15_000);
+    expect(s.reacts.map((r) => z.object({ message: z.string(), emoji: z.string() }).parse(r))).toEqual([
+      { message: "D7:1", emoji: "eyes" },
+      { message: "D7:2", emoji: "eyes" },
+    ].map((x) => expect.objectContaining(x)));
+    expect(await s.claims()).toHaveLength(1);
+    const [task] = await s.tasksOf(s.ada);
+    expect((await s.comments(task.id)).map((c) => String(c.body))).toEqual(["what's on today @Ada", "what's on today cc Ada"]);
+    // A line that names no one is held with the claim, with no reaction.
+    await s.post({ id: "D7:3", text: "and tomorrow?", owner: true, resource: "D7" });
+    await pass(s.w);
+    await until("the plain line is held", async () => (await s.comments(task.id)).length === 3, 15_000);
+    expect(s.reacts).toHaveLength(2);
   }));
