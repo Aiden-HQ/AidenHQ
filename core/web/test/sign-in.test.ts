@@ -7,7 +7,7 @@ import { frameApi } from "../src/kernel-frame";
 import { Consent, SignIn, nextOf } from "../src/SignIn";
 import { answer as reply, mountApp } from "./app-fixture";
 import { stubGlobal } from "./stubs";
-import { mountNode, typeInto } from "./render";
+import { renderView, typeInto } from "./render";
 
 const body = (data: unknown, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
 // `next` is checked against the page origin, which happy-dom leaves as about:blank.
@@ -21,15 +21,7 @@ const set = async (el: HTMLElement, label: string, v: string) => {
   await typeInto(input, v);
 };
 async function mount(node: ReturnType<typeof createElement>, answer: (path: string, method: string, b: any) => ReturnType<typeof body>) {
-  const sent: { path: string; method: string; body: any }[] = [];
-  stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
-    const b = init?.body ? JSON.parse(String(init.body)) : undefined;
-    sent.push({ path, method: init?.method ?? "GET", body: b });
-    return answer(path, init?.method ?? "GET", b);
-  }));
-  const el = await mountNode(node);
-  await wait();
-  return { el, sent };
+  return renderView(node, answer);
 }
 const submit = async (el: HTMLElement) => { await act(async () => void el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))); await wait(); };
 
