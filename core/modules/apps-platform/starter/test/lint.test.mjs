@@ -37,10 +37,33 @@ test("lint: an emoji in JSX text fails and points to lucide icons; plain symbols
   assert.equal(lint("src/pages/launch.tsx", "export const A = () => <p>© 2026 Acme ✓ saved</p>\n").status, 0);
 });
 
+test("lint: the craft slips fail with the fix, and the accessible forms pass", () => {
+  const { hits } = lint("src/pages/slips.tsx", fixture("craft-slips.tsx"));
+  assert.equal(hits.length, 4, hits.join("\n"));
+  assert.match(hits[0], /^4: Use a <button/);
+  assert.deepEqual(hits.slice(1).map((h) => h.split(":")[0]), ["6", "6", "6"]);
+  assert.equal(lint("src/pages/ok.tsx", 'export const M = () => <meta content="width=device-width, user-scalable=no" />\n').status, 1);
+});
+
+test("lint: a bare timer fails in a page and passes in the directories that own timers", () => {
+  for (const timer of ["setTimeout(() => {}, 1)", "setInterval(() => {}, 1)", "requestAnimationFrame(() => {})"]) {
+    const src = `export const t = () => ${timer}\n`;
+    const page = lint("src/pages/tick.tsx", src);
+    assert.equal(page.status, 1, `${timer}: ${page.out}`);
+    assert.ok(page.out.includes("into a hook in hooks/ or lib/"), page.out);
+    for (const owner of ["src/hooks/use-tick.ts", "src/lib/tick.ts", "src/components/blocks/tick.tsx", "src/components/ui/tick.tsx"])
+      assert.equal(lint(owner, src).status, 0, `${owner} ${timer}`);
+  }
+});
+
 test("lint: a routing library or a hand-built DOM in a component test fails with the fix, subpaths included", () => {
-  const router = lint("src/pages/nav.tsx", 'import { Link } from "react-router/dom"\nexport const L = Link\n');
-  assert.equal(router.status, 1, router.out);
-  assert.ok(router.out.includes("Use <Link href> from lib/navigation"), router.out);
+  for (const src of ['import { Link } from "react-router/dom"\nexport const L = Link\n', 'export { Link } from "wouter"\n', 'export * from "@tanstack/react-router"\n']) {
+    for (const as of ["src/pages/nav.tsx", "src/test/nav.test.tsx"]) {
+      const router = lint(as, src);
+      assert.equal(router.status, 1, router.out);
+      assert.ok(router.out.includes("Use <Link href> from lib/navigation"), router.out);
+    }
+  }
   const dom = lint("src/test/dom.test.tsx", 'import { createRoot } from "react-dom/client"\nexport const r = createRoot\n');
   assert.equal(dom.status, 1, dom.out);
   assert.ok(dom.out.includes("Render with @testing-library/react"), dom.out);
