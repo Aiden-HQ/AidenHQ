@@ -4,7 +4,7 @@ import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
 import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
-import { scopeEmpty, sourceEmpty, type Store, type Tx } from "../store/index.ts";
+import { scopeEmpty, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition } from "./commit.ts";
 import { accountLimit, emitsEvents, fetchFrom, gapFrom, hasHistory, historyStart, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
 
@@ -1179,7 +1179,7 @@ export async function disconnectAccount(deps: SourcesDeps, ws: WorkspaceId, sour
 // S7: an owner's resync. From `from` (default: the open gap's start) the range is owed and a recovery walk reads it back,
 // announcing what it owes. A retired scope (the bulk rule left it out) or one whose source tables hold no rows re-baselines
 // instead: its own cursor when it has one, and the source's silent history walk.
-export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope: string, at?: string, o: { claim?: Claim; scopeAware?: boolean } = {}): Promise<void | Refusal> {
+export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope: string, at?: string, o: { claim?: Claim } = {}): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) return refuse("unknown_source", `source ${source} is not loaded`);
   const key = keyOf(src, account, scope);
@@ -1199,9 +1199,9 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   // A retired scope cannot take the gap transition; an empty one still walks an unresolved gap first, because the range is
   // the one thing the vendor already said it can no longer list.
   const retired = s.state === "retired";
-  // The fleet op authorizes an emptied scope by its own rows: another scope's rows in the same source (or its shared tables)
-  // must not make a scope that lost its history look caught up. The Board's route keeps the source-wide probe it always had.
-  const empty = !retired && (s.state === "live" || s.state === "history") ? (o.scopeAware ? await scopeEmpty(deps.store.pool, ws, source, scope, src.decl.tables) : await sourceEmpty(deps.store.pool, ws, source)).empty : false;
+  // An emptied scope is authorized by its own rows: another scope's rows in the same source (or its shared tables)
+  // must not make a scope that lost its history look caught up.
+  const empty = !retired && (s.state === "live" || s.state === "history") ? (await scopeEmpty(deps.store.pool, ws, source, scope, src.decl.tables)).empty : false;
   // An empty scope that walks history needs bulk writes whether it re-baselines or walks a gap first.
   let restoreBulk = empty && hasHistory(s.historyDays);
   // The bulk intent is restored in the same transaction as the resync, taking the connection row before the event head:

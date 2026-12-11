@@ -378,7 +378,7 @@ export async function startCore(
     ...(deps.fleetHost ? { host: deps.fleetHost } : {}),
     owe: async (tx, ws, source, account) => (sourcesDeps ? oweAccountTx(sourcesDeps, tx, ws, source, account) : undefined),
     sources: () => sourcesDeps,
-    resync: async (ws, source, account, scope, claim) => (sourcesDeps ? resync(sourcesDeps, ws, source, account, scope, undefined, { claim, scopeAware: true }) : refuse("not_wired", "the source runner is not up yet: file it again")),
+    resync: async (ws, source, account, scope, claim) => (sourcesDeps ? resync(sourcesDeps, ws, source, account, scope, undefined, { claim }) : refuse("not_wired", "the source runner is not up yet: file it again")),
   });
   const replayTool = sourceReplayOps({ store, now, sources: () => sourcesDeps });
   const tools: ToolPorts = {
@@ -1063,7 +1063,7 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
     connect: (ws: WorkspaceId, source: string, account: string) => connectAccount(d, ws, source, account),
     disconnect: (ws: WorkspaceId, source: string, account: string) => disconnectAccount(d, ws, source, account),
     reconcile: (ws: WorkspaceId, source: string, account: string) => reconcileScopes(d, ws, source, account),
-    resync: (ws: WorkspaceId, source: string, account: string, scope: string, o?: { claim?: (tx: Tx) => Promise<void | Refusal>; scopeAware?: boolean }) => resync(d, ws, source, account, scope, undefined, o),
+    resync: (ws: WorkspaceId, source: string, account: string, scope: string, o?: { claim?: (tx: Tx) => Promise<void | Refusal> }) => resync(d, ws, source, account, scope, undefined, o),
     replayScope: (ws: WorkspaceId, source: string, account: string, scope: string, from: string) => replay(d, ws, source, account, scope, from),
     gap: (ws: WorkspaceId, source: string, account: string, scopes: string[] | undefined, from?: Date) => owe(d, ws, source, account, scopes, from ? { from } : {}),
     due: () => dueNow(d),

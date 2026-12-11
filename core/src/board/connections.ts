@@ -77,7 +77,7 @@ export type ProviderSignin = {
 export type ProviderInfo = { id: ProviderId; label: string; terms: string; key?: boolean };
 
 export type StatusRow = { status: Status; problem: string | null; lastOkAt: Date | null };
-type ViewDecl = Partial<Pick<ConnectionDecl, "module" | "signin" | "setup" | "builtin" | "why" | "optional">>;
+export type ViewDecl = Partial<Pick<ConnectionDecl, "module" | "signin" | "setup" | "builtin" | "why" | "optional">>;
 
 /**
  * What a connection means for the owner, from its status and declaration alone. One that was never connected is "not

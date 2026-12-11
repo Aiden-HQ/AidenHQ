@@ -1133,7 +1133,7 @@ test("a resync that walks an empty scope's gap restores the writes its history n
     expect(new Date((await s.scope()).owed_from).toISOString()).toBe(from);
   }), 30_000);
 
-test("a resync re-baselines a second emptied scope while the first scope's rows are back", () =>
+test("Board Resync rebuilds an emptied scope beside a full sibling (the scope's own rows decide, not the source's)", () =>
   run(
     {
       historyDays: 7,
@@ -1152,13 +1152,13 @@ test("a resync re-baselines a second emptied scope while the first scope's rows 
       await until("both scopes hold their rows", async () => (await s.w.q("select count(*) as n from src_test.message"))[0].n === "2");
       // A writer fix empties both scopes' tables. The first resync's history walk puts only its own rows back.
       await s.w.q("delete from src_test.message");
-      expect(await s.api.resync(s.w.ws, "test", "acct", "c1", { scopeAware: true })).toBeUndefined();
+      expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
       s.needs.bulk = true;
       await s.api.due();
       await until("c1's rebuild walk ends", async () => (await s.scope("c1"))?.state === "live" && (await s.scope("c1")).live_run === null);
       expect((await s.w.q("select count(*) as n from src_test.message where channel_id = 'c1'"))[0].n).toBe("1");
       // c2 lost its rows too: the rows c1 put back in the same table must not answer emptiness for c2.
-      expect(await s.api.resync(s.w.ws, "test", "acct", "c2", { scopeAware: true })).toBeUndefined();
+      expect(await s.api.resync(s.w.ws, "test", "acct", "c2")).toBeUndefined();
       expect((await s.scope("c2")).state).toBe("history");
       await s.api.due();
       await until("c2's rebuild walk ends", async () => (await s.scope("c2"))?.state === "live" && (await s.scope("c2")).live_run === null);
@@ -1182,7 +1182,6 @@ test("a gap resync commits its bulk restore and its debt under one claim check",
     let checks = 0;
     expect(await s.api.resync(s.w.ws, "test", "acct", "c1", {
       claim: async () => (++checks > 1 ? refuse("not_granted", "the settler's grant is gone") : undefined),
-      scopeAware: true,
     })).toBeUndefined();
     expect(checks).toBe(1);
     expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(true);
@@ -1316,7 +1315,9 @@ test("two accounts on one scope keep their own cursors and uncovered ranges", ()
        values ($1, 'test', 'a', 'b/c1', 'live', 'keep', now(), '{"kind":"time","high":"2026-01-01T00:00:00Z"}', 0, 60000)`,
       [s.w.ws],
     );
-    expect(await s.api.resync(s.w.ws, "test", "a", "b/c1")).toMatchObject({ code: "nothing_to_resync" });
+    // The scope holds no rows of its own, so it re-baselines; it owes nothing for the other account's range.
+    expect(await s.api.resync(s.w.ws, "test", "a", "b/c1")).toBeUndefined();
+    expect((await s.w.q("select owed_from from core.source_scopes where source = 'test' and account = 'a' and scope = 'b/c1'"))[0].owed_from).toBeNull();
     expect(await s.api.resync(s.w.ws, "test", "a/b", "c1")).toBeUndefined();
   }), 30_000);
 
