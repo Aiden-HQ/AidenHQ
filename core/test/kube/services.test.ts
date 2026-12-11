@@ -9,7 +9,7 @@ import { manifest } from "../updater/world.ts";
 
 const pins = JSON.parse(readFileSync(new URL("../../release-pins.json", import.meta.url), "utf8")) as { images: Record<string, string>; foreign: Record<string, unknown> };
 const DIGEST = `sha256:${"9".repeat(64)}`;
-const built = ["gate", "computer", "monitoring-prometheus", "monitoring-alertmanager", "monitoring-grafana", "primer-server", "primer-db", "server-manager-ssh", "voice-whisper"];
+const built = ["gate", "computer", "monitoring-prometheus", "monitoring-grafana", "primer-server", "primer-db", "server-manager-ssh", "voice-whisper"];
 const release: CoreManifest = manifest({ images: { ...manifest().images, ...pins.images, ...Object.fromEntries(built.map((b) => [b, `ghcr.io/aiden-hq/${b}@${DIGEST}`])) }, foreign: pins.foreign });
 const placement = { class: "aiden-sandbox", runtimeClass: "gvisor", tolerations: [], node: "node-a" };
 const opts = { launcher: true, foreignEnabled: ["monitoring", "primer"], foreignEnv: { primer: { primer_mode: "self-host" } }, runsc: true };

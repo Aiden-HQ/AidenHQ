@@ -46,8 +46,8 @@ function fastCheck(mergeBase: string) {
   const files = changedFiles(mergeBase);
   const failed: string[] = [];
   const manifests = lines(git("ls-files", "--", "*/package.json")).filter((m) => existsSync(join(root, m)));
-  // scripts' typecheck also covers .github/ci (its tsconfig includes it)
-  const owned = (pkg: string, f: string) => f.startsWith(`${pkg}/`) || (pkg === "scripts" && f.startsWith(".github/ci/"));
+  // scripts' typecheck also covers .github/ci and the CI template's tests (its tsconfig includes them)
+  const owned = (pkg: string, f: string) => f.startsWith(`${pkg}/`) || (pkg === "scripts" && (f.startsWith(".github/ci/") || f.startsWith("core/modules/ci/template/test/")));
   for (const pkg of manifests.map((m) => dirname(m))) {
     if (!files.some((f) => owned(pkg, f)) || !JSON.parse(readFileSync(join(root, pkg, "package.json"), "utf8")).scripts?.typecheck) continue;
     if (!existsSync(join(root, pkg, "node_modules"))) { console.log(`skipped ${pkg}: its dependencies aren't installed`); continue; }

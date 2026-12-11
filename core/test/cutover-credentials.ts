@@ -1,7 +1,7 @@
 import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
 import type { CredentialsPort } from "../src/cutover/index.ts";
 import type { WorkspaceId } from "../src/kinds/index.ts";
-import { credentialStore, pasteableSecrets, type NetPolicy, type Registry } from "../src/modhost/index.ts";
+import { credentialStore, pasteableSecrets, resolveConnections, type NetPolicy, type Registry } from "../src/modhost/index.ts";
 import type { Store } from "../src/store/index.ts";
 
 // The module host as the cutover's credentials step sees it, for the cutover world: the real credential store (its binding,
@@ -35,9 +35,10 @@ export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault:
       }),
     ),
   });
-  const ownerOf = (c: string) => [...modules.values()].map((m) => ({ manifest: sub(m.manifest) })).find((m) => m.manifest.connections?.[c]);
-  // as: the credential store reads only `ownerOf` of the registry, and the network only for a refresh (a test hands its own).
-  const creds = credentialStore({ store: d.store, ws: d.ws, vault: d.vault, registry: { ownerOf, modules } as unknown as Registry, net: d.net ?? ({} as NetPolicy), ...(d.held ? { held: d.held } : {}) });
+  const resolved = () => resolveConnections(d.manifests.map((m) => ({ name: m.name, tier: "official", manifest: sub(m) })) as never, () => undefined);
+  const connection = (c: string) => resolved().get(c);
+  // as: the credential store reads only `connection` of the registry, and the network only for a refresh (a test hands its own).
+  const creds = credentialStore({ store: d.store, ws: d.ws, vault: d.vault, registry: { connection, modules } as unknown as Registry, net: d.net ?? ({} as NetPolicy), ...(d.held ? { held: d.held } : {}) });
   for (const m of d.manifests) {
     await d.store.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [d.ws, m.name]);
     for (const c of Object.keys(m.connections ?? {})) await d.store.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, '{}', 'needs_connect') on conflict do nothing", [d.ws, c, m.name]);
@@ -48,7 +49,7 @@ export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault:
     get: (c) => creds.get(c),
     manifests: () => new Map(d.manifests.map((m) => [m.name, m])),
     official: () => new Map(d.manifests.map((m) => [m.name, m])),
-    decl: (c) => ownerOf(c)?.manifest.connections?.[c],
+    decl: (c) => connection(c)?.decl,
     binding: (c) => creds.binding(c),
     folded: (c) => creds.folded(c),
     destination: (c) => creds.destination(c),

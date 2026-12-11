@@ -5,7 +5,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceId } from "../../src/kinds/index.ts";
-import { canRefresh, createExecutor, createMcp, credentialStore, netPolicy, refresh, signins, SignInError, SignInUnavailable, type NetPolicy, type StoredToken } from "../../src/modhost/index.ts";
+import { canRefresh, createExecutor, createMcp, credentialStore, netPolicy, refresh, resolveConnections, signins, SignInError, SignInUnavailable, type NetPolicy, type StoredToken } from "../../src/modhost/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
 import { fileVault } from "../file-vault.ts";
@@ -108,9 +108,10 @@ test("the credential store names the connection's vendor and surfaces the outage
     JSON.stringify({ ...token, expires_at: Date.now() - 1, endpoint: `${v.base}/mcp`, resource: `${v.base}/mcp`, auth: "oauth" }),
   );
   const ownerOf = () => ({ name: "lightdash", manifest: { title: "Lightdash", connections: { lightdash: { title: "Lightdash Cloud", transport: { kind: "mcp", url: `${v.base}/mcp`, auth: { oauth: {} } } } } } });
+  const connection = (n: string) => resolveConnections([{ ...ownerOf(), tier: "official" } as never], () => undefined).get(n);
   const query = async () => ({ rows: [{ account: "default", is_default: true }] });
   const store = { query, tx: async (fn: (tx: unknown) => Promise<unknown>) => fn({ query }), pool: { query } };
-  const creds = credentialStore({ store: store as never, ws, vault, registry: { ownerOf, modules: new Map() } as unknown as Registry, net, wait: noWait });
+  const creds = credentialStore({ store: store as never, ws, vault, registry: { connection, modules: new Map() } as unknown as Registry, net, wait: noWait });
   const got = await creds.get("lightdash").catch((err: unknown) => err);
   expect((got as Error).message).toBe("Lightdash Cloud is unavailable: its token endpoint answered 502 after 3 tries");
   expect(v.stats.refresh).toBe(3);
@@ -126,11 +127,12 @@ test("a proactive refresh of an unexpired token makes one attempt, then keeps se
   const issued = v.seed();
   const decl = { title: "Lightdash Cloud", transport: { kind: "mcp", url: `${v.base}/mcp`, auth: { oauth: {} } } };
   const ownerOf = () => ({ name: "lightdash", manifest: { title: "Lightdash", connections: { lightdash: decl } } });
+  const connection = (n: string) => resolveConnections([{ ...ownerOf(), tier: "official" } as never], () => undefined).get(n);
   // 30 s left: inside the refresh-ahead window, not yet run out.
   vault.put(`connections/${ws}/lightdash/default.json`, JSON.stringify({ access_token: issued.access_token, refresh_token: issued.refresh_token, client_id: "client-test", token_endpoint: `${v.base}/token`, expires_at: Date.now() + 30_000, endpoint: decl.transport.url, resource: decl.transport.url, auth: "oauth" }));
   const query = async () => ({ rows: [{ account: "default", is_default: true }] }) as never;
   const store = { query, tx: async (fn: (tx: unknown) => Promise<unknown>) => fn({ query }), pool: { query } };
-  const creds = credentialStore({ store: store as never, ws, vault, registry: { ownerOf, modules: new Map() } as unknown as Registry, net, wait: noWait });
+  const creds = credentialStore({ store: store as never, ws, vault, registry: { connection, modules: new Map() } as unknown as Registry, net, wait: noWait });
   expect(await creds.get("lightdash")).toMatchObject({ value: issued.access_token });
   // One attempt, not three: the token did not need the retry sequence.
   expect(v.stats.refresh).toBe(1);
@@ -158,7 +160,7 @@ function outageWorld(v: ReturnType<typeof oauthServer>, net: NetPolicy) {
   );
   const query = async () => ({ rows: [{ account: "default", is_default: true }] }) as never;
   const store = { query, tx: async (fn: (tx: unknown) => Promise<unknown>) => fn({ query }), pool: { query } };
-  const registry = { ownerOf, modules: new Map([["lightdash", { name: "lightdash", manifest: ownerOf().manifest }]]) } as unknown as Registry;
+  const registry = { connection: (n: string) => resolveConnections([{ ...ownerOf(), tier: "official" } as never], () => undefined).get(n), modules: new Map([["lightdash", { name: "lightdash", manifest: ownerOf().manifest }]]) } as unknown as Registry;
   const creds = credentialStore({ store: store as never, ws, vault, registry, net, wait: noWait });
   return { ws, vault, decl, ownerOf, registry, creds, store };
 }
@@ -188,7 +190,7 @@ test("a write fails with the outage sentence, not the connect hint", async () =>
   const mcp = createMcp({ target: () => ({ url: decl.transport.url, headers: {}, credential: true, timeoutMs: 15_000 }), credentials: creds, net });
   const executor = createExecutor({
     store: store as never, ws, registry, workers: {} as never, mcp, net,
-    credentials: { headers: async (c) => creds.headers(c) }, creds, vault: {} as never, timeoutOf: () => 15_000,
+    credentials: { headers: async (c) => creds.headers(c) }, creds, vault: {} as never,
   });
   const out = await executor.execute({ ws, writeId: "w1" as never, connection: "lightdash", tool: "list_projects", args, rendered, effectKey: "e1" });
   expect(out).toEqual({ outcome: "failed", error: "Lightdash Cloud is unavailable: its token endpoint answered 502 after 3 tries" });
@@ -202,7 +204,7 @@ test("a connection check shows the outage and never marks the sign-in needs_conn
   const creds = { get: async () => { throw new SignInUnavailable("Lightdash Cloud is unavailable: its token endpoint answered 503 after 3 tries"); }, setStatus: async (c: string) => void marked.push(c) };
   const signin = signins({
     store: {} as never, ws: WorkspaceId.parse(randomUUID()), vault: {} as never,
-    registry: { ownerOf, modules: new Map([["lightdash", { name: "lightdash", manifest: ownerOf().manifest }]]) } as unknown as Registry,
+    registry: { connection: (n: string) => resolveConnections([{ ...ownerOf(), tier: "official" } as never], () => undefined).get(n), modules: new Map([["lightdash", { name: "lightdash", manifest: ownerOf().manifest }]]) } as unknown as Registry,
     net: netPolicy({ allow: [], allowHttp: true }), creds: creds as never, probe: async () => ({ kind: "ok", result: {} }),
   });
   expect(await signin.check("lightdash")).toEqual({ ok: false, problem: "Lightdash Cloud is unavailable: its token endpoint answered 503 after 3 tries", fix: "try again when the vendor is back; no need to reconnect", outage: true });

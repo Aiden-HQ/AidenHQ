@@ -1,7 +1,8 @@
 // Code review's rows, read as the rubric's facts and written as reviews finish. Every function takes one transaction.
 import { createHash } from "node:crypto";
 import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
-import { label, rowAuthorKind, tierOf, tierStamp, type Combo, type Entry, type Moment } from "./config.ts";
+import { isComboEngine } from "../recipe/engine-types.ts";
+import { label, reviewsItself, storedTier, type Combo, type Entry, type Moment } from "./config.ts";
 import type { Facts, OpenFinding, Run } from "./rubric.ts";
 
 export type Tx = { query: HostApi["db"]["query"] };
@@ -20,7 +21,7 @@ export const runId = (r: Ref & { head: string; moment: Moment; kind: string }, c
 /** The run a row holds, or undefined for an engine this build does not know: that run is not current, so the head is owed its review again. */
 function runOf(r: Record<string, unknown>): Run | undefined {
   const engine = r.engine;
-  if (engine !== "codex" && engine !== "claude-code" && engine !== "codegenie" && engine !== "codex-native") return undefined;
+  if (!isComboEngine(engine)) return undefined;
   const posted = r.posted === "pending" || r.posted === "posted" || r.posted === "refused" ? r.posted : null;
   const status = r.status === "queued" || r.status === "running" || r.status === "done" || r.status === "failed" || r.status === "skipped" ? r.status : "failed";
   return {
@@ -54,9 +55,9 @@ export async function prRuns(tx: Tx, p: Ref, head: string, baseRef: string): Pro
 export async function factsFor(tx: Tx, entry: Entry | undefined, p: Ref, head: string, configErrors: string[] = []): Promise<Facts> {
   if (!entry) return { watched: false, configErrors, head, runs: [], open: [] };
   const pr = (await tx.query("select head, base_ref, draft, author, association, own, fork, tier, tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
-  const t = pr && pr.tier_head === head && pr.tier_config === tierStamp(entry, rowAuthorKind(pr)) ? tierOf(entry, text(pr.tier)) : undefined;
+  const t = storedTier(entry, pr, head);
   const runs = await prRuns(tx, p, head, text(pr?.base_ref));
-  const waits = pr?.draft === true && !entry.drafts ? "draft" : pr?.fork === true && entry.forks === "manual" ? "fork" : undefined;
+  const waits = !pr || reviewsItself(entry, { draft: pr.draft === true, fork: pr.fork === true }) ? undefined : pr.draft === true && !entry.drafts ? "draft" : "fork";
   return { watched: true, seen: pr ? text(pr.head) : undefined, head, ...(t ? { tier: t } : {}), ...(waits ? { waits } : {}), runs, open: await openImportant(tx, p) };
 }
 

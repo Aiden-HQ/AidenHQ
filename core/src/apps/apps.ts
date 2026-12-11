@@ -277,7 +277,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     if (!mayAct(call, who, { name, owner: String(row.owner) })) throw new HostRefused(`only app ${name}'s owner (${String(row.owner)}) or the apps platform's own agents act on it`);
     return Decl.parse(row.decl);
   };
-  const add = <S extends z.ZodType>(name: string, args: S, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) => host.registerHostFn(name, args, (call, a) => run(call, args.parse(a)), declared);
+  const add = <S extends z.ZodType>(name: string, args: S, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>, db?: true) => host.registerHostFn(name, args, (call, a) => run(call, args.parse(a)), declared, db);
   const App = z.strictObject({ name: NAME });
   const Gen = z.strictObject({ name: NAME, gen: z.number().int().positive() });
   // An operational tool's precheck, before it records anything: the caller may act, and the launcher can answer for the app.
@@ -416,7 +416,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       const first = decl.data.stateful !== true;
       return auto || first ? [{ app: String(r.name), repo: repo.toLowerCase(), branch: decl.data.branch ?? "main", auto, first }] : [];
     });
-  add("apps.auto_deploying", z.strictObject({}), autoDeploying);
+  add("apps.auto_deploying", z.strictObject({}), autoDeploying, true);
   // The branches a code host announces moves of for the apps' auto-deploy (its `push` events), whatever repositories it
   // watches otherwise: each auto-deploying app's repository and branch.
   // The local code host announces its own merges: only the other repositories' branches are named.

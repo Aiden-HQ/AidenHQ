@@ -37,4 +37,4 @@ Bun lockfile and each pin whose newest release at least 7 days old differs, for 
 Go modules: the list a weekly Security Watch task works from. `bun run lint` fails when two files name different Bun versions
 (`ops/lib/bun.sh` is the one source; the app CI template carries a synced copy), when a Bun lockfile has no Dependabot entry, or when
 `setup-node`, `create-github-app-token` or `node-version` differ between workflows. A security exception that no other file
-uses, or an expired owner approval, fails `scripts/test/supply-chain.test.ts`: delete it.
+uses, or an expired owner approval, fails `core/modules/ci/template/test/supply-chain.test.ts`: delete it.

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest, writeDigest, type HostApi } from "@aidenhq/core-sdk";
-import { checkPlan, createExecutor } from "../../../src/modhost/index.ts";
+import { checkPlan, createExecutor, resolveConnections } from "../../../src/modhost/index.ts";
 import { GOOGLE, type Google } from "../src/client.ts";
 import { docsReads } from "../src/docs.ts";
 import { google } from "../src/module.ts";
@@ -243,7 +243,7 @@ describe("docs comment writes", () => {
     const executor = createExecutor({
       store: store as never,
       ws: "00000000-0000-4000-8000-000000000000" as never,
-      registry: { ownerOf: () => ({ name: "google", manifest: m }) } as never,
+      registry: { connection: (n: string) => resolveConnections([{ name: "google", tier: "official", manifest: m } as never], () => undefined).get(n) } as never,
       workers: {} as never,
       mcp: {} as never,
       net: {
@@ -257,7 +257,6 @@ describe("docs comment writes", () => {
       creds: { accounts: async () => [{ account: "work", isDefault: true }], grantedScopes: async () => scopes } as never,
       vault: {} as never,
       board: BOARD,
-      timeoutOf: () => 5_000,
     });
     const out = await executor.execute({ ws: "00000000-0000-4000-8000-000000000000" as never, writeId: "w1" as never, connection: CONNECTION, tool, args, rendered, effectKey: "e1" });
     return { out, requests };

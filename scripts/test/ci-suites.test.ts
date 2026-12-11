@@ -29,7 +29,7 @@ test("shared roots run every core flow test; a diff that can't be computed does 
   assert.equal(coreScope(map, ["core/src/work/loop.ts"]), "some");
   assert.equal(coreScope(map, null), "all");
   assert.ok(all.includes("test/schedule.test.ts") && all.includes("test/flows/phase5-gate.test.ts"));
-  assert.ok(!all.some((f) => f.startsWith("test/sandbox/") || f.startsWith("test/restart/") || f.startsWith("modules/apps-platform/starter/")));
+  assert.ok(!all.some((f) => f.startsWith("test/sandbox/") || f.startsWith("test/restart/") || f.startsWith("modules/apps-platform/starter/") || f.startsWith("modules/ci/template/test/")));
 });
 
 test("a module change runs its own tests, the flows that load it and the upgrade guards, not another module's", () => {

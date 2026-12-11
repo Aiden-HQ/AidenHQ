@@ -42,7 +42,7 @@ test("a pull request's journey shows its steps, rounds, waits and author; checks
   let reg: Registry | undefined;
   w = await boardWorld({ ports: { modules: { registry: () => reg } } });
   const x = w;
-  reg = { ws: x.ws, modules: mods as unknown as Registry["modules"], refused: new Map(), attests: () => false, ownerOf: () => undefined };
+  reg = { ws: x.ws, modules: mods as unknown as Registry["modules"], refused: new Map(), attests: () => false, connection: () => undefined, resolve: () => undefined };
   const now = Date.now();
   const ev = (source: string, sourceId: string, kind: string, minutesAgo: number, body: object) => x.tx((t) => append(t.tx, x.ws, { source, sourceId, kind, actor: { kind: "system" }, body: { account: "", resource: "acme/api", ...body }, at: new Date(now - minutesAgo * 60_000) }));
   // PR 8 (a bot's) opens first, so the merge group below names it (the log is read in the order it was written).

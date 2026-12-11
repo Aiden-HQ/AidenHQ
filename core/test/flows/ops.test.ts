@@ -52,7 +52,7 @@ async function boot(o: { noRevoke?: boolean; disconnectMs?: number; updater?: Up
     identity: w.core.identity,
     // A vendor that never answers: the connection named in `stall`.
     signin: { disconnect: (c, a) => (c === live.stall ? new Promise(() => undefined) : real.disconnect(c, a)) },
-    transport: (c) => w.host.registry.ownerOf(c)?.manifest.connections?.[c]?.transport.kind,
+    transport: (c) => w.host.registry.connection(c)?.transport,
     ...(o.updater ? { updater: o.updater } : {}),
     ...(o.disconnectMs ? { disconnectMs: o.disconnectMs } : {}),
   };

@@ -1,4 +1,4 @@
-import { listDriveFiles, z, type HostApi } from "@aidenhq/core-sdk";
+import { defineRead, listDriveFiles, z, type HostApi, type ReadTool } from "@aidenhq/core-sdk";
 
 // Docs and Slides summaries, kept in the module's own schema: the doc-summaries routine reads new or changed files and
 // saves a short summary of each with `doc_summary_save`; `doc_summaries` reads them back (the `summaries` view).
@@ -26,11 +26,11 @@ const LOOK_BACK_MS = 2 * 86_400_000;
 const QUIET_MS = 3 * 3_600_000;
 const DUE_MAX = 20;
 
-export const summaryTools = {
-  doc_summaries_due: {
-    description: `The Docs and Slides that need a summary now: changed in the last 2 days, quiet for 3 hours, and not summarised at their current revision, oldest change first (at most ${DUE_MAX}). Each row has \`file_id\`, \`account\`, \`title\`, \`mime\`, \`revision\` (pass it to doc_summary_save) and \`version\` (pass it to drive_read_file as \`expect_version\`); \`more\` counts those waiting beyond the list, and \`accounts_failed\` names an account Drive would not list.`,
-    input: z.strictObject({}),
-    run: async (_a: Record<string, never>, ctx: HostApi) => {
+export const summaryTools: Record<string, ReadTool<HostApi>> = {
+  doc_summaries_due: defineRead(
+    `The Docs and Slides that need a summary now: changed in the last 2 days, quiet for 3 hours, and not summarised at their current revision, oldest change first (at most ${DUE_MAX}). Each row has \`file_id\`, \`account\`, \`title\`, \`mime\`, \`revision\` (pass it to doc_summary_save) and \`version\` (pass it to drive_read_file as \`expect_version\`); \`more\` counts those waiting beyond the list, and \`accounts_failed\` names an account Drive would not list.`,
+    z.strictObject({}),
+    async (_a, ctx: HostApi) => {
       const now = Date.now();
       const recent = await listDriveFiles(ctx, "drive_list_recent_files", new Date(now - LOOK_BACK_MS).toISOString(), 1000);
       const listed = recent.files.filter((f) => (f.mimeType === DOC || f.mimeType === DECK) && f.modifiedTime !== undefined && now - Date.parse(f.modifiedTime) >= QUIET_MS);
@@ -45,11 +45,11 @@ export const summaryTools = {
         ...(recent.failed.length ? { accounts_failed: recent.failed } : {}),
       };
     },
-  },
-  doc_summaries: {
-    description: `The saved summaries of Docs and Slides (a pointer for finding a document, never evidence). With \`file_ids\` (up to 100): only which revision each of those files was summarised at, to see what is new. Otherwise the summaries themselves, a page at a time, newest first; pass a reply's \`next_before\` as \`before\` for the next older page.`,
-    input: List,
-    run: async (a: z.infer<typeof List>, ctx: HostApi) => {
+  ),
+  doc_summaries: defineRead(
+    `The saved summaries of Docs and Slides (a pointer for finding a document, never evidence). With \`file_ids\` (up to 100): only which revision each of those files was summarised at, to see what is new. Otherwise the summaries themselves, a page at a time, newest first; pass a reply's \`next_before\` as \`before\` for the next older page.`,
+    List,
+    async (a, ctx: HostApi) => {
       if (a.file_ids) {
         const { rows } = await ctx.db.query("select file_id, revision from summaries where file_id = any($1)", [a.file_ids]);
         return { revisions: rows };
@@ -74,11 +74,11 @@ export const summaryTools = {
       const more = page.length < rows.length;
       return { summaries: page, ...(more && last ? { next_before: `${String(last.at)}|${String(last.file_id)}` } : {}) };
     },
-  },
-  doc_summary_save: {
-    description: "Save the summary of a Google Doc or Slides deck for the revision you read (its modifiedTime from the Drive list): 2 to 4 plain sentences, at most 2000 characters. A newer save replaces it.",
-    input: Save,
-    run: async (a: z.infer<typeof Save>, ctx: HostApi) => {
+  ),
+  doc_summary_save: defineRead(
+    "Save the summary of a Google Doc or Slides deck for the revision you read (its modifiedTime from the Drive list): 2 to 4 plain sentences, at most 2000 characters. A newer save replaces it.",
+    Save,
+    async (a, ctx: HostApi) => {
       const r = await ctx.db.query(
         `insert into doc_summaries (file_id, account, title, mime, revision, summary, task) values ($1, $2, $3, $4, $5, $6, $7)
          on conflict (file_id) do update set account = excluded.account, title = excluded.title, mime = excluded.mime, revision = excluded.revision, summary = excluded.summary, task = excluded.task, summarized_at = now()
@@ -88,5 +88,5 @@ export const summaryTools = {
       // An older revision finishing after a newer one never replaces it.
       return r.rowCount ? { saved: a.file_id, revision: a.revision } : { kept: a.file_id, why: "this revision or a newer one is already summarised" };
     },
-  },
+  ),
 };

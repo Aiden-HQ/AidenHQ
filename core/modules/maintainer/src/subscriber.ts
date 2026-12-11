@@ -3,10 +3,8 @@
 // (a label's trust, a decision comment, a merged PR, a fix task that ended, a brief) is recorded in `pending` for the work pass
 // (`work.ts`), which the `maintainer.due` they emit runs. Each event settles once: its rows and effects commit together under
 // its position, so a re-delivered batch returns the same effects. A task's text names the repo and number, never the issue's words.
-import type { HostApi } from "@aidenhq/core-sdk";
-import { closedIssues, deliverBatch, deliverEach, z } from "@aidenhq/core-sdk";
-import { maintainedRepos } from "./github.ts";
-import { BUILD, DECISION, DUE, Repos, REJECT, same, Stored, triage, type Effect, type Query, type Repo } from "./shared.ts";
+import { BUILD_LABEL, closedIssues, DECISION_LABEL, deliverBatch, deliverEach, labelIs, readMaintainedRepos, z, type HostApi } from "@aidenhq/core-sdk";
+import { DUE, REJECT, same, Stored, triage, type Effect, type Query, type Repo } from "./shared.ts";
 import { backOffFailed, ItemFailed, onCallOutcome, pass, sweepAll } from "./work.ts";
 
 const Events = z.object({ events: z.array(z.object({ position: z.string(), kind: z.string(), body: z.unknown() })) });
@@ -44,16 +42,16 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
   // unmerged, an issue still waiting on that fix goes back to the Maintainer.
   if (kind === "pull_request.closed") return data.fork !== true && (await owe(q, position, "pr_closed", r.repo, number)) ? [due(position)] : [];
   if (kind === "issues.labeled") {
-    if (REJECT.some((x) => same(x, label))) {
+    if (REJECT.some((x) => labelIs(label, x))) {
       await q("update triage_runs set reject_labels = array(select distinct unnest(reject_labels || $3::text[])) where repo = $1 and number = $2", [rk, number, [label.toLowerCase()]]);
       return [];
     }
-    const watched = (r.fixes && same(label, r.fix_label)) || (decides && (label === BUILD || label === DECISION));
+    const watched = (r.fixes && labelIs(label, r.fix_label)) || (decides && (label === BUILD_LABEL || label === DECISION_LABEL));
     return watched && (await owe(q, position, "label", r.repo, number, { label })) ? [due(position)] : [];
   }
   if (kind === "issues.unlabeled") {
-    if (label === DECISION) await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
-    if (REJECT.some((x) => same(x, label))) await q("update triage_runs set reject_labels = array_remove(reject_labels, $3) where repo = $1 and number = $2", [rk, number, label.toLowerCase()]);
+    if (label === DECISION_LABEL) await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
+    if (REJECT.some((x) => labelIs(label, x))) await q("update triage_runs set reject_labels = array_remove(reject_labels, $3) where repo = $1 and number = $2", [rk, number, label.toLowerCase()]);
     return [];
   }
   if (kind === "issues.reopened") {
@@ -69,7 +67,7 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
   }
   if (kind === "issues.opened") {
     const labels = [...(body.labels ?? []), ...(Array.isArray(data.labels) ? data.labels.map(String) : [])];
-    const labelled = labels.some((l) => same(l, r.fix_label) || l === BUILD || l === DECISION);
+    const labelled = labels.some((l) => labelIs(l, r.fix_label) || l === BUILD_LABEL || l === DECISION_LABEL);
     if (r.triage === "off" || data.state === "closed" || labelled) return [];
     const author = String(body.author ?? "").toLowerCase();
     return triage(q, r, number, author, data.member === true, position);
@@ -77,7 +75,7 @@ async function onEvent(q: Query, r: Repo, position: string, kind: string, body: 
   if (kind === "issue_comment.created") {
     const comment = Number(/^comment:(\d+)$/.exec(body.id ?? "")?.[1] ?? 0);
     // A needs-decision label still waiting for its trust read counts: the pass reads the comment after it.
-    const inDecisions = (await q("select 1 from decisions where repo = $1 and number = $2 union all select 1 from pending where kind in ('label', 'reopen') and lower(repo) = $1 and number = $2 and coalesce(data->>'label', $3) = $3", [rk, number, DECISION])).rowCount > 0;
+    const inDecisions = (await q("select 1 from decisions where repo = $1 and number = $2 union all select 1 from pending where kind in ('label', 'reopen') and lower(repo) = $1 and number = $2 and coalesce(data->>'label', $3) = $3", [rk, number, DECISION_LABEL])).rowCount > 0;
     // Only a member's comment costs a read: the reporter's, a stranger's and the fleet's own cost nothing.
     if (inDecisions && comment && data.author_kind === "owner" && (await owe(q, position, "comment", r.repo, number, { comment }))) return [due(position)];
   }
@@ -89,7 +87,7 @@ const due = (position: string): Effect => ({ position, kind: "emit", event: DUE,
 export async function onGithub(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const events = Events.parse(input).events;
   if (!events.length) return [];
-  const repos = await maintainedRepos(ctx);
+  const repos = await readMaintainedRepos(ctx);
   return deliverBatch(ctx, events, (effects) => Stored.parse(effects), async (e, { query: q }) => {
     const body = Body.safeParse(e.body);
     const r = body.success ? repos.find((x) => same(x.repo, body.data.resource ?? "")) : undefined;
@@ -97,18 +95,18 @@ export async function onGithub(input: unknown, ctx: HostApi): Promise<Effect[]> 
   });
 }
 
-const CoreEv = z.object({ position: z.string(), kind: z.string(), taskId: z.string().optional(), body: z.object({ markers: z.array(z.string()).default([]), filings: z.array(z.unknown()).default([]) }).loose().nullish() });
+const CoreEv = z.object({ position: z.string(), kind: z.string(), taskId: z.string().optional(), body: z.object({ filings: z.array(z.unknown()).default([]) }).loose().nullish() });
 const FIX = /^maintainer-fix:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/;
 
 const Settled = z.object({ position: z.string(), kind: z.literal("deploy.settled"), body: z.object({ release: z.string() }).loose() });
 
 /**
- * The core's events: an Engineer task the Maintainer filed for a fix is learned at its creation, and its end re-reads the issue;
+ * The core's events: the end of an Engineer task the Maintainer filed for a fix (its `maintainer-fix:` filing key) re-reads the issue;
  * a release that went good (`deploy.settled`) has each maintained repo's fleet-filed issues rechecked in the work pass.
  */
 export async function onCore(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const events = z.object({ events: z.array(z.object({ position: z.string(), kind: z.string() }).loose()) }).parse(input).events;
-  const repos = events.some((e) => e.kind === "deploy.settled") ? await maintainedRepos(ctx) : [];
+  const repos = events.some((e) => e.kind === "deploy.settled") ? await readMaintainedRepos(ctx) : [];
   return deliverBatch(ctx, events, (effects) => Stored.parse(effects), async (raw, { query: q }) => {
     const settled = Settled.safeParse(raw);
     if (settled.success) {
@@ -120,18 +118,10 @@ export async function onCore(input: unknown, ctx: HostApi): Promise<Effect[]> {
     const e = CoreEv.safeParse(raw);
     if (!e.success || !e.data.taskId) return [];
     const task = e.data.taskId;
-    if (e.data.kind === "task.created") {
-      const keys = [...(e.data.body?.markers ?? []), ...(e.data.body?.filings ?? []).map((f) => (typeof f === "string" ? f : z.object({ key: z.string() }).loose().safeParse(f).data?.key ?? ""))];
-      for (const k of keys) {
-        const m = FIX.exec(k);
-        if (m) await q("insert into fix_tasks (task, repo, number) values ($1, $2, $3) on conflict do nothing", [task, m[1], Number(m[2])]);
-      }
-      return [];
-    }
     if (e.data.kind !== "task.done" && e.data.kind !== "task.cancelled") return [];
-    const fix = (await q("delete from fix_tasks where task = $1 returning repo, number", [task])).rows[0];
+    const fix = (e.data.body?.filings ?? []).map((f) => FIX.exec(z.object({ key: z.string() }).loose().safeParse(f).data?.key ?? "")).find((m) => m);
     if (!fix) return [];
-    return (await owe(q, e.data.position, "fix_ended", String(fix.repo), Number(fix.number), { task, ended: e.data.kind === "task.done" ? "done" : "cancelled" })) ? [due(e.data.position)] : [];
+    return (await owe(q, e.data.position, "fix_ended", fix[1] ?? "", Number(fix[2]), { task, ended: e.data.kind === "task.done" ? "done" : "cancelled" })) ? [due(e.data.position)] : [];
   });
 }
 

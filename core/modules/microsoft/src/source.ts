@@ -1,21 +1,17 @@
-import { CursorInvalid, RateLimited, retryAfterMs, z, type FetchFrom, type HostApi, type HttpRequest, type HttpResponse, type Item, type Json, type Page, type ScopeDecl, type SourceDecl, type SourceEvent, type StartResult } from "@aidenhq/core-sdk";
+import { automatedMail, CursorInvalid, RateLimited, SEND_HEADER, z, type FetchFrom, type HostApi, type Item, type Json, type Page, type ScopeDecl, type SourceDecl, type SourceEvent, type StartResult } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
+import { client, GRAPH, GraphError, type Api, type Graph } from "./graph.ts";
 
 // Microsoft 365 as a source (phase 4, ported from the legacy feed): Outlook mail (Inbox and Sent Items) and OneDrive
 // as event-only streams on Graph's delta queries. The cursor is Graph's own: a delta link, or while a read is running
 // the link it is on. The module reads through the invoke's host `http.fetch` with the connection's credential and
 // issues only GETs; the kernel owns cursors, repair and the one transaction.
 
-export type Http = (req: HttpRequest) => Promise<HttpResponse>;
-export type Deps = { now: () => Date };
+export type Deps = { now: () => Date; api?: Api };
 // What a source call uses of its invocation: the credentialed HTTP reads.
 export type Ctx = Pick<HostApi, "http">;
 
-const GRAPH = "https://graph.microsoft.com/v1.0";
 const SELECT = "id,receivedDateTime,sentDateTime,conversationId,subject,from,sender,toRecipients,ccRecipients,bccRecipients,isDraft,inferenceClassification,internetMessageHeaders,uniqueBody,webLink";
-// Immutable ids keep a message's id when a rule or the owner moves it, which the event ids depend on; text bodies.
-const PREFER = 'IdType="ImmutableId", outlook.body-content-type="text", outlook.timezone="UTC", odata.maxpagesize=200';
-export const SEND_HEADER = "X-AidenHQ-Token";
 // The delta feeds' positions: a first connect reads from `latest`; a repair lists the whole drive from its start.
 const DRIVE = "/me/drive/root/delta";
 const FROM_LATEST = "/me/drive/root/delta?token=latest";
@@ -31,17 +27,6 @@ const scopes: ScopeDecl[] = [
   { scope: "drive", retire: "keep", historyDays: 0, everyMs: 60_000 },
 ];
 
-class GraphError extends Error {
-  readonly status: number;
-  readonly code: string | undefined;
-  readonly retryAfterMs: number | undefined;
-  constructor(status: number, message: string, code?: string, retryAfterMs?: number) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    this.retryAfterMs = retryAfterMs;
-  }
-}
 // Graph refused a saved delta link: the folder (or drive) must be read again from a known point.
 const lostDelta = (e: unknown) => e instanceof GraphError && (e.status === 410 || /syncStateNotFound|resyncRequired|syncStateInvalid/i.test(e.code ?? ""));
 
@@ -67,17 +52,6 @@ const hash = (...parts: string[]) => createHash("sha256").update(parts.join("\0"
 const short = (s: string | undefined, max: number) => (s && s.length <= max ? s : undefined);
 const addresses = (list: z.infer<typeof Addr>[] | undefined) => (list ?? []).map((r) => String(r.emailAddress?.address ?? "").toLowerCase()).filter(Boolean);
 
-const NO_REPLY = /^(?:.*[-_.+])?(?:no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounces?|notifications?|notify|alerts?)(?:[-_.+].*)?$/i;
-// Automated mail, from its headers and sender (the same classes Gmail's source uses); undefined for a person's mail.
-function automated(h: (name: string) => string | undefined, from: string): "list" | "bulk" | "auto" | "no-reply" | undefined {
-  if (h("List-Unsubscribe") || h("List-Id")) return "list";
-  if (/^\s*(bulk|list|junk)\b/i.test(h("Precedence") ?? "")) return "bulk";
-  const auto = h("Auto-Submitted");
-  if (auto && !/^\s*no\b/i.test(auto)) return "auto";
-  if (NO_REPLY.test(from.split("@")[0] ?? "")) return "no-reply";
-  return undefined;
-}
-
 // Mail received from `iso` on: a delta read of the folder, ids only (each message is then read whole).
 const mailSince = (folder: Folder, iso: string) => `/me/mailFolders/${folder}/messages/delta?$select=id&$filter=${encodeURIComponent(`receivedDateTime ge ${iso}`)}`;
 const folderOf = (scope: string): Folder => {
@@ -86,28 +60,11 @@ const folderOf = (scope: string): Folder => {
   return f;
 };
 
-function microsoftFns(http: Http, { now }: Deps) {
-  async function get<S extends z.ZodType>(schema: S, path: string): Promise<z.infer<S>> {
-    const url = path.startsWith("https://") ? path : `${GRAPH}${path}`;
-    const res = await http({ url, headers: { accept: "application/json", prefer: PREFER }, credential: true });
-    if (res.status >= 200 && res.status < 300) {
-      const parsed = schema.safeParse(JSON.parse(res.body));
-      if (!parsed.success) throw new Error(`Microsoft Graph answered in an unexpected shape: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 300)}`);
-      return parsed.data;
-    }
-    let body: { error?: { message?: string; code?: string } } = {};
-    try {
-      body = JSON.parse(res.body);
-    } catch {
-      // A body that is not JSON is reported as text below.
-    }
-    throw new GraphError(res.status, `Microsoft Graph ${res.status}: ${String(body.error?.message ?? res.body).slice(0, 300)}`, body.error?.code, retryAfterMs(res.headers, now().getTime()));
-  }
-
+function microsoftFns(g: Graph, { now }: Deps) {
   // The mailbox's address names every event, as legacy did.
   async function accountOf(state: Record<string, Json>) {
     if (typeof state.email === "string") return { email: state.email, learned: false };
-    const me = await get(Me, "/me?$select=mail,userPrincipalName");
+    const me = await g.get(Me, "/me?$select=mail,userPrincipalName");
     const email = String(me.mail || me.userPrincipalName || "").toLowerCase();
     if (!email) throw new Error("Microsoft Graph answered no address for the signed-in account");
     return { email, learned: true };
@@ -117,7 +74,7 @@ function microsoftFns(http: Http, { now }: Deps) {
   async function message(email: string, id: string, folder: Folder): Promise<Item | undefined> {
     let m: z.infer<typeof Message>;
     try {
-      m = await get(Message, `/me/messages/${encodeURIComponent(id)}?$select=${SELECT}`);
+      m = await g.get(Message, `/me/messages/${encodeURIComponent(id)}?$select=${SELECT}`);
     } catch (err) {
       // Gone meanwhile, or refused for good: skipped, so one message never blocks the folder. Anything else is retried.
       if (err instanceof GraphError && [400, 403, 404, 410].includes(err.status)) return undefined;
@@ -138,7 +95,7 @@ function microsoftFns(http: Http, { now }: Deps) {
     const cc = addresses(m.ccRecipients);
     // Everyone the message names besides the sender: whom an owner's own mail asked.
     const parties = [...new Set([...to, ...cc, ...addresses(m.bccRecipients)])].slice(0, 200);
-    const auto = owner ? undefined : automated(h, from);
+    const auto = owner ? undefined : automatedMail(h, from);
     const text = String(m.uniqueBody?.content ?? "").trim();
     const thread = short(m.conversationId, 200) ?? `conv:${hash(String(m.conversationId ?? m.id))}`;
     const e: SourceEvent = {
@@ -193,7 +150,7 @@ function microsoftFns(http: Http, { now }: Deps) {
     // OneDrive alone is a valid connection: Outlook's scopes exist only while the token can read mail (Graph answers 403 without it).
     async scopes() {
       try {
-        await get(z.looseObject({}), "/me/mailFolders/inbox?$select=id");
+        await g.get(z.looseObject({}), "/me/mailFolders/inbox?$select=id");
       } catch (err) {
         if (err instanceof GraphError && err.status === 403) return scopes.filter((s) => s.scope === "drive");
         // Any other trouble proves nothing about the grant: every scope stays, and a pass that fails backs off by itself.
@@ -204,7 +161,7 @@ function microsoftFns(http: Http, { now }: Deps) {
       if (scope === "drive") {
         // `latest` is the feed's position now: a first connect posts no history, and a gap is read back by the kernel's
         // recovery walk (a history read of the owed window).
-        const r = await get(Latest, FROM_LATEST);
+        const r = await g.get(Latest, FROM_LATEST);
         return { kind: "token", token: r["@odata.deltaLink"] };
       }
       // Mail asks for messages received from `since` on (now, on a first connect): reading that link ends on a delta link.
@@ -226,11 +183,11 @@ function microsoftFns(http: Http, { now }: Deps) {
           const items: Item[] = [];
           let next: string | undefined;
           if (scope === "drive") {
-            const r = await get(DriveDelta, url);
+            const r = await g.get(DriveDelta, url);
             items.push(...files(email, r.value, Date.parse(from.since), Date.parse(from.until)));
             next = r["@odata.nextLink"];
           } else {
-            const r = await get(MailDelta, url);
+            const r = await g.get(MailDelta, url);
             next = r["@odata.nextLink"];
             for (const id of new Set(r.value.map((m) => m.id))) {
               const it = await message(email, id, folderOf(scope));
@@ -246,12 +203,12 @@ function microsoftFns(http: Http, { now }: Deps) {
         let nextLink: string | undefined;
         let link: string | undefined;
         if (scope === "drive") {
-          const r = await get(DriveDelta, url);
+          const r = await g.get(DriveDelta, url);
           items.push(...files(email, r.value, 0));
           nextLink = r["@odata.nextLink"];
           link = r["@odata.deltaLink"];
         } else {
-          const r = await get(MailDelta, url);
+          const r = await g.get(MailDelta, url);
           const folder = folderOf(scope);
           for (const id of new Set(r.value.filter((m) => !("@removed" in m)).map((m) => m.id))) {
             const it = await message(email, id, folder);
@@ -277,7 +234,7 @@ function microsoftFns(http: Http, { now }: Deps) {
 
 // The source as the runner's module ops call it: each call reads through its own invocation's credentialed HTTP.
 export function microsoftSource(deps: Deps) {
-  const fns = (ctx: Ctx) => microsoftFns((req) => ctx.http.fetch(req), deps);
+  const fns = (ctx: Ctx) => microsoftFns(client(ctx, deps.api ?? GRAPH, deps.now), deps);
   return {
     decl: microsoftDecl,
     scopes: async (_account: string, ctx: Ctx) => fns(ctx).scopes(),

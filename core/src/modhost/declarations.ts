@@ -9,7 +9,7 @@ import { applies } from "../kinds/index.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
 import type { Tx } from "../store/index.ts";
 import { readTeams, retractRoutineSubscriptions, type TeamMember, Selector, syncRoutineSubscription } from "../work/index.ts";
-import type { LoadedModule } from "./module.ts";
+import { TIER, type LoadedModule } from "./module.ts";
 import { coincide, cronProblem, nextSlot, validZone } from "../schedule/index.ts";
 
 // The loader of a module's declarations (agents, grants, routines, recipes, skills, prompts, labels, points), the same
@@ -435,7 +435,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     // oldest retained event instead of the head.
     const event = r.event ? routineEvent(r.event, at) : undefined;
     // A third-party module's routines start paused until its Library install resumes them.
-    const paused = r.status === "paused" || m.tier === "third-party";
+    const paused = r.status === "paused" || TIER[m.tier].routinesStartPaused;
     for (const [i, line] of lines.entries()) {
       const key = i === 0 ? `${m.name}.${rkey}` : `${m.name}.${rkey}#${i + 1}`;
       const first = i === 0;

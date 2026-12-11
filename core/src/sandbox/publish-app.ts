@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { refuse, secretIn, type Refusal } from "../kinds/index.ts";
+import { errText, isRepo, refuse, Repo, secretIn, type Refusal } from "../kinds/index.ts";
 import { SECRET_FILE, type AppFiles } from "./app-code.ts";
 import type { Access, CodeHost } from "./codehost.ts";
 import { repoParts } from "./codehost.ts";
@@ -28,7 +28,7 @@ const WINDOW_MS = 4 * 60_000;
 
 export const PublishArgs = z
   .object({
-    repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+    repo: Repo,
     branch: z.string().regex(BRANCH),
     title: z.string().min(1).max(LIMITS.title),
     body: z.string().max(LIMITS.body),
@@ -74,7 +74,7 @@ const same = (a: unknown, b: unknown) => String(a ?? "").toLowerCase() === Strin
 
 /** Where an app's code may go: a repository of the agents org with a new repository's name, never the product or instance repository or one on this server. */
 export function repoRefusal(repo: string, d: Scope, o: { existing?: boolean } = {}): Refusal | undefined {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return refuse("bad_proposal", `${repo.slice(0, 100)} is not a repository's owner/name`);
+  if (!isRepo(repo)) return refuse("bad_proposal", `${repo.slice(0, 100)} is not a repository's owner/name`);
   const [owner = "", name = ""] = repo.split("/");
   const orgs = d.agentsOrgs();
   if (!orgs.some((o) => same(o, owner))) return refuse("outside_publish_app", `${repo.slice(0, 100)} is outside the agents org (${orgs.join(", ") || "none set"}): an app's code goes to a repo there`);
@@ -210,7 +210,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
       try {
         if (!(await d.codeHost.reachable(a.data.repo, { fresh: true, write: true }))) return refuse("no_repo", `neither the GitHub App nor GitHub's own sign-in can push to ${a.data.repo}, or it does not exist: create it and install the App on it (or connect GitHub), then propose again`);
       } catch (e) {
-        return refuse("publish_unavailable", `nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
+        return refuse("publish_unavailable", `nothing was written: ${errText(e).slice(0, 300)}`);
       }
       return { args: a.data };
     },
@@ -239,7 +239,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
           if ("unknown" in landed) return { outcome: "unknown", why: `the branch ${a.branch} may or may not be on ${a.repo}: ${landed.unknown}` };
         }
       } catch (e) {
-        return { outcome: "failed", error: `nothing was published: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}` };
+        return { outcome: "failed", error: `nothing was published: ${errText(e).slice(0, 300)}` };
       }
       try {
         // Recorded before the pull request exists: no event for it can reach Ship ahead of its record, and a retry records again.
@@ -252,7 +252,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
         return { outcome: "delivered", result: { repo: a.repo, branch: a.branch, commit, number: pr.number, url: pr.url } };
       } catch (e) {
         // The branch stands; the owner's Claude proposes again and the pull request opens (or is recorded).
-        return { outcome: "unknown", why: `the branch ${a.branch} is pushed, but its pull request could not be opened and recorded: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}` };
+        return { outcome: "unknown", why: `the branch ${a.branch} is pushed, but its pull request could not be opened and recorded: ${errText(e).slice(0, 200)}` };
       }
     },
     /** Delivered once a pull request into this repository is open from the branch. */
@@ -355,7 +355,7 @@ export function githubPulls(d: { codeHost: Pick<CodeHost, "as">; fetchImpl?: typ
       try {
         r = await send(repo, "POST", "/graphql", { access: o.workflows ? "workflows" : "write", to: "", body: { query: CREATE_COMMIT, variables: { input } } });
       } catch (e) {
-        return { unanswered: e instanceof Error ? e.message.slice(0, 200) : String(e) };
+        return { unanswered: errText(e).slice(0, 200) };
       }
       const got = Commit.safeParse(r.json);
       const made = got.success ? got.data.data?.createCommitOnBranch?.commit : undefined;

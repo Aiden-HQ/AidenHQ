@@ -47,7 +47,6 @@ async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "
   };
   const repos = new Set<string>();
   const codeHost: CodeHost = {
-    reach: async (r) => repos.has(r),
     reachable: async (r) => repos.has(r),
     as: async (_r, access) => (tokens.push(access), { token: "", as: "app" }),
     defaultBranch: async () => "main",
@@ -91,7 +90,7 @@ async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "
   };
   const git = gitCache(join(dir, "cache"), codeHost);
   const scope = { agentsOrgs: () => ["acme-agents"], productRepo: () => "Aiden-HQ/AidenHQ", instanceRepo: () => "acme-alpha/instance" };
-  const code = appCode({ git, folders: () => [starterDir], head: async (r) => ((await codeHost.reach(r)) ? (await git.fetch(r)).head : undefined), destination: (r, existing) => repoRefusal(r, scope, { existing: existing === true }), validate: (a) => { const p = PublishArgs.safeParse(a); return p.success ? publishRefusal(p.data, scope) : undefined; } });
+  const code = appCode({ git, folders: () => [starterDir], head: async (r) => (repos.has(r) ? (await git.fetch(r)).head : undefined), destination: (r, existing) => repoRefusal(r, scope, { existing: existing === true }), validate: (a) => { const p = PublishArgs.safeParse(a); return p.success ? publishRefusal(p.data, scope) : undefined; } });
   const tickets = ownerTickets();
   const recorded: string[] = [];
   const deps = { git, codeHost, pulls, ...scope, starter: code.starter, tickets, published: async (repo: string, branch: string, opened?: { number: number; head?: string }) => void recorded.push(`${repo} ${branch}${opened ? ` #${opened.number}` : ""}`) };
@@ -345,7 +344,7 @@ test("the app deploys the branch the repository publishes to, and a repository o
   expect(await r.publish.execute(b.args)).toMatchObject({ outcome: "delivered" });
   // Another organization's repository is never read for the owner's Claude, whatever the App can reach.
   await r.create("elsewhere");
-  r.deps.codeHost.reach = async () => true;
+  r.deps.codeHost.reachable = async () => true;
   expect(await r.code.start("other-org/elsewhere")).toMatchObject({ kind: "refused", code: "app_out_of_scope" });
 });
 

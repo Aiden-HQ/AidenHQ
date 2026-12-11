@@ -16,7 +16,7 @@ const WHY: Record<string, string> = {
   dispatch_incident: "dispatch's open incident: dispatch is retired",
   followup_snoozes: "the owner's snoozes of daily-brief lines: the core's Board import carries each unexpired one as a Home snooze of that task",
   owner_rechecked: "when each owner task was last rechecked: the recheck pages the backlog by task number",
-  alerts: "Alertmanager's firing alerts: the monitoring module announces each still-firing alert again",
+  alerts: "Prometheus's firing alerts: the monitoring module announces each still-firing alert again",
 };
 
 export default legacyImport("fleet-steward", async (r) => {

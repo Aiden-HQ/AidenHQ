@@ -2,6 +2,7 @@
 // finished repo review's markdown report (`code_review_report`). Both read the module's rows; the report is made by code from the audit's
 // stored findings, never by a model, and its repo-derived text is flattened to plain lines.
 import { text, type HostApi, isMap, repoName, REPO_EXAMPLE } from "@aidenhq/core-sdk";
+import { fence } from "./comment-text.ts";
 import { entryOf } from "./config.ts";
 import { CATALOG } from "./catalog.ts";
 import { verdict } from "./rubric.ts";
@@ -61,10 +62,6 @@ const plain = (s: unknown, max: number) => text(s).replace(/[\p{Cc}\p{Cf}]+/gu, 
 /** Repo-derived text as one plain line: markdown and HTML marks escaped and links defused, so it reads as the words it is. */
 const flat = (s: unknown, max = 300) =>
   plain(s, max).replace(/[\\`*_{}[\]()#+!|~&]/g, "\\$&").replace(/^([-=>]|\d+[.)])/, "\\$1").replace(/:\/\//g, ":&#8203;//").replace(/\bwww\./gi, "www&#8203;.");
-const fence = (s: string, info = "") => {
-  const ticks = "`".repeat(Math.max(3, ...[...s.matchAll(/`+/g)].map((m) => m[0].length + 1)));
-  return `${ticks}${info}\n${s}\n${ticks}`;
-};
 const usd = (n: number) => `$${n.toFixed(2)}`;
 const RANK: Record<string, number> = { important: 0, nit: 1, pre_existing: 2 };
 const LENS_ORDER = ["security", "correctness", "maintainability", "performance", "ui"];

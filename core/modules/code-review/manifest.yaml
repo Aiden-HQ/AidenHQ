@@ -1,12 +1,12 @@
 # Ported from modules/code-review/module.yaml (phase 3b Task 6). The state service is gone: the subscriber below keeps each
 # watched PR's row, risk tier and queued runs in mod_code_review, a review is the `code-review` check (recipe/, copied as it
-# was) the module starts itself through the kernel's `checks.run` and records from the check's verified receipt (src/runs.ts),
+# was) the module starts itself through the kernel's `checks.run` and records from the check's verified receipt (src/checks.ts),
 # and the merge rubric (src/rubric.ts, answered by the op `review:gate` and the read tool `code_review_gate`) judges a head from
 # those rows. The module posts each recorded review itself, as one call (src/post.ts), and learns its outcome from the kernel's `call.outcome`. The other catalog recipes (skills, tools, deepsec, UI scan) are carried
 # in recipe/.
 protocol: 2
 version: 1.0.0
-core: ^2.2.0
+core: ^2.4.0
 name: code-review
 title: Code review
 description: Reviews pull requests on your repositories, or a whole repository on request, and posts the findings on GitHub. Nothing runs by itself beyond the pull requests of the repositories you list.
@@ -116,13 +116,13 @@ calls:
 # The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
 # untrusted pull request text.
 # The module's own events: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts);
-# and a tool asked for the work pass (queued one-offs and audits start there, src/runs.ts askPass).
+# and a tool asked for the work pass (queued one-offs and audits start there, src/delivery.ts askPass).
 events:
   kinds:
     - code_review.head_changed
     - code-review.due
 subscribes:
-  # A head's verdict may have changed, and a tool asked for the work pass (src/runs.ts askPass): both are the module's tools'
+  # A head's verdict may have changed, and a tool asked for the work pass (src/delivery.ts askPass): both are the module's tools'
   # own events, so they come from its `code_review` connection; the handler wakes the pass.
   code_review:
     handler: on_head_changed
@@ -131,18 +131,18 @@ subscribes:
         - code_review.head_changed
         - code-review.due
   # The kernel's word on a call this module filed (a review post's ref is `run@send`): recorded, and the run's PR marked due
-  # (src/subscriber.ts onPostOutcome). The kernel emits it as the module itself.
+  # (src/work.ts onPostOutcome). The kernel emits it as the module itself.
   code-review:
     handler: on_post_outcome
     filter:
       kind:
         - call.outcome
-        # The work pass (src/subscriber.ts `work`), the module's one worker: due PRs reconciled against the coverage decision
+        # The work pass (src/work.ts `work`), the module's one worker: due PRs reconciled against the coverage decision
         # (src/coverage.ts), comments, check boxes to stop, ended checks settled, owed posts sent or confirmed, queued reviews
         # started; asked for by the module's own `code-review.due` or its tick (`ticks:` below).
         - code-review.due
         - code-review.tick
-  # A check the module started has ended (recorded for the work pass to settle), and a setting changed (src/runs.ts onCheckFinished).
+  # A check the module started has ended (recorded for the work pass to settle), and a setting changed (src/checks.ts onCheckFinished).
   core:
     handler: on_check_finished
     filter:
@@ -166,7 +166,7 @@ subscribes:
         - pull_request_review_comment.created
   # The feed's snapshot of a repo's open PRs (at least every 15 minutes): a PR whose row it shows drifted (a missed push, close,
   # reopen, draft flip, retarget, author change, a PR never seen, or this module's status lost at its head) is marked due, and
-  # the work pass reads it live before reconciling (src/subscriber.ts `onState`). State only, so a retention gap loses nothing:
+  # the work pass reads it live before reconciling (src/events.ts `onState`). State only, so a retention gap loses nothing:
   # it moves past one itself, and the next snapshot shows what drifted. The commands stay on `github` above, which keeps every event.
   "*":
     handler: on_state
@@ -235,7 +235,7 @@ agents:
     connections:
       github:
         - github_pr_files
-        # A finding thread's first comment, to tie a reply that answers it to the review this module posted (src/subscriber.ts onReply).
+        # A finding thread's first comment, to tie a reply that answers it to the review this module posted (src/comments.ts onReply).
         - github_pr_threads
         # Whether a reply's author has write access, when they are not the PR's author.
         - repo_permission
@@ -251,9 +251,9 @@ agents:
         # deepsec's setup PR and the open one it waits on (src/setup.ts).
         - setup_pending
         - pr_setup
-        # The review markers on a PR: whether a post whose outcome was lost landed (src/runs.ts postOwed), and the thread an answered finding started.
+        # The review markers on a PR: whether a post whose outcome was lost landed (src/post.ts postOwed), and the thread an answered finding started.
         - pr_review_runs
-        # An answered or dismissed finding's thread, resolved (src/runs.ts resolveThreads).
+        # An answered or dismissed finding's thread, resolved (src/threads.ts resolveThreads).
         - github_pr_thread_resolve
   reviewer-manager:
     name: Max

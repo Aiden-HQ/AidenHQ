@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { text, type HostApi, isMap, numberedRef, REPO_EXAMPLE, REPO_NAME, repoName } from "@aidenhq/core-sdk";
 import { combos, label, entryOf, PRESETS, rowAuthorKind, tierOf, tierStamp, type Combo } from "./config.ts";
 import { loadConfig } from "./settings.ts";
-import { askPass } from "./runs.ts";
+import { askPass } from "./delivery.ts";
 
 // What a one-off runs where the head's tier names no opening reviewer: one cheap review, as advice.
 const ADVICE: Combo[] = PRESETS.standard.trivial.on_open.map((c) => ({ ...c, mandatory: false }));
