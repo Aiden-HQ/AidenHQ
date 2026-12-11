@@ -86,7 +86,7 @@ export async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> 
 }
 
 /** The labels Intake acts on, lower case (its `signals` point: the manifest's own contribution). */
-export async function signalLabels(host: HostApi["host"]): Promise<string[]> {
+async function signalLabels(host: HostApi["host"]): Promise<string[]> {
   return entries(await host("points.read", { point: "signals" })).flatMap((e) => (isMap(e.entry) && s(e.entry.label) ? [String(e.entry.label).toLowerCase()] : []));
 }
 

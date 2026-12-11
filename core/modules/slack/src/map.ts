@@ -231,8 +231,8 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
   const otherBot = !target && !dm && !bot && HUMAN.test(str(ev.user) ?? "") && author !== owner && (!subtype || OWN_SUBTYPES.has(subtype)) && !namedOwner && !ownerThread && named.some((u) => u !== owner && !ours && route?.isBot?.(u) === true);
   const parties = [...new Set([...named, ...(dm ? (route?.members ?? []) : [])])].filter((u) => u !== author);
   const revision = edit;
-  // An edit is news at its revision's time (it may add an ask the owner's earlier reply did not answer).
-  const sentAt = tsDate(edit ?? ts);
+  // A message is at its own time through its edits: the owner's edit of an old post is no later reply.
+  const sentAt = tsDate(ts);
   const addressing = addressingOf({ type, text, owner, reply: root !== undefined && root !== ts, parentUser: str(ev.parent_user_id), members: type === "mpim" ? route?.members?.length : route?.size, userTeam: str(ev.user_team), team });
   // A person's message in a small channel (a size Slack stated) is read by Intake though it names nobody: it may still be an ask.
   const small = !bot && addressing.conversation === "channel" && addressing.conversation_size !== null && addressing.conversation_size < GROUP_GATE;

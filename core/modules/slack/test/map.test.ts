@@ -17,9 +17,9 @@ test("a live message and its later edit are one id with two revisions; an unfurl
   const edit = eventOf({ ...base, event: { type: "message", subtype: "message_changed", channel: "C1", channel_type: "channel", message: { ...base.event, text: "ask, now with detail", edited: { user: "U1", ts: "1701000500.000000" } } } }, "UOWNER", undefined)?.event;
   expect(original).toMatchObject({ ns: "T1", id: "C1:1701000300.000100", object: "C1:1701000300.000100" });
   expect(original?.revision).toBeUndefined();
-  // A message is at its own time (Intake orders by it); an edit, at its revision's.
+  // A message is at its own time through its edits (Intake orders by it: an owner's edit of an old post is no later reply).
   expect(original?.data).toEqual({ sent_at: "2023-11-26T12:05:00.000Z" });
-  expect(edit?.data).toEqual({ sent_at: "2023-11-26T12:08:20.000Z" });
+  expect(edit?.data).toEqual({ sent_at: "2023-11-26T12:05:00.000Z" });
   expect(unfurl).toEqual(original);
   expect(edit).toMatchObject({ ns: "T1", id: "C1:1701000300.000100", revision: "1701000500.000000", text: "ask, now with detail" });
 });
