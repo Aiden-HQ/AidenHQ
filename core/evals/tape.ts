@@ -15,7 +15,7 @@ import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
 import type { Executor, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import type { AgentCalls } from "../src/sandbox/index.ts";
-import { action, changes, resultOf, toolName, type Call, type EvalCase, type Tool, type Who } from "./cases.ts";
+import { action, changes, ownComment, resultOf, toolName, type Call, type EvalCase, type Tool, type Who } from "./cases.ts";
 import type { ShippedAgent } from "./schemas.ts";
 import type { CodexEval } from "./codex.ts";
 
@@ -164,7 +164,7 @@ export async function replayCase(d: ReplayDeps, c: EvalCase): Promise<Replay> {
   await owner.close();
   const answer = answers(c.calls, c.tools);
   const tools = new Map(c.tools.map((t) => [toolName(t), t]));
-  const run: { writes: Recorded[]; misses: string[]; actions: string[] } = { writes: [], misses: [], actions: [] };
+  const run: { writes: Recorded[]; misses: string[]; actions: string[]; done: string[] } = { writes: [], misses: [], actions: [], done: [] };
   const serve = (x: { connection: string; tool: string; args: unknown }): ToolResult => {
     const r = answer(x.connection, x.tool, x.args);
     if (r) return r;
@@ -185,6 +185,9 @@ export async function replayCase(d: ReplayDeps, c: EvalCase): Promise<Replay> {
       if (r?.kind === "refused") return { outcome: "failed", error: r.why };
       if (r?.kind === "unknown") return { outcome: "unknown", why: "the recorded run's delivery was unknown" };
       run.writes.push({ connection: w.connection, tool: w.tool, args: w.args });
+      // A write the record lacks is a miss (strict coverage leaves the case out); it is still answered delivered, as a write's
+      // arguments are the model's own words and seldom match the recorded run's to the letter.
+      if (!r) run.misses.push(`${w.connection}.${w.tool}`);
       return { outcome: "delivered", result: r?.kind === "ok" ? r.result : { delivered: true } };
     },
   };
@@ -196,8 +199,12 @@ export async function replayCase(d: ReplayDeps, c: EvalCase): Promise<Replay> {
     async call(caller, name, args, id) {
       const via = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()).optional() }).safeParse(args);
       const named = name === "core__tool_call" && via.success ? { tool: `${via.data.connection}.${via.data.tool}`, args: via.data.args ?? {} } : { tool: name.replace("__", "."), args };
-      run.actions.push(action(named.tool, named.args));
-      return inner.call(caller, name, args, id);
+      const a = action(named.tool, named.args);
+      run.actions.push(a);
+      const out = await inner.call(caller, name, args, id);
+      // A core call that changed something and went through is what the replay did, as the record's are on the other side.
+      if (named.tool.startsWith("core.") && !out.isError && changes(tools, named.tool, named.args) && !ownComment(c, named.tool, named.args)) run.done.push(a);
+      return out;
     },
   });
   const replayed = { id: "", armed: false };
@@ -206,9 +213,10 @@ export async function replayCase(d: ReplayDeps, c: EvalCase): Promise<Replay> {
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => d.skills,
     guides: () => new Map(),
-    facts: () => ({ ownerName: c.ownerName, timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [], ...(d.repos?.product ? { productRepo: d.repos.product } : {}), ...(d.repos?.instance ? { instanceRepo: d.repos.instance } : {}) }),
+    facts: () => ({ ownerName: c.ownerName, timezone: c.timezone, timeFormat: c.timeFormat, agentsOrgs: [], ...(d.repos?.product ? { productRepo: d.repos.product } : {}), ...(d.repos?.instance ? { instanceRepo: d.repos.instance } : {}) }),
     modules: () => [...(d.modules ?? [])],
-    attests: () => false,
+    // A captured sender kept whether its connection attested the owner: the replay trusts that record.
+    attests: () => true,
     // The render's clock is the recorded run's, so "now" in the context is the moment the case happened.
     now: () => new Date(c.at),
     log: d.log,
@@ -255,7 +263,7 @@ export async function replayCase(d: ReplayDeps, c: EvalCase): Promise<Replay> {
     throw e;
   });
   const q = async (sql: string, params: unknown[] = []) => (await core.store.pool.query(sql, params)).rows;
-  const tx = <T>(fn: (w: W) => Promise<T>) => core.store.tx((t) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(), attests: () => false }));
+  const tx = <T>(fn: (w: W) => Promise<T>) => core.store.tx((t) => fn({ tx: t, ws, engine: core.engine, now: () => new Date(), attests: () => true }));
   try {
     const agents = new Map<string, AgentId>();
     for (const m of new Set([...c.team.map((t) => t.key), c.agent])) agents.set(m, await tx((w) => createAgent(w, { key: m, name: m, model: "eval" })));
@@ -285,17 +293,17 @@ export async function replayCase(d: ReplayDeps, c: EvalCase): Promise<Replay> {
 
     // Who said something, as the replay's actors: an agent's words come from a finished attempt of its own on the task.
     const ownerActor: Actor = { kind: "user", user };
-    const histories = new Map<AgentId, AttemptId>();
+    const histories = new Map<string, AttemptId>();
     const actorOf = async (who: Who, task: TaskId): Promise<Actor> => {
       if (who.kind === "owner") return ownerActor;
       if (who.kind === "agent" && "key" in who && typeof who.key === "string") {
         const id = agents.get(who.key) ?? agent;
-        let h = histories.get(id);
+        let h = histories.get(`${id}:${task}`);
         if (!h) {
           h = AttemptId.parse(`history:${randomUUID()}`);
           await q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, -1, 0, $2, 'done')", [ws, h, id, task]);
           await q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state) values ($1, $2, $3, $4, $2, $2, 'owner', 'done')", [ws, h, id, task]);
-          histories.set(id, h);
+          histories.set(`${id}:${task}`, h);
         }
         return { kind: "agent", agent: id, attempt: h };
       }
@@ -311,6 +319,7 @@ export async function replayCase(d: ReplayDeps, c: EvalCase): Promise<Replay> {
     const task = await seed(c.task);
     for (const t of c.tasks) {
       const id = await seed(t);
+      for (const m of t.markers) await q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, m, id]);
       for (const m of t.comments) await tx(async (x) => comment(x, id, { body: m.text || "(empty)", by: await actorOf(m.by, id) }));
       const to = t.assignee && t.assignee !== "owner" ? agents.get(t.assignee) : undefined;
       if (to) await q("update core.tasks set assignee_agent_id = $2, assignee_user_id = null where id = $1", [id, to]);
@@ -321,8 +330,6 @@ export async function replayCase(d: ReplayDeps, c: EvalCase): Promise<Replay> {
     // The agent holds its task before its inputs come: the hand-over runs unarmed and ends at once, so the inputs are the run's only wake.
     await tx((x) => assign(x, task, { to: { agent }, by: ownerActor, authority: "owner" }));
     await quiet(task);
-    const knew = new Set((await q("select id from core.memory where agent_id = $1", [agent])).map((r) => String(r.id)));
-    const wasClosed = new Set((await q("select id from core.tasks where status in ('done', 'cancelled')")).map((r) => String(r.id)));
     const before = new Set((await q("select id from core.attempts where task_id = $1", [task])).map((r) => String(r.id)));
     replayed.armed = true;
     // The work item's inputs as one batch, as the run met them: each with its recorded sender, authority and tool scope (a
@@ -348,25 +355,6 @@ export async function replayCase(d: ReplayDeps, c: EvalCase): Promise<Replay> {
     const boxes = z.array(z.object({ id: z.string(), exit: z.string().nullable(), volume: z.string().nullable() })).parse(await q("select id, result->>'exit' as exit, volume from core.sandboxes where task_id = $1 and work_item in (select work_item from core.attempts where id = any($2)) order by created_at", [task, ids]));
     const boxFailed = boxes.find((b) => b.exit !== "done") ?? (boxes.length ? undefined : { exit: "none" });
     const delegated = (await q("select g.key from core.tasks t join core.agents g on g.id = t.assignee_agent_id where t.parent_id = $1 or (t.id <> $1 and t.created_by->>'agent' = $2)", [task, agent])).map((r) => String(r.key));
-    const filed = await q("select t.title, coalesce(g.key, 'owner') as assignee from core.tasks t left join core.agents g on g.id = t.assignee_agent_id where t.id <> $1 and t.created_by->>'agent' = $2 order by t.number", [task, agent]);
-    const closed = (await q("select id, number, status from core.tasks where status in ('done', 'cancelled')")).filter((r) => !wasClosed.has(String(r.id)));
-    const told = await q("select body->>'kind' as kind, body->>'text' as text from events.log where kind = 'notice.owner' and actor->>'agent' = $1 order by position", [agent]);
-    const blocked = z.array(z.object({ blockers: z.array(z.number()) })).parse(await q("select coalesce(body->'blockers', '[]'::jsonb) as blockers from events.log where kind = 'task.blocked' and actor->>'agent' = $1 order by position", [agent]));
-    const reminders = z.array(z.object({ due_at: z.date(), note: z.string() })).parse(await q("select due_at, note from public.eval_wakes order by due_at"));
-    const noted = (await q("select id, fact, src from core.memory where agent_id = $1 order by at", [agent])).filter((r) => !knew.has(String(r.id)));
-    const forgot = await q("select fact from core.memory where agent_id = $1 and forgotten_at is not null order by at", [agent]);
-    const said = await q("select t.number, c.body from core.comments c join core.tasks t on t.id = c.task_id where c.task_id <> $1 and c.kind = 'comment' and c.author->>'attempt' = any($2) order by c.at", [task, ids]);
-    // What took effect in the core, each named by the core tool that does it.
-    const effects = [
-      ...filed.map((r) => action("core.task_create", { title: String(r.title), assignee: String(r.assignee) === "owner" ? "owner" : { agent: String(r.assignee) } })),
-      ...told.map((r) => action("core.notify", { kind: String(r.kind), text: String(r.text ?? "") })),
-      ...reminders.map((r) => action("core.remind_at", { at: r.due_at.toISOString(), note: r.note })),
-      ...blocked.map((b) => action("core.task_block", { blocked_by: b.blockers })),
-      ...said.map((r) => action("core.task_comment", { task: Number(r.number), body: String(r.body) })),
-      ...closed.map((r) => action("core.task_close", { task: Number(r.number), status: String(r.status) })),
-      ...noted.map((r) => action("core.memory_note", { fact: String(r.fact), src: String(r.src) })),
-      ...forgot.map((r) => action("core.memory_forget", { fact: String(r.fact) })),
-    ];
     const volumes = [...new Set(boxes.flatMap((b) => (b.volume ? [b.volume] : [])))];
     return {
       id: c.id,
@@ -383,7 +371,7 @@ export async function replayCase(d: ReplayDeps, c: EvalCase): Promise<Replay> {
       fixed: spend.some((s) => s.step.startsWith("fix")),
       toolMs: volumes.flatMap((v) => box.toolTimes(v)),
       delegated,
-      effects,
+      effects: run.done,
       ...(failed ? { failed: String(failed.why ?? "failed").slice(0, 60) } : settled !== "settled" ? { failed: settled } : boxFailed ? { failed: `box_${boxFailed.exit ?? "unended"}` } : {}),
     };
   } catch (e) {

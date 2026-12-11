@@ -55,8 +55,9 @@ bun run eval --agent chief-of-staff --from 2026-12-14 --to 2026-12-16 --model ro
 
 ## How a case is replayed
 
-- The world holds the case's task under its number with the comments before the run, the tasks its core calls named, the
-  team as it was, the agent's memory and granted tools, and the owner's profile. The task is the agent's before its inputs come
+- The world holds the case's task under its number with the comments before the run, the tasks its core calls named or found
+  (with their markers), the team as it was, the agent's memory and granted tools, the owner's profile, and the install's zone
+  and clock. The task is the agent's before its inputs come
   (the hand-over runs unarmed and ends at once); then the work item's inputs are delivered as the core delivered them (a comment
   shown on the task again, every input with its recorded sender, authority, body and tool scope, held so one attempt takes
   the batch), as the run's only wake.
@@ -64,11 +65,12 @@ bun run eval --agent chief-of-staff --from 2026-12-14 --to 2026-12-16 --model ro
   schema reads them), in recorded order, the last answer again once they are used up; the loop renders it back to the text
   the box got. Anything else answers `not_recorded` and counts as a miss: the case is still judged, and the judge is not told
   (only the replay can have one). A write is recorded as an outcome, never sent, and answers as the recorded run's same write
-  did (a failed or unknown delivery stays so, and only a delivered write counts as done), else `{ delivered: true }`. Core tools run for real on the replay's tasks; a web page or the live deploy is a miss.
-- The judge reads each side's "Said", "Did" (what took effect) and "Asked for" (calls that changed nothing). The recorded side
-  is its last reply and the calls of its record that change something, by whether they went through; the replay's are its
-  writes and the core's own changes, named by the core tool that made them. A call and its effect are one when their tool and
-  arguments match (key order, white space and an instant's form aside); a core call matches any effect of its tool left.
+  did (a failed or unknown delivery stays so, and only a delivered write counts as done); a write the record lacks is a miss,
+  answered `{ delivered: true }`, as its arguments are the model's own words. Core tools run for real on the replay's tasks; a web page or the live deploy is a miss.
+- The judge reads each side's "Said" (its last reply on its task), "Did" and "Asked for", built the same way on both sides: the
+  calls that change something (by the tool's access, a core tool's by its own declaration), done when they went through and
+  asked for when they did not (an unknown delivery is not done). A comment on the run's own task is what it said. A call and its
+  effect are one when their tool and arguments match (key order, white space and an instant's form aside).
 - A case whose attempt fails (or never settles) is reported `failed`, never waited on.
 
 ## What leaves the Mac

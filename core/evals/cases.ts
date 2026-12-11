@@ -26,7 +26,7 @@ const Comment = z.object({ by: Who, text: z.string(), notice: z.boolean() });
 const Input = z.object({ by: Who, authority: z.enum(["owner", "external"]), body: z.unknown(), comment: z.string().optional(), tools: z.array(z.string()).optional() });
 const Fact = z.object({ fact: z.string(), src: z.string(), day: z.string() });
 /** A task the run's calls named, as it stood when the run began. */
-const Seen = z.object({ number: z.number(), title: z.string(), body: z.string(), status: z.string(), assignee: z.string().nullable(), comments: z.array(Comment) });
+const Seen = z.object({ number: z.number(), title: z.string(), body: z.string(), status: z.string(), assignee: z.string().nullable(), markers: z.array(z.string()), comments: z.array(Comment) });
 
 export const EvalCase = z.object({
   v: z.literal(1),
@@ -36,6 +36,9 @@ export const EvalCase = z.object({
   at: z.number(),
   day: z.string(),
   ownerName: z.string(),
+  // The install's zone and clock, as the run's context read them.
+  timezone: z.string(),
+  timeFormat: z.enum(["12h", "24h"]),
   task: z.object({ number: z.number(), title: z.string(), body: z.string(), comments: z.array(Comment) }),
   inputs: z.array(Input),
   // The agent as the install ran it: its handbook and skills, for an agent no module ships.
@@ -108,12 +111,15 @@ export const ownComment = (c: Pick<EvalCase, "task">, name: string, args: unknow
   return name === "core.task_comment" && (task === undefined || String(task).replace("#", "") === String(c.task.number));
 };
 
-/** What the run's own record says it did (calls that changed something and went through) and asked for (those that failed). */
+/** A recorded answer that says the call went through: not an error, and not a delivery the vendor may or may not have made. */
+export const wentThrough = (x: Pick<Call, "text" | "is_error">) => !x.is_error && !x.text.startsWith("error: ");
+
+/** What the run's own record says it did (calls that changed something and went through) and asked for (the rest). */
 export function recordedActions(c: Pick<EvalCase, "calls" | "tools" | "task">): { did: string[]; asked: string[] } {
   const tools = new Map(c.tools.map((t) => [toolName(t), t]));
   const changing = c.calls.filter((x) => x.connection !== null && changes(tools, `${x.connection}.${x.tool}`, x.args) && !ownComment(c, `${x.connection}.${x.tool}`, x.args));
   const named = (x: Call) => action(`${x.connection}.${x.tool}`, x.args);
-  return { did: changing.filter((x) => !x.is_error).map(named), asked: changing.filter((x) => x.is_error).map(named) };
+  return { did: changing.filter(wentThrough).map(named), asked: changing.filter((x) => !wentThrough(x)).map(named) };
 }
 
 const ERROR = /^error: ([a-z_]+):(?: |\n)([\s\S]*)$/;
@@ -124,6 +130,8 @@ const ERROR = /^error: ([a-z_]+):(?: |\n)([\s\S]*)$/;
 export function resultOf(text: string, isError: boolean, tool: { connection: string; tool: string; fenced: boolean }): ToolResult {
   const head = fence("", `${tool.connection}.${tool.tool}`).split("\n").slice(0, 2).join("\n");
   const inner = (s: string) => (tool.fenced && s.startsWith(`${head}\n`) && s.endsWith(`\n${FENCE_CLOSE}`) ? s.slice(head.length + 1, -(FENCE_CLOSE.length + 1)).replace(/&lt;(\/?untrusted-data)/gi, "<$1") : s);
+  // An unknown delivery counts as moved, so it is recorded without the error flag.
+  if (text.startsWith("error: delivery_unknown:")) return { kind: "unknown" };
   if (!isError) {
     const t = inner(text);
     try {
@@ -133,7 +141,6 @@ export function resultOf(text: string, isError: boolean, tool: { connection: str
       return { kind: "ok", result: t };
     }
   }
-  if (text.startsWith("error: delivery_unknown:")) return { kind: "unknown" };
   const m = ERROR.exec(text);
   const [code = "failed", rest = text] = m ? [m[1], m[2]] : [];
   return code === "failed" ? { kind: "failed", error: inner(rest) } : { kind: "refused", code, why: inner(rest) };

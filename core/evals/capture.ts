@@ -13,6 +13,13 @@ import { STORE_DIR } from "./run.ts";
 // (`CAPTURE_DATABASE_URL`, read-only use). Only the store holds case text; a folder inside a Git worktree is refused.
 
 const DAY = 86_400_000;
+const parseJson = (s: string): unknown => {
+  try {
+    return JSON.parse(s);
+  } catch {
+    return undefined;
+  }
+};
 const RUN_COMMENTS = 50;
 const SEEN_COMMENTS = 20;
 type Q = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
@@ -72,8 +79,13 @@ export async function captureAttempt(q: Q, ws: string, attempt: string): Promise
     const s = z.looseObject({ calls: z.number().default(0), unrecorded: z.literal(true).optional() }).parse(b.run_state ?? {});
     return b.exit === "done" && !s.unrecorded && (rowsOf.get(str(b.id)) ?? 0) === s.calls;
   });
+  // The tasks its core calls named, by their arguments or in their answers (a search's hits): the world it found.
   const named = new Set<number>();
-  for (const c of calls) if (c.connection === "core") namedTasks(c.args, named);
+  for (const c of calls) {
+    if (c.connection !== "core") continue;
+    namedTasks(c.args, named);
+    if (!c.is_error) namedTasks(parseJson(c.text), named);
+  }
   named.delete(num(a.number));
   const tasks = [];
   for (const n of [...named].sort((x, y) => x - y)) {
@@ -85,12 +97,13 @@ export async function captureAttempt(q: Q, ws: string, attempt: string): Promise
     );
     // Its state is kept as it stands now when nothing changed it since the run began, or when it was closed before; one changed
     // since (the run may have closed it) starts open, as the run most likely found it.
-    if (t) tasks.push({ number: num(t.number), title: str(t.title), body: str(t.body), status: t.changed === true && t.closed_before !== true ? "open" : str(t.status), assignee: t.agent ? str(t.agent) : t.owner === true ? "owner" : null, comments: await commentsOf(t.id, SEEN_COMMENTS) });
+    const markers = (await q("select marker from core.task_markers where workspace_id = $1 and task_id = $2 order by marker", [ws, t?.id])).map((r) => str(r.marker));
+    if (t) tasks.push({ number: num(t.number), title: str(t.title), body: str(t.body), status: t.changed === true && t.closed_before !== true ? "open" : str(t.status), assignee: t.agent ? str(t.agent) : t.owner === true ? "owner" : null, markers, comments: await commentsOf(t.id, SEEN_COMMENTS) });
   }
   const day = started.toISOString().slice(0, 10);
   const memory = (
-    await q("select fact, src, day from core.memory where workspace_id = $1 and agent_id = $2 and at <= $3 and (forgotten_at is null or forgotten_at > $3) and (ends_at is null or ends_at > $3) order by at", [ws, a.agent_id, started])
-  ).map((r) => ({ fact: str(r.fact), src: str(r.src), day: z.date().parse(r.day).toISOString().slice(0, 10) }));
+    await q("select fact, src, day::text as day from core.memory where workspace_id = $1 and agent_id = $2 and at <= $3 and (forgotten_at is null or forgotten_at > $3) and (ends_at is null or ends_at > $3) order by at", [ws, a.agent_id, started])
+  ).map((r) => ({ fact: str(r.fact), src: str(r.src), day: str(r.day) }));
   const profile = (await q("select value from core.settings where workspace_id = $1 and key = 'owner_profile'", [ws]))[0]?.value;
   const tools = (
     await q(
@@ -100,9 +113,18 @@ export async function captureAttempt(q: Q, ws: string, attempt: string): Promise
     )
   ).map((r) => ({ connection: str(r.connection), tool: str(r.tool), access: z.enum(["read", "write", "destructive"]).parse(r.access), description: str(r.description), schema: z.record(z.string(), z.unknown()).parse(r.input_schema), fenced: r.fenced === true }));
   const usage = (
-    await q("select connection, tool, day, calls from core.tool_use where workspace_id = $1 and agent_id = $2 and day >= $3 and day < $4", [ws, a.agent_id, new Date(started.getTime() - 30 * DAY), day])
-  ).map((r) => ({ connection: str(r.connection), tool: str(r.tool), day: z.date().parse(r.day).toISOString().slice(0, 10), calls: num(r.calls) }));
-  const delegated = (await q("select g.key from core.tasks t join core.agents g on g.id = t.assignee_agent_id where t.workspace_id = $1 and t.created_by->>'attempt' = $2 order by t.number", [ws, attempt])).map((r) => str(r.key));
+    await q("select connection, tool, day::text as day, calls from core.tool_use where workspace_id = $1 and agent_id = $2 and day >= $3 and day < $4", [ws, a.agent_id, new Date(started.getTime() - 30 * DAY), day])
+  ).map((r) => ({ connection: str(r.connection), tool: str(r.tool), day: str(r.day), calls: num(r.calls) }));
+  // Whom it handed work to, as its own calls named them (a task may be reassigned since).
+  const delegated = calls.flatMap((c) => {
+    if (c.connection !== "core" || c.tool !== "task_create" || c.is_error) return [];
+    const to = z.looseObject({ assignee: z.union([z.string(), z.looseObject({ agent: z.string() })]).optional(), agent: z.string().optional() }).catch({}).parse(c.args);
+    const key = to.agent ?? (typeof to.assignee === "string" ? to.assignee : to.assignee?.agent);
+    return key && key !== "owner" ? [key] : [];
+  });
+  const setting = async (key: string) => (await q("select value from core.settings where workspace_id = $1 and key = $2", [ws, key]))[0]?.value;
+  const timezone = z.string().catch("UTC").parse(await setting("timezone"));
+  const timeFormat = z.enum(["12h", "24h"]).catch("12h").parse(await setting("time_format"));
   const final = (await q("select body from core.comments where workspace_id = $1 and task_id = $2 and author->>'attempt' = $3 and kind = 'comment' order by at desc limit 1", [ws, a.task_id, attempt]))[0];
   const next = a.ended_at ? (await q("select body from core.comments where workspace_id = $1 and task_id = $2 and author->>'kind' = 'user' and at > $3 order by at limit 1", [ws, a.task_id, a.ended_at]))[0] : undefined;
   const spend = await q("select cost_usd::float8 as cost, tokens from core.spend where workspace_id = $1 and attempt_id = $2 and (component is distinct from 'sandbox' or parent_id is not null)", [ws, attempt]);
@@ -116,6 +138,8 @@ export async function captureAttempt(q: Q, ws: string, attempt: string): Promise
     at: started.getTime(),
     day,
     ownerName: owner ? str(owner.name) : "the owner",
+    timezone,
+    timeFormat,
     task: { number: num(a.number), title: str(a.title), body: str(a.body), comments: await commentsOf(a.task_id, RUN_COMMENTS) },
     inputs: inputs.map((i) => ({ by: whoOf(i.sender, keys), authority: i.authority, body: i.body, ...(i.comment_id && typeof i.comment === "string" ? { comment: i.comment } : {}), ...(Array.isArray(i.tools) ? { tools: z.array(z.string()).parse(i.tools) } : {}) })),
     self: { handbook: str(a.handbook), skills: z.array(z.string()).parse(a.skills), module: a.module === null ? null : str(a.module) },

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { resultText } from "../../src/tool-text/index.ts";
 import { itemOwner } from "../../src/work/index.ts";
-import { action, readCases, resultOf, type EvalCase } from "../../evals/cases.ts";
+import { action, readCases, recordedActions, resultOf, type EvalCase } from "../../evals/cases.ts";
 import { captureAttempt, writeCases } from "../../evals/capture.ts";
 import { sessionToolTimes } from "../../evals/codex.ts";
 import { beyond, judge, judgeTexts } from "../../evals/run.ts";
@@ -33,6 +33,8 @@ async function recorded(drive: (call: (name: string, args: Record<string, unknow
   await l.tool(agent, "gh", "pr_read", { schema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] } });
   await l.tool(agent, "gh", "pr_list", { fenced: false });
   await l.tool(agent, "gh", "pr_comment", { access: "write", fenced: false });
+  // A calendar date reads as written, whatever the host's zone.
+  await l.q("insert into core.memory (workspace_id, agent_id, fact, src, day, at) values ($1, $2, 'Pat likes short notes.', 'T-1', '2030-01-02', now() - interval '1 hour')", [l.ws, agent]);
   const task = await l.task(agent, { title: "Look into it", body: "The PR stalled." });
   const row = await until("the run waits on its box", async () => (await l.q("select s.id, s.work_item from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]))[0]);
   const ws = WorkspaceId.parse(l.ws);
@@ -61,7 +63,7 @@ test("one recorded core run is captured whole, its record answers the same calls
     ] as const) said.push({ name, args, text: (await call(name, args)).text });
   });
   expect(c.complete).toBe(true);
-  expect(c).toMatchObject({ agent: "aiden", task: { title: "Look into it", body: "The PR stalled." } });
+  expect(c).toMatchObject({ agent: "aiden", task: { title: "Look into it", body: "The PR stalled." }, memory: [{ fact: "Pat likes short notes.", day: "2030-01-02" }] });
   expect(c.calls.map((x) => `${x.connection}.${x.tool}`)).toEqual(["gh.pr_read", "gh.pr_list", "gh.pr_comment", "gh.pr_read", "core.task_comment"]);
   expect(c.tools.map((t) => `${t.connection}.${t.tool}`)).toEqual(expect.arrayContaining(["gh.pr_read", "gh.pr_list", "gh.pr_comment"]));
 
@@ -117,7 +119,7 @@ test("a run whose box answered outside its record, or did not end its turn, is c
 test("captures go to day files only their owner reads, a case captured again replaces itself, and a window reads one agent's", async () => {
   const dir = mkdtempSync(join(tmpdir(), "evals-captures-"));
   dirs.push(dir);
-  const base = { v: 1 as const, ownerName: "Pat", task: { number: 1, title: "t", body: "", comments: [] }, inputs: [], self: { handbook: "", skills: [], module: null }, team: [], memory: [], tools: [], usage: [], tasks: [], calls: [], complete: true, reference: { final: "", delegated: [] }, baseline: { calls: 0, usd: 0, cachedShare: 0 } };
+  const base = { v: 1 as const, ownerName: "Pat", timezone: "UTC", timeFormat: "12h" as const, task: { number: 1, title: "t", body: "", comments: [] }, inputs: [], self: { handbook: "", skills: [], module: null }, team: [], memory: [], tools: [], usage: [], tasks: [], calls: [], complete: true, reference: { final: "", delegated: [] }, baseline: { calls: 0, usd: 0, cachedShare: 0 } };
   const one = (id: string, agent: string, day: string, final = ""): EvalCase => ({ ...base, id, agent, day, at: Date.parse(`${day}T09:00:00Z`), reference: { final, delegated: [] } });
   writeCases(dir, [one("a1", "aiden", "2030-01-01"), one("a2", "aiden", "2030-01-02"), one("b1", "intake", "2030-01-01")]);
   writeCases(dir, [one("a1", "aiden", "2030-01-01", "again")]);
@@ -144,6 +146,10 @@ test("a recorded answer renders back to its text: fenced or not, an error by its
     expect(resultText(resultOf(text, r.kind !== "ok", t), t)).toBe(text);
   }
   expect(resultOf(resultText({ kind: "ok", result: { armed: true } }, fenced), false, fenced)).toEqual({ kind: "ok", result: { armed: true } });
+  // An unknown delivery counts as moved, so it is recorded without the error flag: it replays as unknown, and never as done.
+  const unknown = resultText({ kind: "unknown" }, plain);
+  expect(resultOf(unknown, false, plain)).toEqual({ kind: "unknown" });
+  expect(recordedActions({ task: { number: 1, title: "", body: "", comments: [] }, tools: [{ connection: "gh", tool: "pr_comment", access: "write", description: "", schema: {}, fenced: false }], calls: [{ seq: 1, connection: "gh", tool: "pr_comment", args: { q: "x" }, text: unknown, is_error: false }] })).toEqual({ did: [], asked: ['gh.pr_comment {"q":"x"}'] });
 });
 
 test("the judge reads a call that took effect once: asked lists only the calls beyond those in did", () => {
