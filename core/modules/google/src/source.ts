@@ -1,6 +1,7 @@
 import { CursorInvalid, NeedsAuthorization, RateLimited, readOwn, sourceGap, z, type FetchFrom, type HostApi, type Item, type Json, type Row, type ScopeDecl, type SourceDecl, type Page, type SourceEvent, type StartResult } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import { client, GoogleApiError, GOOGLE, type Api, type Google } from "./client.ts";
+import { client, GoogleApiError, GOOGLE, gmailRoot, Profile, unlessGone, type Api, type Google } from "./client.ts";
+import { drivePage, mailPage, touchedSince, wasSeeded } from "./cursor-compat.ts";
 import { parseItip } from "./itip.ts";
 import { b64url, GmailMessage, header } from "./mail.ts";
 import { addressedTo, agentSend, automated, calendarPart, category, ccOnly, fromOwner, mailboxesIn, mayUse, ownWords, personOf, reachEvent, type Address, type GmailRef } from "./mail-map.ts";
@@ -30,7 +31,7 @@ const FOLDER = "application/vnd.google-apps.folder";
 const RELIST_EVERY_MS = 15 * 60_000;
 const RELIST_WINDOW_MS = 2 * 3_600_000;
 
-const Profile = z.looseObject({ emailAddress: z.string(), historyId: z.string() });
+const Started = Profile.extend({ historyId: z.string() });
 const Labels = z.looseObject({ labels: z.array(z.looseObject({ id: z.string(), name: z.string(), type: z.string().optional() })).optional() });
 const SendAs = z.looseObject({ sendAs: z.array(z.looseObject({ sendAsEmail: z.string(), isPrimary: z.boolean().optional(), verificationStatus: z.string().optional() })).optional() });
 const Ref = z.looseObject({ id: z.string(), threadId: z.string(), labelIds: z.array(z.string()).optional() });
@@ -94,7 +95,7 @@ const emailOf = async (g: Google, GMAIL: string, state: Record<string, Json>) =>
   typeof state.email === "string" ? { email: state.email, learned: false } : { email: (await g.get(Profile, `${GMAIL}/profile`)).emailAddress.toLowerCase(), learned: true };
 
 function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
-  const GMAIL = `${g.api.gmail}/gmail/v1/users/me`;
+  const GMAIL = gmailRoot(g);
 
   async function labelsOf(): Promise<Map<string, Label>> {
     const r = await g.get(Labels, `${GMAIL}/labels`);
@@ -125,11 +126,8 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     for (let i = 0; i < ids.length; i += FETCH_AT_ONCE) {
       await Promise.all(
         ids.slice(i, i + FETCH_AT_ONCE).map(async (id) => {
-          try {
-            out.set(id, await g.get(GmailMessage, `${GMAIL}/messages/${encodeURIComponent(id)}`, { format: "full" }));
-          } catch (err) {
-            if (!gone(err, 404)) throw err;
-          }
+          const m = await unlessGone(g.get(GmailMessage, `${GMAIL}/messages/${encodeURIComponent(id)}`, { format: "full" }));
+          if (m) out.set(id, m);
         }),
       );
     }
@@ -227,15 +225,18 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     }
   }
 
-  async function history(email: string, token: string, page: string | undefined, known: () => Promise<Map<string, Label>>, reach: Reach | undefined, watched: Watched[], tracked: Map<string, Set<string>>, synced: Set<string>): Promise<{ items: Item[]; next?: string; historyId?: string; changed: boolean }> {
-    let r: z.infer<typeof History>;
+  // One page of History from `token`; only this call's 404 means the history id is dead.
+  async function historyPage(token: string, page: string | undefined): Promise<z.infer<typeof History>> {
     try {
-      r = await g.get(History, `${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page });
+      return await g.get(History, `${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page });
     } catch (err) {
-      // Only this call's 404 means the history id is dead.
       if (gone(err, 404)) throw new CursorInvalid("Google no longer knows the history id");
       throw err;
     }
+  }
+
+  async function history(email: string, token: string, page: string | undefined, known: () => Promise<Map<string, Label>>, reach: Reach | undefined, watched: Watched[], tracked: Map<string, Set<string>>, synced: Set<string>): Promise<{ items: Item[]; next?: string; historyId?: string; changed: boolean }> {
+    const r = await historyPage(token, page);
     const live = watched.filter((w) => synced.has(w.id));
     const ids = new Set(live.map((w) => w.id));
     const held = (thread: string) => live.some((w) => tracked.get(w.id)?.has(thread));
@@ -284,28 +285,6 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     return { items, changed, ...(r.nextPageToken ? { next: r.nextPageToken } : {}), ...(r.historyId ? { historyId: r.historyId } : {}) };
   }
 
-  // Every thread a History record has moved into or out of `label` since `token`.
-  async function touchedSince(token: string, label: string): Promise<Set<string>> {
-    const out = new Set<string>();
-    let page: string | undefined;
-    do {
-      let r: z.infer<typeof History>;
-      try {
-        r = await g.get(History, `${GMAIL}/history`, { startHistoryId: token, maxResults: 500, pageToken: page });
-      } catch (err) {
-        if (gone(err, 404)) throw new CursorInvalid("Google no longer knows the history id");
-        throw err;
-      }
-      // Only a record that moved this label (or brought mail carrying it) is left to the history read.
-      for (const rec of r.history ?? []) {
-        for (const x of [...(rec.labelsAdded ?? []), ...(rec.labelsRemoved ?? [])]) if ((x.labelIds ?? []).includes(label)) out.add(x.message.threadId);
-        for (const x of rec.messagesAdded ?? []) if ((x.message.labelIds ?? []).includes(label)) out.add(x.message.threadId);
-      }
-      page = r.nextPageToken;
-    } while (page);
-    return out;
-  }
-
   // The label walk, one page of threads at a time: the threads that hold `w` at the checkpoint `rev`. With the last page in, the
   // stored set becomes what was listed and each difference is one crossing (none when `silent`: the live walk announced those
   // threads already).
@@ -336,8 +315,8 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     return { items, ...(r.nextPageToken ? { next: r.nextPageToken } : {}) };
   }
 
-  // The Gmail page token inside a listing cursor: `m|<token>` now, `<n>|<token>` before the upgrade.
-  const listToken = (page: string | undefined) => page?.replace(/^(m|\d+)\|/, "");
+  // The Gmail page token inside a listing cursor: `m|<token>`.
+  const listToken = (page: string | undefined) => page?.replace(/^m\|/, "");
 
   // A cursor page inside a label walk: `snap|<label id>|<Gmail page token>`; the mail listing's is `m|<token>`.
   const snapRef = (page: string | undefined) => {
@@ -353,7 +332,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     },
     async start(_account: string, _scope: string, since: Date | "now"): Promise<StartResult> {
       return guard(async () => {
-        const p = await g.get(Profile, `${GMAIL}/profile`);
+        const p = await g.get(Started, `${GMAIL}/profile`);
         // A cursor from now; what lies before it is read by the kernel's recovery walk (a history read of the owed window).
         void since;
         return { kind: "token", token: p.historyId } satisfies StartResult;
@@ -385,10 +364,10 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         const slot = "snap";
         const held = state[slot];
         const snapState = SnapState.parse(typeof held === "object" && held !== null ? held : {});
-        // A scope the old seed pass covered already announced the threads it holds: its first label walk only fills the sets.
-        const silent = state.seeded === true;
+        const seeded = wasSeeded(state);
+        const page = mailPage(from.page);
         async function walk(rev: string, w: Watched, token: string | undefined, seen: string[], done: string[], todo: Watched[]): Promise<{ next?: string; items: Item[] }> {
-          const r = await snapshot(email, w, tracked, seen, token, rev, silent && (() => touchedSince(rev, w.id)));
+          const r = await snapshot(email, w, tracked, seen, token, rev, seeded && (() => touchedSince((page) => historyPage(rev, page), w.id)));
           if (r.next) {
             patch[slot] = { seen: r.seen, done };
             return { items: r.items, next: `snap|${w.id}|${r.next}` };
@@ -402,7 +381,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
             return { items: r.items, next: `snap|${rest[0].id}|` };
           }
           del.push(slot);
-          if (state.seeded === true) del.push("seeded");
+          if (seeded) del.push("seeded");
           return { items: r.items };
         }
         if (mode === "history") {
@@ -412,22 +391,22 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
           if (!("until" in from)) throw new Error("a history read names a window");
           const { reach, patch: reachPatch } = await reachOf(state);
           Object.assign(patch, reachPatch);
-          const r = await listing(email, from.since, listToken(from.page), await known(), reach, from.until);
+          const r = await listing(email, from.since, listToken(page), await known(), reach, from.until);
           if (!r.next && synced.size) patch.synced = [];
           return out({ items: r.items, done: !r.next, ...(r.next ? { next: { kind: "token", token: "history", page: `m|${r.next}` } } : {}) });
         }
         if (!("token" in from)) throw new Error("the mail source reads token cursors in a live walk");
         const { reach, patch: reachPatch } = await reachOf(state);
         Object.assign(patch, reachPatch);
-        const ref = snapRef(from.page);
-        const first = ref ? watched.find((x) => x.id === ref.label) : from.page === undefined ? watched.find((w) => !synced.has(w.id)) : undefined;
+        const ref = snapRef(page);
+        const first = ref ? watched.find((x) => x.id === ref.label) : page === undefined ? watched.find((w) => !synced.has(w.id)) : undefined;
         if (first) {
           const r = await walk(from.token, first, ref?.token, ref?.token ? snapState.seen : [], snapState.done, watched.filter((w) => !synced.has(w.id)));
           // The label walk is not the poll: the walk goes on into History from the same token, so a poll never ends having read none.
           return out({ items: r.items, next: { kind: "token", token: from.token, ...(r.next ? { page: r.next } : {}) }, done: false });
         }
         // A walk of a label no longer tracked ends here: the history read starts over from the committed token.
-        const r = await history(email, from.token, ref ? undefined : from.page, known, reach, watched, tracked, synced);
+        const r = await history(email, from.token, ref ? undefined : page, known, reach, watched, tracked, synced);
         if (r.changed) patch.tracked = trackedJson(tracked);
         return out({ items: r.items, next: r.next === undefined ? { kind: "token", token: r.historyId ?? from.token } : { kind: "token", token: from.token, page: r.next }, done: r.next === undefined });
       });
@@ -534,8 +513,8 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
   // One page of the files in a window: the corpus `user` (modified at or after `since`, folders excluded), then `shared` (what
   // was shared with the account since then, newest first), then each member drive. `incomplete` is Drive saying the page may lack files.
   async function listFiles(account: string, email: string, since: string, page: string | undefined, seen: string): Promise<{ items: Item[]; next?: string; incomplete: boolean }> {
-    // A bare token is a cursor saved before the partitioned reader: that listing starts over (a re-read is harmless).
-    const [corpus = USER, token = ""] = page === undefined || !page.includes("|") ? [] : [page.slice(0, page.indexOf("|")), page.slice(page.indexOf("|") + 1)];
+    const at = drivePage(page);
+    const [corpus = USER, token = ""] = at === undefined ? [] : [at.slice(0, at.indexOf("|")), at.slice(at.indexOf("|") + 1)];
     const modified = `modifiedTime >= '${new Date(since).toISOString()}' and mimeType != '${FOLDER}'`;
     let r: z.infer<typeof Files>;
     try {
@@ -630,7 +609,7 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
           }
           const r = await listFiles(account, email, from.since, from.page, seen);
           // A page Drive says may lack files commits what it has and is read again: nothing is inferred from an incomplete listing.
-          if (r.incomplete) return { items: r.items, done: false, next: { kind: "token", token: "history", page: from.page ?? `${USER}|` }, yieldMs: INCOMPLETE_RETRY_MS, ...learnedState };
+          if (r.incomplete) return { items: r.items, done: false, next: { kind: "token", token: "history", page: drivePage(from.page) ?? `${USER}|` }, yieldMs: INCOMPLETE_RETRY_MS, ...learnedState };
           if (r.next) return { items: r.items, done: false, next: { kind: "token", token: "history", page: r.next }, ...learnedState };
           // Every corpus read, complete: the sweep follows (a window with no frozen end proves no removals).
           if (until === undefined) return { items: r.items, done: true, ...learnedState };

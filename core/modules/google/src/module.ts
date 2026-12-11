@@ -1,6 +1,6 @@
-import { callNow, defineModule, readSetting, sourceOps, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
+import { callNow, defineModule, describeTool, readSetting, sourceOps, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
 import { calendarReads } from "./calendar.ts";
-import { client, Refused, type Api } from "./client.ts";
+import { client, gmailRoot, Profile, Refused, type Api } from "./client.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { docsReads } from "./docs.ts";
 import { calendarWrites } from "./calendar-writes.ts";
@@ -16,7 +16,6 @@ import { SUMMARIES, summaryTools } from "./summaries.ts";
 
 export const CONNECTION = "google_workspace";
 
-const Profile = z.object({ emailAddress: z.string() }).loose();
 const ZoneList = z.object({ timeZone: z.string() }).loose();
 
 export function google(api: Api): ModuleDef {
@@ -28,12 +27,11 @@ export function google(api: Api): ModuleDef {
       let p: Promise<T> | undefined;
       return () => (p ??= f());
     };
-    const owner = once(async () => (await g.get(Profile, `${api.gmail}/gmail/v1/users/me/profile`)).emailAddress);
+    const owner = once(async () => (await g.get(Profile, `${gmailRoot(g)}/profile`)).emailAddress);
     // UTC when Google will not say (scope missing, setting unreadable): a clock is better late than a refused read.
     const zone = once(() => g.get(ZoneList, `${api.www}/calendar/v3/calendars/primary/events`, { maxResults: 1, fields: "timeZone" }).then((s) => s.timeZone, () => "UTC"));
     return { g, ctx, zone, owner };
   };
-  const describe = (t: { description: string; input: z.ZodType }) => ({ description: t.description, input_schema: z.toJSONSchema(t.input, { io: "input", unrepresentable: "any" }) });
   // The two sources this connection feeds the runner: the mailbox's events and Drive's changes. The agent addresses are the owner's live setting.
   const sources = sourceOps({
     gmail: gmailSource({ now: callNow, api, addresses: async (ctx) => parseAddresses(await readSetting(ctx, "google_agent_addresses")), labels: async (ctx) => labelNames(await ctx.host("points.read", { point: "labels" })) }),
@@ -42,18 +40,14 @@ export function google(api: Api): ModuleDef {
   return defineModule({
     ops: { source: sources },
     tools: {
-      [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => t.run(t.input.parse(input), ctxOf(ctx))])),
-      [SUMMARIES]: {
-        doc_summaries: (input: unknown, ctx: HostApi) => summaryTools.doc_summaries.run(summaryTools.doc_summaries.input.parse(input), ctx),
-        doc_summaries_due: (input: unknown, ctx: HostApi) => summaryTools.doc_summaries_due.run(summaryTools.doc_summaries_due.input.parse(input), ctx),
-        doc_summary_save: (input: unknown, ctx: HostApi) => summaryTools.doc_summary_save.run(summaryTools.doc_summary_save.input.parse(input), ctx),
-      },
+      [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => t.run(input, ctxOf(ctx))])),
+      [SUMMARIES]: Object.fromEntries(Object.entries(summaryTools).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => t.run(input, ctx)])),
     },
-    plans: { [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => t.plan(t.input.parse(input), ctxOf(ctx))])) },
+    plans: { [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => t.plan(input, ctxOf(ctx))])) },
     hooks: {
       tools: () => ({
-        [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describe(t)])),
-        [SUMMARIES]: Object.fromEntries(Object.entries(summaryTools).map(([name, t]) => [name, describe(t)])),
+        [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describeTool(t)])),
+        [SUMMARIES]: Object.fromEntries(Object.entries(summaryTools).map(([name, t]) => [name, describeTool(t)])),
       }),
       args: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), recheck: z.boolean().optional() }).safeParse(input);

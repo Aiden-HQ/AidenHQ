@@ -1,4 +1,4 @@
-import { NeedsAuthorization, z, type HostApi, type PlanRequest } from "@aidenhq/core-sdk";
+import { NeedsAuthorization, retryAfterMs, z, type HostApi, type PlanRequest } from "@aidenhq/core-sdk";
 
 // Google's REST APIs as module code reaches them: reads through the kernel's `http.fetch` with the invocation's own
 // credential, writes as planned requests the kernel sends. The worker never holds a token.
@@ -12,6 +12,11 @@ export const GOOGLE: Api = {
   sheets: "https://sheets.googleapis.com",
   slides: "https://slides.googleapis.com",
 };
+
+/** The signed-in user's Gmail API root. */
+export const gmailRoot = (g: { api: Api }) => `${g.api.gmail}/gmail/v1/users/me`;
+/** Gmail's profile answer: the mailbox's address. */
+export const Profile = z.looseObject({ emailAddress: z.string() });
 
 /** A Google answer that was not a success, with its HTTP status (404 gone, 409 an id already taken, 412 a changed ETag). */
 export class GoogleApiError extends Error {
@@ -44,18 +49,10 @@ function reasonOf(body: string): string[] {
   }
 }
 
-// `Retry-After` is seconds or an HTTP date.
-function retryAfter(headers: Record<string, string>, at = Date.now()): number | undefined {
-  const raw = Object.entries(headers).find(([k]) => k.toLowerCase() === "retry-after")?.[1]?.trim();
-  if (!raw) return undefined;
-  const ms = /^\d+$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw) - at;
-  return Number.isFinite(ms) && ms >= 0 ? ms : undefined;
-}
-
 function problem(status: number, body: string, headers: Record<string, string> = {}): GoogleApiError {
   // Google's own words for the most common account problems, so the agent can say what the owner should change.
   const hint = status === 401 ? " The Google sign-in lapsed: reconnect the account in Settings → Connections." : status === 403 ? " Google refused: the account may lack the scope, or the API is off in its Cloud project." : "";
-  return new GoogleApiError(`Google API ${status}: ${body.slice(0, 300)}${hint}`, status, reasonOf(body), retryAfter(headers));
+  return new GoogleApiError(`Google API ${status}: ${body.slice(0, 300)}${hint}`, status, reasonOf(body), retryAfterMs(headers));
 }
 
 // Every answer is parsed with the caller's schema: Google's documented shape, loose where Google adds fields.
@@ -106,6 +103,9 @@ export function request(method: PlanRequest["method"], url: string, o: { query?:
   const query = Object.fromEntries(Object.entries(o.query ?? {}).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]));
   return { method, path: url, ...(Object.keys(query).length ? { query } : {}), ...(o.body === undefined ? {} : { body: o.body }), ...(o.headers ? { headers: o.headers } : {}) };
 }
+
+/** An answer, or undefined when Google no longer holds the thing (404). */
+export const unlessGone = <T>(read: Promise<T>): Promise<T | undefined> => read.catch((err: unknown) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
 
 /** A Drive, Docs or Sheets link's file id (`/d/<id>`), a `?id=` link's, or the id itself. */
 export const fileIdFrom = (input: string): string => /\/d\/([A-Za-z0-9_-]+)/.exec(input)?.[1] ?? /[?&#]id=([A-Za-z0-9_-]+)/.exec(input)?.[1] ?? input.trim();
