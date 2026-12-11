@@ -59,8 +59,8 @@ test("one corpus through every masking strength: owner text, a run log, the tape
     ["token = page.nextPageTokenValue", `token = ${M}`, `token = ${M}`, `token = ${M}`],
     [`password: "process.env.PASSWORD_X"`, `password: "${M}"`, `password: "${M}"`, `password: "${M}"`],
     [`password: "!@#%^&*()!@#%^&*()"`, `password: "${M}"`, `password: "${M}"`, `password: "${M}"`],
-    // A log masks a JSON member before the assignment rule, so an escaped quote never ends the value early (the tape is frozen).
-    [String.raw`{"password":"abcdefghijklmnop\"qrstuv"}`, `{"password":"${M}"qrstuv"}`, `{"password":"${M}"}`, `{"password":"${M}"qrstuv"}`],
+    // An escaped quote never ends a quoted value early (the tape is frozen).
+    [String.raw`{"password":"abcdefghijklmnop\"qrstuv"}`, `{"password":"${M}"}`, `{"password":"${M}"}`, `{"password":"${M}"qrstuv"}`],
     [`password: "abcd Bearer ${"q".repeat(20)}"`, `password: "${M}"`, `password: "${M}"`, `password: "${M}"`],
     ["https://u:pw1@db.io/x?sig=ab@evil.io&k=1", "https://u:pw1@db.io/x?sig=ab@evil.io&k=1", `https://u:${M}@db.io/x?sig=${M}&k=1`, `https://u:pw1@db.io/x?sig=${M}&k=1`],
     // A quoted password holding a token is masked whole (the tape keeps legacy's partial mask).

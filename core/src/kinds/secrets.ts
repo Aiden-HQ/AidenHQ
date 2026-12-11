@@ -130,10 +130,11 @@ const isReference = (value: string) => PLACEHOLDER.test(unquoted(value)) || (!/^
 // time: one attempt per name run that holds a credential word (a pattern retrying its leading name class at every word
 // boundary of a run is quadratic on long hyphenated text).
 const CREDENTIAL_WORD = /password|passwd|secret|token|api[_-]?key/gi;
-const assignedAt = (min: number) => new RegExp(`[A-Za-z0-9_-]*["'\`]?\\s*[:=]\\s*("[^"\\n]{${min},}"|'[^'\\n]{${min},}'|\`[^\`\\n]{${min},}\`|[^\\s"'\`,;]{${min},})`, "y");
-function* assignments(text: string, min: number): Generator<{ at: number; value: string }> {
+// `escapes`: a double-quoted value runs past a backslash-escaped quote (`"abc\"def"`), and as typed when that finds no end.
+const assignedAt = (min: number, escapes: boolean) => new RegExp(`[A-Za-z0-9_-]*["'\`]?\\s*[:=]\\s*(${escapes ? `"(?:[^"\\\\\\n]|\\\\.){${min},}"|` : ""}"[^"\\n]{${min},}"|'[^'\\n]{${min},}'|\`[^\`\\n]{${min},}\`|[^\\s"'\`,;]{${min},})`, "y");
+function* assignments(text: string, min: number, escapes = false): Generator<{ at: number; value: string }> {
   const word = new RegExp(CREDENTIAL_WORD);
-  const assigned = assignedAt(min);
+  const assigned = assignedAt(min, escapes);
   const run = new RegExp(NAME_RUN);
   while (word.exec(text)) {
     assigned.lastIndex = word.lastIndex;
@@ -157,14 +158,15 @@ type Kept = (value: string, plain: string, at: number, text: string) => boolean;
 const masked: Kept = (value, _plain, at, text) => value.includes(MASK) || text.startsWith(MASK, at);
 // A value only partly masked (a token inside a longer password) is masked whole.
 const whole: Kept = (value, plain, at, text) => plain === MASK || (!/^["'`]/.test(value) && masked(value, plain, at, text));
-function maskAssigned(text: string, min: number, hide: Hide, kept: Kept = masked): string {
+function maskAssigned(text: string, o: { min: number; hide: Hide; kept?: Kept; escapes?: boolean }): string {
+  const kept = o.kept ?? masked;
   let out = "";
   let from = 0;
-  for (const { at, value } of assignments(text, min)) {
+  for (const { at, value } of assignments(text, o.min, o.escapes)) {
     const q = /^["'`]/.test(value) ? value.charAt(0) : "";
     const plain = q ? value.slice(1, -1) : value;
     if (kept(value, plain, at, text)) continue;
-    out += `${text.slice(from, at)}${q}${hide(plain)}${q}`;
+    out += `${text.slice(from, at)}${q}${o.hide(plain)}${q}`;
     from = at + value.length;
   }
   return out + text.slice(from);
@@ -172,10 +174,10 @@ function maskAssigned(text: string, min: number, hide: Hide, kept: Kept = masked
 
 /** Owner-typed text (the Board, the owner's MCP, an attested channel) with a key the owner types or pastes masked before it
  *  becomes task, comment or model content: the vendor token shapes and a credential-named assignment's value. */
-export const maskOwnerText = (text: string): string => maskAssigned(maskVendorTokens(text, MASK), 16, () => MASK, (value, plain) => plain === MASK || OWNER_PLACEHOLDER.test(plain));
+export const maskOwnerText = (text: string): string => maskAssigned(maskVendorTokens(text, MASK), { min: 16, hide: () => MASK, kept: (_value, plain) => plain === MASK || OWNER_PLACEHOLDER.test(plain), escapes: true });
 
 /** A credential-named assignment's value of `min`+ chars masked (a log masks short ones too). */
-export const maskAssignments = (text: string, min: number): string => maskAssigned(text, min, () => MASK);
+export const maskAssignments = (text: string, min: number): string => maskAssigned(text, { min, hide: () => MASK });
 
 // A pre-authenticated link (a signed download URL) carries its credential in its query: the value is masked.
 const SIGNED = /((?:^|[?&])(?:sig|signature|tempauth|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|access_token|token|code)=)((?!\[secret masked\])[^&"'\s<>]+)/gi;
@@ -206,10 +208,10 @@ export function maskLog(text: string, o: { found?: ((original: string) => void) 
   const bearer = (t: string) => t.replace(BEARER, (_m, scheme: string, value: string) => `${scheme} ${hide(value)}`);
   const member = (t: string, p: RegExp) => t.replace(p, (_m, name: string, value: string, close: string) => `${name}${hide(value)}${close}`);
   const json = (t: string) => t.replace(JSON_SECRET, (_m, name: string, value: string) => `${name}"${hide(value.slice(1, -1))}"`);
-  if (o.tape) return json(member(bearer(maskAssigned(out, 16, hide)), ESCAPED_JSON_SECRET));
+  if (o.tape) return json(member(bearer(maskAssigned(out, { min: 16, hide })), ESCAPED_JSON_SECRET));
   // Bearer values and members before assignments, so an assigned value never swallows a scheme or an escaped quote.
   const userinfo = out.replace(USERINFO, (_m, lead: string, pw: string, at: string) => `${lead}${hide(pw)}${at}`);
-  return maskAssigned(json(member(member(bearer(userinfo), ESCAPED_JSON_SECRET), ESCAPED_ANY_END)), 16, hide, whole);
+  return maskAssigned(json(member(member(bearer(userinfo), ESCAPED_JSON_SECRET), ESCAPED_ANY_END)), { min: 16, hide, kept: whole, escapes: true });
 }
 
 /** Whether `value`, parsed from under the key `name`, is a literal credential: a credential name, and 16 characters or more
