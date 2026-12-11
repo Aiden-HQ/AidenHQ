@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
@@ -1848,4 +1848,47 @@ test("module lanes deliver already-routed events while the pass's route is still
     await consumer.close();
     expect(delivered.flat()).toHaveLength(5);
     expect(String((await h.w.q("select position from events.heads"))[0]?.position)).toBe(head.toString());
+  }));
+
+// A drain starts nothing: a module lane's pass queued behind its running one never begins once the consumer closes.
+test("closing the consumer never starts a module lane's queued pass", () =>
+  held(async (h) => {
+    await h.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_core", filter: { connection: "core", resource: "*" } }]));
+    await h.hostReboot("0");
+    const head = String((await h.w.q("select position from events.heads"))[0]?.position);
+    await h.w.q("insert into core.subscriptions (workspace_id, owner_kind, position) values ($1, 'router', $2)", [h.w.ws, head]);
+    const pool = h.w.core.store.pool;
+    const query = pool.query.bind(pool);
+    let listed = 0;
+    let lanePasses = 0;
+    const spy = spyOn(pool, "query").mockImplementation((async (...a: Parameters<typeof query>) => {
+      const sql = String(a[0]);
+      if (sql.includes("and module = $2 order by handler")) lanePasses++;
+      const r = await query(...a);
+      if (sql.includes("select distinct module")) listed++;
+      return r;
+    }) as never);
+    let handling = false;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    try {
+      const consumer = startConsumer(h.w.core.store, h.w.core.work, {
+        backstopMs: 60_000,
+        ports: {
+          workspace: h.w.ws,
+          subscribers: { handle: async () => ((handling = true), await gate, []) },
+          callsOf: () => ({ tools: {} }),
+          dbOnly: () => true,
+        },
+      });
+      // The pass's closing kick finds the lane busy in its handler, so one more lane pass waits behind it.
+      await until("the lane to be handling and the pass to kick it again", async () => handling && listed >= 2);
+      await new Promise((r) => setImmediate(r));
+      const closed = consumer.close();
+      release();
+      await closed;
+      expect(lanePasses).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
   }));
