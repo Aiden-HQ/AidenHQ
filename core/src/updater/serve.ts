@@ -48,7 +48,7 @@ function carryOn(w: ReturnType<typeof wire>): () => Promise<void> {
   };
   return async () => {
     if (running || (done && !(await unfinished(w.store)))) return;
-    running = pass()
+    running = w.inTurn(pass)
       .catch((e: unknown) => {
         if (e instanceof Restart) process.exit(EXIT_RESTART);
         // Busy: another updater command holds the lock (a kernel-started run in this process included); the next minute asks again.
@@ -103,7 +103,7 @@ export async function serve(): Promise<void> {
     every("updater: making Grafana's Viewer token", GRAFANA_TOKEN_MS, async () => {
       // Whole under the updater's lock and only while no update is unfinished: it writes the vault through the kernel image, a
       // database writer an update's quiesce does not see. A busy lock skips the round.
-      const line = await withSettled(w.dir, w.store, () => ensureGrafanaToken(grafana)).catch((e: unknown) => {
+      const line = await w.settledJob(() => ensureGrafanaToken(grafana)).catch((e: unknown) => {
         if (e instanceof Busy) return null;
         throw e;
       });

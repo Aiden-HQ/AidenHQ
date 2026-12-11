@@ -211,15 +211,25 @@ export async function pruneBuildCache(run: Run, cache: "ceiling" | "all"): Promi
 export async function reclaim(level: Level, d: ReclaimDeps): Promise<ReclaimOutcome> {
   const rung = LADDER[level];
   const problems: string[] = [];
-  const removedContainers = rung.oneoffAgeMs === null ? 0 : await oneoffs(d, rung.oneoffAgeMs, problems);
-  let removedImages = 0;
-  if (!d.keep?.length) problems.push("the release images could not be read, so every image was kept");
-  else {
+  const step = async <T>(what: string, fn: () => Promise<T>, none: T): Promise<T> => {
+    try {
+      return await fn();
+    } catch (e) {
+      problems.push(`${what}: ${errText(e)}`);
+      return none;
+    }
+  };
+  const removedContainers = rung.oneoffAgeMs === null ? 0 : await step("removing the one-off containers", () => oneoffs(d, rung.oneoffAgeMs ?? 0, problems), 0);
+  const removedImages = await step("pruning the images", async () => {
+    if (!d.keep?.length) throw new Error("the release images could not be read, so every image was kept");
     const out = await pruneUnusedImages(d.run, new Set(d.keep), { minAgeMs: rung.imageAgeMs, now: d.now(), ...(d.preparing ? { preparing: d.preparing } : {}) });
     if (out.listing) problems.push(`listing images: ${why(out.listing, "docker image ls")}`);
-    removedImages = out.removed;
     problems.push(...out.problems);
+    return out.removed;
+  }, 0);
+  if (rung.cache !== "none") {
+    const cache = rung.cache;
+    problems.push(...(await step("pruning the build cache", () => pruneBuildCache(d.run, cache), [])));
   }
-  if (rung.cache !== "none") problems.push(...(await pruneBuildCache(d.run, rung.cache)));
   return { removedContainers, removedImages, problems };
 }

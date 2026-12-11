@@ -196,6 +196,17 @@ test("a failed step is told with its cause and the others still run", async () =
 
   const noPs = world([], { fail: ["ps"] });
   expect((await noPs.run()).problems.join(" ")).toContain("one-off");
+
+  // A step that throws (an image row Docker writes in a shape it never did) still leaves the build cache to its own step.
+  const odd = world([], { images: [{ id: "img-old", digest: "sha256:old" }] });
+  const run = odd.calls;
+  const broken = await reclaim("routine", { run: async (argv) => {
+    run.push(argv);
+    if (argv.join(" ").startsWith("docker image ls")) return { code: 0, out: "not json", err: "" };
+    return { code: 0, out: "", err: "" };
+  }, now: () => NOW, keep: ["sha256:current"] });
+  expect(broken.problems.join(" ")).toContain("pruning the images:");
+  expect(odd.order().filter((c) => c.startsWith("timeout "))).toHaveLength(2);
 });
 
 test("an inspect line and a stop time read as Docker writes them", () => {

@@ -433,6 +433,16 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return "";
     }
   };
+  // The background jobs that take the updater lock run one at a time in this process: on their own timers they would otherwise
+  // find each other holding it and skip their turn every round. A holder outside the jobs (an update, a kernel verb) is still Busy.
+  let lane: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = lane.then(fn, fn);
+    lane = run.catch(() => undefined);
+    return run;
+  };
+  const settledJob = <T>(fn: () => Promise<T>): Promise<T> => inTurn(() => withSettled(dir, store, fn));
+
   const kernelTried = join(dir, "reboot-kernel");
   let triedKernel: { running: string; newest: string } | null = null;
   // A Debian or Ubuntu kernel install leaves no reboot flag: the newest installed kernel newer than the running one is the signal.
@@ -551,7 +561,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     // An update or an apply holds the lock for its whole run: the reboot never starts under one, and nothing starts under it.
     locked: async (fn) => {
       try {
-        await withSettled(dir, store, fn);
+        await settledJob(fn);
         return "ran";
       } catch (e) {
         if (e instanceof Busy) return "busy";
@@ -581,8 +591,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
 
   // The ladder's routine (every four hours) and tight (the disk alert's condition) rungs. Under the lock as the reserve prune is: an
   // upgrade's freshly pulled image is not yet in a container, so a busy lock skips the round rather than race the upgrade's pulls.
+  const record = join(dir, "legacy-reclaim.json");
+  let legacy: Promise<void> | undefined;
   const reclaimRung = async (level: "routine" | "tight") => {
-    await withSettled(dir, store, async () => {
+    await settledJob(async () => {
       // Read under the lock an upgrade swaps the manifests under. Unreadable, the keep set is unknown: every image stays rather
       // than the rollback targets going (reclaim reports it).
       let keep: string[] | undefined;
@@ -597,9 +609,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     }).catch((e: unknown) => {
       if (!(e instanceof Busy)) throw e;
     });
-    // Outside the lock: removing tens of GB takes minutes, and a settled `good` cutover never changes again.
-    const record = join(dir, "legacy-reclaim.json");
-    await reclaimLegacy({
+    // Outside the lock: removing tens of GB takes minutes, and a settled `good` cutover never changes again. One run at a time:
+    // the routine and tight rungs both ask, and each run rewrites its record.
+    legacy ??= reclaimLegacy({
       run: exec,
       cutover: () => cutoverStore(dir).read(),
       read: () => (existsSync(record) ? readFileSync(record, "utf8") : null),
@@ -610,7 +622,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       // cutover.ts `finish`: a local module whose archive failed is told as `cutover:<attempt>:archive:<module>`.
       unarchived: async (attempt) => (await store.alerts()).flatMap((a) => (a.id.startsWith(`cutover:${attempt}:archive:`) ? [a.id.slice(`cutover:${attempt}:archive:`.length)] : [])),
       now: () => new Date(),
-    }).catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)));
+    })
+      .catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)))
+      .finally(() => (legacy = undefined));
+    await legacy;
   };
 
   const health = createHealth({
@@ -624,7 +639,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
     prune: async () => {
       // Never while an upgrade or a settings push holds the lock: a busy lock skips this round.
-      await withSettled(dir, store, () => host.prune(releases())).catch((e: unknown) => {
+      await settledJob(() => host.prune(releases())).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;
       });
     },
@@ -644,7 +659,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   // Every minute: services placed without runsc are placed again once the host has it, and a kernel the compose file recreated
   // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
   const networks = () =>
-    withSettled(dir, store, async () => {
+    settledJob(async () => {
       // A placement that failed does not keep the kernel from its networks; it is still told.
       let failed: unknown;
       await host.reconcilePlacement().catch((e: unknown) => void (failed = e));
@@ -710,7 +725,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const containerExits: ContainerExits = new Map();
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, containerExits, cutover: () => readSecretsCutover(secretsCutoverFile(paths)) });
 
-  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose, secrets };
+  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose, secrets };
 }
 
 export { applyExposure, chooseDefault };
