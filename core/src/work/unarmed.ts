@@ -4,7 +4,7 @@ import { lowest } from "../policy/index.ts";
 import { workspaces, type Store, type Tx } from "../store/index.ts";
 import { episodeKey, unarmedSql } from "./unarmed-sql.ts";
 import { tellFiler, UNARMED_EVENT, unarmedFiler, type UnarmedWhy } from "./unarmed-event.ts";
-import { lockNumbering, saidOn, tellRequester, type W, type WorkDeps } from "./tasks.ts";
+import { lockNumbering, requestUnarmed, saidOn, tellRequester, type W, type WorkDeps } from "./tasks.ts";
 import { claimOnce, recordEffect } from "../engine/index.ts";
 
 export { UNARMED_EVENT };
@@ -17,7 +17,7 @@ export { UNARMED_EVENT };
 
 const UNARMED = unarmedSql("$1", "$2", false);
 
-const Candidate = z.object({ task: TaskId, number: z.coerce.number(), agent: AgentId, item: z.string(), gen: z.coerce.number(), parked: z.boolean() });
+const Candidate = z.object({ task: TaskId, agent: AgentId, item: z.string(), parked: z.boolean() });
 type Candidate = z.infer<typeof Candidate>;
 
 // Finished-and-idle items, and parked ones (a failure or refusal its run left owed): a parked item is told only to a filing module that
@@ -29,46 +29,79 @@ const candidates = async (tx: Pick<Tx, "query">, ws: WorkspaceId, task: TaskId |
 };
 
 /** How a parked item ended: the newest attempt on it (`refused` with its code, or `parked` with the failure). */
-const parkedWhy = async (w: W, c: Candidate): Promise<{ why: UnarmedWhy; reason?: string }> => {
+const parkedWhy = async (w: W, c: Candidate): Promise<{ kind: UnarmedWhy; reason?: string }> => {
   const { rows } = await w.tx.query("select state, why from core.attempts where workspace_id = $1 and task_id = $2 and work_item = $3 order by started_at desc limit 1", [w.ws, c.task, c.item]);
-  return { why: rows[0]?.state === "refused" ? "refused" : "parked", ...(typeof rows[0]?.why === "string" ? { reason: rows[0].why } : {}) };
+  return { kind: rows[0]?.state === "refused" ? "refused" : "parked", ...(typeof rows[0]?.why === "string" ? { reason: rows[0].why } : {}) };
 };
 
+const IDLE_WHY = "its run ended with nothing left to carry it on: no reminder, no task or event it waits on, nothing owed";
+/** What a requester hears of an idle item and of a parked failure (a refusal is told only to a filing module). */
+const TOLD = {
+  idle: { title: "A delegated task has nothing to move it", body: "child.unarmed", notice: "decision", ownerNever: true, text: (number: number) => `Task #${number} stopped moving: ${IDLE_WHY}.` },
+  parked: { title: "A delegated task failed", body: "child.failed", notice: "alert", ownerNever: false, text: (number: number, agent: string, why: string) => `Task #${number}: ${agent.slice(0, 80)}'s run failed: ${why.slice(0, 1000)}` },
+} as const;
+
 /**
- * The one report of an unarmed episode, under the item's episode key: the filing module as a `task.unarmed` event (when it reads
- * that event), else whoever asked: the asking agent's input, the settler's task, or, for the owner's own task, nothing pushed (the
- * claim's `owner` result is the "Needs you" line).
+ * An item's episode: `idle` (its run finished with nothing armed), `parked` (its run failed and waits for input or a Retry) or
+ * `refused`. `from`: the run's end (`run`, a parked or refused item) or the check after commit (`check`). `ran`: the authority the
+ * ending run held (by default the task's filing and its newest attempt's). `reply`: the failed run's own answer.
  */
-async function report(w: W, c: Candidate): Promise<void> {
-  const fact = { task: c.task, agent: c.agent, number: c.number, item: c.item, gen: c.gen, ...(c.parked ? await parkedWhy(w, c) : { why: "idle" as const }) };
+export type Episode = { task: TaskId; agent: AgentId; item: string; kind: UnarmedWhy; from: "run" | "check"; by: Actor; reason?: string; reply?: string; ran?: Authority };
+
+/**
+ * The one report of an episode, under the item's episode key (callers hold the numbering lock: it may file the settler's task). A
+ * filing module that reads `task.unarmed` is told by the check after commit, which honours the module's own waits; else whoever
+ * asked hears an idle item, or a failure when it parks: the asking agent's input, the settler's task, or, for the owner's own task,
+ * nothing pushed (the claim's `owner` result is the "Needs you" line). Answers whether the filing module is the one told.
+ */
+export async function reportEpisode(w: W, e: Episode): Promise<boolean> {
+  const at = z.object({ number: z.coerce.number(), gen: z.coerce.number(), name: z.string() }).parse(
+    (await w.tx.query(
+      `select t.number, wi.exec_gen as gen, g.name from core.tasks t, core.work_items wi, core.agents g
+       where t.workspace_id = $1 and t.id = $2 and wi.workspace_id = $1 and wi.id = $3 and g.workspace_id = $1 and g.id = $4`,
+      [w.ws, e.task, e.item, e.agent],
+    )).rows[0],
+  );
+  const fact = { task: e.task, agent: e.agent, number: at.number, item: e.item, gen: at.gen, why: e.kind, ...(e.reason ? { reason: e.reason } : {}) };
   const module = await unarmedFiler(w, fact);
-  if (c.parked && !module) return;
-  if (!(await claimOnce(w, episodeKey(c.item), c.item, "episode"))) return;
-  const actor: Actor = { kind: "system" };
-  if (module) return tellFiler(w, module, fact);
-  // The settler's task is filed here, so the numbering lock comes before the event head (createTask's order).
-  await lockNumbering(w.tx, w.ws);
-  const earlier = await saidOn(w, c.task);
-  const created = z.object({ created_authority: Authority }).parse((await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, c.task])).rows[0]);
-  // No more than the run that just finished held, whatever the filing and earlier words carried.
-  const ran = (await w.tx.query("select authority from core.attempts where workspace_id = $1 and task_id = $2 and agent_id = $3 order by started_at desc limit 1", [w.ws, c.task, c.agent])).rows[0];
-  const authority = lowest([created.created_authority, ...earlier.map((e) => e.authority), ...(ran ? [Authority.parse(ran.authority)] : [])]);
-  const why = "its run ended with nothing left to carry it on: no reminder, no task or event it waits on, nothing owed";
-  const text = `Task #${c.number} stopped moving: ${why}.`;
-  const told = await tellRequester(w, c.task, {
-    key: episodeKey(c.item),
-    item: c.item,
-    title: "A delegated task has nothing to move it",
-    body: { kind: "child.unarmed", child: c.task, number: c.number, why, ...(earlier.length ? { earlier: earlier.map((e) => e.body) } : {}) },
-    notice: { kind: "decision", text },
-    by: actor,
+  if (module && e.from === "run") {
+    await requestUnarmed(w, [e.task]);
+    return true;
+  }
+  // A refusal is told only to a filing module, and a parked item the check finds again was told to its requester when it parked.
+  if (!module && (e.kind === "refused" || (e.kind === "parked" && e.from === "check"))) return false;
+  if (!(await claimOnce(w, episodeKey(e.item), e.item, "episode"))) return Boolean(module);
+  if (module) {
+    await tellFiler(w, module, fact);
+    return true;
+  }
+  const told = TOLD[e.kind === "idle" ? "idle" : "parked"];
+  const why = e.kind === "idle" ? IDLE_WHY : (e.reason ?? "");
+  const earlier = await saidOn(w, e.task);
+  // No more than the run that ended held, whatever the filing and earlier words carried.
+  const authority = lowest([...(e.ran ? [e.ran] : await filedAndRan(w, e)), ...earlier.map((x) => x.authority)]);
+  const to = await tellRequester(w, e.task, {
+    key: episodeKey(e.item),
+    item: e.item,
+    title: told.title,
+    body: { kind: told.body, child: e.task, number: at.number, why, ...(e.reply ? { reply: e.reply } : {}), ...(earlier.length ? { earlier: earlier.map((x) => x.body) } : {}) },
+    notice: { kind: told.notice, text: told.text(at.number, at.name, why) },
+    by: e.by,
     authority,
     noticeDirectOwner: false,
-    ownerNever: true,
+    ...(told.ownerNever ? { ownerNever: true } : {}),
     answer: true,
   });
-  await recordEffect(w, episodeKey(c.item), c.task, { to: told.kind });
+  await recordEffect(w, episodeKey(e.item), e.task, { to: to.kind });
+  return false;
 }
+
+/** The task's filing authority and its newest attempt's. */
+const filedAndRan = async (w: W, e: Episode): Promise<Authority[]> => {
+  const created = z.object({ created_authority: Authority }).parse((await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, e.task])).rows[0]);
+  const ran = (await w.tx.query("select authority from core.attempts where workspace_id = $1 and task_id = $2 and agent_id = $3 order by started_at desc limit 1", [w.ws, e.task, e.agent])).rows[0];
+  return [created.created_authority, ...(ran ? [Authority.parse(ran.authority)] : [])];
+};
 
 /**
  * Checks one task (or, with `null`, every task the predicate finds with no report) and reports the unarmed ones, once each. The
@@ -87,7 +120,7 @@ export async function checkUnarmed(store: Pick<Store, "tx">, deps: WorkDeps, ws:
       await lockNumbering(tx, ws);
       const again = (await candidates(tx, ws, c.task)).find((x) => x.item === c.item);
       if (!again) return;
-      await report(w, again);
+      await reportEpisode(w, { task: again.task, agent: again.agent, item: again.item, from: "check", by: { kind: "system" }, ...(again.parked ? await parkedWhy(w, again) : { kind: "idle" as const }) });
       reported++;
     });
   }
