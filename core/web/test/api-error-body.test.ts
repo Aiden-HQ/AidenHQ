@@ -52,6 +52,22 @@ describe("kernel across a restart", () => {
     expect(f).toHaveBeenCalledTimes(1);
   });
 
+  it("shares one window across reads, so polling reads cannot hold the line up past it", async () => {
+    Object.assign(reconnect, { everyMs: 5, forMs: 30 });
+    sequence(...Array.from({ length: 50 }, () => [502, "x"] as [number, string]));
+    const start = Date.now();
+    await kernel.get("/api/a").catch(() => {});
+    // The window is spent: a later read fails at once instead of starting a fresh 30 ms wait.
+    const f = sequence([502, "x"]);
+    const t = Date.now();
+    await kernel.get("/api/b").catch(() => {});
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(Date.now() - t).toBeLessThan(5);
+    expect(Date.now() - start).toBeLessThan(500);
+    sequence([200, "{}"]);
+    await kernel.get("/api/c");
+  });
+
   it("never sends a write again: an unanswered one says it is unconfirmed, a held one says nothing was sent", async () => {
     const f = sequence("drop");
     expect(((await kernel.post("/api/x", {}).catch((e: unknown) => e)) as Error).message).toBe("Couldn't confirm. Check before sending again.");

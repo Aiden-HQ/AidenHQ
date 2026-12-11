@@ -420,7 +420,7 @@ function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeede
     } catch (e) {
       // An upload that got no answer may have landed: keep the words with the composer rather than offering a Retry that
       // could attach the same file twice. The words themselves are idempotent, so a failed send is safe to retry.
-      if (landed && (!(e instanceof HttpStatusError) || e.status >= 500) && !(e instanceof SignInRequired)) {
+      if (landed && (!(e instanceof HttpStatusError) || !e.refused) && !(e instanceof SignInRequired)) {
         setPending((now) => (now?.id === p.id ? null : now));
         if (task) setUnattached(task);
         throw new UnconfirmedSend("Couldn't confirm a file reached Aiden; check the chat before sending again.");
@@ -511,7 +511,7 @@ export function NewChat({ agent, mobile, mates, onSignIn, started }: Pick<Chat, 
       requests.current.landed();
       if (here.current) started(target);
     } catch (e) {
-      if (landed && (!(e instanceof HttpStatusError) || e.status >= 500) && !(e instanceof SignInRequired)) {
+      if (landed && (!(e instanceof HttpStatusError) || !e.refused) && !(e instanceof SignInRequired)) {
         setPending((now) => (now?.id === p.id ? null : now));
         if (made) setUnattached(made);
         throw new UnconfirmedSend("Couldn't confirm a file reached Aiden; check the chat before sending again.");

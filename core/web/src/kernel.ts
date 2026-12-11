@@ -30,6 +30,10 @@ export class HttpStatusError extends Error {
   get code() {
     return this.body.code;
   }
+  /** The kernel refused before running anything (any 4xx, or the held kernel's "updating"): unlike a 5xx, the write did not land. */
+  get refused() {
+    return this.status < 500 || this.code === "updating";
+  }
 }
 
 const isBody = (v: unknown): v is RefusalBody =>
@@ -38,6 +42,8 @@ const isBody = (v: unknown): v is RefusalBody =>
 /** Reads that hit a restart (a dropped connection, or a 502, 503 or 504 that is not one of the kernel's own refusals) are asked again this often, for this long. */
 export const reconnect = { everyMs: 2_000, forMs: 90_000 };
 let waiting = 0;
+/** When the current outage began (the first read that failed like a restart); every read shares its window, so polling reads cannot extend it. Cleared by any read that lands. */
+let outageStart: number | null = null;
 const listeners = new Set<() => void>();
 const setWaiting = (by: number) => ((waiting += by), listeners.forEach((l) => l()));
 /** How many reads are waiting for the board to come back: the shell shows one "Reconnecting" line while it is above 0. */
@@ -52,16 +58,18 @@ const UNCONFIRMED = "Couldn't confirm. Check before sending again.";
 
 async function call<T>(method: string, path: string, body?: unknown, timeoutMs?: number): Promise<T> {
   if (method !== "GET") return once<T>(method, path, body, timeoutMs);
-  const until = Date.now() + reconnect.forMs;
   let counted = false;
   try {
     for (;;) {
       try {
         // A retry that connects but stalls ends with the window too.
-        return await once<T>(method, path, body, timeoutMs ?? (counted ? Math.max(until - Date.now(), 1) : undefined));
+        const out = await once<T>(method, path, body, timeoutMs ?? (outageStart === null ? undefined : Math.max(outageStart + reconnect.forMs - Date.now(), 1)));
+        outageStart = null;
+        return out;
       } catch (e) {
         if (!(e instanceof Restarting)) throw e;
-        if (Date.now() + reconnect.everyMs > until) throw e.error;
+        outageStart ??= Date.now();
+        if (Date.now() + reconnect.everyMs > outageStart + reconnect.forMs) throw e.error;
         if (!counted) (counted = true), setWaiting(1);
         await sleep(reconnect.everyMs);
       }
