@@ -46,6 +46,7 @@ function world() {
     kept: { kept: JSON.stringify({ message: "m", entries: [{ path: "gen/out.txt", mode: "100644", sha: "c".repeat(40), content: "Zm9v" }] }) } as unknown,
     asked: [] as string[],
     refuse: "" as string,
+    runDelayMs: 0,
   };
   const ctx = {
     db: { query: (sql: string, params?: unknown[]) => client.query(sql, params) },
@@ -54,7 +55,10 @@ function world() {
       w.asked.push(fn);
       if (fn === "checks.run") {
         if (w.refuse) throw new Error(w.refuse);
-        return (w.runs.push(args), { id: `chk_${w.runs.length}`, hash: "recipe-hash" });
+        // The kernel accepts the launch at once; a slow return is the call, not the check, being cut.
+        w.runs.push(args);
+        if (w.runDelayMs) await new Promise((r) => setTimeout(r, w.runDelayMs));
+        return { id: `chk_${w.runs.length}`, hash: "recipe-hash" };
       }
       if (fn === "checks.result") return w.view;
       if (fn === "checks.verify") return w.verified;
@@ -79,7 +83,7 @@ test("the check starts at the base's live tip with the discovered plan; what it 
   expect(await repairConflict(q, ctx, p, settings())).toMatchObject({ kind: "wait", why: "ship's repair check is running" });
   // The conflict calls' model (the install's default pick), and the PR's words fitted to a text field (no control characters).
   const guard = settings().protected;
-  expect(w.runs).toEqual([{ check: "ship-repair", repo: "acme/api", sha: HEAD, spec: { base: BASE, merge_base: BASE, base_ref: "main", plan: JSON.stringify({ globs: ["gen/**", "**/bun.lock"], commands: [{ dir: ".", cmd: "make generate" }], protected: guard }), attempt: "1", model: "role:default", intent: "feat: a thing\n\nWhy  it matters" } }]);
+  expect(w.runs).toEqual([{ check: "ship-repair", repo: "acme/api", sha: HEAD, spec: { base: BASE, merge_base: BASE, base_ref: "main", plan: JSON.stringify({ globs: ["gen/**", "**/bun.lock"], commands: [{ dir: ".", cmd: "make generate" }], protected: guard }), attempt: "1", model: "role:default", intent: "feat: a thing\n\nWhy  it matters" }, key: expect.stringMatching(/^ship-repair:[0-9a-f]{48}$/) }]);
   // Still running: nothing moves, and no second check starts.
   expect((await repairConflict(q, ctx, p, settings())).kind).toBe("wait");
   expect(w.runs).toHaveLength(1);
@@ -163,6 +167,21 @@ test("a run that didn't finish is run again at once, then after a wait that doub
   await late(p2);
   expect(await repairConflict(q, other.ctx, p2, settings())).toMatchObject({ kind: "wait", why: "ship's repair check is running" });
   expect(other.w.runs).toHaveLength(2);
+});
+
+test("a launch the pass cuts is asked again under the same key, which finds the check it started", async () => {
+  const { w, ctx } = world();
+  const p = pr();
+  // A launch slower than the pass is cut, never awaited to the worker's deadline.
+  w.runDelayMs = 5_000;
+  await expect(repairConflict(q, ctx, p, settings(), performance.now() + 1_500)).rejects.toThrow(/did not finish launching/);
+  expect(w.runs).toHaveLength(1);
+  expect(w.runs[0]?.["key"]).toMatch(/^ship-repair:[0-9a-f]{48}$/);
+  // The replay at the same head and attempt asks under the same key: the kernel finds the check already started.
+  w.runDelayMs = 0;
+  await repairConflict(q, ctx, p, settings(), performance.now() + 60_000);
+  expect(w.runs).toHaveLength(2);
+  expect(w.runs[1]?.["key"]).toBe(w.runs[0]?.["key"]);
 });
 
 test("a head that merges cleanly writes nothing and is repaired again only once the base moves", async () => {

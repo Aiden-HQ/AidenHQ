@@ -14,6 +14,7 @@
 // `repairs` row per head and hand-off generation.
 import { createHash } from "node:crypto";
 import { readTool, z, type HostApi } from "@aidenhq/core-sdk";
+import { PassCut, readWithin, roomIn, within } from "./deadline.ts";
 import { backoff } from "./round.ts";
 import type { Settings } from "./settings.ts";
 
@@ -76,9 +77,18 @@ const quote = (paths: string[]) => paths.slice(0, 20).map((p) => `\`${p.replace(
 // Words from the box (a generator's output) are data: kept short, on their own lines, with no backticks to break out of.
 const said = (t: string) => t.replace(/`/g, "'").slice(0, 1500);
 
-export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { dirty: boolean }, s: Settings): Promise<Repair> {
+export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { dirty: boolean }, s: Settings, cutoff?: number, aside?: Query): Promise<Repair> {
   const repo = pr.repo.toLowerCase();
   const key = [repo, pr.number, pr.head, pr.generation];
+  const read = (connection: string, tool: string, args: unknown) => (cutoff === undefined ? readTool(ctx, connection, tool, args) : readWithin(ctx, cutoff, connection, tool, args));
+  // A host read inside the pass: a cut is a deferral, the round left due. `checks.run` is a write, so it is never retried blindly:
+  // it is bounded by the pass too, and its stable key makes a launch the pass cut find the check it started instead of a second one.
+  const hostRead = async (fn: string, args: unknown): Promise<unknown> => {
+    if (cutoff !== undefined && !roomIn(cutoff)) throw new PassCut(`the ${fn} read did not start inside the pass`);
+    const answer = cutoff === undefined ? await ctx.host(fn, args) : await within(cutoff, ctx.host(fn, args));
+    if (answer === undefined) throw new PassCut(`the ${fn} read did not finish inside the pass`);
+    return answer;
+  };
   const got = (await q(`select attempt, check_id, hash, base, base_ref, plan, phase, (extract(epoch from now() - started_at) * 1000)::float8 as age, held, refused, engineer_why from repairs where repo = $1 and number = $2 and head = $3 and generation = $4`, key)).rows[0];
   const row = got ? Row.parse(got) : undefined;
   const set = async (fields: string) => void (await q(`update repairs set ${fields} where repo = $1 and number = $2 and head = $3 and generation = $4`, key));
@@ -96,7 +106,7 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
 
   // The check, started at the base's live tip; `attempt` counts the runs at this head (a run that didn't finish is run again).
   const start = async (attempt: number): Promise<Repair> => {
-    const p = Plan.parse(await readTool(ctx, PLAN.connection, PLAN.tool, { repo: pr.repo, number: pr.number }));
+    const p = Plan.parse(await read(PLAN.connection, PLAN.tool, { repo: pr.repo, number: pr.number }));
     if (p.state !== "open") return { kind: "wait", why: "the PR isn't open" };
     if (p.fork) return { kind: "hold", why: "its head is in a fork, where Ship's repair never writes" };
     if (p.head !== pr.head) return { kind: "wait", why: "the PR moved on: its new head is repaired on its own round" };
@@ -108,15 +118,22 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
     // A model check reserves its spend envelope first: past the install's spend limit it can't start, and the PR waits (said, and
     // asked again later) instead of failing its round.
     let started: unknown;
+    if (cutoff !== undefined && !roomIn(cutoff)) throw new PassCut("the repair check did not start inside the pass");
     try {
-      started = await ctx.host("checks.run", { check: REPAIR_CHECK, repo: pr.repo, sha: pr.head, spec });
+      // A stable key per head, generation and attempt: a launch whose row was lost (the call ended first) finds its own check
+      // on the replay instead of starting a second one.
+      const launch = ctx.host("checks.run", { check: REPAIR_CHECK, repo: pr.repo, sha: pr.head, spec, key: `ship-repair:${createHash("sha256").update(`${key.join("|")}|${attempt}`).digest("hex").slice(0, 48)}` });
+      started = cutoff === undefined ? await launch : await within(cutoff, launch);
+      if (started === undefined) throw new PassCut("the repair check did not finish launching inside the pass");
     } catch (e) {
       const words = e instanceof Error ? e.message : String(e);
       if (!/the check can't start/.test(words)) throw e;
       return { kind: "wait", why: `ship's repair check can't start: ${said(words).slice(0, 300)}`, in: SPEND_WAIT_MS };
     }
     const run = Started.parse(started);
-    await q(
+    // The check is launched (a write that is never cancelled): its row commits outside the round's transaction so a pass cut after it
+    // still finds the running check, instead of launching a second one on the next pass.
+    await (aside ?? q)(
       `insert into repairs (repo, number, head, generation, attempt, check_id, hash, base, base_ref, plan, phase) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'check')
        on conflict (repo, number, head, generation) do update set attempt = excluded.attempt, check_id = excluded.check_id, hash = excluded.hash, base = excluded.base,
          base_ref = excluded.base_ref, plan = excluded.plan, phase = 'check', started_at = now()`,
@@ -146,7 +163,7 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
       return { kind: "wait", why: "ship's repair at this head already said its outcome" };
     case "noop": {
       // Merging cleanly at the base tip it read: asked again only once the base moved (the only new base Ship repairs onto).
-      const p = Plan.parse(await readTool(ctx, PLAN.connection, PLAN.tool, { repo: pr.repo, number: pr.number }));
+      const p = Plan.parse(await read(PLAN.connection, PLAN.tool, { repo: pr.repo, number: pr.number }));
       return p.base !== row.base ? start(1) : { kind: "wait", why: "the head merges its base with no conflict: GitHub's conflict state is stale" };
     }
     case "apply":
@@ -155,7 +172,7 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
     case "check":
       break;
   }
-  const view = View.parse(await ctx.host("checks.result", { id: row.check_id }));
+  const view = View.parse(await hostRead("checks.result", { id: row.check_id }));
   const text = view.result?.result ?? null;
   if (!view.receipt || text === null) {
     // Ended with no receipt or result: the kernel lost or stopped it.
@@ -164,7 +181,7 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
   }
   // The result is the check's own only with the kernel's receipt for this head, this recipe and these exact bytes.
   const binding = { repo: pr.repo, head: pr.head, run: REPAIR_CHECK, hash: row.hash, result: createHash("sha256").update(text).digest("hex") };
-  const v = Verified.parse(await ctx.host("checks.verify", { receipt: view.receipt, binding, id: row.check_id }));
+  const v = Verified.parse(await hostRead("checks.verify", { receipt: view.receipt, binding, id: row.check_id }));
   if (!v.ok) return again(row, `its receipt is refused: ${v.why}`);
   let parsed: unknown;
   try {
@@ -188,7 +205,7 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
     await set("phase = 'noop'");
     return { kind: "wait", why: "the head merges its base with no conflict: GitHub's conflict state is stale" };
   }
-  const kept = z.union([z.object({ kept: z.string() }), z.object({ none: z.literal(true) })]).parse(await ctx.host("checks.kept", { id: row.check_id }));
+  const kept = z.union([z.object({ kept: z.string() }), z.object({ none: z.literal(true) })]).parse(await hostRead("checks.kept", { id: row.check_id }));
   if ("none" in kept) return again(row, "it kept no files");
   let entries: z.infer<typeof Kept>["entries"];
   try {
