@@ -30,6 +30,8 @@ const HostRecord = z.object({
   seeded: z.boolean().default(false),
   /** The install's workspace id, once Postgres has it (an adapter's container names it). */
   workspace: z.string().nullable().default(null),
+  /** A user name's `uid:gid` in an app image, by `<digest>/<user>`: the lookup pod runs once per image. */
+  ids: z.record(z.string(), z.string()).default({}),
 });
 type HostRecord = z.infer<typeof HostRecord>;
 

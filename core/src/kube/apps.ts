@@ -9,8 +9,8 @@ import { LABEL } from "../../launcher/protocol.ts";
 import type { AppRun, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { podName, Problem, RuntimeFailed, type Box, type HostedApps, type LaunchInputs, type Placement } from "../../launcher/runtime.ts";
 import type { KubeClient, Obj } from "./client.ts";
-import { APP_LABEL, APP_PREFIX, APP_ROLE, DATA_CLAIM, DATA_ROOT, NAME_LABEL, OWNER, OWNER_LABEL, PART_LABEL, ROLE_LABEL, RUN_ANNOTATION, WANT_ANNOTATION, dnsLabel } from "./names.ts";
-import { containerOf, keptLabels, owned, placed } from "./pods.ts";
+import { COMPONENT_LABEL, APP_LABEL, APP_PREFIX, APP_ROLE, DATA_CLAIM, DATA_ROOT, NAME_LABEL, OWNER, OWNER_LABEL, PART_LABEL, ROLE_LABEL, RUN_ANNOTATION, WANT_ANNOTATION, dnsLabel } from "./names.ts";
+import { boxImage, containerOf, keptLabels, owned, placed } from "./pods.ts";
 
 type AppsOpts = {
   placement: Placement;
@@ -25,11 +25,17 @@ type AppsOpts = {
   /** How long a start waits for the stopped generation's pod to go. */
   waitMs?: number;
   pollMs?: number;
+  /** What the host remembers of a name's ids in an image (by digest and user): the lookup pod runs once per image. */
+  ids?: { get(key: string): Promise<string | undefined>; set(key: string, ids: string): Promise<void> };
 };
 
 const APPS = { [OWNER_LABEL]: OWNER, [PART_LABEL]: "app" };
 const PORT = "aidenhq.port", HEALTH = "aidenhq.health", HEALTH_PORT = "aidenhq.health-port";
 const SECRETS = "/run/secrets";
+const NUMERIC = /^\d+(:\d+)?$/;
+const ACCOUNT = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\$?$/;
+// The ids of `name[:group]` in the image: a number is itself, a name is read by `id` and `getent` (argv, never spliced in).
+const LOOKUP = 'u=$1; case "$u" in *[!0-9]*) u=$(id -u "$1");; esac; g=$2; if [ -z "$g" ]; then g=$(id -g "$1"); else case "$g" in *[!0-9]*) g=$(getent group "$2" | cut -d: -f3);; esac; fi; [ -n "$u" ] && [ -n "$g" ] && echo "ids=$u:$g"';
 
 /** A generation's Deployment and Service name. */
 export const appObject = (id: string, gen: number) => podName(`${APP_PREFIX}${id}-g${gen}`);
@@ -41,6 +47,8 @@ const httpProbe = (url: string) => fetch(url, { redirect: "manual", signal: Abor
 export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: string): Promise<Box[]>; deployment(name: string): Promise<Obj | undefined>; stop(name: string): Promise<void>; remove(name: string): Promise<void>; podOf(name: string): Promise<string | undefined> } {
   const root = o.dataRoot ?? DATA_ROOT;
   const probe = o.probe ?? httpProbe;
+  const known = new Map<string, string>();
+  const ids = o.ids ?? { get: async (key: string) => known.get(key), set: async (key: string, v: string) => void known.set(key, v) };
   const wait = o.waitMs ?? 120_000;
   const poll = o.pollMs ?? 1000;
 
@@ -85,6 +93,41 @@ export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: 
     };
   }
 
+  // A user given by name is a uid:gid in a pod's securityContext: a short pod from the app's own image reads it (same placement, no
+  // token, no volumes), once per image digest and user.
+  async function userIds(image: string, user: string): Promise<string> {
+    const [name = "", group = ""] = user.split(":");
+    const digest = image.match(/@sha256:([0-9a-f]{64})$/)?.[1];
+    const key = `${digest ?? image}/${user}`;
+    const kept = await ids.get(key);
+    if (kept) return kept;
+    if (!ACCOUNT.test(name) || (group && !ACCOUNT.test(group))) throw new Problem(400, "refused", `user ${user} is not a user name`);
+    const pod = dnsLabel(`aidenhq-uid-${digest?.slice(0, 12) ?? "x"}-${name}-${crypto.randomUUID().slice(0, 6)}`);
+    await k.delete("pods", pod, { graceSeconds: 0 });
+    await k.create("pods", {
+      apiVersion: "v1",
+      kind: "Pod",
+      metadata: { name: pod, labels: owned(pod, "oneshot", o.gen?.() ?? 0, { [COMPONENT_LABEL]: "ids" }) },
+      spec: placed({ restartPolicy: "Never", activeDeadlineSeconds: 60, containers: [{ name: "ids", image: boxImage(image, o.registry), command: ["sh", "-c", LOOKUP, "sh", name, group], resources: { requests: { cpu: "10m", memory: "16Mi" }, limits: { cpu: "1", memory: "64Mi" } }, securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } } }] }, o.placement),
+    });
+    let phase = "";
+    let log = "";
+    try {
+      for (const end = Date.now() + 90_000; ; await Bun.sleep(poll)) {
+        phase = (await k.get("pods", pod))?.status?.phase ?? "Gone";
+        if (phase === "Succeeded" || phase === "Failed" || phase === "Gone") break;
+        if (Date.now() > end) break;
+      }
+      if (phase === "Succeeded") for await (const c of k.logs(pod)) log += c;
+    } finally {
+      await k.delete("pods", pod, { graceSeconds: 0 }).catch(() => undefined);
+    }
+    const found = log.match(/^ids=(\d+:\d+)$/m)?.[1];
+    if (!found) throw new Problem(400, "refused", `user ${user} is not known in the app's image (or the image has no sh, id and getent to look it up): give a uid, such as 1000`);
+    await ids.set(key, found);
+    return found;
+  }
+
   const find = async (name: string) => (await of()).find((d) => d.metadata.annotations?.[RUN_ANNOTATION] === name);
   const addressOf = (d: Obj) => {
     const a = d.metadata.annotations ?? {};
@@ -122,9 +165,10 @@ export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: 
 
     async start(id: string, gen: number, spec: AppSpec, i: LaunchInputs) {
       if (spec.services?.length || spec.healthService || spec.needs?.length) throw new Problem(400, "refused", "a multi-service app (compose services beside the main one) does not run on this host yet: deploy its main service alone");
-      // A pod's user is a number here: no image is read to resolve a name.
-      if (spec.user && !/^\d+(:\d+)?$/.test(spec.user)) throw new Problem(400, "refused", `user ${spec.user} is a name: on this host an app's user is a uid (or uid:gid), such as 1000`);
       if (await o.held?.()) throw new Problem(503, "busy", "the instance is held (paused, upgrading or offboarded): no app starts until it resumes");
+      if (spec.user && !NUMERIC.test(spec.user)) i = { ...i, user: await userIds(i.image, spec.user) };
+      // The lookup can be cold (its image pulled): a start whose window passed while it ran never cuts over the serving generation.
+      if (spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
       const name = appObject(id, gen);
       const all = await of(id);
       if (all.some((d) => genOf(d) > gen)) throw new Problem(409, "stale_gen", `run ${id} is at a higher generation`);

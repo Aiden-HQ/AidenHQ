@@ -186,7 +186,7 @@ export async function hostMain(env: Env): Promise<boolean> {
   // The launcher: boxes as pods on this node, refused while the instance is held.
   const keysDir = env.AIDENHQ_KEYS_DIR ?? dirname(UPDATER_KEY_FILE);
   const builds = env.AIDENHQ_BUILDS_BROKER ? broker({ url: env.AIDENHQ_BUILDS_BROKER }) : undefined;
-  const rt = (graceS: number) => kubeRuntime(k, { placement, registry: env.AIDENHQ_REGISTRY ?? "", gen: () => 0, held: () => rec.held(), graceS, ...(builds ? { broker: builds } : {}) });
+  const rt = (graceS: number) => kubeRuntime(k, { placement, registry: env.AIDENHQ_REGISTRY ?? "", gen: () => 0, held: () => rec.held(), graceS, ids: { get: async (key) => (await store.host()).ids[key], set: async (key, v) => void (await store.setHost((h) => ({ ...h, ids: { ...h.ids, [key]: v } }))) }, ...(builds ? { broker: builds } : {}) });
   const runnerImage = desired.manifest.images["ci-runner"];
   const launcher = startLauncher({ rt, keyFile: join(keysDir, "launcher"), ...(desired.manifest.images.computer ? { claudeImage: desired.manifest.images.computer } : {}), ...(runnerImage ? { ciRunnerImage: runnerImage } : {}) });
   // The app hostnames the gate serves, each its own route to the gate (routes.ts), looked at every 30 s.
