@@ -8,7 +8,7 @@ import { taskIdentifier, TaskId, WorkspaceId, type Refusal } from "../kinds/inde
 import type { KeyedBilling } from "../policy/index.ts";
 import { workspaces, type Store, type Tx } from "../store/index.ts";
 import { stripHidden } from "../loop/index.ts";
-import { serialPass } from "../work/index.ts";
+import { serialPass } from "../proc/index.ts";
 import { EMBEDDING_USD_PER_M, keyedTurn, ModelError, unfenced, zeroReceipt, type ModelPick, type Models, type Receipt, type Turn, type TurnRequest } from "../models/index.ts";
 import { SearchableResult, type Searchable } from "@aidenhq/core-sdk";
 import { fence } from "@aidenhq/core-sdk/fence";

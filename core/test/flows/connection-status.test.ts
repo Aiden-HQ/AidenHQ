@@ -484,7 +484,7 @@ describe("connectionView", () => {
   });
 
   test("the banner names one row per short name and skips what has no way back", () => {
-    const row = (name: string, status: "connected" | "needs_connect" | "problem", ok: Date | null, decl?: ConnectionDecl) => ({ name, row: { status, problem: status === "problem" ? "x" : null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: ok }, decl });
+    const row = (name: string, status: "connected" | "needs_connect" | "problem", ok: Date | null, decl?: ConnectionDecl) => ({ name, module: "m", row: { status, problem: status === "problem" ? "x" : null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: ok }, decl });
     const d = (name: string, short?: string, signin = true): ConnectionDecl => ({ name, module: name, title: `${name} long`, ...(short ? { short } : {}), kind: "connection", ...(signin ? { signin: redirect } : {}) });
     const rows = [
       row("slack", "needs_connect", at, d("slack", "Slack")),

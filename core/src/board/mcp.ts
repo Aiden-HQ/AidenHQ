@@ -5,8 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { PROVIDER_CONNECTIONS } from "../models/index.ts";
-import { CONNECTION_LABELS, connectionView, type StatusRow, type ViewDecl } from "./connections.ts";
+import { CONNECTION_LABELS } from "./connections.ts";
 import { AgentState, Bucket, DecisionState, Explanation, Lane, NotifyTestResult as NotifyTestOut, Priority, SettingsSave, Teammates as TeammatesOut, WriteState } from "./contract.ts";
 import { type Actor, errText, type Refusal, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";
@@ -29,15 +28,6 @@ const INSTRUCTIONS =
 
 // --- What the owner MCP's tools ask of the rest of the core (board/start.ts wires each). ---
 
-export type ModuleRow = { name: string; description: string; tier: "official" | "local" | "third_party"; enabled: boolean; state: "loaded" | "refused" | "off"; why?: string };
-/** A module a saved marketplace lists at its pin and that isn't installed (the Library's listing). */
-type LibraryRow = { name: string; marketplace: string; title: string; description: string; sha: string };
-/** 3a's `Registry` and Task 7's catalog: the installed modules, and the saved marketplaces' modules to browse. */
-type ModulesPort = { list(ws: WorkspaceId): Promise<ModuleRow[]>; browse?(ws: WorkspaceId): Promise<LibraryRow[]> };
-/** A connection's status row and declaration; the words come from `connectionView`, as on the Board. */
-type ConnectRow = { module: string; connection: string; title: string; row: StatusRow; decl: ViewDecl };
-/** Task 9's connection tiles (`GET /api/connections`) over 3a's `core.connections`. */
-type ConnectPort = { tiles(ws: WorkspaceId): Promise<ConnectRow[]> };
 /** Phase 7's updater: Update now, and Retry of the refused update. `to: "retry"` re-runs the refused release itself. */
 type UpdaterPort = { update(ws: WorkspaceId, to: "main" | "retry", by: Actor, manifestSha256?: string): Promise<{ said: string } | Refusal> };
 type McpPage = { id: string; module: string; title: string; view: string; tools: string[] };
@@ -51,7 +41,7 @@ export type McpPagesPort = {
 };
 /** The apps gate's app sessions (core/src/modhost/gate.ts): one for the owner's own Claude on one running app, as one role. */
 export type AppSessionsPort = { mint(ws: WorkspaceId, user: UserId, app: string, role: string): Promise<{ token: string; origin: string; expiresAt: string } | Refusal> };
-export type McpPorts = { modules: ModulesPort; connect: ConnectPort; updater?: UpdaterPort; pages: McpPagesPort; appSessions: AppSessionsPort };
+export type McpPorts = { updater?: UpdaterPort; pages: McpPagesPort; appSessions: AppSessionsPort };
 
 type OwnerMcpDeps = {
   store: Store;
@@ -189,7 +179,6 @@ export function ownerTool<S extends z.ZodObject>(d: { name: OwnerToolName; descr
   };
 }
 
-const unwired = (what: string) => refuse("not_wired", `${what} is not available in this build`);
 const cursorIn = { cursor: z.string().regex(/^\d{1,9}$/).optional().describe("next_cursor from the previous call"), limit: z.number().int().min(1).max(100).default(25) };
 const TaskRefIn = z.string().regex(/^(?:T-\d{1,12}|[0-9a-f-]{36})$/i).describe("A task id or identifier, like T-12");
 const Day = z.iso.date();
@@ -265,6 +254,21 @@ async function agentOf(c: ToolCtx, ref: string): Promise<z.infer<typeof RosterRo
   return roster.find((a) => a.key === ref || a.id === ref) ?? roster.find((a) => a.name.toLowerCase() === lower) ?? refuse("unknown_agent", "no such agent: use a key from fleet");
 }
 
+// The Connections door's tiles (the owner's added connections beside the modules'), by name: what `status` and `connect` read.
+const Tile = z.object({ name: z.string(), holder: z.string(), title: z.string(), status: z.string(), optional: z.boolean(), lastOkAt: z.string().nullable(), view: z.object({ state: z.string(), label: z.string(), why: z.string().optional() }) });
+const TilesOut = z.object({ tiles: z.array(Tile), added: z.array(Tile) });
+async function connectionTiles(c: ToolCtx) {
+  const r = await c.call("GET", "/api/connections");
+  if (fail(r)) return r;
+  const out = TilesOut.parse(r);
+  return [...out.tiles, ...out.added].sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0));
+}
+// The modules door's rows and the Library's listings, as the owner's tools read them.
+const ModulesOut = z.object({
+  modules: z.array(z.object({ name: z.string(), description: z.string(), tier: z.enum(["official", "local", "third-party"]), on: z.boolean(), why: z.string().nullable() })),
+  library: z.array(z.object({ name: z.string(), marketplace: z.string(), title: z.string(), description: z.string(), sha: z.string() }).transform(({ name, marketplace, title, description, sha }) => ({ name, marketplace, title, description, sha }))),
+});
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function boardTools(): OwnerTool[] {
@@ -290,13 +294,14 @@ function boardTools(): OwnerTool[] {
         if (fail(home)) return home;
         const h = z.object({ needs: z.object({ total: z.number() }), waiting: z.object({ total: z.number() }) }).loose().parse(home);
         // Each connection that needs the owner, with its one link: the ones that worked and stopped first, then those never set up.
-        const down = (await c.ports.connect.tiles(c.ws)).flatMap((t) => {
-          // A model provider is set on Model settings, not on a Connect page; an optional extra asks nothing of the owner.
-          if ((t.row.status !== "needs_connect" && t.row.status !== "problem") || PROVIDER_CONNECTIONS.some((p) => p === t.connection) || (t.decl.optional && t.row.status === "needs_connect")) return [];
-          const v = connectionView(t.row, t.decl);
-          const since = t.row.lastOkAt?.toISOString();
-          const state = t.row.status === "problem" ? "not_working" : since ? "needs_reconnect" : "not_set_up";
-          return [{ connection: t.connection, title: t.title, state, ...(v.why ? { problem: v.why } : {}), ...(since ? { since } : {}), link: `${c.origin}/#/settings/connections?connect=${encodeURIComponent(t.connection)}` }];
+        const tiles = await connectionTiles(c);
+        if (fail(tiles)) return tiles;
+        // An optional extra asks nothing of the owner; a model provider has no tile here (it is set on Model settings).
+        const down = tiles.flatMap((t) => {
+          if ((t.status !== "needs_connect" && t.status !== "problem") || (t.optional && t.status === "needs_connect")) return [];
+          const since = t.lastOkAt ?? undefined;
+          const state = t.status === "problem" ? "not_working" : since ? "needs_reconnect" : "not_set_up";
+          return [{ connection: t.name, title: t.title, state, ...(t.view.why ? { problem: t.view.why } : {}), ...(since ? { since } : {}), link: `${c.origin}/#/settings/connections?connect=${encodeURIComponent(t.name)}` }];
         });
         const connections = [...down.filter((d) => d.state !== "not_set_up"), ...down.filter((d) => d.state === "not_set_up")];
         const stopped = connections.filter((d) => d.state !== "not_set_up");
@@ -634,10 +639,10 @@ function boardTools(): OwnerTool[] {
       access: "read",
       async run(c, a) {
         if (a.browse !== undefined) {
-          const port = c.ports.modules;
-          if (!port?.browse) return unwired("the marketplace listing");
+          const listing = await c.call("GET", "/api/modules");
+          if (fail(listing)) return listing;
           const text = a.browse.trim().toLowerCase();
-          const all = (await port.browse(c.ws)).filter((m) => !text || `${m.name} ${m.title} ${m.description}`.toLowerCase().includes(text));
+          const all = ModulesOut.parse(listing).library.filter((m) => !text || `${m.name} ${m.title} ${m.description}`.toLowerCase().includes(text));
           const p = page(all, a.cursor, a.limit);
           return { text: `${p.items.length} of ${all.length} marketplace modules.`, data: { modules: p.items, next_cursor: p.next_cursor } };
         }
@@ -645,7 +650,9 @@ function boardTools(): OwnerTool[] {
           const s = await c.call("GET", "/api/settings", { input: { scope: "core" } });
           return fail(s) ? s : { text: "The instance's settings.", data: { settings: Obj.parse(s) } };
         }
-        const all = await c.ports.modules.list(c.ws);
+        const listed = await c.call("GET", "/api/modules", { input: { library: "false" } });
+        if (fail(listed)) return listed;
+        const all = ModulesOut.parse(listed).modules.map((m) => ({ name: m.name, description: m.description, tier: m.tier === "third-party" ? ("third_party" as const) : m.tier, enabled: m.on, state: !m.on ? ("off" as const) : m.why === null ? ("loaded" as const) : ("refused" as const), ...(m.why ? { why: m.why } : {}) }));
         if (!a.name) return { text: `${all.length} modules.`, data: { modules: all } };
         const mod = all.find((m) => m.name === a.name);
         if (!mod) return refuse("unknown_module", "no such module: use a name from modules");
@@ -672,10 +679,9 @@ function boardTools(): OwnerTool[] {
       access: "read",
       async run(c, a) {
         // Each connection's link opens its own Connect on Settings › Connections; the add link opens the Add connection form.
-        const rows = (await c.ports.connect.tiles(c.ws)).filter((t) => !a.module || t.module === a.module).map((t) => {
-          const v = connectionView(t.row, t.decl);
-          return { module: t.module, connection: t.connection, title: t.title, status: t.row.status, state: v.state, label: v.label, ...(v.why ? { problem: v.why } : {}), ...(t.row.lastOkAt ? { since: t.row.lastOkAt.toISOString() } : {}), link: `${c.origin}/#/settings/connections?connect=${encodeURIComponent(t.connection)}` };
-        });
+        const tiles = await connectionTiles(c);
+        if (fail(tiles)) return tiles;
+        const rows = tiles.filter((t) => !a.module || t.holder === a.module).map((t) => ({ module: t.holder, connection: t.name, title: t.title, status: t.status, state: t.view.state, label: t.view.label, ...(t.view.why ? { problem: t.view.why } : {}), ...(t.lastOkAt ? { since: t.lastOkAt } : {}), link: `${c.origin}/#/settings/connections?connect=${encodeURIComponent(t.name)}` }));
         return { text: rows.length ? `${rows.length} connections.` : "No connection for that.", data: { connections: rows, add_connection: `${c.origin}/#/settings/connections/add` } };
       },
     }),

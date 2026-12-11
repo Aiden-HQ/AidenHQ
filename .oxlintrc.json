@@ -17,6 +17,9 @@
     { "files": ["core/**", "scripts/**", "ops/**"], "rules": { "aidenhq/no-host-date-parts": "error", "aidenhq/no-zoneless-date-format": "error", "aidenhq/no-zoneless-wall-clock": "error", "aidenhq/no-sqlite-now": "error" } },
     { "files": ["core/src/**"], "rules": { "aidenhq/no-engine-sql": "error" } },
     { "files": ["core/src/engine/**"], "rules": { "aidenhq/no-engine-sql": "off" } },
+    { "files": ["core/src/**"], "rules": { "aidenhq/no-race-timeout": "error" } },
+    // proc owns `within`; the updater is compiled on its own, and the apps, sandbox and kube loops adopt it separately.
+    { "files": ["core/src/proc/**", "core/src/updater/**", "core/src/kube/**", "core/src/apps/**", "core/src/sandbox/**"], "rules": { "aidenhq/no-race-timeout": "off" } },
     { "files": ["scripts/**"], "rules": { "aidenhq/no-silent-catch": "warn" } },
     { "files": ["**/*.test.ts", "**/*.test.tsx", "**/test/**", "**/fixtures/**"], "rules": { "aidenhq/no-test-env": "off", "aidenhq/no-legacy-names": "off", "aidenhq/no-silent-catch": "off", "max-params": "off" } },
     { "files": ["core/**/*.test.ts", "core/test/**"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off" } },

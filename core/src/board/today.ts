@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { contributed } from "./contributions.ts";
 import type { TodayPort } from "./ports.ts";
 import { append } from "../events/index.ts";
 import { errText, taskIdentifier, type WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
+import { singleFlight, within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 
 // Home's Today card: the owner's calendar, read through the module that declares `board.reads` `calendar_today` (google's own
@@ -51,12 +53,11 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
   const slots = new Map<WorkspaceId, Slot>();
   let seq = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
-  let running = false;
 
   const declared = async (ws: WorkspaceId) => {
-    const { rows } = await store.pool.query("select contributor, entry from core.module_contributions where workspace_id = $1 and point = 'board.reads' and id = 'calendar_today'", [ws]);
-    const decl = ReadDecl.safeParse(rows[0]?.entry);
-    const owner = decl.success ? m.registry.modules.get(String(rows[0]?.contributor)) : undefined;
+    const [row] = await contributed(store, ws, "board.reads", "calendar_today");
+    const decl = ReadDecl.safeParse(row?.entry);
+    const owner = decl.success ? m.registry.modules.get(row?.contributor ?? "") : undefined;
     // The read is the contributing module's own, and a read tool of that connection.
     if (!decl.success || !owner?.manifest.connections?.[decl.data.connection]?.tools?.read?.includes(decl.data.tool)) return undefined;
     const c = (await store.pool.query("select status, account, connected_at from core.connections where workspace_id = $1 and name = $2 and module = $3", [ws, decl.data.connection, owner.name])).rows[0];
@@ -107,8 +108,6 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
       if (slot.pending === mine) delete slot.pending;
     });
     slot.pending = mine;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<"late">((res) => void (timeout = setTimeout(res, readMs, "late")));
     const settle = async (got: Awaited<typeof call> | { kind: "failed"; error: string }, done: Date): Promise<void> => {
       // What was read for another source than the one now is dropped, and read again at the next pass.
       if (slots.get(ws) !== slot || (await declared(ws))?.print !== decl.print) return void delete slot.attemptAt;
@@ -126,8 +125,7 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
       } else slot.error = (got.kind === "failed" ? got.error : got.kind === "refused" ? got.why : "the calendar's read has no known outcome").slice(0, 300);
       await publish(ws, slot, done);
     };
-    const got = await Promise.race([call, late]).catch((e: unknown) => ({ kind: "failed" as const, error: errText(e) }));
-    clearTimeout(timeout);
+    const got = await within(call, readMs, () => "late" as const).catch((e: unknown) => ({ kind: "failed" as const, error: errText(e) }));
     mine.catch(() => {});
     if (got === "late") {
       slot.error = `the calendar did not answer within ${Math.round(readMs / 1000)} s`;
@@ -139,18 +137,9 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
     await settle(got, new Date(now()));
   }
 
-  async function tick(): Promise<void> {
-    if (running) return;
-    running = true;
-    try {
-      // The one workspace this host serves.
-      await pass(m.registry.ws);
-    } catch (e) {
-      console.error("board: the calendar pass failed", errText(e));
-    } finally {
-      running = false;
-    }
-  }
+  // The one workspace this host serves.
+  const passing = singleFlight(() => pass(m.registry.ws));
+  const tick = () => passing.run().catch((e: unknown) => console.error("board: the calendar pass failed", errText(e)));
 
   return {
     tick,

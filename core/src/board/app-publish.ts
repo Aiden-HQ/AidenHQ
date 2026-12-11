@@ -3,6 +3,7 @@ import { z } from "zod";
 import { refuse, type Refusal } from "../kinds/index.ts";
 import { ownApp, type AppCode, type OwnerTickets } from "../sandbox/index.ts";
 import type { ToolResult } from "../writes/index.ts";
+import { refusalOf } from "./route.ts";
 
 // An app's code (propose_module's `app/` folder) to the app's own repository, as the owner's own writes: the repository is made
 // when the app is new, then the change set goes as a pull request (`code.publish_app`). Every refusal comes before the first
@@ -47,10 +48,7 @@ export async function publishAppCode(
     const r = await d.write(w);
     // A write that answered from its row prepared nothing: its ticket goes unused, and never authorizes a later call.
     if (ticket) d.tickets.take(ticket);
-    if (r.kind === "refused") return refuse(r.code, r.why);
-    if (r.kind === "failed") return refuse("tool_failed", r.error.slice(0, 300));
-    if (r.kind === "unknown") return refuse("delivery_unknown", `${w.connection} ${w.tool} may or may not have been done: look at ${repo} before proposing again`);
-    return { result: r.result };
+    return r.kind === "ok" ? { result: r.result } : refusalOf(r, `${w.connection} ${w.tool} may or may not have been done: look at ${repo} before proposing again`);
   };
   // A new app's repository: private, with a README, opted in to deleting merged branches (the fleet's own). One that exists is left as it is.
   if (set.seed && !(await d.code.head(repo))) {

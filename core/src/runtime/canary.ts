@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Http } from "../http/index.ts";
 import type { Models, ProviderId } from "../models/index.ts";
 import { probeAuthorized } from "../modhost/index.ts";
+import { singleFlight } from "../proc/index.ts";
 import type { CanaryReport, CanaryTarget, ReviewTarget } from "../sandbox/index.ts";
 import { CANARY, openIncidents, raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
 import type { Store } from "../store/index.ts";
@@ -27,6 +28,7 @@ export async function configuredModels(d: { review?(): Promise<ReviewTarget[]> }
 /** Waits until the price lists of these providers have loaded (a probe sent before its list is cold goes nowhere), at most `timeoutMs`; the probes run either way. */
 export async function catalogsLoaded(models: Pick<Models, "catalog">, providers: ProviderId[], o: { timeoutMs?: number; pollMs?: number } = {}): Promise<void> {
   const end = Date.now() + (o.timeoutMs ?? 60_000);
+  // Asked, not awaited: a refresh that fails leaves the list cold and says so to no one, and each ask starts the next refresh.
   while (Date.now() < end && providers.some((p) => models.catalog(p) === "cold")) await Bun.sleep(o.pollMs ?? 500);
 }
 
@@ -95,18 +97,11 @@ export async function openCanaryTargets(run: IncidentPort, ws: WorkspaceId): Pro
 /** Runs the canary once the release is open, then hourly over the models still refusing; each report settles its incidents. */
 export function startCanary(d: { run(targets?: CanaryTarget[]): Promise<CanaryReport>; settle(r: CanaryReport): Promise<void>; open(): Promise<CanaryTarget[]>; log(msg: string, fields?: Record<string, unknown>): void; everyMs?: number }): { stop(): void } {
   const fail = (e: unknown) => d.log("model canary: failed to run", { err: String(e instanceof Error ? e.message : e).slice(0, 300) });
-  let busy = false;
-  const pass = async (targets?: CanaryTarget[]) => {
-    if (busy) return;
-    busy = true;
-    try {
-      if (targets && !targets.length) return;
-      await d.settle(await d.run(targets));
-    } finally {
-      busy = false;
-    }
-  };
-  void pass().catch(fail);
-  const timer = setInterval(() => void d.open().then((t) => pass(t)).catch(fail), d.everyMs ?? RECHECK_MS);
+  const pass = singleFlight(async (targets?: CanaryTarget[]) => {
+    if (targets && !targets.length) return;
+    await d.settle(await d.run(targets));
+  });
+  void pass.run().catch(fail);
+  const timer = setInterval(() => void d.open().then((t) => pass.run(t)).catch(fail), d.everyMs ?? RECHECK_MS);
   return { stop: () => clearInterval(timer) };
 }

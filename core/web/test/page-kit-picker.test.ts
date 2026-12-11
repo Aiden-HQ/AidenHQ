@@ -12,7 +12,10 @@ proto.hidePopover = function (this: HTMLElement) { shown.delete(this); };
 const matches = proto.matches as (s: string) => boolean;
 proto.matches = function (this: HTMLElement, s: string) { return s === ":popover-open" ? shown.has(this) : matches.call(this, s); };
 
-const m = (id: string, name: string, created: string) => ({ id, name, in: 1, cachedIn: 0, out: 4, output: 1000, context: 400_000, created, tools: true, reasoning: true });
+// What GET /api/models words for an id (core/src/board/model-names.ts): the vendor's label and the id without versions.
+const VENDOR: Record<string, string> = { openai: "OpenAI", moonshotai: "Moonshot AI" };
+const family = (id: string) => id.replace(/^~/, "").split("-").filter((t) => !/^(v?\d+(\.\d+)*|\d{8})$/.test(t)).join("-");
+const m = (id: string, name: string, created: string) => ({ id, name, provider: VENDOR[id.replace(/^~/, "").split("/")[0] ?? ""] ?? "", family: family(id), in: 1, cachedIn: 0, out: 4, output: 1000, context: 400_000, created, tools: true, reasoning: true });
 const CATALOG = [
   m("~openai/gpt-luna-latest", "OpenAI: GPT Luna", "2026-11-01"),
   m("openai/gpt-luna-6.2", "OpenAI: GPT Luna 6.2", "2026-11-01"),

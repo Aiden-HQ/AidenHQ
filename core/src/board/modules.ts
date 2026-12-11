@@ -5,8 +5,9 @@ import { z } from "zod";
 import { errText, PIN_URL, refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { browse, fetchListed, KERNEL_DIGEST, listedAt, marketplacesOf, resolveRef, suggestions, type Facts, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
 import { urlProblem, type Settings } from "../settings/index.ts";
+import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
-import { LibraryInstall, LibrarySuggestions, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesList, ModuleUpdate, SettingsSaved, SharePreview, SharePreviewInput, ShareSave, ShareSaved } from "./contract.ts";
+import { LibraryInstall, LibrarySuggestions, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesIn, ModulesList, ModuleUpdate, SettingsSaved, SharePreview, SharePreviewInput, ShareSave, ShareSaved } from "./contract.ts";
 import { NoInput, route, type Route } from "./route.ts";
 
 /** The module host as these routes read it, and the owner's marketplace list as their settings hold it (phase 3b's `marketplace` kind). */
@@ -72,25 +73,27 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       auth: "session",
       // A Library browse (90 s).
       seconds: 100,
-      input: NoInput,
+      input: ModulesIn,
       output: ModulesList,
       async handle(ctx) {
+        // `library=false` never reads a marketplace: no hints, no listings.
+        const lean = ctx.input.library === "false";
         const { rows } = await d.store.pool.query("select name, tier, state, why, enabled, source from core.modules where workspace_id = $1 and digest <> $2 order by name", [ctx.ws, KERNEL_DIGEST]);
         const mods = rows.map((r) => Row.parse(r));
         const revs = new Map((await d.settings.read(ctx.ws, mods.map((m) => subject(m.name)))).map((r) => [r.key, r.rev]));
         const reg = d.modules.registry(ctx.ws);
-        const mkts = await marketplaces(ctx.ws);
+        const mkts = lean ? [] : await marketplaces(ctx.ws);
         const open = z.array(Advisory).catch([]).parse(await d.modules.advisories?.(ctx.ws).catch(() => []));
         const enabled = new Set(mods.filter((m) => m.enabled).map((m) => m.name));
         const needs = (name: string) => reg?.modules.get(name)?.manifest.requires ?? [];
-        const giveUp = new Promise<undefined>((resolve) => void setTimeout(resolve, UPDATE_HINT_MS, undefined).unref());
+        const giveUpAt = Date.now() + UPDATE_HINT_MS;
         const modules = await Promise.all(
           mods.map(async (m) => {
             const loaded = reg?.modules.get(m.name);
             const src = z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() }).safeParse(m.source);
             const market = src.success && Array.isArray(mkts) ? mkts.find((k) => k.name === src.data.marketplace) : undefined;
             // Where its marketplace lists it now, at the marketplace's own pin (an index read from the warm cache).
-            const listed = market && src.success ? await Promise.race([listedAt(d.fetch, market, m.name), giveUp]) : undefined;
+            const listed = market && src.success ? await within(listedAt(d.fetch, market, m.name), giveUpAt - Date.now()) : undefined;
             return ModuleRow.parse({
               name: m.name,
               title: loaded?.manifest.title ?? m.name,
@@ -109,6 +112,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
           }),
         );
         if (typeof mkts === "string") return { modules, library: [], problems: [`marketplaces: ${mkts}`] };
+        if (lean) return { modules, library: [], problems: [] };
         const { listings, problems } = await browse(d.fetch, mkts, new Set(mods.map((m) => m.name)));
         return { modules, library: listings, problems };
       },

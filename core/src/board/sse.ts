@@ -3,6 +3,7 @@ import { read } from "../events/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { StreamBus as LoopStream } from "../loop/index.ts";
 import { TaskId, WorkspaceId } from "../kinds/index.ts";
+import { singleFlight } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { rawRoute, type RawRoute } from "./route.ts";
 
@@ -90,14 +91,8 @@ function sse(req: Request, open: (sink: Sink) => (() => void) | Promise<() => vo
   const body = new ReadableStream<Uint8Array>({
     async start(c) {
       ctl = c;
-      let checking = false;
-      timer = setInterval(() => {
-        if (checking) return;
-        checking = true;
-        alive()
-          .then((ok) => (ok ? sink.send(frame("ping", {})) : finish()), finish)
-          .finally(() => (checking = false));
-      }, pingMs);
+      const check = singleFlight(() => alive().then((ok) => (ok ? sink.send(frame("ping", {})) : finish()), finish));
+      timer = setInterval(() => void check.run(), pingMs);
       const untrack = track(sink);
       req.signal.addEventListener("abort", finish);
       try {
