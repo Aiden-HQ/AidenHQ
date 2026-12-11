@@ -18,7 +18,7 @@ function setup(at: UpdaterState | null = RUNNING, o: { installed?: number } = {}
   const host = fakeHost(log, o);
   const hostCalls = () => log.filter((l) => !/^(write|rename|fsyncDir) /.test(l));
   // What each alert was about: an update incident's id is `update:<what>:<attempt>`, a notice's `<release>:<attempt>:<what>`.
-  const alertIds = async () => (await store.alerts()).map((a) => (a.id.startsWith("update:") ? a.id.split(":")[1] : a.id.split(":").at(-1)));
+  const alertIds = async () => (await store.alerts()).map((a) => (a.id.startsWith("route:") ? "route" : a.id.startsWith("update:") ? a.id.split(":")[1] : a.id.split(":").at(-1)));
   return { log, fs, store, host, hostCalls, alertIds };
 }
 const opts = { origin: "kernel" as const, manifestSha256: h("9") };

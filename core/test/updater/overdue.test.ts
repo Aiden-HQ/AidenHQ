@@ -58,21 +58,62 @@ test("no settings push, module restart or prune lands while an update is unfinis
   expect(ran).toBe(true);
 });
 
-test("an open route incident is checked again every 15 minutes and resolved by the first route that verifies", async () => {
-
-  const w = setup(state("good", { settled: true }));
-  await w.store.alert("update:route:A1", "route failed", "alert", { cause: "update:route", episode: "A1" });
-  let ok = false;
+// The route watch, on the health loop's ticks: `answers` says what each check finds.
+function watching(answers: () => { ok: true } | { ok: false; hop: string }, at: UpdaterState = state("good", { settled: true })) {
+  const w = setup(at);
   let asked = 0;
-  const watch = routeWatch(w.store, async () => (asked++, ok ? { ok: true } : { ok: false, hop: "tailscale: no certificate" }));
-  await watch(T0);
-  await watch(T0 + 5 * 60_000);
-  expect(asked).toBe(1);
+  const watch = routeWatch(w.store, async () => (asked++, answers()));
+  return { ...w, watch, asked: () => asked, ids: async () => (await w.store.alerts()).map((a) => a.id) };
+}
+
+test("a healthy route stays silent for an hour of ticks, checked every 15 minutes", async () => {
+  const w = watching(() => ({ ok: true }));
+  for (let min = 0; min <= 60; min++) await w.watch(T0 + min * 60_000);
+  expect(w.asked()).toBe(5);
+  expect(await w.ids()).toEqual([]);
+});
+
+test("two failed checks in a row raise one route incident naming the hop, and the first verified check resolves it", async () => {
+  let ok = false;
+  const w = watching(() => (ok ? { ok: true } : { ok: false, hop: "tailscale: no certificate" }));
+  await w.watch(T0);
+  expect(await w.ids()).toEqual([]);
+  await w.watch(T0 + 15 * 60_000);
+  await w.watch(T0 + 30 * 60_000);
+  expect(await w.ids()).toEqual([`route:down:${T0}`]);
+  expect((await w.store.alerts())[0]?.text).toContain("(tailscale: no certificate)");
   ok = true;
-  await watch(T0 + 16 * 60_000);
-  expect((await w.store.alerts()).map((a) => a.id)).toEqual(["update:route:A1", "update:route:A1:resolved"]);
-  await watch(T0 + 40 * 60_000);
-  expect(asked).toBe(2);
+  await w.watch(T0 + 45 * 60_000);
+  expect(await w.ids()).toEqual([`route:down:${T0}`, `route:down:${T0}:resolved`]);
+});
+
+test("a failure between two verified checks is one flap, not an incident", async () => {
+  const answers = [false, true, false, true];
+  const w = watching(() => (answers.shift() ? { ok: true } : { ok: false, hop: "cloudflare: tunnel not connected" }));
+  for (let i = 0; i < 4; i++) await w.watch(T0 + i * 15 * 60_000);
+  expect(await w.ids()).toEqual([]);
+});
+
+test("during an update the route is the update's to check: no look, and no failure counted", async () => {
+  const w = watching(() => ({ ok: false, hop: "public: 203.0.113.7:443 not reachable from this host" }), state("migrated", { dumpDue: true, dumped: true }));
+  await w.watch(T0);
+  await w.watch(T0 + 15 * 60_000);
+  expect(w.asked()).toBe(0);
+  w.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { settled: true })));
+  await w.watch(T0 + 30 * 60_000);
+  expect(await w.ids()).toEqual([]);
+});
+
+test("an update's route incident is the same cause: the watch raises no second one, and resolves an older updater's too", async () => {
+  const w = watching(() => ({ ok: false, hop: "public: no certificate" }));
+  await w.store.alert("route:down:A1", "route failed", "alert", { cause: "route:down", episode: "A1" });
+  await w.watch(T0);
+  await w.watch(T0 + 15 * 60_000);
+  expect(await w.ids()).toEqual(["route:down:A1"]);
+  const old = watching(() => ({ ok: true }));
+  await old.store.alert("update:route:A1", "route failed", "alert", { cause: "update:route", episode: "A1" });
+  await old.watch(T0);
+  expect(await old.ids()).toEqual(["update:route:A1", "update:route:A1:resolved"]);
 });
 
 test("a phase raised for an attempt a newer one replaced is resolved", async () => {

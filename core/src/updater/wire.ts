@@ -580,7 +580,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     reboot: () => reboot.step(),
     store,
     now: () => Date.now(),
-    route: routeWatch(store, () => host.verifyRoute()),
+    // One look with no wait for a certificate (the two-failure rule is the patience): a failing hop never holds the health tick.
+    route: routeWatch(store, async () => {
+      const r = await verifyRoute(expo.read(), probe(), { gate: shipsGate(), waitMs: 0 });
+      return r.ok ? { ok: true } : { ok: false, hop: r.hop };
+    }),
     disk: apiDeps.disk,
     usage: () => {
       const s = statfsSync(paths.data);

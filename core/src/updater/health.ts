@@ -48,7 +48,7 @@ export type HealthDeps = {
   networks?(): Promise<void>;
   /** The release's containers (the kernel's own is `live`'s): `core` marks the core's, as the module services are not. */
   services?(): Promise<{ name: string; running: boolean; core: boolean }[]>;
-  /** The route recheck while an update's route incident is open (overdue.ts routeWatch). */
+  /** The board route's 15-minute check (overdue.ts routeWatch). */
   route?(now: number): Promise<void>;
   /** The host's idle reboot (reboot.ts `createReboot().step`): a failure is logged, never fatal. */
   reboot?(): Promise<unknown>;
@@ -210,7 +210,7 @@ export function createHealth(d: HealthDeps) {
       // update has the kernel and services stopped on purpose.
       await checkPhases(d.store, t).catch((e: unknown) => console.error("updater: checking the update's phases failed", e));
       const updating = inDarkPhase(await d.store.read().catch(() => null));
-      await d.route?.(t).catch((e: unknown) => console.error("updater: checking the route again failed", e));
+      await d.route?.(t).catch((e: unknown) => console.error("updater: checking the route failed", e));
       if (updating) stopped.clear();
       if (updating || (await d.live())) downSince = null;
       else {

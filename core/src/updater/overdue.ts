@@ -58,18 +58,38 @@ export async function checkPhases(store: StateStore, now: number): Promise<void>
 }
 
 const ROUTE_EVERY_MS = 15 * MIN;
+/** The board's route, wherever it is checked: settle raises it when an update's check fails, the watch below when two in a row do. */
+export const ROUTE_CAUSE = "route:down";
+/** The cause an older updater's settle raised: an episode it left open resolves with the route's. */
+const OLD_ROUTE_CAUSE = "update:route";
 
-/** While an update's route incident is open (`update:route`, raised by settle), the route is checked again every 15 minutes, and
- * the first verified answer resolves it. The exposure was never changed, so a fixed certificate, DNS name or tunnel is all it takes. */
+/** The board's public route, verified every 15 minutes outside an update (which checks it itself): two failures in a row raise one
+ *  incident naming the failing hop, and the first verified answer resolves it. A failing certificate renewal, DNS change, revoked
+ *  tunnel or closed 443 is told before the owner cannot sign in; one flap of a tunnel is not. */
 export function routeWatch(store: StateStore, verify: () => Promise<{ ok: true } | { ok: false; hop: string }>) {
   let lastAt = Number.NEGATIVE_INFINITY;
+  let failedAt: number | null = null;
   return async (now: number): Promise<void> => {
     if (now - lastAt < ROUTE_EVERY_MS) return;
-    const episode = openEpisodes(await store.alerts()).get("update:route");
-    if (episode === undefined) return;
+    const s = await store.read();
+    if (s && !settled(s)) return;
     lastAt = now;
     const r = await verify().catch((e: unknown) => ({ ok: false as const, hop: String(e) }));
-    if (!r.ok) return;
-    await store.alert(`update:route:${episode}:resolved`, "The board's route verified again on its configured address.", "resolved", { cause: "update:route", episode });
+    const open = openEpisodes(await store.alerts());
+    if (r.ok) {
+      failedAt = null;
+      for (const cause of [ROUTE_CAUSE, OLD_ROUTE_CAUSE]) {
+        const episode = open.get(cause);
+        if (episode !== undefined) await store.alert(`${cause}:${episode}:resolved`, "The board's route verified again on its configured address.", "resolved", { cause, episode });
+      }
+      return;
+    }
+    if (failedAt === null) {
+      failedAt = now;
+      return;
+    }
+    if (open.has(ROUTE_CAUSE) || open.has(OLD_ROUTE_CAUSE)) return;
+    const episode = String(failedAt);
+    await store.alert(`${ROUTE_CAUSE}:${episode}`, `The board's route has failed twice in a row (${r.hop}). The board keeps its configured address; the route is checked again every 15 minutes until it answers.`, "alert", { cause: ROUTE_CAUSE, episode });
   };
 }
