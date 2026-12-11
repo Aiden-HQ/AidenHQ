@@ -59,7 +59,7 @@ const shaped = (schema: z.ZodType, hint: string): CoreCheck => (_tx, _ws, after)
 const testUser = shaped(TestUser, "test_user must be { email, apps }: an email address and a non-empty list of app names, each once");
 
 // The rules a core setting needs beyond its declared type, by key: shapes the gateway or the apps platform read, and the checks that need the database.
-const CORE_CHECKS: Record<string, CoreCheck> = {
+const CORE_CHECKS = new Map<string, CoreCheck>(Object.entries<CoreCheck>({
   teams: (tx, ws, after) => teamsProblem(tx, ws, after),
   app_identity: shaped(AppIdentity, "app_identity must be { header, issuer, jwks_url, auth_method? }: a lowercase header name and https issuer and jwks_url"),
   my_apps: shaped(MyApps, "my_apps must be { host, aud? }: a lowercase DNS name and, when set, a non-empty audience"),
@@ -79,7 +79,7 @@ const CORE_CHECKS: Record<string, CoreCheck> = {
     const row = await one(tx, "select status from core.connections where workspace_id = $1 and name = $2", [ws, after]);
     return row?.status === "connected" ? undefined : refuse("not_connected", `sign in to ${after === "chatgpt" ? "ChatGPT" : "Claude"} first: it isn't connected`);
   },
-};
+}));
 
 const setting: SubjectKind = {
   stored: "row",
@@ -98,7 +98,7 @@ const setting: SubjectKind = {
     return row ? { value: row.value } : { value: ctx.catalog.decl(s.key)?.decl.default ?? null };
   },
   async check(tx, ws, s, after, ctx) {
-    return s.kind === "setting" ? CORE_CHECKS[s.key]?.(tx, ws, after, ctx) : undefined;
+    return s.kind === "setting" ? CORE_CHECKS.get(s.key)?.(tx, ws, after, ctx) : undefined;
   },
   async write(tx, ws, s, v) {
     if (s.kind !== "setting") return;
