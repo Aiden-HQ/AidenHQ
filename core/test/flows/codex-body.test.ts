@@ -709,6 +709,23 @@ test("a Codex run's streamed text reaches the live preview, which ends when the 
   await until("the preview ends", async () => seen.includes("<done>"));
 });
 
+test("a chat that filed a task and was paused is not told it only promised", async () => {
+  const l = await codexWorld({ pauseMs: 300 });
+  const agent = await l.agent("aiden");
+  // The checker would send a bare promise back; filed work means it is never asked.
+  l.replyAs(agent, { events: answer("DEFERRED") });
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "hello"));
+  if ("code" in made) throw new Error(made.why);
+  const first = await box(l, made.task, 1);
+  await ends(l, first, { exit: "harness_failed", final: "", why: "model calls are paused", harnessSession: "thread-c" }, { paused: { kind: "quota", message: "the plan's limit is reached" }, worked: true, created: 1 });
+  const second = await box(l, made.task, 2);
+  await ends(l, second, { exit: "done", final: "On it, I will get back to you.", harnessSession: "thread-c" });
+  await l.settled(made.task);
+  // The filed work counts: no judge call and no third turn sends the answer back.
+  expect((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [made.task]))[0]?.n).toBe(2);
+  expect((await l.comments(made.task)).map((c) => c.body)).toContain("On it, I will get back to you.");
+}, 30_000);
+
 test("a turn the provider paused waits the pause out and goes on, on the same thread, saying nothing of a failure", async () => {
   const l = await codexWorld({ pauseMs: 300 });
   const agent = await l.agent("aiden");

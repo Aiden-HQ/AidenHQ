@@ -87,7 +87,7 @@ export function createLoop(d: LoopDeps): {
       return {
         body:
           boxed ??
-          // The run waits, unacked, five minutes at a time: the work stays owed, and once the kernel runs with its launcher the
+          // The run waits, unacked, an hour at a time: the work stays owed, and once the kernel runs with its launcher the
           // same attempt's next wake runs it as a box run. The owner is told once, in Needs you. A question the attempt was
           // suspended on settles after the owner is told, so the wait record is the question's until then.
           (async (a) => {
@@ -99,10 +99,8 @@ export function createLoop(d: LoopDeps): {
             const { rows } = await store.pool.query("select chat_agent is not null as chat from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task]);
             if (rows[0]?.chat === true) await a.notice("no-computers", WAITS_FOR_COMPUTERS);
             await settleAsked(a, store);
-            for (let i = 0; ; i++) {
-              const due = z.number().parse(await a.step(`no-computers:${i}:due`, async () => d.now().getTime() + 300_000));
-              await a.sleepUntil(`no-computers:${i}`, new Date(due));
-            }
+            // One durable sleep an hour: the journal grows by one row an hour, not two every five minutes.
+            for (let i = 0; ; i++) await a.sleepUntil(`no-computers:${i}`, new Date(d.now().getTime() + 3_600_000));
           }),
         // The reviewer of destructive writes, billed and replayed like every other model call of the run.
         review: createReviewer({ store, models: d.models, prompts: d.prompts, billedCall: billing.billedCall, dayStart: (now) => startOfDay(now, d.facts().timezone), now: d.now }),
