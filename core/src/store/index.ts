@@ -4,6 +4,7 @@ import pg from "pg";
 import { z } from "zod";
 import { BASELINE_MIGRATION, WorkspaceId } from "../kinds/index.ts";
 
+export { cut, LIMIT, list, type List } from "./list.ts";
 export { setBySql } from "./set-by.ts";
 export { RESERVED_TABLES, scopesEmpty, sourceEmpty, type RowsQuery } from "./source-probe.ts";
 export type Tx = pg.PoolClient;

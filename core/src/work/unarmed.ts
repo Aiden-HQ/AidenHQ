@@ -37,8 +37,8 @@ const parkedWhy = async (w: W, c: Candidate): Promise<{ kind: UnarmedWhy; reason
 const IDLE_WHY = "its run ended with nothing left to carry it on: no reminder, no task or event it waits on, nothing owed";
 /** What a requester hears of an idle item and of a parked failure (a refusal is told only to a filing module). */
 const TOLD = {
-  idle: { title: "A delegated task has nothing to move it", body: "child.unarmed", notice: "decision", ownerNever: true, text: (number: number) => `Task #${number} stopped moving: ${IDLE_WHY}.` },
-  parked: { title: "A delegated task failed", body: "child.failed", notice: "alert", ownerNever: false, text: (number: number, agent: string, why: string) => `Task #${number}: ${agent.slice(0, 80)}'s run failed: ${why.slice(0, 1000)}` },
+  idle: { title: "A delegated task has nothing to move it", body: "child.unarmed", notice: "decision", purpose: "idle", text: (number: number) => `Task #${number} stopped moving: ${IDLE_WHY}.` },
+  parked: { title: "A delegated task failed", body: "child.failed", notice: "alert", purpose: "answer", text: (number: number, agent: string, why: string) => `Task #${number}: ${agent.slice(0, 80)}'s run failed: ${why.slice(0, 1000)}` },
 } as const;
 
 /**
@@ -80,7 +80,7 @@ export async function reportEpisode(w: W, e: Episode): Promise<boolean> {
   const earlier = await saidOn(w, e.task);
   // No more than the run that ended held, whatever the filing and earlier words carried.
   const authority = lowest([...(e.ran ? [e.ran] : await filedAndRan(w, e)), ...earlier.map((x) => x.authority)]);
-  const to = await tellRequester(w, e.task, {
+  const to = await tellRequester(w, e.task, told.purpose, {
     key: episodeKey(e.item),
     item: e.item,
     title: told.title,
@@ -88,9 +88,6 @@ export async function reportEpisode(w: W, e: Episode): Promise<boolean> {
     notice: { kind: told.notice, text: told.text(at.number, at.name, why) },
     by: e.by,
     authority,
-    noticeDirectOwner: false,
-    ...(told.ownerNever ? { ownerNever: true } : {}),
-    answer: true,
   });
   await recordEffect(w, episodeKey(e.item), e.task, { to: to.kind });
   return false;
