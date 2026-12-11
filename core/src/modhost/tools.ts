@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { toolsOf, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { type AttemptRef, errText, GOAL_ARG, inputValidator, isMap, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId } from "../kinds/index.ts";
@@ -13,6 +14,7 @@ import { ADDED_MODULE, RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./plan-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
+import { reportStatus, STATUS_COLS, StatusRow } from "./status.ts";
 import { normaliseToolSchema } from "./tool-schema.ts";
 import type { CallBy, InvokeResult, LiveCall, Workers } from "./workers.ts";
 
@@ -29,8 +31,10 @@ const REFRESH_MS = 10 * 60_000;
 // local code and answers at once; the bound keeps a hook that never does from holding start past the updater's 180 s
 // readiness deadline (core/src/updater/run.ts GATE_MS), which would turn one broken module into a rollback.
 const START_CATALOG_MS = 30_000;
-// The problem text a drift writes, so the catalog clears its own problem and never another (hanging, a refused module).
+// The warning line a drift writes, under a key of its own content, so the catalog clears only its own lines and the
+// owner dismissing one drift never hides a later, different one.
 const DRIFT = "upstream changed: ";
+const DRIFT_PREFIX = "drift-";
 
 // `account`: the account the kernel fixed for this call (a source reads the account its invocation is bound to); never taken from a worker.
 // `uncapped`: a source's own read, which gets the whole answer (or a machine-readable size failure), never the agent-facing cap notice.
@@ -484,22 +488,26 @@ export function createToolHost(d: Deps): ToolHost {
     return Object.entries(declared.data[name] ?? {}).map(([tool, t]) => ({ name: tool, ...(t.description ? { description: t.description } : {}), ...(t.input_schema ? { inputSchema: t.input_schema } : {}) }));
   }
 
-  // The connection's problem names every held-off tool and the fix, beside its sign-in state; it clears when none is.
+  // A held-off tool is a warning line beside the connection's sign-in state, never its problem: a problem blocks a resume.
   async function showDrift(tx: Tx, name: string): Promise<void> {
     const { rows } = await tx.query("select drift from core.tools where workspace_id = $1 and connection = $2 and drift is not null order by tool", [d.ws, name]);
-    if (rows.length) {
-      const all = rows.map((r) => String(r.drift));
-      const hidden = all.filter((x) => x.includes(HIDDEN)).map((x) => x.replace(/^tool (\S+) .*$/, "$1"));
-      const rest = all.filter((x) => !x.includes(HIDDEN));
-      const parts = [
-        ...(hidden.length ? [`${hidden.length} write tool${hidden.length === 1 ? "" : "s"} (${hidden.slice(0, 5).join(", ")}${hidden.length > 5 ? ", ..." : ""}) not offered to this sign-in, which lists the read tools: it was probably granted read access only. Reconnect ${name} and allow write access; if they are still missing then, the vendor removed them`] : []),
-        ...(rest.length ? [`${rest.join("; ")}. Update the module to the vendor's current tools, or wait for the vendor to restore them`] : []),
-      ];
-      const problem = `${DRIFT}${parts.join(". Also: ")}.`;
-      await tx.query("update core.connections set problem = $3 where workspace_id = $1 and name = $2 and status not in ('problem', 'disabled')", [d.ws, name, problem.slice(0, 2000)]);
-    } else {
-      await tx.query("update core.connections set problem = null where workspace_id = $1 and name = $2 and status <> 'problem' and problem like $3", [d.ws, name, `${DRIFT}%`]);
-    }
+    const got = await tx.query(`select ${STATUS_COLS}, unbound from core.connections where workspace_id = $1 and name = $2 for update`, [d.ws, name]);
+    if (!got.rows[0]) return;
+    const was = StatusRow.parse(got.rows[0]);
+    if (was.status === "disabled") return;
+    const all = rows.map((r) => String(r.drift));
+    const hidden = all.filter((x) => x.includes(HIDDEN)).map((x) => x.replace(/^tool (\S+) .*$/, "$1"));
+    const rest = all.filter((x) => !x.includes(HIDDEN));
+    const parts = [
+      ...(hidden.length ? [`${hidden.length} write tool${hidden.length === 1 ? "" : "s"} (${hidden.slice(0, 5).join(", ")}${hidden.length > 5 ? ", ..." : ""}) not offered to this sign-in, which lists the read tools: it was probably granted read access only. Reconnect ${name} and allow write access; if they are still missing then, the vendor removed them`] : []),
+      ...(rest.length ? [`${rest.join("; ")}. Update the module to the vendor's current tools, or wait for the vendor to restore them`] : []),
+    ];
+    const value = `${DRIFT}${parts.join(". Also: ")}`.slice(0, 2000);
+    const line = { label: "Tools changed upstream", value, state: "warn" as const, key: `${DRIFT_PREFIX}${createHash("sha256").update(value).digest("hex").slice(0, 16)}` };
+    const lines = [...(was.lines ?? []).filter((l) => !l.key?.startsWith(DRIFT_PREFIX)), ...(rows.length ? [line] : [])];
+    // A drift the catalog wrote before this one belongs to `problem`; it is moved to the line here, never left to block a resume.
+    const problem = was.status === "problem" ? was.problem ?? "it failed its last check" : was.problem && !was.problem.startsWith(DRIFT) ? was.problem : null;
+    await reportStatus(tx, d.ws, name, { status: was.status, problem, ...(got.rows[0].unbound === true ? { unbound: true as const } : {}), lines: lines.length ? lines : null, keepSuccess: true });
   }
 
   async function refreshOne(name: string, m: LoadedModule, c: Connection, o: { live: boolean; deadline?: number }): Promise<void> {

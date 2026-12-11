@@ -16,7 +16,7 @@ type Line = z.infer<typeof StatusLine>;
 type Account = z.infer<typeof StatusAccount>;
 
 /** `lines`/`accounts`/`account` left out keep what the row holds; null clears. "Expired" is `needs_connect` once it had worked. */
-export type StatusReport = { status: Status; problem?: string; account?: string | null; lines?: Line[] | null; accounts?: Account[] | null; at?: Date; /** An explicit disconnect: the connection reads as never connected. */ forget?: true; /** Signed out only because the saved accounts no longer fit the destination; any other report clears it. */ unbound?: true };
+export type StatusReport = { status: Status; /** Given, it is stored whatever the status (a tool-list drift beside a working connection); left out, only `problem` carries one. */ problem?: string | null; account?: string | null; lines?: Line[] | null; accounts?: Account[] | null; at?: Date; /** When the observation behind this report began: older than the row's newest success, it changes nothing. */ observedAt?: number; /** A write that only changes lines (a tool-list drift): the success timestamps stay as they are. */ keepSuccess?: true; /** An explicit disconnect: the connection reads as never connected. */ forget?: true; /** Signed out only because the saved accounts no longer fit the destination; any other report clears it. */ unbound?: true };
 
 export const StatusRow = z.object({
   status: z.enum(["connected", "needs_connect", "problem", "disabled"]),
@@ -29,6 +29,12 @@ export const StatusRow = z.object({
 });
 export const STATUS_COLS = "status, problem, account, lines, accounts, connected_at, last_ok_at";
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+// The instant each connection was explicitly signed out: `forget` clears the row's own timestamps, so this is what an
+// observation begun before the sign-out is compared with. A disconnected row is never restored by a check still in flight.
+const signedOutAt = new Map<string, number>();
+// The newest observation applied to each connection: a failure leaves `last_ok_at` alone, so without this an older check
+// that succeeds after a newer one failed would hide the failure. In memory only: a check in flight does not survive a restart.
+const newestObservedAt = new Map<string, number>();
 
 /**
  * The one writer of a connection's status. An update, plus a `connection.status` event only when something the Board
@@ -40,18 +46,30 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   if (!got.rows[0]) return refuse("unknown_connection", `no connection ${connection}`);
   const was = StatusRow.parse(got.rows[0]);
   if (was.status === "disabled" && s.status !== "disabled") return { changed: false };
+  // A check or refresh that began before a newer sign-in or check says nothing about the newer one (the `markSignedOut` rule).
+  if (s.observedAt !== undefined && s.status !== "disabled" && !s.forget) {
+    const key = `${ws}/${connection}`;
+    const outAt = signedOutAt.get(key);
+    if (outAt !== undefined && s.observedAt <= outAt) return { changed: false };
+    const latest = was.last_ok_at && (!was.connected_at || was.last_ok_at > was.connected_at) ? was.last_ok_at : was.connected_at;
+    const newest = Math.max(latest?.getTime() ?? 0, newestObservedAt.get(key) ?? 0);
+    if (newest > s.observedAt) return { changed: false };
+    newestObservedAt.set(key, s.observedAt);
+  }
+  if (s.forget) signedOutAt.set(`${ws}/${connection}`, Date.now());
   const at = s.at ?? new Date();
   const next = {
     status: s.status,
-    // A sign-in that no longer fits says why (`unbound` with a reason); only a failed check carries a default one.
-    problem: s.status === "problem" ? (s.problem?.slice(0, 500) || "it failed its last check") : s.unbound && s.problem ? s.problem.slice(0, 500) : null,
+    // A sign-in that no longer fits says why; only a failed check carries a default one.
+    problem: s.problem === undefined ? (s.status === "problem" ? "it failed its last check" : null) : s.problem ? s.problem.slice(0, 500) : null,
     account: s.account === undefined ? was.account : s.account,
     lines: s.lines === undefined ? was.lines : s.lines,
     accounts: s.accounts === undefined ? was.accounts : s.accounts,
   };
   const changed = Boolean(s.forget && (was.last_ok_at || was.connected_at)) || next.status !== was.status || next.problem !== was.problem || next.account !== was.account || !same(next.lines, was.lines) || !same(next.accounts, was.accounts);
-  const connectedAt = s.forget ? null : s.status === "connected" ? (was.status === "connected" && was.connected_at ? was.connected_at : at) : was.connected_at;
-  const lastOk = s.forget ? null : s.status === "connected" ? at : was.last_ok_at;
+  const connectedAt = s.forget ? null : s.status === "connected" ? (s.keepSuccess ? was.connected_at : was.status === "connected" && was.connected_at ? was.connected_at : at) : was.connected_at;
+  // A connected report never moves the newest success backwards, and a line-only one does not move it at all.
+  const lastOk = s.forget ? null : s.status === "connected" ? (s.keepSuccess ? was.last_ok_at : was.last_ok_at && at < was.last_ok_at ? was.last_ok_at : at) : was.last_ok_at;
   if (!changed && same(lastOk, was.last_ok_at)) return { changed: false };
   await tx.query(
     "update core.connections set status = $3, problem = $4, account = $5, lines = $6, accounts = $7, connected_at = $8, last_ok_at = $9, unbound = $10 where workspace_id = $1 and name = $2",
@@ -117,9 +135,6 @@ export async function legacySignedOut(db: Pick<Tx, "query">, ws: WorkspaceId): P
  * A call that began before the connection's latest sign-in says nothing about the new login and changes nothing.
  */
 export async function markSignedOut(tx: Tx, ws: WorkspaceId, id: string, callStartedAt: number): Promise<void> {
-  // A check that passed since the call began (a replaced key's save, a Test) is newer than the call's failure: `last_ok_at` moves with every one.
-  const { rows } = await tx.query("select greatest(connected_at, last_ok_at) as at from core.connections where workspace_id = $1 and name = $2 for update", [ws, id]);
-  const at = rows[0]?.at;
-  if (at instanceof Date && at.getTime() > callStartedAt) return;
-  await reportStatus(tx, ws, id, { status: "needs_connect" });
+  // A check that passed since the call began (a replaced key's save, a Test) is newer than the call's failure.
+  await reportStatus(tx, ws, id, { status: "needs_connect", observedAt: callStartedAt });
 }

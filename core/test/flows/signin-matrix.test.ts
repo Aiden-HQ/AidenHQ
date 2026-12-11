@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { SIGNIN_LOOPBACK, SignInUnavailable } from "../../src/modhost/index.ts";
+import { reportStatus, SIGNIN_LOOPBACK, SignInUnavailable } from "../../src/modhost/index.ts";
 import { z } from "zod";
 import { until } from "../until.ts";
 import { closeSignin, PROBE, setup, tokenFile } from "../signin-world.ts";
@@ -141,6 +141,57 @@ test("a sign-in whose destination moves while it refreshes is not restored as co
   expect(await pass).toEqual({ resumed: [], retry: [] });
   expect(await s.status("sgn-lend")).toEqual({ status: "needs_connect", problem: null });
   expect(await s.status("sgn-use")).toEqual({ status: "needs_connect", problem: null });
+});
+
+test("a connection that worked once and reads problem is rechecked and comes back connected", async () => {
+  const s = await setup();
+  await s.connect("sgn-dyn");
+  await s.w.q("update core.connections set status = 'problem', problem = 'its health probe failed' where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws]);
+  expect(await s.w.host.signin.recheckProblems()).toEqual(["sgn-dyn"]);
+  expect(await s.status("sgn-dyn")).toEqual({ status: "connected", problem: null });
+  // A row the same pass already checked is skipped.
+  await s.w.q("update core.connections set status = 'problem', problem = 'its health probe failed' where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws]);
+  expect(await s.w.host.signin.recheckProblems({ skip: new Set(["sgn-dyn"]) })).toEqual([]);
+  expect(await s.status("sgn-dyn")).toEqual({ status: "problem", problem: "its health probe failed" });
+});
+
+test("rechecking a lender's problem leaves a borrower's own problem to its own check", async () => {
+  const s = await setup();
+  await s.connect("sgn-lend");
+  await s.w.q("update core.connections set status = 'problem', problem = 'its own endpoint failed', last_ok_at = now() where workspace_id = $1 and name = any($2)", [s.w.ws, ["sgn-lend", "sgn-use"]]);
+  // The borrower is skipped (it borrows the sign-in, so only its own check can prove it), and the lender coming back
+  // connected clears only the lender's row.
+  expect(await s.w.host.signin.recheckProblems()).toEqual(["sgn-lend"]);
+  expect(await s.status("sgn-lend")).toEqual({ status: "connected", problem: null });
+  expect(await s.status("sgn-use")).toEqual({ status: "problem", problem: "its own endpoint failed" });
+});
+
+test("a problem no check can probe is left for its module", async () => {
+  const s = await setup();
+  // The loader marks a worker connection with no probe; rechecking it would only restate its own problem as health.
+  await s.w.q("update core.connections set status = 'problem', problem = 'keeps hanging', last_ok_at = now() where workspace_id = $1 and name = 'sgn-worker'", [s.w.ws]);
+  expect(await s.w.host.signin.recheckProblems()).toEqual([]);
+  expect(await s.status("sgn-worker")).toMatchObject({ status: "problem", problem: "keeps hanging" });
+});
+
+test("a refresh refused after a newer success does not sign the connection out", async () => {
+  const s = await setup();
+  await s.connect("sgn-dyn");
+  const file = tokenFile(s.w, "sgn-dyn", "default");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), expires_at: Date.now() - 1000 }));
+  s.v.cfg.revoked = true;
+  let release!: () => void;
+  s.v.cfg.hold = new Promise<void>((resolve) => (release = resolve));
+  const check = s.w.host.signin.check("sgn-dyn");
+  await until("the refresh reached the vendor", async () => s.v.stats.refresh > 0);
+  // A newer check wrote connected while the older one was waiting on the vendor's answer.
+  const newer = new Date();
+  await s.w.core.store.tx((tx) => reportStatus(tx, s.w.ws, "sgn-dyn", { status: "connected", at: newer }));
+  release();
+  expect((await check).ok).toBe(false);
+  const [row] = await s.w.q("select status, problem, last_ok_at from core.connections where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws]);
+  expect(row).toMatchObject({ status: "connected", problem: null });
+  expect(new Date(row.last_ok_at).getTime()).toBe(newer.getTime());
 });
 
 test("a saved sign-in that cannot be read is retried and does not stop the pass", async () => {

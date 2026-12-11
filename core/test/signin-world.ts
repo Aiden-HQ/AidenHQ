@@ -46,6 +46,7 @@ connections:
   sgn-borrow: ${mcp("{ credential: sgn-public }")}
   sgn-lend: ${mcp("{ oauth: { register: preregistered, client: { id_secret: lend_id }, scopes: { always: [read] } } }", "many")}
   sgn-use: { transport: { kind: http, base: "${base}/api", auth: { credential: sgn-lend } }, accounts: many, tools: { read: [], write: [], destructive: [] } }
+  sgn-worker: { transport: { kind: worker }, tools: { read: [ping] } }
   sgn-dialect: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id }, scope_separator: \",\", token_in: authed_user, authorize_params: { access_type: offline, state: forged }, scopes: { always: [read, more], optional: { write: [post] } } } }")}
   sgn-install: ${mcp("{ oauth: { register: preregistered, client_bound: true, client: { id_secret: google_id }, scope_separator: \",\", scope_param: user_scope, token_in: authed_user, install: { when: install_app, params: { scope: \"bot:a,bot:b\" }, save: { /access_token: bot_token } }, scopes: { always: [read] } } }", "many")}
 signins:

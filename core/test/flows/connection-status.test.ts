@@ -356,6 +356,59 @@ test("never connected is not a banner", async () => {
   expect((await c.call("GET", "/api/connections/banner")).body).toEqual({ rows: [] });
 });
 
+test("a check that began before a newer connected write never lands signed out or failed", async () => {
+  const c = await setup();
+  const newer = new Date("2026-12-11T10:00:00.000Z");
+  await c.report("glean", { status: "connected", at: newer });
+  const stale = newer.getTime() - 1_000;
+  expect(await c.report("glean", { status: "needs_connect", observedAt: stale })).toEqual({ changed: false });
+  expect(await c.report("glean", { status: "problem", problem: "the health probe failed", observedAt: stale })).toEqual({ changed: false });
+  const [row] = await c.w.q("select status, problem, connected_at, last_ok_at from core.connections where workspace_id = $1 and name = 'glean'", [c.w.ws]);
+  expect(row).toMatchObject({ status: "connected", problem: null });
+  expect(new Date(row.connected_at).getTime()).toBe(newer.getTime());
+  expect(new Date(row.last_ok_at).getTime()).toBe(newer.getTime());
+  expect((await c.call("GET", "/api/connections/banner")).body).toEqual({ rows: [] });
+});
+
+test("a successful check that began before a newer failure does not hide it", async () => {
+  const c = await setup();
+  const older = new Date("2026-12-11T10:00:00.000Z");
+  const newer = new Date("2026-12-11T10:00:05.000Z");
+  expect(await c.report("glean", { status: "problem", problem: "its health probe failed", observedAt: newer.getTime() })).toMatchObject({ changed: true });
+  expect(await c.report("glean", { status: "connected", observedAt: older.getTime() })).toEqual({ changed: false });
+  const [row] = await c.w.q("select status, problem from core.connections where workspace_id = $1 and name = 'glean'", [c.w.ws]);
+  expect(row).toEqual({ status: "problem", problem: "its health probe failed" });
+});
+
+test("a connected report from an older observation leaves last_ok_at alone", async () => {
+  const c = await setup();
+  const newer = new Date("2026-12-11T10:00:00.000Z");
+  const older = new Date(newer.getTime() - 5_000);
+  await c.report("glean", { status: "connected", at: newer });
+  expect(await c.report("glean", { status: "connected", at: older, observedAt: older.getTime() })).toEqual({ changed: false });
+  const [row] = await c.w.q("select status, last_ok_at from core.connections where workspace_id = $1 and name = 'glean'", [c.w.ws]);
+  expect(row.status).toBe("connected");
+  expect(new Date(row.last_ok_at).getTime()).toBe(newer.getTime());
+});
+
+test("forget and disabled apply whatever time the observation began", async () => {
+  const c = await setup();
+  const newer = new Date("2026-12-11T10:00:00.000Z");
+  const stale = newer.getTime() - 1_000;
+  await c.report("glean", { status: "connected", at: newer });
+  expect(await c.report("glean", { status: "needs_connect", account: null, forget: true, observedAt: stale })).toMatchObject({ changed: true });
+  const [forgotten] = await c.w.q("select status, connected_at, last_ok_at from core.connections where workspace_id = $1 and name = 'glean'", [c.w.ws]);
+  expect(forgotten).toEqual({ status: "needs_connect", connected_at: null, last_ok_at: null });
+  // A check that began before the disconnect cannot restore it: the row's own timestamps are gone, so the sign-out is the bound.
+  expect(await c.report("glean", { status: "connected", observedAt: Date.now() - 1_000 })).toEqual({ changed: false });
+  const [still] = await c.w.q("select status, connected_at, last_ok_at from core.connections where workspace_id = $1 and name = 'glean'", [c.w.ws]);
+  expect(still).toEqual({ status: "needs_connect", connected_at: null, last_ok_at: null });
+  await c.report("jira", { status: "connected", at: newer });
+  expect(await c.report("jira", { status: "disabled", observedAt: stale })).toMatchObject({ changed: true });
+  const [disabled] = await c.w.q("select status from core.connections where workspace_id = $1 and name = 'jira'", [c.w.ws]);
+  expect(disabled.status).toBe("disabled");
+});
+
 test("a stored secret is never returned", async () => {
   const c = await setup();
   const saved = await c.call("POST", "/api/secrets", { input: { module: "glean", secret: "api_token", value: SECRET } });
