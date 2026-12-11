@@ -84,7 +84,7 @@ export function RunPage({ id, onClose, onSignIn }: { id: string; onClose: () => 
                     <tbody>
                       {run.ledger.map((r, i) => (
                         <tr key={i} className={r.status !== "ok" ? "bad" : ""}>
-                          <td>{r.step}</td><td>{r.model?.split("/").pop() ?? ""}</td><td>{tok(r.input + r.cached)} in</td><td>{tok(r.output)} out</td><td>{usd(r.usd)}</td><td>{r.status !== "ok" ? r.status : ""}</td>
+                          <td>{r.step}</td><td>{r.model?.split("/").pop() ?? ""}</td><td>{tok(r.input + r.cached)} in</td><td>{tok(r.output)} out</td><td>{usd(r.usd)}</td><td>{r.status === "estimated" ? "estimate, not counted" : r.status !== "ok" ? r.status : ""}</td>
                         </tr>
                       ))}
                     </tbody>

@@ -32,12 +32,12 @@ export async function trace(tx: Tx, ws: WorkspaceId, id: string): Promise<RunTra
   const writes = await tx.query("select id, connection, tool, state from core.writes where workspace_id = $1 and attempt_id = $2 order by created_at", [ws, id]);
   const spend = await tx.query(
     `select s.at, s.step, s.model, s.status, coalesce((s.tokens->>'input')::numeric, 0) as input, coalesce((s.tokens->>'cached')::numeric, 0) as cached, coalesce((s.tokens->>'output')::numeric, 0) as output,
-       l.usd from core.spend s join core.ledger l on l.workspace_id = s.workspace_id and l.id = s.id where s.workspace_id = $1 and s.attempt_id = $2 order by s.at`,
+       case when s.status = 'estimated' then coalesce(s.cost_usd, 0) else l.usd end as usd, l.usd as counted from core.spend s join core.ledger l on l.workspace_id = s.workspace_id and l.id = s.id where s.workspace_id = $1 and s.attempt_id = $2 order by s.at`,
     [ws, id],
   );
   const ledger = spend.rows.map((x) => {
-    const r = z.object({ at: z.date(), step: z.string(), model: z.string().nullable(), status: z.string(), input: Num, cached: Num, output: Num, usd: Num.nullable() }).parse(x);
-    return { at: iso(r.at), step: r.step, model: r.model, input: r.input, cached: r.cached, output: r.output, usd: r.usd ?? 0, status: r.status };
+    const r = z.object({ at: z.date(), step: z.string(), model: z.string().nullable(), status: z.string(), input: Num, cached: Num, output: Num, usd: Num.nullable(), counted: Num.nullable() }).parse(x);
+    return { at: iso(r.at), step: r.step, model: r.model, input: r.input, cached: r.cached, output: r.output, usd: r.usd ?? 0, counted: r.counted ?? 0, status: r.status };
   });
   return {
     id: a.id,
@@ -53,7 +53,7 @@ export async function trace(tx: Tx, ws: WorkspaceId, id: string): Promise<RunTra
       return { step: o.step, at: iso(o.at), text: (JSON.stringify(o.output, null, 2) ?? "null").slice(0, 4000) };
     }),
     writes: writes.rows.map((x) => z.object({ id: z.string(), connection: z.string(), tool: z.string(), state: WriteState }).parse(x)),
-    usd: ledger.reduce((n, r) => n + r.usd, 0),
-    ledger,
+    usd: ledger.reduce((n, r) => n + r.counted, 0),
+    ledger: ledger.map(({ counted: _, ...r }) => r),
   };
 }

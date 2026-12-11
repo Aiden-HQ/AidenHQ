@@ -178,7 +178,7 @@ function Week({ agentKey, onSignIn }: { agentKey: string; onSignIn: () => void }
         <StatBlock
           label="Cost"
           value={usd(s.cost.usd)}
-          sub={`${s.cost.perDone !== null ? `${usd(s.cost.perDone)} per finished task` : "No finished tasks"}${s.cost.usd > 0 && !s.cost.billed ? ", some calls unbilled" : ""}`}
+          sub={`${s.cost.perDone !== null ? `${usd(s.cost.perDone)} per finished task` : "No finished tasks"}${!s.cost.billed ? ", some calls unbilled" : ""}`}
           bars={bars((d) => d.costUsd, usd)}
         />
         <div className="agp-counts">
