@@ -53,10 +53,13 @@ export function adapterBearer(service: string): string {
   return bearer;
 }
 
+/** What a closing adapter gets to flush its vendor session (TDLib's database) after SIGTERM, inside compose's 10 s stop timeout. It exits the moment `close()` ends. */
+export const SHUTDOWN_MS = 8_000;
+
 /**
  * Serves `build()`'s MCP server on `/mcp` behind the kernel's `bearer`, with `/healthz`
  * for liveness only. One server and transport per request. On SIGTERM/SIGINT it stops listening
- * and waits for `close()`, but never past compose's stop timeout.
+ * and waits for `close()`, but never past `SHUTDOWN_MS`; a close slower than 1 s is logged.
  */
 export function serveAdapter(o: { name: string; bearer: string; build: () => McpServer; close: () => Promise<unknown>; port?: number }): Server {
   const bearer = o.bearer;
@@ -83,7 +86,11 @@ export function serveAdapter(o: { name: string; bearer: string; build: () => Mcp
   for (const sig of ["SIGTERM", "SIGINT"] as const)
     process.on(sig, () => {
       http.close();
-      void Promise.race([o.close(), new Promise((r) => setTimeout(r, 8_000))]).finally(() => process.exit(0));
+      const at = Date.now();
+      void Promise.race([o.close(), new Promise((r) => setTimeout(r, SHUTDOWN_MS))]).finally(() => {
+        if (Date.now() - at > 1_000) adapterLog.warn({ ms: Date.now() - at }, `${o.name} close was slow`);
+        process.exit(0);
+      });
     });
   return http;
 }

@@ -196,6 +196,17 @@ jobs:
           if [ -f ~/core-timings/timings.json ]; then cp ~/core-timings/timings.json "$RUNNER_TEMP/timings.json"; echo "Dealing by $(jq '.files | length' "$RUNNER_TEMP/timings.json") cached timings"; else echo "No cached timings: dealing by file count"; fi
           bun test --parallel=4 --timeout 30000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/$LEGS" $(cat "$RUNNER_TEMP/files")
           mkdir -p "$RUNNER_TEMP/measured" && cp "$RUNNER_TEMP/timings.json" "$RUNNER_TEMP/measured/" # only a finished run's numbers
+          # What this leg ran (bun writes the shard's files only), the list it dealt from and, from leg 1, the whole list: ci-required
+          # fails a planned file that no leg ran.
+          mkdir -p "$RUNNER_TEMP/ran" && jq -r '.files | keys[]' "$RUNNER_TEMP/timings.json" > "$RUNNER_TEMP/ran/ran.txt" && sha256sum < "$RUNNER_TEMP/files" > "$RUNNER_TEMP/ran/plan.txt"
+          if [ "$LEG" = 1 ]; then cp "$RUNNER_TEMP/files" "$RUNNER_TEMP/ran/all.txt"; fi
+      - if: steps.files.outputs.run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-ran-${{ matrix.leg }}
+          path: ${{ runner.temp }}/ran
+          overwrite: true # a rerun of the run replaces the leg's list; a failed-jobs rerun keeps the passing legs' lists
+          retention-days: 7
       - if: steps.files.outputs.run && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -608,10 +619,36 @@ jobs:
           [ "$now" != "$HEAD_SHA" ] || [ "$newer" != 0 ] || exit 0
           gh run cancel "$RUN_ID" -R "$REPO" || exit 0
           sleep 60 # the cancel ends this job
+      - id: cov
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -o pipefail # a failed listing must fail the step, not look like no artifacts
+          # In parallel: `gh run download` fetches the 24 artifacts one after the other (10 s).
+          mkdir -p "$RUNNER_TEMP/cov"
+          gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[] | select(.name | startswith("core-ran-")) | .id' \
+            | xargs -P 24 -I{} sh -c 'gh api "repos/$REPO/actions/artifacts/{}/zip" > "$RUNNER_TEMP/cov/{}.zip" && unzip -q "$RUNNER_TEMP/cov/{}.zip" -d "$RUNNER_TEMP/cov/{}"'
       - env:
           RESULTS: ${{ toJSON(needs) }}
+          COVERAGE_DIR: ${{ runner.temp }}/cov
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          # Missing evidence is not a pass: every file the split was to cover must be in some leg's list (a leg whose timings restore
+          # failed deals by file count while the rest deal by timings, and a file can fall between the two), and every leg must have
+          # dealt from the same list. The legs' lists are the `core-ran-*` artifacts, downloaded above (none: no flow test selected).
+          if echo "$RESULTS" | jq -e '.["core-pg"].result == "success"' > /dev/null; then
+            cov=${COVERAGE_DIR:?}
+            ran=$(cat "$cov"/*/ran.txt 2>/dev/null | sort -u || true)
+            plan=$(cat "$cov"/*/all.txt 2>/dev/null | sed 's#^\./##' | sort -u || true)
+            hashes=$(cat "$cov"/*/plan.txt 2>/dev/null | sort -u | wc -l)
+            gaps=$(comm -23 <(echo "$plan") <(echo "$ran") | grep -v '^$' | sed 's/^/no leg ran /' || true)
+            [ "$hashes" -le 1 ] || gaps="the legs dealt from different file lists"$'\n'"$gaps"
+            [ "$hashes" -eq 0 ] || [ -n "$plan" ] || gaps="no leg reported the planned file list"$'\n'"$gaps"
+            if [ -n "$gaps" ]; then echo "$gaps"; exit 1; fi
+            echo "core-pg coverage: $(ls -d "$cov"/*/ 2>/dev/null | wc -l) legs ran $(echo "$ran" | grep -vc '^$') of $(echo "$plan" | grep -vc '^$') planned files"
+          fi
           echo "$RESULTS" | jq -e '(.images.result == "success") and (.policy.result == "success") and (.["helm-core"].result == "success") and ([.suites, .["core-pg"], .tiers, .["core-tier"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
 
   # A red nightly (or any red full run of main) is loud: one open issue labelled nightly-ci collects the failures.

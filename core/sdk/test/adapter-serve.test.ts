@@ -29,3 +29,24 @@ test("an adapter serves /healthz open, and /mcp only behind the kernel's bearer,
     delete process.env.SECRETS_DIR;
   }
 });
+
+test("an adapter exits on SIGTERM as soon as its close ends", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sdk-serve-"));
+  writeFileSync(join(dir, "adapter_chat-live_key"), "k3y\n");
+  const src = join(import.meta.dir, "../src/adapter-serve.ts");
+  const code = `import { serveAdapter } from ${JSON.stringify(src)}; import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"; serveAdapter({ name: "t", bearer: "k", port: 0, close: async () => undefined, build: () => new McpServer({ name: "t", version: "0" }) });`;
+  const p = Bun.spawn(["bun", "-e", code], { cwd: join(import.meta.dir, ".."), env: { ...process.env, SECRETS_DIR: dir }, stdout: "pipe", stderr: "pipe" });
+  try {
+    const reader = p.stdout.getReader();
+    let seen = "";
+    while (!seen.includes("listening")) {
+      const r = await reader.read();
+      if (r.done) throw new Error(`the adapter exited before it listened (${await p.exited}): ${await new Response(p.stderr).text()}`);
+      seen += new TextDecoder().decode(r.value);
+    }
+    p.kill("SIGTERM");
+    expect(await p.exited).toBe(0);
+  } finally {
+    p.kill("SIGKILL");
+  }
+});

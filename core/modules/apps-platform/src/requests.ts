@@ -136,10 +136,10 @@ export async function requestMine(input: unknown, ctx: HostApi): Promise<unknown
   return { requests: rows.map(shown) };
 }
 
-const AppsList = z.array(z.object({ name: z.string(), owner: z.string().optional() }).loose());
+const AppsList = z.object({ apps: z.array(z.object({ name: z.string(), owner: z.string().optional() }).loose()) }).loose();
 /** The apps this caller maintains: its own (the owner) or, for the apps platform's agents, every app. */
 async function maintained(ctx: HostApi, name: string | undefined): Promise<string[]> {
-  const apps = AppsList.parse(await ctx.host("apps.list", {}));
+  const { apps } = AppsList.parse(await ctx.host("apps.list", {}));
   const me = await who(ctx);
   const mine = me.module === "apps-platform" ? apps : apps.filter((a) => a.owner === me.key);
   if (name === undefined) return mine.map((a) => a.name);
