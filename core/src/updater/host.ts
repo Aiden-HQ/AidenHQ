@@ -590,7 +590,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   // `front`: Caddy, cloudflared and the front door keep running (an update's quiesce): they hold no database login, and a browser
   // then gets Caddy's reconnecting page instead of a refused connection.
   async function stopServices(o: { apps?: boolean; front?: boolean } = {}): Promise<string[]> {
-    await stopCompose({ front: o.front });
+    await stopCompose(o.front ? { front: true } : {});
     // The launcher's boxes outlive it (Docker's live restore keeps them): an app or a session may hold a database writer or a
     // login the restore replaces, so every one of them stops with the services. The apps come back afterwards; the rest do not.
     // They come back in the launcher's own start order (`aidenhq.order`, an older box has none): a service whose restart policy is
