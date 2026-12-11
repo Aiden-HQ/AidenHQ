@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { MarketplacePin, type AgentId, type AttemptRef, type TaskId } from "../../src/kinds/index.ts";
-import { classify, type Rating, type Subject } from "../../src/settings/index.ts";
+import { bundledManifests, modulesDir } from "../../src/cutover/index.ts";
+import { classify, manifestFacts, type Rating, type Subject } from "../../src/settings/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { comment, fleetCatalog } from "../../src/work/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
@@ -809,4 +810,12 @@ test("a published input schema lists every union variant's properties", async ()
   // The `subject` of a change names each of its kinds, with their fields.
   const subject = (rows.find((r) => r.tool === "change_settings")?.input_schema as { properties: { changes: { items: { properties: { subject: { oneOf: { properties: Record<string, unknown> }[] } } } } } }).properties.changes.items.properties.subject;
   expect(subject.oneOf.map((v) => Object.keys(v.properties).join(","))).toContain("kind,field,schedule");
+});
+
+test("a safeguard is a module that provides a write check, not any provided role", () => {
+  const { manifests } = bundledManifests(modulesDir({}));
+  const guards = [...manifests.values()].filter((m) => manifestFacts(m).safeguard).map((m) => m.name).sort();
+  expect(guards).toEqual(["code-review", "github", "ship"]);
+  expect(manifestFacts(manifests.get("ci")!).safeguard).toBe(false);
+  expect(manifestFacts(manifests.get("fleet-steward")!).safeguard).toBe(false);
 });
