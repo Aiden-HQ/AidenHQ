@@ -71,7 +71,9 @@ function fakeHost(pages: PageDecl[]) {
 
 // The module host's secret store over a file vault, checked by the settings as the runtime composes it.
 function hostSecrets(x: SettingsWorld) {
-  const vault = fileVault(mkdtempSync(join(tmpdir(), "page-secrets-")));
+  const dir = mkdtempSync(join(tmpdir(), "page-secrets-"));
+  cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
+  const vault = fileVault(dir);
   const registry = {
     get modules() {
       return new Map(x.facts.map((f) => [f.name, { name: f.name, manifest: { secrets: f.secrets } } as unknown as LoadedModule]));
@@ -406,7 +408,9 @@ test("the reach card shows an app's own problem from the module's status view, a
 });
 
 test("a JSON-map secret lists its keys and writes one entry at a time", async () => {
-  const vault = fileVault(mkdtempSync(join(tmpdir(), "maps-")));
+  const dir = mkdtempSync(join(tmpdir(), "maps-"));
+  cleanups.push(async () => rmSync(dir, { recursive: true, force: true }));
+  const vault = fileVault(dir);
   const registry = { modules: new Map([["kit", { name: "kit", manifest: { secrets: { kit_keys: {} } } } as unknown as LoadedModule]]) };
   const maps = moduleSecrets({ vault, registry, creds: { put: async () => true, accounts: async () => [], remove: async () => undefined }, check: async () => undefined, rebind: async () => {}, changed: async () => {} });
   expect(maps.keys("kit", "kit_keys")).toEqual([]);

@@ -128,7 +128,8 @@ export function moduleSecrets(d: {
     saved: (module, name) => (get(module, name) ?? "") !== "",
     keys: (module, secret) => Object.keys(readMap(module, secret)).filter((k) => MAP_KEY.test(k)),
     async ownerSave(module, name, value) {
-      const bad = undeclared(module, name) ?? (await d.check(value ? { module, name, op: "set", value } : { module, name, op: "clear" })) ?? shortCredential(module, name, value);
+      // Declared is read after the module's hook answers: a module turned off meanwhile keeps nothing.
+      const bad = (await d.check(value ? { module, name, op: "set", value } : { module, name, op: "clear" })) ?? undeclared(module, name) ?? shortCredential(module, name, value);
       if (bad) return bad;
       await d.vault.remove(asideName(module, name));
       return write(module, name, value);
@@ -146,7 +147,7 @@ export function moduleSecrets(d: {
       // A shape with fields describes one entry; a pattern describes the whole map's text, so the entry is checked as a map holding just this key.
       const fields = d.registry.modules.get(module)?.manifest.secrets?.[secret]?.shape?.fields;
       const value = entry && (fields ? entry : JSON.stringify({ [key]: entry }));
-      const bad = undeclared(module, secret) ?? (await d.check({ module, name: secret, key, op: entry ? "set" : "clear", ...(value ? { value } : {}) }));
+      const bad = (await d.check({ module, name: secret, key, op: entry ? "set" : "clear", ...(value ? { value } : {}) })) ?? undeclared(module, secret);
       if (bad) return bad;
       const map = readMap(module, secret);
       if (entry === null) delete map[key];

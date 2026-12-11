@@ -11,7 +11,7 @@ const manifest = () => {
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   return parsed.manifest;
 };
-const hostOf = (m: ReturnType<typeof manifest>, saved: string[] = []) => ({ registry: { modules: new Map([["slack", { name: "slack", manifest: m }]]) }, secretSaved: (_: string, name: string) => saved.includes(name) }) as unknown as ModuleHost;
+const hostOf = (m: ReturnType<typeof manifest>, saved: string[] = []) => ({ registry: { modules: new Map([["slack", { name: "slack", manifest: m }]]) }, secrets: { saved: (_: string, name: string) => saved.includes(name) } }) as unknown as ModuleHost;
 
 // An action step's op must name one of the module's own write tools, or the Board's press has nothing to run.
 test("every Slack setup action presses one of the module's own write tools", () => {
