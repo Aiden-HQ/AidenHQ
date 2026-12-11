@@ -19,7 +19,8 @@ const UPDATER_UNIT = (bin: string) => `# The host program that installs, verifie
 [Unit]
 Description=AidenHQ updater
 After=docker.service
-Requires=docker.service
+# The package step restarts Docker; the updater must survive it.
+Wants=docker.service
 
 [Service]
 Type=simple
@@ -66,7 +67,7 @@ const kernelPins = (distro: string, codename: string) =>
 const releases: Record<string, { distro: string; apt: Record<string, string>; base?: Record<string, string> }> = pins.releases;
 export type Setup = ReturnType<typeof hostSetup>;
 
-const APT = (...args: string[]) => ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", ...args];
+const APT = (...args: string[]) => ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", "-o", "DPkg::Lock::Timeout=600", ...args];
 const APT_TIMEOUT_MS = 15 * 60_000;
 
 /** A failed refresh is a warning, not fatal: a stale third-party source the host already had (an unrelated vendor repo) makes apt-get update exit 100, and the install fails only when a package AidenHQ needs cannot be installed. */
@@ -147,8 +148,9 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       await ok(["apt-mark", "hold", "tailscale"], "holding the tailscale pin");
     },
 
-    /** Docker, the compose plugin, runsc and the base tools, from the pinned repositories; returns runsc's path. */
-    async packages(): Promise<string> {
+    /** Docker, the compose plugin, runsc and the base tools, from the pinned repositories; returns runsc's path. `base: false`
+     * leaves the host's own base packages alone, so an upgrade never downgrades one the host has since updated. */
+    async packages(x: { base?: boolean } = {}): Promise<string> {
       const { codename: cn, arch } = await codename();
       const rel = releases[cn];
       if (!rel) throw new Error(`no pins for ${cn}`);
@@ -157,8 +159,10 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       noRestarts();
       await aptUpdate(o.run, (line) => o.log(line));
       // The base tools at the exact versions the archive offered when they were pinned (host-pins.json), like Docker and runsc below.
-      if (!rel.base) throw new Error(`no base package pins for ${cn}`);
-      await apt("install", "--allow-downgrades", ...Object.entries(rel.base).map(([k, v]) => `${k}=${v}`));
+      if (x.base !== false) {
+        if (!rel.base) throw new Error(`no base package pins for ${cn}`);
+        await apt("install", "--allow-downgrades", ...Object.entries(rel.base).map(([k, v]) => `${k}=${v}`));
+      }
       await vendorKey("docker", `https://download.docker.com/linux/${rel.distro}/gpg`, "/etc/apt/keyrings/docker.asc", false);
       writeFileSync("/etc/apt/sources.list.d/docker.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] ${repo("docker")}\n`);
       await vendorKey("gvisor", "https://gvisor.dev/archive.key", "/usr/share/keyrings/gvisor-archive-keyring.gpg", true);

@@ -71,7 +71,7 @@ test("a failed update logs its exit code, timedOut flag and stderr without throw
   const failed = stub({ code: 100, out: "", err: "E: The repository 'https://packages.microsoft.com/ubuntu/24.04/prod noble InRelease' is no longer signed." });
   const r = await aptUpdate(failed.run, (line) => logs.push(line));
   expect(r.code).toBe(100);
-  expect(failed.calls).toEqual(["env DEBIAN_FRONTEND=noninteractive apt-get -y update (timeout 900000)"]);
+  expect(failed.calls).toEqual(["env DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=600 update (timeout 900000)"]);
   expect(logs).toHaveLength(1);
   expect(logs[0]).toContain("exit 100");
   expect(logs[0]).toContain("timedOut=false");
@@ -80,6 +80,6 @@ test("a failed update logs its exit code, timedOut flag and stderr without throw
   const good = stub({ code: 0, out: "", err: "" });
   const done = await aptUpdate(good.run, (line) => logs.push(line));
   expect(done.code).toBe(0);
-  expect(good.calls).toEqual(["env DEBIAN_FRONTEND=noninteractive apt-get -y update (timeout 900000)"]);
+  expect(good.calls).toEqual(["env DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=600 update (timeout 900000)"]);
   expect(logs).toHaveLength(1);
 });

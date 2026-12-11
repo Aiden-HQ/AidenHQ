@@ -134,8 +134,12 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
     // An update converges the release's pins too, but never adds tailscale this install was told to leave out.
     packages: async () => {
-      const installed = (await exec(["sh", "-c", "command -v tailscale || command -v tailscaled"])).code === 0;
-      await hostSetup({ run: exec, paths, log: say, tailscale: installed }).packages();
+      const setup = hostSetup({ run: exec, paths, log: say, tailscale: (await exec(["sh", "-c", "command -v tailscale || command -v tailscaled"])).code === 0 });
+      // The install restarts Docker; rewrite a unit that still requires it before systemd can stop this run mid-apt.
+      await setup.unit(BIN, false);
+      const requires = await exec(["systemctl", "show", "-p", "Requires", "--value", "aidenhq-updater.service"]);
+      if (requires.code === 0 && requires.out.split(/\s+/).includes("docker.service")) throw new Error("the updater unit still requires docker.service: the package step would be stopped when Docker restarts");
+      await setup.packages({ base: false });
     },
     selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir }),
     // The dump remembers which release it is the database of: `restore-dump` records that release, never a guess.
