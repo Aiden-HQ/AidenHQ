@@ -10,7 +10,8 @@ import { SandboxId, TaskId, WorkspaceId, checkInputKey, errText } from "../kinds
 import { claudeErrorKind } from "../models/index.ts";
 import { closeEnvelope, interruptChildren, recordPlanCost, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { resumeWait, serialPass } from "../work/index.ts";
+import { serialPass } from "../proc/index.ts";
+import { resumeWait } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { BUILDKIT_IMAGE } from "../../launcher/protocol.ts";
 import { CheckSpec, KEPT_MAX } from "./check.ts";

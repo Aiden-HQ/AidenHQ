@@ -10,7 +10,8 @@ import { shownTexts } from "./tap.ts";
 export { tapDecision, tapFromChannel, type ChannelTap, type TapDeps } from "./tap.ts";
 import { decisionText } from "./text.ts";
 export { decisionText };
-import { blocksAgentWork, serialPass } from "../work/index.ts";
+import { serialPass } from "../proc/index.ts";
+import { blocksAgentWork } from "../work/index.ts";
 import type { ToolCall, ToolResult } from "../writes/index.ts";
 
 // Owner notices ([R:core.writes-through-executor], [R:design.event-log]): whatever tells the owner something appends a

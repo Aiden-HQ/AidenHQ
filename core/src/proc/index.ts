@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 
+export { keyedSerial, serialLane, serialPass, singleFlight, steps, within } from "./pass.ts";
+
 export type Supervised = {
   pid(): number | undefined;
   send(msg: unknown): void;

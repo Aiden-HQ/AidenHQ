@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
+import { within } from "../proc/index.ts";
 import { loginPool as storeLogin, lockCatalog, type Store } from "../store/index.ts";
 import type { LoadedModule } from "./registry.ts";
 import { errText } from "../kinds/index.ts";
@@ -106,15 +107,10 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
   // A client from the module's pool by the deadline; one that arrives later goes straight back.
   const client = async (module: string, deadline: number) => {
     const pending = poolOf(module).connect();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<"late">((r) => (timer = setTimeout(() => r("late"), Math.max(0, deadline - Date.now()))));
-    const got = await Promise.race([pending, late]);
-    clearTimeout(timer);
-    if (got === "late") {
+    return within(pending, deadline - Date.now(), () => {
       void pending.then((c) => c.release(), () => undefined);
       throw new Expired();
-    }
-    return got;
+    });
   };
   // `begin` opens the transaction in the same round trip: a statement's setup is one simple-protocol query, not three.
   const run = async (c: pg.PoolClient, module: string, sql: string, params: unknown[], deadline: number, begin = false) => {

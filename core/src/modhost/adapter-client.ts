@@ -8,6 +8,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { ACCOUNT_TOOL, AccountAnswer, argsDigest, AUTH_META, PAIR_CANCEL_TOOL, PAIR_START_TOOL, PAIR_STATUS_TOOL, PAIR_SUBMIT_TOOL, PairStarted, PairStatus, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer, UNPAIR_TOOL, writeDigest } from "@aidenhq/core-sdk/adapter";
 import { z } from "zod";
 import { errText, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
+import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
 import type { Vault } from "./moddb.ts";
@@ -86,15 +87,13 @@ export const mcpCall: AdapterCall = async (c) => {
   if (!args.success) return { sent: false, error: "a tool call's arguments must be an object" };
   const client = new Client({ name: "aidenhq-kernel", version: "1" });
   // Opening the session is bounded by the same deadline; it sends no tool call, so a failure here sent nothing.
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const expired = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("timed out opening the session")), c.timeoutMs)));
-    await Promise.race([client.connect(new StreamableHTTPClientTransport(new URL(c.url), { requestInit: { headers: { authorization: `Bearer ${c.bearer}` } } })), expired]);
+    await within(client.connect(new StreamableHTTPClientTransport(new URL(c.url), { requestInit: { headers: { authorization: `Bearer ${c.bearer}` } } })), c.timeoutMs, () => {
+      throw new Error("timed out opening the session");
+    });
   } catch (err) {
     await client.close().catch(() => undefined);
     return { sent: false, error: `the adapter could not be reached: ${errText(err)}` };
-  } finally {
-    clearTimeout(timer);
   }
   try {
     return { sent: true, result: await client.callTool({ name: c.tool, arguments: args.data, ...(c.meta ? { _meta: c.meta } : {}) }, undefined, { timeout: c.timeoutMs }) };
@@ -194,6 +193,7 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
 
   // The answer was lost, or the adapter is still sending: its ledger settles the outcome. Asking never resends; it asks
   // again only while the ledger says the send is in flight, until the call's deadline. Anything else unproved is `unknown`.
+  // The ledger lives in the adapter's own process and tells no one when a send settles: asking again is the only signal.
   async function settle(w: { connection: string; effectKey: string }, why: string): Promise<Awaited<ReturnType<Executor["execute"]>>> {
     const until = now() + timeoutMs;
     for (let left = timeoutMs; left > 0; left = until - now()) {
