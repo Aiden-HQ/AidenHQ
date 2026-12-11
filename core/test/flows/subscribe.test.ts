@@ -1871,24 +1871,64 @@ test("closing the consumer never starts a module lane's queued pass", () =>
     let handling = false;
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
+    const consumer = startConsumer(h.w.core.store, h.w.core.work, {
+      backstopMs: 60_000,
+      ports: {
+        workspace: h.w.ws,
+        subscribers: { handle: async () => ((handling = true), await gate, []) },
+        callsOf: () => ({ tools: {} }),
+        dbOnly: () => true,
+      },
+    });
     try {
-      const consumer = startConsumer(h.w.core.store, h.w.core.work, {
-        backstopMs: 60_000,
-        ports: {
-          workspace: h.w.ws,
-          subscribers: { handle: async () => ((handling = true), await gate, []) },
-          callsOf: () => ({ tools: {} }),
-          dbOnly: () => true,
-        },
-      });
       // The pass's closing kick finds the lane busy in its handler, so one more lane pass waits behind it.
       await until("the lane to be handling and the pass to kick it again", async () => handling && listed >= 2);
       await new Promise((r) => setImmediate(r));
+    } finally {
       const closed = consumer.close();
       release();
       await closed;
-      expect(lanePasses).toBe(1);
-    } finally {
       spy.mockRestore();
     }
+    expect(lanePasses).toBe(1);
+  }));
+
+// A close stops intake before it waits: the running pass routes more but kicks no lane, and a replay after it is refused.
+test("a closing consumer kicks no lane from its running pass and admits no replay", () =>
+  held(async (h) => {
+    await h.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_core", filter: { connection: "core", resource: "*" } }]));
+    const start = BigInt(String((await h.w.q("select position from events.heads"))[0]?.position ?? 0));
+    for (let i = 0; i < 10; i++) await h.hostReboot(String(i));
+    const routed = start + 5n;
+    await h.w.q("insert into core.subscriptions (workspace_id, owner_kind, position) values ($1, 'router', $2)", [h.w.ws, routed.toString()]);
+    const sub = z.string().parse((await h.w.q("select id from core.subscriptions where module = 'watcher' and handler = 'on_core'"))[0]?.id);
+    const delivered: Delivered[][] = [];
+    let routeStarted = false;
+    let release!: () => void;
+    const blocked = new Promise<void>((r) => (release = r));
+    const consumer = startConsumer(h.w.core.store, h.w.core.work, {
+      backstopMs: 60_000,
+      route: async () => {
+        routeStarted = true;
+        await blocked;
+        // The route catches up to the head while the consumer is closing.
+        await h.w.q("update core.subscriptions set position = (select position from events.heads) where owner_kind = 'router'");
+      },
+      ports: {
+        workspace: h.w.ws,
+        subscribers: { handle: async (_module, _handler, events) => (delivered.push(events), []) },
+        callsOf: () => ({ tools: {} }),
+        dbOnly: () => true,
+      },
+    });
+    try {
+      await until("the lane to deliver the routed half", async () => routeStarted && String((await h.w.q("select position from core.subscriptions where id = $1", [sub]))[0]?.position) === routed.toString());
+    } finally {
+      const closed = consumer.close();
+      release();
+      await closed;
+    }
+    expect(delivered.flat()).toHaveLength(5);
+    expect(await consumer.replay(h.w.ws, sub, start + 1n, h.w.owner)).toMatchObject({ code: "unavailable" });
+    expect(delivered.flat()).toHaveLength(5);
   }));

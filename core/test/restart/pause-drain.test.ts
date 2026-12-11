@@ -47,4 +47,3 @@ test("the SIGTERM drain takes the grace left since /v1/drain began", async () =>
   expect(delays[1]).toBeCloseTo(400, 0);
   expect(delays[2]).toBe(0);
 });
-
