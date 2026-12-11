@@ -1,5 +1,6 @@
 import type { Json, SourceDecl } from "@aidenhq/core-sdk";
-import { compareMappers, portedEvents, tableRows, type Diff, type Output } from "./compare-mappers.ts";
+import { compareMappers, type Diff } from "./compare-mappers.ts";
+import { eventKeys, tableRows, type Output } from "./http-tape-run.ts";
 import type { SourceWorld } from "./source-world.ts";
 
 // A ported run against what the legacy module's ingest wrote on the same synthetic scenario (a committed golden,
@@ -21,6 +22,6 @@ function normalize(decl: SourceDecl, out: Output): Output {
 
 export async function diffLegacy(decl: SourceDecl, w: SourceWorld, legacy: Output): Promise<Diff> {
   const q = w.w.db.owner.pool;
-  const ported: Output = { tables: await tableRows(q, `src_${decl.name}`, decl.tables, w.w.ws), events: await portedEvents(q, w.w.ws, w.connection) };
+  const ported: Output = { tables: await tableRows(q, `src_${decl.name}`, decl.tables, w.w.ws), events: await eventKeys(q, w.w.ws, w.connection) };
   return compareMappers(normalize(decl, legacy), normalize(decl, ported));
 }

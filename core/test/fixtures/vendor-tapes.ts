@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { openTape, withToolTape, type ToolRead } from "./tape.ts";
-import type { Output } from "./compare-mappers.ts";
+import type { Output } from "./http-tape-run.ts";
 import { sourceWorld } from "./source-world.ts";
 
 // A ported source run on its vendor's REAL answers, read through a live connection (scripts/record-source-tape.ts) and

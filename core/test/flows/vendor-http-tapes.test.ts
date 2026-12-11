@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { runPorted } from "../fixtures/ported-run.ts";
+import { runSourceTape } from "../fixtures/http-tape-run.ts";
 import { httpTapes, outputSummary } from "../fixtures/vendor-tapes.ts";
 
 // A source that reads vendor HTTP, replayed through the real module host on its recorded vendor answers, when the private tapes
@@ -9,7 +9,7 @@ const tapes = httpTapes();
 const at = (m: string) => new URL(`../../modules/${m}`, import.meta.url).pathname;
 for (const t of tapes) {
   test(`replays ${t.meta.source}'s recorded vendor tape ${t.meta.now}`, async () => {
-    const r = await runPorted({ dir: at(t.meta.module), requires: t.meta.requires.map(at), source: t.meta.source, account: t.meta.account, tape: { replay: t.tape }, now: new Date(t.meta.now), settings: t.meta.settings, passes: t.meta.passes, gapMs: t.meta.gapMs, timeoutMs: 120_000 });
+    const r = await runSourceTape({ dir: at(t.meta.module), requires: t.meta.requires.map(at), source: t.meta.source, account: t.meta.account, tape: { replay: t.tape }, now: new Date(t.meta.now), settings: t.meta.settings, passes: t.meta.passes, gapMs: t.meta.gapMs, timeoutMs: 120_000 });
     const s = outputSummary(r.output);
     expect(s.events.distinct).toBe(s.events.count);
     expect(r.missed).toEqual([]);
