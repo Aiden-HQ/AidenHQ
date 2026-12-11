@@ -29,7 +29,7 @@ export async function askAndWait(w: W, by: { actor: Actor; authority: Authority;
   const wait = `handoff:${by.effect.key}`;
   const body = { kind: "child.needs", child: t.id, number: t.number, question };
   const notice = { ...askNotice(question, wait), ...(route.subject ? { subject: route.subject } : {}) };
-  const requester = await tellRequester(w, t.id, { key: wait, item: by.effect.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice, by: by.actor, authority: by.authority, noticeDirectOwner: false, ownerCall: route.ownerCall, ...(route.ownerDecision ? { ownerDecision: true } : {}) });
+  const requester = await tellRequester(w, t.id, { question: route }, { key: wait, item: by.effect.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice, by: by.actor, authority: by.authority });
   await waitOn(w, t.id, { kind: "reply", wait, requester });
 }
 const closed = (t: Info) => t.status === "done" || t.status === "cancelled";

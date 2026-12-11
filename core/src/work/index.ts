@@ -1,7 +1,7 @@
 export { BUCKETS, edit, PRIORITIES, markRead, merge, order, plan, seen, skipStep, snooze, tips, type Bucket, type Plan, type Planned, type Priority } from "./board.ts";
 export { serialPass } from "./loop.ts";
 export { annotateClosedTasks, namedTasks } from "./stale-refs.ts";
-export { askNotice, attemptHandler, ONE_RUN, type AskRoute, boxAttempt, itemOwner, type AttemptBody, type AttemptCtx, type Outcome, type ReplyTarget, type Unfinished } from "./attempt.ts";
+export { askNotice, attemptHandler, ONE_RUN, boxAttempt, itemOwner, type AttemptBody, type AttemptCtx, type Outcome, type ReplyTarget, type Unfinished } from "./attempt.ts";
 export { pendingStep, taskStep, type Filer, type PendingState, type Requester, type TaskState, type WaitOn } from "./decide.ts";
 export { agentReview, CATALOG_SECTIONS, connectionGrants, fleetCatalog, fleetCosts, fleetStatus } from "./fleet.ts";
 export { blockedCycles, deliveryTrouble, detectorLists, normalizeError, pingPong, repeatedFailures, spendSpike, type WorklistPorts } from "./fleet-detector.ts";
@@ -20,7 +20,7 @@ export { claimEffect, claimOnce, recordEffect } from "../engine/index.ts";
 export { rebalance } from "./rebalance.ts";
 export { resumeCapped } from "./capped.ts";
 export { checkOwnerCall, fleetWork, needSubject, OWNER_CALL_DOC, OwnerCall, ownerGate, pageSpendLimit, signinPageKey, signinSubjects, spendLimitNotice, subjectOf } from "./owner-call.ts";
-export { questionRoute } from "./requester.ts";
+export { questionRoute, type AskRoute } from "./requester.ts";
 export { FRESH_MS, myChat, ownerWords } from "./owner-words.ts";
 export { CANARY, PROOF_FILER, ProofEvidence, ProofRoute, ProofSpec, proofCause, settleProof, type ProofVerdict } from "./proofs.ts";
 export { Cause, Episode, IncidentRaise, IncidentResolve, incidentPort, openIncidents, raiseIncident, rekeyIncident, resolveIncident, type IncidentPort, type OpenIncident } from "./incidents.ts";

@@ -7,7 +7,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { Recovery } from "./decide.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
-import { requesterOf } from "./requester.ts";
+import type { AskRoute } from "./requester.ts";
 import { annotateClosedTasks } from "./stale-refs.ts";
 import { lockHead, recordNotice } from "../events/index.ts";
 import { spendLimitNotice } from "./owner-call.ts";
@@ -216,7 +216,7 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
     const text = spendLimitNotice(number, await agentName(w, ref.agent));
     const told = module
       ? undefined
-      : await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task was refused", body: { kind: "child.failed", child: ref.task, number, why }, notice: { kind: "alert", text }, by: actor, authority: ref.authority, noticeDirectOwner: true });
+      : await tellRequester(w, ref.task, "failure", { key: `failed:${ref.attempt}`, item, title: "A delegated task was refused", body: { kind: "child.failed", child: ref.task, number, why }, notice: { kind: "alert", text }, by: actor, authority: ref.authority });
     if (told?.kind !== "owner") await recordNotice(w.tx, w.ws, { source: "core", key: `requester:failed:${ref.attempt}`, actor, task: ref.task, notice: { kind: "alert", text } });
   }
   // A5/P4: a parked failure's reply (a chat answers that it stopped), once per failed attempt.
@@ -658,7 +658,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
           if (claim.fresh) {
             const asked = await comment(w, i.task, { body: question, by: actor });
             const body = { kind: "child.needs", child: i.task, number: await numberOf(w, i.task), question };
-            const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { ...askNotice(question, wait), ...(route?.subject ? { subject: route.subject } : {}) }, by: actor, authority: ref.authority, noticeDirectOwner: false, ...(route ? { ownerCall: route.ownerCall, ...(route.ownerDecision ? { ownerDecision: true } : {}) } : {}) });
+            const requester = await tellRequester(w, i.task, { question: route }, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { ...askNotice(question, wait), ...(route?.subject ? { subject: route.subject } : {}) }, by: actor, authority: ref.authority });
             rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
             await recordEffect(w, k.key, asked, rec);
           } else rec = AskRecord.parse(claim.result);
@@ -822,8 +822,6 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
 // The notice an ask sends the owner: its words and the form's question (the Board's form marker never goes out) and, when it is
 // one question with options, those options (a channel offers them as one-tap answers; the numbered list carries them as words).
 // A form of several questions goes as their words, answered on the Board or in the owner's own words.
-/** How an agent's question is routed: whether it is a checked owner call, and what its notice is about. */
-export type AskRoute = { ownerCall: boolean; ownerDecision?: boolean; subject?: string };
 export function askNotice(question: string, wait: string): { kind: "decision"; text: string; dedupe_key: string; questions?: string[] } {
   const form = askForm(question);
   const asked = form.questions.filter((q) => q.question !== form.text);
