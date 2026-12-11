@@ -216,12 +216,12 @@ test("microsoft: a OneDrive history read keeps both window bounds and stamps fil
 }, 30_000);
 
 test("microsoft: Retry-After is read in any header case, as seconds or an HTTP date, and is unset when absent or unreadable", () => {
-  expect(retryAfterMs({ "retry-after": "7" })).toBe(7000);
-  expect(retryAfterMs({ "Retry-After": "7" })).toBe(7000);
-  const date = retryAfterMs({ "RETRY-AFTER": new Date(Date.now() + 20_000).toUTCString() });
-  expect(date).toBeGreaterThan(15_000);
-  expect(date).toBeLessThanOrEqual(20_000);
-  expect(retryAfterMs({ "retry-after": new Date(Date.now() - 60_000).toUTCString() })).toBe(0);
-  expect(retryAfterMs({})).toBeUndefined();
-  expect(retryAfterMs({ "retry-after": "soon" })).toBeUndefined();
+  const at = new Date("2030-06-01T00:00:00Z");
+  expect(retryAfterMs({ "retry-after": "7" }, at)).toBe(7000);
+  expect(retryAfterMs({ "Retry-After": "7" }, at)).toBe(7000);
+  expect(retryAfterMs({ "RETRY-AFTER": "Sat, 01 Jun 2030 00:00:20 GMT" }, at)).toBe(20_000);
+  expect(retryAfterMs({ "retry-after": "Fri, 31 May 2030 23:59:00 GMT" }, at)).toBe(0);
+  expect(retryAfterMs({}, at)).toBeUndefined();
+  expect(retryAfterMs({ "retry-after": "soon" }, at)).toBeUndefined();
+  expect(retryAfterMs({ "retry-after": "2099-01-01" }, at)).toBeUndefined();
 });
