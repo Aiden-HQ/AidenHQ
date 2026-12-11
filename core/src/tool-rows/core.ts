@@ -51,11 +51,7 @@ const NotifyArgs = z.object({
   task: Num.optional(),
   owner: OwnerCall.optional(),
   // As `ask`'s, with each label trimmed: a blank option would be a one-tap answer with no words.
-  // A plain list of labels (the shape this tool took before) is one-tap answers, as `actions` are.
-  questions: z.union([
-    z.array(z.object({ question: z.string().trim().min(1).max(300), options: z.array(z.string().trim().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4),
-    z.array(z.string().trim().min(1).max(200)).min(1).max(5),
-  ]).optional(),
+  questions: z.array(z.object({ question: z.string().trim().min(1).max(300), options: z.array(z.string().trim().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4).optional(),
   detail: z.string().trim().min(1).max(2_000).optional(),
   actions: z.array(z.string().trim().min(1).max(40)).min(1).max(4).optional(),
 });

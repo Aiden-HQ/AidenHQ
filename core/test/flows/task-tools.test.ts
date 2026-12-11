@@ -205,7 +205,7 @@ test("task_handoff: an owner's task goes back to them, the agent's part waits fo
   // The box records its call after the commit that supersedes the run: `run` below counts calls from now.
   await until("the hand-back call is recorded", async () => l.calls(rhea).length >= 1);
   expect(await l.q("select assignee_agent_id, assignee_user_id from core.tasks where id = $1", [given])).toEqual([{ assignee_agent_id: null, assignee_user_id: l.ownerId }]);
-  expect((await l.comments(given)).map((c) => c.body)).toEqual(["Two venues fit; pick one.\n\n**Which venue?**\n- Hilltop (recommended)\n- Lakeside"]);
+  expect((await l.comments(given)).map((c) => c.body)).toEqual(["Two venues fit; pick one.\n\n**1. Which venue?**\n- a) Hilltop (recommended)\n- b) Lakeside"]);
   expect((await l.attempts(given)).map((x) => x.state)).toEqual(["superseded"]);
   // The agent's part of the owner's task stays its own and waits for the owner's reply, which wakes it.
   const part = await run(l, rhea, () => agentTask(l, rhea, { title: "my part", parent: owners, by: { kind: "agent", agent: rhea, attempt: AttemptId.parse("x") }, authority: "owner" }), ["task_handoff", { comment: "Drafted; send it?" }]);
@@ -286,6 +286,22 @@ test("granted tools: task_stale, task_recurring and task_merge work only by gran
 
   const p = await run(l, plain, () => agentTask(l, plain), ["task_stale", {}]);
   expect(p.out[0]).toContain("unknown_tool");
+}, 30_000);
+
+test("task_merge refuses an owner task a coding agent still works under, whatever its module", async () => {
+  const l = (w = await loopWorld());
+  const rhea = await l.agent("rhea");
+  const coder = await l.agent("coder");
+  await grantCore(l, rhea, "task_merge");
+  await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'publish')", [l.ws, coder]);
+  const weekly = await ownerTask(l, "Weekly team update");
+  const dup = await ownerTask(l, "Weekly team update (again)");
+  const part = await agentTask(l, coder, { parent: dup });
+  await l.settled(part);
+  await l.q("update core.tasks set status = 'open' where id = $1", [part]);
+  const r = await run(l, rhea, () => agentTask(l, rhea), ["task_merge", { task: await numberOf(l, dup), into: await numberOf(l, weekly) }]);
+  expect(r.out[0]).toContain("agent_work");
+  expect(await l.q("select status, merged_into from core.tasks where id = $1", [dup])).toEqual([{ status: "open", merged_into: null }]);
 }, 30_000);
 
 test("owner-only tools: a run on outside input cannot snooze, schedule or merge the owner's tasks", async () => {
