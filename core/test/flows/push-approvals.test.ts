@@ -259,27 +259,13 @@ test("a phone removed from the Board, or forgotten after its push service says i
   // A device revoked elsewhere (its account disabled, or revoked on the Board) stops getting pushes too.
   const other = await b.phone("tablet");
   const [dev] = await b.h.q("select device_id from core.push_subscriptions where id = $1", [other.id]);
-  await b.h.core.identity.revokeDevice(b.h.ws, String(dev?.device_id));
+  await b.h.core.store.pool.query("update core.devices set revoked_at = now() where id = $1", [dev?.device_id]);
   expect((await b.h.q("select 1 from core.push_subscriptions where id = $1", [other.id])).length).toBe(0);
   // Enrolling the same phone again gives it a new key and revokes the old one.
   const again = await b.phone("pixel");
   expect(again.id).toBe(kept.id);
   expect((await b.tap(kept.key, dec, "approve")).status).toBe(401);
   expect((await b.tap(again.key, dec, "approve")).status).toBe(200);
-}, 240_000);
-
-test("Phone approvals off: the notification only opens the card, and a tap is refused", async () => {
-  const b = await setup();
-  const mine = await b.phone("pixel");
-  await b.setting("none");
-  const dec = await b.ask();
-  const [p] = (await b.pushed(dec)).requests.map((r) => r.webpush.payload);
-  expect(p?.actions).toBeUndefined();
-  expect(p?.decision).toBeUndefined();
-  expect(p?.body).toContain("wants to send on mail");
-  const tap = await b.tap(mine.key, dec, "approve");
-  expect([tap.status, ((await tap.json()) as { code: string }).code]).toEqual([403, "forbidden"]);
-  expect((await b.h.q("select state from core.decisions where id = $1", [dec.id]))[0]?.state).toBe("pending");
 }, 240_000);
 
 test("a request too long for a notification is announced without buttons", async () => {
@@ -294,15 +280,21 @@ test("a request too long for a notification is announced without buttons", async
   expect(p?.url).toBe(`/#/approvals/${dec.write_id}`);
 }, 240_000);
 
-test("Phone approvals standard: a write that changes a setting stays the Board's", async () => {
+// Each row: the Phone approvals setting, and why the notification carries no buttons and a tap is refused.
+test.each([
+  ["Phone approvals off: the notification only opens the card, and a tap is refused", "none"],
+  ["Phone approvals standard: a write that changes a setting stays the Board's", "standard"],
+])("%s", async (_name, setting) => {
   const b = await setup();
   const mine = await b.phone("pixel");
-  await b.setting("standard");
+  await b.setting(setting);
   const dec = await b.ask();
   const [p] = (await b.pushed(dec)).requests.map((r) => r.webpush.payload);
-  expect([p?.decision, p?.url]).toEqual([undefined, `/#/approvals/${dec.write_id}`]);
+  expect([p?.actions, p?.decision, p?.url]).toEqual([undefined, undefined, `/#/approvals/${dec.write_id}`]);
+  expect(p?.body).toContain("wants to send on mail");
   const tap = await b.tap(mine.key, dec, "approve");
   expect([tap.status, ((await tap.json()) as { code: string }).code]).toEqual([403, "forbidden"]);
+  expect((await b.h.q("select state from core.decisions where id = $1", [dec.id]))[0]?.state).toBe("pending");
 }, 240_000);
 
 test("quoting a notification stands for its text: a request shown whole is decided, a Board-only one is not, and the digest still binds", async () => {

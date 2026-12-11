@@ -3,146 +3,19 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { z } from "zod";
-import type { AppStatus } from "../../launcher/protocol.ts";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
-import { HELD_APPS_MAX_AGE_MS } from "../../src/kinds/index.ts";
-import { appImages, appsPart, BuildFailed, retireApps, type AppImages } from "../../src/apps/index.ts";
+import { BuildFailed, appImages, retireApps } from "../../src/apps/index.ts";
 import type { GitCache } from "../../src/sandbox/index.ts";
 import { replaceAsk } from "../../modules/apps-platform/src/main.ts";
 import type { ReviewHook } from "../../src/writes/index.ts";
-import { fixtures, hostWorld } from "../modhost-world.ts";
-import { eventsBase, sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
-import { appsOfficial, appsPort } from "../apps-world.ts";
+import { appsRunWorlds, WATCH_MS, branch, makeRunWorld, digest, healthTicks, mod, pushed, raised, runImages, waitedDeploys, work, workPass } from "../apps-world.ts";
 
 // Phase 3b Task 9, the run path: the real apps-platform module deploys, restarts and rolls back a local module's app on
-// the deploy port, with its spec assembled by the kernel from the app's declaration and the vault.
+// the deploy port, with its spec assembled by the kernel from the app's declaration and the vault; an app deploys itself when
+// its branch moves, and the reconcile pass and the post-deploy watch ride the health tick (apps-health: the outages it judges).
 
-const RUN = join(fixtures, "apps-run");
-// The deploys a watch on a build has filed (`waited`), once `n` of them have ended: each is filed in the background, whatever the engine holds.
-const waitedDeploys = (a: { q: (sql: string, params?: unknown[]) => Promise<{ state: unknown }[]> }, n: number, since: Date) =>
-  until(`${n} deploys filed by a build watch have ended`, async () => {
-    const rows = await a.q("select state from core.writes where connection = 'apps' and tool = 'app_deploy' and args->>'waited' = 'true' and created_at > $1", [since]);
-    return rows.length >= n && rows.every((r) => r.state !== "intent" && r.state !== "sending") ? true : undefined;
-  }, 30_000);
-// Writes filed in the background (a build watch's deploy, the pass's) that have not ended yet.
-const filing = (a: { backgroundFilings(): Promise<void> }) => a.backgroundFilings();
-// The build watch's poll in these worlds.
-const WATCH_MS = 100;
-const digest = (n: number) => `example.test/dash@sha256:${String(n).repeat(64).slice(0, 64)}`;
-
-
-// The fakes' branch head: a push moves it (as the code host's branch moves before it announces the move).
-const branch = { head: "a".repeat(40) };
-
-type RunOpts = { launcher?: boolean; images?: AppImages; review?: ReviewHook };
-// What the tests of a world hand it, read by the fakes it was built with (its first boot is the only one).
-type Use = { images: AppImages; review: ReviewHook | undefined };
-
-// The default build: each image the next digest, at the branch's head.
-function defaultImages(): AppImages {
-  let built = 0;
-  return {
-    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
-    async image(_app, sha) {
-      built++;
-      return { image: digest(built), sha: sha ?? branch.head };
-    },
-  };
-}
-
-async function makeWorld(o: { launcher?: boolean; thirdParty?: string[] }) {
-  branch.head = "a".repeat(40);
-  const use: Use = { images: defaultImages(), review: undefined };
-  const official = appsOfficial();
-  const dataDir = mkdtempSync(join(tmpdir(), "ahq-apps-data-"));
-  const fake = appsPort();
-  // The world's one AppImages port, which answers as the images the running test chose.
-  const images: AppImages = {
-    state: (...a) => use.images.state(...a),
-    keep: (...a) => use.images.keep(...a),
-    commit: (...a) => use.images.commit(...a),
-    image: (...a) => use.images.image(...a),
-    get change() {
-      return use.images.change?.bind(use.images);
-    },
-    get noAutoRollback() {
-      return use.images.noAutoRollback?.bind(use.images);
-    },
-  } as AppImages;
-  // With none chosen, the reviewer answers as the kernel's own default does when none is wired in.
-  const review: ReviewHook = (...a) => (use.review ?? (async () => ({ decision: "escalate" as const, reason: "no reviewer is wired in this build" })))(...a);
-  // The writes the kernel files for the platform in the background, until they end.
-  const filings = new Set<Promise<unknown>>();
-  const onFiling = (p: Promise<unknown>) => {
-    const ended = p.then(() => undefined, () => undefined).finally(() => filings.delete(ended));
-    filings.add(ended);
-  };
-  const w = await hostWorld({ review, livenessMs: 30_000, dirs: { official, local: join(RUN, "local"), ...(o.thirdParty ? { thirdParty: o.thirdParty } : {}) }, ...(o.launcher === false ? {} : { parts: { apps: appsPart }, apps: { port: fake.port, images, dataDir, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS, onFiling } }) });
-  const refused = [...w.host.registry.refused.entries()];
-  if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
-  w.vault.put("apps/dash/DASH_SALT", "salt-value");
-  // The scheduler's own minute tick would land at a wall-clock minute inside a test and re-arm what it waits on: `tick()` is the only tick here.
-  await w.db.owner.pool.query("update core.module_ticks set next_at = now() + interval '1 day'");
-  let n = 0;
-  // The app builder's own write, through its grants, the write record and the executor, as any module write.
-  const write = async (tool: string, args: Record<string, unknown>, as = { module: "apps-platform", agent: "app-maintainer" }) => {
-    const r = await w.core.writes.moduleWrite(w.ws, { ...as, authority: "external", key: `t${n++}`, connection: "apps", tool, args });
-    // A refusal the module documents as changing nothing is a failed write, in the module's words.
-    if (r.kind === "failed") return { ok: false, error: r.error };
-    if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
-    return r.result;
-  };
-  const read = async (tool: string, args: Record<string, unknown>, as = { module: "apps-platform", agent: "app-maintainer" }) => {
-    const r = await w.host.readAs(as, { connection: "apps", tool, args }, "external");
-    if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
-    return r.result;
-  };
-  // The platform's minute tick, as the scheduler delivers it: the effects it files.
-  const tick = async () => {
-    const r = await w.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: `tick-${n++}`, kind: "apps-platform.tick", body: { name: "previews" } }] }, 30_000);
-    if (!("ok" in r)) throw new Error(`tick: ${JSON.stringify(r)}`);
-    return r.value as { kind: string; connection: string; tool: string; args: Record<string, unknown> }[];
-  };
-  // Each test starts from the setup's state: its own images and review, the launcher as it began, and no run left waiting from an earlier test.
-  const autonomy0 = JSON.stringify(w.core.view.get(w.ws, "autonomy"));
-  const reset = async () => {
-    branch.head = "a".repeat(40);
-    use.images = defaultImages();
-    use.review = undefined;
-    fake.reset();
-    rmSync(join(dataDir, "held-apps.json"), { force: true });
-    w.bodies.clear();
-    await w.db.owner.pool.query("update core.modules set enabled = true where workspace_id = $1 and name in ('dash', 'pad')", [w.ws]);
-    w.vault.put("apps/dash/DASH_SALT", "salt-value");
-    await w.db.owner.pool.query("delete from core.settings where workspace_id = $1 and key = 'autonomy'", [w.ws]);
-    await w.db.owner.pool.query("select pg_notify('core_settings', $1)", [w.ws]);
-    await until("the autonomy setting is back to its default", async () => JSON.stringify(w.core.view.get(w.ws, "autonomy")) === autonomy0);
-  };
-  const events = (kind: string) => w.q("select * from events.log where kind = $1 and position > $2 order by position", [kind, eventsBase(self)]);
-  const backgroundFilings = async () => {
-    while (filings.size) await Promise.all([...filings]);
-  };
-  const self = { ...w, fake, dataDir, write, read, tick, events, reset, use, backgroundFilings };
-  return self;
-}
-// No run left waiting from an earlier test.
-const settle = async (w: Awaited<ReturnType<typeof makeWorld>>) => {
-  await filing(w);
-  const open = await w.q("select task_id, task_name, state from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')");
-  for (const r of open) await w.core.store.tx((tx) => w.core.engine.cancel(tx, String(r.task_id)));
-};
-const worlds = {
-  plain: sharedWorld(() => makeWorld({}), (w) => w.reset(), { settle }),
-  bare: sharedWorld(() => makeWorld({ launcher: false }), (w) => w.reset(), { single: true, settle }),
-};
-async function runWorld(o: RunOpts = {}) {
-  const w = await (o.launcher === false ? worlds.bare : worlds.plain)();
-  if (o.images) w.use.images = o.images;
-  if (o.review) w.use.review = o.review;
-  return w;
-}
+const runWorld = appsRunWorlds();
 
 test("an app declared by a local module deploys with the spec the kernel assembles", async () => {
   const a = await runWorld();
@@ -193,15 +66,10 @@ test("a deploy whose image is still building deploys by itself once built, a new
   const SHA = "c".repeat(40), LOCAL = `sha256:${"d".repeat(64)}`;
   let phase: "building" | "ready" | "failed" = "building";
   const kept: string[][] = [];
-  const images: AppImages = {
-    async image(_app, sha, o) {
-      if (phase === "failed" && o?.retry === false) throw new BuildFailed("app dash's image didn't build: npm ci failed");
-      return phase === "ready" ? { image: LOCAL, sha: sha ?? SHA } : { building: true, sha: sha ?? SHA };
-    },
-    commit: async (_app, sha) => sha ?? SHA,
-    state: async () => ({ state: phase }),
-    keep: async (_name, keep) => void kept.push(keep),
-  };
+  const images = runImages(async (_app, sha, o) => {
+    if (phase === "failed" && o?.retry === false) throw new BuildFailed("app dash's image didn't build: npm ci failed");
+    return phase === "ready" ? { image: LOCAL, sha: sha ?? SHA } : { building: true, sha: sha ?? SHA };
+  }, { commit: async (_app, sha) => sha ?? SHA, state: async () => ({ state: phase }), keep: async (_name, keep) => void kept.push(keep) });
   const a = await runWorld({ images });
   expect(await a.write("app_deploy", { name: "dash", grace_sec: 30 })).toMatchObject({ ok: true, app: "dash", building: true, sha: SHA });
   expect(a.fake.starts).toHaveLength(0);
@@ -236,12 +104,7 @@ test("a deploy whose image is still building deploys by itself once built, a new
 test("a built deploy that finds the app busy waits for the next tick, then deploys", async () => {
   let phase: "building" | "ready" = "building";
   const LOCAL = `sha256:${"e".repeat(64)}`;
-  const images: AppImages = {
-    image: async (_app, sha) => (phase === "ready" ? { image: LOCAL, sha: sha ?? "c".repeat(40) } : { building: true, sha: sha ?? "c".repeat(40) }),
-    commit: async (_app, sha) => sha ?? "c".repeat(40),
-    state: async () => ({ state: phase }),
-    keep: async () => undefined,
-  };
+  const images = runImages(async (_app, sha) => (phase === "ready" ? { image: LOCAL, sha: sha ?? "c".repeat(40) } : { building: true, sha: sha ?? "c".repeat(40) }), { commit: async (_app, sha) => sha ?? "c".repeat(40), state: async () => ({ state: phase }) });
   const a = await runWorld({ images });
   const since = new Date();
   expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ building: true });
@@ -251,6 +114,7 @@ test("a built deploy that finds the app busy waits for the next tick, then deplo
   await until("the busy deploy re-armed for the tick", async () => ((await a.db.owner.pool.query('select tries from "mod_apps_platform".pending_deploys')).rows[0]?.tries === 2 ? true : undefined), 30_000);
   // Not filed again until a tick: no loop while the app stays busy (a loop would file again within a few watch periods).
   await waitedDeploys(a, 1, since);
+  // sleep: the absence of a re-filing cannot be waited for; a loop would file again within a few watch periods
   await Bun.sleep(5 * WATCH_MS);
   expect((await a.db.owner.pool.query('select tries from "mod_apps_platform".pending_deploys')).rows).toEqual([{ tries: 2 }]);
   await a.db.owner.pool.query("delete from \"mod_apps_platform\".ops where app = 'dash'");
@@ -261,12 +125,7 @@ test("a built deploy that finds the app busy waits for the next tick, then deplo
 
 test("a pinned deploy a restart cut off before its hand-off is handed by the tick and deploys once built, never held for the owner a second time", async () => {
   const LOCAL = `sha256:${"f".repeat(64)}`;
-  const images: AppImages = {
-    image: async (_app, sha) => ({ image: LOCAL, sha: sha ?? "d".repeat(40) }),
-    commit: async (_app, sha) => sha ?? "d".repeat(40),
-    state: async () => ({ state: "ready" }),
-    keep: async () => undefined,
-  };
+  const images = runImages(async (_app, sha) => ({ image: LOCAL, sha: sha ?? "d".repeat(40) }), { commit: async (_app, sha) => sha ?? "d".repeat(40), state: async () => ({ state: "ready" }) });
   const a = await runWorld({ images });
   // Autonomy off: the ask itself went through it; its continuation is not held again.
   await a.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'autonomy', $2) on conflict (workspace_id, key) do update set value = excluded.value", [a.ws, JSON.stringify("off")]);
@@ -278,7 +137,7 @@ test("a pinned deploy a restart cut off before its hand-off is handed by the tic
 }, 60_000);
 
 test("an agent that may not act on an app never touches its waiting deploy", async () => {
-  const images: AppImages = { image: async (_app, sha) => ({ building: true, sha: sha ?? "c".repeat(40) }), commit: async (_app, sha) => sha ?? "c".repeat(40), state: async () => ({ state: "building" }), keep: async () => undefined };
+  const images = runImages(async (_app, sha) => ({ building: true, sha: sha ?? "c".repeat(40) }), { commit: async (_app, sha) => sha ?? "c".repeat(40), state: async () => ({ state: "building" }) });
   const a = await runWorld({ images });
   expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ building: true });
   const asked = (await a.db.owner.pool.query('select req from "mod_apps_platform".pending_deploys')).rows;
@@ -291,13 +150,10 @@ test("an agent that may not act on an app never touches its waiting deploy", asy
 test("a deploy that never answers healthy restores the generation it replaced, and rollback runs the image before, each with the compose settings it was built with", async () => {
   // Each build's compose file says what its container runs (its environment beside the platform's own values, its command).
   let built = 0;
-  const images: AppImages = {
-    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
-    async image(_app, sha) {
-      built++;
-      return { image: digest(built), sha: sha ?? branch.head, run: { env: { BUILD: String(built) }, command: ["serve", String(built)] } };
-    },
-  };
+  const images = runImages(async (_app, sha) => {
+    built++;
+    return { image: digest(built), sha: sha ?? branch.head, run: { env: { BUILD: String(built) }, command: ["serve", String(built)] } };
+  });
   const a = await runWorld({ images });
   await a.write("app_deploy", { name: "dash" });
   await a.write("app_deploy", { name: "dash" });
@@ -331,17 +187,13 @@ test("a multi-service app starts every service with its image and settings, is p
   let built = 0;
   const local = (c: string, n: number) => `sha256:${c.repeat(63)}${n}`;
   const kept: string[][] = [];
-  const images: AppImages = {
-    state: async () => ({ state: "missing" as const }), commit: async (_app, sha) => sha ?? branch.head,
-    keep: async (_name, keep) => void kept.push(keep),
-    async image(_app, sha) {
-      built++;
-      return {
-        image: local("a", built), sha: sha ?? branch.head,
-        run: { env: { BUILD: String(built) }, port: 3000, service: "web", services: [{ name: "app", image: local("b", built), env: { ROLE: "health" }, command: ["health", String(built)] }, { name: "cache", image: `redis@sha256:${"c".repeat(64)}`, env: {}, restart: "on-failure", volumes: [{ name: "cache", target: "/data" }] }] },
-      };
-    },
-  };
+  const images = runImages(async (_app, sha) => {
+    built++;
+    return {
+      image: local("a", built), sha: sha ?? branch.head,
+      run: { env: { BUILD: String(built) }, port: 3000, service: "web", services: [{ name: "app", image: local("b", built), env: { ROLE: "health" }, command: ["health", String(built)] }, { name: "cache", image: `redis@sha256:${"c".repeat(64)}`, env: {}, restart: "on-failure", volumes: [{ name: "cache", target: "/data" }] }] },
+    };
+  }, { keep: async (_name, keep) => void kept.push(keep) });
   const a = await runWorld({ images });
   await a.write("app_deploy", { name: "dash" });
   const [first] = a.fake.starts;
@@ -416,7 +268,7 @@ test("a missing secret or a disabled app starts nothing, a switched-off app stop
   await a.db.owner.pool.query("update core.modules set enabled = false where workspace_id = $1 and name = 'dash'", [a.ws]);
   await retireApps({ ws: a.ws, store: a.db.owner, port: a.fake.port });
   // Generation 1 was the refused start above (it never ran, so nothing stopped it).
-  expect(a.fake.stops).toEqual([["dash", 2]]);
+  expect(a.fake.stops).toEqual([{ name: "dash", gen: 2, remove: false }]);
   expect(await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: null }]);
   // apps_host is product-only.
   const r = parseManifest({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "m", title: "M", description: "A module.", apps_host: true }, "local");
@@ -491,141 +343,14 @@ test("the owner's own page lists, reads and deploys every app, never as an agent
   expect(await a.write("app_restart", { name: "pad" }, { module: "dash", agent: "dash-bot" })).toMatchObject({ ok: false, detail: expect.stringContaining("only app pad's owner (pad-bot)") });
 }, 60_000);
 
-// The periodic health tick (apps-platform `health`): an outage of a running app opens one incident, a healthy look closes it, and a
-// look that could not be made (the launcher or Docker is down) is the platform's fault, never an unhealthy app.
-test("the health tick opens one incident per outage, closes it when the app answers again, and treats a failed look as the platform's fault", async () => {
-  const a = await runWorld();
-  await a.write("app_deploy", { name: "dash" });
-  // The tick's subscriber answers the calls it owes; the kernel runs each as the module's own write, as here.
-  const tick = async () => {
-    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(++n), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
-    if (!("ok" in r)) throw new Error(JSON.stringify(r));
-    const all = z.array(z.object({ kind: z.literal("call"), tool: z.string(), args: z.record(z.string(), z.unknown()) })).parse(r.value);
-    for (const c of all) await a.write(c.tool, c.args);
-    const owed = all.filter(work);
-    expect(owed.every((c) => typeof c.args.gen === "number")).toBe(true);
-    return owed;
-  };
-  let n = 0;
-  const incidents = async () => (await a.db.owner.pool.query('select kind, closed_at is not null as closed from "mod_apps_platform".incidents order by id')).rows;
-  const ago = (minutes: number) => a.db.owner.pool.query(`update "mod_apps_platform".deploys set at = now() - interval '${minutes} minutes'`);
-  const status = () => a.fake.now.get("dash") ?? (() => { throw new Error("dash is not running"); })();
-  const set = (change: Partial<AppStatus>) => a.fake.now.set("dash", { ...status(), ...change });
-  // Inside its grace the app is not judged.
-  set({ healthy: false });
-  await tick();
-  expect(await incidents()).toEqual([]);
-  await ago(10);
-  set({ healthy: true });
-  await tick();
-  expect(await incidents()).toEqual([]);
-  // Running but not answering: one incident, and a second look joins it instead of opening another.
-  set({ healthy: false });
-  await tick();
-  await tick();
-  expect(await incidents()).toEqual([{ kind: "unhealthy", closed: false }]);
-  expect(await a.events("app.incident")).toHaveLength(1);
-  // The event reaches the consumer and starts the app builder's incident routine (not just an appended event).
-  const routineTask = await until("the app-incident routine to start a task", async () => (await a.q("select t.id from core.tasks t join core.agents g on g.id = t.assignee_agent_id where g.key = 'app-maintainer' and t.title ilike '%incident%'"))[0]);
-  expect(routineTask).toBeDefined();
-  // The container went down meanwhile: still the same incident.
-  set({ state: "exited", exitCode: 1 });
-  await tick();
-  expect(await a.events("app.incident")).toHaveLength(1);
-  // A look that could not be made opens nothing and closes nothing.
-  a.fake.down.on = true;
-  await tick();
-  expect(await incidents()).toEqual([{ kind: "unhealthy", closed: false }]);
-  a.fake.down.on = false;
-  // It answers again: the incident closes; a later outage is a new one.
-  set({ state: "running", healthy: true, exitCode: null });
-  await tick();
-  expect(await incidents()).toEqual([{ kind: "unhealthy", closed: true }]);
-  set({ state: "exited", healthy: false });
-  await tick();
-  expect(await incidents()).toEqual([{ kind: "unhealthy", closed: true }, { kind: "exited", closed: false }]);
-  expect(await a.events("app.incident")).toHaveLength(2);
-  // A healthy deploy is the fix: it closes whatever incident is open.
-  set({ state: "running", healthy: true });
-  await a.write("app_deploy", { name: "dash" });
-  expect((await incidents()).map((i) => i.closed)).toEqual([true, true]);
-  // A container that is gone altogether is an outage too (the launcher answered: nothing runs).
-  await ago(10);
-  a.fake.now.delete("dash");
-  await tick();
-  expect((await incidents()).at(-1)).toEqual({ kind: "exited", closed: false });
-  expect(await a.events("app.incident")).toHaveLength(3);
-}, 60_000);
-
-// The reconcile pass and the post-deploy watch ride the health tick: the look's calls are filed as the module's own writes, as
-// here; the pass's deploys, rollbacks and raises the kernel files itself in the background (`apps.file`), awaited here.
-async function healthTicks(a: Awaited<ReturnType<typeof runWorld>>) {
-  let n = 1000;
-  const seen = new Set<string>();
-  // Only the pass files these: a deploy carrying a token, a rollback, a raise of a build that never ran.
-  const filings = () =>
-    a.q(
-      `select id, tool, args, state from core.writes where workspace_id = $1 and connection = 'apps'
-         and (args ? 'auto' or tool = 'app_rollback' or (tool = 'app_incident' and args->>'kind' = 'build_failed')) order by created_at`,
-      [a.ws],
-    );
-  return async () => {
-    for (const w of await filings()) seen.add(String(w.id));
-    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(++n), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
-    if (!("ok" in r)) throw new Error(JSON.stringify(r));
-    const calls = z.array(z.object({ kind: z.string(), tool: z.string().optional(), args: z.record(z.string(), z.unknown()).optional() }).loose()).parse(r.value).filter((c) => c.kind === "call");
-    for (const c of calls) await a.write(c.tool ?? "", c.args ?? {});
-    // The background filings: each is started before the module's call returns, so waiting for the ones under way is all there is.
-    await a.backgroundFilings();
-    const rows = (await filings()).filter((w) => !seen.has(String(w.id)));
-    for (const w of rows) seen.add(String(w.id));
-    // The pass's ask token is its own secret: shown here only as present.
-    // A look's note that the Apps page should read again is not the pass's work.
-    const work = calls.filter((c) => c.args?.kind !== "changed");
-    return [...work.map((c) => ({ tool: c.tool, args: c.args })), ...rows.map((w) => ({ tool: String(w.tool), args: w.args as Record<string, unknown> }))].map((c) =>
-      c.tool === "app_deploy" && typeof c.args?.auto === "string" ? { ...c, args: { ...c.args, auto: "token" } } : c,
-    );
-  };
-}
-// A handler's returned `apps-platform.due` is the ask for the work pass: it reaches `on_previews`, which reconciles and files the deploys.
-const workPass = async (a: Awaited<ReturnType<typeof runWorld>>, r: { ok?: unknown; value?: unknown }): Promise<unknown[]> => {
-  const emits = (Array.isArray(r.value) ? r.value : []).filter((e): e is { position: string; kind: string } => typeof e === "object" && e !== null && (e as { kind?: unknown }).kind === "emit");
-  for (const e of emits) await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: `due-${e.position}-${Math.random()}`, kind: "apps-platform.due", body: null }] }, 30_000);
-  return emits;
-};
-// A push records the ask and wakes the work pass one event later: that pass files the deploys owed (no wait for the minute's tick).
-const pushed = async (a: Awaited<ReturnType<typeof runWorld>>, position: number, sha: string, ref = "refs/heads/main") => {
-  if (ref === "refs/heads/main") branch.head = sha;
-  const ids = async () => (await a.q("select id from core.writes where workspace_id = $1 and connection = 'apps' and args ? 'auto'", [a.ws])).map((w) => String(w.id));
-  const before = new Set(await ids());
-  const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_github", { events: [{ position: String(position), kind: "push", body: { resource: "Example-Org/Dash", data: { ref, before: "0".repeat(40), after: sha } } }] }, 30_000);
-  if (!("ok" in r)) throw new Error(`push: ${JSON.stringify(r)}`);
-  await workPass(a, r);
-  await a.backgroundFilings();
-  return (await ids()).filter((id) => !before.has(id)).map(() => ({ tool: "app_deploy", args: { name: "dash", auto: "token" } }));
-};
-// The kernel incidents the platform raised (lane H's marked tasks), oldest first.
-const raised = (a: Awaited<ReturnType<typeof runWorld>>) =>
-  a.q(
-    `select t.title, t.status, t.body from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
-     where t.workspace_id = $1 and m.marker like 'incident:apps-platform|%' order by t.number`,
-    [a.ws],
-  ).then((rs) => rs.map((r) => ({ title: String(r.title), status: String(r.status), body: String(r.body) })));
-// A look's own note that the Apps page should read again (`app_incident` kind changed) is not what a test of the pass counts.
-const work = (c: { args?: Record<string, unknown> }) => c.args?.kind !== "changed";
-const mod = (a: Awaited<ReturnType<typeof runWorld>>, sql: string, params: unknown[] = []) => a.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps_platform"'), params).then((r) => r.rows);
-
 test("an app deploys itself once declared and whenever its branch moves; a commit that never gets running is tried three times, then raised once and left until a new commit", async () => {
   const failing = new Set<string>();
   let built = 0;
-  const images: AppImages = {
-    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
-    async image(_app, sha) {
-      if (sha && failing.has(sha)) throw new BuildFailed(`the build of ${sha.slice(0, 12)} failed`);
-      built++;
-      return { image: digest(built), sha: sha ?? branch.head };
-    },
-  };
+  const images = runImages(async (_app, sha) => {
+    if (sha && failing.has(sha)) throw new BuildFailed(`the build of ${sha.slice(0, 12)} failed`);
+    built++;
+    return { image: digest(built), sha: sha ?? branch.head };
+  });
   const a = await runWorld({ images });
   const tick = await healthTicks(a);
   // A stateful app gets no first deploy, even with auto_deploy on (legacy): dash waits. Made stateless, its first deploy is filed once.
@@ -680,14 +405,11 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
 test("a first deploy that failed three times starts over when the branch moves, whatever the app's auto_deploy", async () => {
   const failing = new Set<string>(["a".repeat(40)]);
   let built = 0;
-  const images: AppImages = {
-    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
-    async image(_app, sha) {
-      if (sha && failing.has(sha)) throw new BuildFailed(`the build of ${sha.slice(0, 12)} failed`);
-      built++;
-      return { image: digest(built), sha: sha ?? branch.head };
-    },
-  };
+  const images = runImages(async (_app, sha) => {
+    if (sha && failing.has(sha)) throw new BuildFailed(`the build of ${sha.slice(0, 12)} failed`);
+    built++;
+    return { image: digest(built), sha: sha ?? branch.head };
+  });
   const a = await runWorld({ images });
   const tick = await healthTicks(a);
   await a.q(`update core.apps set decl = decl || '{"stateful": false}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
@@ -767,14 +489,10 @@ test("a first deploy that has not landed after half an hour raises one kernel in
 test("a healthy auto-deploy that fails three looks over five minutes is rolled back, marked, and raised; a stateful app or a No-Auto-Rollback commit is only raised", async () => {
   const optOut = new Set<string>();
   let built = 0;
-  const images: AppImages = {
-    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
-    noAutoRollback: async (_app, sha) => optOut.has(sha),
-    async image(_app, sha) {
-      built++;
-      return { image: digest(built), sha: sha ?? branch.head };
-    },
-  };
+  const images = runImages(async (_app, sha) => {
+    built++;
+    return { image: digest(built), sha: sha ?? branch.head };
+  }, { noAutoRollback: async (_app, sha) => optOut.has(sha) });
   const a = await runWorld({ images });
   const tick = await healthTicks(a);
   await a.q(`update core.apps set decl = decl || '{"stateful": false}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
@@ -817,221 +535,11 @@ test("a healthy auto-deploy that fails three looks over five minutes is rolled b
   }
 }, 120_000);
 
-test("an incident open half an hour, or an app's third in a day, and an app near its memory limit each raise one kernel incident, closed by the recovery a look sees", async () => {
-  const a = await runWorld();
-  await a.write("app_deploy", { name: "dash" });
-  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
-  let n = 100;
-  const tick = async () => {
-    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(++n), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
-    if (!("ok" in r)) throw new Error(JSON.stringify(r));
-    const owed = z.array(z.object({ kind: z.string(), tool: z.string().optional(), args: z.record(z.string(), z.unknown()).optional() }).loose()).parse(r.value);
-    for (const c of owed) if (c.kind === "call" && c.tool && c.args) await a.write(c.tool, c.args);
-  };
-  // App status shows the app's CPU and memory now.
-  a.fake.used.set("dash", { cpu_pct: 3.5, mem_bytes: 100, mem_limit_bytes: 1000 });
-  expect(await a.read("app_status", { name: "dash" })).toMatchObject({ status: { stats: { cpu_pct: 3.5, mem_bytes: 100 } } });
-  // An incident just opened is the app builder's alone.
-  const dash = a.fake.now.get("dash");
-  if (!dash) throw new Error("dash is not running");
-  a.fake.now.set("dash", { ...dash, healthy: false });
-  await tick();
-  expect(await raised(a)).toEqual([]);
-  // Open half an hour: one kernel incident, once.
-  await a.db.owner.pool.query("update \"mod_apps_platform\".incidents set opened_at = now() - interval '31 minutes'");
-  await tick();
-  await tick();
-  expect(await raised(a)).toEqual([{ title: "App incident: dash (unhealthy)", status: "open", body: expect.stringContaining("open 31 minutes") }]);
-  // Healthy again: the app's incident closes, and with it the kernel's.
-  a.fake.now.set("dash", { ...dash, healthy: true });
-  await tick();
-  await tick();
-  expect((await raised(a)).map((t) => t.status)).toEqual(["done"]);
-  // A third incident in a day is escalated on the look after it opens, as a new one.
-  a.fake.now.set("dash", { ...dash, healthy: false });
-  await tick();
-  a.fake.now.set("dash", { ...dash, healthy: true });
-  await tick();
-  a.fake.now.set("dash", { ...dash, healthy: false });
-  await tick();
-  await tick();
-  expect((await raised(a)).map((t) => [t.title, t.status])).toEqual([["App incident: dash (unhealthy)", "done"], ["App incident: dash (unhealthy)", "open"]]);
-  // Over 90% of its memory limit: one incident while it stays over.
-  a.fake.used.set("dash", { cpu_pct: 1, mem_bytes: 950, mem_limit_bytes: 1000 });
-  await tick();
-  await tick();
-  expect((await raised(a)).map((t) => t.title).slice(2)).toEqual(["App resources: dash is using 95% of its memory limit"]);
-}, 60_000);
-
-test("an outage seen before a redeploy, or one whose event was never published, is handled as the app now stands", async () => {
-  const a = await runWorld();
-  await a.write("app_deploy", { name: "dash" });
-  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
-  const incidents = async () => (await a.db.owner.pool.query('select kind, published, closed_at is not null as closed from "mod_apps_platform".incidents order by id')).rows;
-  // The write the tick queued for generation 1 runs after the app was redeployed (generation 2): that look is stale, nothing opens.
-  await a.write("app_deploy", { name: "dash" });
-  expect(await a.write("app_incident", { app: "dash", kind: "unhealthy", detail: "health check failing", gen: 1 })).toEqual({ opened: false });
-  expect(await incidents()).toEqual([]);
-  // A deploy claim that is fresh keeps the app out of the look; one that is long stale does not.
-  await a.db.owner.pool.query("insert into \"mod_apps_platform\".ops (app, since) values ('dash', now())");
-  expect(await a.write("app_incident", { app: "dash", kind: "unhealthy", detail: "x", gen: 2 })).toEqual({ opened: false });
-  await a.db.owner.pool.query("update \"mod_apps_platform\".ops set since = now() - interval '1 hour'");
-  expect(await a.write("app_incident", { app: "dash", kind: "unhealthy", detail: "health check failing", gen: 2 })).toEqual({ opened: true });
-  expect(await incidents()).toEqual([{ kind: "unhealthy", published: true, closed: false }]);
-  // An incident row whose event was never appended is published by the next look, once, under the same event id.
-  await a.db.owner.pool.query("update \"mod_apps_platform\".incidents set published = false");
-  expect(await a.write("app_incident", { app: "dash", kind: "unhealthy", detail: "again", gen: 2 })).toEqual({ opened: false });
-  expect(await a.events("app.incident")).toHaveLength(1);
-  expect(await incidents()).toEqual([{ kind: "unhealthy", published: true, closed: false }]);
-  // A restart that proves healthy ends a failed deploy's incident, so the next outage wakes the maintainer again.
-  await a.db.owner.pool.query("update \"mod_apps_platform\".incidents set kind = 'deploy_failed'");
-  await a.write("app_restart", { name: "dash" });
-  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
-  const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "90", kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
-  expect("ok" in r && Array.isArray(r.value) && r.value.filter(work)).toEqual([]);
-  expect((await incidents()).map((i) => i.closed)).toEqual([true]);
-}, 60_000);
-
-test("a platform fault with no incident open opens none: every app reads unknown", async () => {
-  const a = await runWorld();
-  await a.write("app_deploy", { name: "dash" });
-  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
-  a.fake.down.on = true;
-  for (let i = 1; i <= 2; i++) {
-    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(i), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
-    expect("ok" in r && Array.isArray(r.value) && r.value.filter(work)).toEqual([]);
-  }
-  expect((await a.db.owner.pool.query('select 1 from "mod_apps_platform".incidents')).rowCount).toBe(0);
-  expect(await a.events("app.incident")).toHaveLength(0);
-}, 60_000);
-
-test("a health tick delivered again answers with the calls it first owed, not a list shrunk by what already ran", async () => {
-  const a = await runWorld();
-  await a.write("app_deploy", { name: "dash" });
-  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
-  const dash = a.fake.now.get("dash");
-  if (!dash) throw new Error("dash is not running");
-  a.fake.now.set("dash", { ...dash, healthy: false });
-  const raw = () => a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "7", kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
-  const first = await raw();
-  if (!("ok" in first)) throw new Error(JSON.stringify(first));
-  const owed = z.array(z.object({ tool: z.string(), args: z.record(z.string(), z.unknown()) })).parse(first.value);
-  expect(owed.filter(work)).toHaveLength(1);
-  for (const c of owed) await a.write(c.tool, c.args);
-  // Its incident is open and published now, which would leave a fresh look with nothing to say.
-  const second = await raw();
-  expect("ok" in second && second.value).toEqual(first.value);
-}, 60_000);
-
-test("an app with no health path is judged by staying up: restarted between two looks is a crash loop, and the incident shows on app_list", async () => {
-  const a = await runWorld();
-  await a.write("app_deploy", { name: "pad", grace_sec: 1 });
-  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
-  let n = 0;
-  const tick = async () => {
-    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(++n), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
-    if (!("ok" in r)) throw new Error(JSON.stringify(r));
-    for (const c of z.array(z.object({ tool: z.string(), args: z.record(z.string(), z.unknown()) })).parse(r.value)) await a.write(c.tool, c.args);
-  };
-  const pad = () => a.fake.now.get("pad") ?? (() => { throw new Error("pad is not running"); })();
-  await tick();
-  expect(await a.events("app.incident")).toHaveLength(0);
-  a.fake.now.set("pad", { ...pad(), restarts: pad().restarts + 3 });
-  await tick();
-  expect(await a.events("app.incident")).toHaveLength(1);
-  const listed = z.array(z.object({ name: z.string(), incident: z.object({ kind: z.string() }).optional() }).loose()).parse(await a.read("app_list", {}));
-  expect(listed.find((x) => x.name === "pad")?.incident?.kind).toBe("unhealthy");
-  expect(listed.find((x) => x.name === "dash")?.incident).toBeUndefined();
-  // No further restarts: the next look finds it steady, and the incident closes.
-  await tick();
-  expect((await a.db.owner.pool.query('select closed_at is not null as closed from "mod_apps_platform".incidents')).rows).toEqual([{ closed: true }]);
-}, 60_000);
-
-test("an app an update holds down is not judged while an exited app it does not hold is; once the marker clears the outage is raised", async () => {
-  const a = await runWorld();
-  await a.write("app_deploy", { name: "dash" });
-  await a.write("app_deploy", { name: "pad", grace_sec: 1 });
-  await a.db.owner.pool.query(`update "mod_apps_platform".deploys set at = now() - interval '10 minutes'`);
-  const tick = await healthTicks(a);
-  await tick();
-  const before = (await a.events("app.incident")).length;
-  // The updater stops both app boxes and records dash as held: only pad is judged.
-  writeFileSync(join(a.dataDir, "held-apps.json"), JSON.stringify({ at: Date.now(), apps: ["dash"] }));
-  a.fake.now.delete("dash");
-  a.fake.now.delete("pad");
-  await tick();
-  expect(await mod(a, "select app, kind, closed_at is not null as closed from <m>.incidents order by id")).toEqual([{ app: "pad", kind: "exited", closed: false }]);
-  expect(await a.events("app.incident")).toHaveLength(before + 1);
-  // dash keeps the last real look the Apps page shows, and opens no rollback watch.
-  expect(await mod(a, "select app, state, healthy from <m>.health_seen order by app")).toEqual([
-    { app: "dash", state: "running", healthy: true },
-    { app: "pad", state: "missing", healthy: false },
-  ]);
-  expect(await mod(a, "select app from <m>.watch_streaks")).toEqual([]);
-  // The update ends and the marker goes: dash's own outage is judged again.
-  rmSync(join(a.dataDir, "held-apps.json"), { force: true });
-  await tick();
-  expect(await mod(a, "select app, kind, closed_at is not null as closed from <m>.incidents order by id")).toEqual([
-    { app: "pad", kind: "exited", closed: false },
-    { app: "dash", kind: "exited", closed: false },
-  ]);
-  expect(await a.events("app.incident")).toHaveLength(before + 2);
-}, 60_000);
-
-test("a held-apps marker older than an update can run is ignored: an updater that died hides no outage", async () => {
-  const a = await runWorld();
-  await a.write("app_deploy", { name: "dash" });
-  await a.db.owner.pool.query(`update "mod_apps_platform".deploys set at = now() - interval '10 minutes'`);
-  const tick = await healthTicks(a);
-  await tick();
-  const before = (await a.events("app.incident")).length;
-  writeFileSync(join(a.dataDir, "held-apps.json"), JSON.stringify({ at: Date.now() - HELD_APPS_MAX_AGE_MS - 1, apps: ["dash"] }));
-  a.fake.now.delete("dash");
-  await tick();
-  expect(await a.events("app.incident")).toHaveLength(before + 1);
-}, 60_000);
-
-test("an app the update started back is held through its own startup grace, then judged once it passes", async () => {
-  const a = await runWorld();
-  await a.write("app_deploy", { name: "dash" });
-  await a.db.owner.pool.query(`update "mod_apps_platform".deploys set at = now() - interval '10 minutes'`);
-  const tick = await healthTicks(a);
-  await tick();
-  const before = (await a.events("app.incident")).length;
-  // The updater brought dash back and recorded when: its old deploy's grace has expired, but it is still starting up.
-  writeFileSync(join(a.dataDir, "held-apps.json"), JSON.stringify({ at: Date.now(), apps: [], started: { at: Date.now(), apps: ["dash"] } }));
-  a.fake.now.delete("dash");
-  await tick();
-  expect(await a.events("app.incident")).toHaveLength(before);
-  // Past its startup grace the box is judged again: a real outage is not hidden.
-  writeFileSync(join(a.dataDir, "held-apps.json"), JSON.stringify({ at: Date.now(), apps: [], started: { at: Date.now() - 61_000, apps: ["dash"] } }));
-  await tick();
-  expect(await a.events("app.incident")).toHaveLength(before + 1);
-  expect(await mod(a, "select app, kind from <m>.incidents order by id")).toEqual([{ app: "dash", kind: "exited" }]);
-}, 60_000);
-
-test("after a refused deploy the generation still in service is the one judged", async () => {
-  const a = await runWorld();
-  await a.write("app_deploy", { name: "dash" });
-  const serving = a.fake.now.get("dash");
-  if (!serving) throw new Error("dash is not running");
-  // Generation 2 is recorded failed (its image never started) while generation 1 keeps serving.
-  await a.db.owner.pool.query("insert into \"mod_apps_platform\".deploys (app, gen, image, kind, state) values ('dash', 2, 'x', 'deploy', 'failed')");
-  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
-  a.fake.now.set("dash", { ...serving, healthy: false });
-  const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "5", kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
-  expect("ok" in r && Array.isArray(r.value) ? r.value.filter(work).length : -1).toBe(1);
-}, 60_000);
-
 test("a stateful app's deploy by an agent is the reviewed one: the hook pins the commit and the change, a migration is labelled; its rollback is the owner's", async () => {
   const change = { diff: "diff --git a/src/app.ts b/src/app.ts\n+x\n", truncated: false, subject: "Add the\u0007 ledger\nsecond line" };
-  const images: AppImages = {
-    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
-    change: async () => change,
-    async image(_app, sha) {
-      return { image: digest(1), sha: sha ?? branch.head };
-    },
-  };
+  const images = runImages(async (_app, sha) => {
+    return { image: digest(1), sha: sha ?? branch.head };
+  }, { change: async () => change });
   const a = await runWorld({ images });
   const as = { module: "apps-platform", agent: "app-maintainer" };
   // A task held by a live attempt of the app builder, as the loop runs one.
@@ -1074,13 +582,9 @@ test("an agent's stateful deploy goes through the reviewer with the pinned diff;
   const seen: { tool: string; args: Record<string, unknown> }[] = [];
   let verdict: "approve" | "reject" = "reject";
   const review: ReviewHook = async (r) => (seen.push({ tool: r.write.tool, args: r.write.args as Record<string, unknown> }), { decision: verdict, reason: "read the change" });
-  const images: AppImages = {
-    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
-    change: async () => ({ diff: "diff --git a/migrations/003.sql b/migrations/003.sql\n+alter table t add column c int;\n", truncated: false, subject: "Add c" }),
-    async image(_app, sha) {
-      return { image: digest(1), sha: sha ?? branch.head };
-    },
-  };
+  const images = runImages(async (_app, sha) => {
+    return { image: digest(1), sha: sha ?? branch.head };
+  }, { change: async () => ({ diff: "diff --git a/migrations/003.sql b/migrations/003.sql\n+alter table t add column c int;\n", truncated: false, subject: "Add c" }) });
   const a = await runWorld({ images, review });
   const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'app-maintainer'", [a.ws]))[0]?.id);
   const results: unknown[] = [];
@@ -1103,7 +607,7 @@ test("an agent's stateful deploy goes through the reviewer with the pinned diff;
 }, 120_000);
 
 test("a deploy of what already serves, unchanged, is a no-op; a changed secret deploys; a restart still restarts", async () => {
-  const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head, image: async (_app, sha) => ({ image: digest(1), sha: sha ?? branch.head }) };
+  const images = runImages(async (_app, sha) => ({ image: digest(1), sha: sha ?? branch.head }));
   const a = await runWorld({ images });
   expect(await a.write("app_deploy", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 1, image: digest(1) });
   expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: true, gen: 1, unchanged: true });
@@ -1122,14 +626,11 @@ test("a deploy of what already serves, unchanged, is a no-op; a changed secret d
 
 test("a build whose own step fails spends an auto-deploy's tries at once: raised on the next pass, not retried", async () => {
   let builds = 0;
-  const images: AppImages = {
-    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
-    async image(_app, sha) {
-      builds++;
-      if (sha === "c".repeat(40)) throw new BuildFailed("app dash's image didn't build: a step exited 1", true);
-      return { image: digest(builds), sha: sha ?? branch.head };
-    },
-  };
+  const images = runImages(async (_app, sha) => {
+    builds++;
+    if (sha === "c".repeat(40)) throw new BuildFailed("app dash's image didn't build: a step exited 1", true);
+    return { image: digest(builds), sha: sha ?? branch.head };
+  });
   const a = await runWorld({ images });
   await a.q(`update core.apps set decl = decl || '{"auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
   const tick = await healthTicks(a);
@@ -1138,37 +639,6 @@ test("a build whose own step fails spends an auto-deploy's tries at once: raised
   expect((await tick()).map((c) => c.tool)).toEqual(["app_incident"]);
   expect(await tick()).toEqual([]);
   expect(builds).toBe(1);
-}, 60_000);
-
-test("an app whose health path keeps answering while its container restarts is an incident: the restart count is watched for every app", async () => {
-  const a = await runWorld();
-  await a.write("app_deploy", { name: "dash" });
-  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
-  const tick = await healthTicks(a);
-  await tick();
-  const s = a.fake.now.get("dash");
-  if (!s) throw new Error("dash is not running");
-  // Healthy at every look, yet restarted twice since the last one: a crash loop the health path hides.
-  a.fake.now.set("dash", { ...s, restarts: s.restarts + 2 });
-  await tick();
-  expect(await mod(a, "select kind, detail from <m>.incidents where closed_at is null")).toEqual([{ kind: "unhealthy", detail: expect.stringContaining("restarted since the last look") }]);
-}, 60_000);
-
-test("an app's database login carries the platform's limits, and a query a limit stopped raises one incident for the app's agent", async () => {
-  const a = await runWorld();
-  await a.write("app_deploy", { name: "dash" });
-  const login = await a.host.apps.login("dash");
-  const [role] = await a.q("select rolconfig from pg_roles where rolname = $1", [login]);
-  expect(role?.rolconfig).toEqual(expect.arrayContaining(["statement_timeout=60s", "transaction_timeout=120s", "idle_in_transaction_session_timeout=60s", "temp_file_limit=1GB", "work_mem=16MB", "max_parallel_workers_per_gather=0", "jit=off"]));
-  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
-  const tick = await healthTicks(a);
-  const before = (await raised(a)).length;
-  await tick();
-  expect(await raised(a)).toHaveLength(before);
-  a.fake.logged.push("error: canceling statement due to statement timeout <script>");
-  await tick();
-  await tick();
-  expect((await raised(a)).slice(before)).toEqual([expect.objectContaining({ title: "App query stopped by a database limit: dash", status: "open", body: expect.stringContaining("canceling statement due to statement timeout  script") })]);
 }, 60_000);
 
 test("an auto-deploy that fails and is restored is never silent: the app's agent gets an incident", async () => {
@@ -1192,14 +662,10 @@ test("an auto-deploy that fails and is restored is never silent: the app's agent
 test("an agent's deploy that outlasts its call wakes its task once, when the waited deploy ends; a failed one ends the wait too", async () => {
   const LOCAL = `sha256:${"d".repeat(64)}`;
   let phase: "building" | "ready" | "failed" = "building";
-  const images: AppImages = {
-    state: async () => ({ state: phase }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
-    change: async () => ({ diff: "diff --git a/src/a.ts b/src/a.ts\n+x\n", truncated: false, subject: "Change" }),
-    async image(_app, sha, o) {
-      if (phase === "failed" && o?.retry === false) throw new BuildFailed("app dash's image didn't build: npm ci failed");
-      return phase === "ready" ? { image: LOCAL, sha: sha ?? branch.head } : { building: true, sha: sha ?? branch.head };
-    },
-  };
+  const images = runImages(async (_app, sha, o) => {
+    if (phase === "failed" && o?.retry === false) throw new BuildFailed("app dash's image didn't build: npm ci failed");
+    return phase === "ready" ? { image: LOCAL, sha: sha ?? branch.head } : { building: true, sha: sha ?? branch.head };
+  }, { state: async () => ({ state: phase }), change: async () => ({ diff: "diff --git a/src/a.ts b/src/a.ts\n+x\n", truncated: false, subject: "Change" }) });
   const a = await runWorld({ images, review: async () => ({ decision: "approve", reason: "read the change" }) });
   const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'app-maintainer'", [a.ws]))[0]?.id);
   const results: unknown[] = [];
@@ -1257,7 +723,7 @@ test("a third-party module's app deploys a digest-pinned image, untrusted, and n
   mkdirSync(join(tp, "agents/tp-bot"), { recursive: true });
   writeFileSync(join(tp, "agents/tp-bot/AGENTS.md"), "Owns tp-app.\n");
   writeFileSync(join(tp, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: tp-mod\ntitle: Third\ndescription: A third-party module with an app that names a repository.\nagents:\n  tp-bot:\n    name: TP bot\n    description: Owns tp-app.\napps:\n  - name: tp-app\n    description: Names a repository it may not build from.\n    owner: tp-bot\n    repo: example-org/tp-app\n    port: 8080\n");
-  const a = await makeWorld({ thirdParty: [tp] });
+  const a = await makeRunWorld({ thirdParty: [tp] });
   try {
     // The real image source over a git cache and a launcher that nothing may touch.
     const touched: string[] = [];

@@ -91,7 +91,7 @@ export interface PatchOutcome {
 export const hashOf = (list: Planned[]) => listHash(list.map(word));
 
 /** A broken dpkg state is not patched over. `dpkg --audit` names half-configured packages; non-empty stops the run for the owner to decide (this run never repairs). It runs as the SSH user: a host whose sudo covers only APT is not refused for a privilege the audit never needed. */
-export const DPKG_AUDIT = ["dpkg", "--audit"];
+const DPKG_AUDIT = ["dpkg", "--audit"];
 
 export function installedFrom(policy: Map<string, { installed?: string | undefined; candidate?: string | undefined; suites: string[] }>): Map<string, string | undefined> {
   return new Map([...policy].map(([name, p]) => [name, p.installed]));

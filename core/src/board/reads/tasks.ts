@@ -7,7 +7,7 @@ import { Bucket, type Assignee, type Board, type Card, type IssueView, type Labe
 import { jobOf } from "./agents.ts";
 import { decisionRows } from "./decisions.ts";
 import { validZone } from "../../settings/index.ts";
-import { dayIn, identifier, iso, isoOrNull, Num, revsOf, revsSql, waitingSql, workdaysBetween } from "./common.ts";
+import { agentRef, dayIn, identifier, iso, isoOrNull, modelPauseOf, Num, revsOf, revsSql, taskRef, taskRefOf, waitingSql, workdaysBetween } from "./common.ts";
 
 type TaskFacts = { status: "open" | "waiting_owner" | "done" | "cancelled"; needsOwner: boolean };
 
@@ -16,15 +16,16 @@ type TaskFacts = { status: "open" | "waiting_owner" | "done" | "cancelled"; need
  * is `needs_you`; one waiting on another agent, or holding open child tasks or blockers (`waits`) with no live run, is `blocked`; a live run is
  * `working`; everything else open is `queued` (work owed, failed and waiting for a retry, or idle).
  */
-export function laneOf(t: TaskFacts, pending: { owed: boolean } | null, attempt: { state: string } | null, waits: number): Lane {
+export function laneOf(t: TaskFacts, attempt: { state: string } | null, waits: number): Lane {
   if (t.status === "done" || t.status === "cancelled") return "done_today";
   if (t.status === "waiting_owner") return t.needsOwner ? "needs_you" : "blocked";
   if (attempt?.state === "running") return "working";
   if (waits > 0) return "blocked";
-  void pending;
   return "queued";
 }
 
+// SQL: a routine's definition task (aliases `s` the schedule, `t` the task): a keyless schedule whose template body names the task as its definition.
+const DEFINES = `(s.key is null and s.task_template->>'body' like 'Definition: task #' || t.number || E'.\n%')`;
 const Executor = z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional() });
 export const Row = z.object({
   id: z.string(),
@@ -75,7 +76,7 @@ const cardSql = (body: boolean) => `select t.id, t.number, t.title, ${body ? "t.
     (select count(*) from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id) as blockers,
     coalesce(t.waiting_on->>'kind' <> 'reply' or t.waiting_on->'requester'->>'kind' = 'owner', false) as needs_owner,
     coalesce(tr.at < t.updated_at, true) as unread, s.cron, s.tz, s.next_at, s.paused,
-    (s.key is null and s.task_template->>'body' like 'Definition: task #' || t.number || E'.\n%') as defines
+    ${DEFINES} as defines
   from core.tasks t
   left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
   left join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id
@@ -117,7 +118,7 @@ export function cardOf(r: Row, c: Ctx): Card {
 
 const workCard = (r: Row, c: Ctx): WorkCard => ({
   ...cardOf(r, c),
-  lane: laneOf({ status: r.status, needsOwner: r.needs_owner }, { owed: r.owed }, r.run_state ? { state: r.run_state } : null, r.open_children + r.blockers),
+  lane: laneOf({ status: r.status, needsOwner: r.needs_owner }, r.run_state ? { state: r.run_state } : null, r.open_children + r.blockers),
   failed: r.failed,
   openChildren: r.open_children,
   closedAt: r.status === "done" || r.status === "cancelled" ? iso(r.updated_at) : null,
@@ -137,9 +138,9 @@ async function labelColors(tx: Tx, ws: WorkspaceId): Promise<Label[]> {
 
 /** The install's spend against its two limits, and the open tasks nearest the per-task cap, as policy counts them. */
 export async function spendNow(tx: Tx, ws: WorkspaceId, limits: Limits, now: Date): Promise<SpendNow> {
-  const s = await spent(tx, ws, limits);
+  const s = await spent(tx, limits);
   const top = await openTaskSpend(tx, ws, { now, timezone: limits.timezone ?? "UTC", limit: 5 });
-  const refs = new Map((await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = any($2::uuid[])", [ws, top.map((t) => t.task)])).rows.map((r) => [z.string().parse(r.id), { id: z.string().parse(r.id), identifier: identifier(Num.parse(r.number)), title: z.string().parse(r.title) }]));
+  const refs = new Map((await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = any($2::uuid[])", [ws, top.map((t) => t.task)])).rows.map((r) => [z.string().parse(r.id), taskRefOf(r)]));
   const tasks = top.flatMap((t) => {
     const task = refs.get(t.task);
     return task ? [{ task, spent: t.spent }] : [];
@@ -178,7 +179,7 @@ async function attentionOf(tx: Tx, ws: WorkspaceId, cards: WorkCard[], now: Date
   const blocked = open.filter((c) => c.lane === "blocked").map((c) => c.id);
   if (blocked.length) {
     const by = await tx.query("select distinct on (b.task_id) b.task_id, t.id, t.number, t.title from core.task_blockers b join core.tasks t on t.workspace_id = b.workspace_id and t.id = b.blocker_id where b.workspace_id = $1 and b.task_id = any($2::uuid[]) order by b.task_id, b.since", [ws, blocked]);
-    for (const r of by.rows) put(z.string().parse(r.task_id), { blocker: { id: z.string().parse(r.id), identifier: identifier(Num.parse(r.number)), title: z.string().parse(r.title) } });
+    for (const r of by.rows) put(z.string().parse(r.task_id), { blocker: taskRefOf(r) });
   }
   return out;
 }
@@ -225,7 +226,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     // One-off routines (trial, after_setup) have no cron: they are not recurring.
     `select s.id, s.task_template->>'title' as title, s.cron, s.tz, s.next_at, s.last_slot, s.paused, s.model, g.key, g.name,
             (select r.seeded #>> '{}' from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || s.id || ':model') as model_default,
-            (select t.id from core.tasks t where t.workspace_id = s.workspace_id and t.schedule_id = s.id order by (s.key is null and s.task_template->>'body' like 'Definition: task #' || t.number || E'.\n%') desc, t.number limit 1) as task,
+            (select t.id from core.tasks t where t.workspace_id = s.workspace_id and t.schedule_id = s.id order by ${DEFINES} desc, t.number limit 1) as task,
             (select to_jsonb(x) from (select a.id as run, a.state, a.why from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
                where a.workspace_id = s.workspace_id and t.schedule_id = s.id and a.state <> 'running' and a.state <> 'superseded' order by a.started_at desc limit 1) x) as last,
             ${waitingSql("s")} as waiting,
@@ -249,7 +250,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     done: done.map((r) => cardOf(r, c)),
     schedules: sched.rows.map((r) => {
       const s = z.object({ id: z.string(), title: z.string().nullable(), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), paused: z.boolean(), model: z.string().nullable(), model_default: z.string().nullable(), key: z.string(), name: z.string(), task: z.string().nullable(), last: z.object({ run: z.string(), state: z.string(), why: z.string().nullable() }).nullable(), waiting: z.array(z.string()), revs: ScheduleRevs }).parse(r);
-      return { id: s.id, agent: { key: s.key, name: s.name }, title: s.title ?? "", cron: s.cron, tz: s.tz, nextRunAt: s.paused ? null : iso(s.next_at), lastRunAt: isoOrNull(s.last_slot), last: s.last ? { run: s.last.run, state: s.last.state, why: s.last.why ? { text: s.last.why, untrusted: true } : null } : null, paused: s.paused, waiting: s.paused ? [] : s.waiting, task: s.task, model: s.model, modelDefault: s.model_default, revs: s.revs };
+      return { id: s.id, agent: agentRef(s), title: s.title ?? "", cron: s.cron, tz: s.tz, nextRunAt: s.paused ? null : iso(s.next_at), lastRunAt: isoOrNull(s.last_slot), last: s.last ? { run: s.last.run, state: s.last.state, why: s.last.why ? { text: s.last.why, untrusted: true } : null } : null, paused: s.paused, waiting: s.paused ? [] : s.waiting, task: s.task, model: s.model, modelDefault: s.model_default, revs: s.revs };
     }),
     assignees,
     labels,
@@ -310,7 +311,7 @@ export async function lineageOf(tx: Tx, i: BoardIn, root: string, c: Ctx): Promi
   );
   const stateOf = (r: Row): LineageRow["state"] => {
     if (r.status === "done" || r.status === "cancelled") return r.status;
-    const lane = laneOf({ status: r.status, needsOwner: r.needs_owner }, { owed: r.owed }, r.run_state ? { state: r.run_state } : null, r.open_children + r.blockers);
+    const lane = laneOf({ status: r.status, needsOwner: r.needs_owner }, r.run_state ? { state: r.run_state } : null, r.open_children + r.blockers);
     return lane === "queued" && r.failed ? "failed" : lane === "done_today" ? "done" : lane;
   };
   const rows: LineageRow[] = tasks
@@ -318,7 +319,7 @@ export async function lineageOf(tx: Tx, i: BoardIn, root: string, c: Ctx): Promi
     .map((r) => {
       const t = spend.get(r.id);
       return {
-        task: { id: r.id, identifier: identifier(r.number), title: r.title },
+        task: taskRef(r),
         depth: depth.get(r.id) ?? 1,
         parent: r.parent_id,
         agent: r.agent_name,
@@ -368,15 +369,12 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
     [i.ws, id],
   );
   const files = await tx.query("select id, name, mime, octet_length(bytes) as size from core.attachments where workspace_id = $1 and task_id = $2 order by name", [i.ws, id]);
-  const ref = (n: unknown) => z.object({ id: z.string(), number: Num, title: z.string() }).transform((t) => ({ id: t.id, identifier: identifier(t.number), title: t.title })).parse(n);
   const parent = r.parent_id ? await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = $2", [i.ws, r.parent_id]) : undefined;
   const kids = await tx.query("select id, number, title, status from core.tasks where workspace_id = $1 and parent_id = $2 order by number", [i.ws, id]);
   const merged = r.merged_into ? await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = $2", [i.ws, r.merged_into]) : undefined;
   const attempts = await tx.query("select a.id, g.name, a.state, a.started_at, a.ended_at, a.why, a.waiting from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where a.workspace_id = $1 and a.task_id = $2 order by a.started_at desc limit 20", [i.ws, id]);
   // A live run sleeping off a provider plan limit says so, from its own wait record (a chat shows it instead of "is working").
-  const modelPaused = attempts.rows
-    .map((a) => z.object({ kind: z.string(), pause: z.object({ kind: z.literal("model"), state: z.enum(["quota", "auth"]), message: z.string() }).optional() }).nullable().catch(null).parse(a.waiting))
-    .find((w) => w?.kind === "timer" && w.pause)?.pause;
+  const modelPaused = attempts.rows.map((a) => modelPauseOf(a.waiting)).find(Boolean);
   const modelPausedOut = modelPaused ? { state: modelPaused.state, message: modelPaused.message.slice(0, 300) } : null;
   const chat = await tx.query(
     `select g.key, g.name, t.settled_at is not null as settled, o.id as of_id, o.number as of_number, o.title as of_title from core.tasks t
@@ -393,7 +391,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
     const t = await tx.query("select id, started_at, ended_at from core.attempts where workspace_id = $1 and task_id = $2 and id = any($3::text[]) and ended_at is not null", [i.ws, id, named]);
     for (const a of t.rows) ran.set(String(a.id), { id: String(a.id), seconds: Math.max(0, Math.round((new Date(a.ended_at).getTime() - new Date(a.started_at).getTime()) / 1000)) });
   }
-  const lane = r.assignee_agent_id ? laneOf({ status: r.status, needsOwner: r.needs_owner }, { owed: r.owed }, r.run_state ? { state: r.run_state } : null, r.open_children + r.blockers) : null;
+  const lane = r.assignee_agent_id ? laneOf({ status: r.status, needsOwner: r.needs_owner }, r.run_state ? { state: r.run_state } : null, r.open_children + r.blockers) : null;
   const lineage = await lineageOf(tx, i, id, c);
   return {
     ...cardOf(r, c),
@@ -410,15 +408,15 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
       return { id: m.id, body: m.body, kind: m.kind, author: { kind, name }, untrusted: !(k === "user" && m.authority === "owner") && k !== "system" && k !== "schedule", corrected: m.corrected, ...(k === "agent" && m.author.attempt && ran.get(m.author.attempt) ? { ran: ran.get(m.author.attempt)! } : {}), createdAt: iso(m.at) };
     }),
     files: files.rows.map((f) => z.object({ id: z.string(), name: z.string(), mime: z.string(), size: Num }).transform((x) => ({ id: x.id, name: x.name, type: x.mime, size: x.size })).parse(f)),
-    parentRef: parent?.rows[0] ? ref(parent.rows[0]) : null,
-    children: kids.rows.map((k) => ({ ...ref(k), status: z.enum(["open", "waiting_owner", "done", "cancelled"]).parse(k.status) })),
+    parentRef: parent?.rows[0] ? taskRefOf(parent.rows[0]) : null,
+    children: kids.rows.map((k) => ({ ...taskRefOf(k), status: z.enum(["open", "waiting_owner", "done", "cancelled"]).parse(k.status) })),
     waiting: w ? { kind: w.kind, wait: w.wait, since: iso(r.updated_at), toOwner: w.kind !== "reply" || w.requester?.kind === "owner", ...(w.write ? { write: w.write } : {}), ...(w.kind === "reply" ? { questions: askForm(z.string().nullable().parse((await tx.query("select c.body from core.effects e join core.comments c on c.workspace_id = e.workspace_id and c.id::text = e.ref_id where e.workspace_id = $1 and e.kind = 'ask' and c.task_id = $2 order by e.at desc limit 1", [i.ws, id])).rows[0]?.body ?? null) ?? "").questions } : {}) } : null,
     decisions: await decisionRows(tx, i.ws, { task: id, pending: true, limit: 20 }),
     expired: await decisionRows(tx, i.ws, { task: id, expired: true, limit: 5 }),
     attempts: attempts.rows.map((a) => z.object({ id: z.string(), name: z.string(), state: z.string(), started_at: z.date(), ended_at: z.date().nullable(), why: z.string().nullable() }).transform((x) => ({ id: x.id, agent: x.name, state: x.state, startedAt: iso(x.started_at), endedAt: isoOrNull(x.ended_at), why: x.why })).parse(a)),
-    mergedInto: merged?.rows[0] ? ref(merged.rows[0]) : null,
+    mergedInto: merged?.rows[0] ? taskRefOf(merged.rows[0]) : null,
     chat: c0.key !== null && c0.name !== null ? { agent: { key: c0.key, name: c0.name }, settled: c0.settled } : null,
-    aside: side.rows[0] ? ref(side.rows[0]) : null,
+    aside: side.rows[0] ? taskRefOf(side.rows[0]) : null,
     asideOf: c0.of_id !== null && c0.of_number !== null && c0.of_title !== null ? { id: c0.of_id, identifier: identifier(c0.of_number), title: c0.of_title } : null,
     modelPaused: modelPausedOut,
     lines: [],

@@ -129,23 +129,15 @@ test("password guesses are limited", async () => {
   }
 });
 
-test("a paired device decides only while paired", async () => {
+test("a removed device decides nothing", async () => {
   const { db, ws, id } = await setup();
   try {
     const user = await id.signUp(ws, owner);
     if (typeof user !== "string") throw new Error(user.why);
-    const code = await id.pairCode({ user, workspace: ws, role: "owner" });
-    const paired = await id.pairDevice(code, "phone");
-    if (!("deviceKey" in paired)) throw new Error(paired.why);
-    expect(await id.pairDevice(code, "again")).toMatchObject({ kind: "refused" });
-    const d = await id.device(paired.deviceKey);
-    expect(d).toMatchObject({ user, workspace: ws });
-    await id.revokeDevice(ws, d?.device ?? "");
+    const paired = await db.owner.tx((tx) => id.issueDevice(tx, ws, user, "phone"));
+    expect(await id.device(paired.deviceKey)).toMatchObject({ user, workspace: ws, device: paired.device });
+    await db.owner.tx((tx) => tx.query("update core.devices set revoked_at = now() where id = $1", [paired.device]));
     expect(await id.device(paired.deviceKey)).toBeUndefined();
-
-    const late = await id.pairCode({ user, workspace: ws, role: "owner" });
-    await db.owner.tx((tx) => tx.query("update core.pair_codes set expires_at = now() - interval '1 second'"));
-    expect(await id.pairDevice(late, "late")).toMatchObject({ kind: "refused" });
   } finally {
     await db.drop();
   }

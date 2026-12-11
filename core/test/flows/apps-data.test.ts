@@ -6,14 +6,13 @@ import { type Actor } from "../../src/kinds/index.ts";
 import { comment, createTask } from "../../src/work/index.ts";
 import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys, refuseModule } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
-import type { AppImages } from "../../src/apps/index.ts";
 import { external } from "../fixture.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { USERS } from "@aidenhq/core-sdk";
 import { USERS as GITHUB_USERS } from "../../modules/github/src/decl.ts";
-import { appsOfficial } from "../apps-world.ts";
+import { appsImages, appsOfficial } from "../apps-world.ts";
 
 // Phase 3b Task 9, the apps platform's data tools: an app's own API (`app_query` reads, `app_api` callers), the warehouse reads
 // and each agent's own cursor, the in-app requests and each viewer's own thread, people roles, one-off scripts, the Studio's
@@ -72,7 +71,7 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     restore: async () => Promise.reject(new Error("nothing kept")),
     release: async () => undefined,
   };
-  const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }) };
+  const images = appsImages(async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }));
   const sourceVault = memVault();
   const w = await hostWorld({
     http: true,

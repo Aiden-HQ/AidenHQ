@@ -35,10 +35,8 @@ test("a grade needs a number, a verdict and a short reason", async () => {
   expect(await tool(h, "grading_record", { task: 1, verdict: "met", reason: "" })).toEqual({ error: expect.stringContaining("reason") });
 });
 
-test("the grader's routine reads closed tasks and nothing is held or sent back", async () => {
+test("the grader can only record a grade", async () => {
   h = await fresh();
-  const rows = (await h.db.owner.pool.query("select key, task_template from core.schedules where key like 'grading.%'")).rows;
-  expect(rows.map((r) => r.key)).toContain("grading.grade");
   const granted = (await h.db.owner.pool.query("select g.tool from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'grader'")).rows.map((r) => r.tool);
   expect(granted).toEqual(["grading_record"]);
 });

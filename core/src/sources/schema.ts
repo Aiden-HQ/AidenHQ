@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import pg from "pg";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { loginPool, lockCatalog, type Store, type Tx } from "../store/index.ts";
+import { loginPool, lockCatalog, RESERVED_TABLES, type Store, type Tx } from "../store/index.ts";
 
 export type Vault = { get(name: string): string | undefined; put(name: string, value: string): void };
 export type SchemaDeps = { databaseUrl: string; admin: () => Store; store: Store; vault: Vault };
@@ -18,8 +18,6 @@ const STORED: Record<string, string> = {
   "text[]": "text[]", "integer[]": "integer[]",
 };
 const VOCABULARY = new Set<string>(COLUMN_TYPES);
-// `scope` stays reserved: an upgraded schema may still hold the legacy cursor table of that name.
-const RESERVED_TABLES = new Set<string>([...HOST_TABLES, "scope"]);
 const RESERVED_COLUMNS = new Set<string>(HOST_COLUMNS);
 
 export const schemaOf = (source: string) => `src_${source}`;

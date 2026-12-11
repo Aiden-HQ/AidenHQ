@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import type { Http } from "../http/index.ts";
+import { readJson, type Http } from "../http/index.ts";
 import { AgentId, refuse, TaskId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 
@@ -170,17 +170,17 @@ export function mountTestSessions(http: Http, d: Deps, isGate: (req: Request) =>
   const hidden = () => new Response("not found", { status: 404 });
   http.route("POST", "/v1/gate/test-session/redeem", async (req) => {
     if (!isGate(req)) return hidden();
-    const q = z.object({ code: z.string().min(16).max(200), app: z.string().regex(APP), state: z.string().regex(/^[0-9a-f]{32}$/) }).safeParse(await req.json().catch(() => undefined));
-    if (!q.success) return json(400, { why: "send code, app and state" });
-    const r = await redeemTestCode(d, q.data);
+    const q = await readJson(req, z.object({ code: z.string().min(16).max(200), app: z.string().regex(APP), state: z.string().regex(/^[0-9a-f]{32}$/) }));
+    if (!q) return json(400, { why: "send code, app and state" });
+    const r = await redeemTestCode(d, q);
     return r ? json(200, r) : json(401, { why: "this sign-in is used or expired" });
   });
   http.route("POST", "/v1/gate/test-session/check", async (req) => {
     if (!isGate(req)) return hidden();
-    const q = z.object({ token: z.string().min(1).max(200), app: z.string().regex(APP) }).safeParse(await req.json().catch(() => undefined));
-    if (!q.success) return json(400, { why: "send token and app" });
+    const q = await readJson(req, z.object({ token: z.string().min(1).max(200), app: z.string().regex(APP) }));
+    if (!q) return json(400, { why: "send token and app" });
     try {
-      const r = await checkTestSession(d, q.data);
+      const r = await checkTestSession(d, q);
       return "status" in r ? json(r.status, { why: r.status === 409 ? "that session is for another app" : "no test session" }) : json(200, r);
     } catch (e) {
       console.error("test session check failed", e);

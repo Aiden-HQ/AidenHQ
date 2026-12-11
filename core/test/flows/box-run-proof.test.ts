@@ -59,26 +59,25 @@ test("a run that lists its tools, has its self-read released and finishes passes
   await quiet(l, p.task);
 });
 
-test("a run that answers without the call fails as a skipped call, once: no second turn, no settle task, no owner alert", async () => {
-  const { l, agent } = await world();
-  l.replyAs(agent, { events: answer("ok") });
-  const p = await file(l, route());
-  await l.settled(p.task);
-  expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "failed", detail: "model_skipped_call" });
-  expect(await status(l, p.task)).toBe("cancelled");
-  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(1);
-  expect((await incidents(l)).map((i) => i.cause)).toEqual([proofCause(route())]);
-  await quiet(l, p.task);
-});
-
-test("a self-read of another task is not the proof's call", async () => {
-  const { l, agent } = await world();
-  l.replyAs(agent, { events: answer("", { items: [call("c1", "core__task_get", {})] }) }, { events: answer("ok") });
-  const p = await file(l, route());
-  await l.settled(p.task);
+// A run that never makes the proof's call fails as a skipped call, once.
+const skipped: { title: string; turns: ReturnType<typeof answer>[] }[] = [
+  { title: "a run that answers without the call fails as a skipped call, once: no second turn, no settle task, no owner alert", turns: [answer("ok")] },
   // `task_get` without its number reads this task, but the proof asks for the explicit argument.
-  expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "failed", detail: "model_skipped_call" });
-});
+  { title: "a self-read of another task is not the proof's call", turns: [answer("", { items: [call("c1", "core__task_get", {})] }), answer("ok")] },
+];
+for (const row of skipped) {
+  test(row.title, async () => {
+    const { l, agent } = await world();
+    l.replyAs(agent, ...row.turns.map((events) => ({ events })));
+    const p = await file(l, route());
+    await l.settled(p.task);
+    expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "failed", detail: "model_skipped_call" });
+    expect(await status(l, p.task)).toBe("cancelled");
+    expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(1);
+    expect((await incidents(l)).map((i) => i.cause)).toEqual([proofCause(route())]);
+    await quiet(l, p.task);
+  });
+}
 
 test("the verdict: a listener fault fails whatever followed; a pass stands over a refusal corrected within the turn; else the last typed outcome says why", () => {
   const spec = { release: RELEASE, cause: "box:codex:openrouter:m", route: route("m"), number: 7 };

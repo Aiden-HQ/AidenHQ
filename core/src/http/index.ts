@@ -1,7 +1,14 @@
 import { join, normalize, resolve, sep } from "node:path";
+import type { z } from "zod";
 import { routeOf, serverTiming } from "./timings.ts";
 
 export { labelRoute } from "./timings.ts";
+
+/** A request's JSON body as its schema reads it; undefined when it isn't JSON or doesn't match. */
+export async function readJson<S extends z.ZodType>(req: Request, schema: S): Promise<z.infer<S> | undefined> {
+  const r = schema.safeParse(await req.json().catch(() => undefined));
+  return r.success ? r.data : undefined;
+}
 
 // The kernel's one HTTP listener (one origin): modules register routes on it (sign-in, webhooks in phase 4, the
 // sandbox's box routes), then the web's static files answer, then the Board's handler takes everything else. It binds

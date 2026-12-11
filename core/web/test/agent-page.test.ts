@@ -1,60 +1,20 @@
 // An agent's page, Costs and Flow on the kernel's Board API: every field saves at once with "Saved · Undo", a save that lost says
 // so, the handbook edits and resets, Costs draws the ledger, and Flow's "why didn't it arrive" offers Replay and Resync.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { AgentPage } from "../src/AgentPage";
 import { clearCache } from "../src/cache";
 import { CostsView } from "../src/Costs";
 import { setTimeFormat } from "../src/time-format";
 import { FlowView } from "../src/Flow";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
+import { button, fakeEvents, mountNode, type Sent, settle, stubKernel, typeInto } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  clearCache();
-  unstubAllGlobals();
-});
-
-type Sent = { path: string; method: string; body: any };
-class Raw {
-  constructor(readonly status: number, readonly body: unknown) {}
-}
-const settle = async (n = 8) => {
-  for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 5))));
-};
-function kernel(route: (path: string, method: string, body: any) => unknown): Sent[] {
-  const sent: Sent[] = [];
-  stubGlobal("EventSource", class { addEventListener() {} close() {} });
-  stubGlobal("fetch", vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
-    const method = init?.method ?? "GET";
-    const body = init?.body ? JSON.parse(init.body) : undefined;
-    sent.push({ path, method, body });
-    const r = route(path, method, body);
-    const raw = r === undefined ? new Raw(404, { code: "not_found", why: `unexpected ${method} ${path}` }) : r instanceof Raw ? r : new Raw(200, r);
-    return { ok: raw.status < 400, status: raw.status, text: async () => JSON.stringify(raw.body) };
-  }));
-  return sent;
-}
 async function mount(node: ReturnType<typeof createElement>) {
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(node));
+  fakeEvents();
+  const el = await mountNode(node);
   await settle();
   return el;
 }
-const button = (el: Element, word: string, nth = 0) => [...el.querySelectorAll("button")].filter((b) => b.textContent === word)[nth] as HTMLButtonElement;
-const typeInto = async (i: HTMLInputElement | HTMLTextAreaElement, v: string) =>
-  act(async () => {
-    Object.getOwnPropertyDescriptor(i instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, "value")!.set!.call(i, v);
-    i.dispatchEvent(new Event("input", { bubbles: true }));
-  });
 const posts = (sent: Sent[], path: string) => sent.filter((s) => s.path === path && s.method === "POST");
 
 // ------------------------------------------------------------------ the agent page
@@ -76,7 +36,7 @@ describe("agent page", () => {
     const now = new Date().toISOString();
     const decision = { id: "w-1", decision: { id: "d-1", state: "pending", digest: "sha", expiresAt: now, stale: false }, task: null, agent: null, connection: "slack", tool: "post_message", state: "awaiting_decision", decidedBy: null, via: null, reason: null, outcome: null, createdAt: now };
     const needs = { total: 1, rows: [{ kind: "approval", id: "d-1", since: now, task: { id: "t-chat", identifier: "WOR-7", title: "Chat with Iris" }, agent: { key: "iris", name: "Iris" }, decision }] };
-    kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ needs }) : undefined)));
+    stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ needs }) : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
     expect(el.textContent).toContain("Needs you");
     expect(el.textContent).toContain("Approve post message on slack?");
@@ -87,7 +47,7 @@ describe("agent page", () => {
   });
 
   it("shows no Needs you section when the board attributes nothing to the agent", async () => {
-    kernel(agentRoutes());
+    stubKernel(agentRoutes());
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
     expect(el.textContent).not.toContain("Needs you");
     expect(el.querySelector("a[href^='#/approvals/']")).toBeNull();
@@ -96,19 +56,19 @@ describe("agent page", () => {
   it("shows a task waiting on the owner as Needs you, the word Home uses, and not as an approval", async () => {
     const now = new Date().toISOString();
     const tasks = [{ task: { id: "t-wait", identifier: "WOR-8", title: "Reply from Sam" }, status: "waiting_owner", updatedAt: now }];
-    kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ tasks }) : undefined)));
+    stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ tasks }) : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
     expect(el.querySelector("a[href='#/t/t-wait']")?.closest("li, [role=listitem], .ui-row, a")?.parentElement?.textContent).toContain("Needs you");
     expect(el.querySelector<HTMLAnchorElement>("a[href='#/t/t-wait']")?.textContent).toContain("Reply from Sam");
   });
 
   it("saves a field at once on its revision, and Undo restores it", async () => {
-    const sent = kernel(agentRoutes());
+    const sent = stubKernel(agentRoutes());
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
     await typeInto(el.querySelector("input[aria-label='Parallel jobs']") as HTMLInputElement, "5");
     await act(async () => button(el, "Save", 1).click());
     await settle();
-    expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-iris", field: "max_parallel" }, value: 5, base: 4 }]);
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "agent", agent: "id-iris", field: "max_parallel" }, value: 5, base: 4 }] });
     expect(el.textContent).toContain("Saved");
     await act(async () => button(el, "Undo").click());
     await settle();
@@ -121,7 +81,7 @@ describe("agent page", () => {
       { id: "r-2", task: { id: "t-2", identifier: "WOR-2", title: "Reply to Dana" }, state: "failed", startedAt: now, endedAt: now, durationMs: 4200, usd: 0.0312, why: { text: "slack refused the post", untrusted: true }, writes: [{ id: "w-1", connection: "slack", tool: "post_message", state: "failed" }] },
       { id: "r-1", task: { id: "t-1", identifier: "WOR-1", title: "Digest" }, state: "done", startedAt: now, endedAt: now, durationMs: 185_000, usd: 0.4, why: null, writes: [] },
     ];
-    kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ runs }) : undefined)));
+    stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ runs }) : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "activity", onSignIn: () => {} }));
     const cards = [...el.querySelectorAll<HTMLElement>(".tl-card")];
     expect(cards).toHaveLength(2);
@@ -140,7 +100,7 @@ describe("agent page", () => {
       { id: "github\u0000\u0000acme/api#3", subject: "acme/api#3", title: "Fix the export", url: "https://github.com/acme/api/pull/3", startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), endedAt: null, author: null, steps: [], waits: [] },
       { id: "github\u0000\u0000acme/api#1", subject: "acme/api#1", title: null, url: null, startedAt: "2026-12-01T10:00:00Z", endedAt: "2026-12-01T11:00:00Z", author: null, steps: [], waits: [] },
     ] }];
-    kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
+    stubKernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
     location.hash = "#/agents/flow";
     const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
     expect(el.textContent).toContain("1 in progress · 2 finished · typically 40m to finish");
@@ -152,7 +112,7 @@ describe("agent page", () => {
   });
 
   it("Flow's Overview shows code churn: lines added, the share rewritten within 30 days, and the hot lines", async () => {
-    kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles: [], churn: { added: 1200, rewritten: 90, share30d: 0.15, hotLines: 36 } } : undefined));
+    stubKernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles: [], churn: { added: 1200, rewritten: 90, share30d: 0.15, hotLines: 36 } } : undefined));
     location.hash = "#/agents/flow";
     const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
     expect(el.textContent).toContain("Code churn");
@@ -172,7 +132,7 @@ describe("agent page", () => {
           waits: [{ reason: "checks", label: "Waiting on checks", startedAt: t(3), endedAt: null }] },
         { id: "b", subject: "acme/api#4", title: null, url: null, startedAt: t(1), endedAt: null, author: { name: "dependabot[bot]", kind: "bot" }, steps: [], waits: [] },
       ] }];
-    kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
+    stubKernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
     location.hash = "#/agents/flow";
     const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
     expect(el.textContent).toContain("2 in progress (1 waiting)");
@@ -195,21 +155,21 @@ describe("agent page", () => {
   });
 
   it("edits the rules and resets them, each live with Undo; the handbook is not forked, updated or diffed", async () => {
-    const sent = kernel(agentRoutes());
+    const sent = stubKernel(agentRoutes());
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "handbook", onSignIn: () => {} }));
     await typeInto(el.querySelector("textarea[aria-label='Your rules']") as HTMLTextAreaElement, "Be brief. Never guess.");
     await act(async () => button(el, "Save", 0).click());
     await settle();
-    expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-iris", field: "rules" }, value: "Be brief. Never guess.", base: 6 }]);
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "agent", agent: "id-iris", field: "rules" }, value: "Be brief. Never guess.", base: 6 }] });
     await act(async () => button(el, "Reset", 0).click());
     await settle();
-    expect(posts(sent, "/api/settings")[1]!.body.changes[0].value).toBeNull();
+    expect(posts(sent, "/api/settings")[1]!.body).toMatchObject({ changes: [{ value: null }] });
     for (const word of ["Fork", "Update", "Diff", "Compiled"]) expect(el.textContent).not.toContain(word);
   });
 
   it("describes the agent in the instance's words: one Save for what changed, the module's text shown, Reset per field", async () => {
     const described = [{ ...field("title", "Billing triager", 8), overridden: true, default: "Module role" }, { ...field("description", "Module routing text.", 9), default: "Module routing text." }];
-    const sent = kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ settings: [...agentPage().settings, ...described] }) : undefined)));
+    const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ settings: [...agentPage().settings, ...described] }) : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
     expect(el.textContent).toContain("How it is described");
     expect(el.textContent).toContain("The module says: Module role");
@@ -222,42 +182,42 @@ describe("agent page", () => {
     await typeInto(el.querySelector("textarea[aria-label='Description']") as HTMLTextAreaElement, "Routes billing mail.");
     await act(async () => button(el, "Save", 2).click());
     await settle();
-    expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-iris", field: "description" }, value: "Routes billing mail.", base: 9 }]);
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "agent", agent: "id-iris", field: "description" }, value: "Routes billing mail.", base: 9 }] });
     // Reset is only offered on what the instance overrides, and clears the override on its revision.
     expect(el.querySelectorAll(".agp-described-note button")).toHaveLength(1);
     await act(async () => (el.querySelector(".agp-described-note button") as HTMLButtonElement).click());
     await settle();
-    expect(posts(sent, "/api/settings")[1]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-iris", field: "title" }, value: null, base: 8 }]);
+    expect(posts(sent, "/api/settings")[1]!.body).toMatchObject({ changes: [{ subject: { kind: "agent", agent: "id-iris", field: "title" }, value: null, base: 8 }] });
   });
 
   it("saves one grant revision with the tools ticked, and says what a refused tool is above", async () => {
     const grants = [{ id: "github", rev: 7, defaults: ["get_pr"], tools: [{ name: "get_pr", class: "read", granted: true }, { name: "merge_pr", class: "write", granted: false }] }];
-    const sent = kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ grants }) : undefined)));
+    const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ grants }) : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
     await act(async () => (el.querySelector(".agp-grant summary, .agp-grant button") as HTMLElement).click());
     await act(async () => (el.querySelector("input[type=checkbox]:not(:checked)") as HTMLInputElement).click());
     await act(async () => button(el, "Save", 2).click());
     await settle();
-    expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: ["get_pr", "merge_pr"], base: 7 }]);
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: ["get_pr", "merge_pr"], base: 7 }] });
   });
 
   it("marks the tools its module granted and Reset to default saves a null on the grant's revision", async () => {
     const grants = [{ id: "github", rev: 7, defaults: ["get_pr", "merge_pr"], tools: [{ name: "get_pr", class: "read", granted: true }, { name: "merge_pr", class: "write", granted: false }] }];
-    const sent = kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ grants }) : undefined)));
+    const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ grants }) : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
     await act(async () => (el.querySelector(".agp-grant summary, .agp-grant button") as HTMLElement).click());
     expect(el.querySelectorAll(".agp-tools .ui-tag, .agp-tools [class*=tag]").length).toBeGreaterThan(0);
     expect(el.textContent).toContain("module default");
     await act(async () => button(el, "Reset to default").click());
     await settle();
-    expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: null, base: 7 }]);
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: null, base: 7 }] });
   });
 
 });
 
 describe("agent page: memory, the week, Pause and stop now", () => {
   it("Pause and stop now pauses on the enabled revision, offers Undo and says what stopped", async () => {
-    const sent = kernel(agentRoutes((p, m) => (p === "/api/agents/iris/stop" && m === "POST" ? { revision: "rev-s", stopped: 2 } : undefined)));
+    const sent = stubKernel(agentRoutes((p, m) => (p === "/api/agents/iris/stop" && m === "POST" ? { revision: "rev-s", stopped: 2 } : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
     await act(async () => (el.querySelector("[aria-label='More for Iris']") as HTMLButtonElement).click());
     await act(async () => ([...document.querySelectorAll("[role=menuitem]")].find((b) => b.textContent === "Pause and stop Iris now") as HTMLButtonElement).click());
@@ -271,7 +231,7 @@ describe("agent page: memory, the week, Pause and stop now", () => {
 
   it("shows the week from the scorecard", async () => {
     const card = { window: { from: "2026-11-30", days: 7 }, done: { count: 4, prior: 1, tasks: [] }, approvals: { filed: 2, rejected: 1, priorRejected: 0 }, runsFailed: 0, cost: { usd: 2, prior: 1, perDone: 0.5, billed: true }, daily: [{ day: "2026-12-06", done: 4, costUsd: 2 }] };
-    kernel(agentRoutes((p) => (p === "/api/agents/iris/scorecard" ? card : undefined)));
+    stubKernel(agentRoutes((p) => (p === "/api/agents/iris/scorecard" ? card : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
     expect(el.textContent).toContain("This week");
     expect(el.textContent).toContain("1 the week before");
@@ -279,7 +239,7 @@ describe("agent page: memory, the week, Pause and stop now", () => {
   });
 
   it("lists what the agent remembers on the Handbook tab, read-only", async () => {
-    kernel(agentRoutes((p) => (p === "/api/agents/iris/memory" ? { facts: [{ date: "2026-12-01", src: "WOR-1", fact: "Mudit prefers short replies" }], updated: null } : undefined)));
+    stubKernel(agentRoutes((p) => (p === "/api/agents/iris/memory" ? { facts: [{ date: "2026-12-01", src: "WOR-1", fact: "Mudit prefers short replies" }], updated: null } : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "handbook", onSignIn: () => {} }));
     expect(el.textContent).toContain("Mudit prefers short replies");
     expect(el.textContent).toContain("2026-12-01 · WOR-1");
@@ -299,7 +259,7 @@ const ledger = {
 
 describe("Costs", () => {
   it("draws the overview, the limits, spend by day and by agent from the ledger, without the cut cards", async () => {
-    const sent = kernel((p) => (p.startsWith("/api/costs") ? ledger : undefined));
+    const sent = stubKernel((p) => (p.startsWith("/api/costs") ? ledger : undefined));
     const el = await mount(createElement(CostsView, { onSignIn: () => {} }));
     expect(sent[0]!.path).toBe("/api/costs?days=7");
     expect(el.textContent).toContain("Today so far");
@@ -323,7 +283,7 @@ describe("Costs", () => {
   it("Costs times follow the owner's 24-hour setting", async () => {
     const top = { total: metrics(12), split: [], tasks: [], runs: [{ run: "run-1", agent: "Iris", first: "2026-12-05T20:00:00Z", usd: 4, calls: 9 }], noTask: 0 };
     location.hash = "#/agents/costs";
-    kernel((p) => (p.startsWith("/api/costs/top") ? top : p.startsWith("/api/costs") ? ledger : undefined));
+    stubKernel((p) => (p.startsWith("/api/costs/top") ? top : p.startsWith("/api/costs") ? ledger : undefined));
     setTimeFormat("24h");
     try {
       const el = await mount(createElement(CostsView, { onSignIn: () => {} }));
@@ -339,7 +299,7 @@ describe("Costs", () => {
   it("an agent or a model picked shows where its money went: by model or agent, top tasks and runs", async () => {
     const top = { total: metrics(12), split: [{ ...metrics(9), key: "openai/gpt-luna-latest", name: "openai/gpt-luna-latest" }], tasks: [{ task: { id: "t-9", identifier: "WOR-9", title: "Rebuild the digest" }, agent: "Iris", usd: 7.25, calls: 31 }], runs: [{ run: "run-1", agent: "Iris", first: "2026-12-05T08:00:00Z", usd: 4, calls: 9 }], noTask: 2 };
     location.hash = "#/agents/costs";
-    const sent = kernel((p) => (p.startsWith("/api/costs/top") ? top : p.startsWith("/api/costs") ? ledger : undefined));
+    const sent = stubKernel((p) => (p.startsWith("/api/costs/top") ? top : p.startsWith("/api/costs") ? ledger : undefined));
     const el = await mount(createElement(CostsView, { onSignIn: () => {} }));
     await act(async () => (el.querySelector("[role=row][aria-label^='Iris']") as HTMLButtonElement).click());
     await settle();

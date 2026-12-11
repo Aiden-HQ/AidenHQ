@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import type { InvokeResult, LoadedModule } from "../modhost/index.ts";
 import { NATIVE_APPS_PAGE, PAGE_ID } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { errText, isMap, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
 import { CORE_CONNECTION, moduleScope, type Catalog, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ToolResult, Writes } from "../writes/index.ts";
@@ -130,19 +130,6 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
   const frames = new Map<string, string>();
   const pageOf = (ws: WorkspaceId, id: string) => d.pages.pages(ws).find((p) => p.id === id);
 
-  // The host returns a timeout at the deadline; this one holds even if it doesn't, so a hung module never holds a request.
-  async function invoke(module: string, op: string, input: unknown, ms: number): Promise<InvokeResult> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<InvokeResult>((res) => {
-      timer = setTimeout(() => res({ error: "timeout", why: `${module} didn't answer within ${ms / 1000} s` }), ms);
-    });
-    const call = d.pages.invoke(module, op, input, ms).catch((err: unknown): InvokeResult => ({ error: "failed", why: errText(err) }));
-    try {
-      return await Promise.race([call, late]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
   const failed = (r: Exclude<InvokeResult, { ok: true }>) => refuse(r.error === "timeout" ? "page_timeout" : "page_failed", r.why.slice(0, 300));
 
   const frame: RawRoute = {
@@ -158,7 +145,7 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
       const key = digest === undefined ? undefined : `${page.module}\0${digest}\0${page.id}\0${page.view}`;
       let html = key === undefined ? undefined : frames.get(key);
       if (html === undefined) {
-        const r = await invoke(page.module, `page:${page.id}`, {}, frameMs);
+        const r = await d.pages.invoke(page.module, `page:${page.id}`, {}, frameMs);
         if (!("ok" in r)) return err(r.error === "timeout" ? 504 : 502, failed(r));
         html = viewHtml(page, r.value);
         if (html === undefined) return err(502, refuse("page_failed", `${page.module} didn't serve ${page.view} as ${VIEW_MIME}`));

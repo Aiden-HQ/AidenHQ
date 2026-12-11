@@ -1,20 +1,10 @@
 // An address setting that names a `suggest` offers the address guessed from the owner's email domain: a press fills the field, nothing is saved until Save.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { SettingsCard } from "../src/SettingsForm";
 import type { SettingRow } from "../src/kernel-settings";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-});
+import { stubGlobal } from "./stubs";
+import { mountNode } from "./render";
 
 const row = (value: string, suggestion?: string): SettingRow =>
   ({ key: "setting:jira_url", subject: { kind: "setting", key: "jira_url" }, value, rev: 0, overridden: false, active: true, decl: { title: "Atlassian site address", type: "url", pattern: "^https://[a-z0-9-]+\\.atlassian\\.net/?$" }, ...(suggestion ? { suggestion } : {}) }) as SettingRow;
@@ -22,10 +12,7 @@ const row = (value: string, suggestion?: string): SettingRow =>
 async function mount(r: SettingRow) {
   stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => "{}" })));
   stubGlobal("EventSource", class { addEventListener() {} close() {} });
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement(SettingsCard, { rows: [r], reload: async () => {}, onSignIn: () => {} })));
+  const el = await mountNode(createElement(SettingsCard, { rows: [r], reload: async () => {}, onSignIn: () => {} }));
   return el;
 }
 

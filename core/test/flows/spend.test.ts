@@ -266,7 +266,7 @@ test("a task's cap counts settled spend and running calls, never a stale reserva
 test("the install's day and the board's spend count what a task's cap counts", async () => {
   const x = await fresh();
   const limits: Limits = { dayUsd: 50, monthUsd: 500 };
-  const day = async () => (await x.db.store.tx((tx) => spent(tx, x.ws, limits))).spentDay;
+  const day = async () => (await x.db.store.tx((tx) => spent(tx, limits))).spentDay;
   await row(x, "real", "settled", { cost: 0.06 });
   await row(x, "unpriced", "estimated", { cost: 5 });
   await row(x, "keyed-running", "reserved", { reserved: 1, attempt: false });
@@ -444,7 +444,7 @@ const keyed = (x: X, key: string, usd: number, l: Limits) => x.db.store.tx((tx) 
 // Both readings in one transaction, so they see the same rows.
 const both = (x: X, l: Limits) =>
   x.db.store.tx(async (tx) => {
-    const now = await spent(tx, x.ws, l);
+    const now = await spent(tx, l);
     const { rows } = await tx.query(ORACLE);
     return { now: [now.spentDay.toFixed(6), now.spentMonth.toFixed(6)], oracle: [Number(rows[0].day).toFixed(6), Number(rows[0].month).toFixed(6)] };
   });
@@ -510,14 +510,14 @@ test("with no owner timezone the windows are UTC, whatever the session's zone", 
 test("a warm meter under budget checks a call without a query", async () => {
   const x = await fresh();
   const l: Limits = { dayUsd: 1000, monthUsd: 10000, timezone: "Asia/Kolkata", meter: spendMeter(x.db.store, readTotals) };
-  await x.db.store.tx((tx) => spent(tx, x.ws, l));
+  await x.db.store.tx((tx) => spent(tx, l));
   const n = await x.db.store.tx(async (tx) => {
     let queries = 0;
     const query = tx.query.bind(tx) as (...a: unknown[]) => unknown;
     const own = tx.query;
     (tx as { query: unknown }).query = (...a: unknown[]) => (queries++, query(...a));
     try {
-      await spent(tx, x.ws, l);
+      await spent(tx, l);
     } finally {
       tx.query = own;
     }

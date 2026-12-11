@@ -6,9 +6,10 @@ import { z } from "zod";
 export type RowsQuery = { query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
 
 const ident = pg.escapeIdentifier;
-// The host's own tables (`change`) and the legacy writer's per-scope state (`scope`) say nothing about the source's data:
-// a feed declares no data table at all, and an emptied entity table must still read as empty beside a populated change log.
-const HOST = new Set<string>([...HOST_TABLES, "scope"]);
+// The reserved table names: the host's own (`change`) and the legacy writer's per-scope state (`scope`, which an upgraded
+// schema may still hold). A source's declaration may not use them, and they say nothing about its data: a feed declares no
+// data table at all, and an emptied entity table must still read as empty beside a populated change log.
+export const RESERVED_TABLES = new Set<string>([...HOST_TABLES, "scope"]);
 
 /**
  * Whether a source's own data tables hold a row, and whether this workspace has applied its schema at all. The probe reads the
@@ -25,7 +26,7 @@ export async function sourceEmpty(q: RowsQuery, ws: string, source: string): Pro
     "select c.relname as name from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = $1 and c.relkind in ('r', 'p')",
     [schema],
   );
-  const data = tables.map((t) => z.string().parse(t.name)).filter((name) => !HOST.has(name));
+  const data = tables.map((t) => z.string().parse(t.name)).filter((name) => !RESERVED_TABLES.has(name));
   if (!data.length) return { applied: true, empty: false };
   for (const name of data) {
     const [has] = (await q.query(`select exists (select 1 from ${ident(schema)}.${ident(name)} limit 1) as has`)).rows;
@@ -47,7 +48,7 @@ export async function scopesEmpty(q: RowsQuery, ws: string, source: string, scop
     const w = await sourceEmpty(q, ws, source);
     return { applied: w.applied, empty: new Map(scopes.map((s) => [s, w.empty])) };
   };
-  const scoped = tables.flatMap((t) => (t.scope === undefined || HOST.has(t.name) || t.cols[t.scope] !== "text" ? [] : [{ name: t.name, scope: t.scope }]));
+  const scoped = tables.flatMap((t) => (t.scope === undefined || RESERVED_TABLES.has(t.name) || t.cols[t.scope] !== "text" ? [] : [{ name: t.name, scope: t.scope }]));
   if (!scoped.length) return whole();
   const { rows } = await q.query("select schema from core.source_schemas where workspace_id = $1 and source = $2 and applied_at is not null", [ws, source]);
   const schema = rows[0]?.schema;

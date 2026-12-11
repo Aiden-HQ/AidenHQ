@@ -1,34 +1,13 @@
 // Settings on the kernel's revision API (SettingsView and its cards): a draft saves once on each row's revision, with a
 // receipt and Undo; a stale base shows what is there now and keeps the draft; a host setting says Applying until it is
 // applied; autonomy and the model provider save and undo the same way. The kernel is a small fake with real revisions.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { clearCache } from "../src/cache";
 import { resetEventsForTest } from "../src/events";
 import { SettingsView } from "../src/Settings";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-class FakeEventSource {
-  static last: FakeEventSource | undefined;
-  static readonly CLOSED = 2;
-  readyState = 1;
-  onerror: (() => void) | null = null;
-  readonly listeners = new Map<string, Set<(e: { data: string }) => void>>();
-  constructor(readonly url: string) {
-    FakeEventSource.last = this;
-  }
-  addEventListener(name: string, h: (e: { data: string }) => void) {
-    if (!this.listeners.has(name)) this.listeners.set(name, new Set());
-    this.listeners.get(name)!.add(h);
-  }
-  emit(name: string) {
-    for (const h of this.listeners.get(name) ?? []) h({ data: "{}" });
-  }
-  close() {}
-}
+import { stubGlobal } from "./stubs";
+import { fakeEvents, mountNode, typeInto } from "./render";
 
 type Decl = Record<string, unknown>;
 interface Row { key: string; subject: { kind: "setting"; key: string }; value: unknown; default?: unknown; rev: number; overridden: boolean; decl: Decl; active: boolean; host?: string }
@@ -94,31 +73,16 @@ function kernel(initial: Row[], opts: { providers?: ReturnType<typeof provider>[
   return { rows, sent, fetch, touch, posts: () => sent.filter((s) => s.method === "POST" && s.path === "/api/settings") };
 }
 
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  resetEventsForTest();
-  unstubAllGlobals();
-  clearCache();
-});
 const wait = (ms = 25) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
 const settle = async (n = 6) => { for (let i = 0; i < n; i++) await wait(); };
 
 async function mount(k: ReturnType<typeof kernel>, cat: string) {
   stubGlobal("fetch", k.fetch);
-  stubGlobal("EventSource", FakeEventSource);
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement(SettingsView, { cat: cat as never, mobile: false, go: () => {}, onSignIn: () => {} })));
+  fakeEvents();
+  const el = await mountNode(createElement(SettingsView, { cat: cat as never, mobile: false, go: () => {}, onSignIn: () => {} }));
   await settle();
   return el;
 }
-const typeInto = async (input: HTMLInputElement, v: string) => {
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v); input.dispatchEvent(new Event("input", { bubbles: true })); });
-};
 const button = (el: HTMLElement, text: string | RegExp) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => (typeof text === "string" ? b.textContent === text : text.test(b.textContent ?? "")));
 const click = async (b: HTMLButtonElement | undefined) => { expect(b).toBeDefined(); await act(async () => void b!.click()); await settle(3); };
 

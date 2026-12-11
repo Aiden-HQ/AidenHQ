@@ -1,21 +1,14 @@
 // The Delegated and Feature cost strips on the task page (src/Lineage.tsx): a chip per sub-task with its cost, the table of every
 // level opening by itself when something waits on the owner, and a task that delegated nothing shows neither.
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { TaskLineage } from "../src/Lineage";
 import type { IssueView, Lineage } from "../src/kernel-tasks";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-let root: Root | undefined;
-afterEach(() => void act(() => root?.unmount()));
+import { mountNode } from "./render";
 
 const row = (id: string, o: Partial<Lineage["rows"][number]> = {}): Lineage["rows"][number] => ({ task: { id, identifier: `T-${id}`, title: `Task ${id}`, }, depth: 1, parent: "root", agent: "Helper", model: "vendor/model-x", state: "done", latest: null, tokens: 1500, usd: 0.5, startedAt: "2026-12-09T08:00:00Z", endedAt: "2026-12-09T09:30:00Z", ...o });
 const mount = async (lineage: Lineage | undefined) => {
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement(TaskLineage, { issue: { lineage } as IssueView })));
+  const el = await mountNode(createElement(TaskLineage, { issue: { lineage } as IssueView }));
   return el;
 };
 const total = (o: Partial<Lineage["total"]> = {}): Lineage["total"] => ({ tasks: 3, usd: 1.25, tokens: 4000, runs: 4, firstAt: "2026-12-09T08:00:00Z", lastAt: "2026-12-09T10:00:00Z", running: false, ...o });

@@ -11,7 +11,6 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   owner_email: {
     title: "Board sign-in email",
     doc: "The owner's board account (the only one install creates).",
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
     required: true,
   },
@@ -194,7 +193,6 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "Release installs only (instance.yaml release: from the official distro repo): on, a newer release is verified and installed at night (02:00-05:00, settings.timezone), and rolled back if its health check fails; off, the owner is only told and installs it with Update now (Settings > Instance). An instance that pins product by hand never updates itself.",
     default: "on",
     values: ["on", "off"],
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
     apply: "host",
   },
@@ -237,7 +235,6 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     title: "Dead-man check URL",
     doc: "A https:// address the host pings while healthy, so an outside monitor can alert when it stops.",
     type: "url",
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
     apply: "host",
   },
@@ -245,7 +242,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     title: "Organisation",
     doc: "The organisation whose shared sign-in apps the connections use (an organisation id from the marketplace); empty = your own apps.",
     default: "",
-    // The AI reviewer reads an agent's change; every change swaps the sign-in clients' secrets (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    // Every change swaps the sign-in clients' secrets.
     authority: true,
   },
   model_provider: {
@@ -253,7 +250,6 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "Which provider runs the agents: openrouter, chatgpt or claude.",
     default: "openrouter",
     values: ["openrouter", "chatgpt", "claude"],
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
   },
   channels: {
@@ -261,7 +257,6 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "The channel modules a notice to the owner tries, in order: the first connected one that delivers it gets it, and the one the owner last wrote from goes first. Unconnected ones are skipped; a silent channel (one that never rings, like WhatsApp on the owner's own account) goes last for decisions and alerts.",
     default: [...NOTICE_CHANNELS],
     pattern: "^[a-z][a-z0-9-]{0,62}$",
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
   },
   notify_fyi: {
@@ -281,7 +276,6 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "Teams of agents: each `<name>: { template: <module>.<agent>, members: { <key>: { name, repos?, model?, reasoning_effort?, max_parallel?, handbook?, title?, description? } }, defaults?, routing?: { weights: { repo, continuity, load } } }`. Every member is an agent copied from the template; work given to the template goes to the member whose repos match, then the one that worked on the same parent or repo lately, then the least loaded.",
     type: "object",
     default: {},
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
   },
   push_decide: {
@@ -289,7 +283,6 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "What Approve and Reject on a phone notification may decide: all; standard (everything but changes to settings, modules and agents); none (the notification only opens the card). A paired device deciding any other way is held to it too.",
     default: "all",
     values: ["all", "standard", "none"],
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
   },
   model_picks: {
@@ -297,10 +290,6 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "Per-provider model overrides: a map keyed by provider, each with optional default, checker, advisor, vision and chat.",
     type: "object",
     default: {},
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
   },
 };
-
-/** The core's own writer tools, named in a setting's `writers`. */
-export const CORE_WRITE_TOOLS = ["core.record_decision"];

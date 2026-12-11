@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { SessionRow } from "../../launcher/protocol.ts";
-import { AttemptId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
+import { AttemptId, SandboxId, WorkspaceId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { codexOutcome, madeNoCall, madeNoChange } from "../../src/loop/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
 import { answer } from "../fake-openrouter.ts";
@@ -25,40 +25,16 @@ afterEach(async () => {
   for (const f of cleanup.splice(0).reverse()) await f();
 });
 
-function stubLauncher() {
-  const server = Bun.serve({
-    port: 0,
-    fetch(req) {
-      const u = new URL(req.url);
-      if (u.pathname === "/runs") return Response.json([]);
-      if (u.pathname.endsWith("/result")) return Response.json({ result: null, checkpoint: null });
-      return req.method === "DELETE" || u.pathname.endsWith("/context") ? Response.json({ ok: true }) : new Response("{}", { status: 503 });
-    },
-  });
-  cleanup.push(() => void server.stop(true));
-  return `http://127.0.0.1:${server.port}`;
-}
-
-async function codexWorld(o: { local?: string[]; sandbox?: Partial<NonNullable<Parameters<typeof loopWorld>[0]>["sandbox"]>; provider?: () => ProviderId; pauseMs?: number } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "codexrt-"));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  for (const name of o.local ?? []) Bun.spawnSync(["git", "init", "-q", "--bare", join(dir, "local", `${name}.git`)]);
-  w = await loopWorld({
-    manualBoxes: true,
-    ...(o.provider ? { provider: o.provider } : {}),
-    ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}),
-    sandbox: {
-      launcher: { url: stubLauncher(), key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" },
-      codeHost: codeHostFor({ local: localCodeHost(join(dir, "local")) }),
-      dataDir: dir,
-      scope: { listed: () => false, agentsOrgs: () => [] },
-      price: () => "unlisted",
-      openrouterKey: () => undefined,
-      image: () => "aidenhq-computer:test",
-      backstopMs: 60_000,
-      ...o.sandbox,
-    },
-  });
+async function codexWorld(o: { local?: string[]; sandbox?: NonNullable<Parameters<typeof loopWorld>[0]>["sandbox"]; provider?: () => ProviderId; pauseMs?: number } = {}) {
+  // The world's own stub launcher keeps every box launching; `local` names bare repos a local code host serves.
+  const sandbox = { ...o.sandbox };
+  if (o.local) {
+    const dir = mkdtempSync(join(tmpdir(), "codexrt-"));
+    cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+    for (const name of o.local) Bun.spawnSync(["git", "init", "-q", "--bare", join(dir, "local", `${name}.git`)]);
+    sandbox.codeHost = codeHostFor({ local: localCodeHost(join(dir, "local")) });
+  }
+  w = await loopWorld({ manualBoxes: true, sandbox, ...(o.provider ? { provider: o.provider } : {}), ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}) });
   return w;
 }
 
@@ -134,137 +110,127 @@ test("a run is a Codex turn in a box: launched with the legacy prompt, its final
   expect((await l.comments(task)).map((c) => c.body)).not.toContain("NO_REPLY");
 }, 30_000);
 
-test("a thread resumes only under the tool set it began with: a grant that changed between runs starts a fresh thread", async () => {
-  const l = await codexWorld();
-  const agent = await l.agent("aiden");
-  await l.tool(agent, "web", "search");
-  const task = await l.task(agent, { title: "Grade", body: "Grade it." });
-  const first = await box(l, task, 1);
-  expect(first.spec.toolSet).toMatch(/^[0-9a-f]{64}$/);
-  await ends(l, first, { exit: "done", final: "Graded.", harnessSession: "g-1" });
-  await l.settled(task);
-
-  // The same tools: the thread resumes.
-  await l.tx((x) => comment(x, task, { body: "Again", by: l.owner }));
-  const same = await box(l, task, 2);
-  expect(same.spec.fresh).toBe(false);
-  expect(same.spec.toolSet).toBe(first.spec.toolSet);
-  await ends(l, same, { exit: "done", final: "NO_REPLY", harnessSession: "g-1" });
-  await l.settled(task, 2);
-
-  // Another tool granted: the model's thread remembers the old set, so the next run starts a thread of its own.
-  await l.tool(agent, "gh", "pr_read", { access: "read" });
-  await l.tx((x) => comment(x, task, { body: "And again", by: l.owner }));
-  const changed = await box(l, task, 3);
-  expect(changed.spec.fresh).toBe(true);
-  expect(changed.spec.toolSet).not.toBe(first.spec.toolSet);
-  await ends(l, changed, { exit: "done", final: "NO_REPLY", harnessSession: "g-2" });
-  await l.settled(task, 3);
-
-  // The thread it began is the one the next run resumes.
-  await l.tx((x) => comment(x, task, { body: "Last", by: l.owner }));
-  expect((await box(l, task, 4)).spec.fresh).toBe(false);
-}, 30_000);
-
-test("a thread resumes only under the catalog it registered: a run that would serve another starts fresh", async () => {
-  const l = await codexWorld();
-  const agent = await l.agent("aiden");
-  await l.tool(agent, "web", "search");
-  const task = await l.task(agent, { title: "Grade", body: "Grade it." });
-  const first = await box(l, task, 1);
-  expect(first.spec.fresh).toBe(true);
-  expect(first.spec.toolCatalog).toMatchObject({ hash: expect.stringMatching(/^[0-9a-f]{64}$/), count: expect.any(Number) });
-  // The box still speaks for its run once its catalog is recorded: the box listener reads the row's spec with this schema, and
-  // a record it can't parse answers every later call (the model gateway too) 401.
-  const recorded = (await l.q("select spec from core.sandboxes where id = $1", [first.id]))[0]?.spec;
-  expect(recorded).toHaveProperty("toolCatalogGen", 1);
-  expect(SessionRow.safeParse(recorded).error?.issues ?? []).toEqual([]);
-  await ends(l, first, { exit: "done", final: "Graded.", harnessSession: "g-1" });
-  await l.settled(task);
-
-  // The thread's first turn registered a shorter catalog than the run carries (its MCP served one before a tool's grant was read):
-  // every later run's tool set is the same, so only the catalog the harness registered can tell the thread is incomplete.
-  const registered = { hash: "0".repeat(64), count: 1 };
-  await l.q("update core.sandboxes set spec = jsonb_set(spec, '{toolCatalog}', $2::jsonb) where id = $1", [first.id, JSON.stringify(registered)]);
-  await l.tx((x) => comment(x, task, { body: "Again", by: l.owner }));
-  const second = await box(l, task, 2);
-  expect(second.spec.toolSet).toBe(first.spec.toolSet);
-  expect(second.spec.fresh).toBe(true);
-  expect(second.spec.toolCatalog).not.toEqual(registered);
-  await ends(l, second, { exit: "done", final: "NO_REPLY", harnessSession: "g-2" });
-  await l.settled(task, 2);
-
-  // The fresh thread's own catalog is the one the next run resumes under.
-  await l.tx((x) => comment(x, task, { body: "Last", by: l.owner }));
-  expect((await box(l, task, 3)).spec.fresh).toBe(false);
-}, 30_000);
-
-test("a replacement thread in the same box records the catalog it registered, not the one the run meant to resume", async () => {
-  const l = await codexWorld();
-  const agent = await l.agent("aiden");
-  await l.tool(agent, "web", "search");
-  const task = await l.task(agent, { title: "Recover", body: "Match it." });
-  const first = await box(l, task, 1);
-  await ends(l, first, { exit: "done", final: "Started.", harnessSession: "r-1" });
-  await l.settled(task);
-
-  // The next run means to resume r-1, but Codex cannot find it: it starts a replacement thread in the same box and
-  // registers the shorter catalog its tools/list serves. The box still says `fresh: false`.
-  await l.tx((x) => comment(x, task, { body: "And again", by: l.owner }));
-  const second = await box(l, task, 2, ["core__task_get"]);
-  expect(second.spec.fresh).toBe(false);
-  await ends(l, second, { exit: "done", final: "Recovered.", harnessSession: "r-2" });
-  await l.settled(task);
-
-  // The replacement's catalog (r-2's) is the thread's, so a run that would list the full catalog starts fresh; the first
-  // box's full catalog (r-1's) must not approve a resume of the shorter replacement.
-  await l.tx((x) => comment(x, task, { body: "And once more", by: l.owner }));
-  expect((await box(l, task, 3)).spec.fresh).toBe(true);
-}, 30_000);
-
-test("a replacement generation records the catalog its replacement thread registered", async () => {
-  const l = await codexWorld();
-  const agent = await l.agent("aiden");
-  await l.tool(agent, "web", "search");
-  const task = await l.task(agent, { title: "Replace", body: "Match it." });
-  const first = await box(l, task, 1);
-  const full = first.spec.toolCatalog;
-  // The box dies and is relaunched as generation 2 before its thread id is saved; the replacement thread lists a shorter catalog.
-  await l.q("update core.sandboxes set gen = 2 where id = $1", [first.id]);
-  await first.listedAt(2, ["core__task_get"]);
-  const replaced = (await l.q("select spec->'toolCatalog' as catalog from core.sandboxes where id = $1", [first.id]))[0]?.catalog;
-  expect(replaced).not.toEqual(full);
-  // A later listing in that generation keeps the replacement thread's catalog.
-  await first.listedAt(2, []);
-  expect((await l.q("select spec->'toolCatalog' as catalog from core.sandboxes where id = $1", [first.id]))[0]?.catalog).toEqual(replaced);
-  await ends(l, first, { exit: "done", final: "NO_REPLY", harnessSession: "z-1" });
-  await l.settled(task);
-}, 30_000);
-
-test("a resumed box's later listing does not replace the catalog its thread registered", async () => {
-  const l = await codexWorld();
-  const agent = await l.agent("aiden");
-  await l.tool(agent, "web", "search");
-  const task = await l.task(agent, { title: "Keep it", body: "Keep the thread." });
-  const first = await box(l, task, 1);
-  expect(first.spec.toolCatalog).toMatchObject({ hash: expect.stringMatching(/^[0-9a-f]{64}$/), count: expect.any(Number) });
-  await ends(l, first, { exit: "done", final: "Started.", harnessSession: "k-1" });
-  await l.settled(task);
-
-  // The next run resumes k-1; mid-run a connection goes down and a later tools/list serves a shorter catalog. The box keeps
-  // the catalog its thread registered at the first turn.
-  await l.tx((x) => comment(x, task, { body: "Again", by: l.owner }));
-  const second = await box(l, task, 2);
-  expect(second.spec.fresh).toBe(false);
-  await second.listed(["core__task_get"]);
-  expect((await l.q("select spec->'toolCatalog' as catalog from core.sandboxes where id = $1", [second.id]))[0]?.catalog).toEqual(first.spec.toolCatalog);
-  await ends(l, second, { exit: "done", final: "NO_REPLY", harnessSession: "k-1" });
-  await l.settled(task, 2);
-
-  // The thread still holds the catalog it began with: the next run that serves the full catalog resumes it.
-  await l.tx((x) => comment(x, task, { body: "Last", by: l.owner }));
-  expect((await box(l, task, 3)).spec.fresh).toBe(false);
-}, 30_000);
+// The catalog-resume cases: a run resumes its task's thread only under the tool set and the tool catalog that thread registered.
+// Each row is one task's runs in order: what changes before a run (then an owner's comment starts it), the catalog its thread's
+// first turn lists (`served`, default the run's own), whether it starts fresh, what it checks, and the thread it ends on (none: left waiting).
+type Box = Awaited<ReturnType<typeof box>>;
+type Resume = { before?: (l: LoopWorld, agent: AgentId, runs: Box[]) => Promise<void>; served?: string[]; fresh: boolean; check?: (l: LoopWorld, b: Box, runs: Box[]) => Promise<void>; thread?: string };
+const catalogOf = async (l: LoopWorld, b: Box) => (await l.q("select spec->'toolCatalog' as catalog from core.sandboxes where id = $1", [b.id]))[0]?.catalog;
+const anyCatalog = { hash: expect.stringMatching(/^[0-9a-f]{64}$/), count: expect.any(Number) };
+// The thread's first turn registered a shorter catalog than the run carries (its MCP served one before a tool's grant was read).
+const registered = { hash: "0".repeat(64), count: 1 };
+const resumes: { title: string; runs: Resume[] }[] = [
+  {
+    title: "a thread resumes only under the tool set it began with: a grant that changed between runs starts a fresh thread",
+    runs: [
+      { fresh: true, check: async (_l, b) => expect(b.spec.toolSet).toMatch(/^[0-9a-f]{64}$/), thread: "g-1" },
+      // The same tools: the thread resumes.
+      { fresh: false, check: async (_l, b, [first]) => expect(b.spec.toolSet).toBe(first!.spec.toolSet), thread: "g-1" },
+      // Another tool granted: the model's thread remembers the old set, so the next run starts a thread of its own.
+      { before: (l, agent) => l.tool(agent, "gh", "pr_read", { access: "read" }), fresh: true, check: async (_l, b, [first]) => expect(b.spec.toolSet).not.toBe(first!.spec.toolSet), thread: "g-2" },
+      // The thread it began is the one the next run resumes.
+      { fresh: false },
+    ],
+  },
+  {
+    title: "a thread resumes only under the catalog it registered: a run that would serve another starts fresh",
+    runs: [
+      {
+        fresh: true,
+        check: async (l, b) => {
+          expect(b.spec.toolCatalog).toMatchObject(anyCatalog);
+          // The box still speaks for its run once its catalog is recorded: the box listener reads the row's spec with this schema,
+          // and a record it can't parse answers every later call (the model gateway too) 401.
+          const recorded = (await l.q("select spec from core.sandboxes where id = $1", [b.id]))[0]?.spec;
+          expect(recorded).toHaveProperty("toolCatalogGen", 1);
+          expect(SessionRow.safeParse(recorded).error?.issues ?? []).toEqual([]);
+        },
+        thread: "g-1",
+      },
+      // Every later run's tool set is the same, so only the catalog the harness registered can tell the thread is incomplete.
+      {
+        before: async (l, _a, [first]) => void (await l.q("update core.sandboxes set spec = jsonb_set(spec, '{toolCatalog}', $2::jsonb) where id = $1", [first!.id, JSON.stringify(registered)])),
+        fresh: true,
+        check: async (_l, b, [first]) => {
+          expect(b.spec.toolSet).toBe(first!.spec.toolSet);
+          expect(b.spec.toolCatalog).not.toEqual(registered);
+        },
+        thread: "g-2",
+      },
+      // The fresh thread's own catalog is the one the next run resumes under.
+      { fresh: false },
+    ],
+  },
+  {
+    title: "a replacement thread in the same box records the catalog it registered, not the one the run meant to resume",
+    runs: [
+      { fresh: true, thread: "r-1" },
+      // The run means to resume r-1, but Codex cannot find it: it starts a replacement thread in the same box and registers the
+      // shorter catalog its tools/list serves. The box still says `fresh: false`.
+      { served: ["core__task_get"], fresh: false, thread: "r-2" },
+      // The replacement's catalog (r-2's) is the thread's, so a run that would list the full catalog starts fresh; the first box's
+      // full catalog (r-1's) must not approve a resume of the shorter replacement.
+      { fresh: true },
+    ],
+  },
+  {
+    title: "a replacement generation records the catalog its replacement thread registered",
+    runs: [
+      {
+        fresh: true,
+        check: async (l, b) => {
+          // The box dies and is relaunched as generation 2 before its thread id is saved; the replacement thread lists a shorter catalog.
+          await l.q("update core.sandboxes set gen = 2 where id = $1", [b.id]);
+          await b.listedAt(2, ["core__task_get"]);
+          const replaced = await catalogOf(l, b);
+          expect(replaced).not.toEqual(b.spec.toolCatalog);
+          // A later listing in that generation keeps the replacement thread's catalog.
+          await b.listedAt(2, []);
+          expect(await catalogOf(l, b)).toEqual(replaced);
+        },
+        thread: "z-1",
+      },
+    ],
+  },
+  {
+    title: "a resumed box's later listing does not replace the catalog its thread registered",
+    runs: [
+      { fresh: true, check: async (_l, b) => expect(b.spec.toolCatalog).toMatchObject(anyCatalog), thread: "k-1" },
+      // The run resumes k-1; mid-run a connection goes down and a later tools/list serves a shorter catalog. The box keeps the
+      // catalog its thread registered at the first turn.
+      {
+        fresh: false,
+        check: async (l, b, [first]) => {
+          await b.listed(["core__task_get"]);
+          expect(await catalogOf(l, b)).toEqual(first!.spec.toolCatalog);
+        },
+        thread: "k-1",
+      },
+      // The thread still holds the catalog it began with: the next run that serves the full catalog resumes it.
+      { fresh: false },
+    ],
+  },
+];
+for (const row of resumes) {
+  test(row.title, async () => {
+    const l = await codexWorld();
+    const agent = await l.agent("aiden");
+    await l.tool(agent, "web", "search");
+    const task = await l.task(agent, { title: "Grade", body: "Grade it." });
+    const runs: Box[] = [];
+    for (const [i, r] of row.runs.entries()) {
+      await r.before?.(l, agent, runs);
+      if (i > 0) await l.tx((x) => comment(x, task, { body: `Run ${i + 1}`, by: l.owner }));
+      const b = await box(l, task, i + 1, r.served);
+      runs.push(b);
+      expect(b.spec.fresh).toBe(r.fresh);
+      await r.check?.(l, b, runs);
+      if (!r.thread) continue;
+      await ends(l, b, { exit: "done", final: i === 0 ? "Started." : "NO_REPLY", harnessSession: r.thread });
+      await l.settled(task, i + 1);
+    }
+  }, 30_000);
+}
 
 test("a connection that goes down during a pause makes the continuation start a fresh thread", async () => {
   const l = await codexWorld({ pauseMs: 500 });
@@ -587,7 +553,9 @@ test("a chat's run carries the owner-day window, and a task whose volume was rec
   await l.settled(task);
   // Idle for four days: the volume is reclaimed, and the thread it held with it.
   await l.db.owner.tx((t) => t.query("update core.sandboxes set ended_at = now() - interval '4 days', updated_at = now() - interval '4 days' where task_id = $1", [task]));
-  await reclaimVolumes(l.core.store, launcherClient({ url: stubLauncher(), key: () => "k" }), new Date());
+  const launcher = Bun.serve({ port: 0, fetch: (req) => (req.method === "DELETE" ? Response.json({ ok: true }) : new Response("{}", { status: 503 })) });
+  cleanup.push(() => void launcher.stop(true));
+  await reclaimVolumes(l.core.store, launcherClient({ url: `http://127.0.0.1:${launcher.port}`, key: () => "k" }), new Date());
   expect((await l.q("select volume from core.sandboxes where task_id = $1", [task]))[0]?.volume).toBeNull();
   await l.tx((x) => comment(x, task, { body: "Again", by: l.owner }));
   const second = await box(l, task, 2);

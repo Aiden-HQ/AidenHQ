@@ -21,7 +21,7 @@ export { autonomyIn, moduleScope, phoneDecides, signatureOf, summonsOn, startSet
 export { validZone } from "../schedule/index.ts";
 export { HOST_KEYS, seedDefault, type Change, type SaveRefusal, type Via } from "./revisions.ts";
 
-/** No modules loaded and no ceilings: the core alone, until phase 3a's registry is bound. */
+/** No modules loaded and no ceilings: the core alone, until the registry is bound. */
 export const NO_MODULES: SettingsPorts = { modules: () => [], ceilingOf: async (_tx, _ws, _agent, tools) => tools };
 
 /**

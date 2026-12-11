@@ -2,7 +2,7 @@ import type { Connection } from "@aidenhq/core-sdk";
 import type { PairStarted, PairStatus } from "@aidenhq/core-sdk/adapter";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import type { Handler, Http } from "../http/index.ts";
+import { readJson, type Handler, type Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
 import { errText, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -719,17 +719,17 @@ export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session
     if (req.method === "POST" && !(req.headers.get("content-type") ?? "").startsWith("application/json")) return json(refuse("bad_request", "send JSON"), 415);
     return h(req, params.connection ?? "");
   };
-  const body = async (req: Request) => Body.safeParse(await req.json().catch(() => undefined));
+  const body = (req: Request) => readJson(req, Body);
   http.route("POST", "/c/:connection/auth/start", owner(async (req, c) => {
     const b = await body(req);
-    if (!b.success) return json(refuse("bad_request", "start takes { account?, return_to?, paste?, groups? }"), 400);
-    return answer(await s.start(c, { host: req.headers.get("host") ?? "", ...(b.data.account ? { account: b.data.account } : {}), ...(b.data.return_to ? { returnTo: b.data.return_to } : {}), ...(b.data.paste ? { paste: true } : {}), ...(b.data.groups ? { groups: b.data.groups } : {}) }));
+    if (!b) return json(refuse("bad_request", "start takes { account?, return_to?, paste?, groups? }"), 400);
+    return answer(await s.start(c, { host: req.headers.get("host") ?? "", ...(b.account ? { account: b.account } : {}), ...(b.return_to ? { returnTo: b.return_to } : {}), ...(b.paste ? { paste: true } : {}), ...(b.groups ? { groups: b.groups } : {}) }));
   }));
   // The paste way: the owner pastes the address the vendor sent the browser to (a loopback page this browser can't
   // reach); its path and query redeem the same single-use state a direct callback would.
   http.route("POST", "/c/:connection/auth/finish", owner(async (req, c) => {
     const b = await body(req);
-    const pasted = b.success && b.data.url && URL.canParse(b.data.url) ? new URL(b.data.url) : undefined;
+    const pasted = b?.url && URL.canParse(b.url) ? new URL(b.url) : undefined;
     if (!pasted) return json(refuse("bad_request", "finish takes { url }: the whole address the sign-in ended on"), 400);
     const r = await s.callback(pasted.pathname, pasted.searchParams, c);
     return "kind" in r ? json(r, 409) : json({ ok: true, account: r.account });
@@ -738,8 +738,8 @@ export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session
   http.route("GET", "/c/:connection/auth/status", owner(async (req, c) => answer(await s.status(c, req.headers.get("host") ?? ""))));
   http.route("POST", "/c/:connection/auth/disconnect", owner(async (req, c) => {
     const b = await body(req);
-    if (!b.success || !b.data.account) return json(refuse("bad_request", "disconnect takes { account }"), 400);
-    return answer(await s.disconnect(c, b.data.account));
+    if (!b?.account) return json(refuse("bad_request", "disconnect takes { account }"), 400);
+    return answer(await s.disconnect(c, b.account));
   }));
   // The callback paths the enabled modules declare, for the updater route check.
   http.route("GET", "/v1/signin/routes", async (req) => {

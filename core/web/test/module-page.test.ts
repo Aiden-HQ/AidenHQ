@@ -1,8 +1,7 @@
 // Module pages and Agents › Modules on the kernel's Board API: a page's proposal shows in a bar outside the frame and Save sends only
 // its keys; the frame is bridged for its own document only; a module switch is live with Undo; Sign-ins set and clear one key.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { clearCache } from "../src/cache";
 import { ModulePage } from "../src/ModulePage";
 import { ModuleView } from "../src/ModuleView";
@@ -10,50 +9,16 @@ import { ModuleSettings } from "../src/module-settings";
 import { ModulesView } from "../src/Modules";
 import { LibraryView } from "../src/Library";
 import type { PageRow } from "../src/kernel-modules";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
+import { answer, button, mountNode, type Sent, settle, stubKernel, typeInto } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let root: Root | undefined;
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  clearCache();
-  unstubAllGlobals();
   settingsNow = settingsRead;
 });
 
-type Sent = { path: string; method: string; body: any };
-/** A raw response with a status; a route that returns a plain value answers 200 with it as the body. */
-class Raw {
-  constructor(readonly status: number, readonly body: unknown) {}
-}
-const answer = (body: unknown, status = 200) => new Raw(status, body);
-const settle = async (n = 8) => {
-  for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 5))));
-};
-/** Stubs fetch: `route` answers first (undefined falls through to an empty 404), every call is recorded. */
-function kernel(route: (path: string, method: string, body: any) => unknown): Sent[] {
-  const sent: Sent[] = [];
-  stubGlobal("fetch", vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
-    const method = init?.method ?? "GET";
-    const body = init?.body ? JSON.parse(init.body) : undefined;
-    sent.push({ path, method, body });
-    const r = route(path, method, body);
-    const raw = r === undefined ? new Raw(404, { code: "not_found", why: `unexpected ${method} ${path}` }) : r instanceof Raw ? r : new Raw(200, r);
-    return { ok: raw.status < 400, status: raw.status, text: async () => JSON.stringify(raw.body) };
-  }));
-  return sent;
-}
 async function mount(node: ReturnType<typeof createElement>) {
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(node));
+  const el = await mountNode(node);
   return el;
 }
-const button = (el: Element, word: string, nth = 0) => [...el.querySelectorAll("button")].filter((b) => b.textContent === word)[nth] as HTMLButtonElement;
 
 // ------------------------------------------------------------------ the frame, its bar and Save
 
@@ -70,7 +35,7 @@ function fakeFrame() {
 }
 let settingsNow = settingsRead;
 async function mountView(route: (path: string, method: string, body: any) => unknown, props: { sub?: string } = {}) {
-  const sent = kernel((p, m, b) => {
+  const sent = stubKernel((p, m, b) => {
     if (p === "/api/agents") return { roster: [], attention: { failed: [], idle: [], behind: [] } };
     if (p.startsWith("/api/settings?")) return settingsNow;
     if (p === "/api/pages/m-test/secret-maps") return { maps: [] };
@@ -161,7 +126,7 @@ describe("module page", () => {
     await act(async () => button(el, "Save").click());
     await settle(12);
     const save = sent.find((s) => s.path === "/api/settings" && s.method === "POST")!;
-    expect(save.body.changes[0].value).toBe(14);
+    expect(save.body).toMatchObject({ changes: [{ value: 14 }] });
   });
 
 });
@@ -172,7 +137,7 @@ const mod = (name: string, over: Record<string, unknown> = {}) => ({ name, title
 
 describe("Agents › Modules", () => {
   it("turns a module on at once with Undo, and asks before turning one off", async () => {
-    const sent = kernel((p, m, b) => {
+    const sent = stubKernel((p, m, b) => {
       if (p === "/api/modules") return { modules: [mod("github"), mod("slack", { on: false, running: false })], library: [], problems: [] };
       if (p === "/api/settings" && m === "POST") return { revision: "rev-1", rev: {} };
       if (p === "/api/settings/undo") return { revision: "rev-2", rev: {} };
@@ -187,7 +152,7 @@ describe("Agents › Modules", () => {
     await act(async () => slack.click());
     await settle();
     const on = sent.find((s) => s.path === "/api/settings" && s.method === "POST")!;
-    expect(on.body.changes).toEqual([{ subject: { kind: "module", module: "slack" }, value: { on: true }, base: 3 }]);
+    expect(on.body).toMatchObject({ changes: [{ subject: { kind: "module", module: "slack" }, value: { on: true }, base: 3 }] });
     expect(el.textContent).toContain("Saved");
     await act(async () => button(el, "Undo").click());
     await settle();
@@ -206,7 +171,7 @@ describe("Library readiness", () => {
     const sha = "a".repeat(40);
     const listing = { name: "recipe", marketplace: "acme", title: "Recipe", description: "d", sha, from: { url: "https://github.com/acme/m", path: "recipe" }, consent: { lines: [], needs: ["mine"], settings: [], sample: "", recipe: true } };
     const tile = { name: "mine", module: "local", title: "Mine", view: { state: "connected" } };
-    kernel((p) => (p === "/api/modules" ? { modules: [], library: [listing], problems: [] } : p === "/api/marketplaces" ? { marketplaces: [] } : p === "/api/connections" ? { tiles: [], added: [tile], groups: [] } : undefined));
+    stubKernel((p) => (p === "/api/modules" ? { modules: [], library: [listing], problems: [] } : p === "/api/marketplaces" ? { marketplaces: [] } : p === "/api/connections" ? { tiles: [], added: [tile], groups: [] } : undefined));
     const el = await mount(createElement(LibraryView, { onSignIn: () => {} }));
     await settle();
     const need = () => [...el.querySelectorAll(".lib-needs *")].map((n) => n.textContent);
@@ -227,11 +192,11 @@ describe("Library sources", () => {
   };
   const fill = async (el: Element, label: string, v: string) => {
     const i = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
-    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(i, v); i.dispatchEvent(new Event("input", { bubbles: true })); });
+    await typeInto(i, v);
   };
 
   it("lists the saved sources with what runs from them, and adds one on the revision the kernel names for it", async () => {
-    const sent = kernel(route([market]));
+    const sent = stubKernel(route([market]));
     const el = await mount(createElement(LibraryView, { onSignIn: () => {} }));
     await settle();
     expect(el.textContent).toContain("github.com/acme/mods");
@@ -256,7 +221,7 @@ describe("Library sources", () => {
 describe("module page Contents", () => {
   it("lists its connections and README, and pauses a routine on its revision", async () => {
     const routine = { id: "s-1", key: "digest", title: "Morning digest", agent: { key: "iris", name: "Iris" }, cron: "0 8 * * *", tz: "Asia/Dubai", paused: false, nextRunAt: null, waiting: [], revs: { paused: 5, cron: 1, tz: 1 } };
-    const sent = kernel((p, m) => {
+    const sent = stubKernel((p, m) => {
       if (p === "/api/modules") return { modules: [mod("github")], library: [], problems: [] };
       if (p === "/api/pages") return { pages: [] };
       if (p === "/api/modules/github/contents") return { connections: [{ name: "github", status: "needs_connect", problem: null }], routines: [routine], agents: [{ key: "watcher", name: "Watcher", on: true }], readme: "# GitHub\nWatches your repos." };
@@ -268,7 +233,7 @@ describe("module page Contents", () => {
     expect(el.textContent).toContain("Watches your repos.");
     await act(async () => button(el, "Pause").click());
     await settle();
-    expect(sent.find((s) => s.path === "/api/settings" && s.method === "POST")!.body.changes).toEqual([{ subject: { kind: "schedule", schedule: "s-1", field: "paused" }, value: true, base: 5 }]);
+    expect(sent.find((s) => s.path === "/api/settings" && s.method === "POST")!.body).toMatchObject({ changes: [{ subject: { kind: "schedule", schedule: "s-1", field: "paused" }, value: true, base: 5 }] });
   });
 });
 
@@ -277,7 +242,7 @@ describe("module page update", () => {
     const from = { marketplace: "acme", url: "https://github.com/acme/mods", path: "gadget", sha: "a".repeat(40) };
     const newer = { url: from.url, path: from.path, sha: "b".repeat(40) };
     let calls = 0;
-    const sent = kernel((p, m) => {
+    const sent = stubKernel((p, m) => {
       if (p === "/api/modules") return { modules: [mod("gadget", { tier: "third-party", source: from, newer })], library: [], problems: [] };
       if (p === "/api/pages") return { pages: [] };
       if (p === "/api/modules/gadget/update" && m === "POST") return calls++ === 0 ? answer({ code: "moved", why: "gadget changed while you were reading: its marketplace now lists another version. Read the update again." }, 409) : { revision: "rev-u", rev: {} };
@@ -302,14 +267,10 @@ describe("module settings", () => {
     rows: [{ subject: { kind: "setting", key: "days" }, key: "setting:days", value: 3, rev: 5, overridden: false, active: true, decl: { title: "Days", type: "number", min: 1, max: 30, whole: true, ...over } }],
     revisions: [],
   });
-  const type = async (el: Element, value: string) => act(async () => {
-    const i = el.querySelector("input") as HTMLInputElement;
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(i, value);
-    i.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  const type = (el: Element, value: string) => typeInto(el.querySelector("input")!, value);
 
   it("checks a number's bounds before Save, saves on the shown revision, and offers Undo", async () => {
-    const sent = kernel((p, m) => (p.startsWith("/api/settings?") ? rows() : p === "/api/settings" && m === "POST" ? { revision: "rev-4", rev: {} } : undefined));
+    const sent = stubKernel((p, m) => (p.startsWith("/api/settings?") ? rows() : p === "/api/settings" && m === "POST" ? { revision: "rev-4", rev: {} } : undefined));
     const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));
     await settle();
     await type(el, "99");
