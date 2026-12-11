@@ -1,6 +1,6 @@
-/** Lowercased letter and digit runs, accents kept: the one way meeting text is split into words. */
+/** Lowercased letter and digit runs (a combining mark stays in its word), accents kept: the one way meeting text is split into words. */
 export function words(text: string): string[] {
-  return text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return text.toLowerCase().split(/[^\p{L}\p{N}\p{M}]+/u).filter(Boolean);
 }
 
 /** Title words with accents stripped, so "Café" and "Cafe" match; stopwords, one-letter and all-digit words dropped. */
@@ -68,3 +68,6 @@ export function containsWord(haystackLower: string, word: string): boolean {
   if (word.length < 3) return false;
   return new RegExp(`(^|[^a-z0-9])${escapeRegExp(word.toLowerCase())}($|[^a-z0-9])`).test(haystackLower);
 }
+
+/** Words `containsWord` can find: its boundaries are ASCII, so a name in another script would match inside a longer one. */
+export const latinWords = (text: string): string[] => words(text).filter((w) => /^[a-z0-9À-ɏ]+$/.test(w));

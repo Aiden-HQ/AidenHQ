@@ -9,3 +9,9 @@ test("a title time with no offset reads on the calendar's wall clock across dayl
   expect(at("2026-10-25 02:30", "Europe/Berlin")).toBe("2026-10-25T01:30:00.000Z");
   expect(at("2026-03-29 02:30", "Europe/Berlin")).toBe("2026-03-29T01:30:00.000Z");
 });
+
+test("title words keep a Japanese voiced mark in its word, and attendee names match only in scripts the word boundary understands", async () => {
+  const { normalizeTokens, latinWords } = await import("../src/text.ts");
+  expect(normalizeTokens("ガナ販売", new Set())).not.toEqual(normalizeTokens("ダナ販売", new Set()));
+  expect(latinWords("José 李小明 Nguyen")).toEqual(["josé", "nguyen"]);
+});

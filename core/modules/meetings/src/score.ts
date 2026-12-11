@@ -1,6 +1,6 @@
 // `MatchConfig`: the owner's timezone, names and emails; the matching thresholds are constants here.
 import { localParts, MINUTE, toIso } from "./time.ts";
-import { containsWord, normalizeTokens, titleSimilarity, tokensMatch, words } from "./text.ts";
+import { containsWord, normalizeTokens, titleSimilarity, tokensMatch, latinWords } from "./text.ts";
 import type { CalendarEvent, MatchDecision, ScoredCandidate, SourceEvidence } from "./types.ts";
 
 const WINDOW_MINUTES = 90;
@@ -75,8 +75,8 @@ function nonSelfAttendees(event: CalendarEvent, ctx: Ctx): CalendarEvent["attend
 
 function nameTokens(a: { name?: string; email?: string }): string[] {
   const tokens = new Set<string>();
-  for (const t of words(a.name ?? "")) if (t.length >= 3) tokens.add(t);
-  for (const t of words((a.email ?? "").split("@")[0] ?? "")) if (t.length >= 3) tokens.add(t);
+  for (const t of latinWords(a.name ?? "")) if (t.length >= 3) tokens.add(t);
+  for (const t of latinWords((a.email ?? "").split("@")[0] ?? "")) if (t.length >= 3) tokens.add(t);
   return [...tokens];
 }
 
