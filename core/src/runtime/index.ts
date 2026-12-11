@@ -843,6 +843,10 @@ export async function startCore(
   const startModulesLive = async () => {
     if (host && !closing) modulesLive = await startModuleConvergence(store, host, modulesChanged);
   };
+  // The `sources.*` host functions exist before the writers open the lease keeper, whose first pass starts each listen at once.
+  const reader = runSources && schemaDeps ? sourceReader(schemaDeps) : undefined;
+  const listeners = gatedListeners?.listeners;
+  if (sd && runSources && listeners && reader && host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader, wake: (source, account) => wake(sd, runSources.ws, source, account, listeners.holder) });
   // Held: no scheduler pass, no reconcile (it settles sends) and no subscription position moves until the reopen row exists.
   let writers: ReturnType<typeof startWriters> | undefined;
   let closing = false;
@@ -886,12 +890,7 @@ export async function startCore(
     });
     if (gateDeps && appsPart) appsPart.mountAppRequests(http, { fromGate: gate.isGate, gate: gateDeps, host, work });
   }
-  const reader = runSources && schemaDeps ? sourceReader(schemaDeps) : undefined;
-  const listeners = gatedListeners?.listeners;
-  if (sd && runSources && listeners && reader) {
-    if (host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader, wake: (source, account) => wake(sd, runSources.ws, source, account, listeners.holder) });
-    if (http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
-  }
+  if (sd && runSources && listeners && reader && http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
   // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
   // reopen row exists, so nothing is delivered while the kernel is gated.
   const replaySubscription = (ws: WorkspaceId, sub: string, position: bigint, ...rest: [by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>]) => (writers ? writers.consumer.replay(ws, sub, position, ...rest) : Promise.resolve(refuse("held", "the kernel is held until it reopens")));
