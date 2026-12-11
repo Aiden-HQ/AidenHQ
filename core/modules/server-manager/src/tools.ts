@@ -49,6 +49,8 @@ const shareOf = (ctx: HostApi, machinesLeft: number): number => Math.max(10_000,
 
 /** What one scheduled refresh is given: its `apt-get update` bound. A due pass takes as many machines as fit what is left of the call and leaves the rest due for the next pass. */
 const REFRESH_MS = 120_000;
+/** How often the upkeep source asks for a due pass (manifest `sources.due`). */
+const UPKEEP_MS = 15 * 60_000;
 const fitsRefresh = (ctx: HostApi): boolean => ctx.call.deadline() - Date.now() - 10_000 >= REFRESH_MS;
 
 /** One machine's live check, recorded as its status row. Failure is a result, never a throw. */
@@ -178,7 +180,10 @@ const due = async (_input: unknown, ctx: HostApi): Promise<Row> => {
   const now = new Date();
   const items: Row[] = [];
   const notes: string[] = [];
-  const listed = f.machines.filter((m) => m.enabled);
+  const enabled = f.machines.filter((m) => m.enabled);
+  // The pass starts one machine further along each upkeep interval, so a machine whose refresh is slow or fails does not always take the budget first.
+  const first = enabled.length ? Math.floor(now.getTime() / UPKEEP_MS) % enabled.length : 0;
+  const listed = [...enabled.slice(first), ...enabled.slice(0, first)];
   for (const m of listed) {
     await db.markSeen(q, m.name);
     const slot = dueFor(m, now, f.timeZone, await db.slotsOf(q, m.name));
