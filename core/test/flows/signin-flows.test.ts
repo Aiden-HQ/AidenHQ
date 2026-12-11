@@ -6,7 +6,6 @@ import { closeSignin, setup, tokenFile } from "../signin-world.ts";
 
 afterEach(closeSignin);
 
-// The sign-in tests are two files (signin and signin-more) over one world setup (signin-world), so bun shards them.
 test("the token file is written in place", async () => {
   const s = await setup({ expiresIn: 30 });
   await s.connect("sgn-dyn");
@@ -93,34 +92,21 @@ test("a declared callback path routes and is reported", async () => {
   expect(await s.status("sgn-glean")).toEqual({ status: "connected", problem: null });
 });
 
-test("a refused dynamic registration names the redirect a vendor administrator must allow", async () => {
-  const s = await setup({ board: "https://127.0.0.1", refuseRegistration: "redirect_uri ... is not permitted by administrator policy" });
-  const r: unknown = await (await s.post("/c/sgn-glean/auth/start", {})).json();
+// What the owner is told when the vendor will not register the board's redirect: the redirect to allow, and a hint only when it is a refusal.
+const registrationHints: { reply: string; vendor: Parameters<typeof setup>[0]; host?: string; redirect: string; has: string[]; lacks: string[] }[] = [
+  { reply: "a refused registration names the redirect a vendor administrator must allow", vendor: { board: "https://127.0.0.1", refuseRegistration: "redirect_uri ... is not permitted by administrator policy" }, redirect: "https://127.0.0.1/callback", has: ["a vendor administrator must allow it"], lacks: [] },
+  { reply: "a registration outage that names the redirect is not reported as a refusal", vendor: { board: "https://127.0.0.1", outageRegistration: "redirect URI validation service unavailable" }, redirect: "https://127.0.0.1/callback", has: [], lacks: ["a vendor administrator must allow it", "may be blocked by policy"] },
+  { reply: "a refused registration on a *.ts.net board names the Tailscale policy hint", vendor: { board: "https://board.ts.net", refuseRegistration: "Not allowed by policy" }, host: "board.ts.net", redirect: "https://board.ts.net/callback", has: ["a *.ts.net board address may be blocked by policy"], lacks: [] },
+];
+
+test.each(registrationHints)("$reply", async ({ vendor, host, redirect, has, lacks }) => {
+  const s = await setup(vendor);
+  const r: unknown = host ? await s.w.core.modules?.signin.start("sgn-glean", { host }) : await (await s.post("/c/sgn-glean/auth/start", {})).json();
   if (typeof r !== "object" || r === null || !("why" in r) || typeof r.why !== "string") throw new Error(`no refusal: ${JSON.stringify(r)}`);
   expect(r).toMatchObject({ code: "vendor" });
-  expect(r.why).toContain("https://127.0.0.1/callback");
-  expect(r.why).toContain("a vendor administrator must allow it");
-});
-
-test("a registration outage that names the redirect is not reported as a refusal", async () => {
-  const s = await setup({ board: "https://127.0.0.1", outageRegistration: "redirect URI validation service unavailable" });
-  const r: unknown = await (await s.post("/c/sgn-glean/auth/start", {})).json();
-  if (typeof r !== "object" || r === null || !("why" in r) || typeof r.why !== "string") throw new Error(`no refusal: ${JSON.stringify(r)}`);
-  expect(r).toMatchObject({ code: "vendor" });
-  expect(r.why).toContain("https://127.0.0.1/callback");
-  expect(r.why).not.toContain("a vendor administrator must allow it");
-  expect(r.why).not.toContain("may be blocked by policy");
-});
-
-test("a refused dynamic registration on a *.ts.net board names the Tailscale policy hint", async () => {
-  const s = await setup({ board: "https://board.ts.net", refuseRegistration: "Not allowed by policy" });
-  const signin = s.w.core.modules?.signin;
-  if (!signin) throw new Error("no module host");
-  const r = await signin.start("sgn-glean", { host: "board.ts.net" });
-  if (!("why" in r) || typeof r.why !== "string") throw new Error(`no refusal: ${JSON.stringify(r)}`);
-  expect(r).toMatchObject({ code: "vendor" });
-  expect(r.why).toContain("https://board.ts.net/callback");
-  expect(r.why).toContain("a *.ts.net board address may be blocked by policy");
+  expect(r.why).toContain(redirect);
+  for (const t of has) expect(r.why).toContain(t);
+  for (const t of lacks) expect(r.why).not.toContain(t);
 });
 
 // The sign-in spike's matrix (research/2026-12-06-core-rebuild/signin-spike.md): provider variants by exposure row.
@@ -324,42 +310,28 @@ test("no install through the localhost address, nor before the module's app is k
   expect(r.w.vault.vault.get("secrets/sgnvendor/bot_token")).toBeUndefined();
 });
 
-// Primer's sign-in (loopback_only, dynamic registration) on a board with an https name: the registered redirect is still the
-// loopback one, because Primer's OAuth server refuses the board's https callback.
-test("a loopback_only dynamic sign-in registers the loopback redirect on an https board", async () => {
-  const s = await setup({ board: "https://127.0.0.1" });
-  const { start, back } = await s.authorize("sgn-loop");
-  expect(start.searchParams.get("redirect_uri")).toBe("http://localhost:3121/loop/callback");
-  // The vendor is told only the loopback redirect, never the board's https callback.
-  expect(s.v.stats.registered).toMatchObject([{ redirect_uris: ["http://localhost:3121/loop/callback"] }]);
-  expect((await s.land(back)).status).toBe(200);
-  expect(await s.status("sgn-loop")).toEqual({ status: "connected", problem: null });
-});
+// The redirect a dynamic sign-in registers with the vendor, by the board's address: Primer's `loopback_only` and its reserved platform
+// domain (`callback_under`). The vendor is told that one redirect and no other.
+const registeredRedirects: { reply: string; connection: string; board: string; settings?: Record<string, string>; redirect: string }[] = [
+  { reply: "a loopback_only sign-in registers the loopback redirect on an https board", connection: "sgn-loop", board: "https://127.0.0.1", redirect: "http://localhost:3121/loop/callback" },
+  { reply: "a callback_under sign-in on a board under the domain registers only the board's https callback", connection: "sgn-plat", board: "https://acme.platform.test", settings: { plat_domain: "platform.test" }, redirect: "https://acme.platform.test/plat/callback" },
+  { reply: "a callback_under sign-in on a board outside the domain registers only the loopback callback", connection: "sgn-plat", board: "https://acme.example.test", settings: { plat_domain: "platform.test" }, redirect: "http://localhost:3121/plat/callback" },
+];
 
-// Primer's reserved platform domain (`callback_under`): a board one label under it registers its own https callback, alone.
-test("a callback_under sign-in on a board under the domain registers only the board's https callback", async () => {
-  const s = await setup({ board: "https://acme.platform.test", settings: { plat_domain: "platform.test" } });
-  const signin = s.w.core.modules?.signin;
-  if (!signin) throw new Error("no module host");
-  const r = await signin.start("sgn-plat", { host: "acme.platform.test" });
-  if (!("url" in r)) throw new Error(`start failed: ${JSON.stringify(r)}`);
-  const start = new URL(r.url);
-  expect(start.searchParams.get("redirect_uri")).toBe("https://acme.platform.test/plat/callback");
-  expect(s.v.stats.registered).toEqual([expect.objectContaining({ redirect_uris: ["https://acme.platform.test/plat/callback"] })]);
+test.each(registeredRedirects)("$reply", async ({ connection, board, settings, redirect }) => {
+  const s = await setup({ board, ...(settings ? { settings } : {}) });
+  // The loopback-only row starts through the Board's own route; the platform-domain rows name the host they are served from.
+  const started = connection === "sgn-loop" ? undefined : await s.w.core.modules?.signin.start(connection, { host: new URL(board).host });
+  if (connection !== "sgn-loop" && (!started || !("url" in started))) throw new Error(`start failed: ${JSON.stringify(started)}`);
+  const start = connection === "sgn-loop" ? (await s.authorize(connection)).start : new URL((started as { url: string }).url);
+  expect(start.searchParams.get("redirect_uri")).toBe(redirect);
+  expect(s.v.stats.registered).toEqual([expect.objectContaining({ redirect_uris: [redirect] })]);
   const back = new URL((await fetch(start, { redirect: "manual" })).headers.get("location") ?? "");
-  expect(back.origin + back.pathname).toBe("https://acme.platform.test/plat/callback");
-  expect((await s.land(back)).status).toBe(200);
-  expect(await s.status("sgn-plat")).toEqual({ status: "connected", problem: null });
-});
-
-test("a callback_under sign-in on a board outside the domain registers only the loopback callback", async () => {
-  const s = await setup({ board: "https://acme.example.test", settings: { plat_domain: "platform.test" } });
-  const signin = s.w.core.modules?.signin;
-  if (!signin) throw new Error("no module host");
-  const r = await signin.start("sgn-plat", { host: "acme.example.test" });
-  if (!("url" in r)) throw new Error(`start failed: ${JSON.stringify(r)}`);
-  expect(new URL(r.url).searchParams.get("redirect_uri")).toBe("http://localhost:3121/plat/callback");
-  expect(s.v.stats.registered).toEqual([expect.objectContaining({ redirect_uris: ["http://localhost:3121/plat/callback"] })]);
+  if (new URL(redirect).protocol === "https:" || connection === "sgn-loop") {
+    expect(back.origin + back.pathname).toBe(redirect);
+    expect((await s.land(back)).status).toBe(200);
+    expect(await s.status(connection)).toEqual({ status: "connected", problem: null });
+  }
 });
 
 test("only a board exactly one label under the domain, on https with no port, takes its own callback", () => {

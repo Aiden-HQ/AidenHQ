@@ -1,16 +1,23 @@
 import { afterEach, expect, test } from "bun:test";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import { reportStatus } from "../../src/modhost/index.ts";
 import { moduleScope, NO_MODULES, startHostApply, type Change, type HostConfig, type HostResult, type UpdaterClient } from "../../src/settings/index.ts";
+import { fixtures, hostWorld as moduleHost, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 
 let w: SettingsWorld | undefined;
+let h: HostWorld | undefined;
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
   await w?.close();
+  await h?.close();
   w = undefined;
+  h = undefined;
 });
 const Out = z.object({ say: z.string() });
 const set = (key: string, value: unknown, base: number): Change => ({ subject: { kind: "setting", key }, value, base });
@@ -438,4 +445,78 @@ test("every hostname an app or My apps is shared at reaches the updater, and a B
   if ("kind" in p) throw new Error(p.why);
   await host.kick();
   expect(u.pushes.at(-1)?.app_hosts).toEqual(["aidenhq-apps.app.example.test", "roadmap.other.test", "*.roadmap.other.test"]);
+});
+
+// A module subscription naming `core` hears `settings.changed` for the settings that module declares, and only those keys.
+function eventModules(): string {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-settings-events-"));
+  const heard = `export default { ops: { subscriber: async (_rest, input, ctx) => { for (const e of input.events) await ctx.db.query("insert into heard (kind, body) values ($1, $2)", [e.kind, JSON.stringify(e.body)]); return []; } } };`;
+  for (const name of ["alpha", "beta"]) {
+    mkdirSync(join(dir, name, "src"), { recursive: true });
+    mkdirSync(join(dir, name, "migrations"), { recursive: true });
+    const manifest = `settings:\n  ${name}_level:\n    title: ${name} level\n    type: number\n    writers: [owner]\n    default: 1\nsubscribes:\n  core:\n    handler: on_core\n    filter:\n      kind: [settings.changed]`;
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nmigrations: true\nworker: { entry: src/main.ts }\n${manifest}\n`);
+    writeFileSync(join(dir, name, "migrations", "0001_heard.sql"), "create table heard (n bigserial primary key, kind text not null, body jsonb not null);\n");
+    writeFileSync(join(dir, name, "src", "main.ts"), heard);
+  }
+  return dir;
+}
+
+test("a module hears settings.changed for its own setting keys only", async () => {
+  h = await moduleHost({ dirs: { official: eventModules() }, livenessMs: 10_000 });
+  const x = h;
+  const save = async (changes: Record<string, number>) => {
+    const subjects = Object.keys(changes).map((key) => ({ kind: "setting" as const, key }));
+    const revs = await x.core.settings.read(x.ws, subjects);
+    const r = await x.core.settings.ownerSave(x.ws, x.ownerId, Object.entries(changes).map(([key, value], i) => ({ subject: { kind: "setting" as const, key }, value, base: revs[i]?.rev ?? 0 })), "board");
+    if ("kind" in r && r.kind === "refused") throw new Error(JSON.stringify(r));
+  };
+  const heard = async (name: string) => (await x.db.owner.pool.query(`select kind, body->'keys' as keys from "mod_${name}".heard order by n`)).rows;
+  const caughtUp = async () => {
+    const head = Number((await x.q("select position from events.heads"))[0]?.position);
+    const subs = await x.q("select position from core.subscriptions where module in ('alpha', 'beta')");
+    return subs.length === 2 && subs.every((s) => Number(s.position) >= head) ? true : undefined;
+  };
+  await save({ alpha_level: 2 });
+  await until("alpha hears its setting", async () => ((await heard("alpha")).length ? true : undefined), 30_000);
+  await until("both subscriptions pass the save", caughtUp, 30_000);
+  expect(await heard("alpha")).toEqual([{ kind: "settings.changed", keys: ["alpha_level"] }]);
+  expect(await heard("beta")).toEqual([]);
+  // One save of both: each hears only its own key.
+  await save({ alpha_level: 3, beta_level: 4 });
+  await until("both subscriptions pass the second save", async () => ((await heard("beta")).length ? caughtUp() : undefined), 30_000);
+  expect(await heard("alpha")).toEqual([{ kind: "settings.changed", keys: ["alpha_level"] }, { kind: "settings.changed", keys: ["alpha_level"] }]);
+  expect(await heard("beta")).toEqual([{ kind: "settings.changed", keys: ["beta_level"] }]);
+}, 120_000);
+
+test("close waits for a module settings change still applying, so it never touches an ended pool", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-teardown-"));
+  cpSync(join(fixtures, "services", "svc"), join(dir, "svc"), { recursive: true });
+  h = await moduleHost({ dirs: { local: dir } });
+  const x = h;
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  let called = false;
+  let applied = false;
+  x.host.settingsChanged = async () => {
+    called = true;
+    await gate;
+    applied = true;
+  };
+  try {
+    const rev = (await x.q("select rev from core.subject_revs where workspace_id = $1 and subject_key = 'setting:svc_greeting'", [x.ws]))[0]?.rev ?? 0;
+    await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "svc_greeting" }, value: "hey", base: rev }], "board");
+    await until("the module host is applying the change", async () => called);
+    let closed = false;
+    const closing = x.close().then(() => (closed = true));
+    // sleep: a negative proof: close() must stay pending while the change holds the gate, and there is no state to wait for.
+    await Promise.race([closing, new Promise((r) => setTimeout(r, 500))]);
+    expect(closed).toBe(false);
+    release();
+    await closing;
+    h = undefined;
+    expect(applied).toBe(true);
+  } finally {
+    release();
+  }
 });
