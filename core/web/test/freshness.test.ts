@@ -57,3 +57,32 @@ it("shows one quiet Reconnecting line while a read waits out a restart", async (
     Object.assign(reconnect, saved);
   }
 });
+
+it("the boot frame says Reconnecting while the session check waits out a restart, then signs in", async () => {
+  const { reconnect } = await import("../src/kernel");
+  const { answer: reply, mountApp, settle } = await import("./app-fixture");
+  const saved = { ...reconnect };
+  Object.assign(reconnect, { everyMs: 20, forMs: 5_000 });
+  let up = false;
+  try {
+    await mountApp("#/", (path) => (path === "/api/session" && !up ? reply({ code: "unavailable", why: "AidenHQ is reconnecting" }, 502) : undefined));
+    for (let i = 0; i < 20 && !document.querySelector(".splash"); i++) await settle(1);
+    expect(document.querySelector(".splash")?.textContent).toBe("Reconnecting…");
+    up = true;
+    for (let i = 0; i < 40 && document.querySelector(".splash"); i++) await settle(1);
+    expect(document.querySelector(".splash")).toBeNull();
+  } finally {
+    Object.assign(reconnect, saved);
+  }
+});
+
+it("a kernel's own 422 unavailable refusal is an answer, not an outage", async () => {
+  const { kernel } = await import("../src/kernel");
+  const orig = globalThis.fetch;
+  globalThis.fetch = (async () => new Response('{"code":"unavailable","why":"the adapter is down"}', { status: 422 })) as unknown as typeof fetch;
+  try {
+    await expect(kernel.get("/api/x")).rejects.toMatchObject({ status: 422 });
+  } finally {
+    globalThis.fetch = orig;
+  }
+});

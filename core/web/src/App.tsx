@@ -9,7 +9,7 @@ import { isCategory, type Category } from "./settings-layout";
 import { clearCache, clearSession, setAccount, useQuery } from "./cache";
 import { listen } from "./events";
 import { FreshnessStrip } from "./FreshnessStrip";
-import { isSignedOut, onSignedOut, type C, type Of } from "./kernel";
+import { isSignedOut, onSignedOut, reconnecting, type C, type Of } from "./kernel";
 import type { AgentTab } from "./AgentPage";
 import type { ModuleTab } from "./ModulePage";
 import { NATIVE_PAGES } from "./modules/apps-platform/data";
@@ -367,6 +367,7 @@ export function App() {
 /** The signed-in board: every read the frame makes lives here, so signing out (App) unmounts them all. */
 function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; page: Route; closeOverlay: () => void }) {
   const sessionQ = useQuery(QUERIES.session);
+  const reconnectingNow = useSyncExternalStore(reconnecting.subscribe, reconnecting.get);
   // Live updates for every read the frame's views show.
   useEffect(listen, []);
   // Held in state: adopting the account (setAccount below) can clear the cache entry it came from.
@@ -455,6 +456,8 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
         Can't reach the board: {unreachable}
         <Button onClick={() => (void reloadSession(), void reloadBoard())}>Try again</Button>
       </div>
+    ) : reconnectingNow ? (
+      <div className="splash" role="status">Reconnecting…</div>
     ) : (
       <div className={`app boot${mobile ? " mobile" : ""}`} aria-busy="true" aria-label="Loading">
         {!mobile && <div className="topnav" />}
