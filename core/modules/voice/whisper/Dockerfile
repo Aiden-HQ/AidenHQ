@@ -22,7 +22,7 @@ RUN apt-get update --error-on=any \
 ENV POETRY_VENV=/app/.venv
 # pip's and poetry's download caches live in build cache mounts, never in the image (1.1 GB of wheels); the import check below leaves matplotlib's font cache in /root/.cache, as before.
 RUN --mount=type=cache,target=/root/.cache/pip python3 -m venv "$POETRY_VENV" \
- && "$POETRY_VENV/bin/pip" install pip==26.3 setuptools==84.0.0 \
+ && "$POETRY_VENV/bin/pip" install pip==26.3 setuptools==84.1.0 \
  && "$POETRY_VENV/bin/pip" install poetry==2.1.3
 ENV PATH="${PATH}:${POETRY_VENV}/bin"
 # pyannote-audio 4 sends usage metrics externally by default; audio and its metadata stay on the host.
@@ -49,7 +49,7 @@ RUN --mount=type=cache,target=/root/.cache/pip --mount=type=cache,target=/root/.
  && "$POETRY_VENV/bin/pip" install --no-deps av==19.0.2 \
  && "$POETRY_VENV/bin/pip" install --no-deps -U --index-url=https://download.pytorch.org/whl/cpu "torch==2.10.0" "torchaudio==2.10.0" "torchvision==0.25.0" \
  && "$POETRY_VENV/bin/pip" install --no-deps -U "whisperx==3.8.6" "pyannote-audio==4.0.7" "pyannote-core==6.1.0" "pyannote-database==6.1.1" "pyannote-metrics==4.2.0" "pyannote-pipeline==4.1.0" "pyannoteai-sdk==0.4.0" "optuna==5.0.0" "grpcio==1.85.1" "googleapis-common-protos==1.76.0" "opentelemetry-api==1.45.2" "opentelemetry-sdk==1.45.2" "opentelemetry-semantic-conventions==0.66b2" "opentelemetry-proto==1.45.2" "opentelemetry-exporter-otlp==1.45.2" "opentelemetry-exporter-otlp-common==0.66b2" "opentelemetry-exporter-otlp-proto-common==1.45.2" "opentelemetry-exporter-otlp-proto-http==1.45.2" "opentelemetry-exporter-otlp-proto-grpc==1.45.2" "opentelemetry-exporter-http-transport==0.66b2" \
- && "$POETRY_VENV/bin/pip" install --no-deps -U "aiohttp==3.14.5" "urllib3==2.8.0" "lightning==2.6.6" "pytorch-lightning==2.6.6" "yarl==1.25.1" "dulwich==1.2.21" "poetry==2.5.1" "poetry-core==2.5.0" "virtualenv==21.15.5" "filelock==4.2.9" "python-discovery==1.9.4" "pbs-installer==2026.10.25" "distlib==0.4.4" \
+ && "$POETRY_VENV/bin/pip" install --no-deps -U "aiohttp==3.14.5" "urllib3==2.8.0" "lightning==2.6.6" "pytorch-lightning==2.6.6" "yarl==1.25.1" "dulwich==1.2.21" "poetry==2.5.1" "poetry-core==2.5.0" "virtualenv==21.15.5" "filelock==4.3.0" "python-discovery==1.9.4" "pbs-installer==2026.10.25" "distlib==0.4.4" \
  && { "$POETRY_VENV/bin/pip" check > /tmp/pip-check.txt 2>&1 || [ $? -le 1 ]; } \
  && ! grep -vE '^(poetry [0-9.]+ requires |No broken requirements found\.$|(pyannote-audio|whisperx) [0-9.]+ requires torchcodec, which is not installed\.$)' /tmp/pip-check.txt | grep -vE '^whisperx [0-9.]+ has requirement (huggingface-hub<1\.0\.0|torch~=2\.8\.0|torchaudio~=2\.8\.0|torchvision~=0\.23\.0), but you have ' | grep -q . \
  && "$POETRY_VENV/bin/python" -c "import app.factory.asr_model_factory, app.asr_models.mbain_whisperx_engine, app.asr_models.faster_whisper_engine"
