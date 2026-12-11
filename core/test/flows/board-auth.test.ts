@@ -802,8 +802,9 @@ test("a password change ends the account's devices, pairing codes and MCP grants
   expect((await b.post(`/api/sessions/${sessions.find((x) => x.current)?.id}`, cookie, {}, "DELETE")).status).toBe(200);
   expect([(await b.at("/api/session", { headers: { cookie: ended } })).status, (await b.at("/api/session", { headers: { cookie: kept } })).status]).toEqual([401, 200]);
   expect([await mine.paired(), (await callMcp(b, grant.access)).status]).toEqual([true, 200]);
-  // A wrong current password changes nothing.
+  // A wrong current password changes nothing, and nor does the right one from a session that has ended.
   expect((await b.post("/api/password", cookie, { current: "not it at all", password: "a brand new password" })).status).toBe(422);
+  expect(await b.w.core.identity.changePassword(ended, UserId.parse(b.user), { current: owner.password, password: "a brand new password" })).toMatchObject({ code: "invalid_credentials" });
   expect([await mine.paired(), (await callMcp(b, grant.access)).status]).toEqual([true, 200]);
 
   const changed = await b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });

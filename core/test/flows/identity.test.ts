@@ -267,10 +267,22 @@ test("a password change's checks share the cap on checks in flight", async () =>
       if (typeof u !== "string") throw new Error(u.why);
       return u;
     }));
-    const tries = await Promise.all(users.map((u) => id.changePassword("", u, { current: "not the password", password: "a brand new password" })));
-    const codes = tries.map((t) => ("code" in t ? t.code : "ok"));
-    expect(codes.filter((c) => c === "rate_limited").length).toBe(4);
-    expect(codes.filter((c) => c === "invalid_credentials").length).toBe(4);
+    const change = (u: (typeof users)[number]) => id.changePassword("", u, { current: "not the password", password: "a brand new password" });
+    // Four checks hold the cap: each waits inside its slot on the password table, which a transaction holds.
+    const held = await db.owner.pool.connect();
+    try {
+      await held.query("begin");
+      await held.query("lock table auth.account in access exclusive mode");
+      const holding = users.slice(0, 4).map(change);
+      await waitFor(async () => (await db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%from auth.account%'")).rowCount === 4, 30_000);
+      const over = await Promise.all(users.slice(4).map(change));
+      expect(over.map((t) => ("code" in t ? t.code : "ok"))).toEqual(["rate_limited", "rate_limited", "rate_limited", "rate_limited"]);
+      await held.query("commit");
+      expect((await Promise.all(holding)).map((t) => ("code" in t ? t.code : "ok"))).toEqual(["invalid_credentials", "invalid_credentials", "invalid_credentials", "invalid_credentials"]);
+    } finally {
+      await held.query("rollback").catch(() => undefined);
+      held.release();
+    }
   } finally {
     await db.drop();
   }

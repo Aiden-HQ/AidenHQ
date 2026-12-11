@@ -183,8 +183,8 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     // An owner imported from the legacy kernel signs in with its argon2id hash once; it becomes Better Auth's own hash
     // here, so one format remains and a failed sign-in's cost no longer differs by account. Only the hash just verified is
     // replaced: a password another process changed meanwhile stands.
-    const legacy = await store.pool.query(`select password from auth.account where "userId" = $1 and "providerId" = 'credential' and password like '$argon2id$%'`, [u.id]);
-    const old: unknown = legacy.rows[0]?.password;
+    const imported = await store.pool.query(`select password from auth.account where "userId" = $1 and "providerId" = 'credential' and password like '$argon2id$%'`, [u.id]);
+    const old: unknown = imported.rows[0]?.password;
     if (typeof old === "string")
       await store.pool.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential' and password = $3`, [u.id, await (await auth.$context).password.hash(b.password), old]);
     return { cookie };
@@ -454,7 +454,8 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     // A new password needs the current one (wrong tries count toward the account's limit, as sign-in's do). It ends every
     // session of the account, its paired devices and its MCP grants; the answer is a new session's cookie, which replaces this one.
     // Better Auth writes the password in its own transaction, so the grants end first: a crash between the two leaves the old
-    // password with the grants gone, and repeating the change finishes it.
+    // password with the grants gone, and repeating the change finishes it. They end again once the old sessions are gone, so
+    // none an old session made in between survives.
     async changePassword(cookie: string, user: UserId, b: { current: string; password: string }): Promise<{ cookie: string } | Refusal> {
       const { rows } = await store.pool.query("select email, workspace_id from core.users where id = $1", [user]);
       const key = z.string().parse(rows[0]?.email);
@@ -463,17 +464,17 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       if (weak) return weak;
       const wrong = refuse("invalid_credentials", "the password is wrong");
       return passwordGate(key, b.current, wrong, async () => {
-        const ctx = await auth.$context;
         const { rows: held } = await store.pool.query(`select password from auth.account where "userId" = $1 and "providerId" = 'credential'`, [user]);
         const hash: unknown = held[0]?.password;
-        if (typeof hash !== "string" || !(await ctx.password.verify({ hash, password: b.current }))) return wrong;
+        if (typeof hash !== "string" || !(await (await auth.$context).password.verify({ hash, password: b.current }))) return wrong;
+        // The session may have ended while this waited its turn: only a live one of this account changes anything.
+        const s = await auth.api.getSession({ headers: new Headers({ cookie }) }).catch(refused);
+        if (s?.user.id !== user) return wrong;
         await revoking((tx) => endGrants(tx, ws, user));
         const r = await auth.api.changePassword({ body: { currentPassword: b.current, newPassword: b.password, revokeOtherSessions: true }, headers: new Headers({ cookie }), returnHeaders: true }).catch(refused);
         if (!r) return wrong;
         fails.delete(key);
-        await announce();
-        // The other sessions are gone: drop anything a read that overlapped the change may have cached.
-        forget();
+        await revoking((tx) => endGrants(tx, ws, user));
         return { cookie: cookiesOf(r.headers) };
       });
     },
