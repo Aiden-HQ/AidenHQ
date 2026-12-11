@@ -139,7 +139,6 @@ const agentRun = (o: Partial<AgentSessionSpec> = {}): AgentSessionSpec =>
 // The CLI's argv, row by row (the one builder for code and agent sessions was diffed against the two it replaced over these rows). `flags`: the value after a flag;
 // `has`: substrings of the joined argv; `absent`: argv entries that must not appear.
 const code = { model: "m", effort: "high" } as CodeSessionSpec;
-const sandbox = { home: "/s", mcpConfig: "/s/mcp.json", resume: null };
 const planCode = { model: "sonnet", effort: "medium", kernelUrl: "http://k:8200", plan: { budgetUsd: 5 } } as CodeSessionSpec;
 const home = { home: "/h", mcpConfig: "/h/mcp.json" };
 const ran = { home: "/s", mcpConfig: "/s/mcp.json", resume: null };
