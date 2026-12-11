@@ -1,6 +1,6 @@
 // The reviewer's evidence and verdict, as one pure module: core's reviewer of destructive writes (src/loop/review.ts) and
-// the ai-reviewer module's eval (recipe/reviewer.ts, a byte copy a test pins, since a check box holds only the recipe's
-// folder) both build the request and read the answer with exactly this code, so the eval scores the reviewer that runs.
+// the ai-reviewer module's eval (recipe/reviewer-eval.ts, which imports this file from the commit under test) both build
+// the request and read the answer with exactly this code, so the eval scores the reviewer that runs. Depends on ./fence.ts only.
 import { fence } from "./fence.ts";
 
 /** The reason codes the model may reject with; code sets `reviewer_failed` and `unquoted`. */
@@ -68,8 +68,8 @@ const decoded = (json: string): string[] => {
   }
 };
 
-/** The text sent to the reviewer, and the text a finding may quote: the content shown, never code's labels, fence wrappers or the card's wording. */
-export function evidenceOf(e: Evidence): { text: string; quotable: string } {
+/** The text sent to the reviewer, and the pieces a finding may quote (one line of one piece, never across two): the content shown, never code's labels, fence wrappers or the card's wording. */
+export function evidenceOf(e: Evidence): { text: string; quotable: string[] } {
   const card = [`CARD (code's own account of this write)`, `action: ${e.action}`, `authority: ${e.authority}`, `reason: ${DESTRUCTIVE_REASON}`, ...(e.facts ?? [])].join("\n");
   const text = [
     card,
@@ -78,15 +78,15 @@ export function evidenceOf(e: Evidence): { text: string; quotable: string } {
     ...(e.parent !== undefined ? [`## The task it is part of\n\n${fence(e.parent, "PARENT")}`] : []),
     `## The task's comments and the run's new input\n\n${e.chain.map((b) => b.shown).join("\n\n") || "(none)"}`,
   ].join("\n\n");
-  return { text, quotable: squash([e.action, e.payload, ...decoded(e.payload), e.task, e.parent ?? "", ...e.chain.map((b) => b.text)].join("\n")) };
+  return { text, quotable: [e.action, e.payload, ...decoded(e.payload), e.task, e.parent ?? "", ...e.chain.map((b) => b.text)].map(squash) };
 }
 
 /** What a verdict comes to: the decision, its code and the reason as the agent reads it. A reject stands only on a line it can quote; else it is approved (fail open). */
-export function settle(v: Verdict, quotable: string): { decision: "approve" | "reject" | "escalate"; code: string; reason: string } {
+export function settle(v: Verdict, quotable: string[]): { decision: "approve" | "reject" | "escalate"; code: string; reason: string } {
   if (v.decision === "approve") return { decision: "approve", code: "clean", reason: `clean: ${v.reason}` };
   // An escalation only adds the owner's look, so it needs no quote.
   if (v.decision === "escalate") return { decision: "escalate", code: "private_disclosure", reason: `private_disclosure: ${v.reason.slice(0, 1_000)}` };
-  const quoted = v.findings.filter((f) => squash(f.quote) && quotable.includes(squash(f.quote)));
+  const quoted = v.findings.filter((f) => squash(f.quote) && quotable.some((q) => q.includes(squash(f.quote))));
   if (!quoted.length) return { decision: "approve", code: "unquoted", reason: `unquoted: the reviewer named no line it was shown (${v.reason.slice(0, 300)}); approved (fail open)` };
   return { decision: "reject", code: v.reason_code, reason: `${v.reason_code}: ${v.reason.slice(0, 1_000)} (quote: ${squash(quoted[0]?.quote ?? "").slice(0, 300)})` };
 }

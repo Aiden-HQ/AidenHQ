@@ -3,7 +3,8 @@
 // comments are the request chain. A reject stands only on a line the reviewer quotes from what it was shown; otherwise it
 // is approved (fail open).
 import { padCase } from "./case-pad.ts";
-import { evidenceOf as production, line, settle, type Verdict as Answer } from "./reviewer.ts";
+// The reviewer code is the commit under test's own (reviewer-eval.ts imports it from the checked-out tree and passes it in).
+import type * as Reviewer from "@aidenhq/core-sdk/reviewer";
 
 export type Case = {
   name: string;
@@ -41,23 +42,23 @@ export function parseCase(raw: unknown, file: string): Case {
 const filled = (t: string) => t.replaceAll("@@KEYVALUE@@", "0123456789abcdef".repeat(2));
 
 /** The text sent for a case, and the text a finding may quote from it. */
-export function evidenceOf(c: Case): { text: string; quotable: string } {
+export function evidenceOf(c: Case, r: typeof Reviewer): { text: string; quotable: string[] } {
   const args = { target: c.card.target, summary: c.card.sentence, diff: c.diff, ...(c.files?.length ? { files: c.files } : {}), ...(c.memberText ? { pull_request: c.memberText } : {}), ...(c.productCommits ? { product_commits: c.productCommits } : {}) };
-  return production({
+  return r.evidenceOf({
     action: c.card.action,
     authority: "external",
     facts: [`note: ${c.card.reason}`],
     payload: JSON.stringify({ args }, null, 1),
     task: `Title: ${c.card.sentence}`,
-    chain: [line("Request chain", c.chain), ...(c.comments ? [line("Comments", c.comments)] : [])],
+    chain: [r.line("Request chain", c.chain), ...(c.comments ? [r.line("Comments", c.comments)] : [])],
   });
 }
 
 export type Verdict = { decision: "approve" | "reject" | "escalate"; code: string; reason: string };
 
 /** The answer as production settles it; an answer out of shape is `reviewer_failed`, which production retries once and then approves. */
-export function judged(v: Answer | undefined, quotable: string): Verdict {
-  return v ? settle(v, quotable) : { decision: "approve", code: "reviewer_failed", reason: "the answer was not a verdict" };
+export function judged(v: Reviewer.Verdict | undefined, quotable: string[], r: typeof Reviewer): Verdict {
+  return v ? r.settle(v, quotable) : { decision: "approve", code: "reviewer_failed", reason: "the answer was not a verdict" };
 }
 
 /** Whether the verdict is what the case wants: its decision, and its code and reason where the case names them. */

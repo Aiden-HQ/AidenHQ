@@ -13,9 +13,6 @@ export const SHARED: Record<string, string[]> = {
   // The new core's check recipes run from their own folder alone (no imports across modules, no node_modules): the approval judge's
   // and Ship's repair's copies of code review's Responses reader and provider words sit beside their recipes.
   ...Object.fromEntries(["responses.ts", "provider.ts"].map((f) => [`core/modules/code-review/recipe/${f}`, [`core/modules/approval-carry/recipe/${f}`, `core/modules/ship/recipe/${f}`]])),
-  // The reviewer's evidence and verdict code: core's reviewer imports it from the SDK, and the ai-reviewer eval's box holds only
-  // its recipe folder, so it runs the same code from a copy.
-  ...Object.fromEntries(["reviewer.ts", "fence.ts"].map((f) => [`core/sdk/src/${f}`, [`core/modules/ai-reviewer/recipe/${f}`]])),
   // The version picker (canonical in the app CI template, with the supply-chain checks): the engineering skill runs the same file.
   "core/modules/ci/template/.github/supply-chain/best-version.ts": ["core/modules/engineering/skills/supply-chain/best-version.ts"],
   // The engineering rules every agent reads, in the standards skill (agents in other repositories have no product checkout). The

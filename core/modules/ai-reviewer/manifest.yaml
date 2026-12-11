@@ -15,7 +15,8 @@ checks:
     argv: [ node, /aidenhq-judge/reviewer-eval.ts ]
     timeout_min: 60
     title: the reviewer eval
-    # prompt: core/prompts/reviewer.md at the commit under test, laid beside the recipe as an uploaded input.
+    # prompt: core/prompts/reviewer.md at the commit under test, laid beside the recipe as an uploaded input; the reviewer's own
+    # code (core/sdk/src/reviewer.ts) is read from the commit's tree at /aidenhq-out/subject_commit.
     spec: { subject_commit: sha, prompt: input }
     model: true
     result: true
