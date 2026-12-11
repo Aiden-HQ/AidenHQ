@@ -262,8 +262,8 @@ describe("a failed call's class and what happens to its reservation", () => {
 const limits = () => ({ dayUsd: 10, monthUsd: 100 });
 const dbReq = (model: string) => req(model, { effort: "", instructions: "" });
 const dbPorts = (ws: WorkspaceId, store = db.store) => ({
-  stamp: (id: string, gen: string) => store.tx((tx) => stampGeneration(tx, ws, id, gen)),
-  release: (id: string, call?: Parameters<typeof releaseUnstarted>[3]) => store.tx((tx) => releaseUnstarted(tx, ws, id, call)),
+  stamp: (id: string, gen: string) => store.tx((tx) => stampGeneration(tx, { ws, id }, gen)),
+  release: (id: string, call?: Parameters<typeof releaseUnstarted>[2]) => store.tx((tx) => releaseUnstarted(tx, { ws, id }, call)),
   note: (id: string, call: Parameters<typeof noteCall>[3]) => store.tx((tx) => noteCall(tx, ws, id, call)),
 });
 const spend = async (ws: string, store = db.store) =>

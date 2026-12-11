@@ -11,7 +11,7 @@ import { installLocalTools, installWebTools } from "../tool-rows/index.ts";
 import { CODE, refuse, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId } from "../kinds/index.ts";
 import { moduleRetention, appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, markSignedOut, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
-import { authorize, authorizeAgent, billedCall, modelStep, readTotals, reconcileSpend, reserveKeyed, spendMeter, settleEstimates, settleKeyed, type BilledOpts, type GenerationLookup, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
+import { authorize, authorizeAgent, billedCall, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { routineDue } from "./routine-due.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
@@ -151,11 +151,7 @@ const unwired: Executor = { execute: async () => ({ outcome: "failed", error: "n
 const escalate: ReviewHook = async () => ({ decision: "escalate", reason: "no reviewer is wired in this build" });
 
 // Policy's paid-call paths bound to this install's store, limits and true-up.
-export type Billing = {
-  billedCall<T>(ref: AttemptRef, step: string, o: BilledOpts<T>): Promise<T>;
-  reserveKeyed(tx: Tx, ws: WorkspaceId, o: { key: string; component: string; estimateUsd: number }): Promise<{ id: string; fresh: boolean; status: KeyedStatus } | Refusal>;
-  settleKeyed(tx: Tx, ws: WorkspaceId, key: string, receipt: Receipt): Promise<void>;
-};
+export type Billing = KeyedBilling & { billedCall<T>(ref: AttemptRef, step: string, o: BilledOpts<T>): Promise<T> };
 
 // The composition root: migrate as the owner, then run everything else as the app role, wiring implementations into ports.
 export async function startCore(
@@ -232,7 +228,7 @@ export async function startCore(
   const billing: Billing = {
     billedCall: (ref, step, o) => billedCall(ref, step, o, billingDeps),
     reserveKeyed: (tx, ws, o) => reserveKeyed(tx, ws, o, limits),
-    settleKeyed,
+    settle,
   };
   const providersWs = deps.modules?.ws ?? deps.board?.ws;
   if (providersWs) await seedProviders(store, providersWs);
