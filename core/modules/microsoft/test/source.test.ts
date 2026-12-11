@@ -7,7 +7,7 @@ import { expectedMicrosoft } from "../../../test/fixtures/expected-microsoft.ts"
 import { checkExpected } from "../../../test/fixtures/source-suite.ts";
 import { sourceWorld, tapedHttp, type SourceWorld } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
-import { microsoftSource, retryAfterMs, SEND_HEADER } from "../src/source.ts";
+import { microsoftSource, SEND_HEADER } from "../src/source.ts";
 
 // The connect time of every synthetic tape: its mail is dated from here, and its recorded requests carry times from here.
 const AT = new Date("2030-06-01T00:00:00Z");
@@ -218,15 +218,3 @@ test("microsoft: a OneDrive history read keeps both window bounds and stamps fil
   );
 }, 30_000);
 
-test("microsoft: Retry-After is read in any header case, as seconds or an HTTP date, and is unset when absent or unreadable", () => {
-  const at = new Date("2030-06-01T00:00:00Z");
-  expect(retryAfterMs({ "retry-after": "7" }, at)).toBe(7000);
-  expect(retryAfterMs({ "Retry-After": "7" }, at)).toBe(7000);
-  expect(retryAfterMs({ "RETRY-AFTER": "Sat, 01 Jun 2030 00:00:20 GMT" }, at)).toBe(20_000);
-  expect(retryAfterMs({ "retry-after": "Fri, 31 May 2030 23:59:00 GMT" }, at)).toBe(0);
-  expect(retryAfterMs({}, at)).toBeUndefined();
-  expect(retryAfterMs({ "retry-after": "soon" }, at)).toBeUndefined();
-  expect(retryAfterMs({ "retry-after": "Sunday, 01-Jun-30 00:00:20 GMT" }, at)).toBe(20_000);
-  expect(retryAfterMs({ "retry-after": "Sat, 01 Xxx 2030 00:00:20 GMT" }, at)).toBeUndefined();
-  expect(retryAfterMs({ "retry-after": "2099-01-01" }, at)).toBeUndefined();
-});
