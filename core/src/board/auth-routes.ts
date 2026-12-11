@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { readJson } from "../http/index.ts";
 import { recordUserAction } from "../events/index.ts";
-import { createOidc, type Identity, type OidcSettings } from "../identity/index.ts";
+import { createOidc, SESSION_S, type Identity, type OidcSettings } from "../identity/index.ts";
 import { refuse, UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { tapDecision } from "../notify/index.ts";
 import { catalogOf, phoneDecides, type Catalog, type LoginPolicy } from "../settings/index.ts";
@@ -55,7 +55,6 @@ export type AuthDeps = {
   oidcExecute?: Parameters<typeof createOidc>[0]["execute"];
 };
 
-const SESSION_S = 30 * 86_400;
 const OIDC_ONLY = { ...refuse("oidc_only", "this install signs in with its OIDC provider only"), status: 403 };
 // The routes `login: oidc` closes: every way in that needs a password, an authenticator or the first-run token
 // (first run, TOTP enrolment included, is phase 7's `/v1/firstrun/*`).

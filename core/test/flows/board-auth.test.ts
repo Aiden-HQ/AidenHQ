@@ -704,6 +704,23 @@ test("a link replaced while its holder's account is being made creates no accoun
   expect((await b.w.core.store.pool.query("select 1 from core.users where email = 'ray@example.com'")).rowCount).toBe(0);
 }, 90_000);
 
+test("a session used after updateAge is extended a year and its cookie re-sent with the long Max-Age", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const YEAR = 365 * 86_400;
+  const expiry = async () => Number((await b.w.core.store.pool.query(`select extract(epoch from "expiresAt" - now()) as left from auth.session`)).rows[0].left);
+  const resent = (r: Response) => r.headers.getSetCookie().filter((c) => c.startsWith("better-auth.session_token=") && !/Max-Age=0/.test(c));
+  // Last used two days ago, 20 days left (a session from before this change).
+  await b.w.core.store.pool.query(`update auth.session set "updatedAt" = now() - interval '2 days', "expiresAt" = now() + interval '20 days'`);
+  const used = await b.at("/api/session", { headers: { cookie } });
+  expect(used.status).toBe(200);
+  expect(resent(used)).toHaveLength(1);
+  expect(resent(used)[0]).toContain(`Max-Age=${YEAR}`);
+  expect(await expiry()).toBeGreaterThan(YEAR - 60);
+  // The re-sent cookie is the same session.
+  expect((await b.at("/api/session", { headers: { cookie: cookieOf(used) } })).status).toBe(200);
+});
+
 test("sessions mark this browser, the session names its build, and a new password ends other sessions", async () => {
   const b = await setup();
   const first = await b.signIn();
