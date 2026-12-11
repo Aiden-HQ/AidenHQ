@@ -266,7 +266,8 @@ const CONFIRM = "60 minutes";
  * outcome is fenced to this send), and every send left unsettled past its bound, or answered `unknown`, is decided by the
  * markers on the PR (`pr_review_runs`): there at the run's head, posted; absent, sent again (only what is missing). A review
  * of a head the PR has moved past is never sent (GitHub takes a review only at the current head): it is refused as such.
- * A marker read that fails is tried again in five minutes, the gate still waiting.
+ * A marker read that fails is tried again in five minutes, the gate still waiting. A PR closed unmerged has nothing to post
+ * to: what was never sent is settled skipped, and a sent post is skipped too once its markers show it did not land.
  */
 export async function postOwed(ctx: HostApi, position: string, room: () => boolean, budget: number): Promise<CallEffect[]> {
   const out: CallEffect[] = [];
@@ -278,6 +279,7 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
     `with reset as (update runs set posted = 'pending', why = null, post_position = null
      where status = 'done' and posted = 'refused' and receipt is not null
        and (kind = 'oneoff' or head = (select p.head from prs p where p.repo = runs.repo and p.number = runs.number))
+       and not exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open and not p.merged)
        and coalesce(post_claimed_at, ended_at, created_at) + case when post_tries < 1 then interval '0'
          else make_interval(secs => least(3600, 300 * power(2, post_tries - 1))) end <= now()
      returning repo, number)
@@ -285,7 +287,7 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
      on conflict (repo, number) do update set ready_at = least(due.ready_at, now())`,
   );
   const rows = (await ctx.db.query(
-    `select r.id, r.repo, r.number, r.head, r.kind, r.engine, r.post_tries, (r.post_tries > 0 or r.post_position is not null) as sent, r.post_position is not null as claimed, p.head as current from runs r left join prs p on p.repo = r.repo and p.number = r.number
+    `select r.id, r.repo, r.number, r.head, r.kind, r.engine, r.post_tries, (r.post_tries > 0 or r.post_position is not null) as sent, r.post_position is not null as claimed, p.head as current, p.open as open, p.merged as merged from runs r left join prs p on p.repo = r.repo and p.number = r.number
      where r.status = 'done' and r.posted = 'pending' and r.receipt is not null and (r.post_position is null or r.post_claimed_at < now() - interval '${CONFIRM}')
      order by r.ended_at limit 50`,
   )).rows;
@@ -293,6 +295,12 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
   for (const r of rows) {
     if (!room()) break;
     const run = { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head) };
+    // A PR closed unmerged keeps its head, so a moved head is not the only way an owed post has nowhere to go.
+    const closed = r.open === false && r.merged === false;
+    const skipClosed = async (tx: Tx) => {
+      await tx.query("update runs set status = 'skipped', posted = null, why = 'the PR was closed before the review was posted', post_position = null, post_claimed_at = null where id = $1 and status = 'done' and posted = 'pending'", [run.id]);
+      await markDue(tx, run);
+    };
     // deepsec's setup PR is an audit's only post.
     if (run.number === 0) {
       out.push(...(await ctx.db.tx(async (tx) => {
@@ -311,6 +319,10 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
       if (!marks.has(key)) marks.set(key, await markers(ctx, run).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))));
       const got = marks.get(key);
       if (got instanceof Error) {
+        if (closed) {
+          await ctx.db.tx(skipClosed);
+          continue;
+        }
         console.warn(`code-review: the posts on ${key} could not be read, tried again in 5 minutes: ${got.message.slice(0, 200)}`);
         await ctx.db.tx(async (tx) => {
           // Claimed again (by this pass) with its bound five minutes off, so an unclaimed re-send waits too.
@@ -323,6 +335,10 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
     }
     // The review landed at its head: it is posted, and its line comments still missing (if any) are sent below.
     const landed = have?.reviews.has(`${run.id}@${run.head}`) === true;
+    if (closed && !landed) {
+      await ctx.db.tx(skipClosed);
+      continue;
+    }
     // The claim's time marks the last send: an answer waiting on a line comment re-sent here keeps waiting for it (resolveThreads).
     const settle = (tx: Tx) => tx.query("update runs set posted = 'posted', post_claimed_at = now() where id = $1 and posted = 'pending'", [run.id]).then(async (u) => {
       if (u.rowCount) {

@@ -1206,6 +1206,57 @@ test("the confirmation bound is measured from the post claim, not the review's e
   expect(await rows(h, `select posted, post_tries from ${T}.runs where id = '${open}'`)).toEqual([{ posted: "pending", post_tries: 2 }]);
 });
 
+/** A finished review whose post is owed and never sent: the state a pass leaves when it settles the check and stops before the post. */
+const owePost = (x: HostWorld, run: string) => x.db.owner.pool.query(`update ${T}.runs set status = 'done', posted = 'pending', why = null, post_position = null, post_claimed_at = null, post_tries = 0 where id = '${run}'`);
+
+test("a post owed when the PR is closed unmerged is skipped, never sent", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
+  await finishCheck(h, open!, { findings: [imp("f1", { place: "line" })] });
+  await owePost(h, open!);
+  expect(await rows(h, `select status, posted, post_tries from ${T}.runs where id = '${open}'`)).toEqual([{ status: "done", posted: "pending", post_tries: 0 }]);
+  // The PR closes before the post runs: there is nothing to post to, so no review or line comment is sent.
+  const closed = (await deliverAll(h, event("pull_request.closed", A, { merged: false }))) as Effects;
+  expect(closed.filter((e) => e.tool === "github_pr_review" || e.tool === "github_pr_line_comment")).toEqual([]);
+  expect(await rows(h, `select status, posted, why, post_position, post_claimed_at from ${T}.runs where id = '${open}'`)).toEqual([
+    { status: "skipped", posted: null, why: "the PR was closed before the review was posted", post_position: null, post_claimed_at: null },
+  ]);
+});
+
+test("a post sent before its PR closed unmerged is skipped when its markers show it never landed, and not sent again", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
+  // The review is done and its post sent, but the host's word is still owed; the markers on the PR show nothing.
+  await finishCheck(h, open!, { findings: [imp("f1")] });
+  await setMarkers(h, { reviews: [] });
+  await postOutcome(h, open!, "unknown");
+  const closed = (await deliverAll(h, event("pull_request.closed", A, { merged: false }))) as Effects;
+  expect(closed.filter((e) => e.tool === "github_pr_review")).toEqual([]);
+  expect(await rows(h, `select status, posted, why, post_tries from ${T}.runs where id = '${open}'`)).toEqual([
+    { status: "skipped", posted: null, why: "the PR was closed before the review was posted", post_tries: 1 },
+  ]);
+});
+
+test("a post that landed before its PR closed unmerged is posted, not skipped", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
+  await finishCheck(h, open!, { findings: [] });
+  await setMarkers(h, { reviews: [{ run: open!, commit: A }] });
+  await postOutcome(h, open!, "unknown");
+  await deliverAll(h, event("pull_request.closed", A, { merged: false }));
+  expect(await rows(h, `select status, posted from ${T}.runs where id = '${open}'`)).toEqual([{ status: "done", posted: "posted" }]);
+});
+
+test("a PR closed merged still posts its finished review", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
+  await finishCheck(h, open!, { findings: [] });
+  await owePost(h, open!);
+  const closed = (await deliverAll(h, event("pull_request.closed", A, { merged: true }))) as Effects;
+  expect(closed.filter((e) => e.tool === "github_pr_review")).toMatchObject([{ ref: `${open}@1`, args: { commit_id: A } }]);
+  expect(await rows(h, `select status, posted from ${T}.runs where id = '${open}'`)).toEqual([{ status: "done", posted: "pending" }]);
+});
+
 const oldCall = (position: string, description: string) => JSON.stringify([{ position, kind: "call", connection: "github", tool: "github_commit_status", ref: `status:${REPO}#7`, args: { repo: REPO, sha: A, context: "aidenhq/review", state: "pending", description } }]);
 
 test("a retarget's pending status is filed by the work pass, never by the event delivery", async () => {
