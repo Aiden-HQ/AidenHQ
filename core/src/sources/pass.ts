@@ -300,7 +300,7 @@ type PassCtx = Pick<StepCtx, "runId" | "final" | "step" | "sleepUntil" | "heartb
 // A polling pass resumed by the engine: a scope starting, walking history or repairing a cursor, and the runs spawned before
 // live polls ran directly.
 export function sourceHandler(deps: SourcesDeps) {
-  return handler({ contract: 1, input: PassInput, run: (input, ctx) => runPass(deps, input, ctx, false) });
+  return handler({ contract: 2, input: PassInput, run: (input, ctx) => runPass(deps, input, ctx, false) });
 }
 
 // One polling pass: steps `page:<k>`, each reading the committed cursor, fetching outside any transaction and committing
@@ -357,6 +357,11 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
     // A walk that yielded waits on its own clock (a rate floor, a module holding it back): the other walk reads on meanwhile.
     const holds: Partial<Record<Walk, number>> = {};
     const heldWalks = (): Walk[] => (["live", "history"] as const).filter((w) => (holds[w] ?? 0) > deps.now().getTime());
+    // The scope's next pass starts no earlier than the longest wait still running.
+    const keepHolds = () => {
+      const left = Math.max(0, ...heldWalks().map((w) => (holds[w] ?? 0) - deps.now().getTime()));
+      if (left > 0) delayMs = left;
+    };
     for (let k = 0; ; k++) {
       if (overrun()) {
         await recordOverrun();
@@ -392,12 +397,14 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
       if (!s || s.liveRun !== ctx.runId) break;
       if (walkOf(s, { liveDone, last, now: deps.now() }) === undefined && !claimable(s)) {
         // What is left is a finished walk's own wait: the scope's next pass starts no earlier.
-        const left = Math.max(0, ...heldWalks().map((w) => (holds[w] ?? 0) - deps.now().getTime()));
-        if (left > 0) delayMs = left;
+        keepHolds();
         break;
       }
-      // Debt is walked by an engine run, which resumes after a crash: a direct pass that comes to owe ends here.
-      if (direct && (s.owedFrom !== null || s.resync !== null)) break;
+      // Debt is walked by an engine run, which resumes after a crash: a direct pass that comes to owe ends here, its holds kept.
+      if (direct && (s.owedFrom !== null || s.resync !== null)) {
+        keepHolds();
+        break;
+      }
       // Every walk left is holding: a wait that fits the budget is slept inside the pass (a journaled timer), a longer one
       // ends the pass and the next starts no earlier than the first walk to be free.
       if (walkOf(s, { liveDone, last, now: deps.now(), held: heldWalks() }) === undefined && !claimable(s)) {
@@ -828,7 +835,7 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
         return { input, id };
       }
       const runKey = `source:${[r.workspace_id, r.source, r.account, r.scope].map(encodeURIComponent).join(":")}:${n}`;
-      const id = await deps.engine.spawn(tx, { kind: "source", key: runKey, input, contract: 1 });
+      const id = await deps.engine.spawn(tx, { kind: "source", key: runKey, input, contract: 2 });
       await tx.query("update core.source_scopes set live_run = $5, runs = $6, live_until = null where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [r.workspace_id, r.source, r.account, r.scope, id, n]);
       return undefined;
     });
