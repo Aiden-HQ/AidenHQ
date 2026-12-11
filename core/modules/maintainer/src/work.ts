@@ -331,8 +331,8 @@ export class ItemFailed extends Error {
   }
 }
 
-/** Writes the backoff of an item whose transaction rolled back (see `ItemFailed`). */
-export const backOffFailed = (q: Query, e: ItemFailed) => backOff(q, e.id, e.wait);
+/** Writes the backoff of an item whose transaction rolled back (see `ItemFailed`); false when the item was made in that transaction and is gone with it. */
+export const backOffFailed = async (q: Query, e: ItemFailed): Promise<boolean> => (await backOff(q, e.id, e.wait)).rowCount > 0;
 
 /** One slice of the owed work, oldest first; a slice that runs out of time, or leaves work ready, asks for the next pass. */
 export async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]> {

@@ -218,7 +218,7 @@ const CLOSE_WORDS: Record<CloseHow, string> = { merged: "merged", closed: "close
  *  never woken to close its own. By marker, so a fix whose task Ship has not heard of yet ends too. The task that opened the
  *  PR is told what the close means (no effect closes another agent's task). */
 async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: CloseHow): Promise<Effect[]> {
-  if (how !== "handed back") await setClosed(q, repo, n, true);
+  if (how !== "handed back" && !(await q("select 1 from adoptions where repo = $1 and number = $2 and handed_back", [repo, n])).rowCount) await setClosed(q, repo, n, true);
   await q("update adoptions set next_at = null, wait_code = null, wait_why = null, wait_key = null, wait_since = null where repo = $1 and number = $2", [repo, n]);
   const { rows } = await q("update fixes set ended = true, ended_at = now() where repo = $1 and number = $2 and not ended returning marker", [repo, n]);
   const markers = rows.map((r) => String(r.marker)).sort();

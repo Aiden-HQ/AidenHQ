@@ -25,7 +25,7 @@ connections:
       maintainer_brief_fix: { none: "files an Engineer's task in the workspace; nothing leaves it" }
 migrations: true
 retention:
-  - { table: deliveries, time_column: at, days: 14 }
+  - { table: deliveries, time_column: at, days: 21 }
   - { table: triage_runs, time_column: at, days: 2 }
 legacy_import:
   files: [data/modules/maintainer/maintainer/state.json]

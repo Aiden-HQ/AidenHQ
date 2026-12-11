@@ -8,3 +8,7 @@ update adoptions set closed_at = now() where state = 'closed' and not handed_bac
 update fixes f set closed_at = now() from adoptions a where a.repo = f.repo and a.number = f.number and a.closed_at is not null;
 update repairs r set closed_at = now() from adoptions a where a.repo = r.repo and a.number = r.number and a.closed_at is not null;
 update asks k set closed_at = now() from adoptions a where a.repo = k.repo and a.number = k.number and a.closed_at is not null;
+create index adoptions_closed on adoptions (closed_at) where closed_at is not null;
+create index fixes_closed on fixes (closed_at) where closed_at is not null;
+create index repairs_closed on repairs (closed_at) where closed_at is not null;
+create index asks_closed on asks (closed_at) where closed_at is not null;

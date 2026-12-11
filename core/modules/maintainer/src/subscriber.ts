@@ -155,7 +155,8 @@ export async function onOwn(input: unknown, ctx: HostApi): Promise<Effect[]> {
       return await deliverEach(ctx, events, (effects) => Stored.parse(effects), handle);
     } catch (err) {
       if (!(err instanceof ItemFailed)) throw err;
-      await backOffFailed(ctx.db.query, err);
+      // An item the same transaction made (a daily sweep's repo) rolled back with it: the failure is the event's, as before.
+      if (!(await backOffFailed(ctx.db.query, err))) throw err.cause;
     }
   }
 }

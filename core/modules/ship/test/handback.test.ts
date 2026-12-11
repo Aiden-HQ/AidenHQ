@@ -69,7 +69,7 @@ test("retention: a PR closed 90 days ago is gone with its rows; an open one, a h
     await pool.query("insert into mod_ship.asks (repo, number, head, kind) values ('acme/api', $1, 'h1', 'rerun') on conflict do nothing", [n]);
   }
   // 9 closed; 10 handed back; 11 stays open; 12 closed and reopened.
-  await feed(h, event("pull_request.closed", { number: 9 }), event("pull_request.unlabeled", { number: 10, label: "ship", actor: "maya" }), event("pull_request.closed", { number: 12 }));
+  await feed(h, event("pull_request.closed", { number: 9 }), event("pull_request.unlabeled", { number: 10, label: "ship", actor: "maya" }), event("pull_request.closed", { number: 10 }), event("pull_request.closed", { number: 12 }));
   expect((await pool.query("select number from mod_ship.adoptions where closed_at is not null order by number")).rows).toEqual([{ number: 9 }, { number: 12 }]);
   await feed(h, event("pull_request.reopened", { number: 12 }));
   expect((await pool.query("select (select count(*)::int from mod_ship.adoptions where closed_at is not null) + (select count(*)::int from mod_ship.fixes where number = 12 and closed_at is not null) as n")).rows).toEqual([{ n: 1 }]);
