@@ -737,3 +737,37 @@ test("a saved grant list keeps its owner's decisions and still gets a tool the m
   expect(await x.host.publish(declaring(["kit_list", "kit_note", "kit_points"]))).toEqual({ ok: true });
   expect(await grantsOf(x, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_points"]);
 }, 60_000);
+
+test("two modules claiming one name get the same winner at boot and turned on live: the more trusted tier, whatever the publish order", async () => {
+  // Each pair is an official module and a local one that claim the same name; the official one requires the other, so the
+  // local module publishes first.
+  const kinds: Record<string, string[]> = {
+    conn: ["connections:", "  clash_conn:", "    transport: { kind: worker }", "    tools: { read: [clash_read], write: [], destructive: [] }"],
+    agent: ["agents:", "  clash-agent:", "    name: Clash"],
+    setting: ["settings:", "  clash_setting:", "    title: Clash", "    default: 1"],
+    label: ["labels:", '  - { name: clash, color: "#111111" }'],
+  };
+  const official = mkdtempSync(join(tmpdir(), "ahq-clash-official-"));
+  const local = mkdtempSync(join(tmpdir(), "ahq-clash-local-"));
+  const put = (dir: string, name: string, lines: string[], requires?: string) => {
+    mkdirSync(join(dir, name, "agents", "clash-agent"), { recursive: true });
+    writeFileSync(join(dir, name, "agents", "clash-agent", "AGENTS.md"), "# Clash\n");
+    writeFileSync(join(dir, name, "manifest.yaml"), ["protocol: 2", "version: 1.0.0", "core: ^2.0.0", `name: ${name}`, `title: ${name}`, "description: A module that claims a name another module claims.", ...(requires ? [`requires: [${requires}]`] : []), ...lines, ""].join("\n"));
+  };
+  for (const [kind, lines] of Object.entries(kinds)) {
+    put(local, `a-${kind}`, lines);
+    put(official, `z-${kind}`, lines, `a-${kind}`);
+  }
+  const winners = (x: HostWorld) => Object.fromEntries(Object.keys(kinds).map((k) => [k, x.host.registry.modules.has(`z-${k}`) && !x.host.registry.modules.has(`a-${k}`) ? "official" : x.host.registry.modules.has(`a-${k}`) && !x.host.registry.modules.has(`z-${k}`) ? "local" : "both"]));
+  const all = { conn: "official", agent: "official", setting: "official", label: "official" };
+  h = await world({ official, local });
+  expect(winners(h)).toEqual(all);
+  // Turned off, then on again in one pass: the same winners.
+  const names = Object.keys(kinds).flatMap((k) => [`a-${k}`, `z-${k}`]);
+  for (const name of names) await ownerSave(h, { kind: "module", module: name }, { on: false });
+  await h.host.converge();
+  expect(names.filter((n) => h?.host.registry.modules.has(n))).toEqual([]);
+  for (const name of names) await ownerSave(h, { kind: "module", module: name }, { on: true });
+  await h.host.converge();
+  expect(winners(h)).toEqual(all);
+}, 120_000);

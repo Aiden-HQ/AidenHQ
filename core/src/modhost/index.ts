@@ -347,7 +347,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     await toolHost.refreshStrict(name);
     unfinished.delete(name);
   };
-  const publish = (m: LoadedModule) => {
+  // `pass`: the other revisions this pass starts, whose names count as claims too (claims.ts).
+  const publish = (m: LoadedModule, pass: readonly LoadedModule[] = []) => {
     const run = publishing.then(async (): Promise<{ ok: true } | { refused: string }> => {
       const refused = m.bundle ? codeRefused(m.tier, sandbox) : undefined;
       if (refused) return { refused };
@@ -355,7 +356,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if ("refused" in code) return code;
       let r: Awaited<ReturnType<typeof publishModule>> | undefined;
       try {
-        const opts = { ...decl, all: registry.modules, admitted: registry.modules, settled: true };
+        const opts = { ...decl, all: new Map([...registry.modules, ...pass.map((x) => [x.name, x] as const)]), admitted: registry.modules, settled: true };
         const published = await publishModule(store, o.ws, m, opts);
         // Its own schema is migrated before its code can be reached, as at load. A migration that fails puts the
         // previous revision's rows back, so its running code keeps its own declarations; a first revision is refused
@@ -493,7 +494,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const refusedInPass: { m: LoadedModule; why: string }[] = [];
       for (const m of publishOrder(starting)) {
         try {
-          const res = await publish(m);
+          const res = await publish(m, starting);
           if ("refused" in res) {
             await refused(m.name, m.tier, res.refused, m.digest);
             refusedInPass.push({ m, why: res.refused });
@@ -508,7 +509,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       }
       for (const { m, why } of refusedInPass) {
         try {
-          const res = await publish(m);
+          const res = await publish(m, starting);
           if ("refused" in res) {
             // A holder whose own publish failed this pass is retried, so keep this one in the pass that retries it.
             if (retry.size) retry.add(m.name);
