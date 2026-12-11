@@ -501,19 +501,31 @@ test("the findings view keeps its tsv column, now always null, so an app's view 
   expect(DECL.tables.find((t) => t.name === "finding")?.search).toBeUndefined();
 });
 
-test("a finding resolved over 90 days ago is purged from the store and, once, from the mirror; a recent or out-of-scope one stays", async () => {
+test("a finding resolved over 90 days ago is purged from the store and, once, from the mirror, whatever its scope; a recent or present one stays", async () => {
   h = await fresh();
-  const old = (n: string) => finding({ package: n, vuln_id: `CVE-2026-${n}`, finding_id: n });
-  await scanned(h, result([old("a"), old("b"), old("c")]));
+  const BOARD = "image:aidenhq/board:local";
+  const GATE = "image:aidenhq/gate:local";
+  const old = (n: string, target = BOARD) => finding({ target, package: n, vuln_id: `CVE-2026-${n}`, finding_id: n });
+  const scan = (targets: unknown[]) => ({ finishedAt: FRESH, imagesComplete: true, targets, zerowire: [] });
+  await scanned(h, scan([{ target: BOARD, findings: [old("a"), old("b"), old("c"), old("d")] }, { target: GATE, findings: [old("e", GATE)] }]));
   const first = await mirrored(h);
-  // Each finding is later resolved: "a" long ago, "b" recently, "c" because its target was retired (out of scope).
-  await scanned(h, result([]));
+  // Each finding later leaves the live set: "a" and "b" resolve; "c" and "d" go out of scope with their target; "e" stays present.
+  await scanned(h, scan([{ target: BOARD, findings: [] }, { target: GATE, findings: [old("e", GATE)] }]));
   await rows(h, "update mod_security.findings set resolved_at = now() - interval '91 days' where finding_id = 'a'");
   await rows(h, "update mod_security.findings set resolved_at = now() - interval '91 days', out_of_scope_reason = 'retired' where finding_id = 'c'");
-  await scanned(h, result([]));
-  expect((await rows(h, "select finding_id from mod_security.findings order by finding_id")).map((r) => r.finding_id)).toEqual(["b", "c"]);
+  await rows(h, "update mod_security.findings set out_of_scope_reason = 'retired' where finding_id = 'd'");
+  // The pass does not scan the board target, so it neither revives the out-of-scope row nor resets its age before the purge.
+  await scanned(h, scan([{ target: GATE, findings: [old("e", GATE)] }]));
+  // "a" and out-of-scope "c" aged out; recent "b" and "d" and present "e" stay.
+  expect((await rows(h, "select finding_id from mod_security.findings order by finding_id")).map((r) => r.finding_id)).toEqual(["b", "d", "e"]);
+  expect((await rows(h, "select package from mod_security.purged order by package")).map((r) => r.package)).toEqual(["a", "c"]);
   const page = (await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: first.next.token }, mode: "live" })) as { page: { items: { table?: string; row?: Record<string, unknown>; replace?: unknown }[]; next: { token: string } } };
-  expect(page.page.items.filter((i) => i.replace)).toEqual([expect.objectContaining({ replace: { table: "finding", where: { target: "image:aidenhq/board:local", package: "a", version: "3.0.1", vuln_id: "CVE-2026-a" }, keys: [] } })]);
+  const replacements = page.page.items.filter((i) => i.replace);
+  expect(replacements).toHaveLength(2);
+  expect(replacements).toEqual(expect.arrayContaining([
+    expect.objectContaining({ replace: { table: "finding", where: { target: BOARD, package: "a", version: "3.0.1", vuln_id: "CVE-2026-a" }, keys: [] } }),
+    expect.objectContaining({ replace: { table: "finding", where: { target: BOARD, package: "c", version: "3.0.1", vuln_id: "CVE-2026-c" }, keys: [] } }),
+  ]));
   // The cursor that passed the deletion clears it, and stays valid though the newest row is gone.
   const done = (await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: page.page.next.token }, mode: "live" })) as { page: { items: unknown[] } };
   expect(done.page.items).toEqual([]);
