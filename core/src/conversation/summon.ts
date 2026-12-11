@@ -1,13 +1,12 @@
 import { z } from "zod";
-import { conversationKey } from "../conversation/index.ts";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, read, type Logged } from "../events/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
+import type { LoadedSource, SourceCalls, Summon } from "../sources/index.ts";
 import { workspaces, type Store, type Tx } from "../store/index.ts";
-import { authorityFor, comment, conversationChat, createTask, eventConversation, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
+import { authorityFor, comment, conversationChat, conversationKey, createTask, eventConversation, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { matchSummons, route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
-import { reactFor, reactTarget, replyFirstFor, replyFor, type LoadedSource, type SourceCalls } from "./pass.ts";
 
 // The router: one system subscription per workspace that reads the log in position order and, in one transaction per
 // batch, applies each event's route (claims, holds, dispositions), writes `core.event_routes` and advances its position.
@@ -59,7 +58,6 @@ const Fields = z.looseObject({
 });
 type Fields = z.infer<typeof Fields>;
 
-export { conversationKey } from "../conversation/index.ts";
 
 // Where a summoned task's answer goes: its agent's newest filed claim on the task, and the reply tool its source names for the
 // conversation's entry point. A chat answers through its own notice instead (work/attempt.ts `replyToChannel`), so a task that
@@ -706,3 +704,30 @@ async function release(w: W, id: string, c: Claim, why: string) {
   return { settled: "released" };
 }
 
+// The tool a summon's reaction names: `<connection>.<tool>` for a tool on another connection of the same module (Slack's
+// MCP connection takes no reaction of its own), else a tool of the source's own connection.
+export function reactTarget(connection: string, react: string): { connection: string; tool: string } {
+  const dot = react.indexOf(".");
+  return dot < 0 ? { connection, tool: react } : { connection: react.slice(0, dot), tool: react.slice(dot + 1) };
+}
+// A tool named for a conversation's entry point (exactly, or by a prefix ending in `*`: `slack:app:*` is every agent app's
+// entry), else the source's own.
+const byEntry = (by: Record<string, string> | undefined, own: string | undefined, entry: string | undefined): string | undefined => {
+  if (entry === undefined || by === undefined) return own;
+  if (Object.hasOwn(by, entry)) return by[entry];
+  const prefix = Object.keys(by).find((k) => k.endsWith("*") && entry.startsWith(k.slice(0, -1)));
+  return (prefix === undefined ? undefined : by[prefix]) ?? own;
+};
+// The reaction a conversation takes.
+const reactFor = (summon: Summon, entry: string | undefined): string | undefined => byEntry(summon.by_entry, summon.react, entry);
+// The signed write that answers in a conversation, as `<connection>.<tool>` resolved against the source's connection.
+export const replyFor = (connection: string, summon: Summon, entry: string | undefined): { connection: string; tool: string } | undefined => {
+  const reply = byEntry(summon.reply_by_entry, summon.reply, entry);
+  return reply === undefined ? undefined : reactTarget(connection, reply);
+};
+// The write tried before `replyFor`'s, for a conversation with no entry point: the owner's own, answered by the source's app where it can
+// post and by `reply` where it can't.
+const replyFirstFor = (connection: string, summon: Summon, entry: string | undefined): { connection: string; tool: string } | undefined =>
+  !entry && summon.reply_first !== undefined ? reactTarget(connection, summon.reply_first) : undefined;
+// Every reaction a source may send: the receipts the kernel allows it.
+export const reactions = (summon: Summon): string[] => [...(summon.react === undefined ? [] : [summon.react]), ...Object.values(summon.by_entry ?? {})];

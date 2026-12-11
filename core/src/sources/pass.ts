@@ -11,37 +11,11 @@ import { accountLimit, emitsEvents, fetchFrom, gapFrom, hasHistory, historyStart
 type SourceEntry = NonNullable<Manifest["sources"]>[string];
 export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
 
+// A source's summon declaration, as its manifest has it.
+export type Summon = NonNullable<SourceEntry["summon"]>;
 // A source as the kernel holds it after load: its module, the one connection it reads with, its declaration, whether
 // the module holds a vendor connection (`listen`), its manifest's webhook, the connection's read tools that let an agent
 // see its events (`reads`), and its summon reaction.
-// The tool a summon's reaction names: `<connection>.<tool>` for a tool on another connection of the same module (Slack's
-// MCP connection takes no reaction of its own), else a tool of the source's own connection.
-export function reactTarget(connection: string, react: string): { connection: string; tool: string } {
-  const dot = react.indexOf(".");
-  return dot < 0 ? { connection, tool: react } : { connection: react.slice(0, dot), tool: react.slice(dot + 1) };
-}
-export type Summon = { react?: string | undefined; check?: boolean | undefined; by_entry?: Record<string, string> | undefined; reply?: string | undefined; reply_first?: string | undefined; reply_by_entry?: Record<string, string> | undefined };
-// A tool named for a conversation's entry point (exactly, or by a prefix ending in `*`: `slack:app:*` is every agent app's
-// entry), else the source's own.
-const byEntry = (by: Record<string, string> | undefined, own: string | undefined, entry: string | undefined): string | undefined => {
-  if (entry === undefined || by === undefined) return own;
-  if (Object.hasOwn(by, entry)) return by[entry];
-  const prefix = Object.keys(by).find((k) => k.endsWith("*") && entry.startsWith(k.slice(0, -1)));
-  return (prefix === undefined ? undefined : by[prefix]) ?? own;
-};
-// The reaction a conversation takes.
-export const reactFor = (summon: Summon, entry: string | undefined): string | undefined => byEntry(summon.by_entry, summon.react, entry);
-// The signed write that answers in a conversation, as `<connection>.<tool>` resolved against the source's connection.
-export const replyFor = (connection: string, summon: Summon, entry: string | undefined): { connection: string; tool: string } | undefined => {
-  const reply = byEntry(summon.reply_by_entry, summon.reply, entry);
-  return reply === undefined ? undefined : reactTarget(connection, reply);
-};
-// The write tried before `replyFor`'s, for a conversation with no entry point: the owner's own, answered by the source's app where it can
-// post and by `reply` where it can't.
-export const replyFirstFor = (connection: string, summon: Summon, entry: string | undefined): { connection: string; tool: string } | undefined =>
-  !entry && summon.reply_first !== undefined ? reactTarget(connection, summon.reply_first) : undefined;
-// Every reaction a source may send: the receipts the kernel allows it.
-export const reactions = (summon: Summon): string[] => [...(summon.react === undefined ? [] : [summon.react]), ...Object.values(summon.by_entry ?? {})];
 export type LoadedSource = { module: string; connection: string; decl: ParsedSourceDecl; listen: boolean; webhook?: SourceWebhook; reads: string[]; summon?: Summon;
   // A conversation in this source is one chat with the agent: each thread opens its own chat and its answer goes back there.
   chats?: boolean };

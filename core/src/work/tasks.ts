@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { NEVER_RUNS, nextSlot } from "../schedule/index.ts";
 import { z } from "zod";
 import { claimEffect, claimOnce, recordEffect, type Engine } from "../engine/index.ts";
-import { conversationKey } from "../conversation/index.ts";
 import { append, lockHead, NOTICE_EVENT, recordNotice } from "../events/index.ts";
 import { Actor as ActorSchema, AgentId, Authority, refuse, stripHidden, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, lowest, scopeOf } from "../policy/index.ts";
@@ -543,6 +542,12 @@ async function scopeOfActor(w: W, by: Actor): Promise<string[] | null> {
 // Where a chat lives in its source: the conversation key the router uses, and the channel, thread root and permalink it
 // names (a Slack DM's main timeline has no thread). A chat made for one conversation answers there.
 export type Conversation = { key: string; channel?: string | undefined; thread?: string | undefined; url?: string | undefined };
+
+// A source conversation's identity, shared by the router (which opens and finds claims by it) and the chats (one per
+// conversation): the connection, its resource (channel, chat), the thread's root, if any, and the entry point it came in by
+// (the owner's account and an agent's bot in one channel are two conversations).
+export const conversationKey = (connection: string, account: string, resource: string, thread?: string, entry?: unknown) =>
+  `${connection}|${account}|${resource}|${thread ?? ""}${typeof entry === "string" && entry ? `|${entry}` : ""}`;
 
 // The conversation an event came in by: the router's key, from the connection and account the event carries and the body's
 // resource, thread and entry. Both the chat and the answer's notice take it from here, never re-deriving it apart.
