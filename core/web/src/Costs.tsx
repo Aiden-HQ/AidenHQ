@@ -95,7 +95,7 @@ export function CostsView() {
       if (n === latest.current) (setGot({ key, d: r }), setError(""));
     } catch (e) {
       if (n !== latest.current) return;
-      else setError(e instanceof Error ? e.message : String(e));
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       if (n === latest.current) setLoading(false);
     }

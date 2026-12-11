@@ -10,9 +10,6 @@ import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persist
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { EventName } from "./events";
 
-// A 401 from kernel.ts (its SignInRequired, message "sign in"); matched by message so this module needs no app imports.
-const signedOut = (e: unknown) => e instanceof Error && e.message === "sign in";
-
 const PREFIX = "aidenhq.cache.";
 const ACCOUNT_KEY = `${PREFIX}account`;
 const DRAFT_PREFIX = "draft:";
@@ -45,6 +42,8 @@ export interface Query<T> {
   settleMs?: number;
 }
 type Meta = Pick<Query<unknown>, "persist" | "on" | "settleMs"> & { scoped?: (data: any) => string[] };
+/** What a read keeps beside its data: every fetch of it carries the whole of it, so a prefetch never drops the events it follows. */
+const metaOf = ({ persist, on, scoped, settleMs }: Query<any>): Meta => ({ persist, ...(on ? { on } : {}), ...(scoped ? { scoped } : {}), ...(settleMs === undefined ? {} : { settleMs }) });
 
 // Views hear a landed load in the same tick (the default waits a timer), as the pages and their tests expect.
 notifyManager.setScheduler(queueMicrotask);
@@ -200,15 +199,14 @@ const noop = () => {};
  * Fetch into the cache: one request per key at a time (a second caller shares it; with `after`, it waits for the running
  * one and then fetches again, for a refresh that must see a change just made).
  */
-export async function load<T>(key: string, fetcher: () => Promise<T>, persist: Persist = true, after = false): Promise<T> {
-  if (after) await queryClient.getQueryCache().find({ queryKey: [key] })?.promise?.then(noop, noop);
-  return queryClient.fetchQuery({ queryKey: [key], queryFn: fetcher, staleTime: 0, meta: { persist } });
+export function load<T>(query: Query<T>): Promise<T> {
+  return queryClient.fetchQuery({ queryKey: [query.key], queryFn: query.fetch, staleTime: 0, meta: metaOf(query) });
 }
 
 /** Warm the cache (a hovered tab): ignores errors; skips a key fetched in the last 15 seconds. */
-export function prefetch(key: string, fetcher: () => Promise<unknown>, persist: Persist = true) {
+export function prefetch(query: Query<unknown>) {
   // ignore: a failed prefetch loads when the view opens
-  queryClient.fetchQuery({ queryKey: [key], queryFn: fetcher, staleTime: 15_000, meta: { persist } }).catch(noop);
+  queryClient.fetchQuery({ queryKey: [query.key], queryFn: query.fetch, staleTime: 15_000, meta: metaOf(query) }).catch(noop);
 }
 
 const followUps = new Map<string, Promise<unknown>>();
@@ -249,12 +247,11 @@ const retryIn = (q: RQuery<any, any, any, any>) => {
 
 /**
  * The query's response, cached: renders what's cached immediately, fetches on mount (and when the key changes), and re-renders when
- * any reader of the same key lands. A 401 shows no error: App has signed out.
+ * any reader of the same key lands. (A session that ends unmounts every view: App shows Sign in.)
  */
 export function useQuery<T>(query: Query<T>): Cached<T> {
-  const { key, fetch, persist, gcTime, on, scoped, settleMs } = query;
-  const meta: Meta = { persist, ...(on ? { on } : {}), ...(scoped ? { scoped } : {}), ...(settleMs === undefined ? {} : { settleMs }) };
-  const q = useTanstackQuery({ queryKey: [key], queryFn: fetch, meta, refetchInterval: retryIn, ...(gcTime === undefined ? {} : { gcTime }) }, queryClient);
+  const { key, fetch, gcTime } = query;
+  const q = useTanstackQuery({ queryKey: [key], queryFn: fetch, meta: metaOf(query), refetchInterval: retryIn, ...(gcTime === undefined ? {} : { gcTime }) }, queryClient);
   const reload = useCallback(() => readAgain(key), [key]);
   // Stale: loaded before this view opened (an earlier visit, or storage), until a load that lands after.
   const opened = useRef({ key, at: Date.now() });
@@ -262,7 +259,7 @@ export function useQuery<T>(query: Query<T>): Cached<T> {
   return {
     data: q.data,
     stale: q.data !== undefined && (q.dataUpdatedAt < opened.current.at || isServerStale(q.data)),
-    error: q.error && !signedOut(q.error) ? q.error.message : "",
+    error: q.error ? q.error.message : "",
     reload,
   };
 }
@@ -279,7 +276,7 @@ function frameHealth(): string {
     if (q.state.data === undefined) continue;
     const at = q.state.dataUpdatedAt;
     oldest = oldest === "" ? String(at) : String(Math.min(Number(oldest), at));
-    if (q.state.status === "error" && !signedOut(q.state.error)) failedSince = failedSince === "" ? String(at) : String(Math.min(Number(failedSince), at));
+    if (q.state.status === "error") failedSince = failedSince === "" ? String(at) : String(Math.min(Number(failedSince), at));
   }
   return `${failedSince}|${oldest}`;
 }

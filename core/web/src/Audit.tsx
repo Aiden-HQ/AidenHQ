@@ -75,7 +75,7 @@ export function AuditView() {
         setError("");
       } catch (e) {
         if (mine !== seq.current) return;
-        else setError(message(e));
+        setError(message(e));
       } finally {
         if (mine === seq.current) setLoading(false);
       }

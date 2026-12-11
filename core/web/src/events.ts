@@ -42,9 +42,10 @@ function changed(name: EventName, task?: string) {
   }
 }
 
-/** Reads every query a mounted view shows again (a reset, the backstop, the freshness strip's Refresh). */
+/** Reads every query a mounted view shows again, and asks every `subscribe` reader (a reset, the backstop, the freshness strip's Refresh). */
 export const refetchMounted = () => {
   for (const q of activeQueries()) void readAgain(q.key);
+  for (const h of new Set([...handlers.values()].flatMap((s) => [...s]))) h();
 };
 
 /** Opens the stream (once) and the backstop. */

@@ -4,6 +4,7 @@
 import { useCallback, useState } from "react";
 import { ExplainPanel, asks } from "./ApprovalCard";
 import { homeApi, type NeedRow } from "./kernel-home";
+import { SignInRequired } from "./kernel";
 import { Button, Dialog } from "./ui";
 
 export type CardRow = NeedRow & { kind: "approval" };
@@ -29,6 +30,8 @@ export function BatchReview({ rows, onClose, onDecided }: { rows: CardRow[]; onC
         setDone((s) => new Set(s).add(r.decision.id));
         onDecided(r, "approve");
       } catch (e) {
+        // The session ended: Sign in replaces the board, and the rest are not sent.
+        if (e instanceof SignInRequired) return;
         setErrors((x) => ({ ...x, [r.decision.id]: (e as Error).message }));
       }
     }

@@ -53,7 +53,7 @@ export const QUERIES = {
   // Connections that worked and stopped: the phone's More sheet names the first under Connections. Memory only.
   reconnect: q("connections.banner", frameApi.reconnect, { on: ["connections"] }),
   // The roster and its attention strip (failed, idle, behind): Agents, the sidebar's faces, @-mentions.
-  roster: q("agents.roster", agentsApi.read, { persist: true, on: ["fleet", "settings"] }),
+  roster: q("agents.roster", agentsApi.read, { persist: true, on: ["fleet", "tasks", "settings"], settleMs: 1_000 }),
   // The Connections door, a module's Set up and Connect: the tiles and what each needs. Memory only.
   connections: q("connections", connectionsApi.list, { on: ["connections", "settings"] }),
   // What each warehouse source last brought in (Connections). Memory only.
@@ -104,7 +104,7 @@ export const moduleRevisionsQuery = (name: string) => q(`settings.revisions.modu
 export const decisionsQuery = (limit: number) => q(`decisions.${limit}`, () => opsApi.decisions(limit), { on: ["approvals"] });
 /** The running release, a newer one, and the updater's last run (Settings > Updates). Saving the automatic-updates setting changes
  * what it promises; a release that settled or a problem an update found changes it too. */
-export const updateQuery = q("settings.updates", settingsApi.updateStatus, { on: ["settings", "updates"] });
+export const updateQuery = q("updates.status", settingsApi.updateStatus, { on: ["settings", "updates"] });
 /** Which installed channels can send now (Notifications). */
 export const channelsQuery = q("notify.channels", pushApi.channels, { on: ["connections"] });
 
@@ -148,7 +148,7 @@ export const VIEW_CHUNKS = {
 export function prefetchView(view: string) {
   // ignore: a failed prefetch loads when the view opens
   void VIEW_CHUNKS[view as keyof typeof VIEW_CHUNKS]?.().catch(() => {});
-  for (const x of VIEW_QUERIES[view] ?? []) prefetch(x.key, x.fetch, x.persist);
+  for (const x of VIEW_QUERIES[view] ?? []) prefetch(x);
 }
 
 /** The page this device opens on is Tasks (or a task over it): the only one that needs the board's inventory at once. */
@@ -165,10 +165,10 @@ export function preloadBoot() {
   adoptStoredAccount();
   // ignore: a failed prefetch loads when the view opens
   const quiet = (p: Promise<unknown>) => void p.catch(() => {});
-  quiet(load(QUERIES.session.key, QUERIES.session.fetch, false));
-  if (landsOnBoard()) quiet(load(QUERIES.board.key, QUERIES.board.fetch));
+  quiet(load(QUERIES.session));
+  if (landsOnBoard()) quiet(load(QUERIES.board));
   const h = hashPath();
-  if (!h || h.startsWith("approvals/")) quiet(load(QUERIES.home.key, QUERIES.home.fetch, QUERIES.home.persist));
+  if (!h || h.startsWith("approvals/")) quiet(load(QUERIES.home));
   // The other pages' code once the first screen is up, so a tab never waits on a download.
   const idle = globalThis.requestIdleCallback ?? ((f: () => void) => setTimeout(f, 2_000));
   // ignore: a failed prefetch loads when the view opens

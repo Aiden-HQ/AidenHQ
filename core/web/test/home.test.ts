@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { HomeView } from "../src/Home";
-import { clearCache, load } from "../src/cache";
+import { clearCache, load, readAgain } from "../src/cache";
 import { QUERIES } from "../src/queries";
 import type { Home } from "../src/kernel-home";
 import { stubGlobal } from "./stubs";
@@ -222,7 +222,7 @@ describe("Home", () => {
     expect(el.querySelector("#need-answer-t2")?.textContent).toContain("Sent: Last week");
     // Rhea asks again on the same task: a newer wait.
     asked = { ...base, needs: { ...base.needs, rows: base.needs.rows.map((r) => (r.kind === "answer" ? { ...r, since: "2026-12-07T08:05:00Z", question: { text: "Which day?", untrusted: true } } : r)) } };
-    await act(async () => void (await load(QUERIES.home.key, QUERIES.home.fetch, QUERIES.home.persist, true)));
+    await act(async () => void (await readAgain(QUERIES.home.key)));
     await settle();
     const row = el.querySelector("#need-answer-t2")!;
     expect(row.textContent).not.toContain("Sent: Last week");
@@ -234,7 +234,7 @@ describe("Home", () => {
     const { el, sent } = await mount(undefined, () => (++calls === 1 ? base : { ...base, since: { ...base.since, items: [] } }));
     expect(post(sent, "/api/home/seen")).toEqual([{ path: "/api/home/seen", method: "POST", body: { position: "40" } }]);
     window.dispatchEvent(new Event("focus"));
-    await act(async () => void (await load(QUERIES.home.key, QUERIES.home.fetch, false, true)));
+    await act(async () => void (await readAgain(QUERIES.home.key)));
     await settle();
     expect(el.textContent).toContain("Done: Chase Jonas");
     expect(post(sent, "/api/home/seen")).toHaveLength(1);
@@ -398,7 +398,7 @@ describe("Home", () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => (release = r));
     // The kept entry is what the device holds before the first read.
-    await load(QUERIES.home.key, async () => kept, false);
+    await load({ ...QUERIES.home, fetch: async () => kept, persist: false });
     const { el } = await mount((path) => (path === "/api/home" ? gate.then(() => answer(base)) : undefined));
     expect(el.querySelector("h1")?.textContent).toContain("Three things need you");
     expect(el.textContent).toContain("Showing what this device last saw");
@@ -564,7 +564,7 @@ describe("Home", () => {
         await settle();
         expect(post(sent, "/api/get-started/skip")[0]?.body).toEqual({ step: "teammate", skipped: true });
         state = gs({ steps: [{ id: "model", state: "done" }, { id: "teammate", state: "skipped" }, { id: "reach", state: "todo" }] });
-        await act(async () => void (await load(QUERIES.home.key, QUERIES.home.fetch, QUERIES.home.persist, true)));
+        await act(async () => void (await readAgain(QUERIES.home.key)));
         await settle();
         const items = [...el.querySelectorAll(".gs-item")];
         expect(items[1]!.querySelector(".gs-state")?.textContent).toBe("Skipped");
