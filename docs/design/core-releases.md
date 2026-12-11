@@ -114,5 +114,5 @@ the app boxes and every module service, and leaves the release's front services 
 door. They are reserved services with no database login, so the dump still reads a database nothing writes. A browser that
 reaches Caddy during the window gets Caddy's own 502 (the reconnecting page) instead of a refused connection. A rollback's
 quiesce (before the dump is restored) stops them too, as the manual restore does. The updater's readiness and wait polls
-run every 250 ms. A messaging adapter that gets SIGTERM closes its vendor session for at most `SHUTDOWN_MS` (3 s) and exits;
-it logs a close slower than 1 s, so a slow one is named in `docker logs`.
+run every 250 ms. A messaging adapter that gets SIGTERM closes its vendor session and exits the moment that ends, never past
+`SHUTDOWN_MS` (8 s); it logs a close slower than 1 s, so a slow one is named in `docker logs`.

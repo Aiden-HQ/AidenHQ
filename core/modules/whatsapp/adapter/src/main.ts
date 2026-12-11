@@ -52,7 +52,7 @@ void auth.resume();
 const pacer = sendPacer(join(dataDir, "pacing.sqlite"), { capPerHour: 30, gapMs: 10_000 });
 const send = sender({ onSent: handle.sent, wa: auth.wa, store, aliases: names, excluded, me: auth.me, pacer });
 
-// wa disconnects cleanly on SIGTERM: serveAdapter waits for it, but never past SHUTDOWN_MS.
+// wa disconnects cleanly on SIGTERM: serveAdapter waits for it, but never past compose's stop timeout.
 serveAdapter({
   name: "whatsapp-adapter",
   bearer,

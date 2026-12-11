@@ -62,7 +62,7 @@ if (!credentials()) log.info({}, "not configured: waiting for api_id and api_has
 const pacer = sendPacer(join(dataDir, "pacing.sqlite"), { capPerHour: 30, gapMs: 10_000 });
 const send = sender({ td: auth.td, me: auth.me, excluded, confirmations: done, pacer, sends: store.sends, drafts: { get: (c) => store.getKv(`draft:${c}`) || undefined, set: (c, t) => store.setKv(`draft:${c}`, t) } });
 
-// TDLib flushes its database on close: serveAdapter waits for authorizationStateClosed, but never past SHUTDOWN_MS.
+// TDLib flushes its database on close: serveAdapter waits for authorizationStateClosed, but never past compose's stop timeout.
 serveAdapter({
   name: "telegram-adapter",
   bearer,

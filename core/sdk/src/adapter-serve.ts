@@ -53,8 +53,8 @@ export function adapterBearer(service: string): string {
   return bearer;
 }
 
-/** What a closing adapter gets to flush its vendor session after SIGTERM: a stop the updater waits on, inside compose's 10 s. */
-export const SHUTDOWN_MS = 3_000;
+/** What a closing adapter gets to flush its vendor session (TDLib's database) after SIGTERM, inside compose's 10 s stop timeout. It exits the moment `close()` ends. */
+export const SHUTDOWN_MS = 8_000;
 
 /**
  * Serves `build()`'s MCP server on `/mcp` behind the kernel's `bearer`, with `/healthz`
