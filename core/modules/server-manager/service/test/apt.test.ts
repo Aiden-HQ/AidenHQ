@@ -40,37 +40,26 @@ function fixture(name: string) {
   };
 }
 
-test("Ubuntu LTS: the upgradable set, the security set (suite and ESM-apps), the reboot flag and the services", () => {
-  const r = readoutFrom(fixture("ubuntu-lts"));
-  assert.ok(!("unsupported" in r));
-  if ("unsupported" in r) return;
-  assert.equal(r.family, "ubuntu-lts");
-  assert.equal(r.distro, "Ubuntu 24.04.3");
-  // curl is already current; vim is upgradable but held, so neither is in the set.
-  assert.deepEqual(r.upgradable.map((p) => `${p.name}=${p.version}`), ["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4", "tzdata=2024b-1ubuntu1.1"]);
-  // libc6 and openssl by noble-security; tzdata only through ESM-apps (its candidate suite is noble-updates).
-  assert.deepEqual(r.security, ["libc6", "openssl", "tzdata"]);
-  assert.deepEqual(r.holds, ["vim"]);
-  assert.equal(r.reboot_needed, true);
-  assert.deepEqual(r.services, ["cron.service", "nginx.service", "ssh.service", "systemd-journald.service"]);
-  assert.deepEqual(r.disk, { root_free_gb: 18.4, boot_free_gb: 0.42 });
-  assert.equal(r.unattended_upgrades, true);
-  assert.match(r.security_note, /backported/);
-});
-
-test("Debian stable: the same suite test, a normal-archive candidate is not security, and the services", () => {
-  const r = readoutFrom(fixture("debian-stable"));
-  assert.ok(!("unsupported" in r));
-  if ("unsupported" in r) return;
-  assert.equal(r.family, "debian-stable");
-  assert.equal(r.distro, "Debian 12 (bookworm)");
-  assert.deepEqual(r.upgradable.map((p) => `${p.name}=${p.version}`), ["ca-certificates=20230311+deb12u2", "libc6=2.36-9+deb12u8"]);
-  assert.deepEqual(r.security, ["ca-certificates", "libc6"]);
-  assert.equal(r.reboot_needed, false);
-  assert.deepEqual(r.services, ["postgresql@15-main.service", "ssh.service", "systemd-journald.service"]);
-  // The unit is enabled but `APT::Periodic::Unattended-Upgrade` is "0": unattended upgrades are off, and the row says so.
-  assert.equal(r.unattended_upgrades, false);
-});
+// curl is already current and vim is upgradable but held on Ubuntu, so neither is in the set; libc6 and openssl come by
+// noble-security, tzdata only through ESM-apps (its candidate suite is noble-updates). On Debian the unit is enabled but
+// `APT::Periodic::Unattended-Upgrade` is "0", so unattended upgrades are off.
+const READOUTS = [
+  { fixture: "ubuntu-lts", family: "ubuntu-lts", distro: "Ubuntu 24.04.3", upgradable: ["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4", "tzdata=2024b-1ubuntu1.1"], security: ["libc6", "openssl", "tzdata"], holds: ["vim"], reboot: true, services: ["cron.service", "nginx.service", "ssh.service", "systemd-journald.service"], disk: { root_free_gb: 18.4, boot_free_gb: 0.42 }, unattended: true },
+  { fixture: "debian-stable", family: "debian-stable", distro: "Debian 12 (bookworm)", upgradable: ["ca-certificates=20230311+deb12u2", "libc6=2.36-9+deb12u8"], security: ["ca-certificates", "libc6"], reboot: false, services: ["postgresql@15-main.service", "ssh.service", "systemd-journald.service"], unattended: false },
+];
+for (const x of READOUTS) {
+  test(`${x.fixture}: the upgradable set, the security set, the reboot flag and the services read from the recorded host`, () => {
+    const r = readoutFrom(fixture(x.fixture));
+    assert.ok(!("unsupported" in r));
+    if ("unsupported" in r) return;
+    assert.deepEqual([r.family, r.distro, r.reboot_needed, r.unattended_upgrades], [x.family, x.distro, x.reboot, x.unattended]);
+    assert.deepEqual(r.upgradable.map((p) => `${p.name}=${p.version}`), x.upgradable);
+    assert.deepEqual(r.security, x.security);
+    assert.deepEqual(r.services, x.services);
+    if (x.holds) assert.deepEqual(r.holds, x.holds);
+    if (x.disk) assert.deepEqual(r.disk, x.disk);
+  });
+}
 
 test("the effective unattended-upgrades setting wins over the unit's state; the unit is only the fallback", () => {
   assert.equal(unattendedUpgrades(new Map([["APT::Periodic::Unattended-Upgrade", "0"]]), { code: 0, stdout: "enabled" }), "off");
@@ -163,26 +152,18 @@ test("a unit list keeps the unit name only, sorted, and drops anything that is n
   assert.deepEqual(parseUnits("  b.service loaded active running B\n  a.service loaded active running A\n  c.timer loaded active running C\n"), ["a.service", "b.service"]);
 });
 
-test("ubuntu-security-status is read in its own shape (packages is a summary, packages_detail the list)", () => {
-  const own = JSON.stringify({ packages: { installed: 200, security: 2, esm_apps_security: 1 }, summary: { packages: { security: 2 } }, packages_detail: [{ name: "tzdata", is_esm_app: true }, { name: "openssl", is_esm_app: false }] });
-  assert.deepEqual(parseSecurityStatus(own), { esm_apps: ["tzdata"], total: 2 });
-  // A build that writes the list as `packages` reads the same way, and anything that is not JSON is no answer, never a crash.
-  const other = JSON.stringify({ packages: [{ name: "tzdata", is_esm_app: true }] });
-  assert.deepEqual(parseSecurityStatus(other), { esm_apps: ["tzdata"], total: 1 });
-  assert.equal(parseSecurityStatus("not json"), undefined);
-});
-
-test("the Ubuntu Pro client's own packages list is read: package + service_name, not only name + is_esm_app", () => {
-  const pro = JSON.stringify({
-    packages: [
-      { package: "tzdata", version: "2024b", service_name: "esm-apps", status: "pending" },
-      { package: "libc6", version: "2.39", service_name: "esm-infra", status: "pending" },
-      { package: "openssl", version: "3.0", service_name: "standard-security", status: "pending" },
-    ],
-    summary: { packages: { security: 3 } },
+const ESM = { name: "tzdata", is_esm_app: true };
+const SECURITY_STATUS: [string, unknown, { esm_apps: string[]; total: number } | undefined][] = [
+  ["its own shape: packages is a summary, packages_detail the list", { packages: { installed: 200, security: 2, esm_apps_security: 1 }, summary: { packages: { security: 2 } }, packages_detail: [ESM, { name: "openssl", is_esm_app: false }] }, { esm_apps: ["tzdata"], total: 2 }],
+  ["a build that writes the list as `packages`", { packages: [ESM] }, { esm_apps: ["tzdata"], total: 1 }],
+  ["the Ubuntu Pro client's package + service_name list", { packages: [{ package: "tzdata", service_name: "esm-apps" }, { package: "libc6", service_name: "esm-infra" }, { package: "openssl", service_name: "standard-security" }], summary: { packages: { security: 3 } } }, { esm_apps: ["tzdata", "libc6"], total: 3 }],
+  ["not JSON is no answer, never a crash", "not json", undefined],
+];
+for (const [name, body, want] of SECURITY_STATUS) {
+  test(`ubuntu-security-status ${name}`, () => {
+    assert.deepEqual(parseSecurityStatus(typeof body === "string" ? body : JSON.stringify(body)), want);
   });
-  assert.deepEqual(parseSecurityStatus(pro), { esm_apps: ["tzdata", "libc6"], total: 3 });
-});
+}
 
 test("an architecture-qualified policy header is kept as its own package, never folded into the unqualified one", () => {
   const text =

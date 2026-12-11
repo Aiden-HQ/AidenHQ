@@ -243,30 +243,27 @@ test("a completion event lost after the round is recorded is retried once by its
   s.release();
 });
 
-test("a check that failed leaves its target unverified in the one pass; a round with every check failed is a failed pass", async () => {
-  h = await fresh();
-  const s = await store(h);
-  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
-  const script: Script = { started: [], events: [], failing: new Set(["app:notes"]) };
-  const ctx = hostFor(s, script);
-  await advance(ctx, "20");
-  expect(await recordRound(ctx, 1)).toMatchObject({ written: 3, failure: null, notes: 1 });
-  expect((await s.query("select notes from passes")).rows[0]?.notes).toEqual([expect.stringContaining("app:notes")]);
-  s.release();
-});
-
-test("a round every check of which failed is a failed pass and the round is over, so the next one can start", async () => {
-  h = await fresh();
-  const s = await store(h);
-  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
-  const script: Script = { started: [], events: [], failing: new Set(["repo:product", "repo:instance", "app:notes"]) };
-  const ctx = hostFor(s, script);
-  await advance(ctx, "30");
-  expect(await recordRound(ctx, 1)).toMatchObject({ written: 0, failure: expect.stringContaining("no target scanned") });
-  expect((await s.query("select failure is not null as failed, cardinality(notes) as n from passes")).rows).toEqual([{ failed: true, n: 3 }]);
-  expect((await s.query("select recorded_at is not null as over from rounds")).rows).toEqual([{ over: true }]);
-  s.release();
-});
+// One round per row: the targets whose checks fail, and what the one pass records.
+const FAILED_CHECKS: { name: string; seq: string; failing: string[]; recorded: Record<string, unknown>; notes: number; over: boolean }[] = [
+  { name: "a check that failed leaves its target unverified in the one pass", seq: "20", failing: ["app:notes"], recorded: { written: 3, failure: null, notes: 1 }, notes: 1, over: true },
+  { name: "a round with every check failed is a failed pass, and the round is over so the next one can start", seq: "30", failing: ["repo:product", "repo:instance", "app:notes"], recorded: { written: 0, failure: expect.stringContaining("no target scanned") }, notes: 3, over: true },
+];
+for (const c of FAILED_CHECKS) {
+  test(c.name, async () => {
+    h = await fresh();
+    const s = await store(h);
+    await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+    const ctx = hostFor(s, { started: [], events: [], failing: new Set(c.failing) });
+    await advance(ctx, c.seq);
+    expect(await recordRound(ctx, 1)).toMatchObject(c.recorded);
+    const pass = (await s.query("select failure is not null as failed, cardinality(notes) as n, notes from passes")).rows[0];
+    expect(pass?.n).toBe(c.notes);
+    for (const t of c.failing) expect(String(pass?.notes)).toContain(t);
+    expect(pass?.failed).toBe(c.failing.length === 3);
+    expect((await s.query("select recorded_at is not null as over from rounds")).rows).toEqual([{ over: c.over }]);
+    s.release();
+  });
+}
 
 test("a remediation's fix task is decided once however many targets and vulnerabilities carry it, and only a new one counts against the day", async () => {
   h = await fresh();
