@@ -170,6 +170,7 @@ function runFence() {
     if (closed) throw new RunEnded();
   };
   return {
+    open,
     async lookup<T>(fn: () => Promise<T>): Promise<T> {
       open();
       const v = await fn();
@@ -203,6 +204,7 @@ function stepCtx(t: TaskContext, claim: ClaimedTask, origKey: string, fence: Fen
       const handle = await fence.lookup(() => t.beginStep<Awaited<ReturnType<typeof fn>>>(name));
       if (handle.done) return handle.state;
       // The step's own work is not drained: a stuck vendor call must not hold the run open after its handler returned.
+      fence.open();
       const value = await fn();
       return fence.call(() => t.completeStep(handle, value));
     },
