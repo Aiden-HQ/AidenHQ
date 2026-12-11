@@ -515,13 +515,33 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     if (why) await refuse(name, tier, why, digest);
     else if (module && !off.has(name)) read.set(name, module);
   }
-  // A name two modules of this load declare goes by the one claim rule, before anything publishes.
-  for (const { m, why } of (await claimPass(store, ws, read, new Map())).lost) await refuse(m.name, m.tier, why, m.digest);
-  for (const m of publishOrder([...read.values()])) {
-    const pub = await publishModule(store, ws, m, { ...o.decl, all: read, admitted: modules, settled: false });
-    const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : { ok: true as const };
-    if ("refused" in prep) await refuse(m.name, m.tier, prep.refused, m.digest);
-    else modules.set(m.name, m);
+  // A name two modules of this load declare goes by the one claim rule before anything publishes. A module that lost one,
+  // or was refused while one was held back, is tried once more after the rest, as a live pass does: its winner or a
+  // provider may have changed meanwhile.
+  const publishAll = async (mods: Iterable<LoadedModule>) => {
+    const failed: LoadedModule[] = [];
+    for (const m of publishOrder([...mods])) {
+      const pub = await publishModule(store, ws, m, { ...o.decl, all: read, admitted: modules, settled: false });
+      const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : { ok: true as const };
+      if ("refused" in prep) {
+        await refuse(m.name, m.tier, prep.refused, m.digest);
+        failed.push(m);
+      } else {
+        refused.delete(m.name);
+        modules.set(m.name, m);
+      }
+    }
+    return failed;
+  };
+  const first = await claimPass(store, ws, read, new Map(), false);
+  for (const { m } of first.lost) read.delete(m.name);
+  const failed = await publishAll(first.kept.values());
+  if (first.lost.length) {
+    const again = [...first.lost.map(({ m }) => m), ...failed];
+    for (const m of again) read.set(m.name, m);
+    const last = await claimPass(store, ws, new Map(again.map((m) => [m.name, m])), modules, true);
+    for (const { m, why } of last.lost) await refuse(m.name, m.tier, why, m.digest);
+    await publishAll(last.kept.values());
   }
   // Nothing still recorded reaches a module that is off, wherever its folder is: no tools, schedules, prompts or agents.
   await store.tx(async (tx) => {

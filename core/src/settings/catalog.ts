@@ -41,7 +41,8 @@ export type ModuleFacts = {
 
 export type Declared = { module: string; decl: SettingDecl };
 export type Catalog = { decl(key: string): Declared | undefined; all(): [string, Declared][] };
-type CatalogError = { module: string; why: string };
+// `others`: the modules that declare one of its keys first, each named in `why` as "both <other> and <module>".
+type CatalogError = { module: string; why: string; others?: string[] };
 
 type Built = { catalog: Catalog; errors: CatalogError[] };
 // Built once per module set: the registry hands the same facts list until a module is published or leaves.
@@ -66,6 +67,7 @@ function buildCatalog(modules: readonly ModuleFacts[]): Built {
   for (const m of modules) {
     const mine = new Map<string, Declared>();
     const problems: string[] = [];
+    const others: string[] = [];
     for (const [key, decl] of Object.entries(m.settings)) {
       if (!SETTING_KEY.test(key)) problems.push(`${key} isn't a setting key (lowercase letters, digits and _)`);
       else if (SECRET_LOOKING.test(key)) problems.push(`${key} looks like a secret: declare it under secrets, never settings`);
@@ -74,11 +76,14 @@ function buildCatalog(modules: readonly ModuleFacts[]): Built {
         const taken = keys.get(key);
         if (decl.apply === "host") problems.push(`${key} declares apply: host, which only the core's own host settings use`);
         else if (missing.length) problems.push(`${key} names writer tool ${missing.join(", ")}, which ${m.name} does not declare as a write tool`);
-        else if (taken) problems.push(`${key} is declared by both ${taken.module} and ${m.name}`);
+        else if (taken) {
+          problems.push(`${key} is declared by both ${taken.module} and ${m.name}`);
+          others.push(taken.module);
+        }
         else mine.set(key, { module: m.name, decl });
       }
     }
-    if (problems.length) errors.push({ module: m.name, why: problems.join("; ") });
+    if (problems.length) errors.push({ module: m.name, why: problems.join("; "), ...(others.length ? { others } : {}) });
     else for (const [k, d] of mine) keys.set(k, d);
   }
   return { catalog: { decl: (key) => keys.get(key), all: () => [...keys] }, errors };

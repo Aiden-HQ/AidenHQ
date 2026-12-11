@@ -497,8 +497,15 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       // module held, or its own publish) is tried once more after the rest of the pass: the holder may drop that name in a
       // revision later in this same pass, and only then is the claim free.
       const start = async (pass: ReadonlyMap<string, LoadedModule>, last: boolean) => {
-        const claimed = await claimPass(store, o.ws, pass, registry.modules);
         const again: LoadedModule[] = [];
+        let claimed;
+        try {
+          claimed = await claimPass(store, o.ws, pass, registry.modules, last);
+        } catch (err) {
+          for (const name of pass.keys()) retry.add(name);
+          console.error("modhost: the modules' names could not be claimed; they are tried again", err);
+          return again;
+        }
         const refuse = async (m: LoadedModule, why: string) => {
           if (!last) return void again.push(m);
           // A holder whose own publish failed this pass is retried, so keep this one in the pass that retries it.
@@ -516,6 +523,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
             }
           } catch (err) {
             retry.add(m.name);
+            // Still a claimant in the pass's last try, so a lower one never takes its names meanwhile.
+            if (!last) again.push(m);
             console.error(`modhost: module ${m.name} did not start; it is tried again`, err);
           }
         }

@@ -97,10 +97,9 @@ async function refusedModules(q: Q, ws: WorkspaceId): Promise<Problem[]> {
 function settingErrors(errors: DeclError[], tiers: Map<string, Tier>): Problem[] {
   const official = errors.filter((e) => tiers.get(e.module) === "official");
   const others = new Set(errors.filter((e) => tiers.get(e.module) !== "official").map((e) => e.module));
-  const unofficial = [...tiers].filter(([, t]) => t !== "official").map(([n]) => n).sort((a, b) => b.length - a.length);
-  const scrub = (why: string) => unofficial.reduce((w, n) => w.split(n).join("another module"), why);
+  const scrub = (e: DeclError) => (e.others ?? []).filter((n) => tiers.get(n) !== "official").reduce((w, n) => w.split(`both ${n} and ${e.module}`).join(`both another module and ${e.module}`), e.why);
   return group([
-    ...official.map((e) => ({ key: fp("settings", e.module), module: e.module, title: `Upgrade: the ${e.module} module's settings are left out`, check: "the settings catalog the loaded modules' declarations build", line: loadError(scrub(e.why)) })),
+    ...official.map((e) => ({ key: fp("settings", e.module), module: e.module, title: `Upgrade: the ${e.module} module's settings are left out`, check: "the settings catalog the loaded modules' declarations build", line: loadError(scrub(e)) })),
     ...(others.size ? [{ key: fp("settings", "local"), module: "kernel", title: "Upgrade: a local module's settings are left out", check: "the settings catalog the loaded modules' declarations build", line: `${others.size} local or third-party ${others.size === 1 ? "module declares" : "modules declare"} settings the catalog leaves out` }] : []),
   ]);
 }
@@ -241,7 +240,7 @@ function issueLink(repo: string, b: Pick<ProblemBody, "fingerprint" | "title" | 
   return url(body);
 }
 
-type DeclError = { module: string; why: string };
+type DeclError = { module: string; why: string; others?: string[] };
 type ProblemDeps = { store: Store; ws: WorkspaceId; owner: OwnerNotice; decl: Decl; repo(): string; now(): Date; /** Module settings the catalog left out (settings `catalogErrors`). */ declErrors?(): DeclError[] };
 
 /**
