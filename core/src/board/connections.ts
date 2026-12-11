@@ -10,7 +10,7 @@ import { PROVIDER_CONNECTIONS, type ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
-import { SourceRow, SourceRows, AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, ConnectionDismiss, SetupSkip, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, PrimaryInput, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
+import { SourceRow, SourceRows, AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, ConnectionDismiss, SetupSkip, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, PrimaryInput, ProviderKeyInput, ReconnectBanner, SecretSave } from "./contract.ts";
 import type { SecretsPort, StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, rawRoute, route, type RawRoute, type Route } from "./route.ts";
 
@@ -744,19 +744,6 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  // For the cookieless host probe and the installer: declarations and routes only.
-  const signins = route({
-    method: "GET",
-    path: "/v1/signin/routes",
-    auth: "none",
-    input: NoInput,
-    output: SigninRoutes,
-    async handle(ctx) {
-      const all = decls(ctx.ws).flatMap((c) => (c.signin ? [{ id: c.signin.id, connection: c.name, label: c.signin.label, callback_path: c.signin.callbackPath, route: c.signin.route }] : []));
-      return { routes: dedupe(all, (r) => r.id) };
-    },
-  });
-
   // A one-time code the owner sends from their own account, so the connection's module learns which identity is theirs.
   const pair = route({
     method: "POST",
@@ -823,7 +810,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  return [dismiss, skipSetup, list, sourceList, banner, flows, step, secret, organisation, providerKey, addedTry, addedSave, addedRemove, addedRefresh, signins, connect, disconnect, primary, test, pairState, pairSubmit, pairCancel, ingest, pair, paired];
+  return [dismiss, skipSetup, list, sourceList, banner, flows, step, secret, organisation, providerKey, addedTry, addedSave, addedRemove, addedRefresh, connect, disconnect, primary, test, pairState, pairSubmit, pairCancel, ingest, pair, paired];
 }
 
 /**

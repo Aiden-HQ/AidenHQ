@@ -1177,11 +1177,6 @@ export const ProviderKeyInput = z.object({ key: z.string().trim().min(1).max(409
 export const SecretSave = z.object({ module: z.string().max(80), secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/), value: z.string().max(65536) });
 export const ReconnectBanner = z.object({ rows: z.array(z.object({ connection: z.string(), name: z.string() })) });
 export const IngestInput = z.object({ on: z.boolean() });
-export const SigninRoutes = z.object({
-  routes: z.array(z.object({ id: z.string(), connection: z.string(), label: z.string(), callback_path: z.string(), route: z.object({ via: z.enum(["callback", "loopback", "none"]), origin: z.string().optional(), why: z.string() }) })),
-});
-
-
 // --- App sharing (the apps platform's page; the gate reads these rows) ---
 
 const APP_NAME = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);

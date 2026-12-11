@@ -19,7 +19,7 @@ export type { SecretsPort } from "./ports.ts";
 export { OWNER_TOOLS, ownerMcp, ownerTool, type AppSessionsPort, type McpPagesPort, type McpPorts, type ModuleRow } from "./mcp.ts";
 export { bannerRows, connectionRoutes, connectionStatusPort, connectionView, listed, providerReadiness, setupGuide, type ConnectionDecl, type ConnectionDeps, type ProviderInfo, type ProviderSignin, type SetupPort } from "./connections.ts";
 export { keyCheck, providerSignin } from "./provider-signin.ts";
-export { AddedTried, Connections, SigninRoutes } from "./contract.ts";
+export { AddedTried, Connections } from "./contract.ts";
 export { moduleRoutes, type LibraryPort, type SharePort } from "./modules.ts";
 export { firstRunRoutes, hashToken, issueSetupLink, type FirstRunDeps } from "./firstrun.ts";
 export { declsOf, setupArgs, setupFlows, startBoard, type BoardOpts, type OwnerUpdates } from "./start.ts";
