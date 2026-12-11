@@ -99,7 +99,9 @@ const literal = new Marked({
 });
 
 function renderMarkdown(md: string, prefix: string, plainHtml: boolean): string {
-  const html = (plainHtml ? literal : marked).parse(linkTasks(md, prefix), { gfm: true, breaks: true, async: false }) as string;
+  const source = linkTasks(md, prefix);
+  const options = { gfm: true, breaks: true, async: false } as const;
+  const html = plainHtml ? literal.parse(source, options) : marked.parse(source, options);
   return DOMPurify.sanitize(html, { FORBID_TAGS: ["img", "style", "form", "input", "button", "iframe", "video", "audio", "svg"], FORBID_ATTR: ["style"] });
 }
 
