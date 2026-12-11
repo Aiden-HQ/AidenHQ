@@ -39,30 +39,36 @@ test("kernel queries run as the non-bypass role", async () => {
 });
 
 test("listener survives a dropped connection", async () => {
-  let reconnected = 0;
-  let onReconnect = () => {};
-  const got: string[] = [];
-  let onNotify = () => {};
-  await db.store.listen("events", {
-    notify: (p) => {
-      got.push(p);
-      onNotify();
-    },
-    reconnected: () => {
-      reconnected++;
-      onReconnect();
-    },
-  });
-  const poolSize = db.store.pool.totalCount;
-  const back = new Promise<void>((r) => (onReconnect = r));
-  await db.owner.tx((tx) => tx.query("select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and query ilike 'listen%'"));
-  await back;
-  expect(reconnected).toBe(1);
-  const heard = new Promise<void>((r) => (onNotify = r));
-  await db.owner.tx((tx) => tx.query("select pg_notify('events', 'after')"));
-  await heard;
-  expect(got).toEqual(["after"]);
-  expect(db.store.pool.totalCount).toBe(poolSize);
+  // Its own store: the pool-size check must not inherit another test's idle connections.
+  const store = openStore(db.url);
+  try {
+    let reconnected = 0;
+    let onReconnect = () => {};
+    const got: string[] = [];
+    let onNotify = () => {};
+    await store.listen("events", {
+      notify: (p) => {
+        got.push(p);
+        onNotify();
+      },
+      reconnected: () => {
+        reconnected++;
+        onReconnect();
+      },
+    });
+    const poolSize = store.pool.totalCount;
+    const back = new Promise<void>((r) => (onReconnect = r));
+    await db.owner.tx((tx) => tx.query("select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and query ilike 'listen%'"));
+    await back;
+    expect(reconnected).toBe(1);
+    const heard = new Promise<void>((r) => (onNotify = r));
+    await db.owner.tx((tx) => tx.query("select pg_notify('events', 'after')"));
+    await heard;
+    expect(got).toEqual(["after"]);
+    expect(store.pool.totalCount).toBe(poolSize);
+  } finally {
+    await store.close();
+  }
 });
 
 test("task status and waiting_on agree", async () => {

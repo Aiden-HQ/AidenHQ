@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { disposition } from "../../src/models/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId, type Actor } from "../../src/kinds/index.ts";
 import { applyPending, assign, block, close, comment, reopen, createTask, enqueue, enqueueRoutineWork, episodeKey, pendingStep, resumeWait, stop, syncRoutineSubscription, Selector, taskStep, wake, type AttemptBody, type AttemptCtx, type PendingState, type TaskState, type WaitOn } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
+import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 
 // The work lifecycle's invariants, each pinned by a flow: pure reducers; a stale wake starts nothing, failed input stays owed and is
@@ -12,7 +13,14 @@ import { until } from "../until.ts";
 // a routine's handoff leaves one standing task, and a sandbox wait resumes only on its own exit.
 
 let w: World;
-afterEach(async () => w?.close());
+type Opts = Parameters<typeof world>[0];
+const shared = sharedWorld(
+  (o?: Opts) => world(o),
+  async (x) => {
+    x.clock.offsetMs = 0;
+  },
+  { key: (o) => String(o?.attempts ?? "") },
+);
 const A = AgentId.parse(randomUUID());
 const B = AgentId.parse(randomUUID());
 const T = TaskId.parse(randomUUID());
@@ -144,7 +152,7 @@ describe("reducers", () => {
 
 // Shells: the reducers against the real store.
 test("comment, its pending row and its event commit together", async () => {
-  w = await world();
+  w = await shared();
   const a = await w.agent("a");
   const task = await w.task(a);
   await w.settled(task);
@@ -160,7 +168,7 @@ test("comment, its pending row and its event commit together", async () => {
 });
 
 test("finish on a successor's row changes nothing", async () => {
-  w = await world();
+  w = await shared();
   const a = await w.agent("a");
   const task = await w.task(a);
   await w.settled(task);
@@ -172,7 +180,7 @@ test("finish on a successor's row changes nothing", async () => {
 });
 
 test("a returning assignee processes fresh input", async () => {
-  w = await world();
+  w = await shared();
   const [a, b] = [await w.agent("a"), await w.agent("b")];
   // Both first runs do nothing; the recording body replaces a's between settled runs.
   w.bodies.set(a, async () => ({}));
@@ -222,7 +230,7 @@ async function family(o: { kids?: number; childBody?: AttemptBody } = {}) {
 }
 
 test("a note and a close from another run are one step: the closed task's agent starts no run", async () => {
-  w = await world();
+  w = await shared();
   const a = await w.agent("a");
   const b = await w.agent("b", true);
   w.bodies.set(a, async () => ({}));
@@ -242,7 +250,7 @@ test("a note and a close from another run are one step: the closed task's agent 
 });
 
 test("a spawn its task closed before the claim leaves no attempt and no attempt event", async () => {
-  w = await world();
+  w = await shared();
   const a = await w.agent("a");
   w.bodies.set(a, async () => ({}));
   const task = await w.task(a);
@@ -262,7 +270,7 @@ test("a spawn its task closed before the claim leaves no attempt and no attempt 
 });
 
 test("a close or a reassignment takes the task's timed wakes with it; a chat's stay", async () => {
-  w = await world();
+  w = await shared();
   const a = await w.agent("a");
   const b = await w.agent("b");
   w.bodies.set(a, async () => ({}));
@@ -278,7 +286,7 @@ test("a close or a reassignment takes the task's timed wakes with it; a chat's s
 });
 
 test("a child the Board closes wakes its requester once, with nothing it said; a reopen and a second close wake it again", async () => {
-  w = await world();
+  w = await shared();
   const f = await family();
   const [kid] = f.kids;
   if (!kid) throw new Error("no kid");
@@ -299,7 +307,7 @@ test("a child the Board closes wakes its requester once, with nothing it said; a
 });
 
 test("a child that closes silently still tells its requester, and a run closing its own child is not woken by it", async () => {
-  w = await world();
+  w = await shared();
   // The kids' runs hold until their ids are known, so which one closes silently never depends on timing.
   const known = latch();
   let silent: TaskId | undefined;
@@ -335,7 +343,7 @@ test("a child that closes silently still tells its requester, and a run closing 
 });
 
 test("a parent blocked on its child gets one run when the child closes: its result, no separate unblocked", async () => {
-  w = await world();
+  w = await shared();
   // The kid's first run does nothing; the finishing body replaces it between settled runs.
   const f = await family({ childBody: async () => ({}) });
   const [kid] = f.kids;
@@ -353,7 +361,7 @@ test("a parent blocked on its child gets one run when the child closes: its resu
 });
 
 test("a parent blocked on a batch runs once, at the last close, with every result; concurrent last closes wake it once", async () => {
-  w = await world();
+  w = await shared();
   const f = await family({ kids: 3 });
   for (const k of f.kids) await w.settled(k);
   expect(await w.tx((x) => block(x, f.ptask, f.kids, { actor: as(f.parent), authority: "owner" }))).toEqual({ ok: true });
@@ -371,7 +379,7 @@ test("a parent blocked on a batch runs once, at the last close, with every resul
 });
 
 test("input owed when a run failed is kept: the next run reads both the failed range and the new input, and the requester hears once", async () => {
-  w = await world({ attempts: 1 });
+  w = await shared({ attempts: 1 });
   const read: string[][] = [];
   let n = 0;
   const f = await family({
@@ -402,7 +410,7 @@ test("input owed when a run failed is kept: the next run reads both the failed r
 });
 
 test("a run the machinery lost resumes the same item on a fresh execution, and its settled effect is not redone", async () => {
-  w = await world();
+  w = await shared();
   const a = await w.agent("a");
   const gens: number[] = [];
   const auths: string[] = [];
@@ -435,7 +443,7 @@ test("a run the machinery lost resumes the same item on a fresh execution, and i
 });
 
 test("a provider failure resumes when its outcome says so (transient, ambiguous) and parks with one report otherwise (model_unavailable)", async () => {
-  w = await world({ attempts: 1 });
+  w = await shared({ attempts: 1 });
   const gens: number[] = [];
   const provider = (kind: Parameters<typeof disposition>[0]) => ({ unfinished: { why: `the model provider: ${kind}`, cause: "provider" as const, disposition: disposition(kind) } });
   let n = 0;
@@ -479,7 +487,7 @@ test("a provider failure resumes when its outcome says so (transient, ambiguous)
 });
 
 test("a Stop stays stopped: its run's input is acked, newer input runs once, and no result is delivered", async () => {
-  w = await world();
+  w = await shared();
   const hold = latch();
   const inside = latch();
   const read: string[][] = [];
@@ -511,7 +519,7 @@ test("a Stop stays stopped: its run's input is acked, newer input runs once, and
 });
 
 test("a module's same news merges while no run has claimed it; once claimed, new news runs again, and a replayed key stays a no-op", async () => {
-  w = await world();
+  w = await shared();
   const a = await w.agent("a");
   const hold = latch();
   const inside = latch();
@@ -549,7 +557,7 @@ test("a module's same news merges while no run has claimed it; once claimed, new
 });
 
 test("a routine moved to another agent hands its standing task over: its owed input moves, the old task closes, one stays open", async () => {
-  w = await world();
+  w = await shared();
   const a = await w.agent("a");
   const b = await w.agent("b");
   const hold = latch();
@@ -596,7 +604,7 @@ const waitingOnSandbox = (task: string) =>
   until("the attempt waits on its sandbox", async () => (await w.q("select 1 from core.attempts where task_id = $1 and waiting->>'kind' = 'sandbox'", [task])).length === 1);
 
 test("sandbox wait resumes only on its exit", async () => {
-  w = await world();
+  w = await shared();
   const a = await w.agent("a");
   let origKey = "";
   const got: unknown[] = [];
@@ -628,7 +636,7 @@ test("sandbox wait resumes only on its exit", async () => {
 });
 
 test("a pruned sandbox event still resumes", async () => {
-  w = await world();
+  w = await shared();
   const a = await w.agent("a");
   const gate = latch();
   const keyed = Promise.withResolvers<string>();
@@ -653,7 +661,7 @@ test("a pruned sandbox event still resumes", async () => {
 
 // Folds "an unanswered sandbox wait expires" and "a sandbox wait's expiry is the item's result" (same run, both assertions).
 test("an unanswered sandbox wait expires, and the expiry is the item's result: a late exit finds it stored", async () => {
-  w = await world();
+  w = await shared();
   const a = await w.agent("a");
   let origKey = "";
   const got: unknown[] = [];
