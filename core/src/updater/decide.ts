@@ -190,11 +190,11 @@ export function resumeAction(s: UpdaterState, installed: number): Phase {
     case "stopped":
     case "dumped":
       return s.phase;
-    // The migration is one transaction: every file applied, or none. With none due the schema proves nothing, so the
-    // migrator (a no-op that still checks the applied files) runs again.
+    // The migration is one transaction: every file applied, or none. A kill stops the migrator with the updater (systemd stops
+    // the unit's whole group), so none applied runs it again, forward; a migrator that then fails reverts as it always did. With
+    // none due the schema proves nothing, so the migrator (a no-op that still checks the applied files) runs again too.
     case "migrated":
-      if (!coreDue(s)) return "migrated";
-      return installed === s.to.schema ? "started" : "reverting";
+      return coreDue(s) && installed === s.to.schema ? "started" : "migrated";
     // Recover forward: open again and wait for /ready before the route is judged (the kernel may still be starting).
     case "good":
       return "reopening";

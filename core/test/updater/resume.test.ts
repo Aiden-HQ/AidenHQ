@@ -1,5 +1,5 @@
 // The upgrade shell against a recording Host and an in-memory Fs: every phase resumes to a defined state, migrate never
-// runs twice, the dump is restored at most once, and from `reopening` on nothing rolls back (the plan's Review Focus 2 and 4).
+// runs again once it applied, the dump is restored at most once, and from `reopening` on nothing rolls back (the plan's Review Focus 2 and 4).
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -317,6 +317,18 @@ describe("resume", () => {
     w.host.installed = 19;
     expect(await resume(w.host, w.store)).toMatchObject({ phase: "good" });
     expect(w.hostCalls().filter((c) => c === "migrate")).toEqual(["migrate"]);
+  });
+
+  test("killed at migrated before the migration committed: the migration runs again and the run reaches good", async () => {
+    // The kill took the migrator with it: the schema is still the previous release's.
+    const w = setup(state("migrated", { dumpDue: true, dumped: true }), { installed: 17 });
+    expect(await resume(w.host, w.store)).toMatchObject({ phase: "good", settled: true });
+    expect(w.hostCalls()).toEqual(["migrationEnded", "installedSchema", ...UPGRADE.slice(AT("migrate"))]);
+    // A migrator that fails on the rerun reverts as a first run's would.
+    const bad = setup(state("migrated", { dumpDue: true, dumped: true }), { installed: 17 });
+    bad.host.fail.migrate = "migration 0019 failed";
+    expect(await resume(bad.host, bad.store)).toMatchObject({ phase: "failed", why: "migrated: migration 0019 failed" });
+    expect(bad.hostCalls()).toContain(`up ${PREVIOUS.release}`);
   });
 
   test("reopening never rolls back: a kernel down after its first send is waited for, then failed_forward with one alert", async () => {
