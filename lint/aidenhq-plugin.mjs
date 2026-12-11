@@ -56,6 +56,11 @@ const rules = {
     { selector: "CallExpression[callee.object.name='Math'][callee.property.name='min'] > SpreadElement:not([argument.type='ArrayExpression'])", message: "Spreading a list into Math.min overflows the stack on a large list: use `list.reduce((m, x) => Math.min(m, x), Infinity)`." },
     { selector: "CallExpression[callee.object.name='Math'][callee.property.name=/^(max|min)$/] > SpreadElement > ArrayExpression > SpreadElement", message: "Spreading a list into Math.max/min overflows the stack on a large list: reduce it instead of spreading." },
   ]),
+  // A deadline on a promise is proc's `within`: one timer, cleared when the promise settles and never holding the process open.
+  "no-race-timeout": restricted([
+    "CallExpression[callee.object.name='Promise'][callee.property.name='race'] CallExpression[callee.name=/^(setTimeout|sleep)$/]",
+    "CallExpression[callee.object.name='Promise'][callee.property.name='race'] CallExpression[callee.object.name='Bun'][callee.property.name='sleep']",
+  ].map((selector) => ({ selector, message: "Bound the promise with `within(p, ms, onLate)` from core/src/proc instead of racing it against a timer." }))),
   // A swallowed failure needs its reason on record: `// ignore: <why>` on the catch or the line above it (or inside an empty block).
   "no-silent-catch": {
     meta: { type: "problem", schema: [] },

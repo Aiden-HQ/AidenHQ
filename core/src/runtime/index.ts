@@ -8,9 +8,10 @@ import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity, type KeyWrapper } from "../identity/index.ts";
 import type { HostPorts } from "../loop/index.ts";
 import { installLocalTools, installWebTools } from "../tool-rows/index.ts";
-import { CODE, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId } from "../kinds/index.ts";
+import { CODE, onceEvery, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId } from "../kinds/index.ts";
 import { channelReceipts, moduleRetention, appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, markSignedOut, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
+import { serialLane, singleFlight } from "../proc/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { routineDue } from "./routine-due.ts";
@@ -468,13 +469,16 @@ export async function startCore(
   }
   // `<module>/<source>` of each source whose declaration failed (a worker still starting): read again on a later reconcile pass.
   const declFailed = new Set<string>();
-  const DECL_RETRY_MS = 30_000;
-  let lastDeclRetry = 0;
+  const declRetryDue = onceEvery(30_000);
   // A cutover's unknown deliveries, settled from the system of record at start and then hourly (a vendor that was down is asked again).
   const DOUBTS_MS = 3_600_000;
   let lastDoubts = 0;
   let doubting = false;
-  let estimating = false;
+  // A slow vendor lookup holds up nothing else and never overlaps itself.
+  const estimates = singleFlight(async () => {
+    const n = await settleEstimates(store, deps.generation);
+    if (n) console.error(`spend: settled ${n} calls that were closed at their estimate`);
+  });
   const schemaDeps = srcCfg ? { databaseUrl, admin: () => openStore(databaseUrl, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
   if (host && deps.apps && appsPart && deps.modules && schemaDeps) {
     // An export file is written through the launcher into the calling attempt's own workspace; a build without one (tests,
@@ -614,11 +618,12 @@ export async function startCore(
   if (host) bindFactWaits(host, { store, ws: host.registry.ws, work });
   const w = writes;
   if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);
-  let proving = false;
-  let lastSourcesReconcile = 0;
-  let lastAppsReconcile = Date.now();
-  let modulesSeen: string | undefined;
-  let sourcesReconciling: Promise<void> | undefined;
+  // A slow module's proof holds up no other reconciling and never overlaps itself.
+  const proving = singleFlight(() => w.proveUnknowns());
+  // Vendor listings run on their own, so a slow vendor never holds up spend and send recovery.
+  const sourcesDue = onceEvery(SOURCES_RECONCILE_MS);
+  const sourcesReconcile = singleFlight(async () => sd && (await reconcileAll(sd)));
+  const appsFollow = host ? followApps(store, host.registry.ws, () => host.apps.reconcile().then(() => (deps.apps && appsPart ? appsPart.retireApps({ ws: host.registry.ws, store, port: deps.apps.port }) : undefined))) : undefined;
   const reconciler =
     sb && launcher && git
       ? sb.kit.startReconciler(
@@ -722,6 +727,8 @@ export async function startCore(
   const gatedListeners = sd ? gateListeners(sd) : undefined;
   const startWriters = () => {
     gatedListeners?.open();
+    // The first pass only records what the modules and apps are, before any convergence can change them.
+    appsFollow?.kick();
     // Once at start, each source connection's accounts against its sign-ins (a sign-in saved or removed while no
     // kernel ran), as retried runs.
     if (sd && host) {
@@ -734,23 +741,10 @@ export async function startCore(
         await reconcileSpend(store, deps.trueUp);
         // A task refused at its cap runs again once the spend the cap counts is back under it.
         await resumeCapped(store, work, limits).catch((err: unknown) => console.error("spend: resuming tasks held at their cap failed", err));
-        // On its own pass: a slow vendor lookup holds up nothing below and never overlaps itself.
-        if (!estimating) {
-          estimating = true;
-          void settleEstimates(store, deps.generation)
-            .then((n) => void (n && console.error(`spend: settled ${n} calls that were closed at their estimate`)))
-            .catch((err: unknown) => console.error("spend: settling estimated calls failed", err))
-            .finally(() => void (estimating = false));
-        }
+        void estimates.run().catch((err: unknown) => console.error("spend: settling estimated calls failed", err));
         await modulesLive?.kick();
         await w.reconcileSends();
-        // On its own pass, so a slow module's proof holds up no other reconciling and never overlaps itself.
-        if (!proving) {
-          proving = true;
-          void w.proveUnknowns()
-            .catch((err: unknown) => console.error("writes: proving unknown deliveries failed", err))
-            .finally(() => void (proving = false));
-        }
+        void proving.run().catch((err: unknown) => console.error("writes: proving unknown deliveries failed", err));
         // On its own pass, so a slow vendor holds up nothing below and never overlaps itself.
         if (cutover && !doubting && Date.now() - lastDoubts >= DOUBTS_MS) {
           lastDoubts = Date.now();
@@ -759,8 +753,7 @@ export async function startCore(
             .catch((err: unknown) => console.error("cutover: settling unknown deliveries failed", err))
             .finally(() => void (doubting = false));
         }
-        if (declFailed.size && Date.now() - lastDeclRetry >= DECL_RETRY_MS) {
-          lastDeclRetry = Date.now();
+        if (declFailed.size && declRetryDue()) {
           const retry = new Set(declFailed);
           await modulesChanged([...new Set([...retry].map((k) => k.split("/")[0] ?? ""))], retry).catch((err: unknown) => {
               // Still pending: the pass that failed (a read, the account sync) is tried again as a whole.
@@ -768,38 +761,8 @@ export async function startCore(
               console.error("sources: reading the failed declarations again failed", err);
             });
         }
-        // A module the owner switched off or on: its apps' source grants and credentials follow on this pass (its app
-        // calls stopped at once); hourly as well, as a backstop.
-        if (host) {
-          const { rows } = await store.pool.query(
-            `select coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.modules where workspace_id = $1), '')
-               || '|' || coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.apps where workspace_id = $1), '') as f`,
-            [host.registry.ws],
-          );
-          const seen = String(rows[0]?.f);
-          if (modulesSeen === undefined) modulesSeen = seen;
-          else if (seen !== modulesSeen || Date.now() - lastAppsReconcile >= SOURCES_RECONCILE_MS) {
-            // Recorded only once it succeeds, so a failed pass is retried on the next one.
-            // An app whose module was switched off, or that its module dropped, stops running too (its data is kept).
-            const ok = await host.apps.reconcile().then(() => (deps.apps && appsPart ? appsPart.retireApps({ ws: host.registry.ws, store, port: deps.apps.port }) : undefined)).then(
-              () => true,
-              (err: unknown) => (console.error("apps: reconcile failed", err), false),
-            );
-            if (ok) {
-              modulesSeen = seen;
-              lastAppsReconcile = Date.now();
-            }
-          }
-        }
-        // Vendor listings run on their own, so a slow vendor never holds up spend and send recovery.
-        if (sd && !sourcesReconciling && Date.now() - lastSourcesReconcile >= SOURCES_RECONCILE_MS) {
-          lastSourcesReconcile = Date.now();
-          sourcesReconciling = reconcileAll(sd)
-            .catch((err: unknown) => console.error("sources: reconcile failed", err))
-            .finally(() => {
-              sourcesReconciling = undefined;
-            });
-        }
+        appsFollow?.kick();
+        if (sd && !sourcesReconcile.busy && sourcesDue()) void sourcesReconcile.run().catch((err: unknown) => console.error("sources: reconcile failed", err));
       },
       ...(sd
         ? {
@@ -826,7 +789,8 @@ export async function startCore(
   // Behind the reopen gate with the other writers: a held kernel starts or stops no module.
   let modulesLive: Awaited<ReturnType<typeof startModuleConvergence>> | undefined;
   const startModulesLive = async () => {
-    if (host && !closing) modulesLive = await startModuleConvergence(store, host, modulesChanged);
+    // The apps follow once the modules' sources are in place: their grants read the source schemas.
+    if (host && !closing) modulesLive = await startModuleConvergence(store, host, (names) => modulesChanged(names).finally(() => appsFollow?.changed()));
   };
   // The `sources.*` host functions exist before the writers open the lease keeper, whose first pass starts each listen at once.
   const reader = runSources && schemaDeps ? sourceReader(schemaDeps) : undefined;
@@ -997,6 +961,7 @@ export async function startCore(
       started.pause();
       if (sd) pausePasses(sd);
       for (const w of [writers?.consumer, writers?.scheduler]) void w?.close().catch((err: unknown) => console.error("runtime: pausing a writer failed", err));
+      void appsFollow?.close();
     },
     async close() {
       closing = true;
@@ -1026,7 +991,10 @@ export async function startCore(
       await stage("scheduler", () => writers?.scheduler.close());
       await stage("source passes", () => (sd ? drainPasses(sd) : undefined));
       await stage("settling", () => Promise.all(settling));
-      await stage("sources reconciling", () => sourcesReconciling);
+      await stage("sources reconciling", () => sourcesReconcile.idle());
+      await stage("estimates", () => estimates.idle());
+      await stage("proving", () => proving.idle());
+      await stage("apps reconcile", () => appsFollow?.close());
       await stage("work claims", () => started.close());
       await stage("notices", () => notices?.stop());
       await stage("modules live", () => modulesLive?.close());
@@ -1086,6 +1054,49 @@ export async function instanceModule(git: GitCache, repo: string | undefined, na
   // A regular file carries its bytes; any other entry (a symlink or submodule, no size) is kept with its mode, so the download
   // refuses it rather than leaving it out (the proposal would delete it).
   return { base: head, files: tree.map((e) => ({ path: e.path, mode: e.mode, ...(e.bytes ? { data: e.bytes } : {}) })) };
+}
+
+/**
+ * A module the owner switched off or on: its apps' source grants and credentials follow (their app calls stopped at once).
+ * `changed`, once the modules converged and their sources are in place, reconciles at once; `kick`, the minute pass, only when
+ * the modules or apps differ from the last pass (a change no convergence made), or hourly as a backstop. The first kicked pass
+ * records what it finds. A failed pass is tried again at the next kick.
+ */
+function followApps(store: Store, ws: WorkspaceId, reconcile: () => Promise<unknown>) {
+  let seen: string | undefined;
+  let at = Date.now();
+  let owed = false;
+  const pass = async (forced: boolean) => {
+    const { rows } = await store.pool.query(
+      `select coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.modules where workspace_id = $1), '')
+         || '|' || coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.apps where workspace_id = $1), '') as f`,
+      [ws],
+    );
+    const now = String(rows[0]?.f);
+    if (seen === undefined && !forced) seen = now;
+    else if (forced || now !== seen || Date.now() - at >= SOURCES_RECONCILE_MS) {
+      await reconcile();
+      seen = now;
+      at = Date.now();
+    }
+  };
+  const lane = serialLane("apps: reconcile", async () => {
+    const forced = owed;
+    owed = false;
+    await pass(forced).catch((err: unknown) => {
+      owed ||= forced;
+      throw err;
+    });
+    return false;
+  });
+  return {
+    kick: () => void lane.kick(),
+    changed() {
+      owed = true;
+      void lane.kick();
+    },
+    close: lane.close,
+  };
 }
 
 /** Puts the local module `name` at the instance-repository commit `sha`: its pinned source is saved as the owner's own settings save, once the reviewed change that made the commit has landed. */

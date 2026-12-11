@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { RUNNER_PREFIX, RunnerOrg, runnerRunId, type RunnerSpec, type RunView } from "../../launcher/protocol.ts";
 import type { Store } from "../store/index.ts";
-import { serialPass } from "../work/index.ts";
+import { serialPass } from "../proc/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { errText, isRepo } from "../kinds/index.ts";
 

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { ComputerYaml, REPO_IMAGE, setupDecl } from "../../launcher/protocol.ts";
 import { SandboxId, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { serialPass } from "../work/index.ts";
+import { serialPass } from "../proc/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { queuedExpiryMs } from "./decide.ts";
 import type { GitCache } from "./git.ts";

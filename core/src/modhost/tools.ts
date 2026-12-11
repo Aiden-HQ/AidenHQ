@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { signedPaths, toolsOf, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { type AttemptRef, errText, GOAL_ARG, inputValidator, isMap, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId } from "../kinds/index.ts";
+import { keyedSerial } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
 import { appAccount, lacks, planNeed, type AppMints } from "./app-account.ts";
@@ -579,29 +580,22 @@ export function createToolHost(d: Deps): ToolHost {
     });
   }
 
-  // One pass at a time; `stop` waits for the one running.
-  let running: Promise<void> = Promise.resolve();
+  // One pass at a time (`stop` waits for the one running). One refresh at a time per connection, so a slow list never lands
+  // over a newer one; a single connection's refresh waits only for that connection, never behind a whole pass.
+  const serial = keyedSerial<string>();
+  const PASSES = "passes";
+  const lane = (name: string, f: () => Promise<void>) => serial(`connection:${name}`, f);
   let stopped = false;
-  // One refresh at a time per connection, so a slow list never lands over a newer one; a single connection's refresh
-  // waits only for that connection, never behind a whole pass.
-  const lanes = new Map<string, Promise<void>>();
-  const lane = (name: string, f: () => Promise<void>): Promise<void> => {
-    const run = (lanes.get(name) ?? Promise.resolve()).then(f);
-    const settled = run.catch(() => undefined);
-    lanes.set(name, settled);
-    void settled.then(() => lanes.get(name) === settled && lanes.delete(name));
-    return run;
-  };
   // A module's publication needs its catalog written: the failure surfaces to the caller, which keeps its convergence pending.
-  const refreshStrict = (module: string): Promise<void> => {
-    const run = running.then(() => (stopped ? undefined : pass(true, { module }, true)));
-    running = run.catch(() => undefined);
-    return run;
-  };
+  const refreshStrict = (module: string): Promise<void> =>
+    serial(PASSES, async () => {
+      if (!stopped) await pass(true, { module }, true);
+    });
   const refresh = (o: { live: boolean; module?: string; connection?: string } = { live: true }): Promise<void> => {
     if (o.connection !== undefined) return stopped ? Promise.resolve() : pass(o.live, { connection: o.connection }).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
-    running = running.then(() => (stopped ? undefined : pass(o.live, o.module === undefined ? {} : { module: o.module }))).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
-    return running;
+    return serial(PASSES, async () => {
+      if (!stopped) await pass(o.live, o.module === undefined ? {} : { module: o.module });
+    }).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
   };
   async function pass(live: boolean, only: { module?: string; connection?: string } = {}, strict = false): Promise<void> {
     // The startup pass waits on worker hooks before prepared: bound it, so a broken module's hook cannot hold the kernel
@@ -641,7 +635,7 @@ export function createToolHost(d: Deps): ToolHost {
     async stop() {
       stopped = true;
       clearInterval(timer);
-      await running;
+      await serial(PASSES, async () => undefined);
     },
   };
 }

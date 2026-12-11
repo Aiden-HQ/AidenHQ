@@ -422,6 +422,23 @@ test("the app door carries only an app's /apps/v1 calls to the kernel, with its 
   expect((await hit({ host: "gate:3131", port: doorPort, method: "POST", path: "/apps/v1/c/notes/mcp", headers: { authorization: "Bearer ahqa_x" } })).status).toBe(403);
 });
 
+test("a stopping app door refuses a new call before it reaches the kernel", async () => {
+  let stopping = false;
+  const door = createAppDoor({ kernel: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, pool, stopping: () => stopping });
+  const port = await listen(door, "::");
+  try {
+    const call = () => hit({ host: "gate:3131", port, from: "app", method: "POST", path: "/apps/v1/c/notes/mcp", headers: { authorization: "Bearer ahqa_x", "content-type": "application/json" }, body: "{}" });
+    expect((await call()).status).toBe(200);
+    const seen = kernelSeen.length;
+    stopping = true;
+    const r = await call();
+    expect([r.status, r.body]).toEqual([503, "the gate is stopping\n"]);
+    expect(kernelSeen.length).toBe(seen);
+  } finally {
+    door.close();
+  }
+});
+
 test("an upgraded socket ends when its role changes, while the app's access stays", async () => {
   const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => clock });
   const quick = createGate({ kernel: k, signer: () => sign, pool, secret: () => SECRET, log: () => undefined, recheckMs: 50 });

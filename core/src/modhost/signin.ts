@@ -5,6 +5,7 @@ import { z } from "zod";
 import { readJson, type Handler, type Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
 import { errText, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
+import { within } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { ADDED_CALLBACK } from "./added.ts";
@@ -184,7 +185,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     // provider's configuration is never sent anywhere.
     const sameHost = (a?: string, b?: string) => !!a && !!b && URL.canParse(a) && URL.canParse(b) && new URL(a).origin === new URL(b).origin;
     if (declared && !sameHost(held.token_endpoint, t.oauth.endpoints?.token)) return undefined;
-    const found = declared ?? (await Promise.race([discoverFor(t).then((e) => e.revoke), new Promise<undefined>((r) => void setTimeout(r, 7000))]).catch(() => undefined));
+    const found = declared ?? (await within(discoverFor(t).then((e) => e.revoke), 7000).catch(() => undefined));
     if (!found || (!declared && (!held.issuer || !URL.canParse(held.issuer) || new URL(found).origin !== new URL(held.issuer).origin))) return undefined;
     const { client_secret: secret, ...bare } = held;
     const sendSecret = secret !== undefined && (declared !== undefined || secretMayGo(t, { id: held.client_id ?? "", secret }, found));

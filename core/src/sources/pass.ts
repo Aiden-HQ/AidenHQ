@@ -4,6 +4,7 @@ import { z } from "zod";
 import { handler, type Engine } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
 import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
+import { keyedSerial, within } from "../proc/index.ts";
 import { scopesEmpty, sourceEmpty, type RowsQuery, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition } from "./commit.ts";
 import { accountLimit, emitsEvents, fetchFrom, gapFrom, hasHistory, historyStart, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
@@ -89,15 +90,9 @@ class PassDeadline extends Deadline {}
 // `work`, or a rejection naming `what` once `ms` passes. The losing promise keeps its own rejection handled so work that
 // fails after the deadline cannot crash the process.
 function bounded<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  work.catch(() => undefined);
-  return Promise.race([
-    work,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Deadline(`${what} had no answer within ${Math.max(1, Math.round(ms / 1000))} s`)), Math.max(1, ms));
-      timer.unref?.();
-    }),
-  ]).finally(() => clearTimeout(timer));
+  return within(work, Math.max(1, ms), () => {
+    throw new Deadline(`${what} had no answer within ${Math.max(1, Math.round(ms / 1000))} s`);
+  });
 }
 
 // Database work in a pass is bounded on the server, so a transaction queued behind a stalled lock aborts rather than holding a
@@ -128,15 +123,9 @@ const overrunError = (label: string, began: Date, now: Date): string =>
 // A pass with a step that never settles still ends at its own deadline: the abandoned work is fenced by the scope's
 // `live_run`, so it cannot write over the pass that replaces it.
 function withPassDeadline<T>(work: Promise<T>, began: Date, label: string, now: () => Date): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  work.catch(() => undefined);
-  return Promise.race([
-    work,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new PassDeadline(overrunError(label, began, now()))), Math.max(1, began.getTime() + PASS_MS - now().getTime()));
-      timer.unref?.();
-    }),
-  ]).finally(() => clearTimeout(timer));
+  return within(work, Math.max(1, began.getTime() + PASS_MS - now().getTime()), () => {
+    throw new PassDeadline(overrunError(label, began, now()));
+  });
 }
 
 // The start row is a diagnostic, never a reason to hold a shared connection: its own transaction bounds the insert on
@@ -879,7 +868,7 @@ export async function reconcileAll(deps: SourcesDeps): Promise<void> {
 // `signedIn` is undefined for a connection that signs nobody in (no credentials), whose accounts come from `connect`.
 // A connect that fails is undone and the sync throws, so the run that asked for it is retried.
 export type SignedIn = (connection: string) => Promise<string[] | undefined>;
-const syncing = new Map<string, Promise<void>>();
+const syncing = keyedSerial<string>();
 // `reconnected` names the accounts a `connection.account` event reported signed in: only those clear an authorization
 // backoff (a fresh credential is the owner's own fix). A start-up sync, or another account's sign-in, is not one.
 export async function syncAccounts(deps: SourcesDeps, ws: WorkspaceId, signedIn: SignedIn, only?: string, reconnected: readonly string[] = []): Promise<void> {
@@ -888,18 +877,7 @@ export async function syncAccounts(deps: SourcesDeps, ws: WorkspaceId, signedIn:
     // One sync per source at a time, so an older one never disconnects an account a newer sign-in brought back. Queued in
     // process (the kernel holding the lease runs them all), never by holding a pooled connection across the sync's own
     // queries and vendor calls.
-    const key = `${ws}:${src.decl.name}`;
-    const run = (syncing.get(key) ?? Promise.resolve()).then(() => syncSource(deps, ws, src, signedIn, reconnected));
-    const settled = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    syncing.set(key, settled);
-    try {
-      failed.push(...(await run));
-    } finally {
-      if (syncing.get(key) === settled) syncing.delete(key);
-    }
+    failed.push(...(await syncing(`${ws}:${src.decl.name}`, () => syncSource(deps, ws, src, signedIn, reconnected))));
   }
   if (failed.length) throw new Error(`sources: account sync failed for ${failed.join("; ")}`);
 }

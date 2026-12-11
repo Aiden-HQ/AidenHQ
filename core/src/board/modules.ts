@@ -5,6 +5,7 @@ import { z } from "zod";
 import { errText, PIN_URL, refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { browse, fetchListed, KERNEL_DIGEST, listedAt, marketplacesOf, resolveRef, suggestions, type Facts, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
 import { urlProblem, type Settings } from "../settings/index.ts";
+import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { LibraryInstall, LibrarySuggestions, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesIn, ModulesList, ModuleUpdate, SettingsSaved, SharePreview, SharePreviewInput, ShareSave, ShareSaved } from "./contract.ts";
 import { NoInput, route, type Route } from "./route.ts";
@@ -85,14 +86,14 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         const open = z.array(Advisory).catch([]).parse(await d.modules.advisories?.(ctx.ws).catch(() => []));
         const enabled = new Set(mods.filter((m) => m.enabled).map((m) => m.name));
         const needs = (name: string) => reg?.modules.get(name)?.manifest.requires ?? [];
-        const giveUp = new Promise<undefined>((resolve) => void setTimeout(resolve, UPDATE_HINT_MS, undefined).unref());
+        const giveUpAt = Date.now() + UPDATE_HINT_MS;
         const modules = await Promise.all(
           mods.map(async (m) => {
             const loaded = reg?.modules.get(m.name);
             const src = z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() }).safeParse(m.source);
             const market = src.success && Array.isArray(mkts) ? mkts.find((k) => k.name === src.data.marketplace) : undefined;
             // Where its marketplace lists it now, at the marketplace's own pin (an index read from the warm cache).
-            const listed = market && src.success ? await Promise.race([listedAt(d.fetch, market, m.name), giveUp]) : undefined;
+            const listed = market && src.success ? await within(listedAt(d.fetch, market, m.name), giveUpAt - Date.now()) : undefined;
             return ModuleRow.parse({
               name: m.name,
               title: loaded?.manifest.title ?? m.name,

@@ -17,6 +17,7 @@ import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir,
 import { drain, markDrain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { checkPinDrift, checkRefusedModules } from "./module-compat.ts";
+import { singleFlight } from "../proc/index.ts";
 import { ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
 import { deployPort } from "./updater-client.ts";
 import { envVault } from "./links.ts";
@@ -441,37 +442,24 @@ export async function runKernel(env: Env): Promise<void> {
       // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
       // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
       if (!host) return;
-      let busy = false;
-      let drifting = false;
-      let rechecking = false;
+      // A local module whose files on the instance's main moved past its running pin is the fleet's to pin, reviewed. Its own
+      // pass: a slow instance repository never holds up the sign-in checks, nor they it.
+      const drift = core.pinDrift;
+      const drifting = singleFlight(async () => drift && (await checkPinDrift({ store: core.store, ws, run: core.incidents, drift: (names) => drift(ws, names) })));
+      // A connection that worked once and now reads a problem gets the normal check again, so a transient probe failure never sticks.
+      // Its probes run beside the pass: one slow vendor never holds the sign-in and refused-module work of the next minute.
+      const rechecking = singleFlight((skip: Set<string>) => host.signin.recheckProblems({ skip }));
+      const checks = singleFlight(async () => {
+        const checked = new Set<string>();
+        if (outages.length || retryAll) await resume(checked).catch((err: unknown) => console.error("kernel: re-checking a saved sign-in failed", err));
+        await host.signin.attestAdapters({ checked }).catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err));
+        void rechecking.run(checked).catch((err: unknown) => console.error("kernel: re-checking a connection's problem failed", err));
+        // A module the install added that is refused at load is the fleet's incident, whether or not the updater answers.
+        await checkRefusedModules({ store: core.store, ws, run: core.incidents }).catch((err: unknown) => console.error("kernel: checking the refused modules failed", err));
+      });
       const attest = () => {
-        // A local module whose files on the instance's main moved past its running pin is the fleet's to pin, reviewed. Its own
-        // pass: a slow instance repository never holds up the sign-in checks, nor they it.
-        const drift = core.pinDrift;
-        if (drift && !drifting) {
-          drifting = true;
-          void checkPinDrift({ store: core.store, ws, run: core.incidents, drift: (names) => drift(ws, names) })
-            .catch((err: unknown) => console.error("kernel: checking the local modules' pins failed", err))
-            .finally(() => (drifting = false));
-        }
-        if (busy) return;
-        busy = true;
-        void (async () => {
-          const checked = new Set<string>();
-          if (outages.length || retryAll) await resume(checked).catch((err: unknown) => console.error("kernel: re-checking a saved sign-in failed", err));
-          await host.signin.attestAdapters({ checked }).catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err));
-          // A connection that worked once and now reads a problem gets the normal check again, so a transient probe failure never sticks.
-          // Its probes run beside the pass: one slow vendor never holds the sign-in and refused-module work of the next minute.
-          if (!rechecking) {
-            rechecking = true;
-            void host.signin
-              .recheckProblems({ skip: checked })
-              .catch((err: unknown) => console.error("kernel: re-checking a connection's problem failed", err))
-              .finally(() => (rechecking = false));
-          }
-          // A module the install added that is refused at load is the fleet's incident, whether or not the updater answers.
-          await checkRefusedModules({ store: core.store, ws, run: core.incidents }).catch((err: unknown) => console.error("kernel: checking the refused modules failed", err));
-        })().finally(() => (busy = false));
+        void drifting.run().catch((err: unknown) => console.error("kernel: checking the local modules' pins failed", err));
+        void checks.run();
       };
       if (stopping) return;
       attest();
