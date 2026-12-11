@@ -1,4 +1,4 @@
-# A fork of whisper-asr-webservice da8044c's app/asr_models/mbain_whisperx_engine.py (the Dockerfile copies it over the upstream file),
+# A fork of whisper-asr-webservice da8044c's app/asr_models/mbain_whisperx_engine.py (MIT, see LICENCE; the Dockerfile copies it over the upstream file),
 # adapted to whisperx 3.8's API (token=, num_speakers order; the Dockerfile's import check binds the signature, so a bump fails the build).
 # Diarization is built lazily on a daemon thread, off the request path and the ASGI event loop, so a missing HF_TOKEN model gate only disables
 # diarization (a deployment using it must accept the pyannote/speaker-diarization-community-1 gate on its Hugging Face account).

@@ -34,6 +34,10 @@ The app starter (core/modules/apps-platform/starter/) includes code and designs 
 Radix Colors, cmdk, react-day-picker (MIT), Tremor and tweakcn (Apache-2.0); its THIRD_PARTY.md
 lists each file and its licence. npm, container and other dependencies keep their own licences.
 
+The voice module's whisper image (core/modules/voice/whisper/) forks one adapter file of whisper-asr-webservice
+(https://github.com/ahmetoner/whisper-asr-webservice, Copyright (c) 2022 Ahmet Oner & Besim Alibegovic), used under the MIT
+License (core/modules/voice/whisper/LICENCE); the rest of that service is installed from upstream at build time.
+
 The monitoring module's node dashboard (core/modules/monitoring/grafana/dashboards/node-exporter-full.json) is "Node Exporter
 Full" from https://github.com/rfmoz/grafana-dashboards (commit 974cb9ef), Copyright the grafana-dashboards authors, used
 unmodified under the Apache License 2.0 (see LICENSES/grafana-dashboards-Apache-2.0.txt).

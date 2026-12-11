@@ -32,7 +32,7 @@ Homepage = "https://github.com/ahmetoner/whisper-asr-webservice/"
 whisper-asr-webservice = "app.webservice:start"
 
 [build-system]
-requires = ["poetry-core>=2.0"]
+requires = ["poetry-core==2.5.0"]
 build-backend = "poetry.core.masonry.api"
 
 [tool.poetry]
@@ -40,6 +40,8 @@ packages = [{ include = "app" }]
 
 [tool.uv]
 exclude-newer = "P7D"
+# The source builds (this project, openai-whisper, antlr4) run in isolated environments that uv.lock does not record: pin their backends.
+build-constraint-dependencies = ["poetry-core==2.5.0", "setuptools==84.2.1", "wheel==0.48.0"]
 environments = [
     "sys_platform == 'linux' and platform_machine == 'x86_64'",
     "sys_platform == 'linux' and platform_machine == 'aarch64'",
