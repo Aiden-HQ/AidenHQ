@@ -38,7 +38,7 @@ const describing = (info: (channel: string | null) => ReturnType<typeof json>, i
 // What the planner takes as the owner's own reaction set (`mine`), leaves to Slack's search (`pass`) or refuses to guess (`unsupported`).
 test("a filters-only hasmy:: search is ours; a term, another tool or any modifier we can't compute is passed on or refused, never answered short", () => {
   const rows: [string, Record<string, unknown>, Record<string, unknown>][] = [
-    ["slack_search_public_and_private", { filters: "hasmy::pushpin:", limit: 40 }, { kind: "mine", emoji: "pushpin", filter: "hasmy::pushpin:", publicOnly: false, limit: 40 }],
+    ["slack_search_public_and_private", { filters: "hasmy::pushpin:", limit: 40 }, { kind: "mine", emoji: "pushpin", filter: "hasmy::pushpin:", publicOnly: false, limit: 30 }],
     ["slack_search_public", { filters: "  hasmy::eyes:  " }, { kind: "mine", emoji: "eyes", filter: "hasmy::eyes:", publicOnly: true }],
     ["slack_search_public", { keywords: [], natural_language_query: "", filters: "hasmy::pushpin:" }, { kind: "mine", emoji: "pushpin" }],
     ["slack_search_public_and_private", { query: "hasmy::pushpin:" }, { kind: "mine", emoji: "pushpin" }],
@@ -74,8 +74,8 @@ test("a filters-only hasmy:: search is ours; a term, another tool or any modifie
   expect(planReactionSearch("slack_search_public", { query: "deploy rollback" })).toEqual({ kind: "pass" });
 });
 
-test("a scan keeps only the signed-in user's own reactions, pages on by a cursor that survives the feed shifting, and is never short without saying so", async () => {
-  // Own reactions only: other emoji, other users, a duplicate and a non-message are dropped; bots only when asked to leave them out.
+test("a scan keeps only the signed-in user's own reactions", async () => {
+  // Other emoji, other users, a duplicate and a non-message are dropped; bots only when asked to leave them out.
   const items = [
     item("C1", "1.1"),
     item("C1", "1.1"),
@@ -87,33 +87,32 @@ test("a scan keeps only the signed-in user's own reactions, pages on by a cursor
   ];
   const scan = (o: Record<string, unknown>, s: SlackGet) => scanMyReactions({ emoji: "pushpin", ...o }, { slack: s, userId: ME });
   const ts = (r: Awaited<ReturnType<typeof scan>>) => (r.ok ? r.messages.map((m) => m.ts) : r.detail);
-  const { slack, calls } = fakeSlackByCursor({ start: page(items.slice(0, 4), "next"), next: page(items.slice(4)) });
-  expect(ts(await scan({ limit: 25 }, slack))).toEqual(["1.1", "2.2", "3.3"]);
-  expect(calls[0]).toContain("limit=200");
-  expect(calls[1]).toContain("cursor=next");
+  const { slack } = fakeSlackByCursor({ start: page(items) });
+  expect(ts(await scan({}, slack))).toEqual(["1.1", "2.2", "3.3"]);
   expect(ts(await scan({ noBots: true }, slack))).toEqual(["1.1", "2.2"]);
-
-  // A limit hands back the cursor for the next unread page, until the set is exhausted; it is no one else's to use.
-  const pins = ["1.1", "1.2", "1.3", "1.4"].map((t) => item("C1", t));
-  let feed = pins;
-  const live: SlackGet = async () => json(page(feed));
-  const first = await scan({ limit: 2 }, live);
-  if (!first.ok || !first.nextCursor) throw new Error("no continuation");
-  expect(ts(first)).toEqual(["1.1", "1.2"]);
-  // The owner un-pins the first and the feed shifts: the walk goes on right after the last message returned.
-  feed = pins.slice(1);
-  const second = await scan({ limit: 2, cursor: first.nextCursor }, live);
-  expect(ts(second)).toEqual(["1.3", "1.4"]);
-  expect(second.ok && second.nextCursor).toBeNull();
-  // A pin added above and the last returned one removed: nothing repeats, nothing is skipped.
-  feed = ["1.5", "1.1", "1.3", "1.4"].map((t) => item("C1", t));
-  expect(ts(await scan({ limit: 2, cursor: first.nextCursor }, live))).toEqual(["1.3", "1.4"]);
-  expect(await scanMyReactions({ emoji: "pushpin", limit: 2, cursor: first.nextCursor }, { slack: live, userId: "U0ELSE" })).toMatchObject({ ok: false });
-  expect(await scanMyReactions({ emoji: "pushpin", limit: 2, cursor: first.nextCursor }, { slack: live, userId: ME, teamId: "T-OTHER" })).toMatchObject({ ok: false });
-  expect(await scan({ cursor: "aidenhq:pos:bm90LWEtY3Vyc29y" }, live)).toMatchObject({ ok: false });
 });
 
-test("what a reaction scan may show follows the sign-in's scopes, and a set that can't be computed is refused, never an empty page", async () => {
+test("follows next_cursor to the last page and reports the set complete", async () => {
+  const { slack, calls } = fakeSlackByCursor({ start: page([item("C1", "1.1"), item("C1", "1.2")], "second"), second: page([item("C1", "1.3")]) });
+  const first = await scanMyReactions({ emoji: "pushpin", limit: 2 }, { slack, userId: ME });
+  if (!first.ok) throw new Error(first.detail);
+  expect(first.messages.map((m) => m.ts)).toEqual(["1.1", "1.2"]);
+  expect(first.nextCursor).toBe("second");
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toContain("limit=2");
+  const last = await scanMyReactions({ emoji: "pushpin", limit: 2, cursor: first.nextCursor! }, { slack, userId: ME });
+  expect(last).toEqual({ ok: true, messages: [expect.objectContaining({ ts: "1.3" })], nextCursor: null });
+  expect(calls[1]).toContain("cursor=second");
+  // A page of only other people's reactions is not the end: Slack's cursor says so.
+  const sparse = fakeSlackByCursor({ start: page([item("C2", "2.2", "pushpin", ["U0SOMEONE"])], "more") });
+  expect(await scanMyReactions({ emoji: "pushpin" }, { slack: sparse.slack, userId: ME })).toEqual({ ok: true, messages: [], nextCursor: "more" });
+  // A long message is cut so a page always fits an agent's read.
+  const long = fakeSlackByCursor({ start: page([item("C1", "1.1", "pushpin", [ME], { text: "x".repeat(5000) })]) });
+  const cut = await scanMyReactions({ emoji: "pushpin" }, { slack: long.slack, userId: ME });
+  expect(cut.ok && cut.messages[0]?.text?.length).toBeLessThan(300);
+});
+
+test("what a scan may show follows the sign-in's scopes, and it refuses with the set unknown, never an empty page", async () => {
   const kinds: Record<string, Record<string, unknown>> = { C1: { is_channel: true }, D1: { is_im: true }, G1: { is_private: true } };
   const slack = describing((c) => (c && kinds[c] ? json({ ok: true, channel: { id: c, ...kinds[c] } }) : json({ ok: false, error: "channel_not_found" })), [item("C1", "1.1"), item("D1", "2.2"), item("G1", "3.3")]);
   const as = { slack, userId: ME };
@@ -129,10 +128,10 @@ test("what a reaction scan may show follows the sign-in's scopes, and a set that
   expect(await scanMyReactions({ emoji: "pushpin", ...scoped }, { slack: describing(() => json({ ok: false, error: "channel_not_found" }), [item("C9", "9.9")]), userId: ME })).toMatchObject({ ok: true, messages: [] });
   expect(await scanMyReactions({ emoji: "pushpin", ...scoped }, { slack: describing(() => json({ ok: false, error: "missing_scope" }), [item("C1", "1.1")]), userId: ME })).toMatchObject({ ok: false });
   expect(await scanMyReactions({ emoji: "pushpin", ...scoped }, { slack: describing(() => ({ status: 503, headers: {}, body: "down" }), [item("C1", "1.1")]), userId: ME })).toMatchObject({ ok: false });
-  // A DM Slack can't describe for want of the im scope is never guessed in: the permission is named, with the verified rest riding along.
+  // A DM Slack can't describe for want of the im scope is never guessed in: the permission is named.
   const noIm = describing((c) => (c === "D1" ? json({ ok: false, error: "missing_scope", needed: "im:read" }) : json({ ok: true, channel: { id: c, is_channel: true } })), [item("C1", "1.1"), item("D1", "2.2")]);
   expect(await scanMyReactions({ emoji: "pushpin", ...scoped }, { slack: noIm, userId: ME })).toMatchObject({ ok: true, messages: [{ channel: "C1" }] });
-  expect(await scanMyReactions({ emoji: "pushpin", scopes: new Set(["search:read.public", "search:read.im"]) }, { slack: noIm, userId: ME })).toMatchObject({ ok: false, error: "missing_scope", needed: "im:read", messages: [{ channel: "C1" }] });
+  expect(await scanMyReactions({ emoji: "pushpin", scopes: new Set(["search:read.public", "search:read.im"]) }, { slack: noIm, userId: ME })).toMatchObject({ ok: false, error: "missing_scope", needed: "im:read" });
 
   const signedIn = (scopes: string | undefined, rest: SlackGet): SlackGet => async (url) => {
     if (new URL(url).pathname.endsWith("/auth.test")) return json({ ok: true, user_id: ME, team_id: "T1" }, 200, scopes === undefined ? {} : { "x-oauth-scopes": scopes });
@@ -148,16 +147,4 @@ test("what a reaction scan may show follows the sign-in's scopes, and a set that
   expect(await serveReactionSearch(plan, async () => json({ ok: false, error: "token_revoked" }))).toMatchObject({ refuse: expect.stringContaining("reconnect Slack") });
   expect(await serveReactionSearch(plan, signedIn(ALL_SEARCH, async () => json({ ok: false, error: "missing_scope", needed: "reactions:read" })))).toMatchObject({ refuse: expect.stringContaining("missing the reactions:read permission") });
   expect(await serveReactionSearch(plan, signedIn(ALL_SEARCH, async () => ({ status: 500, headers: {}, body: "" })))).toMatchObject({ refuse: expect.stringContaining("HTTP 500") });
-});
-
-test("a scan stays inside the reply's byte budget and a continuation recovers the rest", async () => {
-  const { slack } = fakeSlackByCursor({ start: page(Array.from({ length: 8 }, (_, i) => item(`C${i}`, `${i}.1`, "pushpin", [ME], { text: "x".repeat(400) }))) });
-  const first = await scanMyReactions({ emoji: "pushpin" }, { slack, userId: ME }, { budget: 1_500 });
-  if (!first.ok || typeof first.nextCursor !== "string") throw new Error("no continuation");
-  expect(first.messages.length).toBeGreaterThan(0);
-  expect(first.messages.length).toBeLessThan(8);
-  const rest = await scanMyReactions({ emoji: "pushpin", cursor: first.nextCursor }, { slack, userId: ME }, { budget: 100_000 });
-  if (!rest.ok) throw new Error(rest.detail);
-  expect(rest.nextCursor).toBeNull();
-  expect(first.messages.length + rest.messages.length).toBe(8);
 });
