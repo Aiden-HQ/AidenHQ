@@ -152,7 +152,6 @@ export type ReplyTarget = z.infer<typeof ReplyTarget>;
 export type Outcome = { kind: "done" } | { kind: "refused"; code: string; why: string } | { kind: "failed"; why: string };
 
 // Authority lost mid-run (fence moved, reassigned, closed, disabled): the run stops and is refused, never retried.
-class Stale extends Error {}
 const Snapshot = z.object({ inputs: z.array(Input), authority: Authority, item: z.string() });
 const Result = z.union([z.object({ body: z.string(), authority: Authority, operator: z.literal(true).optional() }), z.object({ expired: z.literal(true) })]);
 const Asked = z.object({ expiresAt: z.string().nullable() });
@@ -181,7 +180,7 @@ async function auth(tx: Tx, ref: AttemptRef): Promise<void> {
        and t.assignee_agent_id = a.agent_id and t.status not in ('done', 'cancelled') and g.enabled`,
     [ref.ws, ref.attempt, ref.fence],
   );
-  if (!rowCount || !(await boxHolds(tx, ref))) throw new Stale("stale_authority");
+  if (!rowCount || !(await boxHolds(tx, ref))) throw new PolicyRefused("stale_authority", "this attempt no longer holds its task");
 }
 
 /** The plain words for a run's end code; other reasons are already words. */
@@ -453,7 +452,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         // The task's own cap fails the attempt at once (a retry would be refused the same): P4 tells the requester why.
         if (err instanceof PolicyRefused && err.code === "task_limit") return tx((w) => end(w, ref, { state: "failed", why: err.message, actor }));
         // Lost authority mid-run: superseded (closed, moved, stopped) is the new owner's to report; an agent turned off keeps its input owed.
-        if (err instanceof Stale || (err instanceof PolicyRefused && err.code === "stale_authority")) return tx(async (w) => ((await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "fenced" } : end(w, ref, { state: "refused", why: await lostWhy(w, ref), actor })));
+        if (err instanceof PolicyRefused && err.code === "stale_authority") return tx(async (w) => ((await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "fenced" } : end(w, ref, { state: "refused", why: await lostWhy(w, ref), actor })));
         // A6 only after the engine's last retry: nothing retries silently, and a failed item waits for input or retry.
         if (!ctx.final) throw err;
         return tx((w) => end(w, ref, { state: "failed", why: errText(err), actor }));
