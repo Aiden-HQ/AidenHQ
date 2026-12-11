@@ -2,6 +2,7 @@ import { z, isoZ, SourceEvent, type Json } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import type { Gh } from "./api.ts";
 import { dig, list, str } from "./json.ts";
+import { signer } from "./signed.ts";
 
 // The change feed (modules/github/service/src/feed.ts at df9722227) as a source scope `feed:<repo>`: one conditional read of
 // the repo's lists per fetch, diffed against the snapshot kept in the scope's module state, and what changed becomes typed
@@ -44,6 +45,8 @@ const RepoState = z.object({
   k: z.record(z.string(), z.number()), branch: z.string().optional(), tip: z.string().optional(), heads: z.record(z.string(), Head),
   okAt: z.number().optional(), metaAt: z.number().optional(), self: z.string().optional(), deferred: z.string().optional(), writers: z.record(z.string(), z.object({ write: z.boolean(), at: z.number(), sure: z.boolean().optional(), slow: z.boolean().optional() })),
   snap: z.object({ fp: z.string(), at: z.number() }).optional(), lossOpen: z.boolean().optional(),
+  // The signature template the PRs' `signed` was read under (absent: read before it was kept).
+  sig: z.string().optional(),
 });
 type RepoState = z.infer<typeof RepoState>;
 
@@ -96,12 +99,13 @@ type Pass = { state: RepoState; events: FeedEvent[]; first: boolean; loss?: stri
 
 // `queue`: where approval-carry is on, a key (null where it is off): the default branch's merge queue is read. A repo it is
 // off for forgets its groups, so turning it on announces what is queued then.
-// `signed`: whether a text carries an AidenHQ signature (signed.ts `carriesSignature`).
-export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefined, t: number, queue: string | null, appLogin: () => Promise<string | undefined> = async () => undefined, signed: (text: string) => boolean): Promise<Pass> {
+// `template`: the workspace's agent signature (`agent_signature`), read as AidenHQ's besides the default and legacy's footer.
+export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefined, t: number, queue: string | null, appLogin: () => Promise<string | undefined> = async () => undefined, template: string | undefined = undefined): Promise<Pass> {
   const first = saved === undefined;
   // A working copy: nothing is kept unless the whole pass succeeds.
   const rs: RepoState = saved ? structuredClone(saved) : emptyState(t);
   const out: FeedEvent[] = [];
+  const signed = signer(template, "anywhere");
   const emit = (ev: Omit<FeedEvent, "resource">) => {
     if (!first) out.push({ ...ev, resource: repo });
   };
@@ -264,9 +268,11 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   const tipBranch = (sha: string) => (sha === rs.tip && rs.branch ? { branch: short(rs.branch) } : {});
   const prsAt = (sha: string) => Object.values(rs.prs).filter((p) => p.head === sha).map((p) => p.n);
 
-  // 1. Open PRs: new, moved, flipped, retitled, closed, reopened. A page cached before `signed` was kept is read again: its
-  // clipped bodies can't say whether the full one is signed.
-  for (const [url, page] of Object.entries(rs.pages)) if (url.startsWith(`/repos/${repo}/pulls?state=open&`) && page.items.some((x) => Pr.parse(x).signed === undefined)) delete rs.pages[url];
+  // 1. Open PRs: new, moved, flipped, retitled, closed, reopened. Under another signature template (or none kept yet) every PR's
+  // `signed` is read again from its full body: the cached pages hold only clips.
+  const resign = rs.sig !== (template ?? "");
+  if (resign) for (const url of Object.keys(rs.pages)) if (url.startsWith(`/repos/${repo}/pulls?state=open&`)) delete rs.pages[url];
+  rs.sig = template ?? "";
   const open = await snapshot(rs.pages, `/repos/${repo}/pulls?state=open`, { map: prOf, schema: Pr });
   const was = rs.prs;
   const now_: Record<string, Pr> = {};
@@ -284,8 +290,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const before = was[String(p.n)];
     // A bot is judged again each pass: the install's App may have been unknown when it was first read, or replaced since. So
     // is a person whose judgement rests on a failed permission read (or was made before that was recorded), and a body whose
-    // signature came or went (or was judged before that was kept).
-    if (before?.author_kind && !bot(p.author) && before.kind_sure === true && before.signed === p.signed) {
+    // signature came or went (or was read under another template).
+    if (before?.author_kind && !bot(p.author) && before.kind_sure === true && !resign && before.signed === p.signed) {
       p.author_kind = before.author_kind;
       p.kind_sure = true;
     } else {

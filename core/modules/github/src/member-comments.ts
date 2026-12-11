@@ -1,6 +1,6 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { Refused, type GitHub } from "./client.ts";
-import { endsWithSignature, signatureLine, signatureOf } from "./signed.ts";
+import { signatureOf, signer as signerOf } from "./signed.ts";
 
 // What members asked of a PR that nobody has answered (ported from legacy member-comments.ts; owner, 2026-11-26): Ship fixes
 // them like open findings.
@@ -23,8 +23,7 @@ const COMMAND = /^\s*(\/|aiden\s+(review|recheck)\b)/i;
 
 /** Whether a text ends with the workspace's agent signature (any agent), the kernel's default, or legacy's footer. */
 async function signer(ctx: HostApi): Promise<(text: string) => boolean> {
-  const isSig = signatureLine(await signatureOf(ctx));
-  return (text) => endsWithSignature(isSig, text);
+  return signerOf(await signatureOf(ctx), "end");
 }
 const instant = (t: string | undefined) => Date.parse(t ?? "") || 0;
 
