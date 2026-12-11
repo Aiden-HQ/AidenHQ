@@ -145,7 +145,10 @@ export async function runHarness(h: Harness, spec: SessionSpec, o: HarnessOpts):
   for (let tries = 0; tries < 3 && !spec.plan && r.exit === "failed" && r.session && CONNECTION.test(r.final) && !o.abort.aborted; tries++) {
     o.progress("waiting for the model listener");
     if ((await listenerAnswers(spec.kernelUrl, o)) !== "up") break;
+    const before = r.commands ?? [];
     r = await h.run(spec, { ...o, resume: r.session, prompt: CONTINUE });
+    // Each invocation times its own commands; the run's result keeps the slowest of them all.
+    if (before.length) r = { ...r, commands: [...before, ...(r.commands ?? [])].sort((a, b) => b.ms - a.ms).slice(0, 20) };
   }
   return r;
 }

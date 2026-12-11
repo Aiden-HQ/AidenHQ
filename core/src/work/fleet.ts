@@ -522,6 +522,8 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
   const over = () => JSON.stringify(out).length > REVIEW_REPLY_MAX;
   const cutRun = () => (out.runs.pop(), (out.runs_more = true));
   const cutTrace = () => (out.traces.pop(), (out.traces_more = true));
+  // The timing lists are the first detail to go: a trace's failure reasons and last words matter more.
+  if (over()) for (const t of out.traces) delete (t as { slowest_commands?: string[] }).slowest_commands;
   while (over() && out.runs.length > KEEP_RUNS) cutRun();
   while (over() && out.traces.length > KEEP_TRACES) cutTrace();
   while (over() && out.runs.length) cutRun();
@@ -587,7 +589,7 @@ async function runTraces(tx: Tx, ws: string, agent: string) {
     const said = await tx.query("select output->>'text' as text from core.model_outputs where workspace_id = $1 and work_item = $2 and coalesce(output->>'text', '') <> '' order by at desc, step desc limit 3", [ws, r.work_item]);
     const steps = z.coerce.number().parse((await tx.query("select count(*) as n from core.model_outputs where workspace_id = $1 and work_item = $2", [ws, r.work_item])).rows[0]?.n ?? 0);
     // The commands the run's boxes timed, slowest first: the box and its logs are purged soon after, the result is not.
-    const boxes = await tx.query("select result->'commands' as commands from core.sandboxes where workspace_id = $1 and work_item = $2 and result->'commands' is not null", [ws, r.work_item]);
+    const boxes = await tx.query("select result->'commands' as commands from core.sandboxes where workspace_id = $1 and work_item = $2 and launched_by = $3 and result->'commands' is not null", [ws, r.work_item, r.id]);
     const slowest = boxes.rows.flatMap((x) => SlowCommands.catch([]).parse(x.commands)).sort((a, b) => b.ms - a.ms).slice(0, SLOWEST);
     const texts = said.rows.map((x) => z.string().parse(x.text));
     out.push({

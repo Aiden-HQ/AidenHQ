@@ -90,6 +90,8 @@ export function codexFacts(now: () => number = Date.now) {
 }
 
 /** The slowest commands a run kept in its result, so a long run can be attributed after its box is purged. */
+// A cut in the middle of an emoji leaves half a pair, which Postgres refuses in jsonb.
+const wellFormed = (s: string) => s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd");
 export const KEPT_COMMANDS = 20;
 export type CommandTime = { cmd: string; at: string; ms: number; exit: number | null };
 /** Each shell command's start, duration and exit from the app-server's item events, the slowest kept. */
@@ -100,17 +102,18 @@ export function commandTimes(now: () => number = Date.now) {
     read(m: Message) {
       const item = m.params?.item;
       if (item?.type !== "commandExecution" || !item.id) return;
-      if (m.method === "item/started") began.set(item.id, { at: now(), cmd: clip(item.command, 200) });
+      if (m.method === "item/started") began.set(item.id, { at: now(), cmd: wellFormed(clip(item.command, 200)) });
       if (m.method !== "item/completed") return;
       const start = began.get(item.id);
       began.delete(item.id);
-      const ms = item.durationMs ?? (start === undefined ? undefined : now() - start.at);
+      const raw = item.durationMs ?? (start === undefined ? undefined : now() - start.at);
+      const ms = raw === undefined ? undefined : Math.max(0, raw);
       if (ms === undefined) return;
-      kept.push({ cmd: clip(item.command, 200), at: new Date(now() - ms).toISOString(), ms: Math.round(ms), exit: item.exitCode ?? null });
+      kept.push({ cmd: wellFormed(clip(item.command, 200)), at: new Date(now() - ms).toISOString(), ms: Math.round(ms), exit: item.exitCode ?? null });
       kept.sort((a, b) => b.ms - a.ms).splice(KEPT_COMMANDS);
     },
     // A command still running when the run ended (a timeout's, the longest of all) counts for what it ran so far, with no exit.
-    slowest: () => [...kept, ...[...began.values()].map((c) => ({ cmd: c.cmd, at: new Date(c.at).toISOString(), ms: now() - c.at, exit: null }))].sort((a, b) => b.ms - a.ms).slice(0, KEPT_COMMANDS),
+    slowest: () => [...kept, ...[...began.values()].map((c) => ({ cmd: c.cmd, at: new Date(c.at).toISOString(), ms: Math.max(0, now() - c.at), exit: null }))].sort((a, b) => b.ms - a.ms).slice(0, KEPT_COMMANDS),
   };
 }
 

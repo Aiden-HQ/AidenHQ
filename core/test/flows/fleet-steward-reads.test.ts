@@ -515,7 +515,7 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   timed.read({ method: "item/completed", params: { item: item("c2", "git status", { exitCode: 0, durationMs: 2000 }) } });
   timed.read({ method: "item/started", params: { item: item("c3", "bun run ci-local") } });
   clock += 900_000;
-  await w.q("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, result) values ($1, 'sbx-t', 'session', $2, $3, $4, 'collected', '{}', $5)", [w.ws, failed!.work_item, b, t, JSON.stringify({ exit: "timeout", commands: timed.slowest() })]);
+  await w.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec, result) values ($1, 'sbx-t', 'session', $2, $6, $3, $4, 'collected', '{}', $5)", [w.ws, failed!.work_item, b, t, JSON.stringify({ exit: "timeout", commands: timed.slowest() }), failed!.id]);
   await w.q("insert into core.writes (workspace_id, attempt_id, task_id, agent_id, connection, tool, state, args, digest, effect_key, authority) values ($1, $2, $3, $4, 'sheets', 'append', 'refused', '{}', 'd', 'k1', 'owner')", [w.ws, failed!.id, t, b]);
   await w.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, tokens) values ($1, $2, 'e1', 'model:1', 'settled', 0.25, 'm', $3), ($1, $4, 'e2', 'model:1', 'settled', 0.5, 'm', $3)", [w.ws, failed!.id, JSON.stringify({ input: 100, output: 10 }), done!.id]);
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'm', 'official', 'sha256:t', 'loaded', true)", [w.ws]);
