@@ -1,10 +1,11 @@
-// The periodic Docker reclaim the cutover's retirement of `prune-docker.service`/`.timer` left missing (legacy
-// ops/prune-docker.sh): one-off containers stopped over a day and images unused for 48 h, every four hours beside the build
-// cache cap, and with no age window while the disk alert's condition holds. Volumes are never pruned and nothing is forced:
-// `docker rm` takes no `-f` and no `-v`. A step that fails is logged with its cause and never stops the others.
+// The one disk-reclaim ladder (legacy ops/prune-docker.sh and its timer): one-off containers, unused images and the build cache,
+// each step as hard as its level says (LADDER). An update's settle and the reserve prune run through `Host.prune`, the 4-hourly
+// routine and the disk alert's tight sweep through the health loop. Volumes are never pruned and nothing is forced: `docker rm`
+// takes no `-f` and no `-v`. A step that fails is a problem with its cause and never stops the others.
 import { z } from "zod";
 import { errText } from "../kinds/index.ts";
-import type { Result } from "./host.ts";
+import { buildCacheCeilingGb, diskBytesAt } from "./daemon.ts";
+type Result = { code: number; out: string; err: string };
 import { pruneUnusedImages, type Preparing } from "./images.ts";
 
 type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
@@ -12,29 +13,8 @@ type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 /** Containers older than this, stopped, and outside every owner's labels go. */
 export const ONEOFF_LABEL = "aidenhq.oneoff=1";
 export const ONEOFF_STOPPED_MS = 24 * 60 * 60_000;
-/** How long one sweep may take in all: the health loop holds its 4 h slot, not the updater lock. */
+/** How long the one-off step may take in all: it runs under the updater lock. */
 const SWEEP_MS = 5 * 60_000;
-/** Unused images older than this go on the routine reclaim (images.ts keeps the releases' and `aidenhq.keep` ones whatever their age). */
-const IMAGE_MIN_AGE_MS = 48 * 60 * 60_000;
-
-export const ReclaimState = z.object({
-  last_run: z.number().int(),
-  last_success: z.number().int().nullable(),
-  removed_containers: z.number().int().nonnegative(),
-  removed_images: z.number().int().nonnegative(),
-  reclaimed_bytes: z.number().nonnegative().nullable(),
-});
-export type ReclaimState = z.infer<typeof ReclaimState>;
-
-/** `reclaim.json`: what the last run did, for the reclaim textfile `host-metrics.ts` republishes every 30 s. */
-export function readReclaim(text: string | null): ReclaimState | null {
-  if (!text) return null;
-  try {
-    return ReclaimState.parse(JSON.parse(text));
-  } catch {
-    return null;
-  }
-}
 
 /**
  * One container's line from `docker inspect`: still running, when it stopped, and the labels that say someone else owns it
@@ -71,20 +51,6 @@ function sizeBytes(text: string): number | null {
   if (!parts) return null;
   const scale = BYTE_UNITS[parts[2] ?? ""];
   return scale === undefined ? null : Math.round(Number(parts[1]) * scale);
-}
-
-/** Everything `docker system df` reports, in bytes, or null when a row cannot be read (unknown, never a guess). */
-async function diskBytes(run: Run): Promise<number | null> {
-  const r = await run(["docker", "system", "df", "--format", "{{json .}}"], { timeoutMs: 60_000 });
-  if (r.code !== 0) return null;
-  let total = 0;
-  for (const line of r.out.split("\n").filter(Boolean)) {
-    const row = Bytes.safeParse(JSON.parse(line));
-    const size = row.success ? sizeBytes(row.data.Size) : null;
-    if (size === null) return null;
-    total += size;
-  }
-  return total;
 }
 
 // Docker's own areas in `docker system df`, by the name the disk alert gives them.
@@ -134,139 +100,126 @@ export async function diskUsage(run: Run, folders: Record<string, string>, used:
   return areas.sort((a, b) => b.bytes - a.bytes).map((a) => `${a.name} ${gb(a.bytes)}`).join(", ");
 }
 
+const HOUR = 60 * 60_000;
+export type Level = "settle" | "reserve" | "routine" | "tight";
+/** One rung: one-offs stopped at least `oneoffAgeMs` go (null: the step does not run), unused images older than `imageAgeMs`
+ * (images.ts keeps the releases' and `aidenhq.keep` ones whatever their age, and every image younger than its FRESH_MS), and the
+ * build cache: untouched, aged a week then cut to its ceiling, or every unused record. */
+type Rung = { oneoffAgeMs: number | null; imageAgeMs: number; cache: "none" | "ceiling" | "all" };
+const LADDER: Record<Level, Rung> = {
+  // An update's settle: images only, the health loop caps the cache on its own schedule.
+  settle: { oneoffAgeMs: null, imageAgeMs: 0, cache: "none" },
+  // Free disk below the reserve an update needs.
+  reserve: { oneoffAgeMs: null, imageAgeMs: 0, cache: "ceiling" },
+  // Every four hours, as legacy's prune-docker.timer.
+  routine: { oneoffAgeMs: ONEOFF_STOPPED_MS, imageAgeMs: 48 * HOUR, cache: "ceiling" },
+  // The disk alert's condition held for its 15 minutes: no age window at all.
+  tight: { oneoffAgeMs: 0, imageAgeMs: 0, cache: "all" },
+};
+
 export type ReclaimDeps = {
   run: Run;
   /** Milliseconds since the epoch. */
   now(): number;
-  /** The disk alert's condition holds: remove stopped one-offs and unused images with no age window. */
-  tight?: boolean;
-  /** The digests the current and previous release manifests name: kept as `aidenhq.keep` images are. Absent or empty when they
-   * could not be read, and then no image is removed. */
+  /** The digests the current and previous release manifests name. Absent or empty when they could not be read, and then no image
+   * is removed: a manifest that cannot be read is not permission to remove the rollback images. */
   keep?: string[];
   /** The launcher's in-flight preparations: no image is removed while one exists (it has no container yet). */
   preparing?: Preparing;
 };
 
-export type ReclaimOutcome = ReclaimState & { problems: string[] };
+export type ReclaimOutcome = { removedContainers: number; removedImages: number; problems: string[] };
 
-const log = (e: unknown) => console.error("updater: reclaiming Docker failed:", errText(e));
 /** Whether Docker still lists `id`: a container that vanished between a read and its removal is not a failure. */
 const listed = async (run: Run, id: string): Promise<boolean | null> => {
   const r = await run(["docker", "ps", "-aq"], { timeoutMs: 60_000 });
   return r.code === 0 ? r.out.split("\n").map((l) => l.trim()).includes(id) : null;
 };
+const why = (r: Result, what: string) => (r.err || r.out).trim().slice(0, 300) || `${what} exited ${r.code}`;
 
-/**
- * The reclaim's own steps: one-off containers, then images unused for 48 h. With `tight` (the disk alert's condition holds)
- * both go regardless of age, the images through the same manifest-aware sweep `host.prune` runs so the current and previous
- * releases stay. The build cache stays `host.capBuildCache`'s, run by the health loop in the same slot. Never throws: each
- * step's failure is a problem and the others still run.
- */
-export async function reclaimDocker(d: ReclaimDeps): Promise<ReclaimOutcome> {
+/** The one-off step: stopped one-offs at least `minStopped` old that nobody else owns go, each read twice so one restarted
+ * between the reads stays. */
+async function oneoffs(d: ReclaimDeps, minStopped: number, problems: string[]): Promise<number> {
   const started = d.now();
-  const minStopped = d.tight ? 0 : ONEOFF_STOPPED_MS;
-  const problems: string[] = [];
-  const before = await diskBytes(d.run).catch(() => null);
-  let removed = 0;
-  let images = 0;
-  let ok = true;
-
-  const fail = (what: string, e: unknown) => {
-    ok = false;
-    problems.push(`${what}: ${errText(e)}`);
-    log(`${what}: ${errText(e)}`);
-  };
-
-  let ids: string[] = [];
-  try {
-    const r = await d.run(["docker", "ps", "-aq", "--filter", `label=${ONEOFF_LABEL}`], { timeoutMs: 60_000 });
-    if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300) || `docker ps exited ${r.code}`);
-    ids = r.out.split("\n").map((l) => l.trim()).filter(Boolean);
-  } catch (e) {
-    fail("listing the one-off containers", e);
+  const r = await d.run(["docker", "ps", "-aq", "--filter", `label=${ONEOFF_LABEL}`], { timeoutMs: 60_000 });
+  if (r.code !== 0) {
+    problems.push(`listing the one-off containers: ${why(r, "docker ps")}`);
+    return 0;
   }
-
-  for (const id of ids) {
+  let removed = 0;
+  const read = async (id: string): Promise<Inspected | null | "gone"> => {
+    const x = await d.run(["docker", "inspect", "-f", INSPECT_FORMAT, id], { timeoutMs: 60_000 });
+    if (x.code === 0) return inspected(x.out);
+    return (await listed(d.run, id)) === false ? "gone" : null;
+  };
+  for (const id of r.out.split("\n").map((l) => l.trim()).filter(Boolean)) {
     if (d.now() - started >= SWEEP_MS) {
-      fail("removing the one-off containers", new Error("the sweep ran out of time"));
+      problems.push("removing the one-off containers: the sweep ran out of time");
       break;
     }
-    const read = async (): Promise<Inspected | null | "gone"> => {
-      const r = await d.run(["docker", "inspect", "-f", INSPECT_FORMAT, id], { timeoutMs: 60_000 });
-      if (r.code === 0) return inspected(r.out);
-      return (await listed(d.run, id)) === false ? "gone" : null;
-    };
     try {
-      const first = await read();
+      const first = await read(id);
       if (first === "gone") continue;
+      // An unreadable state is a problem; the container stays.
       if (first === null) {
-        // An unreadable state is a problem; the container stays.
-        fail(`inspecting container ${id}`, new Error("its state could not be read"));
+        problems.push(`inspecting container ${id}: its state could not be read`);
         continue;
       }
       const stopped = stoppedFor(first, d.now());
       if (stopped === null || stopped < minStopped) continue;
       // Read again just before the removal: a one-off restarted since the last look is kept.
-      const again = await read();
+      const again = await read(id);
       if (again === "gone") continue;
       if (again === null) {
-        fail(`inspecting container ${id}`, new Error("its state could not be read before removing it"));
+        problems.push(`inspecting container ${id}: its state could not be read before removing it`);
         continue;
       }
       const since = stoppedFor(again, d.now());
       if (since === null || since < minStopped) continue;
-      const r = await d.run(["docker", "rm", id], { timeoutMs: 60_000 });
+      const rm = await d.run(["docker", "rm", id], { timeoutMs: 60_000 });
       // A container that went away by itself counts as removed; one that refused to go is a problem.
-      if (r.code === 0) removed += 1;
-      else {
-        const still = await listed(d.run, id);
-        if (still === false) removed += 1;
-        else fail(`removing container ${id}`, new Error((r.err || r.out).trim().slice(0, 300) || `docker rm exited ${r.code}`));
-      }
+      if (rm.code === 0 || (await listed(d.run, id)) === false) removed += 1;
+      else problems.push(`removing container ${id}: ${why(rm, "docker rm")}`);
     } catch (e) {
-      fail(`removing container ${id}`, e);
+      problems.push(`removing container ${id}: ${errText(e)}`);
     }
   }
-
-  try {
-    // A manifest that could not be read is not permission to remove the rollback images: keep every image and say so.
-    if (!d.keep?.length) throw new Error("the release images could not be read, so every image was kept");
-    const out = await pruneUnusedImages(d.run, new Set(d.keep), { minAgeMs: d.tight ? 0 : IMAGE_MIN_AGE_MS, now: d.now(), ...(d.preparing ? { preparing: d.preparing } : {}) });
-    if (out.listing) throw new Error((out.listing.err || out.listing.out).trim().slice(0, 300) || `docker image ls exited ${out.listing.code}`);
-    images = out.removed;
-    for (const p of out.problems) fail("pruning the images", new Error(p));
-  } catch (e) {
-    fail(d.tight ? "pruning the unused images" : "pruning the images unused for 48 h", e);
-  }
-
-  const after = await diskBytes(d.run).catch(() => null);
-  const bytes = before !== null && after !== null ? Math.max(0, before - after) : null;
-  const at = Math.floor(d.now() / 1000);
-  return { last_run: at, last_success: ok ? at : null, removed_containers: removed, removed_images: images, reclaimed_bytes: bytes, problems };
+  return removed;
 }
 
-/** `reclaim.prom`: the last run, its last success, and what it removed. Unknown values are omitted, never written as zero. */
-export function renderReclaim(state: ReclaimState | null): string {
-  const lines = [
-    "# HELP aidenhq_docker_reclaim_ok 1 when the last reclaim finished every step.",
-    "# TYPE aidenhq_docker_reclaim_ok gauge",
-    "# HELP aidenhq_docker_reclaim_last_run_timestamp_seconds When the Docker reclaim last ran.",
-    "# TYPE aidenhq_docker_reclaim_last_run_timestamp_seconds gauge",
-    "# HELP aidenhq_docker_reclaim_last_success_timestamp_seconds When the Docker reclaim last finished every step.",
-    "# TYPE aidenhq_docker_reclaim_last_success_timestamp_seconds gauge",
-    "# HELP aidenhq_docker_reclaim_removed_containers One-off containers the last run removed.",
-    "# TYPE aidenhq_docker_reclaim_removed_containers gauge",
-    "# HELP aidenhq_docker_reclaim_removed_images Images the last run pruned.",
-    "# TYPE aidenhq_docker_reclaim_removed_images gauge",
-    "# HELP aidenhq_docker_reclaim_reclaimed_bytes Disk the last run freed (docker system df before and after).",
-    "# TYPE aidenhq_docker_reclaim_reclaimed_bytes gauge",
-  ];
-  if (!state) return `${lines.join("\n")}\naidenhq_docker_reclaim_ok 0\n`;
-  lines.push(`aidenhq_docker_reclaim_ok ${state.last_success !== null && state.last_success === state.last_run ? 1 : 0}`);
-  lines.push(`aidenhq_docker_reclaim_last_run_timestamp_seconds ${state.last_run}`);
-  if (state.last_success !== null) lines.push(`aidenhq_docker_reclaim_last_success_timestamp_seconds ${state.last_success}`);
-  lines.push(`aidenhq_docker_reclaim_removed_containers ${state.removed_containers}`);
-  lines.push(`aidenhq_docker_reclaim_removed_images ${state.removed_images}`);
-  if (state.reclaimed_bytes !== null) lines.push(`aidenhq_docker_reclaim_reclaimed_bytes ${state.reclaimed_bytes}`);
-  return `${lines.join("\n")}\n`;
+/** The host daemon's build cache (app images build there, core/launcher/appbuild.ts): `ceiling` removes what no build used for 7
+ * days, then cuts the cache to its ceiling (daemon.ts buildCacheCeilingGb); `all` removes every unused record. Bounded as legacy's
+ * (`timeout -k`): `timeout` kills its whole process group, the buildx plugin docker hands the prune to included, so a daemon that
+ * stops answering never holds the updater's lock. */
+export async function pruneBuildCache(run: Run, cache: "ceiling" | "all"): Promise<string[]> {
+  const prune = (...a: string[]) => run(["timeout", "-k", "30s", "15m", "docker", "builder", "prune", "-af", ...a]);
+  if (cache === "all") {
+    const all = await prune();
+    return all.code === 0 ? [] : [`pruning the build cache failed (${all.code}): ${all.err.trim().slice(0, 300)}`];
+  }
+  const aged = await prune("--filter", "until=168h");
+  const root = await run(["docker", "info", "-f", "{{.DockerRootDir}}"], { timeoutMs: 15_000 });
+  const gb = buildCacheCeilingGb(root.code === 0 && root.out.trim() ? diskBytesAt(root.out.trim()) : undefined);
+  // `--max-used-space` is the current flag; an older daemon knows only `--keep-storage`.
+  let capped = await prune("--max-used-space", `${gb}GB`);
+  if (capped.code !== 0) capped = await prune("--keep-storage", `${gb}GB`);
+  return ([["the week's unused build cache", aged], ["the build cache over its ceiling", capped]] as const).flatMap(([what, r]) => (r.code === 0 ? [] : [`pruning ${what} failed (${r.code}): ${r.err.trim().slice(0, 300)}`]));
+}
+
+/** One rung of the ladder: one-offs, then images, then the build cache. Never throws: each step's failure is a problem with its
+ * cause, and the other steps still run. The caller holds the updater lock (an upgrade's freshly pulled image is in no container yet). */
+export async function reclaim(level: Level, d: ReclaimDeps): Promise<ReclaimOutcome> {
+  const rung = LADDER[level];
+  const problems: string[] = [];
+  const removedContainers = rung.oneoffAgeMs === null ? 0 : await oneoffs(d, rung.oneoffAgeMs, problems);
+  let removedImages = 0;
+  if (!d.keep?.length) problems.push("the release images could not be read, so every image was kept");
+  else {
+    const out = await pruneUnusedImages(d.run, new Set(d.keep), { minAgeMs: rung.imageAgeMs, now: d.now(), ...(d.preparing ? { preparing: d.preparing } : {}) });
+    if (out.listing) problems.push(`listing images: ${why(out.listing, "docker image ls")}`);
+    removedImages = out.removed;
+    problems.push(...out.problems);
+  }
+  if (rung.cache !== "none") problems.push(...(await pruneBuildCache(d.run, rung.cache)));
+  return { removedContainers, removedImages, problems };
 }
