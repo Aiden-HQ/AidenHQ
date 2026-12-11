@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanups, closeBoards, cookieOf, CLIENT, mcp, nextPing, owner, setup, vault, type Board } from "../board-auth-world.ts";
+import { cleanups, closeBoards, cookieOf, CLIENT, mcp, nextPing, owner, setup, vault, type Board } from "../board-world.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

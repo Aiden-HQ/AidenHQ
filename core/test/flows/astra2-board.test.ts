@@ -9,8 +9,7 @@ import type { InvokeResult } from "../../src/modhost/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
 import { close } from "../../src/work/index.ts";
-import { boardWorld, type BoardWorld } from "../board-fixture.ts";
-import { boardHttp } from "../board-http.ts";
+import { boardHttp, boardWorld, type BoardWorld } from "../board-world.ts";
 import { moduleFacts, settingsWorld } from "../settings-fixture.ts";
 
 const cleanups: (() => Promise<void>)[] = [];

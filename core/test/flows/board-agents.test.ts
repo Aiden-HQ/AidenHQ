@@ -8,7 +8,7 @@ import type { AgentId, WorkspaceId } from "../../src/kinds/index.ts";
 import type { LoadedModule, Registry } from "../../src/modhost/index.ts";
 import { seedDefault } from "../../src/settings/index.ts";
 import { close } from "../../src/work/index.ts";
-import { boardWorld, type BoardWorld } from "../board-fixture.ts";
+import { boardWorld, type BoardWorld } from "../board-world.ts";
 import { until } from "../until.ts";
 
 let w: BoardWorld | undefined;

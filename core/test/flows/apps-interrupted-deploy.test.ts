@@ -1,12 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { keptPort } from "../fakes/app-port.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { appsPart } from "../../src/apps/index.ts";
+import { appsOfficial } from "../apps-world.ts";
 
 // A deploy the kernel's restart cut off between its start and its verdict: no live claim holds it and it stays `starting`, while the
 // launcher keeps the generation it replaced. The health look files one resume, which settles it as its own call would have: routed
@@ -19,9 +18,7 @@ afterEach(async () => {
 }, 30_000);
 
 test("a deploy cut off before its verdict is settled by one resume: routed once proven, else the generation it replaced serves again", async () => {
-  const official = mkdtempSync(join(tmpdir(), "ahq-apps-cut-"));
-  cpSync(join(fixtures, "apps-run", "official"), official, { recursive: true });
-  cpSync(join(import.meta.dir, "../../modules/apps-platform"), join(official, "apps-platform"), { recursive: true });
+  const official = appsOfficial();
   const now = new Map<string, AppStatus>();
   const specs: AppSpec[] = [];
   const port: AppPort = keptPort({

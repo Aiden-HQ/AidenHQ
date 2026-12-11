@@ -5,7 +5,7 @@ import { appSchema, appSources, appTokenSecret, GATE_HEADER, gateSecret } from "
 import { loginPool } from "../../src/store/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
-import { testDecl } from "../sources-fixture.ts";
+import { testDecl } from "../fixtures/source-world.ts";
 
 // Phase 3b Task 9, the apps' security core: declared apps, their caller credential and write path, their own database
 // login and its source grants, and required ingest from enabled apps' sources.

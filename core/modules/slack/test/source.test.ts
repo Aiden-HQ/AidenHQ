@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SourceKey } from "../../../src/kinds/index.ts";
 import { applyEffects, commitPage, loadScope } from "../../../src/sources/index.ts";
-import { sourcesDb } from "../../../test/sources-fixture.ts";
+import { sourcesDb } from "../../../test/fixtures/source-world.ts";
 import { eventOf, isObj, tsAt, type Obj } from "../src/map.ts";
 import { APP_EVENTS, decl, fetchScope, forgetDms, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
 

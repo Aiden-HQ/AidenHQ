@@ -3,7 +3,7 @@ import type { Actor } from "../../src/kinds/index.ts";
 import { redact } from "../../src/memory/index.ts";
 import { MASK, maskSecrets } from "../../src/text/index.ts";
 import { comment } from "../../src/work/index.ts";
-import { boardWorld, type BoardWorld } from "../board-fixture.ts";
+import { boardWorld, type BoardWorld } from "../board-world.ts";
 import { VENDOR_TOKEN_SAMPLES, repeatTo } from "../vendor-tokens.ts";
 
 let w: BoardWorld | undefined;

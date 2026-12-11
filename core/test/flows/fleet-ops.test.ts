@@ -9,7 +9,7 @@ import { external, world, type World } from "../fixture.ts";
 import { settingsWorld } from "../settings-fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { memVault } from "../sources-fixture.ts";
+import { memVault } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 import { channelChat } from "../chat-fixture.ts";
 

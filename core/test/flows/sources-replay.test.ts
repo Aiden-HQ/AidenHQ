@@ -8,7 +8,7 @@ import { z } from "zod";
 import { read } from "../../src/events/index.ts";
 import { commitPage, openTape, withTape } from "../../src/sources/index.ts";
 import type { Tx } from "../../src/store/index.ts";
-import { sourcesDb, testDecl } from "../sources-fixture.ts";
+import { sourcesDb, testDecl } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 import { clean, readCapture, replayCapture, syntheticCapture, type ReplayReport } from "../fixtures/captured-vendor.ts";
 import { compareMappers, counts, isEmpty, tapeFetch, type Output } from "../fixtures/compare-mappers.ts";

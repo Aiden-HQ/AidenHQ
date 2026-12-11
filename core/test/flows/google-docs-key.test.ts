@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { docsDecl } from "../../modules/google/src/source.ts";
-import { sourcesDb } from "../sources-fixture.ts";
+import { sourcesDb } from "../fixtures/source-world.ts";
 
 // `src_docs.doc` is keyed by account. A key cannot be widened beside the old one, so the migration rewrites it before the new
 // declaration loads (the loader refuses a changed key); rows follow the workspace's Drive accounts, history follows the first.

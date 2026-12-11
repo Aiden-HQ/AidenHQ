@@ -6,7 +6,7 @@ import { cutoverPart, checkLocalModules } from "../../src/cutover/index.ts";
 import { appSources, readNamed } from "../../src/modhost/index.ts";
 import { loginPool } from "../../src/store/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
-import { testDecl } from "../sources-fixture.ts";
+import { testDecl } from "../fixtures/source-world.ts";
 
 // Phase 3b Task 13, product side: synthetic look-alikes of the instance's local app modules (a dashboard app with its own
 // agent, sources and actions; an app another module's agent runs, with per-agent api paths and member paths) load as

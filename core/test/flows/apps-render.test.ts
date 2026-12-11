@@ -1,7 +1,5 @@
 import { expect, test } from "bun:test";
 import { createPrivateKey, createPublicKey, type KeyObject, verify } from "node:crypto";
-import { cpSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
 import { keptPort } from "../fakes/app-port.ts";
@@ -11,13 +9,12 @@ import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
+import { appsOfficial } from "../apps-world.ts";
 
 // Phase 3b Task 9, the page tools: app_view, web_view and app_check through the real apps-platform module and the
 // kernel's `apps.render`, on a fake launcher (its `job` kind recorded, its answers scripted). The kernel picks the network
 // and the identity; the identity never comes back; a private address never reaches the launcher.
 
-const MODULES = join(import.meta.dir, "../../modules");
-const RUN = join(fixtures, "apps-run");
 const RENDER = join(fixtures, "apps-render");
 const IMAGE = "example.test/computer@sha256:" + "c".repeat(64);
 const ADDRESS = "10.232.0.2:8080";
@@ -127,9 +124,7 @@ async function makeWorld(o: { image?: boolean } = {}) {
   ops.length = 0;
   flaky.clear();
   reply = () => ({ status: 200, body: '{"tools":[]}' });
-  const official = mkdtempSync(join(tmpdir(), "ahq-apps-render-"));
-  cpSync(join(RUN, "official"), official, { recursive: true });
-  cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
+  const official = appsOfficial();
   const fake = fakeJobs();
   const launcher = fakePort();
   const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }) };

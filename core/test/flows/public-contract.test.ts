@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { ADDED_CALLBACK } from "../../src/modhost/index.ts";
-import { closeBoards, setup } from "../board-auth-world.ts";
+import { closeBoards, setup } from "../board-world.ts";
 
 afterEach(closeBoards);
 

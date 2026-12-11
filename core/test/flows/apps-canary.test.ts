@@ -1,9 +1,5 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
-import { keptPort } from "../fakes/app-port.ts";
 import { GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
 import type { AppImages } from "../../src/apps/index.ts";
@@ -11,36 +7,17 @@ import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { until } from "../until.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
+import { appsOfficial, appsPort } from "../apps-world.ts";
 
 // app_page_canary (legacy apps-mcp canary.ts, kernel test-session.ts): the kernel mints a test-user session for the calling
 // agent's own open task, runs its own renderer on the canary's network with the one-time handoff code only in the job's
 // input, and revokes the session after, whatever happened. The fake job plays the browser against the kernel's own gate
 // routes, as the gate's test door would: the handoff, the session check and the page's feedback signal.
 
-const MODULES = join(import.meta.dir, "../../modules");
-const RUN = join(fixtures, "apps-run");
 const RENDER = join(fixtures, "apps-render");
 const IMAGE = "example.test/computer@sha256:" + "c".repeat(64);
 const HOST = "site.apps.example.test";
 const EMAIL = "canary@aidenhq.test";
-
-function fakePort(): AppPort {
-  const now = new Map<string, AppStatus>();
-  return keptPort({
-    async start(name, gen, spec) {
-      const s: AppStatus = { gen, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: `10.232.0.8:${spec.port}`, startedAt: new Date().toISOString() };
-      now.set(name, s);
-      return s;
-    },
-    async stop() {},
-    async status(name) {
-      return now.get(name) ?? null;
-    },
-    async logs() {
-      return "";
-    },
-  }, now);
-}
 
 type Browser = (job: JobRun, input: Record<string, unknown>) => Promise<{ output: unknown; log?: string }>;
 function fakeJobs() {
@@ -59,12 +36,10 @@ function fakeJobs() {
 }
 
 async function makeWorld() {
-  const official = mkdtempSync(join(tmpdir(), "ahq-apps-canary-"));
-  cpSync(join(RUN, "official"), official, { recursive: true });
-  cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
+  const official = appsOfficial();
   const fake = fakeJobs();
   const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }) };
-  const w = await hostWorld({ http: true, livenessMs: 30_000, dirs: { official, local: join(RENDER, "local") }, parts: { apps: appsPart }, apps: { port: fakePort(), images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, renderImage: IMAGE } });
+  const w = await hostWorld({ http: true, livenessMs: 30_000, dirs: { official, local: join(RENDER, "local") }, parts: { apps: appsPart }, apps: { port: appsPort().port, images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, renderImage: IMAGE } });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   const deployed = await w.core.writes.moduleWrite(w.ws, { module: "apps-platform", agent: "app-maintainer", authority: "external", key: "deploy-site", connection: "apps", tool: "app_deploy", args: { name: "site" } });

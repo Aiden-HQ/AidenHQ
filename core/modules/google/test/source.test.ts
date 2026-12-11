@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { sourceWorld, tapedHttp, type SourceWorld } from "../../../test/fixtures/source-world.ts";
-import { sourcesDb } from "../../../test/sources-fixture.ts";
+import { sourcesDb, sourceWorld, tapedHttp, type SourceWorld } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
 import { readFileSync } from "node:fs";
 import { parseAddresses } from "../src/mail-map.ts";

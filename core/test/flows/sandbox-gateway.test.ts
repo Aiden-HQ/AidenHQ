@@ -10,7 +10,7 @@ import { LAUNCHER_HEADER, type CodeSessionSpec, type SessionSpec } from "../../l
 import { startHttp, type Http } from "../../src/http/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import { resultText } from "../../src/tool-text/index.ts";
-import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
+import { AttemptId, SandboxId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
 import { createChatGPT, createMemory, createOpenRouter, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope, taskSpentUsd } from "../../src/policy/index.ts";
 import { boxAppSessions, codePart } from "../../src/code/index.ts";
@@ -22,6 +22,8 @@ import type { ToolCall } from "../../src/writes/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 import { withDb } from "../harness.ts";
 import { until } from "../until.ts";
+import { bareRepo, sh } from "../box-world.ts";
+import { seedAttempt } from "../attempt-world.ts";
 
 const vault = (n: string) => `${n}-test-secret-0123456789abcdef0123456789`;
 const LAUNCHER_KEY = "launcher-key-0123456789";
@@ -34,28 +36,8 @@ afterEach(async () => {
   for (const f of cleanup.splice(0).reverse()) await f();
 });
 
-const sh = async (cwd: string, ...cmd: string[]) => {
-  const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null" } });
-  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  if (code !== 0) throw new Error(`${cmd.join(" ")}: ${err}`);
-  return out.trim();
-};
-
 // A bare repo at `bare` with `n` commits on main; returns each commit's sha, oldest first.
-async function makeRepo(bare: string, n: number): Promise<string[]> {
-  const work = mkdtempSync(join(tmpdir(), "p6b-work-"));
-  cleanup.push(() => rmSync(work, { recursive: true, force: true }));
-  await sh(work, "git", "init", "-q", "-b", "main");
-  const shas: string[] = [];
-  for (let i = 0; i < n; i++) {
-    await Bun.write(join(work, `f${i}.txt`), `${i}\n`);
-    await sh(work, "git", "add", "-A");
-    await sh(work, "git", "commit", "-q", "-m", `c${i}`);
-    shas.push(await sh(work, "git", "rev-parse", "HEAD"));
-  }
-  await sh(tmpdir(), "git", "clone", "-q", "--bare", work, bare);
-  return shas;
-}
+const makeRepo = (bare: string, n: number) => bareRepo(bare, Array.from({ length: n }, (_, i) => ({ [`f${i}.txt`]: `${i}\n` })));
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
 async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "cold" | "unlisted"; gw?: { firstTokenMs?: number; idleMs?: number }; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void; appNeed?: (repo: string, gap: AppGapKind | null) => Promise<void>; scopeNeed?: boolean } = {}) {
@@ -65,23 +47,17 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
   const dir = mkdtempSync(join(tmpdir(), "p6b-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const sbx = SandboxId.parse("sbx_0123456789abcdef01234567");
-  const ids = await db.owner.tx(async (tx) => {
+  const { ref, ...ids } = await db.owner.tx(async (tx) => {
     await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
-    const agent = AgentId.parse((await tx.query("insert into core.agents (workspace_id, key, name, model) values ($1, 'a', 'A', 'm') returning id", [ws])).rows[0].id);
-    const task = TaskId.parse(
-      (await tx.query(`insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, 1, 't', $2, '{"kind":"system"}', 'owner') returning id`, [ws, agent])).rows[0].id,
-    );
-    await tx.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'w1', $2, $3, 0, 1, 'o')", [ws, agent, task]);
+    const { agent, task, ref } = await seedAttempt(tx, ws);
     await tx.query("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, 'w1', 'run-1')", [ws, agent, task]);
-    await tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-1', $2, $3, 's', 'w1', 'owner', 1)", [ws, agent, task]);
     // An agent run's hosted search needs its agent's web.search grant, checked on each call.
     if (o.agent && o.agent.web !== false) {
       await tx.query("insert into core.tools (workspace_id, connection, tool, access, description, input_schema) values ($1, 'web', 'search', 'read', 'search', '{}')", [ws]);
       await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'web', 'search')", [ws, agent]);
     }
-    return { agent, task };
+    return { agent, task, ref };
   });
-  const ref: AttemptRef = { ws, agent: ids.agent, task: ids.task, attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" };
   const env = await db.store.tx((tx) => reserveEnvelope(tx, { workItem: "w1", attempt: ref }, "code:a", 5, limits));
   if (!("id" in env)) throw new Error(env.why);
   const code: CodeSessionSpec = {

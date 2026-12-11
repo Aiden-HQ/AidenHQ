@@ -8,6 +8,7 @@ import { comment, grant, resumeWait, type AttemptCtx } from "../../src/work/inde
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { codePart } from "../../src/code/index.ts";
+import { bareRepo } from "../box-world.ts";
 
 // A session on the owner's Claude plan (the install's model provider is Claude, as legacy engine-claude chose it): its record and
 // spec say so, its cost comes from what Claude Code reported, and a login Claude Code refused marks the connection needs_connect.
@@ -21,20 +22,10 @@ afterEach(async () => {
   for (const f of cleanup.splice(0).reverse()) await f();
 });
 
-const sh = async (cwd: string, ...cmd: string[]) => {
-  const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null" } });
-  if ((await p.exited) !== 0) throw new Error(`${cmd.join(" ")}: ${await new Response(p.stderr).text()}`);
-};
-
 async function setup() {
   const dir = mkdtempSync(join(tmpdir(), "plan-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const work = join(dir, "work");
-  await sh(dir, "git", "init", "-q", "-b", "main", work);
-  await Bun.write(join(work, "VERSION"), "v0\n");
-  await sh(work, "git", "add", "-A");
-  await sh(work, "git", "commit", "-q", "-m", "c0");
-  await sh(dir, "git", "clone", "-q", "--bare", work, join(dir, "local", "demo.git"));
+  await bareRepo(join(dir, "local", "demo.git"), [{ VERSION: "v0\n" }]);
   const results = new Map<string, unknown>();
   // A launcher refusal for every put, when set (its code, as the launcher's Problem body names it).
   const refuse = { code: "", set(c: string) { this.code = c; } };

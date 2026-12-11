@@ -7,7 +7,7 @@ import { syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from
 import type { Executor } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { memVault, testDecl } from "../sources-fixture.ts";
+import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 import { until } from "../until.ts";
 

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { TaskId } from "../../src/kinds/index.ts";
-import { boardWorld, type BoardWorld } from "../board-fixture.ts";
+import { boardWorld, type BoardWorld } from "../board-world.ts";
 
 // The Board's chat routes: several chats per agent, settling and bringing one back, and the side chat beside a task.
 
