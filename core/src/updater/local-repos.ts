@@ -5,6 +5,8 @@ import { UID } from "./compose.ts";
 import { failure, type Exec } from "./host.ts";
 
 export const LOCAL_REPOS_FILE = "codehost-local.tar";
+/** Beside the archive: the sha256 of the dump it was made with (the record's), so a dump replaced since never pairs with it. */
+export const LOCAL_REPOS_FOR = "codehost-local.tar.for";
 
 // Each repo is mirror-cloned (git reads its refs, then the objects they name: a push or a gc running meanwhile cannot leave a ref
 // without its object) and the clones are tarred. `$1` the repos, `$2` the folder the tar goes to; the staging folder is removed.
@@ -12,7 +14,7 @@ export const SNAPSHOT_SH = `set -eu
 stage="$2/.codehost-stage"
 trap 'rm -rf "$stage" "$2/${LOCAL_REPOS_FILE}.partial"' EXIT
 rm -rf "$stage"; mkdir "$stage"
-for r in "$1"/*.git; do
+for r in "$1"/*.git "$1"/.*.git; do
   [ -d "$r" ] || continue
   n=\${r##*/}
   git -c safe.directory='*' clone -q --mirror --no-local "$r" "$stage/$n" 2>/dev/null
@@ -30,11 +32,11 @@ trap 'rm -rf "$tmp"' EXIT
 rm -rf "$tmp"; mkdir "$tmp"
 chown "$3" "$2"
 tar -xf "$1" -C "$tmp" --no-same-owner
-for r in "$tmp"/*.git; do
+for r in "$tmp"/*.git "$tmp"/.*.git; do
   [ -d "$r" ] || continue
   git -c safe.directory='*' -C "$r" fsck --connectivity-only --no-dangling >/dev/null
 done
-for r in "$tmp"/*.git; do
+for r in "$tmp"/*.git "$tmp"/.*.git; do
   [ -d "$r" ] || continue
   rm -rf "$2/\${r##*/}"
   mv "$r" "$2/"

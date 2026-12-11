@@ -2,12 +2,14 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LOCAL_REPOS_FILE, RESTORE_SH, SNAPSHOT_SH } from "../../src/updater/local-repos.ts";
+import { LOCAL_REPOS_FILE, RESTORE_SH, SNAPSHOT_SH } from "../../src/updater/index.ts";
 
 // The two scripts run here as they run in the kernel image: sh, git and tar, on temp folders.
-const sh = (script: string, ...args: string[]) => Bun.spawnSync(["sh", "-c", script, "sh", ...args], { stderr: "pipe", stdout: "pipe" });
+// No developer or system git config (a signing key, hooks): the same environment for every process here.
+const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+const sh = (script: string, ...args: string[]) => Bun.spawnSync(["sh", "-c", script, "sh", ...args], { stderr: "pipe", stdout: "pipe", env });
 const git = (dir: string, ...a: string[]) => {
-  const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", dir, ...a], { stderr: "pipe", stdout: "pipe" });
+  const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", dir, ...a], { stderr: "pipe", stdout: "pipe", env });
   if (r.exitCode !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`);
   return r.stdout.toString().trim();
 };
@@ -38,21 +40,21 @@ test("a backup taken while a repository takes pushes restores whole, every ref w
   const out = join(root, "out");
   mkdirSync(repos);
   mkdirSync(out);
-  const bare = seed(repos, "instance", 3);
+  const bare = seed(repos, ".instance", 3);
   const work = mkdtempSync(join(tmpdir(), "pusher-"));
   git(work, "clone", "-q", bare, ".");
-  const pusher = Bun.spawn(["sh", "-c", `cd ${work} && for i in $(seq 1 15); do echo $i > g; git add g; git -c user.name=t -c user.email=t@t commit -qm p$i; git push -q origin main; done`], { stdout: "ignore", stderr: "ignore" });
+  const pusher = Bun.spawn(["sh", "-c", `cd ${work} && for i in $(seq 1 15); do echo $i > g; git add g; git -c user.name=t -c user.email=t@t commit -qm p$i; git push -q origin main; done`], { stdout: "ignore", stderr: "ignore", env });
   const made = sh(SNAPSHOT_SH, repos, out);
   expect(made.stderr.toString()).toBe("");
   expect(made.exitCode).toBe(0);
-  await pusher.exited;
+  expect(await pusher.exited).toBe(0);
 
   const fresh = join(root, "fresh");
   mkdirSync(fresh);
   const back = restoreSh(join(out, LOCAL_REPOS_FILE), fresh);
   expect(back.stderr.toString()).toBe("");
   expect(back.exitCode).toBe(0);
-  const restored = join(fresh, "instance.git");
+  const restored = join(fresh, ".instance.git");
   git(restored, "fsck", "--connectivity-only", "--no-dangling");
   // The captured tip is a commit the source really had, with its whole history.
   const tip = git(restored, "rev-parse", "main");

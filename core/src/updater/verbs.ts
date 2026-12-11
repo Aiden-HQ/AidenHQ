@@ -1,12 +1,12 @@
 // The owner's own root verbs: their authority is root on this host, so no review stands between them and the run, as with the host
 // CLI before. `link` and `reset` run the kernel's entries inside its container, where the database and the vault are.
 import { chownSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { z } from "zod";
 import { CoreManifest, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
 import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
 import { rolesOf, writeWhole } from "./host.ts";
-import { LOCAL_REPOS_FILE, backupLocalRepos, localReposDir, restoreLocalRepos } from "./local-repos.ts";
+import { LOCAL_REPOS_FILE, LOCAL_REPOS_FOR, backupLocalRepos, localReposDir, restoreLocalRepos } from "./local-repos.ts";
 
 import { withLockWait as withLock } from "./state.ts";
 import { exec } from "./host.ts";
@@ -107,8 +107,12 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           const repos = localReposDir(w.paths.data);
           const image = runningOf(s)?.images.aidenhq;
           if (!image) throw new Error("the running release pins no kernel image");
-          const kept = await backupLocalRepos(exec, image, { repos, out: w.paths.dumps, exists: existsSync(repos) });
-          if (!kept) rmSync(join(w.paths.dumps, LOCAL_REPOS_FILE), { force: true });
+          // Never left from an earlier backup: the archive and the dump it was made with are written together or not at all.
+          for (const f of [LOCAL_REPOS_FILE, LOCAL_REPOS_FOR]) rmSync(join(w.paths.dumps, f), { force: true });
+          if (await backupLocalRepos(exec, image, { repos, out: w.paths.dumps, exists: existsSync(repos) })) {
+            const made = DumpRecord.parse(JSON.parse(readFileSync(join(w.paths.dumps, "pre-upgrade.dump.release"), "utf8")));
+            writeWhole(join(w.paths.dumps, LOCAL_REPOS_FOR), `${made.sha256}\n`, { mode: 0o600 });
+          }
         });
         console.log(`the backup is in ${w.paths.dumps} (pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release, and ${LOCAL_REPOS_FILE} when this install keeps repositories locally); keep it with the master key ${masterKeyFile(w.paths)}`);
         return 0;
@@ -126,6 +130,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         if (!rec.key) throw new Error("this dump records no master key: it was made before the install had one");
         if (keyFingerprint(key) !== rec.key) throw new Error(`${files.key} is not the master key this dump was made with`);
         const dumped = rec.from;
+        // An archive from another dump would put repositories missing commits the restored database names.
+        if (existsSync(join(from, LOCAL_REPOS_FILE)) && (!existsSync(join(from, LOCAL_REPOS_FOR)) || readFileSync(join(from, LOCAL_REPOS_FOR), "utf8").trim() !== rec.sha256)) throw new Error(`${LOCAL_REPOS_FILE} was not made with this dump: run \`aidenhq-updater backup\` again, or remove it to restore without the repositories`);
         // The old encrypted vault, still mounted there, is the running release's own: its files are never cleared for a restore.
         if ((await exec(["mountpoint", "-q", w.paths.secrets])).code === 0) throw new Error(`${w.paths.secrets} is still the old encrypted vault: finish an update first, then restore`);
         await withLock(w.dir, async () => {
@@ -146,7 +152,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
             // The local code host's repositories, before the kernel starts: it would otherwise provision an empty instance repository
             // over them. A backup from before they were kept has none.
-            const repos = join(from, LOCAL_REPOS_FILE);
+            const repos = resolve(from, LOCAL_REPOS_FILE);
             if (existsSync(repos)) {
               const image = running.images.aidenhq;
               if (!image) throw new Error(`${running.release} pins no kernel image`);
