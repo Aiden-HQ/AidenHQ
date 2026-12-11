@@ -52,7 +52,7 @@ function parseDf(text: string): { root_free_gb: number | null; boot_free_gb: num
 }
 
 export type Checked =
-  | { ok: true; readout: Readout; fingerprint?: string }
+  | { ok: true; readout: Readout; fingerprint?: string; first_pinned?: boolean }
   | { ok: false; state: string; detail: string };
 
 const FAILED = "failed";
@@ -130,12 +130,12 @@ export function readoutOf(f: Facts): Readout {
   return r;
 }
 
-export async function readHost(c: Connection, pin?: { fingerprint: string }): Promise<Checked> {
+export async function readHost(c: Connection, pin?: { fingerprint: string; firstPinned: boolean }): Promise<Checked> {
   try {
     const facts = await readFacts(c, { state: true });
     if ("unsupported" in facts) return { ok: false, state: "unsupported", detail: facts.unsupported };
     // Every run reports the fingerprint it used, so a pin that is not the one the owner expected is visible in the report.
-    return { ok: true, readout: readoutOf(facts), ...(pin ? { fingerprint: pin.fingerprint } : {}) };
+    return { ok: true, readout: readoutOf(facts), ...(pin ? { fingerprint: pin.fingerprint, first_pinned: pin.firstPinned } : {}) };
   } catch (e) {
     const { state, detail } = stateOfError(e);
     return { ok: false, state, detail };

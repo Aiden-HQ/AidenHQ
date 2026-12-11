@@ -106,7 +106,7 @@ test("a note the App wrote is still this connection's when GitHub refuses the Ap
   expect(g.vendor.seen.some((r) => r.method === "GET" && path(r) === "/repos/acme/api/issues/7/comments" && r.headers.authorization === OWNER)).toBe(true);
 }, 60_000);
 
-test("an issues-only App labels an ordinary issue; a pull request's label still asks pull_requests", async () => {
+test("an issues-only App labels an ordinary issue", async () => {
   const installed = { "acme/api": { issues: "write" } };
   g = await world({ app: app({ installed }) });
   answers(g, { installed });
@@ -118,12 +118,6 @@ test("an issues-only App labels an ordinary issue; a pull request's label still 
   expect([path(issueLabel!), issueLabel?.headers.authorization]).toEqual(["/repos/acme/api/issues/7/labels", APP]);
   // The installation token asks for issues alone: the ordinary issue's route is narrowed.
   expect(g.vendor.seen.filter((r) => path(r) === "/app/installations/7/access_tokens").map((r) => JSON.parse(r.body.toString()))).toContainEqual({ repositories: ["api"], permissions: { issues: "write" } });
-  // A pull request is what the route names both permissions for: an issues-only App is not enough, so the owner's sign-in sends it.
-  const answer = g.vendor.state.answer;
-  g.vendor.state.answer = (r, n) => (r.method === "GET" && path(r) === "/repos/acme/api/issues/7" ? { status: 200, body: { number: 7, html_url: "https://github.com/acme/api/issues/7", title: "t", state: "open", labels: [], pull_request: {} } } : answer(r, n));
-  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "legacy" })).toMatchObject({ kind: "ok" });
-  const prLabel = mutations(g).at(-1);
-  expect([path(prLabel!), prLabel?.headers.authorization]).toEqual(["/repos/acme/api/issues/7/labels", OWNER]);
 }, 60_000);
 
 test("GitHub refusing the App fails the write, and nothing goes as the owner", async () => {

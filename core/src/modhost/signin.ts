@@ -130,9 +130,10 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     return ACCOUNT.test(name) ? name : refuse("bad_account", "an account name is letters, digits, '.', '_' and '-'");
   };
   // The bot install belongs to the main account: a second workspace signs in as the user only, asking no admin to approve the bot.
-  const isDefaultAccount = async (connection: string, account: string) => {
+  // `first`: the sign-in about to save the first account counts as the main one.
+  const isDefaultAccount = async (connection: string, account: string, first: boolean) => {
     const saved = await d.creds.accounts(connection);
-    return saved.length === 0 || saved.some((a) => a.account === account && a.isDefault);
+    return (first && saved.length === 0) || saved.some((a) => a.account === account && a.isDefault);
   };
   // The organisation's shared app, while it is this sign-in's client: a Desktop one takes loopback only, a read-only one asks no optional scopes.
   const sharedOf = async (t: Target) => (t.oauth.client?.id_secret ? d.shared?.(t.m.name, t.oauth.client.id_secret) : undefined);
@@ -328,7 +329,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
           }
         }
         const resource = d.creds.binding(connection).resource;
-        const install = installs(t, redirectUri, shared) && (await isDefaultAccount(connection, account));
+        const install = installs(t, redirectUri, shared) && (await isDefaultAccount(connection, account, true));
         const p = await authorize(ep, {
           client: client.id,
           redirectUri,
@@ -424,7 +425,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         [d.ws, row.connection, row.client_id, new URL(row.redirect_uri).origin],
       );
       // What the install added (Slack's bot token) belongs to the default account only: a second workspace never replaces it.
-      const installed = (await isDefaultAccount(row.connection, row.account)) && !replaced() && installs(t, row.redirect_uri, await sharedOf(t));
+      const installed = (await isDefaultAccount(row.connection, row.account, false)) && !replaced() && installs(t, row.redirect_uri, await sharedOf(t));
       for (const [at, secret] of installed ? Object.entries(t.oauth.install?.save ?? {}) : []) {
         const value = pointerGet(answer, at);
         if (typeof value !== "string" || !value) continue;

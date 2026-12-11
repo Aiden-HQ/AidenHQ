@@ -69,7 +69,7 @@ function shown(m: Machine, r: Row): Row {
   if (r.ok !== true) return { ...base, detail: r.detail };
   const readout = isMap(r.readout) ? r.readout : {};
   return {
-    ...base, services: readout.services, fingerprint: r.fingerprint ?? null, security_note: readout.security_note,
+    ...base, services: readout.services, fingerprint: r.fingerprint ?? null, first_pinned: r.first_pinned === true, security_note: readout.security_note,
     unattended_upgrades: readout.unattended_upgrades, holds: readout.holds, plan: r.plan, reboot: r.reboot,
   };
 }
