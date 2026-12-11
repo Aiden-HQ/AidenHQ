@@ -1,4 +1,0 @@
-name: jcunknown
-description: an unknown jobcap
-agents:
-  lost: { name: lost, title: T, description: A fixture agent., profile: engineer, jobcaps: [ nope-read ] }

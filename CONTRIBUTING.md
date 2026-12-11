@@ -63,7 +63,7 @@ Tests are end-to-end flows with almost no unit tests ([R:code.seam-tests]); they
 | Nightly, a PR or main push touching their paths, every release cut | sandbox, release image, restart, bench | `cd core && bun run test:sandbox` / `test:image` / `test:restart` / `bench` |
 | Board web changes | its own package | `cd core/web && bun run typecheck && bun run lint && bun run test` |
 
-- **Static checks.** `bun run lint` (Oxlint, project rules, dead exports, rule ids, boundaries) and `bun run typecheck`
+- **Static checks.** `bun run lint` (Oxlint, project rules, dead exports, rule ids, boundaries) and each package's `typecheck` (`bun run aidenhq:fast-check` runs both for what your diff touches)
   carry what unit tests used to; a repeated review correction becomes one of them ([R:code.corrections-become-checks]).
 - **Shared code.** After editing a file `scripts/sync-shared.ts` lists, run `node scripts/sync-shared.ts`; a test fails if
   the copies drift (`ci-local.ts` syncs for you).

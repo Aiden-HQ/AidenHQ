@@ -1,4 +1,0 @@
-name: prodrole
-description: declares a role, so no module outside the product may declare it
-roles:
-  declares: [ { id: fx-role, description: the product module's own role } ]

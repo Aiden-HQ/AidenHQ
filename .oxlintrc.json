@@ -13,7 +13,7 @@
     "max-params": ["warn", { "max": 4 }]
   },
   "overrides": [
-    { "files": ["core/**"], "rules": { "typescript/no-explicit-any": "error", "aidenhq/no-as-assertion": "error", "aidenhq/no-lint-suppress": "error" } },
+    { "files": ["core/**", "scripts/**", "ops/**", "lint/**", ".github/**"], "rules": { "typescript/no-explicit-any": "error", "aidenhq/no-as-assertion": "error", "aidenhq/no-lint-suppress": "error" } },
     { "files": ["core/src/**"], "rules": { "aidenhq/no-engine-sql": "error" } },
     { "files": ["core/src/engine/**"], "rules": { "aidenhq/no-engine-sql": "off" } },
     { "files": ["scripts/**"], "rules": { "aidenhq/no-silent-catch": "warn" } },

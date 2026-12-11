@@ -67,7 +67,7 @@ test("server code keeps UTC instants and never reads the host's timezone", () =>
       const src = readFileSync(join(repo, path), "utf8");
       for (const rule of RULES) {
         for (const m of src.matchAll(rule.find)) {
-          if (!rule.bad(src, m as RegExpExecArray)) continue;
+          if (!rule.bad(src, m)) continue;
           const line = src.slice(0, m.index).split("\n").length;
           found.push(`${path}:${line}: ${rule.name}: ${rule.fix}`);
         }

@@ -1,8 +1,8 @@
-// Runs locally what CI would run for your diff: node scripts/ci-local.ts [--base <ref>] [--list]
+// Runs locally what CI would run for your diff: node scripts/ci-local.ts [--base <ref>] [--list] [--fast]
 // The selection and each command are CI's own (.github/ci/select.ts, areas.json, `run`): the suites the diff touches and core's
 // affected flow tests (`select.ts core`, on the Postgres `cd core && bun run db` starts); in a checkout `aidenhq ship checkout` made
-// (a ship fix round), core's flows are only the changed tests and the touched modules' own, and CI runs the rest. The diff is the merge-base with the base (default origin/main) plus uncommitted and untracked files. Supply-chain checks always run. --list prints the selection only.
-import { execFileSync, spawn } from "node:child_process";
+// (a ship fix round), core's flows are only the changed tests and the touched modules' own, and CI runs the rest. The diff is the merge-base with the base (default origin/main) plus uncommitted and untracked files. Supply-chain checks always run. --list prints the selection only. --fast (`bun run aidenhq:fast-check`) is an agent's quick loop: the typecheck of each installed package the diff touches, then the lint.
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -12,6 +12,7 @@ import { coreExtra, coreTests, suitesFor, type AreaMap, type Suite } from "../.g
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const list = args.includes("--list");
+const fast = args.includes("--fast");
 const HEARTBEAT_MS = 60_000;
 const base = args.includes("--base") ? args[args.indexOf("--base") + 1]! : "origin/main";
 
@@ -40,9 +41,29 @@ function shipFixBase(): string | undefined {
   return undefined;
 }
 
+// The typecheck of every package with one that the diff touches and that is installed (CI covers the rest), then the repo-wide lint.
+function fastCheck(mergeBase: string) {
+  const files = changedFiles(mergeBase);
+  const failed: string[] = [];
+  const manifests = lines(git("ls-files", "--", "*/package.json")).filter((m) => existsSync(join(root, m)));
+  for (const pkg of manifests.map((m) => dirname(m))) {
+    if (!files.some((f) => f.startsWith(`${pkg}/`)) || !JSON.parse(readFileSync(join(root, pkg, "package.json"), "utf8")).scripts?.typecheck) continue;
+    if (!existsSync(join(root, pkg, "node_modules"))) { console.log(`skipped ${pkg}: its dependencies aren't installed`); continue; }
+    console.log(`typecheck ${pkg}`);
+    if (spawnSync("bun", ["run", "--silent", "typecheck"], { cwd: join(root, pkg), stdio: "inherit" }).status !== 0) failed.push(pkg);
+  }
+  if (existsSync(join(root, "node_modules"))) {
+    console.log("lint");
+    if (spawnSync("bun", ["run", "--silent", "lint"], { cwd: root, stdio: "inherit" }).status !== 0) failed.push("lint");
+  } else console.log("skipped lint: the root dependencies aren't installed");
+  if (failed.length) console.error(`failed: ${failed.join(", ")}`);
+  process.exitCode = failed.length ? 1 : 0;
+}
+
 async function main() {
   const fixBase = shipFixBase();
   const mergeBase = fixBase ?? git("merge-base", base, "HEAD");
+  if (fast) return fastCheck(mergeBase);
   if (!list) {
     // Shared copies are synced first, so the selection covers the diff this run leaves behind and drift never reaches CI.
     const before = new Set(lines(git("diff", "--name-only")));
@@ -96,8 +117,6 @@ async function main() {
   const env = {
     ...process.env,
     PATH: `${shim}:${process.env.PATH}`,
-    // The lint suite judges the lines added since this base (scripts/lint/new-code-bans.ts), the one the selection used.
-    AIDENHQ_BASE: mergeBase,
     // CI's global git identity (the tests make commits), as config so a test's own author still wins.
     GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: "ci", GIT_CONFIG_KEY_1: "user.email", GIT_CONFIG_VALUE_1: "ci@example.com",
   };

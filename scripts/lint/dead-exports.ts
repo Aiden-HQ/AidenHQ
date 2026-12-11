@@ -36,10 +36,10 @@ for (const [file, src] of text) {
   if (!CODE.test(file) || copies.has(file) || KIT.test(file)) continue;
   const names = new Map<string, string[]>(); // name -> the others its keyword covers (`export const A = 1, B = 2`)
   for (const m of src.matchAll(DECL)) {
-    const rest = /;\s*$/.test(m[0]) ? m[0] : m[0] + src.slice(m.index! + m[0].length).split(/;\n/, 1)[0].slice(0, 4000); // the whole statement, which may span lines
-    names.set(m[1], /^export\s+(?:declare\s+)?(?:const|let|var)\b/.test(m[0]) && !/=>|function/.test(rest) ? [...rest.matchAll(/[,\n]\s*([A-Za-z_$][\w$]*)\s*(?::[^=,\n]+)?=\s/g)].map((x) => x[1]) : []);
+    const rest = /;\s*$/.test(m[0]) ? m[0] : m[0] + src.slice(m.index! + m[0].length).split(/;\n/, 1)[0]!.slice(0, 4000); // the whole statement, which may span lines
+    names.set(m[1]!, /^export\s+(?:declare\s+)?(?:const|let|var)\b/.test(m[0]) && !/=>|function/.test(rest) ? [...rest.matchAll(/[,\n]\s*([A-Za-z_$][\w$]*)\s*(?::[^=,\n]+)?=\s/g)].map((x) => x[1]!) : []);
   }
-  for (const m of src.matchAll(LIST)) for (const part of m[1].split(",")) { const n = part.trim().split(/\s+as\s+/).pop()!.replace(/^type\s+/, ""); if (n) names.set(n, []); }
+  for (const m of src.matchAll(LIST)) for (const part of m[1]!.split(",")) { const n = part.trim().split(/\s+as\s+/).pop()!.replace(/^type\s+/, ""); if (n) names.set(n, []); }
   for (const [first, same] of names) {
     for (const name of [first, ...same]) {
       if (mentionedElsewhere(name, file)) continue;

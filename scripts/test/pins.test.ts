@@ -6,13 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { checkAges, dateApt, scanFile, scanRef, wanted } from "../../core/modules/ci/template/.github/supply-chain/pins.ts";
+import { checkAges, dateApt, scanFile, scanRef, wanted, type Pin } from "../../core/modules/ci/template/.github/supply-chain/pins.ts";
 
 // Debian publishes its -updates/-security indexes as Packages.xz only, decoded by the system `xz` (no dependency). The
 // decoder check skips where it isn't installed, so the suite still runs on a bare Node.
 const hasXz = (() => { try { execFileSync("xz", ["--version"], { stdio: "ignore" }); return true; } catch { return false; } })();
 const now = Date.parse("2026-11-13T00:00:00Z");
-const day = (n) => new Date(now - n * 86400000).toISOString();
+const day = (n: number) => new Date(now - n * 86400000).toISOString();
 
 test("pins: unpinned images, actions, installs and undeclared apt pins fail; new pins are dated, old ones are not", async () => {
   const d = "@sha256:" + "a".repeat(64);
@@ -22,7 +22,7 @@ test("pins: unpinned images, actions, installs and undeclared apt pins fail; new
   assert.equal(scanFile("compose.yaml", "services:\n  a:\n    build: .\n    image: acme/a:local\n  b:\n    image: postgres:17\n").problems.length, 1);
   const wf = scanFile(".github/workflows/ci.yml", `steps:\n  - uses: actions/checkout@${"b".repeat(40)} # v7.0.1\n  - uses: actions/setup-node@v7\n  - uses: ./local\n`);
   assert.equal(wf.problems.length, 1);
-  assert.equal(wf.pins[0].version, "v7.0.1");
+  assert.equal(wf.pins[0]?.version, "v7.0.1");
   // An apt pin is dated from the sources declared above it; none declared is an error that says which line to add.
   const sh = scanFile("ops/setup.sh", [
     "apt-get install -y jq",
@@ -31,41 +31,41 @@ test("pins: unpinned images, actions, installs and undeclared apt pins fail; new
     "  tool=1.2.3",
   ].join("\n"));
   assert.deepEqual(sh.problems, []);
-  const tried = [];
-  await dateApt(sh.pins[0], async (_k, _n, { source }) => { tried.push(source); return { published: day(30), via: "test" }; });
+  const tried: (string | undefined)[] = [];
+  await dateApt(sh.pins[0]!, async (_k, _n, opts) => { tried.push(opts?.source); return { published: day(30), via: "test" }; });
   assert.deepEqual(tried, ["https://repo.example/apt noble main"]);
-  assert.match(scanFile("ops/setup.sh", "# apt-source: https://repo.example/apt noble main\napt-get install -y tool=1.2.3 other\n").apt[0], /apt install other after an apt repository is declared or added/);
-  assert.match(scanFile("ops/setup.sh", "# apt-source: debian\n").apt[0], /neither `<debian\|ubuntu> <suite>` nor/);
+  assert.match(scanFile("ops/setup.sh", "# apt-source: https://repo.example/apt noble main\napt-get install -y tool=1.2.3 other\n").apt[0] ?? "", /apt install other after an apt repository is declared or added/);
+  assert.match(scanFile("ops/setup.sh", "# apt-source: debian\n").apt[0] ?? "", /neither `<debian\|ubuntu> <suite>` nor/);
   const bare = scanFile("x/Dockerfile", `FROM node:24-bookworm-slim@sha256:${"a".repeat(64)}\nRUN apt-get install -y tool=1.2.3\n`);
   assert.deepEqual(bare.pins.filter((p) => p.kind === "apt"), []);
   assert.deepEqual(bare.problems, []); // a module's image build reads `problems` only: its apt sources are CI's
-  assert.match(bare.apt[0], /x\/Dockerfile:2: apt pin tool=1\.2\.3 declares no source: add a line above it, `# apt-source: debian bookworm`/);
+  assert.match(bare.apt[0] ?? "", /x\/Dockerfile:2: apt pin tool=1\.2\.3 declares no source: add a line above it, `# apt-source: debian bookworm`/);
 
   const pins = scanFile("ops/setup.sh", "npm install -g a@1.0.0 b@2.0.0 c@3.0.0\n").pins;
-  const dates = { a: day(30), b: day(2), c: day(1) };
-  const date = async (p) => ({ published: dates[p.name], via: "npm publish time" });
-  const problems = await checkAges({ pins, basePins: [pins[0]], exceptions: [{ ecosystem: "npm", package: "c", version: "3.0.0", advisory: "GHSA-x" }], date, now });
+  const dates: Record<string, string> = { a: day(30), b: day(2), c: day(1) };
+  const date = async (p: Pin) => ({ published: dates[p.name]!, via: "npm publish time" });
+  const problems = await checkAges({ pins, basePins: [pins[0]!], exceptions: [{ ecosystem: "npm", package: "c", version: "3.0.0", advisory: "GHSA-x" }], date, now });
   assert.equal(problems.length, 1);
-  assert.match(problems[0], /b 2\.0\.0 was published 2\.0 days ago/);
+  assert.match(problems[0] ?? "", /b 2\.0\.0 was published 2\.0 days ago/);
   // A pin that can't be dated (no push record, a lookup error) is a printed warning, never a failure.
-  const [img] = scanFile("Dockerfile", `FROM postgres:17.12@sha256:${"d".repeat(64)}\n`).pins;
+  const img = scanFile("Dockerfile", `FROM postgres:17.12@sha256:${"d".repeat(64)}\n`).pins[0]!;
   const warned: string[] = [];
   for (const err of [Object.assign(new Error("no push record"), { undated: true }), new Error("503")]) {
     assert.deepEqual(await checkAges({ pins: [img], date: async () => { throw err; }, now, warn: (l) => warned.push(l) }), []);
   }
   assert.equal(warned.length, 2);
-  const [act] = scanFile(".github/workflows/a.yml", `      - uses: o/r@${"a".repeat(40)} # v1.0.0\n`).pins;
-  assert.match((await checkAges({ pins: [act], date: async () => { throw Object.assign(new Error("tag is another commit"), { mismatch: true }); }, now }))[0], /tag is another commit/);
-  assert.match(warned[1], /could not be dated, not checked: 503/);
+  const act = scanFile(".github/workflows/a.yml", `      - uses: o/r@${"a".repeat(40)} # v1.0.0\n`).pins[0]!;
+  assert.match((await checkAges({ pins: [act], date: async () => { throw Object.assign(new Error("tag is another commit"), { mismatch: true }); }, now }))[0] ?? "", /tag is another commit/);
+  assert.match(warned[1] ?? "", /could not be dated, not checked: 503/);
   // An owner-approved exception covers a too-new pin only for its exact digest, and only until it expires (14 days at most).
   const fresh = async () => ({ published: day(2), via: "registry" });
-  const owner = (over) => [{ ecosystem: "docker", package: "postgres", version: "17.12", owner: "approved", digest: img.digest, expires: new Date(now + 3 * 86400000).toISOString().slice(0, 10), ...over }];
+  const owner = (over: Record<string, string | undefined>) => [{ ecosystem: "docker", package: "postgres", version: "17.12", owner: "approved", digest: img.digest, expires: new Date(now + 3 * 86400000).toISOString().slice(0, 10), ...over }];
   assert.deepEqual(await checkAges({ pins: [img], exceptions: owner({}), date: fresh, now }), []);
   for (const over of [{ digest: undefined }, { digest: `sha256:${"e".repeat(64)}` }, { expires: "2020-01-01" }, { expires: new Date(now + 30 * 86400000).toISOString().slice(0, 10) }]) {
     assert.equal((await checkAges({ pins: [img], exceptions: owner(over), date: fresh, now })).length, 1, JSON.stringify(over));
   }
   // An advisory exception that names a digest covers only that digest, never every rebuild of the same tag.
-  const advisory = (over) => [{ ecosystem: "docker", package: "postgres", version: "17.12", advisory: "CVE-2026-1", digest: img.digest, ...over }];
+  const advisory = (over: Record<string, string | undefined>) => [{ ecosystem: "docker", package: "postgres", version: "17.12", advisory: "CVE-2026-1", digest: img.digest, ...over }];
   assert.deepEqual(await checkAges({ pins: [img], exceptions: advisory({}), date: fresh, now }), []);
   assert.equal((await checkAges({ pins: [img], exceptions: advisory({ digest: `sha256:${"e".repeat(64)}` }), date: fresh, now })).length, 1);
   // An exception with neither digest nor sha keeps covering every rebuild of its tag.
@@ -76,12 +76,12 @@ test("pins: best-version recommends a tag only at the digest its exception scope
   const { bestVersion } = await import("../../core/modules/ci/template/.github/supply-chain/best-version.ts");
   const realFetch = globalThis.fetch;
   // Docker Hub serves one entry per tag: its current digest and push time.
-  const hub = (tags) => (async (url: string) => {
+  const hub = (tags: unknown[]) => (async (url: string) => {
     if (!String(url).includes("/tags")) throw new Error(`unexpected ${url}`);
     return new Response(JSON.stringify({ results: tags }), { status: 200 });
-  }) as typeof fetch;
+  }) as typeof fetch; // as: a stand-in that answers only the requests the picker makes
   const old = `sha256:${"a".repeat(64)}`, rebuilt = `sha256:${"b".repeat(64)}`;
-  const exceptions = (over) => [{ ecosystem: "docker", package: "postgres", version: "17.12", advisory: "CVE-2026-1", ...over }];
+  const exceptions = (over: Record<string, string | undefined>) => [{ ecosystem: "docker", package: "postgres", version: "17.12", advisory: "CVE-2026-1", ...over }];
   const older = { name: "17.11", digest: `sha256:${"c".repeat(64)}`, tag_last_pushed: day(30) };
   // The tag was rebuilt two days ago: the digest-scoped exception does not cover the rebuild, so 17.11 is picked.
   try {
@@ -91,7 +91,7 @@ test("pins: best-version recommends a tag only at the digest its exception scope
     globalThis.fetch = hub([{ name: "17.12", digest: old, tag_last_pushed: day(2) }, older]);
     const covered = await bestVersion("docker", "postgres", { now, exceptions: exceptions({ digest: old }) });
     assert.deepEqual([covered.version, covered.digest], ["17.12", old]);
-    assert.match(covered.note, /CVE-2026-1/);
+    assert.match(covered.note ?? "", /CVE-2026-1/);
     // An exception with no digest keeps covering its version, as before.
     globalThis.fetch = hub([{ name: "17.12", digest: rebuilt, tag_last_pushed: day(2) }, older]);
     assert.equal((await bestVersion("docker", "postgres", { now, exceptions: exceptions({}) })).version, "17.12");
@@ -120,7 +120,7 @@ test("pins: an apt exception is recommended only from a source whose release ser
       if (init?.method === "HEAD") {
         const version = /locales_(.+)_all\.deb$/.exec(u)?.[1];
         if (!version || !(version in published)) throw new Error(`unexpected ${u}`);
-        return new Response(null, { headers: { "last-modified": new Date(published[version]).toUTCString() } });
+        return new Response(null, { headers: { "last-modified": new Date(published[version]!).toUTCString() } });
       }
       const suite = /dists\/([a-z-]+)\//.exec(u)?.[1];
       if (!suite) throw new Error(`unexpected ${u}`);
@@ -151,7 +151,7 @@ test("pins: an apt-gvisor exception still covers a version the gVisor listing no
       if (init?.method === "HEAD") {
         const version = /runsc_(.+)_amd64\.deb$/.exec(u)?.[1];
         if (!version || !(version in published)) throw new Error(`unexpected ${u}`);
-        return new Response(null, { headers: { "last-modified": new Date(published[version]).toUTCString() } });
+        return new Response(null, { headers: { "last-modified": new Date(published[version]!).toUTCString() } });
       }
       if (!/dists\/\d{8}\/main/.test(u)) throw new Error(`unexpected ${u}`);
       return new Response(gzipSync(Buffer.from("Package: runsc\nVersion: 20251201.0\nFilename: pool/main/r/runsc/runsc_20251201.0_amd64.deb\n\n")), { status: 200 });
@@ -176,7 +176,7 @@ test("pins: a broken security pocket fails the picker instead of silently droppi
       if (init?.method === "HEAD") {
         const version = /locales_(.+)_all\.deb$/.exec(u)?.[1];
         if (!version || !(version in published)) throw new Error(`unexpected ${u}`);
-        return new Response(null, { headers: { "last-modified": new Date(published[version]).toUTCString() } });
+        return new Response(null, { headers: { "last-modified": new Date(published[version]!).toUTCString() } });
       }
       // The -security index is corrupt in every form: neither .gz nor .xz decodes, and the plain index is absent.
       if (u.includes("/dists/forky-security/")) return new Response(u.endsWith(".gz") ? "not gzip" : u.endsWith(".xz") ? "not xz" : "missing", { status: u.endsWith(".gz") || u.endsWith(".xz") ? 200 : 404 });
@@ -201,7 +201,7 @@ test("pins: a third-party apt exception still covers a version its index does no
       if (init?.method === "HEAD") {
         const version = /tool_(.+)_amd64\.deb$/.exec(u)?.[1];
         if (!version || !(version in published)) throw new Error(`unexpected ${u}`);
-        return new Response(null, { headers: { "last-modified": new Date(published[version]).toUTCString() } });
+        return new Response(null, { headers: { "last-modified": new Date(published[version]!).toUTCString() } });
       }
       if (!u.endsWith("/dists/noble/stable/binary-amd64/Packages.gz")) throw new Error(`unexpected ${u}`);
       return new Response(gzipSync(Buffer.from("Package: tool\nVersion: 1.0.0\nFilename: pool/main/t/tool/tool_1.0.0_amd64.deb\n\n")), { status: 200 });
@@ -227,7 +227,7 @@ test("pins: a security base URL still asks the main archive for -updates", async
       if (init?.method === "HEAD") {
         const version = /locales_(.+)_all\.deb$/.exec(u)?.[1];
         if (!version || !(version in published)) throw new Error(`unexpected ${u}`);
-        return new Response(null, { headers: { "last-modified": new Date(published[version]).toUTCString() } });
+        return new Response(null, { headers: { "last-modified": new Date(published[version]!).toUTCString() } });
       }
       if (u.includes("deb.debian.org/debian/dists/sid-updates/")) return new Response(gzipSync(Buffer.from(entry("2.41-12+deb13u6"))), { status: 200 });
       if (u.includes("deb.debian.org/debian-security/dists/sid-security/")) return new Response(gzipSync(Buffer.from(entry("2.41-12+deb13u3"))), { status: 200 });
@@ -353,23 +353,23 @@ test("pins: apt sources are declared per Docker stage, distro pockets or a repos
     "RUN apt-get install -y more=1.0",
   ].join("\n");
   const r = scanFile("Dockerfile", text);
-  const [tool, jq] = r.pins.filter((p) => p.kind === "apt");
+  const apt = r.pins.filter((p) => p.kind === "apt"), tool = apt[0]!, jq = apt[1]!;
   assert.deepEqual(tool.sources, ["https://repo.example/apt trixie main"]);
-  assert.equal(jq.sources[0], "http://archive.ubuntu.com/ubuntu jammy-updates main");
+  assert.equal(jq.sources?.[0], "http://archive.ubuntu.com/ubuntu jammy-updates main");
   // Nothing carries over: the earlier stage's repository makes its own unpinned install a problem, and a stage that
   // extends it declares its own source.
   assert.equal(r.apt.length, 2);
-  assert.match(r.apt[0], /unpinned-tool/);
-  assert.match(r.apt[1], /Dockerfile:8: apt pin more=1\.0 declares no source/);
+  assert.match(r.apt[0] ?? "", /unpinned-tool/);
+  assert.match(r.apt[1] ?? "", /Dockerfile:8: apt pin more=1\.0 declares no source/);
   // A repository written into sources.list.d is one too, declared or not: an unpinned install after it fails, one before it rides on the base, and removing one is not adding.
   const added = (order: string) => scanFile("Dockerfile", `RUN ${order}\n`).apt;
   assert.deepEqual(added("apt-get install -y curl && echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list"), []);
-  assert.match(added("echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list && apt-get install -y tool")[0], /apt install tool after an apt repository is declared or added/);
-  assert.match(added("echo 'deb https://v.example/apt s main' > \"/etc/apt/sources.list.d/v.list\" && apt-get install -y tool")[0], /apt install tool after/);
+  assert.match(added("echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list && apt-get install -y tool")[0] ?? "", /apt install tool after an apt repository is declared or added/);
+  assert.match(added("echo 'deb https://v.example/apt s main' > \"/etc/apt/sources.list.d/v.list\" && apt-get install -y tool")[0] ?? "", /apt install tool after/);
   assert.deepEqual(added("echo 'add-apt-repository later' && apt-get install -y tool"), []);
   assert.deepEqual(added("add-apt-repository --remove ppa:x/y && apt-get install -y tool"), []);
   // A repository written by an earlier RUN of the stage still makes a later unpinned install a problem.
-  assert.match(scanFile("Dockerfile", "RUN echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list\nRUN apt-get install -y tool\n").apt[0], /apt install tool after/);
+  assert.match(scanFile("Dockerfile", "RUN echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list\nRUN apt-get install -y tool\n").apt[0] ?? "", /apt install tool after/);
   // A workflow's `run:` text is read across `\` continuations.
   const wf = scanFile(".github/workflows/a.yml", "    steps:\n      - run: |\n          # apt-source: ubuntu noble\n          sudo apt-get install -y \\\n            jq=1.6-2.1\n");
   assert.deepEqual([wf.apt, wf.pins.map((p) => p.name)], [[], ["jq"]]);
@@ -387,10 +387,10 @@ test("pins: apt sources are declared per Docker stage, distro pockets or a repos
   // ...but a literal one in data a nested heredoc writes is not.
   assert.equal(scanFile("Dockerfile", "RUN bash <<'EOF'\ncat <<'X'\n# apt-source: debian bookworm\nX\napt-get install -y tool=1.0\nEOF\n").apt.length, 1);
   // The first declared source that lists the version dates it; a repository that doesn't list it is passed over.
-  const tried = [];
-  await dateApt({ ...tool, sources: ["https://a.example/apt s main", "https://b.example/apt s main"] }, async (_k, _n, { source }) => {
-    tried.push(source);
-    if (source.startsWith("https://a")) throw Object.assign(new Error("not listed"), { notListed: true });
+  const tried: (string | undefined)[] = [];
+  await dateApt({ ...tool, sources: ["https://a.example/apt s main", "https://b.example/apt s main"] }, async (_k, _n, opts) => {
+    tried.push(opts?.source);
+    if (opts?.source?.startsWith("https://a")) throw Object.assign(new Error("not listed"), { notListed: true });
     return { published: day(30), via: "test" };
   });
   assert.deepEqual(tried, ["https://a.example/apt s main", "https://b.example/apt s main"]);

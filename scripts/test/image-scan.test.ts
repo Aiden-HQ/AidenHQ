@@ -60,7 +60,7 @@ test("a schedule run's whole-repo change list reaches the selection step, past t
   const head = git("rev-parse", "HEAD"), out = join(dir, "out");
   writeFileSync(out, "");
   // GITHUB_REF=refs/heads/main with PUSH_BEFORE unset: base.sh prints nothing, so the empty tree is the base.
-  const runEnv = { ...env, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_REF: "refs/heads/main" };
+  const runEnv: Record<string, string | undefined> = { ...env, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_REF: "refs/heads/main" };
   delete runEnv.PUSH_BEFORE;
   execFileSync("bash", ["-c", findStep()], { cwd: dir, env: runEnv, stdio: "pipe" });
   assert.deepEqual(readFileSync(out, "utf8").trim().split("\n"), ["dockerfiles="]);
@@ -115,7 +115,7 @@ test("plan scans a selected service image from the registry, never as a build", 
   const both = plan(["db/Dockerfile"], { root: dir, services: [ref] });
   assert.deepEqual(both.images, [{ ref, uses: [{ final: true, finalRuns: [], copies: [], mounted: false, df: "db/Dockerfile" }], service: true }]);
   // And such an image ignores no path: its registry copy ships as published, whatever a Dockerfile does to its own.
-  assert.deepEqual(ignored(both.images[0]!, [{ image: "postgres", path: "/var/lib/dpkg/status", when: "RUN true", reason: "a Dockerfile fix" }]).ignore, []);
+  assert.deepEqual(ignored(both.images[0]!, [{ image: "postgres", path: "/var/lib/dpkg/status", when: "RUN true" }]).ignore, []);
 });
 
 test("the image-scan reader passes grype digest-pinned references only, and refuses injected or odd ones", () => {
@@ -142,7 +142,7 @@ test("the image-scan reader passes grype digest-pinned references only, and refu
   assert.throws(() => bases(`FROM ${node}\nCOPY --from=starter /app /app\n`), /pinned by digest/);
   assert.throws(() => bases("FROM starter\n", new Set(), new Set(["starter"])), /pinned by digest/);
   assert.deepEqual(bases(`FROM ${node}\nRUN --mount=type=bind,FROM=ghcr.io/acme/x:1${d},target=/x true\n`).refs.map((r) => r.image), [node, `ghcr.io/acme/x:1${d}`]);
-  for (const [bad, why] of [
+  const refused: [string, RegExp][] = [
     ["FROM node:24\n", /pinned by digest/], // a tag alone
     ["FROM acme/base\n", /pinned by digest/], // a name not declared --local is never pulled from a registry
     ["ARG BASE\nFROM $BASE\n", /no default/],
@@ -171,7 +171,8 @@ test("the image-scan reader passes grype digest-pinned references only, and refu
     [`FROM node${d}\nONBUILD COPY --from=evil:1 / /\n`, /ONBUILD/],
     ["FROM 0\n", /pinned by digest/], // FROM never takes a stage index: an image named 0
     ["RUN id\n", /before the first FROM/],
-  ]) assert.throws(() => bases(bad), why, bad);
+  ];
+  for (const [bad, why] of refused) assert.throws(() => bases(bad), why, bad);
 });
 
 test("a Dockerfile's apk upgrade step satisfies its RUN exception only as plain words, never with shell syntax", () => {

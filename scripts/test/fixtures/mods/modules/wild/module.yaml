@@ -1,5 +1,0 @@
-name: wild
-description: an untrusted module whose agent asks for a write tool
-isolation: untrusted
-agents:
-  w: { name: W, title: T, description: A fixture agent., isolation: trusted, connections: { tasks: [ t, t2 ] } }

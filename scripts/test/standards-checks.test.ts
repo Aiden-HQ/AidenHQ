@@ -10,7 +10,6 @@ import { fileURLToPath } from "node:url";
 
 const real = fileURLToPath(new URL("../..", import.meta.url));
 let dir = "";
-const OLD = "export const old = 1 as number\nexport const oldAny: any = 1\nexport const multi = [\n  1,\n]\n";
 const run = (cmd: string, args: string[], env = {}) => { const r = spawnSync(cmd === "bun" ? process.execPath : cmd, args, { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } }); return { ok: r.status === 0, out: r.stdout + r.stderr }; };
 const put = (file: string, text: string) => { mkdirSync(dirname(join(dir, file)), { recursive: true }); writeFileSync(join(dir, file), text); };
 const git = (...a: string[]) => run("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a]);
@@ -18,55 +17,23 @@ const fails = (r: { ok: boolean; out: string }, message: RegExp) => { assert.equ
 
 before(() => {
   dir = mkdtempSync(join(tmpdir(), "standards-"));
-  for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/new-code-bans.ts", "scripts/lint/rule-ids.ts", "scripts/sync-shared.ts", "docs/conventions-code.md", ".github/ci/areas.json"]) cpSync(join(real, f), join(dir, f), { recursive: true });
+  for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/rule-ids.ts", "scripts/sync-shared.ts", "docs/conventions-code.md", ".github/ci/areas.json"]) cpSync(join(real, f), join(dir, f), { recursive: true });
   assert.ok(run("bun", ["install", "--frozen-lockfile", "--ignore-scripts", "--silent"]).ok, "the pinned dependencies install");
   put(".gitignore", "node_modules\nmodules.away\n");
-  put("app/src/old.ts", OLD);
+  put("app/src/old.ts", "export const old = 1\n");
   git("init", "-q"); git("add", "-A");
   assert.ok(git("commit", "-q", "-m", "base", "--no-verify").ok, "the fixture commits");
 });
 after(() => rmSync(dir, { recursive: true, force: true }));
 
-// The pre-commit hook's own call: judges the staged lines of an old file that already holds `any` and `as`.
-const staged = (line: string) => { put("app/src/old.ts", `${OLD}${line}\n`); git("add", "app/src/old.ts"); return run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]); };
 const reset = () => { git("reset", "-q", "--hard"); git("clean", "-fdq"); };
 
-test("new code is judged on its added lines: any, an unmarked as, a ts directive and a suppression fail; old lines and marked casts pass", () => {
-  fails(staged("export const a: any = 1"), /Unexpected `any`/);
-  fails(staged("export const a = 1 as number"), /\[R:code\.as-at-boundaries\]/);
-  fails(staged("// @ts-ignore\nexport const a: number = 'x'"), /ts-ignore/);
-  fails(staged(`/*\n * ${"oxlint"}-disable\n */`), /\[R:code\.no-suppressions\]/); // split, so this file holds no directive text itself
-  put("app/src/old.ts", OLD.replace("\n]\n", "\n] as number[]\n")); git("add", "app/src/old.ts");
-  fails(run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]), /as-at-boundaries/);
-  const url = staged(`export const u = "https://example.com/${"eslint"}-disable/guide"`);
-  assert.ok(url.ok, url.out); // a string is not a comment
-  const ok = staged("// as: parsed by the schema above\nexport const a = 1 as number");
-  assert.ok(ok.ok, ok.out);
-  reset();
-});
-
-test("an added test line that sleeps or skips without a gate fails; a marked pause, an old line and a gate pass", () => {
-  // The planted lines are split so this file holds none itself.
-  const OLD_TEST = `import { test } from "bun:test";\nawait Bun.${"sleep"}(5);\n`;
-  put("app/test/old.test.ts", OLD_TEST); git("add", "-A"); git("commit", "-q", "-m", "old test", "--no-verify");
-  const addTest = (line: string) => { put("app/test/old.test.ts", `${OLD_TEST}${line}\n`); git("add", "app/test/old.test.ts"); return run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]); };
-  fails(addTest(`await Bun.${"sleep"}(50);`), /\[R:code\.test-determinism\]/);
-  fails(addTest(`await new Promise((done) => setTimeout(${"done"}, 50));`), /until/);
-  fails(addTest(`test.${"runIf"}(hasDocker)("x", () => {});`), /gates\.ts/);
-  fails(addTest(`test.${"skipIf"}(!linux)("x", () => {});`), /\[R:code\.test-tiers\]/);
-  fails(addTest(`const bw = linux ? test : test.${"skip"};`), /gates\.ts/);
-  for (const ok of [`// sleep: the vendor answers slowly, which is what this test is about\nawait Bun.${"sleep"}(50);`, 'linuxTest("x", () => {});']) {
-    const r = addTest(ok);
-    assert.ok(r.ok, r.out);
-  }
-  git("reset", "-q", "--hard", "HEAD~1");
-});
-
-test("core/ is judged whole by the root lint, and a staged commit is refused by the hook", () => {
+test("the whole tree is judged by the root lint: core and the scripts alike", () => {
+  const lint = (dir: string) => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", dir]);
   put("core/src/a/index.ts", "export const a: any = 1\n");
-  fails(run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core"]), /Unexpected `any`/);
-  git("add", "-A");
-  fails(git("-c", "core.hooksPath=.githooks", "commit", "-m", "x"), /Unexpected `any`/);
+  fails(lint("core"), /Unexpected `any`/);
+  put("scripts/a.ts", "export const a = 1 as number\n");
+  fails(lint("scripts"), /\[R:code\.as-at-boundaries\]/);
   reset();
   put("core/src/b/index.ts", "export const b = 1\n"); put("core/src/b/internal.ts", "export const x = 1\n");
   put("core/src/a/index.ts", "import { x } from '../b/internal.ts'\nexport const a = x\n"); git("add", "-A");

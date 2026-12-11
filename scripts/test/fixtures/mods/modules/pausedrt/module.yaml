@@ -1,6 +1,0 @@
-name: pausedrt
-description: "declares a scheduled routine paused, which stays paused"
-agents:
-  p: { name: R, title: T, description: A fixture agent. }
-routines:
-  nightly: { title: Nightly, agent: p, status: paused, description: "Today is {{date}}", schedules: [ { schedule: "0 2 * * *", timezone: "${settings.timezone}", label: n } ] }

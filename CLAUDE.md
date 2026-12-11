@@ -26,7 +26,7 @@ module is `core/modules/<m>/`, and its handbooks, skills and prompts live under 
 ## Layout
 
 - `core/`: the product (its layout is in `core/AGENTS.md`).
-- `scripts/`: the repo-wide checks (`lint/`, run by `bun run lint`), `ci-local.ts`, `sync-shared.ts`, `typecheck-all.ts`, the
+- `scripts/`: the repo-wide checks (`lint/`, run by `bun run lint`), `ci-local.ts` (`--fast`: typecheck and lint), `sync-shared.ts`, the
   community PR checks (`community.ts`) and the supply-chain and CI tests (`test/`).
 - `ops/`: `lib/bun.sh` (the pinned Bun), `operator/` (the owner's helper scripts: `ops/operator/README.md`) and
   `retire-cutover-data.sh` (a one-off cleanup after a host's legacy cutover).
@@ -69,7 +69,7 @@ touches and CI runs the rest. Tests are flow-first with almost no unit tests, in
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts && bun run hooks && bun run lint  # pre-commit hook, repo-wide rules, dead exports, rule ids, boundaries
-bun run typecheck                      # each package's own typecheck, for the packages you installed
+bun run aidenhq:fast-check             # typecheck of each installed package your diff touches, then lint
 cd core && bun run db && bun run check # Postgres 18 for the flow tests, then core's typecheck
 cd core && bun run test                # every core flow test (what main runs); ci-local runs only the affected ones
 cd core && bun run test:sandbox        # tiers: nightly, on their paths and in every release cut; run the one you touch

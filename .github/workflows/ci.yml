@@ -61,7 +61,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # A pull request's merge commit and its first parent (main now): the diff base, and the lint suite judges only the lines this PR adds (scripts/lint/new-code-bans.ts).
+          # A pull request's merge commit and its first parent (main now): the diff base (.github/ci/base.sh).
           fetch-depth: 2
       - id: plan
         env:
