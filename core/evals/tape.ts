@@ -118,8 +118,9 @@ export type Q = (sql: string, params?: unknown[]) => Promise<Record<string, unkn
 /** A window of one agent's cases replayed in one world, in recorded order: each case's run, and the world's tasks and alerts around it. */
 export type Window = {
   runs: Replay[];
-  // The tasks as they stood before the first case, after each case (by case id), and at the end.
+  // The tasks as they stood before the first case, as each case began (its found tasks in) and after it (by case id), and at the end.
   start: TaskState[];
+  before: Record<string, TaskState[]>;
   after: Record<string, TaskState[]>;
   end: TaskState[];
   // The owner alerts each case's run raised, and what the live module observed of its own rows after each case.
@@ -437,7 +438,7 @@ export async function openReplay(d: ReplayDeps, cases: readonly EvalCase[]) {
     const deadline = Date.now() + QUIET_MS;
     while (Date.now() < deadline) {
       const behind = await q("select 1 from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'module' and s.module = $2 and s.state = 'active' and s.position < (select coalesce(max(position), 0) from events.log where workspace_id = $1) limit 1", [ws, m.module]);
-      const busy = await ownerQ("select 1 from absurd.t_runs where state in ('pending', 'running') limit 1");
+      const busy = await q("select 1 from core.engine_runs where holds_slot limit 1");
       if (!behind.length && !busy.length && (await m.idle(ownerQ))) return true;
       await Bun.sleep(100);
     }
@@ -494,10 +495,16 @@ export async function openReplay(d: ReplayDeps, cases: readonly EvalCase[]) {
         for (const m of c.task.comments) await tx(async (x) => comment(x, id, { body: m.text || "(empty)", by: await actorOf(m.by, id, self) }));
       }
     }
-    for (const c of cases) {
+    /** The world's tasks as they stand (the runs' own tasks aside), each the replay filed named by the case it was filed in. */
+    const filedIn = new Map<string, string>();
+    // The tasks a case found come in as that case begins, as it found them, so an earlier case never reads a later snapshot.
+    // One under a number the replay's own filing took meanwhile is not seeded: that number is the replay's now.
+    const prepare = async (c: EvalCase) => {
       const self = agents.get(c.agent) ?? AgentId.parse(randomUUID());
       for (const t of c.tasks) {
         if (ids.has(t.number) || (t.created !== undefined && t.created >= first.at)) continue;
+        const holder = (await q("select id from core.tasks where workspace_id = $1 and number = $2", [ws, t.number]))[0];
+        if (holder && filedIn.has(String(holder.id))) continue;
         const id = await seed(t);
         for (const m of t.markers) await q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, m, id]);
         for (const f of t.filings) await q("insert into core.task_markers (workspace_id, marker, task_id, filer, role, evidence) values ($1, $2, $3, $4, $5, $6) on conflict do nothing", [ws, f.marker, id, f.filer, f.role, f.evidence === undefined ? null : JSON.stringify(f.evidence)]);
@@ -509,10 +516,7 @@ export async function openReplay(d: ReplayDeps, cases: readonly EvalCase[]) {
         if (closed) await q("update core.tasks set status = $2 where id = $1", [id, t.status]);
         seeded.set(id, closed ? "closed" : "open");
       }
-    }
-
-    /** The world's tasks as they stand (the runs' own tasks aside), each the replay filed named by the case it was filed in. */
-    const filedIn = new Map<string, string>();
+    };
     const state = async (): Promise<TaskState[]> =>
       (
         await q(
@@ -540,6 +544,7 @@ export async function openReplay(d: ReplayDeps, cases: readonly EvalCase[]) {
       run = { writes: [], misses: [], actions: [], done: [] };
       const failedRun = (failed: string) => ({ id: c.id, writes: [], misses: [], attempts: [], ended: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, failed, delegated: [], effects: [], alerts: 0 });
       try {
+        await prepare(c);
         const before = new Set((await q("select id from core.tasks where workspace_id = $1", [ws])).map((r) => String(r.id)));
         for (const t of c.team) {
           const lead = agents.get(t.reportsTo ?? "");
@@ -634,7 +639,7 @@ export async function openReplay(d: ReplayDeps, cases: readonly EvalCase[]) {
         return failedRun("replay_error");
       }
     };
-    return { core, ws, ownerQ, state, run: runCase, observe: (c: EvalCase) => d.live?.observe(ownerQ, c), close };
+    return { core, ws, ownerQ, state, prepare, run: runCase, observe: (c: EvalCase) => d.live?.observe(ownerQ, c), close };
   } catch (e) {
     await close();
     throw e;
@@ -672,16 +677,19 @@ export async function replayWindow(d: ReplayDeps, cases: readonly EvalCase[]): P
 }
 
 /** The window's cases on an open world, in order, with the world's tasks and the module's own state after each. */
-export async function runWindow(w: Pick<Awaited<ReturnType<typeof openReplay>>, "run" | "state" | "observe">, cases: readonly EvalCase[]): Promise<Window> {
-  const out: Window = { runs: [], start: await w.state(), after: {}, end: [], alerts: {}, own: {} };
+export async function runWindow(w: Pick<Awaited<ReturnType<typeof openReplay>>, "prepare" | "run" | "state" | "observe">, cases: readonly EvalCase[]): Promise<Window> {
+  const out: Window = { runs: [], start: await w.state(), before: {}, after: {}, end: [], alerts: {}, own: {} };
   let stopped = false;
   for (const c of cases) {
     if (stopped) {
       out.runs.push({ id: c.id, writes: [], misses: [], attempts: [], ended: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, failed: "not_run", delegated: [], effects: [] });
+      out.before[c.id] = [];
       out.after[c.id] = [];
       out.alerts[c.id] = 0;
       continue;
     }
+    await w.prepare(c);
+    out.before[c.id] = await w.state();
     const { alerts, ...r } = await w.run(c);
     out.runs.push(r);
     out.after[c.id] = await w.state();

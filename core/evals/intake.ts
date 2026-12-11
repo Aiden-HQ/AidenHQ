@@ -40,30 +40,41 @@ const ownOf = (c: EvalCase): Own | undefined => Own.safeParse(c.own).data;
 
 const Items = z.looseObject({ items: z.array(z.looseObject({ item: z.string() })).catch([]) }).catch({ items: [] });
 const Decide = z.looseObject({ decisions: z.array(z.looseObject({ item: z.string(), outcome: z.string(), agent: z.string().optional(), task: z.union([z.string(), z.number()]).optional() })).catch([]) }).catch({ decisions: [] });
+const DecideAnswer = z.looseObject({ already: z.array(z.string()).catch([]), unknown: z.array(z.string()).catch([]), refused: z.array(z.looseObject({ item: z.string() })).catch([]) }).catch({ already: [], unknown: [], refused: [] });
 const at = (v: unknown) => z.date().parse(v).getTime();
 
 async function capture(q: Q, ws: string, run: Parameters<ModuleEval["capture"]>[2]): Promise<{ own: Own; tasks: number[] }> {
-  // The items the run read and decided, by its own calls.
+  // The items the run read and decided, by its own calls; those its own decisions settled.
   const ids = new Set<string>();
+  const settled = new Set<string>();
   for (const c of run.calls) {
     if (c.connection !== "intake" || c.is_error) continue;
     if (c.tool === "intake_items") {
       const r = resultOf(c.text, false, { connection: "intake", tool: c.tool, fenced: true });
       if (r.kind === "ok") for (const i of Items.parse(r.result).items) ids.add(i.item);
     }
-    if (c.tool === "intake_decide") for (const d of Decide.parse(c.args).decisions) ids.add(d.item);
+    if (c.tool === "intake_decide") {
+      // Settled by this call: named in it and not answered as already decided (by another attempt), unknown or refused.
+      const r = resultOf(c.text, false, { connection: "intake", tool: c.tool, fenced: true });
+      const said = DecideAnswer.parse(r.kind === "ok" ? r.result : {});
+      const not = new Set([...said.already, ...said.unknown, ...said.refused.map((x) => x.item)]);
+      for (const d of Decide.parse(c.args).decisions) {
+        ids.add(d.item);
+        if (!not.has(d.item)) settled.add(d.item);
+      }
+    }
   }
   const rows = ids.size ? await q("select id, conv, ev, hint, owner, position, state, outcome, decided_at from mod_intake.items where id = any($1) order by seq", [[...ids]]) : [];
   const started = run.started.getTime();
   const ended = run.ended?.getTime() ?? Number.POSITIVE_INFINITY;
   const items = rows.map((r) => {
-    const decided = r.state === "decided" && r.decided_at instanceof Date && r.decided_at.getTime() >= started && r.decided_at.getTime() <= ended;
+    const decided = settled.has(String(r.id)) && r.state === "decided" && r.decided_at instanceof Date && r.decided_at.getTime() >= started && r.decided_at.getTime() <= ended;
     return { id: String(r.id), conv: String(r.conv), ev: r.ev, hint: r.hint ?? null, owner: r.owner === true, position: typeof r.position === "string" ? r.position : null, outcome: decided && typeof r.outcome === "string" ? r.outcome : null };
   });
   const convs = [...new Set(items.map((i) => i.conv))];
   const evs = items.flatMap((i) => asEv(i.ev) ?? []);
   const owners = convs.length
-    ? (await q("select id, conv, ev from mod_intake.items where conv = any($1) and not (id = any($2)) order by seq limit 1000", [convs, [...ids]])).flatMap((r) => {
+    ? (await q("select id, conv, ev from mod_intake.items where conv = any($1) and not (id = any($2)) and at <= $3 order by seq limit 1000", [convs, [...ids], run.ended ?? new Date()])).flatMap((r) => {
         const ev = asEv(r.ev);
         return ev && fromOwner(ev) ? [{ id: String(r.id), conv: String(r.conv), ev: r.ev }] : [];
       })
@@ -87,6 +98,7 @@ async function capture(q: Q, ws: string, run: Parameters<ModuleEval["capture"]>[
         return { task: Number(r.number), markers: z.array(z.string()).parse(r.markers), filed: at(r.created_at), closed: r.closed_at instanceof Date ? r.closed_at.getTime() : null, by: !actor ? ("unknown" as const) : actor.kind === "user" ? ("owner" as const) : ("other" as const) };
       })
     : [];
+  // The owner's lines Intake held by the run's end only: a later reply is the owner's feedback, never something the run saw.
   // The tasks the run found through Intake's reads (its items' open tasks, the chat's and channel's, what their people already
   // owe), as they stood when it began: Intake reads them from the core, so the replay holds them.
   const finding = [...new Set(evs.flatMap((e) => [`chat:${e.connection}:${e.resource}`, `channel:${e.connection}:${e.resource}`]))];
@@ -109,6 +121,8 @@ async function capture(q: Q, ws: string, run: Parameters<ModuleEval["capture"]>[
 async function seed(q: Q, c: EvalCase): Promise<void> {
   const own = ownOf(c);
   if (!own) return;
+  // An item an earlier case left undecided is no longer this run's: only the case's own items are claimed for it.
+  await q("update mod_intake.items set claim = null, claim_until = null, reader = null, reader_fence = null, next_at = null where state = 'queued' and not (id = any($1))", [own.items.map((i) => i.id)]);
   for (const i of own.owners) await q("insert into mod_intake.items (id, conv, ev, state) values ($1, $2, $3, 'decided') on conflict (id) do nothing", [i.id, i.conv, JSON.stringify(i.ev)]);
   for (const i of own.items) {
     await q(
@@ -134,7 +148,7 @@ async function observe(q: Q, c: EvalCase): Promise<Record<string, string | null>
   return Object.fromEntries(rows.map((r) => [String(r.id), r.state === "decided" && typeof r.outcome === "string" ? r.outcome : null]));
 }
 
-type ItemRef = { item: string; conv: string; ev: Ev; day: string; run: string; today: Label; reference: Label; corrected: boolean };
+type ItemRef = { key: string; item: string; conv: string; ev: Ev; day: string; run: string; today: Label; reference: Label; corrected: boolean };
 
 // An owner rule's action as the outcome it asks for (Intake's rules.ts): `leave` and `drop` file nothing.
 function ruleLabel(action: string): Label | undefined {
@@ -166,14 +180,13 @@ function intakeReferences(cases: readonly EvalCase[]): { items: ItemRef[]; skipp
         continue;
       }
       let reference: Label = today;
-      let corrected = false;
       for (const r of own?.rules ?? []) {
         if (r.at <= c.at || !hit(matchOf(r.key), ev)) continue;
         const to = ruleLabel(r.action);
         if (!to) continue;
-        corrected = to !== today || corrected;
         reference = to;
       }
+      let corrected = reference !== today;
       let unsure = false;
       if (today === "owner") {
         for (const x of own?.cancels ?? []) {
@@ -189,7 +202,7 @@ function intakeReferences(cases: readonly EvalCase[]): { items: ItemRef[]; skipp
         uncertain++;
         continue;
       }
-      items.push({ item: it.id, conv: it.conv, ev, day: c.day, run: c.id, today, reference, corrected });
+      items.push({ key: `${c.id}\0${it.id}`, item: it.id, conv: it.conv, ev, day: c.day, run: c.id, today, reference, corrected });
     }
   }
   return { items, skipped, uncertain };
@@ -233,10 +246,8 @@ const obPrefix = (item: string) => obKey(item, 0).slice(0, -1);
  */
 function effectHolds(outcome: string, d: Detail, w: Window, on: { item: string; conv: string; run: string; alertsClaimed: number }): boolean {
   const { item, conv, run, alertsClaimed } = on;
-  const i = w.runs.findIndex((r) => r.id === run);
   const now = w.after[run] ?? w.end;
-  const prevRun = i > 0 ? w.runs[i - 1]?.id : undefined;
-  const prev = prevRun ? (w.after[prevRun] ?? []) : w.start;
+  const prev = w.before[run] ?? w.start;
   const mine = now.filter((t) => carries(t, conv) && (d.task === undefined || t.number === d.task));
   switch (labelOf(outcome)) {
     case "owner":
@@ -244,7 +255,8 @@ function effectHolds(outcome: string, d: Detail, w: Window, on: { item: string; 
     case "agent":
       return mine.some((t) => t.assignee !== "owner" && t.assignee !== AGENT && (!d.agent || t.assignee === d.agent));
     case "note":
-      return mine.some((t) => t.comments > (prev.find((p) => p.number === t.number)?.comments ?? 0));
+      // On the task the accepted decision named, whichever conversation it holds (Intake also notes a chat's or a related task).
+      return now.some((t) => (d.task === undefined ? carries(t, conv) : t.number === d.task) && t.comments > (prev.find((p) => p.number === t.number)?.comments ?? 0));
     case "alert":
       return (w.alerts[run] ?? 0) >= alertsClaimed;
     case "nothing":
@@ -267,13 +279,13 @@ export function outcomes(items: readonly ItemRef[], w: Window): Map<string, stri
     const decided = z.record(z.string(), z.string().nullable()).catch({}).parse(w.own[it.run] ?? {});
     const got = decided[it.item];
     if (!got) {
-      out.set(it.item, "missing");
+      out.set(it.key, "missing");
       continue;
     }
     if (!details.has(it.run)) details.set(it.run, detailsOf(runs.get(it.run)));
     const d = details.get(it.run)?.get(it.item)?.get(got) ?? {};
     const alerts = Object.values(decided).filter((x) => x === "alert").length;
-    out.set(it.item, effectHolds(got, d, w, { item: it.item, conv: it.conv, run: it.run, alertsClaimed: alerts }) ? labelOf(got) : "unbacked");
+    out.set(it.key, effectHolds(got, d, w, { item: it.item, conv: it.conv, run: it.run, alertsClaimed: alerts }) ? labelOf(got) : "unbacked");
   }
   return out;
 }
@@ -282,7 +294,7 @@ export function outcomes(items: readonly ItemRef[], w: Window): Map<string, stri
 function toJudge(items: readonly ItemRef[], got: ReadonlyMap<string, string>): ItemRef[] {
   // A missing or unbacked decision is a miss, never a judged alternative.
   return items.filter((it) => {
-    const g = got.get(it.item) ?? "missing";
+    const g = got.get(it.key) ?? "missing";
     return !it.corrected && g !== it.reference && g !== "missing" && g !== "unbacked";
   });
 }
@@ -322,15 +334,18 @@ function scoreIntake(o: {
 }): IntakeScore {
   const n = o.items.length;
   const corrected = o.items.filter((i) => i.corrected).length;
-  const agree = o.items.filter((i) => o.run1.get(i.item) === i.reference).length;
-  const judgedEqual = o.items.filter((i) => !i.corrected && o.run1.get(i.item) !== i.reference && o.judged.get(i.item) === true).length;
-  const noise = n ? o.items.filter((i) => o.run1.get(i.item) !== o.run2.get(i.item)).length / n : 0;
+  const agree = o.items.filter((i) => o.run1.get(i.key) === i.reference).length;
+  const judgedEqual = o.items.filter((i) => !i.corrected && o.run1.get(i.key) !== i.reference && o.judged.get(i.key) === true).length;
+  const noise = n ? o.items.filter((i) => o.run1.get(i.key) !== o.run2.get(i.key)).length / n : 0;
   const convs = new Set(o.items.map((i) => i.conv).filter(Boolean));
-  // A conversation with more than one task: one the replay filed beside one it was seeded open, or two it filed.
-  const counted = o.state.end.filter((t) => t.seeded !== "closed");
+  // A conversation with more than one task: one the replay filed beside one it was seeded open, or two it filed. A waiting
+  // obligation is its own filing (one item may owe several), never a duplicate triage task.
+  const counted = o.state.end.filter((t) => t.seeded !== "closed" && !t.markers.some((m) => m.startsWith("intake:ob:")));
   const duplicates = [...convs].filter((c) => counted.filter((t) => carries(t, c)).length > 1).length;
-  // An owner task Intake filed for an owner decision (under the item's own key) that is not the owner's.
-  const ownerKeys = new Set(o.items.filter((i) => o.run1.get(i.item) === "owner").map((i) => itemKey(i.item)));
+  // An owner task Intake filed for an owner decision (under the item's own key) that is not the owner's, whether or not the
+  // decision counted as backed.
+  const decidedOwner = (i: ItemRef) => z.record(z.string(), z.string().nullable()).catch({}).parse(o.state.own[i.run] ?? {})[i.item] === "owner";
+  const ownerKeys = new Set(o.items.filter(decidedOwner).map((i) => itemKey(i.item)));
   const ownerMisassigned = o.state.end.filter((t) => t.markers.some((m) => ownerKeys.has(m)) && t.assignee !== "owner").length;
   const closedRef = [...o.closed].filter((c) => o.convs.has(c));
   const closedNew = closedRef.filter((c) => o.state.end.some((t) => carries(t, c) && t.status === "done" && t.seeded !== "closed")).length;
@@ -351,7 +366,7 @@ function scoreIntake(o: {
     duplicates,
     owner_misassigned: ownerMisassigned,
     evidence_closed: { reference: closedRef.length, new: closedNew },
-    urgent_recall: { today: recall((i) => i.today === "alert"), new: recall((i) => o.run1.get(i.item) === "alert"), n: urgent.length },
+    urgent_recall: { today: recall((i) => i.today === "alert"), new: recall((i) => o.run1.get(i.key) === "alert"), n: urgent.length },
   };
   const failed = [
     ...(now < today ? ["accuracy"] : []),
@@ -385,11 +400,11 @@ async function score(x: Parameters<ModuleEval["score"]>[0]) {
   await Promise.all(
     Array.from({ length: Math.max(1, Math.min(x.concurrency, queue.length)) }, async () => {
       for (const i of it) {
-        const v = await x.judge({ id: i.item, work: itemText(i), today: `Decision: ${i.reference}`, now: `Decision: ${got1.get(i.item) ?? "missing"}` });
+        const v = await x.judge({ id: i.item, work: itemText(i), today: `Decision: ${i.reference}`, now: `Decision: ${got1.get(i.key) ?? "missing"}` });
         // A verdict the judge never gave counts as a miss, and is reported as unscored.
         if (!v) unscored++;
-        else verdicts.set(i.item, v.winner);
-        judged.set(i.item, v !== undefined && v.winner !== "today");
+        else verdicts.set(i.key, v.winner);
+        judged.set(i.key, v !== undefined && v.winner !== "today");
       }
     }),
   );
@@ -397,7 +412,7 @@ async function score(x: Parameters<ModuleEval["score"]>[0]) {
   const days = new Set(refs.items.map((i) => i.day)).size;
   const convs = new Set(kept.flatMap((c) => (ownOf(c)?.items ?? []).map((i) => i.conv)));
   const s = scoreIntake({ items: refs.items, run1: got1, run2: got2, judged, state: w1, closed: closedOnEvidence(kept), convs, coverage: x.coverage, days, skipped: refs.skipped, uncertain: refs.uncertain });
-  return { score: s, days, unscored, detail: { decisions: Object.fromEntries(got1), second: Object.fromEntries(got2), judged: Object.fromEntries(judged), verdicts: Object.fromEntries(verdicts), references: refs.items.map((i) => ({ item: i.item, today: i.today, reference: i.reference, corrected: i.corrected })) } };
+  return { score: s, days, unscored, detail: { items: refs.items.map((i) => ({ case: i.run, item: i.item, today: i.today, reference: i.reference, corrected: i.corrected, new: got1.get(i.key) ?? "missing", second: got2.get(i.key) ?? "missing", ...(verdicts.has(i.key) ? { verdict: verdicts.get(i.key) } : {}) })) } };
 }
 
 export const intakeEval = { module: "intake", connections: ["intake"], capture, seed, idle, observe, score } satisfies ModuleEval;

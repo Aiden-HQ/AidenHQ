@@ -251,13 +251,17 @@ async function runEval(o: EvalOptions): Promise<Report[]> {
   // `--limit` takes the first n captured runs by time, whole or not, so coverage keeps one denominator.
   const picked = o.cases ? all.filter((c) => o.cases?.includes(c.id)) : all;
   const chosen = o.limit ? picked.slice(0, o.limit) : picked;
-  const cases = chosen.filter((c) => c.complete);
-  const incomplete = chosen.length - cases.length;
   const modulesDir = o.modulesDir ?? MODULES_DIR;
+  const shipped = shippedAgent(modulesDir, o.agent, o.instanceDir);
+  // An agent whose module has an eval of its own (`ModuleEval`) is replayed as a window in one world, twice (the second run for
+  // noise), with its module running for real, and scored on that module's terms. A case captured without the module's own
+  // rows (before it kept them) is not whole for it: capture it again.
+  const own = MODULE_EVALS.get(shipped?.module ?? chosen[0]?.self.module ?? "");
+  const cases = chosen.filter((c) => c.complete && (!own || c.own !== undefined));
+  const incomplete = chosen.length - cases.length;
   // The instance's local modules' skills too (`--instance`): a local module's agent reads its own, as the module host loads them.
   const withSkills = (dir: string) => (existsSync(dir) ? readdirSync(dir).filter((m) => existsSync(join(dir, m, "skills"))).map((m) => ({ module: m, dir: join(dir, m) })) : []);
   const skills = o.skills ?? loadSkills([...withSkills(modulesDir), ...(o.instanceDir ? withSkills(join(o.instanceDir, "modules")) : [])]);
-  const shipped = shippedAgent(modulesDir, o.agent, o.instanceDir);
   const deps = {
     databases: evalDatabases(o.adminUrl),
     skills,
@@ -267,9 +271,6 @@ async function runEval(o: EvalOptions): Promise<Report[]> {
     log,
   };
   const prompts = Object.fromEntries([...Object.entries(loadPrompts(PROMPTS_DIR)).map(([k, v]) => [k, v.rev]), ["pairwise", PAIRWISE_REV]]);
-  // An agent whose module has an eval of its own (`modules.ts`) is replayed as a window in one world, twice (the second run for
-  // noise), with its module running for real, and scored on that module's terms.
-  const own = MODULE_EVALS.get(shipped?.module ?? cases[0]?.self.module ?? "");
   const live = own ? { ...own, root: liveRoot(modulesDir, own.module), bundleDir: mkdtempSync(join(tmpdir(), "eval-bundles-")) } : undefined;
 
   const reports = Promise.all(
@@ -286,7 +287,7 @@ async function runEval(o: EvalOptions): Promise<Report[]> {
             // A case either replay could not finish is uncovered; one whose agent made a call no recording answered is scored all
             // the same, and `covered_strict` leaves it out.
             const failed = new Set([...w1.runs, ...w2.runs].filter((r) => r.failed).map((r) => r.id));
-            const missed = new Set(w1.runs.filter((r) => r.misses.length && !failed.has(r.id)).map((r) => r.id));
+            const missed = new Set([...w1.runs, ...w2.runs].filter((r) => r.misses.length && !failed.has(r.id)).map((r) => r.id));
             const eligible = chosen.length;
             const covered = cases.length - failed.size;
             const turn = judgeTurn(models, o.judge);

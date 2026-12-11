@@ -203,14 +203,13 @@ test("a captured Intake run with known decisions and the owner's corrections sco
   const asked: string[] = [];
   const s = await intakeEval.score({ cases: [c], windows: [w1, w2], judge: async (j) => (asked.push(j.id), { winner: "tie" }), concurrency: 2, coverage: 1 });
   expect(asked).toEqual([items.get("U5") ?? ""]);
-  expect(s.detail.decisions).toEqual({ [items.get("U1") ?? ""]: "owner", [items.get("U2") ?? ""]: "nothing", [items.get("U3") ?? ""]: "nothing", [items.get("U4") ?? ""]: "alert", [items.get("U5") ?? ""]: "owner" });
-  expect(s.detail.references).toEqual(
-    expect.arrayContaining([
-      { item: items.get("U1"), today: "owner", reference: "nothing", corrected: true },
-      { item: items.get("U2"), today: "owner", reference: "nothing", corrected: true },
-      { item: items.get("U3"), today: "nothing", reference: "nothing", corrected: false },
-    ]),
-  );
+  const byItem = new Map(s.detail.items.map((i) => [i.item, i]));
+  const row = (author: string) => byItem.get(items.get(author) ?? "");
+  expect(row("U1")).toMatchObject({ today: "owner", reference: "nothing", corrected: true, new: "owner" });
+  expect(row("U2")).toMatchObject({ today: "owner", reference: "nothing", corrected: true, new: "nothing" });
+  expect(row("U3")).toMatchObject({ today: "nothing", reference: "nothing", corrected: false, new: "nothing", second: "owner" });
+  expect(row("U4")).toMatchObject({ today: "alert", reference: "alert", new: "alert" });
+  expect(row("U5")).toMatchObject({ today: "nothing", reference: "nothing", new: "owner", verdict: "tie" });
   expect(s.score).toMatchObject({
     items: 5,
     corrected: 2,
