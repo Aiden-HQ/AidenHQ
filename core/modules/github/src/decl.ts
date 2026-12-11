@@ -33,38 +33,38 @@ export const ITEM = t(
 );
 export const USERS = t("users", ["user_id"], { user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean" }, { open: true });
 
-export const PR_STAT = t("pr_stat", ["repo", "pr_number"], {
+const PR_STAT = t("pr_stat", ["repo", "pr_number"], {
   repo: "text", pr_number: "integer", url: "text", title: "text", labels: "text[]", author: "text", state: "text", draft: "boolean",
   created_at_src: "timestamptz", merged_at: "timestamptz", closed_at: "timestamptz", merged_by: "text", additions: "integer", deletions: "integer",
   changed_files: "integer", commit_count: "integer", first_commit_authored_at: "timestamptz", first_commit_committed_at: "timestamptz",
   head_sha: "text", base_ref: "text", merge_commit_sha: "text", source_updated_at: "timestamptz", author_type: "text", ai_tools: "text[]",
 });
-export const PR_REVIEW = t("pr_review", ["repo", "review_id"], { repo: "text", pr_number: "integer", review_id: "text", reviewer: "text", state: "text", submitted_at: "timestamptz", commit_sha: "text" });
-export const PR_EVENT = t("pr_event", ["repo", "event_id"], { repo: "text", pr_number: "integer", event_id: "text", kind: "text", actor: "text", subject: "text", at: "timestamptz" });
-export const CI_CHECK = t("ci_check", ["repo", "pr_number", "head_sha", "check_id"], {
+const PR_REVIEW = t("pr_review", ["repo", "review_id"], { repo: "text", pr_number: "integer", review_id: "text", reviewer: "text", state: "text", submitted_at: "timestamptz", commit_sha: "text" });
+const PR_EVENT = t("pr_event", ["repo", "event_id"], { repo: "text", pr_number: "integer", event_id: "text", kind: "text", actor: "text", subject: "text", at: "timestamptz" });
+const CI_CHECK = t("ci_check", ["repo", "pr_number", "head_sha", "check_id"], {
   repo: "text", head_sha: "text", check_id: "text", pr_number: "integer", kind: "text", name: "text", app: "text", status: "text", conclusion: "text", started_at: "timestamptz", completed_at: "timestamptz",
 });
 export const RELEASE = t("gh_release", ["repo", "release_id"], {
   repo: "text", release_id: "text", tag: "text", name: "text", draft: "boolean", prerelease: "boolean", target_sha: "text", created_at_src: "timestamptz", published_at: "timestamptz", url: "text",
 });
-export const DEPLOYMENT = t("deployment", ["repo", "deployment_id"], { repo: "text", deployment_id: "text", environment: "text", sha: "text", created_at_src: "timestamptz", state: "text", state_at: "timestamptz" });
+const DEPLOYMENT = t("deployment", ["repo", "deployment_id"], { repo: "text", deployment_id: "text", environment: "text", sha: "text", created_at_src: "timestamptz", state: "text", state_at: "timestamptz" });
 export const COMMIT = t("repo_commit", ["repo", "sha"], {
   repo: "text", sha: "text", author_login: "text", author_email: "text", authored_at: "timestamptz", committed_at: "timestamptz", pr_number: "integer", is_revert: "boolean", message_line: "text", ai_tools: "text[]",
   additions: "integer", deletions: "integer", changed_files: "integer",
 });
-export const PR_COMMENT = t("pr_comment", ["repo", "comment_id"], {
+const PR_COMMENT = t("pr_comment", ["repo", "comment_id"], {
   repo: "text", pr_number: "integer", comment_id: "text", kind: "text", review_id: "text", author: "text", author_type: "text", path: "text", in_reply_to: "text", thread_id: "text", created_at_src: "timestamptz",
 });
-export const PR_THREAD = t("pr_thread", ["repo", "thread_id"], { repo: "text", pr_number: "integer", thread_id: "text", is_resolved: "boolean", resolved_by: "text", is_outdated: "boolean", path: "text", comment_count: "integer" });
-export const PR_FILE = t("pr_file", ["repo", "pr_number", "path"], { repo: "text", pr_number: "integer", path: "text", additions: "integer", deletions: "integer", status: "text", previous_path: "text", head_sha: "text" });
-export const WF_RUN = t("wf_run", ["repo", "run_id"], {
+const PR_THREAD = t("pr_thread", ["repo", "thread_id"], { repo: "text", pr_number: "integer", thread_id: "text", is_resolved: "boolean", resolved_by: "text", is_outdated: "boolean", path: "text", comment_count: "integer" });
+const PR_FILE = t("pr_file", ["repo", "pr_number", "path"], { repo: "text", pr_number: "integer", path: "text", additions: "integer", deletions: "integer", status: "text", previous_path: "text", head_sha: "text" });
+const WF_RUN = t("wf_run", ["repo", "run_id"], {
   repo: "text", run_id: "text", workflow: "text", event: "text", head_sha: "text", head_branch: "text", pr_numbers: "integer[]", run_attempt: "integer", status: "text", conclusion: "text",
   created_at_src: "timestamptz", run_started_at: "timestamptz", updated_at_src: "timestamptz", jobs_attempt: "integer",
 });
-export const WF_JOB = t("wf_job", ["repo", "job_id"], {
+const WF_JOB = t("wf_job", ["repo", "job_id"], {
   repo: "text", job_id: "text", run_id: "text", run_attempt: "integer", name: "text", status: "text", conclusion: "text", created_at_src: "timestamptz", started_at: "timestamptz", completed_at: "timestamptz", runner_name: "text",
 });
-export const COVERAGE = t("coverage_repo", ["repo"], {
+const COVERAGE = t("coverage_repo", ["repo"], {
   repo: "text", default_branch: "text", pushed_at: "timestamptz", prs_from: "timestamptz", prs_done: "boolean", commits_through: "timestamptz", releases_through: "timestamptz", deployments_through: "timestamptz", baselined: "boolean",
   details_done: "boolean", runs_through: "timestamptz", prs_read: "text", commits_read: "text",
 });

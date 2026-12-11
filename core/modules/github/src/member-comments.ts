@@ -10,8 +10,8 @@ import { Refused, type GitHub } from "./client.ts";
 // A member is an owner, member or collaborator of the repository by GitHub's association, never one of `ignore`: their
 // comments neither ask, answer nor reopen.
 
-export type CommentsAsk = { since: string; author?: string | undefined; ignore?: string[] | undefined };
-export type OpenItem = { id: string; kind: "thread" | "comment"; author: string; path?: string; line?: number };
+type CommentsAsk = { since: string; author?: string | undefined; ignore?: string[] | undefined };
+type OpenItem = { id: string; kind: "thread" | "comment"; author: string; path?: string; line?: number };
 
 const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 /** Ship's notes (its status, a quiet reminder, closing words): signed like any AidenHQ text, but they answer nothing. */

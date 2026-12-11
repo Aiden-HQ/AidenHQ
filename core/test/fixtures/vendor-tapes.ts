@@ -7,9 +7,8 @@ import { openTape, withToolTape, type ToolRead } from "../../src/sources/index.t
 import type { Output } from "./compare-mappers.ts";
 import { sourceWorld } from "./source-world.ts";
 
-// A ported source run on its vendor's REAL answers, read through the legacy instance's connection
-// (scripts/record-legacy-tape.ts) and replayed from the private tape folder ($AIDENHQ_VENDOR_TAPES/<module>/). A run is the same
-// in both: connect, every scope's first passes, then one later live pass. What it wrote is summed up without its text (counts
+// A ported source run on its vendor's REAL answers, read through a live connection (scripts/record-source-tape.ts) and
+// replayed from the private tape folder ($AIDENHQ_VENDOR_TAPES/<module>/). A run is the same in both: connect, every scope's first passes, then one later live pass. What it wrote is summed up without its text (counts
 // and digests of the keys and event ids), so a replay is checked against the recording without the repo holding real data.
 
 const TAPES = process.env.AIDENHQ_VENDOR_TAPES;

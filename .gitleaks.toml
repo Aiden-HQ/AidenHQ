@@ -27,7 +27,7 @@ regexes = [
 ]
 
 [[allowlists]]
-description = "Public OpenPGP key fingerprints we pin (vendor apt keys in ops/vm/pins.json, GitHub's gh keyring); the generic rule reads 40 hex digits beside \"key\" as a secret"
+description = "Public OpenPGP key fingerprints we pin (vendor apt keys in core/src/updater/host-pins.json, GitHub's gh keyring); the generic rule reads 40 hex digits beside \"key\" as a secret"
 regexes = [
   '''^9DC858229FC7DD38854AE2D88D81803C0EBFCD88$''',
   '''^6F71F525282841EEDAF851B42F59B5F99B1BE0B4$''',
@@ -38,7 +38,7 @@ regexes = [
 ]
 
 [[allowlists]]
-# Polygon Labs' Google Desktop (installed-app) OAuth client secret in modules/marketplace.json `organisations`. Not a
+# Polygon Labs' Google Desktop (installed-app) OAuth client secret in core/modules/organisations.json. Not a
 # real secret: Google documents a Desktop client's secret as not confidential
 # (https://developers.google.com/identity/protocols/oauth2/native-app); the client is Internal to Polygon Labs'
 # Workspace (only polygon.technology accounts can sign in) and redirects only to loopback. The owner approved publishing

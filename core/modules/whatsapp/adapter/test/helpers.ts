@@ -12,7 +12,7 @@ import { openStore, type Store } from "../src/store.js";
 import { openWa, type WaCall, type WaClient, type WaEvent } from "../src/wa.js";
 
 export const ME: Me = { jid: "111@s.whatsapp.net", lid: "222@lid", phone: "111", push_name: "Owner" };
-export const NOW_MS = 1_800_000_000_000;
+const NOW_MS = 1_800_000_000_000;
 export const NOW_S = NOW_MS / 1000;
 export const log = { info() {}, warn() {}, error() {} };
 export const tmp = (name: string) => join(mkdtempSync(join(tmpdir(), "wa-adapter-")), name);

@@ -1,8 +1,0 @@
-{
-  "name": "aidenhq-twin",
-  "private": true,
-  "type": "module",
-  "license": "MIT",
-  "scripts": { "test": "aidenhq-module-test ." },
-  "devDependencies": { "@aidenhq/sdk": "file:./aidenhq-sdk.tgz" }
-}

@@ -54,7 +54,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   exposure: {
     title: "Board access",
-    doc: "How the board is reached, and so what the host firewall opens on the public interface (ops/vm/public-fw.sh): public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); cloudflare = a Cloudflare tunnel on the owner's domain (tcp 22), local = loopback through an SSH tunnel (tcp 22 only); gateway = a hosted instance behind its platform's ingress (the gate is its one target; docs/design/hosted.md). Unset = tailscale; ops/setup.sh writes it. A change reaches the firewall when ops/vm/setup.sh runs again (root).",
+    doc: "How the board is reached, and so what the host firewall opens on the public interface: public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); cloudflare = a Cloudflare tunnel on the owner's domain (tcp 22), local = loopback through an SSH tunnel (tcp 22 only); gateway = a hosted instance behind its platform's ingress (the gate is its one target). Unset = tailscale. The updater applies a change to the firewall.",
     values: ["public", "tailscale", "cloudflare", "local", "gateway"],
     writers: ["owner"],
     apply: "host",
@@ -191,7 +191,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   auto_update: {
     title: "Install updates automatically",
-    doc: "Release installs only (instance.yaml release: from the official distro repo): on, a newer release is verified and installed at night (02:00-05:00, settings.timezone), and rolled back if its health check fails; off, the owner is only told and installs it with Update now (Settings > Instance). An instance that pins product by hand never updates itself. docs/design/release-updates.md.",
+    doc: "Release installs only (instance.yaml release: from the official distro repo): on, a newer release is verified and installed at night (02:00-05:00, settings.timezone), and rolled back if its health check fails; off, the owner is only told and installs it with Update now (Settings > Instance). An instance that pins product by hand never updates itself.",
     default: "on",
     values: ["on", "off"],
     // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).

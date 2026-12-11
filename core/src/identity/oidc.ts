@@ -10,7 +10,7 @@ const COOKIE = "__Host-aidenhq-oidc";
 const TTL_S = 600;
 
 export type OidcSettings = { issuer: string; clientId: string; ownerSubject: string; redirectUri: string; requireMfa: boolean };
-export type OidcRefusal = Refusal & { status: 400 | 403 | 502 | 503 };
+type OidcRefusal = Refusal & { status: 400 | 403 | 502 | 503 };
 type OidcDeps = {
   // This instance's own origin: what a returning `state` must name.
   origin(): string;

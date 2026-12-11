@@ -58,10 +58,10 @@ const SAFE_WORD = /^[A-Za-z0-9_@%+=:,.~\/\[\]{}-]+$/;
 /** One word for the host's shell: a word with a shell-special character (`~`, `[`, `{`) is single-quoted (no quotes can reach here, so no escaping). */
 const quote = (a: string) => (/^[A-Za-z0-9_@%+=:,.\/-]+$/.test(a) ? a : `'${a}'`);
 
-export const commandWordOk = (a: string) => SAFE_WORD.test(a);
+const commandWordOk = (a: string) => SAFE_WORD.test(a);
 
 /** The words as the host's shell receives them: ssh joins them with single spaces, so `quoteWords(argv).join(" ")` is what the host parses (test/live-apt.test.ts runs that line). */
-export const quoteWords = (argv: string[]) => argv.map(quote);
+const quoteWords = (argv: string[]) => argv.map(quote);
 
 const HOST_KEY_CHANGED = /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/i;
 

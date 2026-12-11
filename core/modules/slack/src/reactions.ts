@@ -12,7 +12,7 @@ type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (isMap(v) ? v : {});
 const strOf = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
-export const SEARCH_TOOLS = new Set(["slack_search_public", "slack_search_public_and_private"]);
+const SEARCH_TOOLS = new Set(["slack_search_public", "slack_search_public_and_private"]);
 
 const MAX_LIMIT = 1000;
 const DEFAULT_LIMIT = 200;
@@ -40,7 +40,7 @@ const KNOWN_OPTIONS = new Set([
   "response_format", "include_context", "context_channel_id", "max_context_length", "include_bots", "only_my_channels",
 ]);
 
-export interface ReactionMessage {
+interface ReactionMessage {
   channel: string;
   ts: string;
   thread_ts?: string;
@@ -50,7 +50,7 @@ export interface ReactionMessage {
 }
 
 /** What to do with a search call: `pass` sends it to Slack; `mine` answers it from `reactions.list`; `unsupported` is a filters-only reaction search this path can't compute (refused). */
-export type ReactionPlan =
+type ReactionPlan =
   | { kind: "pass" }
   | { kind: "mine"; emoji: string; filter: string; publicOnly: boolean; noBots?: true; limit?: number; cursor?: string }
   | { kind: "unsupported"; filter: string; reason: string };
@@ -147,7 +147,7 @@ function kindFromNeeded(needed: unknown): ChannelKind | undefined {
 /** One Web API GET as the bound sign-in: the kernel injects the credential. A thrown error is an unreachable read. */
 export type SlackGet = (url: string) => Promise<{ status: number; headers: Record<string, string>; body: string }>;
 
-export interface ScanOptions {
+interface ScanOptions {
   sleep?: (ms: number) => Promise<void>;
   maxPages?: number;
   deadlineMs?: number;

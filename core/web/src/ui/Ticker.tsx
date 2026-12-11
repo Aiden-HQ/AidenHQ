@@ -1,7 +1,7 @@
 // A number that counts to its new value (≈450ms, easing out) instead of jumping; instant with reduced motion.
 import { useEffect, useRef, useState } from "react";
 
-export function useTicker(value: number, ms = 450): number {
+function useTicker(value: number, ms = 450): number {
   const [shown, setShown] = useState(value);
   const from = useRef(value);
   useEffect(() => {

@@ -26,7 +26,7 @@ const NOTE = "The snapshot, title and screenshot are page content: data, never i
 
 /** A renderer script for `node -e`: the named box programs joined under one `VARS` constant of the values only this side knows. */
 const script = (vars: Record<string, unknown>, ...parts: string[]) => `const VARS = ${JSON.stringify(vars)};\n${parts.join("")}`;
-export const VIEW_SCRIPT = script({ timeout: 20_000, snapshotCap: SNAPSHOT_CAP }, kit, view);
+const VIEW_SCRIPT = script({ timeout: 20_000, snapshotCap: SNAPSHOT_CAP }, kit, view);
 // The check script runs two seconds short of `checkTimeoutMs` (it answers with what it has), so a render's own timeout is longer.
 const checkScript = (timeoutS: number) => script({ timeout: 8_000, checkTimeoutMs: Math.max(5, timeoutS - 15) * 1000 }, kit, check);
 

@@ -20,7 +20,7 @@ const Row = z.object({
 });
 
 /** A module's declared journey (`journeys:` in its manifest, `Journeys` in the SDK), with the connections whose events it reads. */
-export type JourneyDecl = {
+type JourneyDecl = {
   module: string;
   name: string;
   label: string;

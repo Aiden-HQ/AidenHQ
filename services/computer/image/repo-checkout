@@ -1,8 +1,0 @@
-#!/bin/sh
-# repo-checkout <org/name> [full commit sha]: snapshot into /workspace/repos/<name> via the gateway (POST /repo); no git credentials enter the box.
-set -e
-[ $# -eq 1 ] || [ $# -eq 2 ] || { echo "usage: repo-checkout <org/name> [full 40-character commit sha]" >&2; exit 2; }
-[ -n "${AIDENHQ_RUN_TOKEN:-}" ] || { echo "repo-checkout: no job token (AIDENHQ_RUN_TOKEN)" >&2; exit 1; }
-curl -sS --fail-with-body --max-time 180 -X POST -H "X-Agent-Key: $AIDENHQ_RUN_TOKEN" -H "content-type: application/json" \
-  --data "$(jq -nc --arg r "$1" --arg s "${2:-}" '{repo: $r, sha: $s}')" "${AIDENHQ_GATEWAY_URL:-http://10.231.2.1:8200}/repo"
-echo

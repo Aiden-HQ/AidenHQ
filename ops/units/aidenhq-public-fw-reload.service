@@ -1,8 +1,0 @@
-[Unit]
-Description=AidenHQ: render the public firewall again after the module door changed (started by aidenhq-public-fw.path)
-
-[Service]
-# aidenhq-public-fw.service is RemainAfterExit, so starting it again would do nothing: run the same script directly.
-Type=oneshot
-EnvironmentFile=/etc/default/aidenhq-public-fw
-ExecStart=/usr/local/sbin/aidenhq-public-fw

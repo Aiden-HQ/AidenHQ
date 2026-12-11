@@ -9,7 +9,7 @@ import { Refused, type GitHub } from "./client.ts";
 // Nothing is lost: that tip stays at refs/pull/<n>/head ("Restore branch"). Each deletion is a `branch_delete` bound to the
 // tip, which checks rules 2 and 3 again right before it is sent.
 
-export type SweepView = {
+type SweepView = {
   deleteOnMerge: boolean;
   defaultBranch: string;
   branches: { name: string; tip: string; closed: { number: number; head: string; fork: boolean }[] }[];

@@ -8,34 +8,28 @@ look like recent changes.
 
 ## Writers
 
-Each source has exactly one writer, contributed by its module through the `warehouse.sources` point
-(`modules/warehouse/schemas/sources.json`; compiled to `config/points/warehouse.json`, one module per schema): its `schema`, the
-module's own service that writes it (`writer`) and the views agents read. Any module's source plugs in the same way. Compile
-gives the writer service, and only it, its login (role `<schema>`, the generated secret `warehouse_<schema>_password` as
-`WAREHOUSE_PASSWORD_FILE`) and the warehouse's `sources` network. A writer owns its schema, creates its tables and views at
-start and grants SELECT on its views to `agents_open`. apps-mcp sets up the roles, schemas and shared `src_meta` tables
-(`modules/apps-platform/apps-mcp/sql/sources.sql`, run by its `src/warehouse-sources.ts`) on the
-warehouse's first start, after a recreate and whenever the list changes; a source that leaves the list keeps its role and
-data. A fresh install sees an empty warehouse until each source module is connected.
+Each source has exactly one writer, contributed by its module: the module declares its `sources:` (tables and views, validated
+before any SQL), and the kernel's source runner (`core/src/sources`, ADR 0017) owns the cursors, repair, history and store. A
+module holds no database credentials. Each `src_<x>` schema is owned by its own login, which runs all of the module's DDL and view
+SQL, and the views are read by `agents_open` (and by app logins granted per source). A source that leaves the list keeps its
+role and data. A fresh install sees an empty warehouse until each source module is connected.
 
-Apps read a source only by declaring it (registry `sources: [github]`, needs `database: warehouse`): apps-mcp keeps a NOLOGIN
-read role `read_<schema>` per readable source holding USAGE on the schema and SELECT on exactly the relations `agents_open`
-can read, and makes each declaring app's (and preview's) login a member of it, reconciled every loop tick
-(`src/app-sources.ts`, `sql/app-sources.sql`). Compile refuses a name that isn't a readable source.
+Apps read a source only by declaring it (registry `sources: [github]`, needs `database: warehouse`): a NOLOGIN read role
+`read_<schema>` per readable source holds USAGE on the schema and SELECT on exactly the relations `agents_open` can read, and
+each declaring app's (and preview's) login is made a member of it. A name that isn't a readable source is refused.
 
-| Schema | Writer | Covers |
+| Schema | Module | Covers |
 |---|---|---|
-| `src_slack` | slack-live | Every Slack workspace the owner connected, each row keyed by its workspace (`team_id`). Live messages come over Socket Mode (or the signed HTTP route) for the bot's workspace, once the owner has signed in to that workspace (a bot token alone stores nothing; the bot's own `auth.test` gives its team, and the owner's sign-in gives its domain), before any filtering: bot posts, thread replies, edits (a new revision; the old text goes to the change log), deletes (tombstones that keep no copy of the text). The poll is a backstop and the only feed of a workspace without the bot, read with the owner's sign-in: the 50 most recently active conversations hourly, the rest daily, and a weekly re-read of the last week tombstones what Slack no longer returns. Intervals widen as the list grows, so steady passes stay within 600 an hour against Slack's Tier 3 limit. A rate limit pauses the whole account, not just the conversation that met it, for the Retry-After Slack sent, or a fixed 30 s when it sent none. Permalinks open in the message's workspace (`https://<domain>.slack.com/archives/...`). Disconnecting a workspace deletes its rows. |
-| `src_telegram` | telegram-live | Every chat of the owner's own Telegram account (TDLib, signed in by QR): messages with their reply and forward context, edits (a new revision; the old text goes to the change log), deletes (tombstones that keep no copy of the text), chats and users. Reading never marks a chat read. A first sync of the last 30 days, newest chats first, then every update live. |
-| `src_whatsapp` | whatsapp-live | Every DM and group of the owner's own WhatsApp account (a whatsmeow linked device, signed in by QR or phone code): messages with their reply context, edits (a new revision; the old text goes to the change log), revokes (tombstones that keep no copy of the text), reactions, chats and people. Not status updates, channels or the Aiden chat. Reading never marks a chat read and presence is never sent. The history WhatsApp sends at link time (the last 30 days), then every event live; a message is acknowledged to WhatsApp only after it is stored. |
-| `src_github` | github-mcp | Issues and PRs in the configured orgs (every `repo` is written `owner/name` in lowercase), and every Projects v2 board found in them (items and field values), using the owner's GitHub sign-in (background calls keep a 20% rate-limit reserve). Every 15 minutes. Also velocity data for the repos of `github_warehouse_coverage` (default: every repo of those orgs): `pr_stats` (size, first commit, merge), `pr_reviews`, `pr_timeline`, `pr_comments` (no text), `pr_threads`, `pr_files`, `checks`, `workflow_runs`, `workflow_jobs`, `releases`, `deployments`, `commits` (default branch) and `velocity_coverage`, 365 days as baseline rows (workflow runs 21 weeks) then live, in the same pass; columns and timestamp sources in [modules/github/README.md](../../modules/github/README.md#velocity-data-in-the-warehouse). |
-| `src_jira` | jira-mcp | Issues, sprints and boards for the configured site, and Confluence pages (metadata and a search excerpt). Runs inside jira-mcp so there is one OAuth token pair and one refresh. |
-| `src_hubspot` | hubspot-mcp | Contacts, companies, deals and activities. Runs inside hubspot-mcp, sharing its OAuth token pair. |
-| `src_docs` | google (module) | Drive file metadata, one row per connected account and file (a file two accounts see is two rows; `listed_at` says when a listing last showed it): 30-day window, then every change. A recovery walk lists the user corpus, what was shared with the account (by share time) and each member shared drive; a listing Drive calls incomplete is read again and infers nothing, and after a complete one the files it did not return are asked of Drive (gone becomes a tombstone). Events are `drive_file` under the global key `drive/<file>/<revision>`. A separate pass stores a short summary of Docs and Slides. |
-| `src_meetings` | ops-mcp | Every published meeting note, read from ops-mcp's own records (full note, capped, with a tombstone if it disappears). |
-| `src_security` | security scanner | Findings in what the instance runs, by target. A finding reviewed as not affected is excluded from the `findings` view. |
-| `src_tasks` | warehouse search service | The task search index ([task-search.md](task-search.md)); not readable by `agents_open`. |
-| `src_meta` | apps-mcp (and its `sql/sources.sql`) | Shared tables, below. |
+| `src_slack` | slack | Every Slack workspace the owner connected, each row keyed by its workspace (`team_id`). Live messages come over Socket Mode (or the signed HTTP route) for the bot's workspace, once the owner has signed in to that workspace (a bot token alone stores nothing; the bot's own `auth.test` gives its team, and the owner's sign-in gives its domain), before any filtering: bot posts, thread replies, edits (a new revision; the old text goes to the change log), deletes (tombstones that keep no copy of the text). The poll is a backstop and the only feed of a workspace without the bot, read with the owner's sign-in: the 50 most recently active conversations hourly, the rest daily, and a weekly re-read of the last week tombstones what Slack no longer returns. Intervals widen as the list grows, so steady passes stay within 600 an hour against Slack's Tier 3 limit. A rate limit pauses the whole account, not just the conversation that met it, for the Retry-After Slack sent, or a fixed 30 s when it sent none. Permalinks open in the message's workspace (`https://<domain>.slack.com/archives/...`). Disconnecting a workspace deletes its rows. |
+| `src_telegram` | telegram | Every chat of the owner's own Telegram account (TDLib, signed in by QR): messages with their reply and forward context, edits (a new revision; the old text goes to the change log), deletes (tombstones that keep no copy of the text), chats and users. Reading never marks a chat read. A first sync of the last 30 days, newest chats first, then every update live. |
+| `src_whatsapp` | whatsapp | Every DM and group of the owner's own WhatsApp account (a whatsmeow linked device, signed in by QR or phone code): messages with their reply context, edits (a new revision; the old text goes to the change log), revokes (tombstones that keep no copy of the text), reactions, chats and people. Not status updates, channels or the Aiden chat. Reading never marks a chat read and presence is never sent. The history WhatsApp sends at link time (the last 30 days), then every event live; a message is acknowledged to WhatsApp only after it is stored. |
+| `src_github` | github | Issues and PRs in the configured orgs (every `repo` is written `owner/name` in lowercase), and every Projects v2 board found in them (items and field values), using the owner's GitHub sign-in (background calls keep a 20% rate-limit reserve). Every 15 minutes. Also velocity data for the repos of `github_warehouse_coverage` (default: every repo of those orgs): `pr_stats` (size, first commit, merge), `pr_reviews`, `pr_timeline`, `pr_comments` (no text), `pr_threads`, `pr_files`, `checks`, `workflow_runs`, `workflow_jobs`, `releases`, `deployments`, `commits` (default branch) and `velocity_coverage`, 365 days as baseline rows (workflow runs 21 weeks) then live, in the same pass. |
+| `src_jira` | jira | Issues, sprints and boards for the configured site, and Confluence pages (metadata and a search excerpt). |
+| `src_hubspot` | hubspot | Contacts, companies, deals and activities. |
+| `src_docs` | google | Drive file metadata, one row per connected account and file (a file two accounts see is two rows; `listed_at` says when a listing last showed it): 30-day window, then every change. A recovery walk lists the user corpus, what was shared with the account (by share time) and each member shared drive; a listing Drive calls incomplete is read again and infers nothing, and after a complete one the files it did not return are asked of Drive (gone becomes a tombstone). Events are `drive_file` under the global key `drive/<file>/<revision>`. A separate pass stores a short summary of Docs and Slides. |
+| `src_meetings` | meetings | Every published meeting note (full note, capped, with a tombstone if it disappears). |
+| `src_security` | security | Findings in what the instance runs, by target. A finding reviewed as not affected is excluded from the `findings` view. |
+| `src_meta` | kernel | Shared tables, below. |
 
 Slack is stored in full, including DMs and private channels, and is readable by every agent with warehouse read.
 `channel_type` is a column so a gate could be added later; there is none today.
@@ -80,8 +74,7 @@ behind or has a gap.
   the same namespace announce an item once.
 
 - **Bulk intent.** A scope a feature requires runs while bulk ingest is off; an optional one (org, velocity, a whole
-  repository) runs only with bulk ingest on. A connection cut over from legacy whose source schemas held rows ends bulk-on;
-  a new connection starts bulk-off.
+  repository) runs only with bulk ingest on. A new connection starts bulk-off.
 - **Empty.** A source reads Empty when a recent finished pass reported warehouse rows and the source's data tables now hold
   none, so a view serving nothing is a contradiction rather than "nothing yet". Empty is shown on the source's running
   scopes; Resync is offered only on a running scope that walks history, since a feed with no history would report success
@@ -94,87 +87,23 @@ behind or has a gap.
   recovery walk reads it back announcing; on an empty scope it re-baselines (silently) from the scope's own live cursor and
   the source's history walk, keeping the cursor's position and module state so items that arrived since the last poll still
   reach their subscribers. An agent replays a scope "from T" with `core.source_replay` (an unreviewed write: a re-read).
-- **Cutover.** The pre-copy applies every loaded module's source schemas first, then refuses (rather than skips) a served
-  source's legacy table that holds rows with no new-core target, so a declaration that fails stops the copy instead of
-  leaving rows behind.
 
-## Conventions in kernel/sdk/src/source-store.ts
-
-All writers share one `SourceStore` (a byte-identical copy lives in each connection; edit the shared one and run
-`node scripts/sync-shared.ts`).
+## Conventions
 
 - **Typed upserts** keep `first_seen_at` and write the common columns `baseline`, `ingested_at` and `seq`.
 - **`seq`** comes from one sequence, `src_meta.seq`, and is bumped whenever a row is written with a difference. "New since my
   cursor" is therefore `seq > cursor` on any view.
-- **Change log.** Differences in a table's tracked fields are written to `<schema>.change` with `observed_at`. Source times
+- **Change log.** Differences in a table's tracked fields are written to `<schema>.change`. Source times
   (`source_updated_at`) are kept separate and never invented.
 - **Baseline.** The first sync of a source, channel, org or board writes rows with `baseline = true` and no change-log entries.
   Consumers skip baseline rows unless they ask for them, so backfill never looks like news.
   History is never posted to the event log: it lives only as baseline rows.
-- **Late items.** Vendor lists and search indexes show items late, so a writer's durable checkpoint (what the next pass
-  resumes from, including after a scan is interrupted) never sits at the newest item seen: it re-reads a 2-hour overlap
-  behind it (unchanged rows are a no-op upsert), or follows the vendor's change feed (Drive's Changes API, Gmail history).
-  A position that pages through one large scan is not that checkpoint: it may move forward with id dedupe, but the
-  position a later pass resumes from still keeps the overlap.
-- **Text caps.** Long text is cut to about 4 KB with a `*_truncated` flag and a URL for the rest.
-- **Authorization backoff.** A scope whose pass the vendor refuses for authorization only (a sign-in that expired or was
-  revoked, an org's SAML SSO, an OAuth app the org restricts, a GitHub App not installed) cannot recover by polling: after
-  three such refusals in a row with no successful pass between, the scope stops running at its normal cadence and
-  shows one `needs_authorization` state carrying the provider's own words and the connect/authorize page (the provider's
-  page when it names one, else the board's Connect dialog for the connection). It then retries on a backoff, `30 minutes`
-  doubling per refusal to a day. A transient or non-auth failure (a timeout, a 5xx, a 429) neither starts nor deepens it;
-  one successful pass, a reconnect or an explicit reset returns the scope to its normal cadence at once. The github source
-  reports the refusal as a typed need from its fetch (the kernel fills in the connect link); every other source keeps the
-  failed-pass behaviour until it reports the same.
-- **An absent warehouse.** `SourceStore` treats a connection-level failure (the name does not resolve, or the port refuses) as
-  the warehouse not being deployed yet, not a failed pass: the first one warns once and the store backs off for a minute, so a
-  feed's polls neither attempt a connection nor log a failure until then; one probe after each minute retries, so the writer
-  recovers on its own when the warehouse comes up. A pass still rejects (`run` keeps throwing, so a caller does not read a
-  resolved pass as "the row landed"), and `gap` resolves whether its marker landed, so a feed keeps its local gap open until a
-  poll writes the recovery row. A statement-level error (any other code) is never backed off. `WAREHOUSE_HOST`/`WAREHOUSE_PORT`
-  still choose the address.
-- **Ingest runs.** Each pass writes a `src_meta.ingest_run` row (source, scope, rows written, error, for a repo target the
-  commit scanned, and `status` for a non-error marker such as a retired security target). apps-mcp reports each source's
-  last good pass and whether the latest failed; the Fleet Steward's detector raises a stale or failing source, and a failing
-  pass is only an outage 30 minutes after the last good one (slack's is an hour). The board's Connections stale dot uses the
-  same allowance, so the two views agree on when a source is stale.
-  The configured scope list is authoritative: a source that stops syncing a scope (an org dropped from its config) writes
-  `status = 'retired'` for it, and `/internal/sources` leaves a scope out of both its failing and short lists while its newest
-  pass is retired, so its detector key recovers within one tick instead of after the 8-day window.
-  A gap marker (`status = 'gap'`, the missed stretch in `detail`) is not a pass: it has no error, so `/internal/sources` never
-  counts it as a scope's good pass or as its latest failure, the scope's next normal pass row is its recovery, and a name
-  whose only rows are gap markers (a feed with no warehouse source of its own) is not reported at all. A scope left behind by a
-  rename (no retired marker ever written) drops out too: a failing scope needs a run of failed passes, at least two since its
-  last good pass, so one failure with nothing after it is not "every pass has failed".
-  A pass writes its row when it starts, `status = 'running'` with no error: while it runs it is not a pass, so `/internal/sources`
-  and the app-maintainer heartbeat leave it out of a scope's good pass and latest result, and a stuck source still reads stale
-  while its pass runs. Its finish updates that same row, so a finished pass is never left reading as running. Neither leaves a
-  gap row in `last_ok` either.
-  A warehouse whose provisioner has not added the pass counters (`finished`, `total`, `fetched`) or a cut pass's `detail` yet
-  answers the short-scope read with no short scopes rather than an error, so `/internal/sources` keeps serving the failing list
-  through that migration window.
-  The security source is read from its CVE `pass` scope: a target's own row is that target's finding, not a failed pass, and a
-  newer success in another scope of the source (the Zero Wire feed) never reads over a failed pass.
-  `SourceStore.run` ends a pass that runs past its deadline (100 minutes by default; `deadlineMs` for a writer whose longest pass
-  is longer) as a failed pass naming the source, scope and elapsed time, so the writer's timer re-arms instead of stopping on a
-  wedged outbound call. Work the timed-out pass still has running is fenced: its later warehouse queries and connections are
-  refused, so it cannot write a stale result over the retry that replaced it, and a connection it still held is destroyed at the
-  deadline (rolled back and removed, not returned to the pool), so the retry cannot inherit its open transaction and a statement
-  that never settles cannot keep the connection checked out. The start and finish rows are
-  bounded client-side too, and a connection that does not answer one is destroyed rather than returned to the pool, so one wedged
-  connection cannot hold a slot through the whole pass; a finish row that times out on a pass that succeeded is logged rather than
-  failing that pass.
-  A writer records on every pass the counters it measured (`SourceStore.run`'s `pass.total`/`pass.fetched`; HubSpot first)
-  and whether the pass ran from the scope's start to its end (`pass.finished`); a pass that stopped early (budget, a resume
-  inside a bulk edit) still records its counters with `finished` false. A cut pass also records why in the row's `detail`
-  (`pass.detail`, the first cut path's own words: the rate reserve, a refused batch, an unrecorded page failure, its time
-  budget), so the cause is readable without the writer's logs; a finished pass carries none. The Fleet Steward flags a scope
-  whose last two finished passes both fetched fewer, and its key's reason names the scope's current state: the latest pass's
-  time and cut reason (fenced, as any ingest text is) and when its last finished pass ran.
+- **Ingest runs.** Each pass writes a `src_meta.ingest_run` row (source, scope, rows written, error, `status`), which the
+  Board's Connections page reads for a source's last good pass.
 
 ## Reading
 
-apps-mcp (`core/modules/apps-platform/src/warehouse.ts`) gives agents four tools:
+The apps-platform module (`core/modules/apps-platform/src/warehouse.ts`) gives agents four tools:
 
 - `warehouse_query`: one read-only SELECT as the `readonly` login (15 s limit, 200 rows, 200,000-byte result cap). Grants are
   the real control. Rows are untrusted data.
@@ -209,14 +138,14 @@ apps-mcp (`core/modules/apps-platform/src/warehouse.ts`) gives agents four tools
 
 The views `source_new` serves are the `VIEWS` table built from the contributed sources. Cursors live in `src_meta.cursor`, keyed
 by the agent's identity (the kernel's assertion, never a tool argument), the view and the filter (`filter_key`: empty when
-unfiltered, else a hash of the scopes and `q`, carried in the cursor token as `<seq>.<key>`), and only apps-mcp writes them.
+unfiltered, else a hash of the scopes and `q`, carried in the cursor token as `<seq>.<key>`), and only the apps-platform module writes them.
 Acking a filtered read therefore never moves another read's cursor past rows it didn't return; a filtered read starts after the
 later of its own cursor and the unfiltered one. A channel, repo or project with no row in any view of that source is refused,
 with the nearest real values, so a guessed scope can't read nothing silently.
 
 ## People
 
-`src_meta.person` and `src_meta.person_identity` link a human's ids across sources. apps-mcp (`people.ts`) proposes a link only
+`src_meta.person` and `src_meta.person_identity` link a human's ids across sources. The apps-platform module (`core/modules/apps-platform/src/people.ts`) proposes a link only
 on an exact (case-insensitive) email match across the sources' `users` tables, never on names. Bots and noreply addresses are
 skipped, and a proposal is never overwritten. Confirming or rejecting a link is a decision, not something an agent infers (a
 tool for the librarian role); the view `src_meta.people_identities` shows status and evidence.

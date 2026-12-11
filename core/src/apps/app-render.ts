@@ -17,7 +17,7 @@ export function plainPath(path: string): string {
 // documentation and benchmark ranges. IPv6: only global unicast that isn't documentation or a v4 translation.
 const V4_BLOCKED: [string, number][] = [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24], ["203.0.113.0", 24], ["224.0.0.0", 3]];
 const v4 = (ip: string) => ip.split(".").reduce((n, o) => n * 256 + Number(o), 0);
-export function isPublicIp(ip: string): boolean {
+function isPublicIp(ip: string): boolean {
   const kind = isIP(ip);
   if (kind === 4) return !V4_BLOCKED.some(([net, bits]) => Math.floor(v4(ip) / 2 ** (32 - bits)) === Math.floor(v4(net) / 2 ** (32 - bits)));
   if (kind !== 6) return false;

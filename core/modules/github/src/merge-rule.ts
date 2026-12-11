@@ -277,7 +277,7 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
 }
 
 /** A PR head's checks by name as the merge rule judges them (each name's newest run that judged the head), as pr_state shows them; `required: false` marks an informational one (the base branch does not require it), which no merge waits on. `key` names the entry across a check run and a status context of the same name, so a page cursor resumes after exactly the entry it names. The aggregate gate with no run that judged the head (its newest was skipped or cancelled, no run replacing it) is shown pending: `decide` waits on it, so a reader that only looks at `checks` (Ship's CI facts) must see a check still to finish, never a green head. */
-export type NamedCheck = { key: string; name: string; status: string | null; required?: false };
+type NamedCheck = { key: string; name: string; status: string | null; required?: false };
 export function checksOf(pr: Pr): NamedCheck[] {
   const all = contextChecks(rollupOf(pr)).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"));
   const gates = new Set(gating(all));

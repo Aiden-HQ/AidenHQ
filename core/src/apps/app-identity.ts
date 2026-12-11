@@ -6,13 +6,13 @@ import { AppRequestRefused, type AppPort } from "../../launcher/protocol.ts";
 // route waits on it, and app_check reads it.
 
 /** One request of the gate. `label`: what findings call the request when its path must not be quoted (a health url's path can carry a token). */
-export type IdentityProbe = { method: "GET" | "HEAD"; path: string; forged: boolean; label?: string };
+type IdentityProbe = { method: "GET" | "HEAD"; path: string; forged: boolean; label?: string };
 type IdentityFinding = { hard: boolean; what: string; verdict?: "open" | "errored" | "unconfirmed" };
 /** `open`: it served a request without a valid identity, so its image is never routed again. */
 type IdentityResult = { ok: boolean; path: string; findings: IdentityFinding[]; open: boolean };
 
 /** The gate's finding, word for word in app_check's result. */
-export const NO_SIGN_IN = "the app answers without the platform's sign-in: keep the starter's identity check (aidenhq-identity protect) in server.mjs";
+const NO_SIGN_IN = "the app answers without the platform's sign-in: keep the starter's identity check (aidenhq-identity protect) in server.mjs";
 // What the identity middleware answers when it refuses. 503 is absent: it answers that when it can't read its keys, which proves
 // nothing about whether the app checks identity at all.
 const REFUSED = new Set([401, 403]);

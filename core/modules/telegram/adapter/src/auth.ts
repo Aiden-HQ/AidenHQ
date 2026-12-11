@@ -8,7 +8,7 @@ import { TdError, type Me, type TdClient, type TdUpdate } from "./td.js";
 import type * as Td from "./tdlib-types.js";
 
 export type Log = { info(f: object, msg?: string): void; warn(f: object, msg?: string): void; error(f: object, msg?: string): void };
-export type AuthStatus = { state: "missing" | "ok" | "expired"; configured: boolean; since: string; detail?: string; login?: string };
+type AuthStatus = { state: "missing" | "ok" | "expired"; configured: boolean; since: string; detail?: string; login?: string };
 type DeviceView = {
   state: "idle" | "reconnecting" | "pending" | "secret" | "ok" | "expired" | "denied" | "cancelled" | "failed";
   detail?: string; qr?: string; secret?: { label: string; hint?: string };

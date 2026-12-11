@@ -129,7 +129,7 @@ export function prefetchView(view: string) {
 }
 
 /** The page this device opens on is Tasks (or a task over it): the only one that needs the board's inventory at once. */
-export function landsOnBoard(): boolean {
+function landsOnBoard(): boolean {
   const h = hashPath();
   return h === "tasks" || h.startsWith("tasks?") || h.startsWith("t/");
 }

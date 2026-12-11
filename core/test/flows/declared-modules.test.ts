@@ -219,28 +219,20 @@ test("a routine body never reads another module's setting", async () => {
 }, 60_000);
 
 test("board points accept their contributors", async () => {
-  // Every board.reach entry the legacy modules contribute today, and a task line as grading declares it, as one module's contributions.
-  const legacy = join(import.meta.dir, "../../../modules");
-  const contributes: Record<string, (Obj & { id: string })[]> = {};
-  for (const m of readdirSync(legacy)) {
-    const file = join(legacy, m, "module.yaml");
-    if (!existsSync(file)) continue;
-    const parsed: unknown = Bun.YAML.parse(readFileSync(file, "utf8"));
-    const c = isObj(parsed) && isObj(parsed.contributes) ? parsed.contributes : {};
-    for (const point of ["reach"]) {
-      const list = c[`board.${point}`];
-      (Array.isArray(list) ? list : []).forEach((e, i) => {
-        if (isObj(e)) (contributes[`board.${point}`] ??= []).push({ ...e, id: typeof e.id === "string" ? e.id : `${m.replace(/-/g, "_")}_${i}` });
-      });
-    }
-  }
+  // The board.reach kinds modules contribute (an address setting, an own app with its secret map), and a task line as grading declares it.
+  const contributes: Record<string, (Obj & { id: string })[]> = {
+    "board.reach": [
+      { id: "google_address", label: "Email", kind: "address", setting: "google_agent_addresses" },
+      { id: "slack_app", label: "Own Slack app", kind: "app", setting: "slack_agent_apps", secret_map: "slack_agent_apps" },
+    ],
+  };
   contributes["board.task_lines"] = [{ id: "grade", label: "Check", connection: "grading", tool: "grading_line" }];
   expect(Object.values(contributes).flat().length).toBeGreaterThan(0);
   const board = h.host.registry.modules.get("board");
   if (!board) throw new Error("board did not load");
   const dir = mkdtempSync(join(tmpdir(), "ahq-contrib-"));
-  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: contrib\ntitle: Contributor\ndescription: Every board contribution the legacy modules make.\n");
-  const result = await h.host.publish({ ...board, name: "contrib", dir, digest: "contrib", manifest: { protocol: 2, version: "1.0.0", core: "^2.0.0", name: "contrib", title: "Contributor", description: "Every board contribution the legacy modules make.", contributes } });
+  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: contrib\ntitle: Contributor\ndescription: Board contributions of every kind.\n");
+  const result = await h.host.publish({ ...board, name: "contrib", dir, digest: "contrib", manifest: { protocol: 2, version: "1.0.0", core: "^2.0.0", name: "contrib", title: "Contributor", description: "Board contributions of every kind.", contributes } });
   expect(result).toEqual({ ok: true });
   const rows = await h.q("select point, count(*)::int as n from core.module_contributions where contributor = 'contrib' group by point order by point");
   expect(rows).toEqual(Object.entries(contributes).sort(([a], [b]) => a.localeCompare(b)).map(([point, list]) => ({ point, n: list.length })));

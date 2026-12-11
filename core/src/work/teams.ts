@@ -8,7 +8,7 @@ import { agentTextProblem } from "../text/index.ts";
 // here when the task is created or assigned. With no team naming it, the template is an ordinary agent.
 
 /** Score weights (teams.<t>.routing.weights): repo match, continuity and load. */
-export type Weights = { repo: number; continuity: number; load: number };
+type Weights = { repo: number; continuity: number; load: number };
 const DEFAULT_WEIGHTS: Weights = { repo: 3, continuity: 1, load: 1 };
 /** Fields a member, or the team's `defaults`, may set over its template. */
 const MEMBER_FIELDS = ["name", "repos", "model", "reasoning_effort", "max_parallel", "handbook", "title", "description"] as const;

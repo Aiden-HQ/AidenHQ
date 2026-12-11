@@ -89,7 +89,7 @@ export async function scanStatus(_input: unknown, ctx: HostApi): Promise<unknown
 }
 
 /** One call may record at most this many rows. */
-export const VERDICT_MAX_IDS = 200;
+const VERDICT_MAX_IDS = 200;
 
 /** The concrete finding ids a scope names: explicit ids checked to exist, or an exact package + version + vuln_id (optionally narrowed to targets) resolved in SQL. */
 async function resolveFindings(a: Record<string, unknown>, ctx: HostApi): Promise<string[]> {

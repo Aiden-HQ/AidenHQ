@@ -125,7 +125,7 @@ export async function refs(list: RefEntry[], opts: RefsOptions = {}): Promise<{ 
   return { refs: results, notes };
 }
 
-export async function serveStarter(from = process.env.AIDENHQ_STARTER ?? "/opt/aidenhq/app-starter"): Promise<{ url: string; stop(): void }> {
+async function serveStarter(from = process.env.AIDENHQ_STARTER ?? "/opt/aidenhq/app-starter"): Promise<{ url: string; stop(): void }> {
   if (!existsSync(join(from, "node_modules/vite/bin/vite.js"))) throw new Error(`no app starter in ${from}`);
   const dir = join(mkdtempSync(join(tmpdir(), "ui-review-starter-")), "app");
   cpSync(from, dir, { recursive: true, verbatimSymlinks: true });

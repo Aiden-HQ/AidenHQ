@@ -5,7 +5,7 @@ description: "What an agent's design contains: its definition, grants, handbook 
 
 # Designing the agent
 
-Start from the closest build kit (`modules/agent-builder/templates/README.md` lists the teammate templates; each is a folder under
+Start from the closest build kit (`core/modules/agent-builder/templates/README.md` lists the teammate templates; each is a folder under
 `core/modules/library-hub/kits/<kind>/` in the product, a complete protocol 2 module (`manifest.yaml`) and handbook the
 Engineer can copy) and the closest agents in `team`. The design has:
 
@@ -16,9 +16,9 @@ Engineer can copy) and the closest agents in `team`. The design has:
   (the provider's default runs everything; a stronger model needs the default visibly failing on a real example, then
   `model: role:advisor`; a routine may set its own `model:`); `skills:` every skill it uses, written `<module>.<skill>` (a
   delegating agent lists `tasks.delegate-work`); `max_parallel` only if the same work comes in bursts; and, when the person
-  talks to it or reads its results, a `teammate:` block (`job`, `sample`, `face`; [modules/teammates.md](../../../teammates.md)
+  talks to it or reads its results, a `teammate:` block (`job`, `sample`, `face`; [agent-anatomy.md](../../../agent-anatomy.md)
   "Teammates") plus a `face` kit spec you propose (`{ hair, accessory, body, skin, hair_color, palette }`, enums in
-  `docs/configuration.md` "teammate"). An agent only other agents hand work to has none and stays hidden staff.
+  the Board's `core/web/src/ui/face-kit.ts`). An agent only other agents hand work to has none and stays hidden staff.
 - **Grants** (`connections:`): the smallest set that does the job, from connection names the chief of staff confirms (`ask`) only, written
   `<connection>: read` or `<connection>: write` (a connection the owner added on the board, as its `grant_as`: `myapi?: read`); name single tools only when sure (the build fails on a wrong one, and you
   fix it). The AI reviewer reads the grants when the change applies.
@@ -31,10 +31,10 @@ Engineer can copy) and the closest agents in `team`. The design has:
   or AGENTS.md, by path) and the rule: read it before writing, send no test or placeholder writes, and on an error fix that
   one request instead of retrying in a loop.
 - **A capability the agent needs goes in its local module:** a local module has an official module's schema, so a tool of
-  its own is a connection and a service in the same module, built from its code in a build box (modules/AGENTS.md). Only
+  its own is a connection and a service in the same module, built from its code in a build box (core/AGENTS.md). Only
   what the product itself must change (a grant type, a kernel feature, a control-plane power) is a product PR by the
   Engineer: tell the person exactly what's missing and wait for them to want it. A new connection or module follows
-  [modules/AGENTS.md](../../../AGENTS.md).
+  [core/AGENTS.md](../../../../AGENTS.md).
 - **The handbook states the mission; how-to lives in a skill the agent lists** (`[R:design.rules-once]`). Reuse an existing agent,
   skill or tool before adding one (`[R:design.one-way]`).
 - **Defaults unless the person asks otherwise:**
@@ -66,8 +66,8 @@ Engineer can copy) and the closest agents in `team`. The design has:
 - **Test cases**: the examples, each as input and what a good result contains, at the end of the handbook under "Examples".
 - **An app** only if the job truly needs a page people use. Its code lives in its own private repo in the agents org
   (`<agents org>/<app-name>`; the Engineer's task asks it to create it with its repo-creation tool, which needs no approval),
-  never the AidenHQ product repo. The task also asks it to start from the app starter (`modules/apps-platform/starter/`),
-  build as the product's `docs/setup.md` "What a shared app must do" says, and publish with `aidenhq publish` (the runner
+  never the AidenHQ product repo. The task also asks it to start from the app starter (`core/modules/apps-platform/starter/`),
+  and publish with `aidenhq publish` (the runner
   merges the PR itself once its named checks are green; review it while CI runs, and ask for fixes on the Engineer's task).
   The app builder then creates and runs the app from the merged repo: hand that step to the chief of staff
   (`task_create`, naming the repo), who routes it to the app builder; you don't create apps yourself. Sharing an app is

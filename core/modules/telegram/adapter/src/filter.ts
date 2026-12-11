@@ -4,7 +4,7 @@ import type { Me } from "./td.js";
 import type * as Td from "./tdlib-types.js";
 import { richFormatted } from "./rich.js";
 
-export type ChatKind = "dm" | "group" | "channel" | "secret";
+type ChatKind = "dm" | "group" | "channel" | "secret";
 export type Scope = "private" | "group" | "channel";
 
 export function chatKind(type: Td.ChatType): ChatKind {

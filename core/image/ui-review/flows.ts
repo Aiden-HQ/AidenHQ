@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { readReport, readRun } from "./report.ts";
 import type { Page, PageKind } from "./types.ts";
 
-export const MAX_STEPS = 6;
+const MAX_STEPS = 6;
 const BRIEF = readFileSync(new URL("./prompts/flows.md", import.meta.url), "utf8").trim();
 
 const PERSONAS: Record<PageKind, string> = {

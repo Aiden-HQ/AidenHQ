@@ -1,9 +1,0 @@
-[Unit]
-Description=AidenHQ Docker cleanup every four hours (holds the space peak between prunes, not one nightly sweep)
-
-[Timer]
-OnCalendar=*-*-* 00,04,08,12,16,20:30
-Persistent=true
-
-[Install]
-WantedBy=timers.target

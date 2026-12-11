@@ -1182,7 +1182,7 @@ export async function startsWork(w: Pick<W, "tx" | "ws">, task: TaskId, agent: A
   return z.boolean().parse(rows[0]?.ok);
 }
 
-export const redirectNote = (number: number, asker: string | null) =>
+const redirectNote = (number: number, asker: string | null) =>
   `Not read as a request: only ${asker ? `${asker} (who asked for it)` : "the owner"} or a fleet overseer start work on #${number}. Ask ${asker ? "them" : "the owner"} to pass it on if it should change the work.`;
 
 const HIDDEN = /<!--[\s\S]*?-->/g;

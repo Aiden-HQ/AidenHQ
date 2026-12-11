@@ -7,7 +7,6 @@ import { offeredCore } from "../../src/loop/index.ts";
 import { applies, PromptApplies } from "../../src/kinds/index.ts";
 import { replyFor, validateDecl } from "../../src/sources/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
-import { expectOnlyOwed, importCheck } from "../upgrade-matrix.ts";
 
 // The product's real core/modules on a fresh database. A module's optional grant on a connection another module
 // provides must not depend on which of them publishes first, so chief-of-staff loads on the very first start.
@@ -48,8 +47,6 @@ test("the default bundle boots on its own", async () => {
     [own.ws, steward],
   );
   expect(writes).toEqual([]);
-  // The upgrade matrix's whole-bundle part (test/upgrade-matrix.ts): a legacy install of every bundled module moves to it as it ran.
-  expectOnlyOwed(await importCheck(own, bundle));
 }, 120_000);
 
 const notLoaded = async (h: HostWorld, names: string[]) =>

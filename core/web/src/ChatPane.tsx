@@ -746,7 +746,7 @@ function Details({ thread, go }: { thread: Thread; go: (h: string) => void }) {
 export type Mate = { key: string; name: string; job?: string };
 /** A teammate's job, as the chat header and the "@" list show it beside the name. */
 export const jobOf = (mates: Mate[], key: string) => mates.find((m) => m.key === key)?.job;
-export const handleOf = (a: Mate) => a.name.replace(/\s+/g, "");
+const handleOf = (a: Mate) => a.name.replace(/\s+/g, "");
 
 /** What a draft key holds, or nothing where there is no storage. */
 function savedDraft(key: string | undefined): string {

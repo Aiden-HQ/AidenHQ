@@ -33,7 +33,7 @@ const RECENT_PAGE = 50;
 const RECENT_PAGE_CHARS = 12_000;
 const RECENT_ENTRY_CHARS = 6_000;
 // Items per fan-out: bounds the combined reply (this many results of FANOUT_RESULT_MAX), which re-enters the run's context whole.
-export const FANOUT_ITEMS = 25;
+const FANOUT_ITEMS = 25;
 // Fan-out calls at once: the host's model concurrency.
 const FANOUT_AT_ONCE = 8;
 const CHECK_AFTER_MS = 30 * 60_000;

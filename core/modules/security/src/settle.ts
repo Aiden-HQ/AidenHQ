@@ -5,7 +5,7 @@ import type { Finding, ScanResult } from "./result.ts";
 /** A row the module already holds for the grype tool: present, or settled out of scope (a fresh clean scan can revive it). */
 export type Known = { target: string; package: string; version: string; vuln_id: string; present: boolean; outOfScope: boolean };
 
-export type Retire = { target: string; replacement: string | null; reason: string; carried: string[] };
+type Retire = { target: string; replacement: string | null; reason: string; carried: string[] };
 export type Plan = {
   /** Targets scanned clean: their findings are present, and every other known row of the target is resolved gone. */
   sync: { target: string; findings: Finding[]; fresh: boolean }[];
@@ -19,12 +19,12 @@ export type Plan = {
 };
 
 export const STALE_MS = 3 * 86_400_000;
-export const ABSENT = "absent from this pass's SBOM inventory: findings unverified";
+const ABSENT = "absent from this pass's SBOM inventory: findings unverified";
 const NO_REPLACEMENT = "retired: no container runs this image and no configured image names it";
 const APP_NO_LONGER_ENABLED = "retired: app is no longer enabled";
 
 /** Retired image targets and the live target that replaced them (cross-repository renames only; a tag renamed in one repository needs no entry). */
-export const RETIRED_TARGETS: Readonly<Record<string, string>> = {
+const RETIRED_TARGETS: Readonly<Record<string, string>> = {
   "image:aidenhq/channel-slack-slack:local": "image:aidenhq/slack-live:local",
   "image:aidenhq/codehost-github-codehost-github:local": "image:aidenhq/github-github:local",
   "image:aidenhq/github-codehost-github:local": "image:aidenhq/github-github:local",

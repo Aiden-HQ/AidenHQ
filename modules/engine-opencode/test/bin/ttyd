@@ -1,3 +1,0 @@
-#!/bin/sh
-[ -n "$FAKE_LOG" ] && echo "ttyd $*" >> "$FAKE_LOG"
-exec sleep 300 >/dev/null 2>&1

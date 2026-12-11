@@ -1,7 +1,6 @@
 // The image-scan check (the product's CI and the app CI template). Its selection step, run for real on a scratch repo: a
 // Dockerfile a PR changes is always selected, whatever its FROM (a `FROM $X` it can't resolve fails the scan; it is never
-// skipped), a module.yaml-only service image re-pin selects that registry image, and a change that touches no image selects
-// nothing. And its Dockerfile reader (modules/ci/template/.github/supply-chain/image-scan.ts), which names the only images grype pulls: it refuses
+// skipped), and a change that touches no image selects nothing. And its Dockerfile reader (core/modules/ci/template/.github/supply-chain/image-scan.ts), which names the only images grype pulls: it refuses
 // anything but a plain digest-pinned reference.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,14 +9,13 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse } from "yaml";
-import { bases, ignored, main, meets, plan, readAccepted, readExceptions } from "../../modules/ci/template/.github/supply-chain/image-scan.ts";
+import { bases, ignored, main, meets, plan, readAccepted, readExceptions } from "../../core/modules/ci/template/.github/supply-chain/image-scan.ts";
 
 const root = join(import.meta.dirname, "../..");
-// The product's CI: its `find` step (.github/ci/find-images.sh) selects the service images a module.yaml-only change re-pins (an app
-// repo's template has no modules/, so it is unchanged there). It runs in the scratch repository, from this checkout's script.
+// The product's CI: its `find` step (.github/ci/find-images.sh), run in the scratch repository from this checkout's script.
 const findStep = () => `bash "${join(root, ".github/ci/find-images.sh")}"`;
 // The app CI template's selection step (the same discovery bug bit it: a starter `Dockerfile.dockerignore` selected as a Dockerfile).
-const templateFindStep = () => { const { jobs } = parse(readFileSync(join(root, "modules/ci/template/.github/workflows/ci.yml"), "utf8")); return jobs["image-changes"].steps.find((s: { id: string }) => s.id === "find").run; };
+const templateFindStep = () => { const { jobs } = parse(readFileSync(join(root, "core/modules/ci/template/.github/workflows/ci.yml"), "utf8")); return jobs["image-changes"].steps.find((s: { id: string }) => s.id === "find").run; };
 // A scratch repository of its own, with a git and a put bound to it.
 const scratch = (t: { after: (f: () => void) => void }) => {
   const dir = mkdtempSync(join(tmpdir(), "image-scan-"));
@@ -29,67 +27,30 @@ const scratch = (t: { after: (f: () => void) => void }) => {
   return { dir, git, put, env };
 };
 
-test("image-changes selects a module.yaml-only service image re-pin, and never an agent-level image line", (t) => {
+test("image-changes selects a Dockerfile whose own folder changes a Dockerfile or dependency file, and nothing for other changes", (t) => {
   const { dir, git, put, env } = scratch(t);
-  // The step reads services.run through the repository's own parser (modules/ci/template/.github/supply-chain/pins.ts), as CI runs it.
-  put("modules/ci/template/.github/supply-chain/pins.ts", readFileSync(join(root, "modules/ci/template/.github/supply-chain/pins.ts"), "utf8"));
-  put("modules/ci/template/.github/supply-chain/best-version.ts", readFileSync(join(root, "modules/ci/template/.github/supply-chain/best-version.ts"), "utf8"));
-  // The step reads the computer images' named build contexts (scripts/computers.ts COMPUTER_CONTEXTS) from the checkout too.
-  for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
-  put("services/computer/image/Dockerfile", "FROM node:24\n");
-  put("modules/apps-platform/starter/bun.lock", "a\n");
-  const d = (c: string) => `@sha256:${c.repeat(64)}`;
-  const manifest = (ref: string, agent = "agent-base") => `name: primer\nagents:\n  ui-designer:\n    image: ${agent}\nservices:\n  run:\n    primer-db:\n      image: ${ref}\n    primer-server:\n      build: ./server\n`;
-  // A quoted service key (`"primer-db":`) is the same service to the compiler, so the selector must read it too.
-  put("modules/primer/module.yaml", manifest(`postgres:17.12${d("a")}`).replace("    primer-db:", '    "primer-db":'));
-  put("modules/design/module.yaml", manifest(`postgres:17.12${d("a")}`, "agent-base"));
+  put("core/image/Dockerfile", `FROM debian:trixie@sha256:${"a".repeat(64)}\n`);
+  put("core/image/package.json", "{}\n");
   put("README.md", "x\n");
   git("add", "-A");
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD");
-  // The step run for real on the scratch repo, as CI runs it: both outputs it writes.
   const select = () => {
     const head = git("rev-parse", "HEAD"), out = join(dir, "out");
     writeFileSync(out, "");
     execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }, stdio: "pipe" });
     return readFileSync(out, "utf8").trim();
   };
-  // A docs-only change, and a change to the agent-level `image:` line alone, select nothing.
   put("README.md", "y\n");
   git("commit", "-qam", "docs");
-  assert.equal(select(), "dockerfiles=\nservices=\ncontexts=");
-  put("modules/design/module.yaml", manifest(`postgres:17.12${d("a")}`, "engineer"));
-  git("commit", "-qam", "agent image");
-  assert.equal(select(), "dockerfiles=\nservices=\ncontexts=");
-  // A module.yaml-only re-pin of the service image selects that registry image (and no Dockerfile).
-  put("modules/primer/module.yaml", manifest(`postgres:17.12${d("b")}`).replace("    primer-db:", '    "primer-db":'));
-  git("commit", "-qam", "re-pin");
-  assert.equal(select(), `dockerfiles=\nservices=postgres:17.12${d("b")}\ncontexts=`);
-  // The forms the compiler reads as the same ref select too: a plain scalar continued on the next line, and a `build:` with
-  // only a comment after it (YAML null, so the service still names an image).
-  const multiline = `name: primer\nservices:\n  run:\n    primer-db:\n      build: # use the published image\n      image:\n        postgres:17.12${d("c")}\n`;
-  put("modules/primer/module.yaml", multiline);
-  git("commit", "-qam", "re-pin, multi-line");
-  assert.equal(select(), `dockerfiles=\nservices=postgres:17.12${d("c")}\ncontexts=`);
-  // A comment line between `image:` and its value is skipped by YAML too: the ref below it is still the service's image.
-  put("modules/primer/module.yaml", `name: primer\nservices:\n  run:\n    primer-db:\n      image:\n        # the db\n        postgres:17.12${d("e")}\n`);
-  git("commit", "-qam", "re-pin, comment line");
-  assert.equal(select(), `dockerfiles=\nservices=postgres:17.12${d("e")}\ncontexts=`);
-  // A bare `build:` with a real value is this repository's own image: it selects nothing.
-  put("modules/primer/module.yaml", `name: primer\nservices:\n  run:\n    primer-db:\n      build: ./server\n      image: postgres:17.12${d("d")}\n`);
-  git("commit", "-qam", "built");
-  assert.equal(select(), "dockerfiles=\nservices=\ncontexts=");
-  // A change limited to a named context root's lock file (the starter's bun.lock) selects the image that copies that context.
-  put("modules/apps-platform/starter/bun.lock", "b\n");
-  git("commit", "-qam", "context lockfile");
-  // The named contexts travel as one `--context <Dockerfile>:<name>=<dir>` argv word each, from the same mapping selection used.
-  assert.equal(select(), "dockerfiles=services/computer/image/Dockerfile\nservices=\ncontexts=services/computer/image/Dockerfile:design-system=modules/apps-platform/design-system services/computer/image/Dockerfile:app-starter=modules/apps-platform/starter services/computer/image/Dockerfile:design-eval=modules/design/eval services/computer/image/Dockerfile:code-review-recipe=modules/code-review/recipe");
+  assert.equal(select(), "dockerfiles=");
+  put("core/image/package.json", '{"a":1}\n');
+  git("commit", "-qam", "dependency");
+  assert.equal(select(), "dockerfiles=core/image/Dockerfile");
 });
 
-test("a schedule run's whole-repo change list reaches the selection step by file, past the environment limit", (t) => {
+test("a schedule run's whole-repo change list reaches the selection step, past the environment limit", (t) => {
   const { dir, git, put, env } = scratch(t);
-  for (const f of ["pins.ts", "best-version.ts"]) put(`modules/ci/template/.github/supply-chain/${f}`, readFileSync(join(root, `modules/ci/template/.github/supply-chain/${f}`), "utf8"));
-  for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
   // A schedule run has no diff base, so every path is changed: a few thousand of them is past one environment string's
   // limit (131072 bytes), which is what used to kill the step before it selected anything.
   put("README.md", "x\n");
@@ -102,48 +63,7 @@ test("a schedule run's whole-repo change list reaches the selection step by file
   const runEnv = { ...env, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_REF: "refs/heads/main" };
   delete runEnv.PUSH_BEFORE;
   execFileSync("bash", ["-c", findStep()], { cwd: dir, env: runEnv, stdio: "pipe" });
-  assert.deepEqual(readFileSync(out, "utf8").trim().split("\n"), ["dockerfiles=", "services=", "contexts="]);
-});
-
-test("a changed computer Dockerfile emits the image's named contexts", (t) => {
-  const { dir, git, put, env } = scratch(t);
-  for (const f of ["pins.ts", "best-version.ts"]) put(`modules/ci/template/.github/supply-chain/${f}`, readFileSync(join(root, `modules/ci/template/.github/supply-chain/${f}`), "utf8"));
-  for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
-  const img = "services/computer/image/Dockerfile";
-  put(img, `FROM debian:trixie@sha256:${"a".repeat(64)}\nCOPY --from=app-starter /app /app\nCOPY --from=code-review-recipe . /r\n`);
-  const named = { "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval", "code-review-recipe": "modules/code-review/recipe" };
-  for (const [name, d] of Object.entries(named)) {
-    put(`${d}/package.json`, `{"name":"${name}"}\n`);
-    put(`${d}/.dockerignore`, "node_modules\n");
-  }
-  put("README.md", "x\n");
-  git("add", "-A");
-  git("commit", "-qm", "base");
-  const base = git("rev-parse", "HEAD");
-  const select = () => {
-    const head = git("rev-parse", "HEAD"), out = join(dir, "out");
-    writeFileSync(out, "");
-    execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }, stdio: "pipe" });
-    const lines = readFileSync(out, "utf8").trim().split("\n");
-    const contexts = (lines.find((l) => l.startsWith("contexts=")) ?? "").slice("contexts=".length).split(" ").filter(Boolean).sort();
-    return { dockerfiles: (lines.find((l) => l.startsWith("dockerfiles=")) ?? "").slice("dockerfiles=".length), contexts };
-  };
-  const all = Object.entries(named).map(([n, d]) => `${img}:${n}=${d}`).sort();
-  put(img, readFileSync(join(dir, img), "utf8") + "# change\n");
-  git("commit", "-qam", "change");
-  assert.deepEqual(select(), { dockerfiles: img, contexts: all });
-  // A Dockerfile outside the computer image emits none.
-  put("services/other/Dockerfile", `FROM debian:trixie@sha256:${"a".repeat(64)}\n`);
-  git("add", "-A");
-  git("commit", "-qm", "other");
-  assert.deepEqual(select(), { dockerfiles: "services/other/Dockerfile", contexts: [] });
-  // A change to the context mapping itself (scripts/computers.ts) selects the computer image: it can repoint a context with no file under a root changing.
-  put("scripts/computers.ts", readFileSync(join(dir, "scripts/computers.ts"), "utf8") + "// remap\n");
-  git("commit", "-qam", "remap");
-  assert.deepEqual(select(), { dockerfiles: img, contexts: all });
-  // And the scan resolves the image with exactly those contexts, as CI passes them: its COPY --from finds each.
-  const { dirs } = plan([img], { root: dir, local: new Map(), contexts: new Map([[img, new Map(Object.entries(named))]]) });
-  assert.deepEqual([...dirs].sort(), [...Object.values(named), "services/computer/image"].sort());
+  assert.deepEqual(readFileSync(out, "utf8").trim().split("\n"), ["dockerfiles="]);
 });
 
 test("neither selection step passes a Dockerfile-specific ignore file to the scanner as a Dockerfile", (t) => {
@@ -151,9 +71,7 @@ test("neither selection step passes a Dockerfile-specific ignore file to the sca
   // The starter ships `Dockerfile.dockerignore` beside its `Dockerfile`: a Dockerfile-specific ignore file. The discovery glob
   // matches it as a Dockerfile (`[Dd]ockerfile*`), and the scanner aborts on it with `no FROM line`. A change to the ignore file
   // itself, or to the starter's root `.dockerignore` (its named build context's filter), must still scan the Dockerfile.
-  for (const f of ["pins.ts", "best-version.ts"]) put(`modules/ci/template/.github/supply-chain/${f}`, readFileSync(join(root, `modules/ci/template/.github/supply-chain/${f}`), "utf8"));
-  for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
-  const starters = "modules/apps-platform/starter";
+  const starters = "core/modules/apps-platform/starter";
   put(`${starters}/Dockerfile`, "FROM node:24\n");
   put(`${starters}/Dockerfile.dockerignore`, "node_modules\n");
   put(`${starters}/.dockerignore`, "node_modules\n");

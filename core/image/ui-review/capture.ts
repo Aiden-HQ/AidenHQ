@@ -17,7 +17,7 @@ import { CHANGED_PCT, CHANGED_PX, readReport, writeReport } from "./report.ts";
 import { rules } from "./rules.ts";
 import type { Blocked, Capture, Measures, Page, QueueItem, RuleHit, ShotDiff, State, Theme } from "./types.ts";
 
-export const MAX_STEPS = 6;
+const MAX_STEPS = 6;
 const NOT_MEASURED: Measures = { fonts: [], colours: [], radii: [], shadows: [], spacing: { values: [], offScale: [] }, nearMisses: [], content: { width: 0, viewport: 0 }, ctas: [], contrastFails: 0, signatures: { button: [], card: [], heading: [], input: [] } };
 
 type CaptureOptions = {

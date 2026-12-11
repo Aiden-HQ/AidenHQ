@@ -104,7 +104,7 @@ async function main() {
 
   const jobs = sel.suites.map((s: Suite) => ({ name: s.name, cwd: join(root, s.dir ?? s.name), cmd: s.run ?? "bun run test" }));
   if (flows.length) jobs.push({ name: "core-pg#flows", cwd: join(root, "core"), cmd: `bun test --parallel=4 --timeout 30000 ${flows.join(" ")}` });
-  jobs.push({ name: "supply-chain", cwd: root, cmd: `s=0; node modules/ci/template/.github/supply-chain/npm-age.ts ${mergeBase} HEAD || s=1; node modules/ci/template/.github/supply-chain/pins.ts ${mergeBase} HEAD || s=1; exit $s` });
+  jobs.push({ name: "supply-chain", cwd: root, cmd: `s=0; node core/modules/ci/template/.github/supply-chain/npm-age.ts ${mergeBase} HEAD || s=1; node core/modules/ci/template/.github/supply-chain/pins.ts ${mergeBase} HEAD || s=1; exit $s` });
   // Module workers abort under an agent computer's gVisor with Bun's JIT on (seen on core's flows), so only that job runs JIT-off there:
   // every other suite and the typecheck keep the JIT, and no caller sets the variable for a whole shell.
   const inBox = process.env["AIDENHQ_SANDBOX_TOKEN"] !== undefined;

@@ -15,7 +15,7 @@ import type { Store, Tx } from "../store/index.ts";
 // word again every half minute, and the app still running. GET and HEAD only, here and at the gate. Kept in memory: a
 // kernel restart ends every one, and the toolkit signs in again.
 
-export const APP_SESSION_COOKIE = "aidenhq-app-session";
+const APP_SESSION_COOKIE = "aidenhq-app-session";
 const TTL_MS = 60 * 60_000;
 const RECHECK_MS = 30_000;
 const SIGNED_OUT = "sign in first";

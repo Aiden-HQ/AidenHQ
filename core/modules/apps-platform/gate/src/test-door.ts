@@ -37,7 +37,7 @@ const DESTRUCTIVE_PATH = /(delete|destroy|remove|purge|archive|cancel|refund|pay
  * listed word on it (`/api/feedback/1/delete`) is still refused.
  */
 const FEEDBACK_PATH = /feedback|intake/i;
-export type LiveMode = "read" | "test-write";
+type LiveMode = "read" | "test-write";
 /** Whether a session in `mode` may make this request (or, `upgrade`, open this WebSocket). Anything unknown reads. */
 export function allowedIn(mode: LiveMode, method: string, path: string, upgrade = false): boolean {
   if (mode === "test-write") {

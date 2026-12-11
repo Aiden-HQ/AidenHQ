@@ -47,7 +47,7 @@ const KNOWN: [RegExp, (m: RegExpExecArray) => ImageFix][] = [
   [/^ci-runner$/, () => built("ci-runner", "core/modules/ci/runner/Dockerfile")],
   [/^voice-whisper$/, () => built("voice-whisper", "core/modules/voice/whisper/Dockerfile")],
   [/^primer-db$/, () => built("primer-db", "core/modules/primer/db/Dockerfile")],
-  [/^monitoring-(node-exporter|cadvisor|mcp-grafana)$/, (m) => pinned(`monitoring-${m[1]}`, `modules/monitoring/${m[1]}/Dockerfile`)],
+  [/^monitoring-(node-exporter|cadvisor|mcp-grafana)$/, (m) => pinned(`monitoring-${m[1]}`, `core/modules/monitoring/${m[1]}/Dockerfile`)],
   [/^pgvector\/pgvector$/, () => pinned("postgres", "core/postgres/Dockerfile")],
   [/^aidenhq-postgres$/, () => built("postgres", "core/postgres/Dockerfile")],
   [/^aidenhq-caddy$/, () => built("caddy", "core/caddy/Dockerfile")],

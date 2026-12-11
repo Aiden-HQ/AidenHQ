@@ -39,7 +39,7 @@ function knownZone(zone: string): boolean {
 const runsText = (n: number, daily: boolean) => (daily ? (n === 1 ? "1 run a day" : `${n} runs a day`) : n === 1 ? "1 run on each day it runs" : `${n} runs on each day it runs`);
 
 /** The schedule's words, time zone, next three runs and runs a day, or why it can't be read with two examples that work. */
-export function SchedulePreview({ value, zone, defaultTime }: { value: string; zone: string; defaultTime?: number }) {
+function SchedulePreview({ value, zone, defaultTime }: { value: string; zone: string; defaultTime?: number }) {
   if (!value.trim()) return null;
   if (!knownZone(zone)) return <p className="sched-preview sched-bad" role="status">"{zone}" isn't a time zone: use a name like Europe/London.</p>;
   const r = readSchedule(value, defaultTime);

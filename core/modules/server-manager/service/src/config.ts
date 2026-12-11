@@ -1,7 +1,7 @@
 // The servers this module maintains: settings.servers_machines as the instance holds it (a JSON list), each entry's defaults and rules. One reader serves the page, the validate hook and the scheduler.
 // Nothing here holds or echoes a key: an entry names a key (`key`), the value lives only in the servers_keys vault map, read by the SSH transport at connect time.
 
-export const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 export type Weekday = (typeof WEEKDAYS)[number];
 type RebootPolicy = "auto" | "ask";
 

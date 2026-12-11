@@ -140,7 +140,7 @@ restore() {
   else
     bad "the backup has no paperclip.dump and paperclip.counts: take it with legacy-backup.sh, or Paperclip's tasks are not part of this restore"
   fi
-  # The warehouse, as legacy's operator docs say (docs/operations/migrate-host.md step 8.3, the warehouse AGENTS.md "Restore"): the
+  # The warehouse, as legacy's operator docs said (on the legacy branch): the
   # backup skips the live cluster (warehouse.dump carries it) and the warehouse is a stateful app, which apps-mcp's reconcile never
   # deploys on its own, so the owner's host command deploys it; the next apps-mcp tick creates each source's writer role (a dump
   # carries no cluster roles); then pg_restore, as the service user (the password is in the vault only it can read).

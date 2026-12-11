@@ -1,1 +1,0 @@
-{ "compilerOptions": { "paths": { "@aidenhq/sdk/*": ["./service/node_modules/@aidenhq/sdk/dist/src/*.js"] } } }

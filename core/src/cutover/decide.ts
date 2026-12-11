@@ -163,7 +163,7 @@ const canon = (v: unknown): string => {
 };
 
 /** The legacy kind of an ordinary connection tool call: its real connection, tool and arguments travel inside `args`. */
-export const CONN_TOOL = "conn.tool";
+const CONN_TOOL = "conn.tool";
 const ConnTool = z.object({ connection: z.string(), tool: z.string(), arguments: z.unknown().optional() }).loose();
 /**
  * A legacy record as the call it asked for: an ordinary connection write unwrapped from its `conn.tool` envelope, with

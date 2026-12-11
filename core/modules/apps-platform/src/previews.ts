@@ -15,7 +15,7 @@ import { DUE, due, type DueEffect } from "./util.ts";
 type Query = HostApi["db"]["query"];
 export type Effect = { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined; of?: string[] | undefined } | DueEffect;
 
-export const PER_APP = 3;
+const PER_APP = 3;
 const SHA = /^[0-9a-f]{40}$/;
 // A removal note sent and waiting on GitHub's word: `said` is gone:<sha>.
 const GONE = "gone:";
@@ -35,7 +35,7 @@ const Stored = z.array(z.union([
 ]));
 
 /** The note a preview's PR gets: its address, why it didn't come up, or that it is gone. */
-export function noteBody(o: { app: string; sha: string; state: "healthy" | "failed" | "removed"; url?: string | undefined; reason?: string | undefined }): string {
+function noteBody(o: { app: string; sha: string; state: "healthy" | "failed" | "removed"; url?: string | undefined; reason?: string | undefined }): string {
   const at = `\`${o.sha.slice(0, 12)}\``;
   if (o.state === "removed") return `**Preview** of ${at} removed.`;
   if (o.state === "failed") return `**Preview** of ${at} didn't come up: ${o.reason ?? "it didn't build, start or get healthy"}. The next push tries again. Nothing waits on it.`;

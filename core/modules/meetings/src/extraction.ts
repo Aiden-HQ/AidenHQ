@@ -39,7 +39,7 @@ export function paragraph(text: string): string {
     .join("\n\n");
 }
 
-export const NO_CONTENT_SUMMARY = "No content captured in this recording; the source document was empty or contained no usable transcript.";
+const NO_CONTENT_SUMMARY = "No content captured in this recording; the source document was empty or contained no usable transcript.";
 
 /** The stub published when a matched source's document has no usable text, so the meeting stays in `src_meetings`. Never produced from source text. */
 export function stubExtraction(summary = NO_CONTENT_SUMMARY): Extraction {

@@ -12,7 +12,7 @@ export const STAGES = ["plan", "design", "build", "live"] as const;
 export const LIVE_KEPT_MS = 7 * 24 * 3600_000;
 const link = z.string().max(500).regex(/^https?:\/\//, "a link starts with http:// or https://");
 
-export const BuildUpdate = z.strictObject({
+const BuildUpdate = z.strictObject({
   kind: z.enum(["app", "teammate"]).optional(),
   name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
   title: z.string().min(1).max(80).optional(),
@@ -47,7 +47,7 @@ const Row = z.object({
 export type BuildRow = z.infer<typeof Row>;
 
 /** The record after a merge-update; refuses a second builder on one name and a pick that is not one of the designs. */
-export function mergeBuild(prev: BuildRow | undefined, raw: unknown, now = Date.now()): BuildRow {
+function mergeBuild(prev: BuildRow | undefined, raw: unknown, now = Date.now()): BuildRow {
   const u = parse(BuildUpdate, raw, "app_build_update");
   const kind = u.kind ?? "app";
   if (kind === "app" && !/^[a-z][a-z0-9-]{1,30}$/.test(u.name)) throw new Refused(`${u.name} is not an app name: kebab, starts with a letter, 2 to 31 characters`);

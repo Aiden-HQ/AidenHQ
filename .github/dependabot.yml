@@ -1,5 +1,5 @@
 # Version updates, weekly, never a version under 7 days old (the owner's supply-chain rule, wave 3 item 17).
-# Security updates are separate and not held by the cooldown; the CI check modules/ci/template/.github/supply-chain/npm-age.ts fails them
+# Security updates are separate and not held by the cooldown; the CI check core/modules/ci/template/.github/supply-chain/npm-age.ts fails them
 # until the owner approves an entry in .github/supply-chain-exceptions.yaml. Bun is the package manager (bun.lock), so the
 # ecosystem is `bun`.
 version: 2
@@ -7,39 +7,8 @@ updates:
   - package-ecosystem: bun
     directories:
       - /scripts
-      - /modules/apps-platform/apps-mcp
-      - /services/board
-      - /modules/apps-platform/gate
-      - /kernel
-      - /modules/security/scanner
-      - /modules/clickhouse/connections/clickhouse-mcp
-      - /modules/github
-      - /modules/github/connections/github-mcp
-      - /services/remote-mcp
-      - /modules/google/connections/google-workspace-mcp
-      - /modules/grafana/connections/grafana-mcp
-      - /modules/slack/connections/slack-live
-      - /modules/channel-push/connections/push
-      - /modules/channel-telegram/connections/telegram
-      - /modules/chat-lane/connections/lane
-      - /modules/jira/connections/jira-mcp
-      - /modules/primer/connections/primer-mcp
-      - /modules/slack/connections/slack-mcp
-      - /modules/meetings/connections/ops-mcp
-      - /modules/apps-platform/starter
-      - /core/modules/apps-platform/starter
-      - /modules/hubspot/connections/hubspot-mcp
       - /kernel/sdk
-      - /modules/aria/service
-      - /modules/code-review/service
-      - /modules/design/service
-      - /modules/dispatch/service
-      - /modules/fleet-steward/service
-      - /modules/grading/service
-      - /modules/maintainer/service
-      - /modules/sessions/service
-      - /modules/ship/service
-      - /modules/tasks/connections/tasks-mcp
+      - /core/modules/apps-platform/starter
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
     open-pull-requests-limit: 5

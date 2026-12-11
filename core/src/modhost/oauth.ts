@@ -59,7 +59,7 @@ export type StoredToken = z.infer<typeof StoredToken>;
 export const canRefresh = (t: StoredToken): t is StoredToken & { refresh_token: string; token_endpoint: string; client_id: string } => Boolean(t.refresh_token && t.token_endpoint && t.client_id);
 export type Pair = Pick<StoredToken, "access_token" | "refresh_token" | "expires_at" | "scope">;
 
-export type Endpoints = { authorize: string; token: string; registration?: string; device?: string; revoke?: string; issuer: string; supported: string[]; offline: boolean; metadata: AuthorizationServerMetadata };
+type Endpoints = { authorize: string; token: string; registration?: string; device?: string; revoke?: string; issuer: string; supported: string[]; offline: boolean; metadata: AuthorizationServerMetadata };
 export type Client = { id: string; secret?: string };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -414,7 +414,7 @@ export async function deviceStart(d: OAuthNet, endpoint: string, clientId: strin
   return { deviceCode, userCode, verifyUrl, interval: Number(b.interval) > 0 ? Number(b.interval) : 5, expiresIn: Number(b.expires_in) > 0 ? Number(b.expires_in) : 900 };
 }
 
-export type DevicePoll = { kind: "pending" } | { kind: "slow_down" } | { kind: "done"; pair: Pair } | { kind: "ended"; why: string };
+type DevicePoll = { kind: "pending" } | { kind: "slow_down" } | { kind: "done"; pair: Pair } | { kind: "ended"; why: string };
 
 export async function devicePoll(d: OAuthNet, tokenEndpoint: string, deviceCode: string, client: Client): Promise<DevicePoll> {
   const form = new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: deviceCode, client_id: client.id });

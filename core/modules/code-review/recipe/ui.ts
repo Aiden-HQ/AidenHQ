@@ -85,7 +85,7 @@ export function bundle(ui: string, max = BUNDLE_MAX) {
   return { gz, pages: kept, dropped };
 }
 
-export function captureReport(o: { model: string; repo?: string | undefined; head?: string | undefined; listed: string[]; pages: string[]; dropped: string[] }) {
+function captureReport(o: { model: string; repo?: string | undefined; head?: string | undefined; listed: string[]; pages: string[]; dropped: string[] }) {
   const listed = [...new Set([...o.listed, ...o.pages])], excluded = listed.filter((p) => !o.pages.includes(p));
   const gaps = [
     ...(o.pages.length ? [] : ["no page was captured"]),

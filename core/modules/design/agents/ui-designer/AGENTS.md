@@ -140,8 +140,8 @@ line in your report covers it. Report: blocking count, improvements filed, the E
 
 ## The design system
 
-You own it: the AidenHQ product repo's `modules/apps-platform/design-system/` and the app starter
-(`modules/apps-platform/starter/`). Every app vendors `tokens.css` and `shadcn.css` as they are. New apps start from the
+You own it: the AidenHQ product repo's `core/modules/apps-platform/design-system/` and the app starter
+(`core/modules/apps-platform/starter/`). Every app vendors `tokens.css` and `shadcn.css` as they are. New apps start from the
 starter; existing apps migrate when they are next touched for UI.
 
 - **Changing it is a product change**, which the Engineer makes. Write the exact change under "Design-system proposal" in

@@ -25,7 +25,7 @@ export const OPENROUTER_PICKS: Picks = {
 };
 
 /** Whether a body marks its own cache breakpoints: any `cache_control` holding an object with a string `type`. */
-export function marksCache(body: unknown): boolean {
+function marksCache(body: unknown): boolean {
   // An explicit stack: a deeply nested body must not throw between the reservation and its settlement.
   const pending: unknown[] = [body];
   while (pending.length) {

@@ -76,7 +76,7 @@ const MAX_CHECKS = 20;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$/;
 export type Check = { name: string; ok: boolean; count: number | null; sample: string | null };
 /** none: the app has no checks; ok: they evaluated (some may fail); unknown: they couldn't be read or evaluated. */
-export type Quality = { state: "none" } | { state: "ok"; checks: Check[] } | { state: "unknown"; why: string };
+type Quality = { state: "none" } | { state: "ok"; checks: Check[] } | { state: "unknown"; why: string };
 
 /** The health body's `checks` (JSON text, or null for none) → the app's quality checks; anything malformed is unknown. */
 export function parseChecks(text: string | null): Quality {

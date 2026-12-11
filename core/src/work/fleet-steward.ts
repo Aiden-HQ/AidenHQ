@@ -98,7 +98,7 @@ const COOLDOWN = 12 * HOUR; // an inconclusive review retries after this
 const LOOKBACK = 14 * DAY; // triggers of a never-reviewed agent, and how far back the log is read
 
 export interface Review { agentId: string; at: string; outcome: "reviewed" | "inconclusive" }
-export interface DueInput {
+interface DueInput {
   agents: { id: string; key: string; name: string; createdAt?: string | null }[];
   reviews: Review[];
   corrections: { agentId: string; at: string }[];

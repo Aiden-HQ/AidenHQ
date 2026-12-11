@@ -52,7 +52,6 @@ type HoursSource = "given" | "inferred" | "default";
 export interface PersonInput { email: string; required: boolean; busy?: { start: string; end: string }[]; zone?: string; core?: [number, number]; stretch?: [number, number] }
 interface CheckedCandidate { start: string; end: string; owner_conflicts: { event_id: string; title: string }[]; people: PersonSlot[] }
 export interface AttendeeStatus { email: string; freebusy: AttendeeFreebusy; timezone_known: boolean; hours?: { core: [string, string]; source: HoursSource }; optional?: true }
-export interface FoundTimes { slots: FoundSlot[]; attendee_freebusy: AttendeeFreebusy; attendees: AttendeeStatus[] }
 export interface PersonView { email: string; freebusy: AttendeeFreebusy; busy?: { start: string; end: string }[]; timezone?: string; hours?: { core: [string, string]; stretch: [string, string]; source: HoursSource } }
 export const DEFAULT_HOURS: [string, string] = ["09:00", "18:00"];
 /** Hours are inferred from this many past days of busy time, needing at least MIN_BUSY_DAYS days with a block and a span of 4 to 14 hours. */

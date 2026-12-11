@@ -50,7 +50,7 @@ export function fullText(m: Obj): string {
 
 export type Team = { team: string; domain: string };
 
-export function messageRow(team: Team, channel: string, m: Obj, type: string | undefined): Row {
+function messageRow(team: Team, channel: string, m: Obj, type: string | undefined): Row {
   const t = capText(fullText(m));
   const ts = String(m.ts);
   return {

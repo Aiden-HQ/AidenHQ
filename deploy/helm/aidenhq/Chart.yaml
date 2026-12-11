@@ -1,6 +1,0 @@
-apiVersion: v2
-name: aidenhq
-description: One person's hosted AidenHQ instance (docs/design/hosted.md). The kernel applies the module services itself.
-type: application
-version: 0.1.0
-appVersion: "0.1.0"

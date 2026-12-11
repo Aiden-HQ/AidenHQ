@@ -1,6 +1,6 @@
 # Code Review: an agent that reviews pull requests
 
-The `code-review` module (`modules/code-review`) watches the fleet org's repos (the agents org, `github_fleet_org`, with the default entry below, new repos included) and the repos you list, or reviews one PR on request, and posts one
+The `code-review` module (`core/modules/code-review`) watches the fleet org's repos (the agents org, `github_fleet_org`, with the default entry below, new repos included) and the repos you list, or reviews one PR on request, and posts one
 GitHub review per PR head for each combo (engine, model, effort) the moment runs. It models Anthropic's hosted Claude Code Review (not the CI action): per-repo triggers,
 several finders then a verification pass. A combo may be mandatory: its review then gates the repo's merges (below). It is the only reviewer of app repos (the app CI template has no review job; owner, 2026-12-04) and is separate from the AI reviewer (a
 write-authority gate, not a code reviewer). Nothing runs or spends by itself beyond those repos' PRs. Everything is set up by telling Aiden (or on the board).
@@ -14,7 +14,7 @@ Rules that bind (owner and design):
 - Spend is visible and limited by the install's spend limit (`spend_day_usd`, `spend_month_usd`); partial coverage is never presented as clean.
 
 
-**New core (phase 3b):** `core/modules/code-review/` has no state service. Its subscriber queues each owed run and starts it as
+`core/modules/code-review/` has no state service. Its subscriber queues each owed run and starts it as
 the module's `code-review` check through the kernel's `checks.run` (the PR's merge base laid at `/aidenhq-out/base`, a model token
 for that check alone). On `check.finished` the module reads the check from the kernel, verifies its receipt against its recipe (the recipe the check was launched with, as the kernel recorded it: an update landing while it ran invalidates nothing),
 the head and the result's bytes, then records the review and returns one `github_pr_review` call effect (`src/post.ts`: the run's own stored findings rendered
@@ -22,13 +22,12 @@ in code, important ones as line comments on changed lines, the rest in the body;
 answers with a `call.outcome` receipt (the effect's `ref` is the run), and only that receipt settles the run `posted` or
 `refused` with why. The PR's title and description go to the
 reviewer as `intent` (data); a review that left part of the change unread passes the head as "code review passed, with partial
-coverage" (legacy). Incremental reviews and check inputs other than deepsec's records are not ported yet, so an audit refuses
-the engines that need them, except deepsec.
+coverage".
 
-**deepsec's records** (`src/deepsec.ts`, `src/deepsec-store.ts`, table `deepsec_records`). Legacy's store, ported: a deepsec run is handed the repository's
+**deepsec's records** (`src/deepsec.ts`, `src/deepsec-store.ts`, table `deepsec_records`). A deepsec run is handed the repository's
 earlier records as the check input `deepsec_data` (`checks.input`), and the records the run changed come back as its kept file (`checks.kept`) and are laid over
 the held ones when the check ends with a receipt, a failed run's too. Both files are base64 text of the gzip, because the kernel's inputs and kept files are
-UTF-8 text; an input is at most 2 MiB (legacy's was 64 MiB), so a repository whose records are larger starts afresh each run. The merge runs under a
+UTF-8 text; an input is at most 2 MiB, so a repository whose records are larger starts afresh each run. The merge runs under a
 per-repository lock: a record is taken unless the held one is strictly newer, a removal drops a record only while it is still the snapshot the run was handed,
 and a deletion leaves a tombstone, so a run of an older commit that finishes last never undoes a newer one.
 
@@ -42,13 +41,13 @@ setup PR (`setup_pending`) blocks a second request, and while it is unmerged its
 
 | Part | What it does |
 |---|---|
-| State service (`service/`, port 8098) | Watches the listed repos' PRs and comments through github-mcp's internal read (as this module, never `/mcp`), decides which head gets which combos, runs each review as a check job, files posts, records flow facts |
-| Check job `code-review` (`recipe/`) | The review run itself: credential-free box, read-only repo tools, a model token (`check_jobs:` in `module.yaml`, 45 min timeout) |
-| Poster (new core: `core/modules/code-review/src/post.ts`; legacy: `modules/github/connections/github-mcp/src/review-render.ts`) | Turns findings into GitHub text; code, never the model |
+| Subscriber (`src/subscriber.ts`) | Watches the listed repos' PRs and comments from the github module's event log, decides which head gets which combos, runs each review as a check job, files posts |
+| Check job `code-review` (`recipe/`) | The review run itself: credential-free box, read-only repo tools, a model token (`checks:` in `manifest.yaml`) |
+| Poster (`core/modules/code-review/src/post.ts`) | Turns findings into GitHub text; code, never the model |
 | Reviewer Manager agent (`agents/reviewer-manager/`) | Conversation only: sets up and edits config when the owner asks Aiden, starts one-off reviews, answers `aiden` questions on reviews. Holds no code tools and no delegation |
-| Reviews page (`service/src/page.html`, a module view: `board.pages` in `module.yaml`, docs/design/board-ui.md "Modules") | Repos first (tabs Repos, Pull requests, Whole-repo checks; needs you only when something waits; a sheet per repo for reviewers, sorting rules and options); reads and acts through the module's own `code_review_*` tools on the owner's calls |
+| Reviews page (`src/page.html`, a module view: `pages:` in `manifest.yaml`, docs/design/board-ui.md "Modules") | Repos first (tabs Repos, Pull requests, Whole-repo checks; needs you only when something waits; a sheet per repo for reviewers, sorting rules and options); reads and acts through the module's own `code_review_*` tools on the owner's calls |
 
-## Config (`settings.code_review`, schema in `module.yaml`, validated in `service/src/config.ts`)
+## Config (`settings.code_review`, schema in `manifest.yaml`, validated in `src/config.ts`)
 
 ```yaml
 code_review:
@@ -56,7 +55,7 @@ code_review:
     - repo: acme/payments
       preset: standard           # light | standard | thorough: what each risk tier runs (config.ts PRESETS)
       repo_class: standard       # critical | standard | sandbox: an input to the rules
-      # rules: [...]             # omitted: the default rules (kernel/sdk/src/tiers.ts DEFAULT_RULES); given whole
+      # rules: [...]             # omitted: the default rules (`DEFAULT_RULES` in `recipe/tiers.ts`); given whole
       by_tier:                   # per tier, its own fields over the preset's
         sensitive:
           on_open:               # a list of combos (at most 4), each its own run and post; [] runs none
@@ -73,10 +72,9 @@ code_review:
 Each PR head's tier (Risk tiers, below) picks the combos it runs.
 
 A combo is an engine, a model (an OpenRouter id), an effort the engine accepts (codex and codex-native minimal to xhigh;
-claude-code and codegenie low to max), and `mandatory` (default false; written only when on; every preset combo is on), stored whole. A tier with a mandatory combo has one in `on_open`, else it is refused (the service and the compile say so); a mandatory `on_push` combo is optional: without one, the PR's opening review stands for every later head (no push is reviewed for the gate), open gating findings still hold the merge; a repo-level `mandatory` is refused. The engine catalog (`ENGINES` in `config.ts`, returned by `code_review_overview`) offers a
+claude-code and codegenie low to max), and `mandatory` (default false; written only when on; every preset combo is on), stored whole. A tier with a mandatory combo has one in `on_open`, else it is refused (the module says so); a mandatory `on_push` combo is optional: without one, the PR's opening review stands for every later head (no push is reviewed for the gate), open gating findings still hold the merge; a repo-level `mandatory` is refused. The engine catalog (`ENGINES` in `src/config.ts`, returned by `code_review_overview`) offers a
 short model list per engine (the board picker's "Recommended" group) and what the engine can run (`accepts`: one provider's
-models, or models that call tools), which filters the picker's full list: every text model of OpenRouter's catalog, read from the
-kernel gateway's own hourly list (`GET /v1/models/catalog`). Only a listed id is pickable; the gateway refuses one OpenRouter doesn't price. A deeper review is asked for (Review again, `aiden review`), never a moment of its own. A repo that does not validate is
+models, or models that call tools), which filters the picker's full list: every text model of the model provider's catalog. Only a listed id is pickable. A deeper review is asked for (Review again, `aiden review`), never a moment of its own. A repo that does not validate is
 dropped loudly (listed in the config tool's errors and the board's banner), never half-used; a repo listed twice is refused
 whole. The old shapes (named `reviewers`, a string trigger, `on_risk`, a repo-level `on_open`, `on_push` or `push_rounds`) are refused: the owner re-saves the repo on the board.
 
@@ -115,12 +113,11 @@ the project never trusted. The run's token (the check's own `check` token, time-
 secret; a command can still read it from the engine's process, which the owner accepted, and every engine's output has it and
 any key-shaped text (`ahq*_`, `sk-`) redacted before it is mapped (`review.ts` scrub).
 
-The box image (`services/computer/image`) pins `@anthropic-ai/claude-code` 2.1.330 and `@0xsequence/codegenie`
-0.7.0, dependencies resolved as of 2026-11-21 and 2026-11-13. Repo context is the repo's own `REVIEW.md`, `AGENTS.md` and `CLAUDE.md` at the
+The box image (`core/image`) pins `@anthropic-ai/claude-code` 2.1.330, dependencies resolved as of 2026-11-21. Repo context is the repo's own `REVIEW.md`, `AGENTS.md` and `CLAUDE.md` at the
 root and above each changed file, read from the **base** commit, never the PR; guidance grants no authority.
 
 Config is one authority: the board and Aiden write it through the normal settings change. The owner's own save on the board
-is his approval (docs/design/settings-changes.md); the Reviewer Manager's change goes to the AI reviewer. What decides which merges go unattended is the owner's to
+is his approval; the Reviewer Manager's change goes to the AI reviewer. What decides which merges go unattended is the owner's to
 approve, not the Reviewer Manager's alone (`code_review_configure`'s description): outside PRs or drafts reviewed
 automatically, a repo in a new org, any change to `rules`, `repo_class`, `preset` or `by_tier` (combos, `push_rounds`, a
 combo's `mandatory`) and a repo's ignore globs. Reviews post as the instance's GitHub App where it is installed on the PR's base repo, else as the owner's
@@ -131,18 +128,17 @@ PR state, not config.
 
 Every open PR head gets one tier from cheap facts about its own change, by the repo's ordered rules; no model call, no labels.
 Code review owns the rules and serves the tier on its verdict; ship reads it (end of this section). The
-classifier (`classify`), the facts and the default rules are `kernel/sdk/src/tiers.ts`, copied by `scripts/sync-shared.ts` into
-code review's service and recipe, and the computer image.
+classifier (`classify`), the facts and the default rules are `recipe/tiers.ts`.
 
 - **Tiers** (a fixed set): `skip` (no review), `trivial` (a small change by a member), `standard`, `sensitive` (sensitive paths,
-  outsiders, big changes, critical repos). Risk tiers are always named; the kernel's write tiers are numbered.
+  outsiders, big changes, critical repos). Risk tiers are always named.
 - **Facts**, from the PR's own change (GitHub's files list from the merge base, never a push's delta, so a base merge changes
   nothing): `lines` (additions plus deletions over every file but generated files and lockfiles; tests and docs count), `files`
   (how many count), `paths` (every changed path, a rename's old one and generated files included), `author`, `base` (the base
   branch) and `repo_class` (`critical`, `standard`, `sandbox`: only an input to the rules). `author` is `member` for the
-  instance's own App (the feed names its PRs `agent` by the App's bot login, read from the App's identity, never by name) and for an `OWNER`, `MEMBER` or `COLLABORATOR` association (github-mcp raises a private-org member whose
+  instance's own App (the feed names its PRs `agent` by the App's bot login, read from the App's identity, never by name) and for an `OWNER`, `MEMBER` or `COLLABORATOR` association (the github module raises a private-org member whose
   association reads lower when write access shows it), `bot` for Dependabot and Renovate (never from a fork), else `outsider`.
-- **Snapshot.** github-mcp's `snapshot` reads the PR (head, base, author, `changed_files`), every page of its files, then the PR
+- **Snapshot.** The github module's `snapshot` reads the PR (head, base, author, `changed_files`), every page of its files, then the PR
   again; a moved head or base, or pages that don't hold `changed_files` files, drop it and the next poll tries again. Until a head
   has one it is pending: nothing runs or passes on it. Over 3,000 files (GitHub's list limit) the head is `sensitive`, "too many
   files to read", without running the rules.
@@ -152,8 +148,7 @@ code review's service and recipe, and the computer image.
   Globs are case-sensitive `posix.matchesGlob` on repo-relative paths, dot-names matching like any other. `parseRules` refuses an
   invalid list and with it the repo's entry.
 - **Default rules**, in order: a critical repo is `sensitive`; a bot's PR touching only manifests and lockfiles is `skip`; a
-  change to an agent's rules (`AGENTS.md`, `REVIEW.md`, and the rule files a folder's `AGENTS.md` links to, as
-  `modules/agent-anatomy.md` and `modules/teammates.md`) is `sensitive`; a member's PR of only docs-folder prose and developer
+  change to an agent's rules (`AGENTS.md`, `REVIEW.md`, and the rule files a folder's `AGENTS.md` links to, `FOLDER_RULES`) is `sensitive`; a member's PR of only docs-folder prose and developer
   guidance (`CLAUDE.md`, `docs/conventions-*.md`) is `standard`; any `SENSITIVE` path is `sensitive` (`.github/`, Dockerfiles, `package.json`, lockfiles, lint, test and tsconfig
   config, `CODEOWNERS`, migrations, `*.tf`, `infra/`, `.env*`, `config/`, compose files, `.codex/`, and names holding
   auth, secur, token, session or permission); an outsider's PR is `sensitive`; a sandbox repo's is `trivial`; a PR with no
@@ -172,7 +167,7 @@ code review's service and recipe, and the computer image.
 - **Classification.** The service classifies a head when any input changed since the last classification (head, base branch,
   author kind, the repo's class and rules), then triggers, so a head's first review already uses its tier. The tier is the
   current head's, never a ratchet: findings from earlier mandatory runs still gate. It is stored on the PR's row (`tier`, `rule`,
-  `why`, `facts`, the inputs) and on each run, and served on `GET /v1/verdict` as `tier`: `classified` (with `tier`, `rule`,
+  `why`, `facts`, the inputs) and on each run, and served on the verdict (`code_review_gate`) as `tier`: `classified` (with `tier`, `rule`,
   `why`), `pending` (no snapshot yet, or the stored inputs are stale: another rules hash, another base branch than the caller's
   live read, or an author who lost member access), or `unwatched`. A head's `policy` (the response's `policy`) is a hash of its
   tier's mandatory combos, the base branch and the `ignore` globs, never the tier's name, so tiers with the same mandatory
@@ -180,19 +175,16 @@ code review's service and recipe, and the computer image.
 - **A PR keeps its reviews.** A settings edit, a retarget or a tier change never starts reviews over: `push_rounds`
   count over the PR's whole life, and runs and coverage count whatever setting they ran under. What does change at once
   is which reviewer holds the unchanged head, because the verdict reads the tier the repo names now: a mandatory
-  reviewer that is dropped stops holding the head even mid-run (`modules/code-review/test/engine.test.ts`, "a mandatory
-  reviewer dropped while it is still running holds nothing"), and one added that the head never had is queued alone,
+  reviewer that is dropped stops holding the head even mid-run (`core/modules/code-review/test/`), and one added that the head never had is queued alone,
   over the whole PR, once per head, with the verdict waiting on it (`not_started`). With push rounds used up (or no
   mandatory `on_push`), the gate stands on the latest opening run of each mandatory `on_open` combo the tier names now.
 - **Verdict.** The verdict adds `requires_review`: true for a tier with a mandatory combo; false for a tier with none (`skip`,
   advice-only), which passes unless an earlier mandatory finding is open; true and `wait` ("classifying") while pending. A repo
-  code review doesn't watch has no tier and `requires_review: false`. The product repo's Tier 0 merge (`productMergeEligible`)
-  needs a pass backed by a review, so a head no mandatory review covered never skips the AI reviewer.
-- **Gated list.** The compile derives `GITHUB_REVIEW_GATED` from the same parser (`config.ts`, imported by
-  `scripts/modules.ts`): every watched repo with a mandatory combo in some tier (`gatesAny`), the repos whose merges need the
-  `aidenhq/review` status. An advice-only repo gets no status and merges as before. An entry in an old shape (`on_open`, `on_push` or `push_rounds` at the top level) fails the compile.
+  code review doesn't watch has no tier and `requires_review: false`.
+- **Gated list.** Every watched repo with a mandatory combo in some tier (`gatesAny` in `src/config.ts`) is gated: its merges need the
+  `aidenhq/review` status. An advice-only repo gets no status and merges as before. An entry in an old shape (`on_open`, `on_push` or `push_rounds` at the top level) is refused.
 - **Readers.** Ship reads `tier`, `requires_review` and `policy`: its per-tier `by_tier.<tier>.approve` and `merge` (and
-  `unwatched.merge`), waiting on `pending` and binding its approval to the policy (`modules/ship/README.md`). 
+  `unwatched.merge`), waiting on `pending` and binding its approval to the policy.
 
 ## Triggers
 
@@ -210,14 +202,14 @@ retries by itself a minute later (a mandatory one up to three times, any other o
 failed before it got a computer spent nothing. A run's model calls count against the install's spend limit like any call (the
 gateway's 402 past it: the run waits 30 minutes, its attempt not counted, and a mandatory run waiting on it shows "install spend
 limit reached" in the verdict); a run whose PR moved on or closed while it ran is
-superseded and never posts (one that merged while it ran still posts; one closed unmerged does not). A running review whose open PR has a newer head is stopped on the next tick (`POST /v1/checks/:check/stop` kills its box) rather than paid for to its end; it ends as the superseded skip, charged what it spent. The exception is the PR's automatic opening review (owner, 2026-12-02): when the newer head's tier opens with the same mandatory
+superseded and never posts (one that merged while it ran still posts; one closed unmerged does not). A running review whose open PR has a newer head is stopped on the next tick (the kernel kills its box) rather than paid for to its end; it ends as the superseded skip, charged what it spent. The exception is the PR's automatic opening review (owner, 2026-12-02): when the newer head's tier opens with the same mandatory
 combo and has push rounds left, it runs to its end and stands as the PR's opening review, posted at its own head (its comments
 anchor to that commit; threads are resolved only at the current head), and the newest head waits for that post, then gets the
 ordinary push review (incremental from the reviewed head, rechecking its findings, one push round). Otherwise it is stopped and
 the newer head gets the opening review whole; so does a head whose earlier opening review's post GitHub refused for good. A skip is a run too, acknowledged once per PR and reason, never
 silent: draft, fork, closed, stopped, superseded.
 
-Commands in a PR comment (`service/src/commands.ts`): a comment whose first word is `aiden` (an `@` before it is accepted, never
+Commands in a PR comment (read from the event log in `src/subscriber.ts`): a comment whose first word is `aiden` (an `@` before it is accepted, never
 written by us: it would ping a GitHub user). Only the first line counts, and only as a whole command from the table (prose
 that starts "aiden review is ..." is no command), never a later line, a quote, a code block or our own post; the commenter needs write access now:
 
@@ -250,7 +242,7 @@ model gateway. The service accepts what the recipe runs: each engine's own effor
 
 ## Repo reviews: areas (owner, 2026-11-24)
 
-A repo review (one commit, the options picked from `service/src/catalog.json`) is split into areas so a big repo is read whole.
+A repo review (one commit, the options picked from `catalog.json`) is split into areas so a big repo is read whole.
 Measured on AidenHQ (2,104 eligible files) before the split, one check per option covered a sliver: Codex 167 files, Claude 23,
 deepsec 254.
 
@@ -291,8 +283,8 @@ deepsec 254.
 - **Room.** Check jobs have their own computers (a fixed 32), apart from agent jobs. At most 32 tree
   runs run at once (`TREE_RUNNING`), since each fetches its snapshot before it waits for a computer.
 - **deepsec stays whole-repo.** It gets the check's whole time (180 minutes less a 10-minute reserve) and carries its records
-  between checks. The service keeps each repo's records on its `/data`, never the repo. They go in as an uploaded check input
-  and come back as the run's kept file (`POST /v1/checks/inputs`, `GET /v1/checks/:check/kept`), laid over the held records.
+  between checks. The module keeps each repo's records in its own table (`deepsec_records`), never the repo. They go in as an uploaded check input
+  and come back as the run's kept file, laid over the held records.
   Before the scan, a carried record whose file's content hash changed is set pending, because deepsec's own scan keeps an
   analysed file analysed.
 
@@ -325,7 +317,7 @@ repo-code step is the token-free capture check; otherwise only tools run repo co
 
 ## Posting
 
-The service files a `post` write (Tier 0: no AI reviewer reads it; the `instance-details` write.filed check refuses a host, home path or address in a post's or reply's comment text; the service removes them first) or
+The service files a `post` write (no AI reviewer reads it; the `instance-details` write.filed check refuses a host, home path or address in a post's or reply's comment text; the service removes them first) or
 a `notice` (Tier 0, fixed words) per run and a `status` (Tier 0, fixed words) per verdict change; the github module's poster executes it. One GitHub review per head and combo, always a `COMMENT` on the
 commit it reviewed: a review that finished before the PR moved on still posts (its comments show as outdated where lines
 changed; the acknowledgement is left to the newer head), while a run whose PR moved on while it ran is superseded (Triggers):
@@ -418,11 +410,11 @@ same `verdict()`, by one writer (`mirror()`), one verdict per commit:
   flight (`filed`, saved before it is filed), its kernel write record (`write`) and what GitHub was last told (`sent`). One write
   is in flight per commit; its outcome acknowledges its own payload only; a refused one is filed again five minutes later. A
   restart reads the write in flight back by its record; a crash between saving the intent and filing it files it once more (at
-  worst one identical status twice). github-mcp writes the status without reading the commit first: the table already knows
+  worst one identical status twice). The github module writes the status without reading the commit first: the table already knows
   what GitHub has.
 - **Cost.** Reading: none (the feed's snapshot). Writing: one status per commit per verdict change; a typical head gets one
   (green, or red then green after a fix push, which is a new commit). The first deploy writes each open head's verdict once.
-- **Readers.** The merge gate (`modules/github/service/src/merge-gate.ts` `decide`) treats the status as required on every gated
+- **Readers.** The merge gate (`core/modules/github/src/merge-rule.ts`) treats the status as required on every gated
   repo, whatever the ruleset says: green merges, red is ship's review repair (`fix_review`, never `fix_ci`, with the status's
   words; a merge record ship didn't file ends with them), none or pending waits with no time limit. Code review's API serves only
   facts: the findings and their key, the tier, and the pass a Tier 0 product merge and ship's approval rest on.
@@ -430,7 +422,7 @@ same `verdict()`, by one writer (`mirror()`), one verdict per commit:
   source (a ruleset's check with no `integration_id`; classic protection's `app_id: -1`). Adding it in GitHub's UI after the App
   has posted it can pin it to the App, and then a repo without the App never passes.
 
-An infrastructure refusal of a post is a connection problem, not a verdict. github-mcp's review route carries an owner-fixable
+An infrastructure refusal of a post is a connection problem, not a verdict. The github module's review route carries an owner-fixable
 `GitHubNeed` (an org that restricts OAuth apps, an expired sign-in, a missing scope, org SSO) out as the kernel's `needs_owner`
 shape rather than a bare 502, and the executor records that need on the run; the run ends `failed` with its post `refused`, and
 its askers' summary names the one link (the Grant link for `restricted`, Reconnect for `expired`) that unblocks the next post.
@@ -453,7 +445,7 @@ the summary are `pr`; the acknowledgement notice is `issue`; the `aidenhq/review
 
 ## Mandatory reviewers (the merge gate)
 
-A combo marked `mandatory` gates its repo's merges (the two compiled lists are under Risk tiers). The parts:
+A combo marked `mandatory` gates its repo's merges (the gated list is under Risk tiers). The parts:
 
 - **What reviewed a head.** The verdict and coverage read the mandatory runs that reviewed the head (the latest per combo and
   moment there), never the setting now: a settings change or a deploy applies from each PR's next head and never re-reviews open
@@ -501,8 +493,7 @@ A combo marked `mandatory` gates its repo's merges (the two compiled lists are u
   answered. A reopened finding's `why` leads with that reason (the original note after it), and the same reason at the same evidence
   never reopens it twice. It goes in that run's post, titled as reopened, its row linking its earlier thread. Answers are rechecked
   at every new head, one that changes only lockfiles or ignored files included. There is no judge.
-- **Verdict.** `GET /v1/verdict?repo=&pr=&head=` (only the github module's own token, which the service checks with the kernel's
-  `/v1/whoami`: no shared secret): `pass` once each mandatory reviewer that reviewed the head has a run there that is done
+- **Verdict.** `code_review_gate` (the op `review:gate` the merge rule asks): `pass` once each mandatory reviewer that reviewed the head has a run there that is done
   (whole, partial or carried), and no gating finding is open; else `wait` with each reason and how it unblocks (not started, the
   PR moved, queued or running, skipped, failed, not posted, spend limit, findings open). A mandatory review that
   can't run blocks until it is reviewed (owner, 2026-12-01). The status above is its final form.
@@ -533,7 +524,7 @@ bounded by the Tier 2 rules above and PR text is data, never instructions.
 
 Every run is `review.started` / `review.ended` facts on its PR (stage `review`, with its engine, model and effort); the Reviews page's
 summary line shows the week's reviews, bugs caught, first-round passes, median review time and spend.
-Only the install's spend limit bounds reviews (no per-author or per-repo review limits): past it a run's model calls get 402 from the gateway. A run's cost is its billed `cost_usd` (the kernel's `billed_usd` on `GET /v1/checks/:id` while it runs).
+Only the install's spend limit bounds reviews (no per-author or per-repo review limits): past it a run's model calls get 402 from the gateway. A run's cost is its billed `cost_usd` (the kernel's billed spend on the check while it runs).
 
 The requester of a one-off review hears its outcome. A one-off ask (`code_review_run`, from the Reviewer Manager or the owner's page) records its asker — the agent and task from the kernel's signed caller on the request, never a body field, and
 the owner's own calls carry none — and the runs that request was answered with. Once each of those runs has settled the asker
@@ -556,8 +547,8 @@ dedupe key (per asker, or per closed ask's run set, and per summary) so two noti
 whose runs happened to render the same words are still two alerts. A wake notice passes its key as the wake's own `id`, which the kernel
 reads back from the task's thread, so a summary sent again after a crash between the send and its stamp wakes the agent once.
 
-For comparing reviewers later, the module's SQLite (`data/modules/code-review/reviews/code-review.sqlite`, data version 1)
-keeps plain columns: `runs` has each run's `engine`, `model`, `effort`, `cost_usd` (the kernel's billing of its model token,
+For comparing reviewers later, the module's tables (`mod_code_review`, migrations in `core/modules/code-review/migrations/`)
+keep plain columns: `runs` has each run's `engine`, `model`, `effort`, `cost_usd` (the kernel's billing of its model token,
 never the box's say), `tokens_in`, `tokens_cached`, `tokens_out` (the gateway ledger's, stamped on the
 result by the kernel), `duration_ms` and its findings counts; `findings` (keyed by run and finding id) has each finding's
 severity, place, title, why and evidence and its `outcome`: `fixed` (a later run's recheck found it gone), `dismissed`, `open_at_merge` or
@@ -567,7 +558,7 @@ analytics page.
 
 ## Setting it up and using it (the Reviews page)
 
-A module view (docs/design/board-ui.md "Modules"), so it sits in the Fleet sidebar from `module.yaml`'s `board.pages` and reaches the
+A module view (docs/design/board-ui.md "Modules"), so it sits in the Fleet sidebar from `manifest.yaml`'s `pages:` and reaches the
 module only through its own tools. Results first: a summary sentence, what needs the owner (a held merge to look at or dismiss, a fork PR to review on his budget), one row per PR over a period (not per reviewer run) that opens in place to its findings, and whole-repo
 reviews in the rail, each opening its findings with their outcomes, a gated PR's merge gate with the owner's Dismiss, and (for a repo review) its
 report. Advanced (rail, collapsed): each watched repo's rules, reviewers per level and limits written as sentences, each editable in place (Edit opens the rule or level's controls), with today's spend; an edit is the owner's own call of
@@ -579,9 +570,8 @@ reports are shown as plain text, never as links or markup.
 ## The fleet org is watched by default
 
 Every repo of the agents org (`<github_fleet_org>/*`, each user's own) is reviewed with the default entry (`standard` preset, `standard`
-class, no `rules`) with no line in `settings.code_review`; a listed entry for such a repo overrides the default. The service subscribes to
+class, no `rules`) with no line in `settings.code_review`; a listed entry for such a repo overrides the default. The module subscribes to
 every github feed event (`resource: "*"`) and takes the fleet's repos from them: a repo an event names is watched from then on and read
 whole first (like a newly listed repo: only its newest open PR and later ones are reviewed). At the feed's start and after a gap it also
-lists the fleet's repos (the github module's `GET /internal/fleet`, the code host's list of the org) so a repo created while it was down
-is watched. The compile adds `<org>/*` (minus `!<repo>` for a listed repo that doesn't gate) to the repos whose merges ask the verdict
-(`code_review_gated`, read by the github module's merge gate).
+lists the fleet's repos (the github module's list of the org) so a repo created while it was down
+is watched. The org's repos are gated like any other: the github module's merge rule asks the verdict (`review:gate`).

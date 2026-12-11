@@ -12,7 +12,7 @@ const Change = z.object({ sha: z.string(), stateful: z.boolean(), diff: z.string
 const oneLine = (s: string, max: number) => s.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
 
 /** A diff that touches a migration, .sql or schema file (file names from `diff --git` headers only, which a hunk can't forge). */
-export const touchesMigrations = (diff: string) => diff.split("\n").some((l) => l.startsWith("diff --git ") && /migrat|\.sql\b|schema/i.test(l));
+const touchesMigrations = (diff: string) => diff.split("\n").some((l) => l.startsWith("diff --git ") && /migrat|\.sql\b|schema/i.test(l));
 
 /** The commit running now: the serving generation's, else the newest healthy one's. */
 async function running(ctx: HostApi, name: string): Promise<{ sha: string | null; healthy: boolean }> {

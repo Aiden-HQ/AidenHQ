@@ -26,7 +26,7 @@ export const ADAPTER_ACCOUNT = "legacy";
 type Decl = { module: string; transport: { kind: string } };
 
 /** Every connection the manifests declare, by name. */
-export function declaredConnections(manifests: Map<string, Manifest>): Map<string, Decl> {
+function declaredConnections(manifests: Map<string, Manifest>): Map<string, Decl> {
   const out = new Map<string, Decl>();
   for (const [module, m] of manifests) for (const [name, c] of Object.entries(m.connections ?? {})) out.set(name, { module, transport: c.transport });
   return out;

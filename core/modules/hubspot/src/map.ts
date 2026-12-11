@@ -5,7 +5,7 @@
 // hubspot_owner_id; the owner id). Ported from the legacy writer; every answer is parsed here.
 import { capText, ShapeError, type Row, z } from "@aidenhq/core-sdk";
 
-export interface ObjectDef {
+interface ObjectDef {
   objectType: string;
   /** The property that holds the last-modified time (contacts: lastmodifieddate; the others hs_lastmodifieddate). */
   modified: string;

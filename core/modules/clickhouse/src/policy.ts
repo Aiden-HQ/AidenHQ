@@ -3,7 +3,7 @@
 // the database, and a capped timeout.
 
 // Whatever the caller asks: production is shared.
-export const MAX_TIMEOUT_SECONDS = 120;
+const MAX_TIMEOUT_SECONDS = 120;
 
 /**
  * Table functions that reach outside the database: a SELECT through one of them can send data
@@ -104,7 +104,7 @@ export function normalize(sql: string): string {
 /**
  * On top of the hosted tool's SELECT-only rule (which runs under the user's own identity, which can write).
  */
-export function checkQuery(sql: string): void {
+function checkQuery(sql: string): void {
   const q = normalize(sql).replace(/;\s*$/, "");
   if (!q) throw new QueryRefused("empty query");
   if (q.includes(";")) throw new QueryRefused("one statement per query");
@@ -126,7 +126,7 @@ export function checkCall(name: string, args: Record<string, unknown>): Record<s
   return { ...args, timeoutSeconds: Number.isFinite(asked) && asked > 0 ? Math.min(Math.floor(asked), MAX_TIMEOUT_SECONDS) : MAX_TIMEOUT_SECONDS };
 }
 
-export const MAX_RESULT_CHARS = 200_000;
+const MAX_RESULT_CHARS = 200_000;
 
 /** A long answer cut to its first characters, with a note on how to ask for less. */
 export function truncateResult(result: unknown, max = MAX_RESULT_CHARS): unknown {

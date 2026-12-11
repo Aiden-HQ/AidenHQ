@@ -12,7 +12,7 @@ import { due, type DueEffect } from "./util.ts";
 
 type Query = HostApi["db"]["query"];
 /** The failed deploys of one commit (none of them got running) after which the app's incident is raised, once, and the commit is not tried again. */
-export const BUILD_ATTEMPTS = 3;
+const BUILD_ATTEMPTS = 3;
 // A filed deploy's call lasts at most five minutes (the tool cap); it is filed again only after that.
 const REFILE_MIN = 6;
 

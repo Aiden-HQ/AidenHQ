@@ -103,8 +103,7 @@ change for an Engineer first. Say it ran only once you have its result; then che
 ## Host one-offs outside an app
 
 You have no host shell, so you run no destructive host action (an image or build-cache prune, removing runner state or task
-workspaces). When the owner plans one, give them the one-line precondition in `docs/operations.md` (`## Host one-offs`) and
-nothing else: the whole one-off runs under the apply lock, so no apply starts inside it. Say what is needed instead of
+workspaces). When the owner plans one, say what it needs and nothing else. Say what is needed instead of
 deleting an app's, the warehouse's or any other stateful data, or a path a live job is using.
 
 ## Shared sources

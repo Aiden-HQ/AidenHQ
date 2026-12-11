@@ -4,7 +4,7 @@ import type { ErrorKind, Usage } from "./provider.ts";
 
 const ERROR_KINDS: readonly ErrorKind[] = ["quota", "auth", "ineligible", "unsupported", "unavailable"];
 /** A vendor's error code (or the gateway's `type`, which is the kind itself) -> its kind; the one table adapters and the reader both use. */
-export function errorKind(code: string): ErrorKind | undefined {
+function errorKind(code: string): ErrorKind | undefined {
   if ((ERROR_KINDS as string[]).includes(code)) return code as ErrorKind;
   return VENDOR_CODES[code];
 }

@@ -5,8 +5,6 @@ Board API. It has one kit: tokens in `core/web/src/ui/tokens.css`, components in
 their styles in `ui.css`, the frame in `Shell.tsx` and `shell.css`. Agent-built apps have their own system (shadcn on Radix palettes): [design-system.md](design-system.md). The two
 share the taste below, not tokens; change one without the other.
 
-The legacy copy (`services/board/web/src`) takes only outage and security fixes; new UI work goes to `core/web/src`.
-
 The Board meets the same floors as every app (`[R:delivery.board-ui]`); its checks are in `review-checklist.md` beside the
 design system's guidelines.
 
@@ -218,7 +216,7 @@ teammates as "Name · Role" everywhere (`TeammateChip`: Home's team, Teammates, 
 - **Module pages** (`#/agents/m/<id>`): a module's `board.pages` views, in the sandboxed frame (`ModuleView.tsx`), listed in the
   Agents sidebar under Features while the module is on. A page's proposed settings change shows in the bar outside the frame
   and saves only on the owner's click, through the same revision API. How a module is built:
-  [modules/AGENTS.md](../../modules/AGENTS.md).
+  [core/AGENTS.md](../../core/AGENTS.md).
 - **The model picker** (`ui/ModelPicker.tsx`) is the one picker everywhere; Settings › Model and provider holds the provider
   choice, its sign-in, reconnect and key, and the role picks.
 

@@ -96,7 +96,7 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: b
 
 const j = (v: unknown) => (v == null ? null : JSON.stringify(v));
 
-export async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "source" | "account" | "scope">, s: ScopeState, o: { insert?: boolean; moduleState?: Record<string, unknown> } = {}) {
+async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "source" | "account" | "scope">, s: ScopeState, o: { insert?: boolean; moduleState?: Record<string, unknown> } = {}) {
   const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.coveredTo, s.owedFrom, s.historyDays, s.baselineFrom, j(s.baselineCursor), s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.retiredAt];
   const cols = "state, retire, live_since, live, history, high_committed, covered_to, owed_from, history_days, baseline_from, baseline_cursor, every_ms, resync, next_at, live_run, fails, last_error, auth, retired_at";
   // A released claim (no `live_run`) takes its expiry with it, in the same statement.

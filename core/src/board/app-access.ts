@@ -10,7 +10,7 @@ import { lockRole, logRole, setRole } from "../modhost/index.ts";
 import { NoInput, route, type AnyRoute } from "./route.ts";
 import { TRUSTED_WEB } from "../updater/index.ts";
 
-export type AppAccessDeps = { store: Store; origin(): string };
+type AppAccessDeps = { store: Store; origin(): string };
 
 const Row = z.object({ host: z.string().nullable(), aud: z.string().nullable(), default_role: z.string() });
 

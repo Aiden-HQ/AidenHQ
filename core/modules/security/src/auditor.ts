@@ -43,7 +43,7 @@ export function bodyOf(raw: unknown): Record<string, unknown> {
   return v;
 }
 
-export const agentsOrgRepo = (repo: string, org: string): boolean => /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo) && org !== "" && repo.split("/")[0]?.toLowerCase() === org.toLowerCase();
+const agentsOrgRepo = (repo: string, org: string): boolean => /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo) && org !== "" && repo.split("/")[0]?.toLowerCase() === org.toLowerCase();
 
 /** One finished audit's findings as rows; the version is empty so a finding keeps its key across runs. */
 export function auditorRows(app: string, findings: unknown[]): Finding[] {

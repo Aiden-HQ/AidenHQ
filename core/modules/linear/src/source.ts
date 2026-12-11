@@ -56,7 +56,7 @@ export const decl: SourceDecl = {
 
 const Me = z.object({ id: z.string(), name: z.string().nullable(), email: z.string().nullable(), handle: z.string().nullable() });
 
-export function assignedEvent(i: Issue) {
+function assignedEvent(i: Issue) {
   return {
     resource: i.team ?? "linear", id: `assigned:${i.issue_id}:${i.source_updated_at}`, object: `issue:${i.issue_id}`, kind: "issue_assigned", thread: i.identifier,
     text: clip(`${i.identifier} was assigned to you: ${i.title ?? ""}`, 400), labels: ["assigned_to_me"], ...(i.url ? { url: i.url } : {}),
@@ -65,7 +65,7 @@ export function assignedEvent(i: Issue) {
 }
 
 /** `mentions`: the body names the owner (`@handle`, `@name` or their email); otherwise the comment is on an issue they own or created. */
-export function commentEvent(i: Issue, c: ReturnType<typeof comment>, me: Person) {
+function commentEvent(i: Issue, c: ReturnType<typeof comment>, me: Person) {
   const body = c.body.toLowerCase();
   const url = c.url ?? i.url ?? undefined;
   const mentions = [me.handle, me.name, me.email].some((n) => n && body.includes(`@${n.toLowerCase()}`)) || (me.email !== null && body.includes(me.email.toLowerCase()));

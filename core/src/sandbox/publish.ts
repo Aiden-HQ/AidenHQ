@@ -4,7 +4,7 @@
 // `code.push_reviewed`. PR opens, merges and the rest of the code host's kinds are 3b's.
 
 export type Part = { tier: 0 | 1 | 2; rule: string; reason: string; reject?: boolean };
-export type ShipHold = { kind: string; reason?: string };
+type ShipHold = { kind: string; reason?: string };
 /** A push onto one adopted PR's branch, as the code host reads it now (legacy `Ship`, the push fields). */
 export type Ship = {
   number: number;
@@ -50,7 +50,7 @@ const GITHUB = /(^|\/)\.github\//;
 const SHIP_SCRATCH = /^ship-pr-\d+$/;
 const inAgentsOrg = (repo: unknown, s: PublishState) => s.agentsOrgs.some((o) => same(orgOf(repo), o));
 
-export function shipRefusal(x: Ship, ref: string): Part | undefined {
+function shipRefusal(x: Ship, ref: string): Part | undefined {
   if (x.current === undefined) return REJECT("ship-generation", `${ref}: the ship module isn't installed, so no adoption can be checked`);
   if (x.current === null) return REJECT("ship-generation", `${ref} isn't adopted by ship (handed back, stopped or never handed over)`);
   if (x.current !== x.generation) return REJECT("ship-generation", `${ref}: generation ${x.generation} is stale, the adoption is at ${x.current}`);

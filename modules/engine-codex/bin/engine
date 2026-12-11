@@ -1,3 +1,0 @@
-#!/usr/bin/env node
-// engine@1 for Codex (src/engine.ts): `codex app-server`, live input steering the running turn.
-import "../src/engine.ts";

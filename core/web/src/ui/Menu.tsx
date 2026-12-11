@@ -1,7 +1,7 @@
 // An overflow menu (⋯): a button that opens a short list of actions. Escape or a click outside closes it; arrows move.
 import { useEffect, useRef, useState } from "react";
 
-export interface MenuItem { label: string; onSelect: () => void; danger?: boolean }
+interface MenuItem { label: string; onSelect: () => void; danger?: boolean }
 
 export function Menu({ label, items }: { label: string; items: MenuItem[] }) {
   const [open, setOpen] = useState(false);

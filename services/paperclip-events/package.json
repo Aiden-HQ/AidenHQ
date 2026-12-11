@@ -1,8 +1,0 @@
-{
-  "name": "aidenhq-paperclip-events",
-  "version": "0.4.1",
-  "private": true,
-  "license": "AGPL-3.0-only",
-  "type": "module",
-  "paperclipPlugin": { "manifest": "./manifest.js", "worker": "./worker.js" }
-}

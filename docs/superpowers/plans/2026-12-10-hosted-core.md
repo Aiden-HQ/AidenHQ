@@ -165,8 +165,7 @@ over https at issue, read, handoff, clear), `core/src/board/http.ts` (exact Orig
 **Files:** Create `deploy/helm/core/` (Chart.yaml, `values.schema.json` as the contract, values.yaml, templates: claims,
 host Deployment + Service + ServiceAccount + Role + RoleBinding, NetworkPolicies for every edge, board HTTPRoute, quota, NOTES.txt),
 `deploy/helm/core/tests/render.sh`, `docs/hosting/kubernetes.md`, `docs/adr/00NN-hosted-on-core.md`. Modify
-`docs/operations.md`, `.github/workflows/ci.yml` (job `helm-core`). The legacy chart and `kernel/src/kube/` stay while
-the legacy line ships.
+`.github/workflows/ci.yml` (job `helm-core`).
 
 - [ ] `render.sh`: `helm template` with `tests/values-polygon.yaml` through `kubeconform -strict`; asserts no `fsGroup`,
   claims kept, the token only in `host`, the board route to `kernel:3000`, policies for 3130 (ingress only), 3131 (apps

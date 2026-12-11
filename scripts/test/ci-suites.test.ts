@@ -9,10 +9,11 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 const map = JSON.parse(readFileSync(`${root}.github/ci/areas.json`, "utf8"));
 const all = coreTests(`${root}core`);
 
-test("the retired legacy tree runs only the suites that name it, never every suite", () => {
-  for (const f of ["kernel/src/proxy.ts", "services/board/src/a.ts", "modules/google/module.yaml", "scripts/compile.ts"]) assert.equal(suitesFor(map, [f]).all, false, f);
-  assert.ok(suitesFor(map, ["modules/google/module.yaml"]).names.includes("core/modules-gate"));
-  assert.equal(coreScope(map, ["kernel/src/proxy.ts"]), "none");
+test("a path with a job of its own runs no suite; a path nothing claims runs every suite", () => {
+  assert.deepEqual(suitesFor(map, ["deploy/helm/core/values.yaml"]), { all: false, names: [] });
+  assert.deepEqual(suitesFor(map, ["ops/operator/tick.sh"]), { all: false, names: ["lint"] });
+  assert.equal(coreScope(map, ["deploy/helm/core/values.yaml"]), "none");
+  assert.equal(suitesFor(map, ["somewhere/new.ts"]).all, true);
 });
 
 test("a docs-only change runs lint alone and no core flow test; CI itself runs everything", () => {
@@ -35,7 +36,7 @@ test("a module change runs its own tests, the flows that load it and the upgrade
   const files = ["core/modules/design/manifest.yaml", "core/modules/apps-platform/src/render.ts"];
   assert.equal(coreScope(map, files), "some");
   const extra = coreExtra(files, all);
-  for (const f of ["modules/design/test/design.test.ts", "test/flows/apps-render.test.ts", "test/flows/upgrade-matrix.test.ts"]) assert.ok(extra.includes(f), f);
+  for (const f of ["modules/design/test/design.test.ts", "test/flows/apps-render.test.ts", "test/flows/upgrade-problems.test.ts"]) assert.ok(extra.includes(f), f);
   assert.ok(!extra.some((f) => f.startsWith("modules/google/") || f === "test/flows/google.test.ts"));
   // A module's handbook is runtime content, not docs.
   assert.equal(coreScope(map, ["core/modules/design/agents/ui-reviewer/AGENTS.md"]), "some");

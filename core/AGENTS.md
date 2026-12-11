@@ -1,6 +1,6 @@
 # core
 
-The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with its own `bun.lock`, like `kernel/`.
+The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `bun.lock`.
 
 - Layout: `src/<module>/` is a module with one public entry, `index.ts`; `migrations/YYYYMMDDHHMM_name.sql` (UTC time you create the file; never a number: `0000_baseline.sql` is the one numbered file, ADR 0031) are forward-only;
   tests and the harness live in `test/` and import modules through their entries only.
@@ -13,7 +13,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
 - Lint and boundaries are the repo root's: `bun run lint` (oxlint bans of `any`, `as`, suppressions) and
   `bun run boundaries` (dependency-cruiser). The pre-commit hook runs the staged `core/` checks.
 - Rules: [R:code.module-entries], [R:code.tests-through-entries] and `docs/conventions-core.md`; the conventions and the core design hold the rest.
-- `core/web/` is the Board web, copied once from `services/board/web` and ported in place onto the kernel's Board contract
+- `core/web/` is the Board web, on the kernel's Board contract
   (`core/src/board/contract.ts`, imported as types only; `core/web/src/kernel.ts` is its one fetch wrapper). It has its own
   package, lint config and tests: `cd core/web && bun run typecheck && bun run lint && bun run test`. `bun run dev:board`
   (in `core/`) serves it on a real kernel with seeded fixtures (`scripts/seed-board.ts`) at http://localhost:5173 (`--state fresh|empty|full`, `--slow <ms>`).
@@ -31,8 +31,8 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   letters, digits and `-`; official names are reserved, and a local or third-party module using one refuses that name until
   it is renamed. A module's data lives in `mod_<name>` with each `-` written `_` (`mod_code_review`), with no `workspace_id`
   (ADR 0026).
-- `core/modules/<m>/manifest.yaml` is a protocol 2 module, side by side with the legacy `modules/<m>/module.yaml`. Port one with
-  `bun core/scripts/port-module.ts <module>` (`--all`, `--check`, `--force`): it writes only under `core/modules/<m>/`, keeps a
+- `core/modules/<m>/manifest.yaml` is a protocol 2 module. Port a legacy `modules/<m>/module.yaml` (a checkout of the `legacy`
+  branch) with `bun core/scripts/port-module.ts <module> --root <checkout>` (`--all`, `--check`, `--force`): it writes only under `core/modules/<m>/`, keeps a
   manifest you have edited, and prints every unmapped key, step left for a person (a `TODO(port):` value the loader refuses) and
   retired key with the file, line and fix. The codemod itself is `core/src/cutover/port-module.ts`: the cutover runs it on every
   install's own local modules (`core/src/cutover/local-modules.ts`: committed to the instance repository, pinned when they port
@@ -234,10 +234,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   comment). One nobody delivered within 5 minutes (GitHub not connected, no release settled yet) reaches the owner once, as
   an info notice holding a prefilled new-issue link on the repository the release came from. A connection connected before and
   `needs_connect` after is also the owner's alone to fix: they are paged once per sign-in (a borrower is told as its lender), an
-  alert on the `connection:<name>` subject an agent's `access` page uses, unless a page on it is already queued or delivered. The upgrade matrix
-  (`test/upgrade-matrix.ts`, run by `test/flows/upgrade-matrix.test.ts` and the bundle boot in `real-modules-load.test.ts`) moves
-  synthetic legacy installs of different module sets through the real loader and the cutover's settings, grants and schedules
-  steps; its `OWED` list names what main still gets wrong.
+  alert on the `connection:<name>` subject an agent's `access` page uses, unless a page on it is already queued or delivered.
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` (with the
   values of the settings their services read, `foreign_settings`: their own, `when` keys, and the owner's name and email) and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by

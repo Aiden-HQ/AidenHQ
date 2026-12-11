@@ -9,11 +9,11 @@ import { sharePlan, shareInput } from "./share.ts";
 // multipart/related upload (its tool declares `verify.format: related`, every other tool here `json`).
 
 /** The decoded limit for drive_create_file: the kernel caps a write's arguments at 100,000 characters, and 68,000 bytes of base64 leaves room for the name, type and folder. */
-export const DRIVE_CREATE_MAX_BYTES = 68_000;
+const DRIVE_CREATE_MAX_BYTES = 68_000;
 /** A MIME type safe to place in the media part's Content-Type header: a CR or LF there would split the part. */
-export const MIME_TYPE = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$/;
+const MIME_TYPE = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$/;
 /** Canonical base64 (standard alphabet, padding included): Buffer.from alone skips anything outside it, and a padded value re-encodes to itself. */
-export const CANONICAL_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const CANONICAL_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 const MAX_JSON = 90_000;
 const BIG = `over ${MAX_JSON.toLocaleString("en-US")} characters in all: split it into several writes`;

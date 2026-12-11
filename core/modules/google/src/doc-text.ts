@@ -12,9 +12,9 @@ const Paragraph = z
     suggestedDeletionIds: z.array(z.string()).optional(),
   })
   .loose();
-export type DocsParagraph = z.infer<typeof Paragraph>;
+type DocsParagraph = z.infer<typeof Paragraph>;
 
-export const DocsStructural = z
+const DocsStructural = z
   .object({
     startIndex: z.number().optional(),
     endIndex: z.number().optional(),
@@ -47,9 +47,9 @@ export const DocsStructural = z
     },
   })
   .loose();
-export type DocsStructural = z.infer<typeof DocsStructural>;
+type DocsStructural = z.infer<typeof DocsStructural>;
 
-export const DocsTab = z
+const DocsTab = z
   .object({
     tabProperties: z.object({ tabId: z.string().optional(), title: z.string().optional() }).loose().optional(),
     documentTab: z.object({ body: z.object({ content: z.array(DocsStructural).optional() }).loose().optional() }).loose().optional(),
@@ -58,7 +58,7 @@ export const DocsTab = z
     },
   })
   .loose();
-export type DocsTab = z.infer<typeof DocsTab>;
+type DocsTab = z.infer<typeof DocsTab>;
 
 /** `documents.get` with `includeTabsContent`. */
 export const DocsDocument = z.object({ documentId: z.string(), title: z.string(), revisionId: z.string().optional(), tabs: z.array(DocsTab).optional() }).loose();
@@ -96,14 +96,14 @@ function paragraphText(p: DocsParagraph, markSuggestions = false): string {
 }
 
 /** Every paragraph in document order, table cells included, with its start offset: an insert_section index is one of these. */
-export function docParagraphs(content: DocsStructural[] = []): { index: number; text: string }[] {
+function docParagraphs(content: DocsStructural[] = []): { index: number; text: string }[] {
   return content.flatMap((e) => (e.paragraph ? [{ index: e.startIndex ?? 0, text: paragraphText(e.paragraph).slice(0, PARAGRAPH_TEXT_CHARS) }] : (e.table?.tableRows ?? []).flatMap((r) => (r.tableCells ?? []).flatMap((c) => docParagraphs(c.content)))));
 }
 
 export const paragraphStarts = (content: DocsStructural[] = []): number[] => docParagraphs(content).map((p) => p.index);
 
 /** Light markdown: headings, bullets, tables as pipe rows. */
-export function docsBodyToMarkdown(content: DocsStructural[] = [], markSuggestions = false): string {
+function docsBodyToMarkdown(content: DocsStructural[] = [], markSuggestions = false): string {
   const out: string[] = [];
   for (const s of content) {
     if (s.paragraph) {

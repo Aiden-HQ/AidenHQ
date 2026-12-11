@@ -67,7 +67,7 @@ export function openLink(node: Element) {
 const CODE = /(?<![^\n]) {0,3}(`{3,}|~{3,})[\s\S]*?(?:\n {0,3}\1|$)|(`+)(?:(?!\n\n)[\s\S])*?\2/g;
 
 /** "PEN-12" in text → a link that opens that task on the board; never inside a URL, a link's destination or code. */
-export function linkTasks(md: string, prefix: string): string {
+function linkTasks(md: string, prefix: string): string {
   if (!prefix) return md;
   const re = new RegExp(`(^|[^\\w\\[/#-])(${prefix}-\\d+)\\b(?!\\])`, "g");
   const link = (text: string) => text.replace(re, (match: string, pre: string, ref: string, offset: number) => (inDestination(text, offset + pre.length) ? match : `${pre}[${ref}](#/t/${ref})`));

@@ -155,4 +155,3 @@ function why(f: Facts, w: When | undefined): string {
   return parts.join(", ");
 }
 
-export const selectable = (rules: Rule[]) => TIERS.filter((t) => rules.some((r) => r.tier === t));
