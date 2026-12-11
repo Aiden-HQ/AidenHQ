@@ -52,43 +52,23 @@ const g = (arm: "codex" | "claude", n: number, pass: boolean, o: { cost?: number
 const ids = (n: number) => Array.from({ length: n }, (_, i) => `i${i}`);
 const arm = (name: "codex" | "claude", passes: number, of: number, o: { cost?: number; wall?: number } = {}) => Array.from({ length: of }, (_, n) => g(name, n, n < passes, o));
 
-test("the arm with more than 2 extra passes wins, whatever the cost", () => {
-  const r = report([...arm("codex", 10, 20, { cost: 0.9 }), ...arm("claude", 14, 20, { cost: 0.1 })], ids(20));
-  expect(r.pick).toBe("claude");
-  expect(r.decidedBy).toBe("passes");
-  expect(r.arms.map((a) => [a.arm, a.passes])).toEqual([["claude", 14], ["codex", 10]].sort());
-});
-
-test("within 2 passes the lower median cost wins, then the lower median wall time", () => {
-  const cheap = report([...arm("codex", 12, 20, { cost: 0.5 }), ...arm("claude", 13, 20, { cost: 0.2 })], ids(20));
-  expect(cheap.pick).toBe("claude");
-  expect(cheap.decidedBy).toBe("cost, then wall time");
-  const equal = report([...arm("codex", 12, 20, { cost: 0.2, wall: 300 }), ...arm("claude", 12, 20, { cost: 0.2, wall: 200 })], ids(20));
-  expect(equal.pick).toBe("claude");
-});
-
-test("a median that rounds the same is still compared exactly", () => {
-  const r = report([...arm("codex", 12, 20, { cost: 0.10004, wall: 100 }), ...arm("claude", 12, 20, { cost: 0.10001, wall: 900 })], ids(20));
-  expect(r.pick).toBe("claude");
-});
-
-test("no pick without exactly one result per selected item in both arms", () => {
-  expect(() => report([...arm("codex", 5, 10), ...arm("claude", 5, 9)], ids(10))).toThrow("not exactly");
-  expect(() => report(arm("codex", 5, 10), ids(10))).toThrow("two arms");
-  expect(() => report([...arm("codex", 5, 10), ...arm("claude", 5, 10)], ids(11))).toThrow("not exactly");
-});
-
-test("no pick without check evidence: any unverified item refuses a default", () => {
+const bad = (o: object) => ({ ...g("codex", 0, true), ...o });
+const rows: { title: string; graded: Graded[]; ids: string[]; pick?: "codex" | "claude"; decidedBy?: string; arms?: [string, number][]; throws?: string }[] = [
+  { title: "the arm with more than 2 extra passes wins, whatever the cost", graded: [...arm("codex", 10, 20, { cost: 0.9 }), ...arm("claude", 14, 20, { cost: 0.1 })], ids: ids(20), pick: "claude", decidedBy: "passes", arms: [["claude", 14], ["codex", 10]] },
+  { title: "within 2 passes the lower median cost wins", graded: [...arm("codex", 12, 20, { cost: 0.5 }), ...arm("claude", 13, 20, { cost: 0.2 })], ids: ids(20), pick: "claude", decidedBy: "cost, then wall time" },
+  { title: "at equal cost the lower median wall time wins", graded: [...arm("codex", 12, 20, { cost: 0.2, wall: 300 }), ...arm("claude", 12, 20, { cost: 0.2, wall: 200 })], ids: ids(20), pick: "claude" },
+  { title: "a median that rounds the same is still compared exactly", graded: [...arm("codex", 12, 20, { cost: 0.10004, wall: 100 }), ...arm("claude", 12, 20, { cost: 0.10001, wall: 900 })], ids: ids(20), pick: "claude" },
+  { title: "no pick when an arm lacks a result for a selected item", graded: [...arm("codex", 5, 10), ...arm("claude", 5, 9)], ids: ids(10), throws: "not exactly" },
+  { title: "no pick with one arm only", graded: arm("codex", 5, 10), ids: ids(10), throws: "two arms" },
+  { title: "no pick when the selected items differ from the graded ones", graded: [...arm("codex", 5, 10), ...arm("claude", 5, 10)], ids: ids(11), throws: "not exactly" },
   // The cost tie-break would otherwise pick claude on a 0-0; an `unverified` item means the grader alone decided.
-  const graded = [
-    { ...g("codex", 0, true), status: "unverified" },
-    g("codex", 1, true),
-    g("claude", 0, true, { cost: 0.2 }),
-    g("claude", 1, true, { cost: 0.2 }),
-  ];
-  expect(() => report(graded, ["i0", "i1"])).toThrow("no default without check evidence");
-});
-
-test("a report never carries text", () => {
-  expect(() => report([{ ...g("codex", 0, true), status: "x".repeat(80) }, ...arm("claude", 1, 1)], ["i0"])).toThrow("carries text");
+  { title: "no pick without check evidence: any unverified item refuses a default", graded: [bad({ status: "unverified" }), g("codex", 1, true), g("claude", 0, true, { cost: 0.2 }), g("claude", 1, true, { cost: 0.2 })], ids: ["i0", "i1"], throws: "no default without check evidence" },
+  { title: "a report never carries text", graded: [bad({ status: "x".repeat(80) }), ...arm("claude", 1, 1)], ids: ["i0"], throws: "carries text" },
+];
+test.each(rows)("$title", ({ graded, ids: selected, pick, decidedBy, arms, throws }) => {
+  if (throws) return void expect(() => report(graded, selected)).toThrow(throws);
+  const r = report(graded, selected);
+  expect(r.pick).toBe(pick);
+  if (decidedBy) expect(r.decidedBy).toBe(decidedBy);
+  if (arms) expect(r.arms.map((a) => [a.arm, a.passes])).toEqual(arms);
 });
