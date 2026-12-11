@@ -14,12 +14,13 @@ import { TaskLineage } from "./Lineage";
 import { BringBack, MoveMenu } from "./TaskPlanning";
 import { SideChat } from "./SideChat";
 import { TaskEdit } from "./TaskEdit";
-import { LaterButton, MergeButton, TaskBody } from "./Tasks";
+import { TaskBody } from "./Tasks";
+import { TaskActions, TaskFacts } from "./TaskDetail";
 import type { TasksState } from "./tasks-state";
 import { Button } from "./ui";
 import { Icon } from "./ui/icons";
 import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
-import { ago, dayDate, fileSize, when } from "./util";
+import { ago, fileSize } from "./util";
 import { toast } from "./toast";
 
 const MAX_FILE = 25 * 1024 * 1024;
@@ -75,7 +76,6 @@ export function TaskPage({ refId, t, onClose }: { refId: string; t: TasksState; 
   };
   const open = !!issue && assignable(issue);
   const owner = issue && board ? personOf(board.assignees, issue.assignee, issue.assigneeName) : undefined;
-  const failed = !!issue?.failed;
   const mine = issue?.assignee === "me";
   return (
     <div className="drawer-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -83,18 +83,12 @@ export function TaskPage({ refId, t, onClose }: { refId: string; t: TasksState; 
         <header className="drawer-head">
           <span className="ident" title="The task's reference">{issue?.identifier ?? refId}</span>
           <span className="spacer" />
-          {issue && open && (
-            <>
-              <Button variant="primary" disabled={busy} onClick={() => void run("update", () => tasksApi.close(issue.id, "done"), "Done")}><Icon name="check" size={14} /> Done</Button>
-              {mine && board && <LaterButton card={issue} t={t} board={board} />}
+          {issue && open && board && (
+            <TaskActions task={issue} t={t} board={board} running={running} onSettled={() => (void load(), void t.reload())}>
               {mine && !issue.parent && !issue.recurring && <MoveMenu issue={issue} t={t} onMoved={() => void load()} />}
-              {mine && board && <MergeButton card={issue} targets={BUCKETS.flatMap((b) => board.buckets[b])} onPick={(into) => void t.actions.merge(issue, into).then(onClose)} />}
-              {failed && <Button disabled={busy} onClick={() => void run("retry", () => tasksApi.retry(issue.id), "Trying again")}>Try again</Button>}
-              {issue.lane === "working" && <Button variant="danger" disabled={busy || !running} onClick={() => running && void run("stop", async () => toast((await tasksApi.stop(issue.id, running)).stopped ? "Stopped" : "Nothing was running"))}>Stop</Button>}
               {/* An edit starts from the fresh read: the edit has no revision check, so a copy from an earlier visit could overwrite a newer one. */}
               {!editing && <Button disabled={busy || q.stale} onClick={() => setEditing(true)}>Edit</Button>}
-              <Button disabled={busy} onClick={() => void run("dismiss", () => tasksApi.close(issue.id, "cancelled"), "Dismissed")}>Dismiss</Button>
-            </>
+            </TaskActions>
           )}
           {issue && !open && !issue.mergedInto && <Button disabled={busy} onClick={() => void run("reopen", () => tasksApi.reopen(issue.id), "Reopened")}>Reopen</Button>}
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><CloseIcon /></button>
@@ -113,12 +107,7 @@ export function TaskPage({ refId, t, onClose }: { refId: string; t: TasksState; 
               {issue.asideOf && <p className="tk-dwait calm">A side chat about <a href={`#/t/${issue.asideOf.id}`}>{issue.asideOf.title}</a></p>}
               {issue.mergedInto && <p className="tk-dwait calm">Merged into <a href={`#/t/${issue.mergedInto.identifier}`}>{issue.mergedInto.title}</a></p>}
               {issue.waiting?.toOwner && <p className="tk-dwait">{issue.waiting.kind === "decision" ? "A card waits on you" : issue.waiting.kind === "delivery" ? "Did it arrive? Say on Home" : "Waiting on your reply"} · {ago(issue.waiting.since)}</p>}
-              <dl className="tk-fields">
-                <div><dt>Assignee</dt><dd>{owner && open ? <AssignTrigger who={owner} open={!!assign} label={`Reassign, now ${shortName(owner)}`} onOpen={setAssign} /> : owner ? shortName(owner) : "Nobody"}</dd></div>
-                {issue.scheduled && <div><dt>Planned</dt><dd>{dayDate(issue.scheduled.date)}</dd></div>}
-                <div><dt>Created</dt><dd>{when(issue.createdAt)}</dd></div>
-                {issue.lines.map((l) => <div key={l.id} className="tk-line-row"><dt>{l.label}</dt><dd className={l.tone ? `tk-line ${l.tone}` : undefined}>{l.text}</dd></div>)}
-              </dl>
+              <TaskFacts task={issue} issue={issue} omit={["Task", "Labels", "Repeats"]} assignee={owner && open ? <AssignTrigger who={owner} open={!!assign} label={`Reassign, now ${shortName(owner)}`} onOpen={setAssign} /> : undefined} />
               {open && <Fields issue={issue} busy={busy} plan={(p) => run("save", () => tasksApi.plan(issue.id, p), "Saved")} />}
               {open && mine && board && !issue.parent && !issue.recurring && <BringBack issue={issue} board={board} busy={busy} onDone={() => (void load(), void t.reload())} />}
               {issue.decisions.length > 0 && (

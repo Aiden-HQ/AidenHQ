@@ -473,6 +473,15 @@ describe("the task drawer", () => {
     expect(posts(sent).find((p) => p.path.endsWith("/stop"))).toEqual({ path: `/api/tasks/${uuid(1)}/stop`, body: { run: "run-1" } });
   });
 
+  it("lists the same facts in the slide-over as on the page: the parent and labels too, each once", async () => {
+    const fuller = issue({ labels: [{ name: "taxes", color: "#fff" }], parentRef: { id: uuid(7), identifier: "WOR-7", title: "Year end" } });
+    const { el } = await mount("mine", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(fuller) : undefined));
+    await click(section(el, "New").querySelector(".ui-digest-open"));
+    const facts = () => [...document.querySelectorAll(".tk-fields dt")].map((d) => d.textContent);
+    expect(facts()).toEqual(expect.arrayContaining(["Assignee", "Created", "Part of", "Labels", "Task"]));
+    expect(document.querySelector(".tasks-drawer")!.textContent?.match(/Part of/g)).toHaveLength(1);
+  });
+
   it("grows the comment box with its text and shrinks it back, and sends a comment", async () => {
     const { el, sent } = await mount("mine", routes);
     await click(section(el, "New").querySelector(".ui-digest-open"));
