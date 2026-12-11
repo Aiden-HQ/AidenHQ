@@ -115,7 +115,7 @@ export const runAt = (iso: string, zone?: string) => {
 };
 
 /** A media query, live: the phone layout is CSS, and the keys must know which column is in view. */
-export function useMedia(query: string) {
+function useMedia(query: string) {
   const [on, setOn] = useState(() => matchMedia(query).matches);
   useEffect(() => {
     const m = matchMedia(query);
