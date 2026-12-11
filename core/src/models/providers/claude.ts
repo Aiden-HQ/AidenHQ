@@ -27,8 +27,8 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 type Effort = (typeof EFFORTS)[number];
 const effortOf = (e: unknown): Effort | undefined => (e === "minimal" || e === "none" ? "low" : EFFORTS.find((x) => x === e));
 /** A process silent (no stream line) this long is cut; no call runs longer than CALL_MS. */
-export const STALL_MS = 180_000;
-export const CALL_MS = 20 * 60_000;
+const STALL_MS = 180_000;
+const CALL_MS = 20 * 60_000;
 /** The run never started: the launcher refused it or wasn't there (claude-box.ts), or its box was gone. */
 const NOT_STARTED = /^the launcher (refused the claude run|couldn't be reached)|No such container|is not running/i;
 const WARM_MAX_MS = 30 * 60_000;
@@ -208,7 +208,7 @@ const Body = z.looseObject({
   max_output_tokens: z.number().optional(),
 });
 
-export function askOf(body: RequestBody): { ask: Ask; shape: Shape } {
+function askOf(body: RequestBody): { ask: Ask; shape: Shape } {
   const b = Body.safeParse(body);
   const model = b.success ? b.data.model : String(body["model"]);
   const m = MODELS.find((x) => x.id === model);

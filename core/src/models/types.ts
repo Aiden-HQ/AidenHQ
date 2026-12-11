@@ -30,7 +30,7 @@ export type CatalogModel = {
 };
 
 export type Item = Record<string, unknown>;
-export type ToolSchema = { name: string; description: string; parameters: Record<string, unknown> };
+type ToolSchema = { name: string; description: string; parameters: Record<string, unknown> };
 
 export type TurnRequest = {
   model: string;

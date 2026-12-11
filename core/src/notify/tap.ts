@@ -17,7 +17,7 @@ export type TapDeps = {
   /** May a phone or channel tap decide a write on this connection (the setting `push_decide`)? */
   covers(tx: Tx, call: { connection: string; tool: string }): Promise<boolean>;
 };
-export type Tap = {
+type Tap = {
   id: string;
   /** The decision's digest, whole, or its first 16 or more characters (a channel button's data is short). */
   digest: string;
