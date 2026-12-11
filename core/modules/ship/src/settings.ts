@@ -1,7 +1,7 @@
 // Ship's per-repo settings (the one `ship` setting): presets, a repo's effective settings, validation, and what a change
 // loosens. Every knob is per repo with no floor in code; a `null` cap is unlimited. Ported from the legacy service's
 // settings.ts. Not carried over: the repo's own workflow `actions` and the caps `same_check_heads`, `usd` and `requeue_on_timeout`; a saved value is read without them.
-import { z, isMap, REPO_NAME } from "@aidenhq/core-sdk";
+import { z, isMap, REPO_NAME, type HostApi } from "@aidenhq/core-sdk";
 
 export const CAP_KEYS = ["wakes_per_head", "ci_rounds", "rounds"] as const;
 const RETIRED_CAPS = ["same_check_heads", "usd", "requeue_on_timeout"];
@@ -203,3 +203,23 @@ export function presetOf(raw: unknown, repo: string): "cautious" | "full" {
   const d = entryOf(r.defaults).preset ?? "cautious";
   return (key ? entryOf(r.repos?.[key]).preset : undefined) ?? d;
 }
+
+const Value = z.object({ value: z.unknown(), rev: z.number().optional() }).optional();
+/** Ship's settings from one read: the values, the revisions they are at (a change computed from them is pinned to those), and each
+ *  repo's effective settings (`of`), resolved once a read. */
+export async function readConfig(ctx: HostApi): Promise<{ raw: unknown; paused: boolean; fleet: string[]; revs: Record<string, number>; of: (repo: string) => Settings | null }> {
+  const got = z.record(z.string(), Value).parse(await ctx.host("settings.read", { keys: ["ship", "ship_paused", "ship_fleet", "github_fleet_org"] }));
+  // The fleet's own repos are Ship's with no entry: the agents org (the github module's `github_fleet_org`, whose repos the change feed watches), and what the owner lists.
+  const text = (key: string) => z.string().trim().min(1).catch("").parse(got[key]?.value);
+  const own = text("github_fleet_org") ? [`${text("github_fleet_org")}/*`] : [];
+  const raw = got.ship?.value;
+  const fleet = [...z.array(z.string()).catch([]).parse(got.ship_fleet?.value), ...own];
+  const known = new Map<string, Settings | null>();
+  const of = (repo: string) => {
+    const k = lower(repo);
+    if (!known.has(k)) known.set(k, effective(raw, k, fleet));
+    return known.get(k) ?? null;
+  };
+  return { raw, paused: got.ship_paused?.value === true, fleet, revs: Object.fromEntries(Object.entries(got).map(([k, v]) => [k, v?.rev ?? 0])), of };
+}
+export type Cfg = Awaited<ReturnType<typeof readConfig>>;
