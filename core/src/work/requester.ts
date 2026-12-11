@@ -29,7 +29,7 @@ const Facts = z.object({
   // fleetWork, read only with a settler.
   fleet: z.boolean(),
 });
-export type Facts = z.infer<typeof Facts>;
+type Facts = z.infer<typeof Facts>;
 
 async function factsOf(w: { tx: Tx; ws: WorkspaceId }, task: TaskId): Promise<Facts> {
   const { rows } = await w.tx.query(
@@ -53,7 +53,7 @@ async function factsOf(w: { tx: Tx; ws: WorkspaceId }, task: TaskId): Promise<Fa
 // is the settler's to decide, unless the Steward marked the task as the owner's decision. That manager's told words
 // (everything but a child's answer) go to the owner. The owner is noticed of a failure, and of the rest only as the last
 // resort, never of an idle child.
-export function routeOf(f: Facts, purpose: Purpose): Route {
+function routeOf(f: Facts, purpose: Purpose): Route {
   const told = purpose !== "answer" && purpose !== "idle";
   const q = typeof purpose === "object" ? purpose.question : undefined;
   const owner = (lastResort: boolean, fleet = false): Route => ({ kind: "owner", notice: purpose === "failure" || (lastResort && purpose !== "idle"), ...(fleet ? { fleet: true } : {}) });
