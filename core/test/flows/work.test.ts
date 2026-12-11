@@ -14,7 +14,7 @@ import { until } from "../until.ts";
 
 let w: World;
 type Opts = Parameters<typeof world>[0];
-const shared = sharedWorld(
+const shared = sharedWorld<World, [Opts?]>(
   (o?: Opts) => world(o),
   async (x) => {
     x.clock.offsetMs = 0;
