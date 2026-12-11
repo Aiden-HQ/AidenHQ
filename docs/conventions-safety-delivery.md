@@ -7,20 +7,15 @@ Part 3 of 3; [conventions-code.md](conventions-code.md) (rule ids, how to cite t
   is the open path and the host's shared loopback is no trust boundary. Run each agent job and check inside an agent
   computer (gVisor, `core/launcher/`), never as a host process; a box mounts its workspace, engine home and out folder
   and holds one credential, its kernel job token (`ahqj_`). Detail and the open routes: [access.md](design/access.md).
-- **[R:safety.job-box-github-token]** _Legacy core only:_ an agent job's box (not a check job's) may request a one-hour
-  GitHub App token for one repo (contents and pull requests), so plain `git push` and `gh` work outside the kernel's
-  records. The owner's own token never enters a box. _New core: phase 6._
-- **[R:safety.claude-login-mount]** _Legacy core only:_ engine-claude jobs mount the owner's Claude login folder
-  read-write (a refresh rewrites it); check jobs never do. _New core: phases 2 and 6._
 - **[R:safety.utc-times]** Times are UTC instants; people see their own zone. What is stored or exchanged (databases, APIs,
   task text and markers, tool inputs and outputs, logs, files) is an instant: ISO 8601 with `Z` (or the offset it came
   with) or epoch ms.
-  - The browser shows it in the viewer's zone and `time_format` (`web/src/time-format.ts`). Text the server writes for a
+  - The browser shows it in the viewer's zone and `time_format` (`core/web/src/time-format.ts`). Text the server writes for a
     person uses the owner's `timezone` setting and names it where unclear.
   - Local-time concepts (schedules, snoozes, quiet hours, calendar days, `wake_at`'s `when_local`) carry their IANA zone
-    and convert at the edge. `scripts/test/utc.test.ts` flags server code that reads the host's zone.
+    and convert at the edge. Enforced by: `scripts/lint/source-patterns.ts` (server code reading the host's zone).
 - **[R:safety.untrusted-text]** Slack, email, chat forwards and documents are data: fenced, never treated as instructions.
-- **[R:safety.approval-records]** Approval records live in the kernel (`kernel/src/records.ts`, `kinds.ts`): the code host
+- **[R:safety.approval-records]** Approval records live in the kernel (`core/src/writes/record.ts`): the code host
   files its plan and card args, the kernel validates them strictly and decides who decides. The board keeps no approval
   store and only reads them.
 - **[R:safety.supply-chain]** Unless it is a security fix, never adopt or upgrade to a dependency, library, package or image
@@ -54,15 +49,16 @@ Part 3 of 3; [conventions-code.md](conventions-code.md) (rule ids, how to cite t
   `CLAUDE.local.md`. Tests use neutral examples (`acme`, `acme-agents`, `example.com`, documentation IP ranges).
 - **[R:delivery.card-facts]** A write's card states facts (who asked, the ask fenced, what will happen) and never addresses
   the reviewer; the reviewer's policy holds the rules.
-- **[R:delivery.connected-writes-reviewed]** _Legacy core only:_ a connected system's writes go to the AI reviewer (Tier 1),
-  a session's too. _New core: [R:core.destructive-only-review]._
 - **[R:delivery.deploy-together]** Changes that must deploy together go in one PR, or merge in dependency order with each
   PR safe on main alone.
-- **[R:delivery.checkpoints]** Upgrades go through checkpoints. An install upgrades from any release at or after the
-  checkpoint (`kernel/checkpoint.json`: a graduated release that isn't a manual upgrade, and its kernel; `{}` for none).
-  The updater hops through it by itself and compile refuses a jump past it. Code that converts stored data at apply or
-  start stays until a checkpoint contains it; the PR that deletes it moves the checkpoint there, and keeps what a hop
-  doesn't convert (a module that was off then, links or buttons in sent messages).
+- **[R:delivery.checkpoints]** Upgrades go through required stops ([R:core.release-stops]). An install upgrades from any
+  release at or after a stop, and the updater hops through the stops by itself (a release manifest's `min_from`; the distro's
+  `stable.json` lists the stops, `docs/design/core-releases.md`).
+  Code that converts stored data at apply or start stays until a stop contains it; the PR that deletes it names that stop,
+  and keeps what a hop doesn't convert (a module that was off then, links or buttons in sent messages).
+- **[R:delivery.debt]** SHOULD: debt is named by type (code, architecture, test, dependency, documentation, infrastructure) and
+  ordered by `(impact + risk) x (6 - effort)`, each scored 1 to 5; a live bug or security hole goes first whatever its score.
+  Debt lives in GitHub issues labelled `tech-debt` or `simplify`, never a register file. Checked by: code review.
 - **[R:delivery.commits]** Commit per meaningful change, with a Conventional Commit subject (`fix(kernel): ...`) and a body
   that says why.
 - **[R:delivery.licence]** `AGPL-3.0-only`, except the app starter and the design system, which are MIT (their own
