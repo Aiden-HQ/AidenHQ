@@ -10,12 +10,12 @@ import type { Channel } from "../notify/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
 import { TIER, type LoadedModule } from "./module.ts";
-import { byTrust, claimPass, contested, ownersOf } from "./claims.ts";
+import { byTrust, contested, ownersOf } from "./claims.ts";
 import { authOf, resolveConnections, signsIn, type ResolvedConnection } from "./connection.ts";
 
 export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
-import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, settleContributions, uncoveredRequiredConnection, type DeclOpts } from "./declarations.ts";
+import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, settleContributions, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { errText } from "../kinds/index.ts";
@@ -415,13 +415,6 @@ export function registryOf(ws: WorkspaceId, modules: Map<string, LoadedModule>, 
   };
 }
 
-type LoadOpts = {
-  setting(m: LoadedModule, key: string): string | undefined;
-  bundles: Bundles;
-  sandbox: Sandbox | { unavailable: string };
-  decl: DeclOpts;
-  prepare?(m: LoadedModule): Promise<{ ok: true } | Refused>;
-};
 
 // Validates every manifest; one module's failure is its own status row and never stops the others. Every module is
 // read before any publishes, so a declaration may name a module that publishes after it.
@@ -442,7 +435,7 @@ export async function seedKernelModule(store: Store, ws: WorkspaceId, name: stri
 }
 
 type Folder = ReturnType<typeof folders>[number];
-type ReadOpts = Pick<LoadOpts, "bundles" | "sandbox">;
+type ReadOpts = { bundles: Bundles; sandbox: Sandbox | { unavailable: string } };
 // One folder read under the loader's rules: the name it claims, and its module or why it is refused. Reading touches
 // only its own files, so any error there is that module's refusal.
 async function readFolder(f: Folder, o: ReadOpts, kernel: Set<string>): Promise<{ name: string; tier: Tier; digest: string; module?: LoadedModule; why?: string }> {
@@ -474,7 +467,7 @@ export async function readNamed(store: Store, ws: WorkspaceId, dirs: ModuleDirs,
     // An official or local folder claims its folder's name, a pin its own: only a third-party folder must be read.
     const claims = claimOf(f);
     if (claims !== undefined && claims !== name) continue;
-    // An official name a local folder or a pin also claims stays refused, as at load (`loadModules`).
+    // An official name a local folder or a pin also claims stays refused, as at load (`readModules`).
     // Each candidate is read, as the load reads it (an unpinned third-party folder claims by its manifest), so a folder
     // whose manifest names another module is no clash.
     let clash: Folder | undefined;
@@ -506,11 +499,15 @@ export async function retractModule(tx: Tx, ws: WorkspaceId, name: string): Prom
   await dropParked(tx, ws, name);
 }
 
-export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDirs, o: LoadOpts): Promise<Registry> {
-  const modules = new Map<string, LoadedModule>();
+/**
+ * Every module folder read under the loader's rules, before anything publishes: the revisions a start admits, the modules
+ * refused on read (their rows say why) and the modules turned off. Official names are reserved, and the first folder that
+ * claims a name keeps it (a pin before a local folder before a third-party one).
+ */
+export async function readModules(store: Store, ws: WorkspaceId, dirs: ModuleDirs, o: ReadOpts): Promise<{ read: Map<string, LoadedModule>; refused: Map<string, string>; off: Set<string> }> {
   const refused = new Map<string, string>();
   const kernel = new Set((await store.pool.query("select name from core.modules where workspace_id = $1 and digest = $2", [ws, KERNEL_DIGEST])).rows.map((r) => String(r.name)));
-  // A module turned off (the settings `module` subject) is not started; its tools are retracted below.
+  // A module turned off (the settings `module` subject) is not started; its tools are retracted after the start's admission.
   const off = new Set((await store.pool.query("select name from core.modules where workspace_id = $1 and not enabled", [ws])).rows.map((r) => String(r.name)));
   const read = new Map<string, LoadedModule>();
   const refuse = async (name: string, tier: Tier, why: string, digest: string) => {
@@ -539,62 +536,5 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     if (why) await refuse(name, tier, why, digest);
     else if (module && !off.has(name)) read.set(name, module);
   }
-  // A name two modules of this load declare goes by the one claim rule before anything publishes. A module that lost one,
-  // or was refused while one was held back, is tried once more after the rest, as a live pass does: its winner or a
-  // provider may have changed meanwhile.
-  const publishAll = async (mods: Iterable<LoadedModule>) => {
-    const failed: LoadedModule[] = [];
-    for (const m of publishOrder([...mods])) {
-      const pub = await publishModule(store, ws, m, { ...o.decl, all: read, admitted: modules, settled: false });
-      const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : { ok: true as const };
-      if ("refused" in prep) {
-        await refuse(m.name, m.tier, prep.refused, m.digest);
-        failed.push(m);
-      } else {
-        refused.delete(m.name);
-        modules.set(m.name, m);
-      }
-    }
-    return failed;
-  };
-  const first = await claimPass(store, ws, read, new Map(), false);
-  for (const { m } of first.lost) read.delete(m.name);
-  const failed = await publishAll(first.kept.values());
-  // A winner refused in the last try frees its names: the candidates it beat get that try again, until none is refused.
-  for (let left = first.lost.length ? [...first.lost.map(({ m }) => m), ...failed] : []; left.length; ) {
-    const last = await claimPass(store, ws, new Map(left.map((m) => [m.name, m])), modules, true);
-    for (const m of last.kept.values()) read.set(m.name, m);
-    const refusedNow = await publishAll(last.kept.values());
-    left = refusedNow.length ? last.lost.map(({ m }) => m) : [];
-    if (!left.length) for (const { m, why } of last.lost) await refuse(m.name, m.tier, why, m.digest);
-  }
-  // Nothing still recorded reaches a module that is off, wherever its folder is: no tools, schedules, prompts or agents.
-  await store.tx(async (tx) => {
-    for (const name of off) await retractModule(tx, ws, name);
-  });
-  // A module loaded before whose folder is gone is refused too, so its connections and tools show it.
-  const { rows } = await store.pool.query("select name, tier from core.modules where workspace_id = $1 and state = 'loaded' and enabled and digest <> $2", [ws, KERNEL_DIGEST]);
-  for (const row of rows) {
-    const name = String(row.name);
-    if (modules.has(name) || refused.has(name)) continue;
-    refused.set(name, "its folder is gone");
-    await refuseModule(store, ws, name, TierName.parse(row.tier), "its folder is gone");
-  }
-  // Grants seeded while a module that later refused was still in the load are retracted here.
-  await settleDeclarations(store, ws, modules, o.decl.seed);
-  // A module may publish before the provider whose prospective manifest it read. Once admission is final, a required
-  // connection that provider did not make cannot run the consumer: refuse it, and settle again for what it provided.
-  for (;;) {
-    let refusedAny = false;
-    for (const m of [...modules.values()]) {
-      const why = await store.tx((tx) => uncoveredRequiredConnection({ tx, ws, all: modules, admitted: modules, settled: true }, m));
-      if (!why) continue;
-      modules.delete(m.name);
-      await refuse(m.name, m.tier, why, m.digest);
-      refusedAny = true;
-    }
-    if (!refusedAny) break;
-    await settleDeclarations(store, ws, modules, o.decl.seed);
-  }
-  return registryOf(ws, modules, refused, o.setting);
+  return { read, refused, off };
 }
