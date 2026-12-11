@@ -211,7 +211,7 @@ test("a later top-level ask in the same Slack DM is offered its open task, and n
   expect(rest.items.find((i) => i.item === reaction)?.open_task).toBeUndefined();
 }, 60_000);
 
-test("each item is read with its conversation's previous messages: its thread's, or a DM's recent lines; a channel's top-level line has none", async () => {
+test("someone else's message is read with its conversation's previous messages: its thread's, or a DM's recent lines; none for a channel's top-level line or the owner's own", async () => {
   h = await fresh();
   const A = { conversation: "direct", conversation_size: 2, mentions_owner: false, mentions_others: false, group_mention: false, reply_to_owner: false, owner_in_thread: false, owner_active_recent: false, external: false };
   const owners = { kind: "connector", connection: "slack", externalId: "U_OWNER", attestedOwner: true };
@@ -220,7 +220,7 @@ test("each item is read with its conversation's previous messages: its thread's,
   const old = line("D7", "1796200000.000100");
   const ask1 = line("D7", "1796290000.000100", { text: "Can you review the deck?" });
   const ask2 = line("D7", "1796290100.000100", { text: "x".repeat(400) });
-  const promise = line("D7", "1796290200.000100", { author: "U_OWNER", text: "I'll review it tonight" }, { actor: owners });
+  const promise = line("D7", "1796290200.000100", { author: "U_OWNER", author_name: "Owner", text: "I'll review it tonight" }, { actor: owners });
   // A channel thread: the root, then a reply; and a top-level channel line.
   const chan = { ...A, conversation: "channel", conversation_size: 40 };
   const root = line("C7", "1796290000.000500", { text: "Release plan", addressing: chan });
@@ -230,18 +230,20 @@ test("each item is read with its conversation's previous messages: its thread's,
   await claimQueued(h);
   const read = (await tool(h, "intake_items", {})).ok as { items: { item: string; earlier?: unknown }[] };
   const earlier = new Map(read.items.map((i) => [i.item, i.earlier]));
-  expect(earlier.get("slack:D7:1796290200.000100")).toEqual([
-    { from: "Dana", at: "2026-12-03T09:26:40.000Z", text: "Can you review the deck?" },
-    { from: "Dana", at: "2026-12-03T09:28:20.000Z", text: `${"x".repeat(300)}…` },
-  ]);
+  // The owner's own message is judged on its own words.
+  expect(earlier.get("slack:D7:1796290200.000100")).toBeUndefined();
+  expect(earlier.get("slack:D7:1796290100.000100")).toEqual([{ from: "Dana", at: "2026-12-03T09:26:40.000Z", text: "Can you review the deck?" }]);
   expect(earlier.get("slack:D7:1796290000.000100")).toBeUndefined();
   expect(earlier.get("slack:C7:1796290300.000600")).toEqual([{ from: "Dana", at: "2026-12-03T09:26:40.001Z", text: "Release plan" }]);
   expect(earlier.get("slack:C7:1796290400.000700")).toBeUndefined();
   // The owner's own earlier line is marked as theirs.
   await batch(h, [line("D7", "1796290300.000100", { text: "Thanks!" })]);
   await claimQueued(h);
-  const next = (await tool(h, "intake_items", {}, run({ attempt: "run-2" }))).ok as { items: { item: string; earlier?: { owner?: true; text: string }[] }[] };
-  expect(next.items.find((i) => i.item === "slack:D7:1796290300.000100")?.earlier?.at(-1)).toMatchObject({ owner: true, text: "I'll review it tonight" });
+  const next = (await tool(h, "intake_items", {}, run({ attempt: "run-2" }))).ok as { items: { item: string; earlier?: unknown }[] };
+  expect(next.items.find((i) => i.item === "slack:D7:1796290300.000100")?.earlier).toEqual([
+    { from: "Dana", at: "2026-12-03T09:28:20.000Z", text: `${"x".repeat(300)}…` },
+    { from: "Owner", owner: true, at: "2026-12-03T09:30:00.000Z", text: "I'll review it tonight" },
+  ]);
 }, 60_000);
 
 test("an open task of another thread in the channel, for the same people in the last 72 hours, is offered as related", async () => {

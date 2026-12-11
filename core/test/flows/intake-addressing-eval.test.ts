@@ -225,16 +225,17 @@ test("a policy's predictions: the gate takes only owner tasks, never waiting", (
   expect(predsOf(i)["model_main"]).toBeUndefined();
 });
 
-test("each item reads its earlier messages as intake_items shows them: a DM's recent lines, a thread's, none for a channel's top-level line", () => {
+test("each item reads its earlier messages as intake_items shows them: a DM's recent lines, a thread's, none for a channel's top-level line or the owner's own", () => {
   const all = items();
-  const promise = all.get(`D4:${ts(at("2026-11-29", 5))}`);
-  expect(promise?.earlier).toEqual([{ from: "U4", at: new Date(at("2026-11-29") * 1000).toISOString(), text: "can you send it" }]);
-  expect(all.get(`D4:${ts(at("2026-11-29", 60))}`)?.earlier.map((e) => [e.owner === true, e.text])).toEqual([[false, "can you send it"], [true, "will send it tomorrow"]]);
+  expect(all.get(`D4:${ts(at("2026-11-29", 5))}`)?.earlier).toEqual([]);
+  const later = all.get(`D3:${ts(at("2026-11-26", 120))}`);
+  expect(later?.earlier.map((e) => e.text)).toEqual(["an older thread", "ask three"]);
+  expect(all.get(`D2:${ts(at("2026-11-25", 120))}`)?.earlier.map((e) => e.text)).toEqual(["ask one", "other sender"]);
   expect(all.get(`C2:${ts(D + 3600)}`)?.earlier.map((e) => e.text)).toEqual(["the ask"]);
-  expect(all.get(`C1:${ts(root + 600)}`)?.earlier.map((e) => e.text)).toEqual([`<@${OWNER}> please look`]);
+  expect(all.get(`C2:${ts(D + 72000)}`)?.earlier.map((e) => e.text)).toEqual(["the ask", "any news"]);
   expect(all.get(`C1:${ts(root)}`)?.earlier).toEqual([]);
-  expect(itemRow(promise ?? ({} as Item), false)["earlier"]).toBeUndefined();
-  expect(itemRow(promise ?? ({} as Item), true)["earlier"]).toHaveLength(1);
+  expect(itemRow(later ?? ({} as Item), false)["earlier"]).toBeUndefined();
+  expect(itemRow(later ?? ({} as Item), true)["earlier"]).toHaveLength(2);
 });
 
 test("the model's call is decided by Intake's own logic: the owner task's kind from whose message it is, the gate's refusal, a malformed call refused", () => {

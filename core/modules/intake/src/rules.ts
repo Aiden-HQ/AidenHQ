@@ -283,9 +283,11 @@ const threadOf = (ev: Ev) => ev.thread ?? str(ev.data?.thread);
 /**
  * Where an item's earlier messages come from: its thread, or for an unthreaded line in a direct or group chat, the chat's own
  * unthreaded lines from the window before it. A channel's top-level line has none: its neighbours are other conversations.
+ * The owner's own message has none: it is judged on the owner's words (the eval measured earlier lines costing the owner's
+ * promises and asks), and a run with the owner's authority reads nobody else's.
  */
 export function earlierScope(ev: Ev, ctx: Pick<Ctx, "sources">): { conv: string } | { chat: string; since: number } | undefined {
-  if (ev.kind !== "message" || ev.deleted) return undefined;
+  if (ev.kind !== "message" || ev.deleted || fromOwner(ev)) return undefined;
   if (threadOf(ev)) return { conv: conv(ev, ctx) };
   const at = messageAt(ev);
   const chat = ev.addressing?.conversation === "direct" || ev.addressing?.conversation === "group";
@@ -297,7 +299,7 @@ export function earlierOf(ev: Ev, ctx: Pick<Ctx, "sources">, seen: readonly Ev[]
   const scope = earlierScope(ev, ctx);
   const at = messageAt(ev);
   if (!scope) return [];
-  const inScope = (e: Ev) => ("conv" in scope ? conv(e, ctx) === scope.conv :`${e.connection}|${e.resource}` === scope.chat && !threadOf(e) && messageAt(e) >= scope.since);
+  const inScope = (e: Ev) => ("conv" in scope ? conv(e, ctx) === scope.conv : `${e.connection}|${e.resource}` === scope.chat && !threadOf(e) && messageAt(e) >= scope.since);
   const byMessage = new Map<string, Ev>();
   for (const e of seen) if (e.kind === "message" && !e.deleted && !e.revision && e.text?.trim() && messageAt(e) < at && inScope(e)) byMessage.set(`${e.connection}:${e.id}`, e);
   return [...byMessage.values()]
