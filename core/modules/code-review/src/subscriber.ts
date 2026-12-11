@@ -53,7 +53,10 @@ async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
   const facts = await readTool(ctx, "github", "pr_facts", { repo: p.repo, number: p.number }).catch(() => undefined);
   if (isMap(facts) && typeof facts.changed_files === "number" && facts.changed_files > TOO_MANY_FILES) return null;
   const out: FileChange[] = [];
+  const room = tickRoom(ctx);
   for (let offset = 0; offset <= TOO_MANY_FILES; ) {
+    // A list that outlasts the call is as good as too long: the head is classified (and reviewed) now, never failed past the deadline.
+    if (!room()) return null;
     const page = await readTool(ctx, "github", "github_pr_files", { repo: p.repo, number: p.number, offset });
     const files = isMap(page) && Array.isArray(page.files) ? page.files : [];
     // A rename names its old path too, so a rule on either path sees the change.
@@ -712,15 +715,18 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
   // A PR whose pass kept failing is not tried again: its head's status says the review could not run, and why, until something changes it.
   const giveUp = (key: readonly (string | number)[], why: string): Promise<(Effect | CallEffect)[]> => ctx.db.tx(async (tx) => {
     const [repo, number] = [text(key[0]), Number(key[1])];
-    const head = (await tx.query("select head from prs where repo = $1 and number = $2 and open", [repo, number])).rows[0]?.head;
+    // The PR row, then its due row (the order an event takes them), so a push either lands before this reads or waits for its commit.
+    const head = (await tx.query("select head from prs where repo = $1 and number = $2 and open for update", [repo, number])).rows[0]?.head;
+    await tx.query("select 1 from due where repo = $1 and number = $2 for update", [repo, number]);
     // Only the head that kept failing is given up: a push since has its own mark, which stays.
     const spent = await tx.query("delete from due where repo = $1 and number = $2 and failures >= $3 and failed_head is not distinct from $4", [repo, number, DUE_ATTEMPTS, typeof head === "string" ? head : null]);
     if (!spent.rowCount) return [];
-    const entry = entryOf(cfg, repo);
     console.error(`code-review: ${repo}#${number} could not be reviewed after ${DUE_ATTEMPTS} attempts: ${why}`);
+    const entry = entryOf(cfg, repo);
     if (typeof head !== "string" || !(entry && gatesAny(entry))) return [];
     const description = `the review could not run (comment "aiden review" to retry): ${why}`.replace(/\s+/g, " ").slice(0, 140);
-    await tx.query("insert into status_set (repo, number, head, state) values ($1, $2, $3, 'error') on conflict (repo, number) do update set head = excluded.head, state = excluded.state", [repo, number, head]);
+    // No status is recorded as set: a snapshot showing another one must not mark the PR due again, whether or not GitHub takes this write.
+    await tx.query("delete from status_set where repo = $1 and number = $2", [repo, number]);
     return kept(tx, [{ position, kind: "call", connection: "github", tool: "github_commit_status", ref: `abandoned:${repo}#${number}`, args: { repo, sha: head, context: CONTEXT, state: "error", description } }]);
   });
   // A retry whose earlier attempt kept calls has not handed them to the consumer yet: return them before any PR read, and ask
