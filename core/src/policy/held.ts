@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AgentId, Authority, type AttemptRef } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
+import { staleWhy, type Run } from "./decide.ts";
 
 const Held = z.object({ agent_id: AgentId, task_id: z.string(), work_item: z.string(), state: z.string(), fence: z.number(), authority: Authority, status: z.string(), assignee_agent_id: AgentId.nullable(), enabled: z.boolean() });
 
@@ -25,21 +26,6 @@ export async function boxHolds(tx: Tx, ref: AttemptRef): Promise<boolean> {
   if (!ref.box) return true;
   const { rowCount } = await tx.query("select 1 from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 and state in ('launching', 'running') for share", [ref.ws, ref.box.sandbox, ref.box.gen]);
   return Boolean(rowCount);
-}
-
-/** What AUTH(run) decides on; `attempt` and `task` are absent only for a module's own call made outside any attempt (its `calls.as` agent). */
-export type Run = { attempt?: { state: string; fence: number; storedFence: number }; task?: { status: string; assignee: AgentId | null }; agent: AgentId; enabled: boolean };
-
-/**
- * AUTH(run), the one predicate: why the run may no longer act (its attempt ended or moved past this fence, the task is another's or
- * closed, its agent is off), else undefined while the attempt still runs at its fence and its agent is the enabled assignee of an open task.
- */
-export function staleWhy(r: Run): "ended" | "reassigned" | "closed" | "off" | undefined {
-  if (r.attempt && (r.attempt.state !== "running" || r.attempt.fence !== r.attempt.storedFence)) return "ended";
-  if (r.task && r.task.assignee !== r.agent) return "reassigned";
-  if (r.task && (r.task.status === "done" || r.task.status === "cancelled")) return "closed";
-  if (!r.enabled) return "off";
-  return undefined;
 }
 
 /** AUTH(run) over the row `held` read. */

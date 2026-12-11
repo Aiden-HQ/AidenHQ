@@ -1,5 +1,19 @@
-import { refuse, type Actor, type AttemptId, type Authority, type Refusal, type UserId } from "../kinds/index.ts";
-import { staleWhy, type Run } from "./held.ts";
+import { refuse, type Actor, type AgentId, type AttemptId, type Authority, type Refusal, type UserId } from "../kinds/index.ts";
+
+/** What AUTH(run) decides on; `attempt` and `task` are absent only for a module's own call made outside any attempt (its `calls.as` agent). */
+export type Run = { attempt?: { state: string; fence: number; storedFence: number }; task?: { status: string; assignee: AgentId | null }; agent: AgentId; enabled: boolean };
+
+/**
+ * AUTH(run), the one predicate: why the run may no longer act (its attempt ended or moved past this fence, the task is another's or
+ * closed, its agent is off), else undefined while the attempt still runs at its fence and its agent is the enabled assignee of an open task.
+ */
+export function staleWhy(r: Run): "ended" | "reassigned" | "closed" | "off" | undefined {
+  if (r.attempt && (r.attempt.state !== "running" || r.attempt.fence !== r.attempt.storedFence)) return "ended";
+  if (r.task && r.task.assignee !== r.agent) return "reassigned";
+  if (r.task && (r.task.status === "done" || r.task.status === "cancelled")) return "closed";
+  if (!r.enabled) return "off";
+  return undefined;
+}
 
 type Principals = {
   userRole(user: UserId): "owner" | "member" | undefined;

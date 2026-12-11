@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { refuse, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
 import { afterCommit, type Store, type Tx } from "../store/index.ts";
-import { held, holds, runOf, staleWhy } from "./held.ts";
+import { held, holds, runOf } from "./held.ts";
 import { parseTotals, type MeterLimits, type SpendMeter, type Totals } from "./meter.ts";
-import type { PolicyInput } from "./decide.ts";
+import { staleWhy, type PolicyInput } from "./decide.ts";
 
 // `taskUsd` is the per-task cap (settings.task_usd); absent, today's default. `timezone`: the owner's IANA zone, whose
 // midnight starts a new day and month of spend; absent, UTC. `meter`: the kernel's running total (`meter.ts`); absent, each
