@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { Paths, TEXTFILE_VOLUME, moduleVolume, renderCompose, renderContainers, textfileDir, writeAtomic, writeHostMetrics, type ContainerExits, type Exposure, type Result } from "../../src/updater/index.ts";
+import { Paths, TEXTFILE_VOLUME, moduleVolume, renderCompose, renderContainers, textfileDir, writeTextfile, writeHostMetrics, type ContainerExits, type Exposure, type Result } from "../../src/updater/index.ts";
 import { VENDOR_TOKEN_SAMPLES } from "../vendor-tokens.ts";
 import { manifest } from "./world.ts";
 
@@ -122,7 +122,7 @@ function host(
       writeHostMetrics({
         run,
         dir: textfileDir(run),
-        write: writeAtomic,
+        write: writeTextfile,
         containerExits,
         ...(o.cutover ? { cutover: () => o.cutover?.() ?? null } : {}),
       }),

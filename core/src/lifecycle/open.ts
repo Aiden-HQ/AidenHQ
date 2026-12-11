@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Http } from "../http/index.ts";
+import { readyState } from "../kinds/index.ts";
 import { parse } from "yaml";
 import { MIGRATION_FILE, type Store } from "../store/index.ts";
 
@@ -141,6 +142,6 @@ export function mountLifecycle(http: Http, lc: Lifecycle, o: { install?: string 
 export async function probeReady(url: string, want: "prepared" | "ready"): Promise<boolean> {
   const res = await fetch(new URL("/ready", url), { signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
   if (!res) return false;
-  const body = await res.text();
-  return want === "ready" ? res.status === 200 && body.startsWith("aidenhq-ready") : res.status === 200 || body.includes("prepared");
+  const r = readyState(res.status, await res.text());
+  return r.state === "ready" || (want === "prepared" && r.state === "held" && r.prepared !== undefined);
 }

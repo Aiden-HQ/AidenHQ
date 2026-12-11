@@ -5,7 +5,7 @@ type NumberBounds = { min?: number | undefined; max?: number | undefined; whole?
 
 export const hasBounds = (b: NumberBounds | undefined): b is NumberBounds => Boolean(b && (b.min !== undefined || b.max !== undefined || b.whole || b.exclusiveMin));
 
-/** Why `value` can't be this setting's number, or null when it can (ported unchanged from kernel/sdk/src/number-setting.ts): one check for the loader, the kernel and the Board. */
+/** Why `value` can't be this setting's number, or null when it can: one check for the loader, the kernel and the Board. */
 export function numberProblem(value: unknown, b: NumberBounds): string | null {
   if (typeof value !== "number" || !Number.isFinite(value)) return "a number";
   if (b.whole && !Number.isInteger(value)) return "a whole number";

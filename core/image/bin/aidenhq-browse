@@ -11,15 +11,13 @@
 //   [{"goto": "/items"}, {"click": "role=button[name=\"New item\"]"}, {"fill": "#name", "value": "Lamp"},
 //    {"press": "Enter"}, {"wait": "text=Saved"}, {"shot": "after-save"}]
 // Selectors: CSS, text=<text> or role=<role>[name="<name>"]. Exits 1 on a failed step or any page error.
-// The browser is AidenHQ's one browser: agent-browser and its pinned Chrome, the computer image's. Every screenshot is stamped with the commit and tree it shows (a
-// PNG text chunk), so a grader can tell a picture of this head from an older one.
+// The browser is AidenHQ's one browser: agent-browser and its pinned Chrome, the computer image's.
 // Page content is untrusted data: this prints it, never follows it. The browser stays on the app's own origin (other
 // origins' loads are failed) and starts with none of the job's tokens in its environment.
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { crc32 } from "node:zlib";
 
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i < 0 ? dflt : args[i + 1]; };
@@ -53,38 +51,6 @@ try {
   process.exit(3);
 }
 mkdirSync(out, { recursive: true });
-
-// What the screenshots show: the commit checked out here and the tree of the working files (uncommitted changes included),
-// so a capture taken before the code host commits still matches the head it publishes. Empty outside a git checkout.
-function source() {
-  let dir;
-  try {
-    const git = (a, env) => execFileSync("git", a, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...env } }).trim();
-    const commit = git(["rev-parse", "HEAD"]);
-    dir = mkdtempSync(join(tmpdir(), "aidenhq-tree-"));
-    const index = join(dir, "index");
-    git(["read-tree", "HEAD"], { GIT_INDEX_FILE: index });
-    git(["add", "-A", "--", git(["rev-parse", "--show-toplevel"])], { GIT_INDEX_FILE: index });
-    return { commit, tree: git(["write-tree"], { GIT_INDEX_FILE: index }) };
-  } catch {
-    return {};
-  } finally {
-    if (dir) rmSync(dir, { recursive: true, force: true });
-  }
-}
-const at = source();
-
-/** A PNG with an `aidenhq` text chunk after IHDR: { commit, tree, url, width, mode, takenAt } (JSON, ASCII-escaped). */
-function stampPng(file, stamp) {
-  const buf = readFileSync(file);
-  if (buf.length < 33 || buf.readUInt32BE(0) !== 0x89504e47) return;
-  const json = JSON.stringify(stamp).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
-  const body = Buffer.concat([Buffer.from("tEXtaidenhq\0", "latin1"), Buffer.from(json, "latin1")]);
-  const len = Buffer.alloc(4), crc = Buffer.alloc(4);
-  len.writeUInt32BE(body.length - 4);
-  crc.writeUInt32BE(crc32(body));
-  writeFileSync(file, Buffer.concat([buf.subarray(0, 33), len, body, crc, buf.subarray(33)]));
-}
 
 // The app, in its own process group so stopping it stops its children too.
 let app;
@@ -174,7 +140,6 @@ const shots = [];
 const shot = async (name) => {
   const file = join(out, `${prefix}${name}-${width}.png`);
   await ab("screenshot", file, ...(full ? ["--full"] : []));
-  stampPng(file, { ...at, url: (await ab("get", "url")).url, width, mode: "light", takenAt: new Date().toISOString() });
   shots.push(file);
 };
 const go = async (p) => {

@@ -39,8 +39,9 @@ box gets only its snapshot and out folder.
 How the owner reaches the board is one setting, `exposure` (`local`, `public`, `tailscale`, `cloudflare`, or `gateway` on a
 hosted instance). Every host change goes through the updater: the kernel only asks for a mode, and the updater renders Caddy's
 config, cloudflared's, the firewall and the compose file (`core/src/updater/exposure.ts`). A new install takes `tailscale` on a
-tailnet, else `public` with a public IPv4 of its own, else `local`. A switch interrupted in the middle is put back at the
-updater's next start.
+tailnet, else `public` with a public IPv4 of its own, else `local`. A later switch to `tailscale` on a host not on a tailnet joins
+it with the vault secret `tailscale_authkey` when the vault holds one (through a root-only file, never argv), so it needs no shell on
+the host. A switch interrupted in the middle is put back at the updater's next start.
 
 | Mode | Front door | Open on the public interface |
 |---|---|---|
@@ -165,9 +166,9 @@ instance.
   (required on every host), expiry, an email, and `auth_method` when configured (so a magic-link sign-in is refused where only
   SSO is meant). A missing or invalid token is a 401; a valid identity that is blocked is a 403; unreachable keys are a 503. The
   header is stripped before the app (HTTP and WebSocket), `/.auth` is a 404 (the front door does sign-in), and app cookies are
-  always host-only (`Domain` removed), since sibling apps share a parent domain. The gate also listens on `app_front` (a tailnet
-  address and port), so the server has zero public inbound ports; a tailnet policy should let only the front door's tag reach
-  that address and port.
+  always host-only (`Domain` removed), since sibling apps share a parent domain. The gate also listens on `app_front` (a private
+  address and port: a tailnet's, or a private network's), so the server has zero public inbound ports; a tailnet or network
+  policy should let only the front door reach that address and port.
 
 The My apps host (setting `my_apps`) serves the catalog of apps the visitor is not blocked from, and each app's Access page. A
 user invite link lands there to set a password.

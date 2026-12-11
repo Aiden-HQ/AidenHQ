@@ -1,17 +1,13 @@
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { chromium, type Browser, type Frame } from "playwright-core";
+import type { Frame } from "playwright-core";
 import { until } from "../../../test/until.ts";
 import { DEFAULTS } from "../service/src/config.ts";
+import { withBrowser } from "../../../test/gates.ts";
 
 // The Servers page in a real browser, its bridge answered by a stub host: Add, Edit and Remove propose the owner's whole server list as
 // `edits.machines`. Skips without a Chromium.
-const browser: Browser | undefined = await chromium.launch().catch((e: unknown) => {
-  console.warn(`server-manager page test: no Chromium playwright-core can launch (${String(e).split("\n")[0]})`);
-  return undefined;
-});
-if (!browser && process.env.CI) throw new Error("server-manager page test: no Chromium on CI");
-afterAll(() => browser?.close());
+const { browser, browserTest } = await withBrowser();
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const assembled = () => read("../page/page.html").replace("/*kit:css*/", () => read("../../../src/board/page-kit.css")).replace("/*kit:js*/", () => read("../../../src/board/page-kit.js"));
@@ -51,8 +47,7 @@ async function open(): Promise<{ page: Frame; close: () => Promise<void>; calls:
 
 const proposed = (calls: { name: string; args: unknown }[]) => calls.filter((c) => c.name === "server_manager_config" && (c.args as { edits?: unknown }).edits).map((c) => (c.args as { edits: { machines: Record<string, unknown>[] } }).edits.machines);
 
-test("Add server lists a complete new server in the proposal, and Remove drops one", async () => {
-  if (!browser) return;
+browserTest("Add server lists a complete new server in the proposal, and Remove drops one", async () => {
   const { page, close, calls } = await open();
   await page.locator("#addbtn").click();
   await page.getByLabel("Server name").fill("vm-two");
@@ -75,8 +70,7 @@ test("Add server lists a complete new server in the proposal, and Remove drops o
   await close();
 });
 
-test("Edit proposes the changed server", async () => {
-  if (!browser) return;
+browserTest("Edit proposes the changed server", async () => {
   const { page, close, calls } = await open();
   await page.getByRole("button", { name: "Edit" }).click();
   await page.getByLabel("User (vm-one)").fill("deploy");

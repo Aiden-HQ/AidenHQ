@@ -87,44 +87,23 @@ export function appendInstallLog(text: string, path = INSTALL_LOG): string | nul
 const failureDetail = (e: unknown): string =>
   e instanceof Error && "detail" in e && typeof e.detail === "function" ? String(e.detail()) : errText(e);
 
-/** The same host, noting each failed command's whole output before the state machine keeps only its one-line message. */
-function captured(host: InstallDeps["host"], detail: string[]): InstallDeps["host"] {
-  const note = async <T>(p: Promise<T>): Promise<T> => {
-    try {
-      return await p;
-    } catch (e) {
-      if (e instanceof CommandFailed) detail.push(e.detail());
-      throw e;
-    }
-  };
-  return {
-    ...host,
-    pull: (images) => note(host.pull(images)),
-    stop: () => note(host.stop()),
-    dump: (of) => note(host.dump(of)),
-    restoreDump: () => note(host.restoreDump()),
-    quiesce: (o) => note(host.quiesce(o)),
-    resumeApps: () => note(host.resumeApps()),
-    dbReady: (timeoutMs) => note(host.dbReady(timeoutMs)),
-    restoreEnded: () => note(host.restoreEnded()),
-    heldChecks: (release, force) => note(host.heldChecks(release, force)),
-    migrate: (image) => note(host.migrate(image)),
-    migrationEnded: () => note(host.migrationEnded()),
-    installedSchema: () => note(host.installedSchema()),
-    up: (release, o) => note(host.up(release, o)),
-    prepared: (timeoutMs) => note(host.prepared(timeoutMs)),
-    open: (release) => note(host.open(release)),
-    ready: (timeoutMs) => note(host.ready(timeoutMs)),
-    verifyRoute: () => note(host.verifyRoute()),
-    disk: () => note(host.disk()),
-    dbBytes: () => note(host.dbBytes()),
-    missingImageBytes: (images) => note(host.missingImageBytes(images)),
-    prune: (keep, o) => note(host.prune(keep, o)),
-    capBuildCache: () => note(host.capBuildCache()),
-    selfDigest: () => note(host.selfDigest()),
-    selfReplace: (release, sha256) => note(host.selfReplace(release, sha256)),
-    bootstrap: (release) => note(host.bootstrap(release)),
-  };
+/** The same host, noting each failed command's whole output before the state machine keeps only its one-line message: every
+ *  method, with its arguments, so a method added to Host is noted with no change here. */
+function captured<H extends object>(host: H, detail: string[]): H {
+  return new Proxy(host, {
+    get(target, key, receiver) {
+      const v = Reflect.get(target, key, receiver);
+      if (typeof v !== "function") return v;
+      return (...args: unknown[]) => {
+        const r = v.apply(target, args);
+        if (!(r instanceof Promise)) return r;
+        return r.catch((e: unknown) => {
+          if (e instanceof CommandFailed) detail.push(e.detail());
+          throw e;
+        });
+      };
+    },
+  });
 }
 
 /** Returns the process exit code. An unexpected failure prints one line (the step, the cause and the log) and exits 1. */

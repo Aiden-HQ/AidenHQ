@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { serviceName } from "../../src/kinds/index.ts";
 import { runProvision } from "../../src/lifecycle/index.ts";
-import { vaultWorld } from "../vault-world.ts";
+import { vaultWorld } from "../file-vault.ts";
 import { HEADER, Paths, provisionPlan, renderCompose, volumeOwners, type CoreManifest, type Exposure } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 

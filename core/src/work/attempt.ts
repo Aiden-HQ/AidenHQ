@@ -100,8 +100,6 @@ export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: st
  */
 export type Unfinished = { why: string; cause: "interrupted" | "provider" | "failed"; resumeAt?: Date; disposition?: "resume" | "park" };
 const recoveryOf = (u: Unfinished): Recovery => (u.cause === "interrupted" || (u.cause === "provider" && u.disposition === "resume") ? { kind: "resume", ...(u.resumeAt ? { at: u.resumeAt } : {}) } : { kind: "park" });
-/** The one report key of a parked item (its unresolved episode): its requester hears once, whatever wakes, input and restarts follow. */
-export { episodeKey };
 type AttemptDeps = WorkDeps & {
   store: Store;
   mint(attempt: AttemptId, fence: number): string;
@@ -360,8 +358,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           tx(async (w): Promise<Outcome> => {
             await lockTask(w.tx, ref);
             if (out.close) await lockQuestions(w, i.task);
-            // A report may file the settler's task: the numbering lock comes before the event head, as createTask takes them.
-            // A settlement may file a task (an incident): the numbering lock goes before the head, as every filing takes them.
+            // A report or a settlement may file a task (the settler's, an incident): the numbering lock goes before the event head, as every filing takes them.
             if (out.unfinished || out.settle) await lockNumbering(w.tx, w.ws);
             // A requested close wins over not finishing only while no input arrived that this run did not read.
             // Read under the pending row's lock (after the head, the usual order), so input enqueued after it waits for this finish.
@@ -496,7 +493,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       const text = await tx((w) => annotateClosedTasks(w.tx, w.ws, said));
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
-      const send = (step: string, at: { connection: string; tool: string }, on: ReplyTarget = to) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: on.conversation, message: on.message, text }, account: on.account, ...(on.chat ? { detachDelivery: true } : {}) });
+      const send = (step: string, at: { connection: string; tool: string }, on: ReplyTarget = to) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: on.conversation, message: on.message, text }, account: on.account, ...(on.chat ? { detachDecision: true } : {}) });
       // The source's app answers where it can post; where the vendor turned it away (a `failed` write) or the app is not connected (refused
       // in preparation, before any write), nothing was posted and the owner's own account answers. Any other refusal, a held or an unknown
       // delivery stands: only these prove the words did not go out.

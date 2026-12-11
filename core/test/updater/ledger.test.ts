@@ -8,7 +8,7 @@ import { BASELINE_MIGRATION } from "../../src/kinds/index.ts";
 import { migrate, MIGRATION_FILE } from "../../src/store/index.ts";
 import { dockerHost, exec, Paths } from "../../src/updater/index.ts";
 import { emptyDb, migrationsDir } from "../harness.ts";
-import { compose, devPgTest } from "./dev-pg.ts";
+import { compose, pgTest } from "../gates.ts";
 
 // The migration ledger across releases, on core/compose.dev.yaml's Postgres 18 (pg_dump, pg_restore). Every release since
 // core-2026.12.10.23 has `min_from` core-2026.12.10.22, the stop that holds the baseline (ADR 0031), so an install the updater
@@ -66,7 +66,7 @@ const hostOn = (db: string) =>
     selfReplace: async () => undefined,
   });
 
-devPgTest("an install on core-2026.12.10.22 takes the files after it and ends where a fresh install does", async () => {
+pgTest("an install on core-2026.12.10.22 takes the files after it and ends where a fresh install does", async () => {
   const old = await built(dirOf(at1022));
   const lines = (await ledger(old)).map((r) => `${r.name} ${r.sha256}\n`).sort().join("");
   expect(createHash("sha256").update(lines).digest("hex")).toBe(ledger1022);
@@ -80,7 +80,7 @@ devPgTest("an install on core-2026.12.10.22 takes the files after it and ends wh
   expect(await snapshot(nameOf(old.url))).toEqual(await snapshot(nameOf(fresh.url)));
 }, 120_000);
 
-devPgTest("a dump restored gives back the same schema, rows, ledger and database ACL", async () => {
+pgTest("a dump restored gives back the same schema, rows, ledger and database ACL", async () => {
   const db = await built(migrationsDir);
   const name = nameOf(db.url);
   const host = hostOn(name);
@@ -93,7 +93,7 @@ devPgTest("a dump restored gives back the same schema, rows, ledger and database
   expect(await host.installedSchema()).toBe(all.length);
 }, 120_000);
 
-devPgTest("a ledger without the baseline reads as schema 0, is refused with the release to update through, and is left as it was", async () => {
+pgTest("a ledger without the baseline reads as schema 0, is refused with the release to update through, and is left as it was", async () => {
   const db = await built(dirOf(at1022));
   await db.store.pool.query("delete from core_meta.migrations");
   await db.store.pool.query("insert into core_meta.migrations (name, sha256) values ('0001_init.sql', 'x'), ('0096_last.sql', 'y')");

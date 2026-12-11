@@ -13,7 +13,10 @@
 // It records a `host.reboot` event for the fleet (the kernel files it from an updater alert whose id starts `reboot:`; the owner is not
 // told) once the reboot is queued, and logs a line. After the reboot systemd brings the vault, Docker (every container has
 // `restart: unless-stopped`, and none is stopped by hand here) and this updater back.
-import { statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { release } from "node:os";
+import { join } from "node:path";
 import type { StateStore } from "./state.ts";
 
 const REBOOT_FLAG = "/var/run/reboot-required";
@@ -79,6 +82,66 @@ export function packageLocked(lslocksOut: string): boolean {
 /** Whether a reboot was already queued for this running kernel and the newer image the bootloader did not pick. */
 export function kernelRebootTried(running: string, newest: string, record: string): boolean {
   return record.trim() === `${running} ${newest}`;
+}
+
+/** A Debian or Ubuntu kernel install leaves no reboot flag: the newest installed kernel newer than the running one is the signal.
+ *  `since` is when it was installed (null: none pending, or this pair was already rebooted for and did not take); `pending` the pair
+ *  the last `since` found, which a reboot records in `tried`. */
+export function installedKernel(d: { store: StateStore; tried: string }): { since(): number | null; pending(): { running: string; newest: string } | null } {
+  let triedKernel: { running: string; newest: string } | null = null;
+  const kernelTried = d.tried;
+  const store = d.store;
+  const since = (): number | null => {
+    let names: string[];
+    try {
+      names = readdirSync("/boot").filter((name) => name.startsWith("vmlinuz-"));
+    } catch {
+      return null;
+    }
+    const installed = names.map((name) => {
+      const version = name.slice("vmlinuz-".length);
+      let since = Date.now();
+      try {
+        since = statSync(`/var/lib/dpkg/info/linux-image-${version}.list`).mtimeMs;
+      } catch {
+        try {
+          since = statSync(join("/boot", name)).mtimeMs;
+        } catch {
+          // Keep "now": the package's build time would make a just-installed kernel look a day old and force a drain.
+        }
+      }
+      return { version, since };
+    });
+    // dpkg's own ordering, so kernel names compare as the distro compares them: the newest installed one wins.
+    const compare = (a: string, b: string): number => {
+      for (const [op, result] of [["gt", 1], ["eq", 0]] as const) {
+        const r = spawnSync("dpkg", ["--compare-versions", a, op, b], { encoding: "utf8", timeout: 5_000 });
+        if (r.status === 0) return result;
+      }
+      return -1;
+    };
+    const running = release();
+    const newer = newerKernel(running, installed, compare);
+    triedKernel = newer === null ? null : { running, newest: newer.version };
+    if (triedKernel !== null) {
+      try {
+        if (kernelRebootTried(triedKernel.running, triedKernel.newest, readFileSync(kernelTried, "utf8"))) {
+          // Stop the nightly reboot without going silent: the fleet must hear that the fix is installed but not running.
+          void store
+            .alert(
+              `reboot:kernel:${triedKernel.running}:${triedKernel.newest}`,
+              `The host rebooted to apply kernel ${triedKernel.newest} but came back running ${triedKernel.running}: the bootloader still selects the older kernel, which may carry the security holes the update fixed. Select the new kernel (update-grub / GRUB_DEFAULT) and reboot, or install it again; the updater will not reboot for it again until the running or installed kernel changes.`,
+            )
+            .catch((e: unknown) => console.error(`updater: reporting the kernel that did not take failed: ${String(e)}`));
+          return null;
+        }
+      } catch {
+        // No record yet: this is the first reboot for this kernel pair.
+      }
+    }
+    return newer?.since ?? null;
+  };
+  return { since, pending: () => triedKernel };
 }
 
 export type RebootDeps = {

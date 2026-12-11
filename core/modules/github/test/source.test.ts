@@ -2,7 +2,7 @@ import { sourceReader, validateDecl, type SourceCalls } from "../../../src/sourc
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { world } from "../../../test/fixture.ts";
-import { memVault } from "../../../test/sources-fixture.ts";
+import { memVault } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
 import { authNeed, forbiddenNeed, orgLevelForbidden } from "../src/api.ts";
 import { githubSource } from "../src/source.ts";

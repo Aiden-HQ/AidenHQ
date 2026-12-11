@@ -6,13 +6,12 @@ import type { BrowserContext, Page as PwPage } from "playwright-core";
 import { heightOf, initScript, launch, ready } from "./browser.ts";
 import { type Mode, modeOf, pageOf } from "./guard.ts";
 import { readSession, type SessionMeta, signedOut } from "./login.ts";
-import { ask, DEFAULT_MODEL, spend, VisionUnavailable, visionVerdict } from "./model.ts";
+import { ask, DEFAULT_MODEL, fence, spend, VisionUnavailable, visionVerdict } from "./model.ts";
 import { saveReport } from "./report.ts";
 import type { Blocked, Bug, Click, Report, Step } from "./types.ts";
 
 const STEP_MS = 5000;
 const judgePrompt = readFileSync(new URL("./prompts/repro-judge.md", import.meta.url), "utf8").trim();
-const fence = (s: string) => `<untrusted>\n${s.replace(/<\/?untrusted>/gi, "")}\n</untrusted>`;
 const judgeSchema = { type: "object", additionalProperties: false, required: ["shows", "clear", "why"], properties: { shows: { type: "boolean" }, clear: { type: "boolean" }, why: { type: "string" } } };
 
 type ReproOptions = { out: string; model?: string; session?: string; mode: Mode; maxUsd?: number; base?: string; key?: string };
@@ -36,7 +35,7 @@ const validStep = (s: unknown): s is Step => {
   return keys[0] === "fill" ? Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === "string") : ["open", "click", "press", "wait"].includes(keys[0]) && typeof v === "string" && v.length > 0;
 };
 
-export async function runStep(page: PwPage, base: string, s: Step): Promise<void> {
+async function runStep(page: PwPage, base: string, s: Step): Promise<void> {
   if ("open" in s) {
     const url = new URL(s.open, base);
     if (url.origin !== new URL(base).origin) throw new Error(`open ${s.open}: not on the app under review`);

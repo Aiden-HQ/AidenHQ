@@ -2,11 +2,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { launch, initScript } from "./browser.ts";
 import { putBytes, PUT_MAX } from "./evidence.ts";
-import { type Mode, pageOf } from "./guard.ts";
-import { runStep } from "./repro.ts";
-import type { Motion, Step } from "./types.ts";
+import { pageOf } from "./guard.ts";
+import type { Motion } from "./types.ts";
 
 const CLIP_SECONDS = 120;
 const CLIP_BYTES = 4_000_000;
@@ -16,7 +14,7 @@ const MAX_CLIPS = 12;
 const MIN_SECONDS = 1;
 const SIZE = { w: 1280, h: 800 };
 
-export type Recording = { file: string; page: string; flow?: string; seconds: number; bytes: number; motion: Pick<Motion, "shifts" | "longFrames"> };
+type Recording = { file: string; page: string; flow?: string; seconds: number; bytes: number; motion: Pick<Motion, "shifts" | "longFrames"> };
 
 const FLOW_MOTION = `(() => { if (window.__uiReviewFlow) return; const f = (window.__uiReviewFlow = { shifts: [], longFrames: [] });
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) if (!e.hadRecentInput) f.shifts.push(Math.round(e.value * 10000) / 10000); }).observe({ type: "layout-shift" }); } catch {}
@@ -151,23 +149,4 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
       return done;
     },
   };
-}
-
-/** One flow, recorded: a guarded Chrome (mode as capture reads it, signed in with `session`), the page at `url`, steps run as repro runs them. Returns the clip (undefined if too short). */
-export async function recordFlow(url: string, steps: Step[], o: { out: string; mode?: Mode; width?: number }): Promise<Recording | undefined> {
-  const l = await launch({ mode: o.mode ?? "any" });
-  try {
-    const rec = await recordPages(l.cdp, o.out);
-    const width = o.width ?? 1280;
-    const ctx = await l.browser.newContext({ viewport: { width, height: 800 }, deviceScaleFactor: 1 });
-    await ctx.addInitScript(initScript(new Date().toISOString()));
-    const page = await ctx.newPage();
-    await runStep(page, url, { open: url });
-    for (const s of steps) await runStep(page, url, s);
-    await new Promise((ok) => setTimeout(ok, 400));
-    const [clip] = await rec.stop();
-    // ignore: closing what is already closed
-    await ctx.close().catch(() => {});
-    return clip && { ...clip, file: join(o.out, clip.file) };
-  } finally { await l.close(); }
 }

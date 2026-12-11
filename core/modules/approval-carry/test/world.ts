@@ -1,20 +1,17 @@
 // Loads the real approval-carry module beside stand-ins for the modules it names. The `github_checker` stand-in answers every read
 // from rows the test writes and the module's writes are the effects its subscriber returns (`posts()` records them). The kernel's
 // real check host functions and rows stand behind `checks.run`; a test ends a judge check as the reconciler would (`finishJudge`).
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { bindCheckFns } from "../../../src/code/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
-import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { CHIEF_OF_STAFF, moduleWorld, saveSetting, type Stub } from "../../../test/module-world.ts";
 
-const here = new URL("..", import.meta.url).pathname;
 const SIGNER = "receipt-signer-for-tests";
 export const REPO = "acme/api";
 export const sha = (c: string) => c.repeat(40).slice(0, 40);
 
-const STUBS: Record<string, { manifest: string; main?: string; agent?: string; migration?: string }> = {
-  "chief-of-staff": { manifest: "agents:\n  chief-of-staff: { name: Aiden }", agent: "chief-of-staff" },
+export const STUBS: Record<string, Stub> = {
+  "chief-of-staff": CHIEF_OF_STAFF,
   github: {
     manifest: `sources:
   github:
@@ -90,24 +87,7 @@ export type ApprovalCarryWorld = HostWorld & {
 };
 
 export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-approval-carry-"));
-  cpSync(here, join(dir, "approval-carry"), { recursive: true, filter: (p) => !p.includes("/test") });
-  for (const [name, s] of Object.entries(STUBS)) {
-    mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
-    writeFileSync(join(dir, name, "src", "main.ts"), s.main ?? "export default { tools: {} };\n");
-    if (s.migration) {
-      mkdirSync(join(dir, name, "migrations"), { recursive: true });
-      writeFileSync(join(dir, name, "migrations", "0001_stub.sql"), s.migration);
-    }
-    if (s.agent) {
-      mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
-      writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
-    }
-  }
-  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000 });
-  const refused = h.host.registry.refused.get("approval-carry");
-  if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("approval-carry")) throw new Error(`approval-carry did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
+  const h = await moduleWorld({ module: "approval-carry", stubs: STUBS, livenessMs: 30_000 });
   // The world hands every handler its events itself (`github`, `deliver`, `finishJudge`). The kernel's own delivery of the same
   // events (a settings.changed, the module's own reevaluate request) raced it and, on a loaded runner, acted first, so the test's
   // delivery found nothing left to do: the module's subscriptions are parked (a resync keeps a row's state).
@@ -151,12 +131,7 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
     openPrs: (list: { number: number; head: string }[] | "app_required") => answer("open_prs", list).then(() => undefined),
     slow: (ms: number) => answer("slow", ms).then(() => undefined),
     reads: async (tool: string) => Number((await h.db.owner.pool.query("select count(*)::int as n from mod_github.reads where k = $1", [tool])).rows[0]?.n ?? 0),
-    async setting(key: string, value: unknown) {
-      const subject = { kind: "setting" as const, key };
-      const rev = (await h.core.settings.read(h.ws, [subject]))[0]?.rev ?? 0;
-      const r = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject, value, base: rev }], "board");
-      if ("kind" in r && r.kind === "refused") throw new Error(`setting ${key}: ${JSON.stringify(r)}`);
-    },
+    setting: (key: string, value: unknown) => saveSetting(h, key, value),
     github: (kind, data, extra = {}) => invoke("subscriber:approval-carry.on_github", [{ position: extra.position ?? String(pos++), source: "github", kind, actor: { kind: "connector", connection: "github" }, body: { resource: REPO, ...(extra.author ? { author: extra.author } : {}), data } }]),
     deliver: async (handler, kind, body, position) => {
       await h.core.pass();

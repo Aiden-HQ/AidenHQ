@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
-import { keptPort } from "../fakes/app-port.ts";
+import type { AppStatus } from "../../launcher/protocol.ts";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
 import { HELD_APPS_MAX_AGE_MS } from "../../src/kinds/index.ts";
 import { appImages, appsPart, BuildFailed, retireApps, type AppImages } from "../../src/apps/index.ts";
@@ -15,11 +14,11 @@ import type { ReviewHook } from "../../src/writes/index.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
+import { appsOfficial, appsPort } from "../apps-world.ts";
 
 // Phase 3b Task 9, the run path: the real apps-platform module deploys, restarts and rolls back a local module's app on
 // the deploy port, with its spec assembled by the kernel from the app's declaration and the vault.
 
-const MODULES = join(import.meta.dir, "../../modules");
 const RUN = join(fixtures, "apps-run");
 // The deploys a watch on a build has filed (`waited`), once `n` of them have ended: each is filed in the background, whatever the engine holds.
 const waitedDeploys = (a: { q: (sql: string, params?: unknown[]) => Promise<{ state: unknown }[]> }, n: number, since: Date) =>
@@ -33,59 +32,6 @@ const filing = (a: { backgroundFilings(): Promise<void> }) => a.backgroundFiling
 const WATCH_MS = 100;
 const digest = (n: number) => `example.test/dash@sha256:${String(n).repeat(64).slice(0, 64)}`;
 
-// The deploy port: records each start; an image in `bad` never answers healthy, one in `refused` is refused at start
-// (the running generation stays, at its fixed address), one in `lost` starts but its answer is lost.
-function fakePort() {
-  const starts: { name: string; gen: number; spec: AppSpec }[] = [];
-  const stops: [string, number][] = [];
-  const bad = new Set<string>();
-  // An image in `crashing` starts and exits at once, over and over: the deploy sees a crash loop, without waiting out its grace.
-  const crashing = new Set<string>();
-  const refused = new Set<string>();
-  const lost = new Set<string>();
-  const now = new Map<string, AppStatus>();
-  // The launcher itself cannot answer a status read (Docker is down).
-  const down = { on: false };
-  const used = new Map<string, { cpu_pct: number; mem_bytes: number; mem_limit_bytes: number }>();
-  // Lines the app wrote to its log since the last read.
-  const logged: string[] = [];
-  const port: AppPort = keptPort({
-    async start(name, gen, spec) {
-      const cur = now.get(name);
-      if (cur && cur.gen > gen) throw new Error(`app ${name} is at generation ${cur.gen}`);
-      if (refused.has(spec.image)) throw new Error(`docker refused ${spec.image}`);
-      starts.push({ name, gen, spec });
-      const crash = crashing.has(spec.image);
-      const s: AppStatus = { gen, state: crash ? "exited" : "running", healthy: !bad.has(spec.image) && !crash, restarts: crash ? 4 : 0, exitCode: crash ? 1 : null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
-      now.set(name, s);
-      if (lost.has(spec.image)) throw new Error("the launcher's answer was lost");
-      return s;
-    },
-    async stop(name, gen) {
-      stops.push([name, gen]);
-    },
-    async status(name) {
-      if (down.on) throw new Error("Cannot connect to the Docker daemon at unix:///var/run/docker.sock");
-      return now.get(name) ?? null;
-    },
-    async logs(name, o) {
-      return [[`${name} log`, o?.service, o?.tail].filter(Boolean).join(" "), ...logged].join("\n");
-    },
-    async stats() {
-      return Object.fromEntries(used);
-    },
-  }, now, {
-    // A kept generation whose image crashes crashes again when restored.
-    restoreAs: (name, gen) => (crashing.has(starts.find((x) => x.name === name && x.gen === gen)?.spec.image ?? "") ? { state: "exited", healthy: false, restarts: 4, exitCode: 1 } : {}),
-  });
-  const reset = () => {
-    for (const x of [starts, stops]) x.length = 0;
-    for (const x of [bad, crashing, refused, lost, now, used]) x.clear();
-    logged.length = 0;
-    down.on = false;
-  };
-  return { port, starts, stops, bad, crashing, refused, lost, now, down, used, logged, reset };
-}
 
 // The fakes' branch head: a push moves it (as the code host's branch moves before it announces the move).
 const branch = { head: "a".repeat(40) };
@@ -109,11 +55,9 @@ function defaultImages(): AppImages {
 async function makeWorld(o: { launcher?: boolean; thirdParty?: string[] }) {
   branch.head = "a".repeat(40);
   const use: Use = { images: defaultImages(), review: undefined };
-  const official = mkdtempSync(join(tmpdir(), "ahq-apps-run-"));
-  cpSync(join(RUN, "official"), official, { recursive: true });
-  cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
+  const official = appsOfficial();
   const dataDir = mkdtempSync(join(tmpdir(), "ahq-apps-data-"));
-  const fake = fakePort();
+  const fake = appsPort();
   // The world's one AppImages port, which answers as the images the running test chose.
   const images: AppImages = {
     state: (...a) => use.images.state(...a),

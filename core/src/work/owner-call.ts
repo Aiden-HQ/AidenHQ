@@ -71,7 +71,8 @@ const DAY_MS = 86_400_000;
 const Conn = z.object({ status: z.string(), last_ok_at: z.date().nullable(), optional: z.boolean(), signin: z.string(), lines: z.array(z.object({ key: z.string().optional(), state: z.string().optional() }).loose()).nullable() });
 const Failed = z.object({ tool: z.string(), repo: z.string().nullable(), at: z.date() });
 
-const notOwners = (why: string) => refuse("not_owner_only", `${why}. Decide it yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can`);
+/** The refusal for a word to the owner that is not theirs alone: `why` says so, and the rest says what to do instead. */
+export const notOwners = (why = "the owner hears from the fleet only what they alone can do (`owner` names it)") => refuse("not_owner_only", `${why}. Decide it yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can`);
 
 /** Checks an owner call against live state: undefined when it holds, else why not (logged: the notice is never sent). */
 export async function checkOwnerCall(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal | undefined> {
@@ -86,12 +87,11 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
     // Never the owner's to act on by hand: a tool someone holds goes to them, one nobody holds is proposed with
     // core.change_authority (its review brings the owner what is theirs), and a missing one is a product gap.
     const named = `${call.connection}.${call.tool}`;
-    const tool = await tx.query("select 1 from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool]);
+    const tool = await tx.query("select jsonb_array_length(owner_actions) > 0 as owner_action from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool]);
     if (!tool.rowCount) return refuse("unknown_tool", `no tool ${named} exists: a capability the fleet lacks is a product gap to file as an issue, not work for the owner's hands`);
     // A tool may carry an action only the owner can take (github's `agent-build` label): its holders are refused that
     // action by the module, so the ask reaches the owner rather than being handed back to them.
-    const ownerAction = await tx.query("select 1 from core.tools where workspace_id = $1 and connection = $2 and tool = $3 and jsonb_array_length(owner_actions) > 0", [ws, call.connection, call.tool]);
-    if (ownerAction.rowCount) return undefined;
+    if (tool.rows[0]?.owner_action) return undefined;
     const held = (await tx.query("select distinct a.key from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id where g.workspace_id = $1 and g.connection = $2 and g.tool = $3 and a.enabled order by a.key", [ws, call.connection, call.tool])).rows.map((r) => String(r.key));
     return notOwners(held.length ? `${held.join(", ")} ${held.length > 1 ? "hold" : "holds"} ${named}: hand it to ${held.length > 1 ? "one of them" : "it"} with task_create` : `no agent holds ${named}: propose the grant with core.change_authority, whose review brings the owner what is theirs`);
   }
@@ -174,8 +174,6 @@ export async function fleetWork(tx: Tx, ws: WorkspaceId, task: TaskId, agent?: A
   return rowCount === 1;
 }
 
-const NOT_OWNERS = "the owner hears from the fleet only what they alone can do (`owner` names it); decide this yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can";
-
 /**
  * The one gate an agent's word to the owner passes from fleet work (fleetWork): `notify`'s decision or alert, a question
  * (questionRoute) that would reach them, and a task filed on the owner's board. `asks`: the notice wants an answer (a decision,
@@ -187,6 +185,6 @@ export async function ownerGate(tx: Tx, ws: WorkspaceId, o: { task: TaskId; agen
   if (!(await fleetWork(tx, ws, o.task, o.agent))) return undefined;
   if (o.call?.class === "security" && o.asks) return refuse("alert_only", "a security signal is an alert with no answers (`kind: alert`, no `questions` or `actions`), never a decision");
   if (!o.call && o.noCall === "security-filing") return undefined;
-  if (!o.call) return refuse("not_owner_only", NOT_OWNERS);
+  if (!o.call) return notOwners();
   return checkOwnerCall(tx, ws, o.call);
 }

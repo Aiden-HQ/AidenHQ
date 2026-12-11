@@ -2,11 +2,13 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
 import { z } from "zod";
-import { BASELINE_MIGRATION } from "../kinds/index.ts";
+import { BASELINE_MIGRATION, WorkspaceId } from "../kinds/index.ts";
 
 export { setBySql } from "./set-by.ts";
 export { scopesEmpty, sourceEmpty, type RowsQuery } from "./source-probe.ts";
 export type Tx = pg.PoolClient;
+/** Every workspace of the install. */
+export const workspaces = async (store: { pool: pg.Pool }): Promise<WorkspaceId[]> => (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));
 /** One lock for every change to a login's catalog rows (`grant connect on database`, `revoke create on schema public`, `alter role`):
  * they update one shared tuple (the database's, `public`'s), so two provisioners at once fail with "tuple concurrently updated".
  * Taken first in the transaction that makes them, held to its end. A table in `core`, not an advisory lock: app, module and

@@ -1,16 +1,12 @@
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { chromium, type Browser, type Frame, type Page } from "playwright-core";
+import type { Frame, Page } from "playwright-core";
 import { until } from "../../../test/until.ts";
+import { withBrowser } from "../../../test/gates.ts";
 
 // The approval-carry page in a real browser, its bridge answered by a stub host: the repository field takes the address people paste
 // and proposes the canonical owner/name. Needs a Chromium playwright-core can launch; without one it skips, and on CI it fails.
-const browser: Browser | undefined = await chromium.launch().catch((e: unknown) => {
-  console.warn(`approval-carry page test: no Chromium playwright-core can launch (${String(e).split("\n")[0]})`);
-  return undefined;
-});
-if (!browser && process.env.CI) throw new Error("approval-carry page test: no Chromium on CI");
-afterAll(() => browser?.close());
+const { browser, browserTest } = await withBrowser();
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const assembled = () => read("../src/page.html").replace("/*kit:css*/", () => read("../../../src/board/page-kit.css")).replace("/*kit:js*/", () => read("../../../src/board/page-kit.js"));
@@ -39,8 +35,7 @@ async function open(): Promise<{ page: Frame; host: Page; proposals: unknown[] }
   return { page, host, proposals };
 }
 
-test("the repository field takes a pasted address and proposes owner/name, and refuses another host with an example", async () => {
-  if (!browser) return;
+browserTest("the repository field takes a pasted address and proposes owner/name, and refuses another host with an example", async () => {
   const { page, host, proposals } = await open();
   await page.getByLabel("Repository to enable").fill("  https://github.com/0xpolygon/bpn-api/ ");
   await page.getByRole("button", { name: "Enable in observe" }).click();

@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import { clip } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
-import { NOTICE_CHANNELS, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, NOTICE_CHANNELS, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
 export { startOfDay } from "./day.ts";
@@ -124,7 +125,6 @@ export async function recentNotices(tx: Tx, ws: WorkspaceId, now: Date, limit: n
 }
 
 const jsonBytes = (s: string) => Buffer.byteLength(JSON.stringify(s)) - 2;
-const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
 
 /** The owner's local date (YYYY-MM-DD) and hour; an unknown zone reads as UTC. */
 function ownerClock(zone: string, at: Date): { date: string; hour: number } {
@@ -190,10 +190,9 @@ export function createNotices(d: Deps) {
   // time on their own path after the intake commits, never holding up the notice queue; a failure is logged and never
   // retried (both are cosmetic).
   type Chore = { connection: string; tool: string; args: Record<string, unknown>; run: string; chat?: string };
-  const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
   function choresOf(rows: { kind: string; source: string; sourceId: string; actor: { kind: string; connection?: string }; body: unknown }[], all: Channel[]): Chore[] {
     return rows.flatMap((e) => {
-      const body = isRecord(e.body) ? e.body : {};
+      const body = isMap(e.body) ? e.body : {};
       if (e.kind === "chat.working" && e.source === "core") {
         const c = all.find((x) => x.connection === body.connection && x.typing);
         return c?.typing ? [{ connection: c.connection, tool: c.typing, args: {}, run: `typing:${e.sourceId}` }] : [];
@@ -320,7 +319,7 @@ export function createNotices(d: Deps) {
 
   /**
  * "Still waiting on you", computed from the rows now: what the owner alone can move that agent work waits on (their tasks an agent's
- * work is blocked on, and asks to them). An agent's reply wait and a delivery wait are not the owner's. Undefined when there is none.
+ * work is blocked on, and asks to them). An agent's reply wait is not the owner's. Undefined when there is none.
  */
 async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string | undefined> {
   const { rows } = await tx.query(

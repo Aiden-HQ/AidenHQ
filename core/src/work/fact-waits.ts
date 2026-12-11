@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { AgentId, TaskId } from "../kinds/index.ts";
+import { AgentId, TaskId, WorkspaceId } from "../kinds/index.ts";
+import type { Tx } from "../store/index.ts";
 import { scopeOf } from "../policy/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
-import { close, enqueue, taskWaits as base, type W, type WorkDeps } from "./tasks.ts";
+import { applyTask, authorityFor, close, createTask, enqueue, notice, waitOn, WaitOnRow, type W, type WorkDeps } from "./tasks.ts";
 
 // A task waits on a fact its source will report: a module's (a deploy built, a build finished) or the write record's (a write's
 // delivery proven). The row names the waiting task, the source, a correlation key and, once ended, the outcome. The source ends it
@@ -60,11 +61,43 @@ export async function endFactWaits(w: W, o: { source: string; key: string; outco
   return ended;
 }
 
-/** What the write record calls on the task lifecycle: the task waits `tasks.ts` owns, and the typed waits above. */
+const Ended = z.object({ decision: z.enum(["approve", "reject", "expired"]).optional() });
+
+/** What the write record calls on the task lifecycle: a decision or delivery wait is A2 on the run and a task wait, its end A3; and the typed fact waits above. */
 export function taskWaits(deps: WorkDeps): TaskWaits {
-  const at = (tx: W["tx"], ws: W["ws"]): W => ({ ...deps, tx, ws });
+  const at = (tx: Tx, ws: WorkspaceId): W => ({ ...deps, tx, ws });
   return {
-    ...base(deps),
+    async wait(tx, ws, task, on) {
+      await tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2 and state = 'running'", [ws, on.run, JSON.stringify({ kind: on.kind, name: on.wait })]);
+      await waitOn(at(tx, ws), task, on);
+    },
+    async resumed(tx, ws, task, wait, payload, by) {
+      const { rows } = await tx.query("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [ws, task]);
+      const on = WaitOnRow.nullable().parse(rows[0]?.waiting_on ?? null);
+      if (!on || on.wait !== wait || on.kind === "reply") return;
+      const w = at(tx, ws);
+      if (on.run !== undefined) await tx.query("update core.attempts set waiting = null where workspace_id = $1 and id = $2 and state = 'running'", [ws, on.run]);
+      if (on.kind === "delivery") {
+        await applyTask(w, task, { kind: "delivery_resolved", payload }, by);
+        return;
+      }
+      const ended = Ended.parse(payload);
+      // A detached wait's end is new input for the self-task's agent: the owner's word on the write it holds.
+      const detached = on.run === undefined && by ? { sender: by, authority: await authorityFor(w, by), body: { kind: "decision.made", write: on.write, decision: ended.decision } } : undefined;
+      await applyTask(w, task, { kind: "decided", payload, ...(detached ? { detached } : {}) }, by);
+    },
+    async hold(tx, ws, task, wait) {
+      await waitOn(at(tx, ws), task, wait);
+    },
+    // A self-task under `parent`, already waiting on the owner for a write made elsewhere; once per effect key.
+    async detach(tx, ws, o) {
+      const id = await createTask(at(tx, ws), { title: o.title, ...(o.body === undefined ? {} : { body: o.body }), assignee: { agent: o.agent }, parent: o.parent, by: o.by, authority: o.authority, effect: { key: o.effectKey, item: o.item }, waiting: o.wait });
+      const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]);
+      return { task: id, number: z.coerce.number().parse(rows[0]?.number) };
+    },
+    async report(tx, ws, task, o) {
+      await notice(at(tx, ws), task, { body: o.body, by: o.by, effectKey: o.key, item: o.key });
+    },
     arm: (tx, ws, task, o) => armFactWait(at(tx, ws), task, o),
     end: (tx, ws, o) => endFactWaits(at(tx, ws), o),
     retire: (tx, ws, task) => close(at(tx, ws), task, "cancelled", { kind: "system" }),

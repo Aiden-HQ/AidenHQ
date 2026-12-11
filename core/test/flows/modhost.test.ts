@@ -7,8 +7,9 @@ import { join } from "node:path";
 import { z } from "zod";
 import { createIdentity } from "../../src/identity/index.ts";
 import { bwrapSandbox, detectSandbox } from "../../src/modhost/index.ts";
-import { fixtures, hostWorld, linux, probe, KEY_FILL, type HostWorld } from "../modhost-world.ts";
+import { fixtures, hostWorld, probe, KEY_FILL, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
+import { linux, linuxTest } from "../gates.ts";
 
 // One module host for the file: the official fixtures, the broken ones, modules written here (one that throws while loading, a link
 // out of its folder, a bundled kit, a macro that tries to read the vault) and a third-party thief. The tests that change a
@@ -92,11 +93,9 @@ test("module code is bundled at load", async () => {
 }, 60_000);
 
 // On Linux these fail, never skip, when bwrap cannot start (CI installs it); macOS is a development host only.
-const sandboxed = linux ? test : test.skip;
-if (!linux) console.log("modhost: the sandbox tests run on Linux only (bwrap); skipped on", process.platform);
 const pg = new URL(process.env.DATABASE_URL ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres");
 
-sandboxed("third-party worker has no network and no vault", async () => {
+linuxTest("third-party worker has no network and no vault", async () => {
   expect(detectSandbox()).toHaveProperty("sandbox");
   const h = await world();
   expect(await h.q("select state, why from core.modules where name = 'tp-thief'")).toEqual([{ state: "loaded", why: null }]);
@@ -176,7 +175,7 @@ test("a renewed call keeps its capabilities, a cancelled one loses them", async 
   expect(await h.host.workers.invoke("probe", "nope:home", {}, 2_000)).toEqual({ error: "refused", why: "op nope:home is outside every registered namespace" });
 }, 30_000);
 
-sandboxed("official worker cannot reach the updater socket or read kernel.env", async () => {
+linuxTest("official worker cannot reach the updater socket or read kernel.env", async () => {
   expect(detectSandbox()).toHaveProperty("sandbox");
   const h = await world();
   // The updater's socket directory and kernel.env as the release image lays them out, beside the vault.
@@ -195,7 +194,7 @@ sandboxed("official worker cannot reach the updater socket or read kernel.env", 
   }
 }, 60_000);
 
-sandboxed("official worker cannot read the vault", async () => {
+linuxTest("official worker cannot read the vault", async () => {
   expect(detectSandbox()).toHaveProperty("sandbox");
   const h = await world();
   const vault = h.vault.dir;

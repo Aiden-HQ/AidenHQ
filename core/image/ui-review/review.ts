@@ -3,12 +3,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { crossPage } from "./measure.ts";
-import { ask, DEFAULT_MODEL, spend, VisionUnavailable, visionVerdict } from "./model.ts";
+import { ask, DEFAULT_MODEL, fence, spend, VisionUnavailable, visionVerdict } from "./model.ts";
 import { readRun, saveReport } from "./report.ts";
 import type { Capture, Improvement, Motion, MotionRow, PageKind, Report } from "./types.ts";
 
 type ReviewOptions = {
-  model?: string; effort?: "low" | "medium" | "high"; taste?: string; refs?: string; top?: number; brand?: string; maxUsd?: number;
+  model?: string; effort?: "low" | "medium" | "high"; taste?: string; refs?: string; brand?: string; maxUsd?: number;
   base?: string; key?: string; concurrency?: number;
 };
 type Candidate = Omit<Improvement, "rank">;
@@ -16,7 +16,6 @@ type Ref = { kind: PageKind; url: string; shots: string[]; tokens?: { typeScale?
 
 const here = (f: string) => new URL(f, import.meta.url);
 const prompt = (name: string) => readFileSync(here(`./prompts/${name}.md`), "utf8").trim();
-const fence = (s: string) => `<untrusted>\n${s.replace(/<\/?untrusted>/gi, "")}\n</untrusted>`;
 const str = (s: unknown, min = 1): s is string => typeof s === "string" && s.trim().length >= min;
 
 const candidateSchema = {
@@ -172,7 +171,7 @@ export async function runReview(dir: string, opts: ReviewOptions = {}): Promise<
   spend.usd = 0; spend.calls = 0;
   const report = JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report;
   const model = opts.model ?? DEFAULT_MODEL;
-  const top = opts.top ?? 10;
+  const top = 10;
   const pages = readRun(dir)?.pages ?? [];
   const { refs, dir: refsDir } = readRefs(opts.refs);
   const taste = opts.taste ? readFileSync(opts.taste, "utf8").trim() : "";
@@ -241,12 +240,13 @@ export async function runReview(dir: string, opts: ReviewOptions = {}): Promise<
 
 export async function reviewCommand(argv: string[]): Promise<number> {
   const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-    model: { type: "string" }, effort: { type: "string" }, taste: { type: "string" }, refs: { type: "string" }, top: { type: "string" }, brand: { type: "string" }, "max-usd": { type: "string" },
+    model: { type: "string" }, effort: { type: "string" }, taste: { type: "string" }, refs: { type: "string" }, brand: { type: "string" }, "max-usd": { type: "string" },
   } });
-  if (!positionals[0]) { console.error("usage: ui-review review <capture dir> [--model id] [--effort low|medium|high] [--taste file] [--refs refs.json] [--top 10] [--brand file] [--max-usd n]"); return 2; }
+  if (!positionals[0]) { console.error("usage: ui-review review <capture dir> [--model id] [--effort low|medium|high] [--taste file] [--refs refs.json] [--brand file] [--max-usd n]"); return 2; }
   if (v.effort && !["low", "medium", "high"].includes(v.effort)) { console.error("ui-review review: --effort is low, medium or high"); return 2; }
   try {
-    const r = await runReview(positionals[0], { model: v.model, effort: v.effort as ReviewOptions["effort"], taste: v.taste, refs: v.refs, brand: v.brand, top: v.top ? Number(v.top) : undefined, maxUsd: v["max-usd"] ? Number(v["max-usd"]) : undefined });
+    // as: --effort was checked against low, medium and high above.
+    const r = await runReview(positionals[0], { model: v.model, effort: v.effort as ReviewOptions["effort"], taste: v.taste, refs: v.refs, brand: v.brand, maxUsd: v["max-usd"] ? Number(v["max-usd"]) : undefined });
     console.log(`${join(positionals[0], "report.md")}: ${r.improvements.length} improvements, ${r.motion.length} motion rows, $${r.cost_usd.toFixed(2)}`);
     return 0;
   } catch (e) { const v = visionVerdict(e); if (v) console.log(v); console.error(`ui-review review: ${(e as Error).message}`); return 1; }

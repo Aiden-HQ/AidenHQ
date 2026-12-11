@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import type { SourceKey } from "../../src/kinds/index.ts";
 import { commitPage, loadScope, sourceReader, type CommitInput, type Guard } from "../../src/sources/index.ts";
 import type { Tx } from "../../src/store/index.ts";
-import { MESSAGE, objectOf, sourcesDb, testDecl } from "../sources-fixture.ts";
+import { MESSAGE, objectOf, sourcesDb, testDecl } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 
 const HOUR = 3_600_000;

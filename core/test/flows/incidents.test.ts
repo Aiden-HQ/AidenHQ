@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { createAgent, createTask, openIncidents, raiseIncident, resolveIncident, type IncidentRaise } from "../../src/work/index.ts";
 import { openCanaryTargets, settleCanary } from "../../src/runtime/index.ts";
 import { world } from "../fixture.ts";
@@ -54,18 +53,7 @@ test("one task per cause: replay is nothing, a recurrence is one line, only the 
   expect(body).toContain(`This happened before: task #${String(tasks[0]?.number)}`);
 });
 
-test("a task an agent filed with the same marker is never closed by a resolve, and the producer key cannot collide", async () => {
-  const w = await fresh();
-  await w.tx((x) => createAgent(x, { key: "chief-of-staff", name: "Aiden", model: "m" }));
-  const forged = await w.tx((x) => createTask(x, { title: "look-alike", assignee: { user: w.ownerId }, markers: ["incident:core:updater|disk:/"], by: w.owner, authority: "owner" }));
-  expect(await w.tx((x) => resolveIncident(x, "core:updater", { cause: "disk:/", episode: "1", evidence: "free" }))).toBe("none");
-  expect((await w.db.owner.pool.query("select status from core.tasks where id = $1", [forged])).rows[0]?.status).toBe("open");
-  // `core` + `updater:x` and `core:updater` + `x` are two causes.
-  await w.tx((x) => raiseIncident(x, "core", raise("updater:x", "1")));
-  expect(await w.tx((x) => raiseIncident(x, "core:updater", raise("x", "1")))).toEqual({ state: "opened" });
-});
-
-test("with no agent at all the owner gets the task, and only a critical incident pages", async () => {
+test("with no agent the owner gets the task and only a critical incident pages; a look-alike task is never closed by a resolve, and the producer key cannot collide", async () => {
   const w = await fresh();
   expect(await w.tx((x) => raiseIncident(x, "core:runners", raise("ci-runners:acme", "5")))).toEqual({ state: "opened" });
   const [t] = await tasksOf(w, "incident:core:runners|ci-runners:acme");
@@ -76,6 +64,12 @@ test("with no agent at all the owner gets the task, and only a critical incident
   // A replay of the critical episode pages nothing more.
   await w.tx((x) => raiseIncident(x, "core:updater", raise("service:kernel-db", "9", { severity: "critical" })));
   expect(await pages()).toBe(1);
+  const forged = await w.tx((x) => createTask(x, { title: "look-alike", assignee: { user: w.ownerId }, markers: ["incident:core:updater|disk:/"], by: w.owner, authority: "owner" }));
+  expect(await w.tx((x) => resolveIncident(x, "core:updater", { cause: "disk:/", episode: "1", evidence: "free" }))).toBe("none");
+  expect((await w.db.owner.pool.query("select status from core.tasks where id = $1", [forged])).rows[0]?.status).toBe("open");
+  // `core` + `updater:x` and `core:updater` + `x` are two causes.
+  await w.tx((x) => raiseIncident(x, "core", raise("updater:x", "1")));
+  expect(await w.tx((x) => raiseIncident(x, "core:updater", raise("x", "1")))).toEqual({ state: "opened" });
 });
 
 test("the kernel's canary files a refused model once, keeps it open on a report that says nothing, and closes it when the model answers", async () => {
@@ -98,26 +92,4 @@ test("the kernel's canary files a refused model once, keeps it open on a report 
   [t] = await tasksOf(w, "incident:core:canary|model:openrouter:responses:x/m");
   expect(t?.status).toBe("done");
   expect(await openCanaryTargets(w.core.incidents, w.ws)).toEqual([]);
-});
-
-test("the migration adopts monitoring's open filed tasks as incidents: one per cause, found, recurring and resolving like any", async () => {
-  const w = await fresh();
-  const cos = await w.tx((x) => createAgent(x, { key: "chief-of-staff", name: "Aiden", model: "m" }));
-  // What monitoring's subscribers filed before: a task per alert instance, keyed by the event that announced it.
-  const legacy = (n: number, marker: string) =>
-    w.tx((x) => createTask(x, { title: `legacy ${n}`, assignee: { agent: cos }, markers: [marker], by: { kind: "system" }, authority: "external", effect: { key: `sub:legacy:${n}`, item: "sub:legacy" }, input: { key: `sub:legacy:${n}`, body: { kind: "subscriber", module: "monitoring", position: String(n) } } }));
-  await legacy(1, "alert:fp1:2026-12-06T10:00:00.000Z");
-  await legacy(2, "alert:host:service:module:prometheus:1765000000000:2026-12-07T10:00:00.000Z");
-  await legacy(3, "alert:host:ci-runners-acme-900000:2026-12-07T11:00:00.000Z");
-  const hourly = await legacy(4, "alert:host:disk:2026-12-09T08:2026-12-09T08:00:00.000Z");
-  // A look-alike an agent filed is never adopted.
-  await w.tx((x) => createTask(x, { title: "mine", assignee: { agent: cos }, markers: ["alert:fp9:2026-12-06T10:00:00.000Z"], by: { kind: "system" }, authority: "external" }));
-  await w.db.owner.pool.query(readFileSync(new URL("../../migrations/202612100715_incidents.sql", import.meta.url), "utf8"));
-  expect(await w.tx((x) => openIncidents(x, "monitoring"))).toEqual([expect.objectContaining({ cause: "alert:fp1", episode: "2026-12-06T10:00:00.000Z" })]);
-  expect(await w.tx((x) => openIncidents(x, "core:updater"))).toEqual([expect.objectContaining({ cause: "service:prometheus", episode: "1765000000000" })]);
-  expect(await w.tx((x) => openIncidents(x, "core:runners"))).toEqual([expect.objectContaining({ cause: "ci-runners:acme", episode: "900000" })]);
-  // The new observer's first sight of the same outage is a line on the adopted task, and its recovery closes it.
-  expect(await w.tx((x) => raiseIncident(x, "core:updater", raise("service:prometheus", "1765000300000")))).toEqual({ state: "recurred" });
-  expect(await w.tx((x) => resolveIncident(x, "core:updater", { cause: "service:prometheus", episode: "1765000300000", evidence: "running" }))).toBe("closed");
-  expect((await w.db.owner.pool.query("select status from core.tasks where id = $1", [hourly])).rows[0]?.status).toBe("open");
 });

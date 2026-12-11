@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { check, failures, root } from "./lib.ts";
+import { SHARED } from "../sync-shared.ts";
 
 const cwd = fileURLToPath(root);
 const staged = process.argv.includes("--staged");
@@ -22,7 +23,9 @@ const RULE_OF: Record<string, string> = { "typescript(no-explicit-any)": "code.n
 // core/web is the Board web, ported from services/board/web: it has its own lint config and is exempt here
 // until phase 5 ports it onto the Board contract (its last PR removes this line).
 const source = (f: string) => /\.tsx?$/.test(f) && !/(^|\/)(node_modules|vendor|dist)\//.test(f) && !f.startsWith("core/web/");
-const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f);
+// A byte-identical copy (scripts/sync-shared.ts) is judged where its canonical lives.
+const synced = new Set(Object.values(SHARED).flat());
+const judged = (f: string) => source(f) && !synced.has(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f);
 
 // Fixed prefixes and no external diff or colour: the user's git config must not change the format parsed below.
 const DIFF = ["--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-color", "-U0", "--diff-filter=ACMR"];
@@ -123,6 +126,28 @@ check("new code adds no any, unmarked as, ts directive or lint suppression", () 
   } finally {
     if (tmp) rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+// Added test lines wait on state, not wall time, and gate what CI must run ([R:code.test-determinism], [R:code.test-tiers]). A pause
+// that is the behaviour under test (a slow vendor) says so with a `// sleep: <why>` comment on or just above it.
+const TEST_BANS: { find: RegExp; fix: string; marker?: string }[] = [
+  { find: /\bBun\.sleep\(|new Promise\(\(?\s*(\w+)\s*\)?\s*=>\s*setTimeout\(\s*\1\s*,/, fix: "Wait for the state with `until` (core/test/until.ts), not a fixed sleep. [R:code.test-determinism]", marker: "// sleep:" },
+  { find: /\.(skipIf|runIf)\(|\?\s*test\s*:\s*test\.skip\b/, fix: "Gate the test with core/test/gates.ts (linuxTest, dockerTest, pgTest, withBrowser): it fails on CI and skips locally saying why. [R:code.test-tiers]" },
+];
+const testFile = (f: string) => source(f) && /(\.test\.tsx?$|(^|\/)test\/)/.test(f) && f !== "core/test/gates.ts";
+
+check("new test code adds no fixed sleep and no ungated skip", () => {
+  const added = addedLines();
+  if (!added) return;
+  const found: string[] = [];
+  for (const f of [...added.keys()].filter(testFile)) {
+    const lines = (staged ? git("show", `:${f}`) : readFileSync(join(cwd, f), "utf8")).split("\n");
+    lines.forEach((text, i) => {
+      if (!isAdded(added, f, i + 1) || /^\s*(\/\/|\*)/.test(text)) return;
+      for (const b of TEST_BANS) if (b.find.test(text) && !(b.marker && (text.includes(b.marker) || lines[i - 1]?.includes(b.marker)))) found.push(`${f}:${i + 1}: ${b.fix}`);
+    });
+  }
+  if (found.length) throw new Error(found.join("\n"));
 });
 
 if (staged && failures.length) {

@@ -118,7 +118,7 @@ export async function startAppsNode(o: { run: Exec; node: LegacyAppsNode; ip: st
     const tail = (r: { code: number; out: string; err: string }) => `exit ${r.code}: ${(r.err || r.out).trim().slice(0, 300)}`;
     let why = status.code === 0 ? "the node has no name yet (is it still signed in to the tailnet?)" : `its status: ${tail(status)}`;
     if (name) {
-      writeWhole(config, appsServeConfig({ ...o.node, name }, o.ip), 0o600);
+      writeWhole(config, appsServeConfig({ ...o.node, name }, o.ip), { mode: 0o600 });
       const r = await o.run(["tailscale", "--socket", SOCKET, "serve", "set-raw"], { stdinFile: config, timeoutMs: 15_000 });
       if (r.code === 0) return;
       why = tail(r);

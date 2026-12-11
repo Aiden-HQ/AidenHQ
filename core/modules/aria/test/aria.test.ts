@@ -6,7 +6,7 @@ import { parse } from "yaml";
 import { AgentId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
-import { client, signIn } from "../../../test/board-signin.ts";
+import { client, signIn } from "../../../test/board-world.ts";
 import { until } from "../../../test/until.ts";
 import { suggest, teamDomainOf } from "../src/prefill.ts";
 import { DEFAULTS, KEYS, problem, problems } from "../src/settings.ts";

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { until } from "../until.ts";
-import { boardHttp } from "../board-http.ts";
+import { boardHttp } from "../board-world.ts";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import type { z } from "zod";

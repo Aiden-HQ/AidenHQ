@@ -2,7 +2,7 @@ import { COLUMN_TYPES } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { grantSourceReads, validateDecl } from "../../src/sources/index.ts";
-import { MESSAGE, sourcesDb, testDecl } from "../sources-fixture.ts";
+import { MESSAGE, sourcesDb, testDecl } from "../fixtures/source-world.ts";
 
 type W = Awaited<ReturnType<typeof sourcesDb>>;
 const grant = async (w: W, sources: string[]) => {

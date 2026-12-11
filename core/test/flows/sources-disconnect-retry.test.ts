@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { world } from "../fixture.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { memVault, testDecl } from "../sources-fixture.ts";
+import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 
 // A disconnect commits with its scopes' retirement: one that fails leaves the account connected, so the retry (the

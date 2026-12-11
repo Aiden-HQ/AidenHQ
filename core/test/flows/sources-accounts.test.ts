@@ -4,7 +4,7 @@ import { syncAccounts, type LoadedSource, type SourcesDeps } from "../../src/sou
 import { world } from "../fixture.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { hostSources, type DeclHost } from "../../src/runtime/index.ts";
-import { memVault, sourcesDb, testDecl } from "../sources-fixture.ts";
+import { memVault, sourcesDb, testDecl } from "../fixtures/source-world.ts";
 
 // What the test's own deps say of a source's needs. The world's runner reconciles every account's scopes on its own (its first
 // pass can land after a test inserted its rows), so it reads the same needs, or it retires the scope this declares as unneeded.

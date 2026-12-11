@@ -130,7 +130,23 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     rmSync(tmp, { force: true });
   }
 
+  async function tailscaleRepo(distro: string, cn: string) {
+    await vendorKey("tailscale", `https://pkgs.tailscale.com/stable/${distro}/${cn}.noarmor.gpg`, "/usr/share/keyrings/tailscale-archive-keyring.gpg", false);
+    writeFileSync("/etc/apt/sources.list.d/tailscale.list", `deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] ${pins.repos.tailscale.replace("{distro}", distro).replace("{codename}", cn)}\n`);
+  }
+
   return {
+    /** Tailscale alone, at its pin from its pinned repository: a host installed without it that later switches to the tailnet. */
+    async tailscale(): Promise<void> {
+      const { codename: cn } = await codename();
+      const rel = releases[cn];
+      if (!rel) throw new Error(`no pins for ${cn}`);
+      await tailscaleRepo(rel.distro, cn);
+      await aptUpdate(o.run, (line) => o.log(line));
+      await apt("install", "--allow-downgrades", "--allow-change-held-packages", `tailscale=${pins.apt.tailscale}`);
+      await ok(["apt-mark", "hold", "tailscale"], "holding the tailscale pin");
+    },
+
     /** Docker, the compose plugin, runsc and the base tools, from the pinned repositories; returns runsc's path. */
     async packages(): Promise<string> {
       const { codename: cn, arch } = await codename();
@@ -147,10 +163,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       writeFileSync("/etc/apt/sources.list.d/docker.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] ${repo("docker")}\n`);
       await vendorKey("gvisor", "https://gvisor.dev/archive.key", "/usr/share/keyrings/gvisor-archive-keyring.gpg", true);
       writeFileSync("/etc/apt/sources.list.d/gvisor.list", `deb [arch=${arch} signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] ${repo("gvisor")}\n`);
-      if (o.tailscale !== false) {
-        await vendorKey("tailscale", `https://pkgs.tailscale.com/stable/${rel.distro}/${cn}.noarmor.gpg`, "/usr/share/keyrings/tailscale-archive-keyring.gpg", false);
-        writeFileSync("/etc/apt/sources.list.d/tailscale.list", `deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] ${repo("tailscale")}\n`);
-      }
+      if (o.tailscale !== false) await tailscaleRepo(rel.distro, cn);
       await aptUpdate(o.run, (line) => o.log(line));
       // live-restore before the install that may restart dockerd, so a converged host keeps its containers.
       await this.dockerCaps();

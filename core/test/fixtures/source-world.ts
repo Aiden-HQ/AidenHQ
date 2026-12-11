@@ -1,11 +1,14 @@
-import type { HostApi, HttpRequest, HttpResponse, SourceImpl } from "@aidenhq/core-sdk";
+import type { HostApi, HttpRequest, HttpResponse, SourceDecl, SourceImpl } from "@aidenhq/core-sdk";
 import { CallId, sourceOps } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import type { WorkspaceId } from "../../src/kinds/index.ts";
-import { openTape, sourceReader, validateDecl, withTape, type SourceCalls, type ToolRead } from "../../src/sources/index.ts";
 import { world, type World } from "../fixture.ts";
-import { memVault } from "../sources-fixture.ts";
 import { until } from "../until.ts";
+import { randomUUID } from "node:crypto";
+import { append } from "../../src/events/index.ts";
+import { WorkspaceId } from "../../src/kinds/index.ts";
+import { applySchema, openTape, sourceReader, validateDecl, withTape, type SchemaDeps, type SourceCalls, type ToolRead, type Vault } from "../../src/sources/index.ts";
+import { openStore } from "../../src/store/index.ts";
+import { dropModuleRoles, withDb } from "../harness.ts";
 
 // A ported source driven through the real runner: its scopes, start and fetch run as module code does (`sourceOps`),
 // against a scripted vendor behind the module's own tool reads, with a pinned clock the test moves.
@@ -231,3 +234,80 @@ export async function sourceWorld(o: {
   };
 }
 export type SourceWorld = Awaited<ReturnType<typeof sourceWorld>>;
+
+export function memVault(): Vault & { all: Map<string, string> } {
+  const all = new Map<string, string>();
+  return { all, get: (k) => all.get(k), put: (k, v) => void all.set(k, v) };
+}
+
+export const MESSAGE = {
+  name: "message",
+  key: ["channel_id", "ts"],
+  cols: { channel_id: "text", ts: "text", user_id: "text", text: "text", sent_at: "timestamptz", edited_at: "timestamptz", deleted: "boolean", labels: "jsonb", permalink: "text" },
+  tracked: ["text", "deleted", "labels"],
+  scope: "channel_id",
+  url: "permalink",
+  search: ["text"],
+  announce: { kind: "message", resource: "channel_id" },
+  deleted: "deleted",
+  edited: "edited_at",
+  requiredBy: ["intake"],
+};
+
+// A source with one announced table, one quiet table and a view, as the ported sources declare them.
+export const testDecl = (o: Partial<SourceDecl> = {}): SourceDecl => ({
+  name: "test",
+  tables: [
+    MESSAGE,
+    { name: "users", key: ["user_id"], cols: { user_id: "text", handle: "text", is_bot: "boolean" }, tracked: [] },
+  ],
+  views: [{ name: "messages", select: "SELECT channel_id, ts, user_id, text, deleted, baseline, seq FROM src_test.message", comment: "Every message; it's untrusted." }],
+  reads: { recent: "SELECT channel_id, ts FROM src_test.message WHERE workspace_id = $1 ORDER BY seq DESC LIMIT $2" },
+  cursor: "time",
+  overlapMs: 3_600_000,
+  historyDays: 7,
+  everyMs: 60_000,
+  ...o,
+});
+
+// A migrated database with one workspace and the deps `applySchema` needs.
+export async function sourcesDb() {
+  const db = await withDb();
+  const ws = WorkspaceId.parse(randomUUID());
+  await db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
+  const vault = memVault();
+  const deps: SchemaDeps = { databaseUrl: db.url, admin: () => openStore(db.url, { role: "owner" }), store: db.store, vault };
+  return {
+    db,
+    ws,
+    deps,
+    vault,
+    apply: (decl: unknown = testDecl(), module = "test") => applySchema(deps, ws, module, decl),
+    async close() {
+      await db.drop();
+      await dropModuleRoles(db.url);
+    },
+  };
+}
+
+// One chat message as a source's page transaction appends it: the connection is its source and actor, and only the
+// connection that attests (`attests`) carries the owner's attestation.
+export type Message = { id: string; text?: string; kind?: string; owner?: boolean; author?: string; connection?: string; resource?: string; thread?: string; url?: string; account?: string; day0?: boolean };
+export const message = (m: Message, attests = "attesting") => {
+  const connection = m.connection ?? attests;
+  const kind = m.kind ?? "message";
+  const author = m.author ?? (m.owner ? "UOWNER" : "U9");
+  const body = { id: m.id, kind, resource: m.resource ?? "C1", text: m.text ?? m.id, author, connection, ...(m.account ? { account: m.account } : {}), ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.url ? { url: m.url } : {}), ...(m.day0 ? { recovered: true, day0: true } : {}) };
+  return { source: connection, sourceId: m.id, kind, actor: { kind: "connector" as const, connection, externalId: author, attestedOwner: m.owner === true && connection === attests }, body };
+};
+// Messages appended in one commit, so one consumer pass reads them as one batch.
+export const post = (w: World, ...ms: Message[]) =>
+  w.tx(async (x) => {
+    for (const m of ms) await append(x.tx, x.ws, message(m));
+  });
+
+/** An event key's namespace and object, `ns/id`, without its revision: what a test names an announcement by. */
+export const objectOf = (key: string) => {
+  const [ns = "", id = ""] = key.split("/");
+  return `${decodeURIComponent(ns)}/${decodeURIComponent(id)}`;
+};

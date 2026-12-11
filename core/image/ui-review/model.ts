@@ -1,9 +1,9 @@
-// The model client: the Responses format through the gateway (@aidenhq/sdk/responses), images as input_image parts, JSON schema output. Reads only OPENROUTER_BASE_URL and OPENROUTER_API_KEY. Hard timeout per call; `respond({ retry: true })` is the one retry owner (a transient failure is tried again, a model error such as a plan limit never). The first image call is the vision probe: an `unsupported` answer is VisionUnavailable and no later call sends images. A non-JSON answer is retried once with the parse error quoted.
+// The model client: the Responses format through the gateway (responses.ts), images as input_image parts, JSON schema output. Reads only OPENROUTER_BASE_URL and OPENROUTER_API_KEY. Hard timeout per call; `respond({ retry: true })` is the one retry owner (a transient failure is tried again, a model error such as a plan limit never). The first image call is the vision probe: an `unsupported` answer is VisionUnavailable and no later call sends images. A non-JSON answer is retried once with the parse error quoted.
 import { readFileSync } from "node:fs";
-import { ModelError, respond } from "@aidenhq/sdk/responses";
+import { ModelError, respond } from "./responses.ts";
 
 export const DEFAULT_MODEL = "role:default";
-export const CALL_TIMEOUT_MS = 180_000;
+const CALL_TIMEOUT_MS = 180_000;
 
 type AskOptions = {
   model: string; system: string; text: string; images: string[]; schema: object;
@@ -12,6 +12,8 @@ type AskOptions = {
   over?: () => boolean;
   effort?: "low" | "medium" | "high";
 };
+
+export const fence = (s: string) => `<untrusted>\n${s.replace(/<\/?untrusted>/gi, "")}\n</untrusted>`;
 
 export const spend = { usd: 0, calls: 0 };
 

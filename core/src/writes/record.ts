@@ -775,7 +775,7 @@ export function createWrites(d: WriteDeps) {
 
     return async (name, call) => {
       if ("resume" in call) return resume(name, call.resume);
-      const detach = call.detachDelivery === true;
+      const detach = call.detachDecision === true;
       const f = await first(name, call);
       if (f.kind === "read") return f.result;
       if (f.kind === "refused") return f;
@@ -1024,9 +1024,9 @@ export function createWrites(d: WriteDeps) {
   }
 
   // A write whose delivery is unknown becomes `delivered` or `failed`, by the owner's word or by proof (`settleUnknown`). Sending
-  // again is a new write, never this one replayed. Returns the self-task holding the delivery, and the run's key when a run waits.
+  // again is a new write, never this one replayed. Returns the self-task holding the write, and the run's key when an earlier kernel's run waits.
   async function resolve(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", actor: Actor, detail: unknown): Promise<{ task: TaskId | null; waitTask: TaskId | null; origKey: string | null; imported: string | null; connection: string } | Refusal> {
-    // The write's task, then the self-task holding a detached delivery: parent before child, as closing a parent locks.
+    // The write's task, then the self-task holding the write: parent before child, as closing a parent locks.
     const of = await tx.query("select task_id, wait_task from core.writes where workspace_id = $1 and id = $2", [ws, id]);
     if (of.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(of.rows[0].task_id));
     if (of.rows[0]?.wait_task) await lockTask(tx, ws, TaskId.parse(of.rows[0].wait_task));
@@ -1054,14 +1054,14 @@ export function createWrites(d: WriteDeps) {
   }
 
   // The one place an unknown write's settled outcome reaches whoever waits on it, whoever settled it (the owner's word or a module's
-  // proof): the typed wait on the write (once), a detached delivery's self-task, a run's own wait, or an imported write's task.
+  // proof): the typed wait on the write (once), a run's own wait, or an imported write's task.
   async function deliver(tx: Tx, ws: WorkspaceId, id: string, r: Exclude<Awaited<ReturnType<typeof resolve>>, Refusal>, outcome: "delivered" | "failed", actor: Actor): Promise<void> {
     await d.taskWaits.end(tx, ws, { source: WRITES_SOURCE, key: deliveryKey(id), outcome: outcome === "delivered" ? "delivered: the write reached its target" : "failed: the write did not reach its target, and nothing was sent again" });
-    // A detached delivery (an imported write's self-task) reopens with the outcome.
-    if (r.waitTask) await d.taskWaits.resumed(tx, ws, r.waitTask, `write:${id}:delivery`, { outcome }, actor);
+    // A write a self-task holds is that task's to report.
+    if (r.waitTask) return;
     // A run an earlier kernel parked on this write's delivery (it waits on the owner's word, with no deadline once escalated) is released
     // by whoever settles the write. No new run waits here; this line goes once every such run has ended.
-    else if (r.task && r.origKey) {
+    if (r.task && r.origKey) {
       await d.taskWaits.resumed(tx, ws, r.task, waitName(r.origKey, "delivery", id), { outcome });
       await d.engine.signal(tx, waitName(r.origKey, "delivery", id), { outcome });
       await d.engine.signal(tx, waitName(r.origKey, "delivery", `${id}:escalated`), { outcome });
@@ -1112,35 +1112,6 @@ export function createWrites(d: WriteDeps) {
   // The periodic pass: an unknown write nobody has tried to prove yet (the backlog from before proofs settled anything), and one a task
   // still waits on, again once a while after its last try.
   async function proveUnknowns(): Promise<void> {
-    // The confirm tasks an earlier kernel made for these writes (the agent's own, linked by the write's wait task, its parent and its
-    // title): the task only asked the owner to confirm, so it goes first, with no notice, and the write is proved without it.
-    const legacy = await store.pool.query(
-      `select w.workspace_id, w.id, w.wait_task from core.writes w join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.wait_task
-       where w.state = 'unknown' and coalesce(w.origin->>'kind', '') <> 'import' and w.wait_task is not null
-         and t.status in ('open', 'waiting_owner') and t.parent_id = w.task_id and t.title like 'Confirm whether %' and t.created_by->>'kind' = 'agent' limit 100`,
-    );
-    for (const r of legacy.rows) {
-      const ws = WorkspaceId.parse(r.workspace_id);
-      try {
-        const id = WriteId.parse(r.id);
-        // The task goes first, so a proof that settles the write finds no self-task to reopen; its question is the proof's now.
-        await store.tx(async (tx) => {
-          const task = TaskId.parse(r.wait_task);
-          // The locks `resolve` takes, in its order (the write's task, then the self-task holding it), and the link read again under them: an
-          // owner's word that settled the write meanwhile has reopened the self-task, and it is left to its agent.
-          const filed = await tx.query("select task_id from core.writes where workspace_id = $1 and id = $2", [ws, id]);
-          if (filed.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(filed.rows[0].task_id));
-          await lockTask(tx, ws, task);
-          const held = await tx.query("select 1 from core.writes where workspace_id = $1 and id = $2 and state = 'unknown' and wait_task = $3 for update", [ws, id, task]);
-          if (!held.rowCount) return;
-          await d.taskWaits.retire(tx, ws, task);
-          await tx.query("update core.writes set wait_task = null where workspace_id = $1 and id = $2 and wait_task = $3", [ws, id, task]);
-        });
-        await proveUnknown(ws, id);
-      } catch (err) {
-        console.error(`writes: retiring the confirm task of ${String(r.id)} failed`, err);
-      }
-    }
     const { rows } = await store.pool.query(
       `select w.workspace_id, w.id from core.writes w
        where w.state = 'unknown' and coalesce(w.origin->>'kind', '') <> 'import'

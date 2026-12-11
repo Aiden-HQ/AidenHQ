@@ -45,6 +45,23 @@ test("new code is judged on its added lines: any, an unmarked as, a ts directive
   reset();
 });
 
+test("an added test line that sleeps or skips without a gate fails; a marked pause, an old line and a gate pass", () => {
+  // The planted lines are split so this file holds none itself.
+  const OLD_TEST = `import { test } from "bun:test";\nawait Bun.${"sleep"}(5);\n`;
+  put("app/test/old.test.ts", OLD_TEST); git("add", "-A"); git("commit", "-q", "-m", "old test", "--no-verify");
+  const addTest = (line: string) => { put("app/test/old.test.ts", `${OLD_TEST}${line}\n`); git("add", "app/test/old.test.ts"); return run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]); };
+  fails(addTest(`await Bun.${"sleep"}(50);`), /\[R:code\.test-determinism\]/);
+  fails(addTest(`await new Promise((done) => setTimeout(${"done"}, 50));`), /until/);
+  fails(addTest(`test.${"runIf"}(hasDocker)("x", () => {});`), /gates\.ts/);
+  fails(addTest(`test.${"skipIf"}(!linux)("x", () => {});`), /\[R:code\.test-tiers\]/);
+  fails(addTest(`const bw = linux ? test : test.${"skip"};`), /gates\.ts/);
+  for (const ok of [`// sleep: the vendor answers slowly, which is what this test is about\nawait Bun.${"sleep"}(50);`, 'linuxTest("x", () => {});']) {
+    const r = addTest(ok);
+    assert.ok(r.ok, r.out);
+  }
+  git("reset", "-q", "--hard", "HEAD~1");
+});
+
 test("core/ is judged whole by the root lint, and a staged commit is refused by the hook", () => {
   put("core/src/a/index.ts", "export const a: any = 1\n");
   fails(run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core"]), /Unexpected `any`/);

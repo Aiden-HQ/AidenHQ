@@ -4,7 +4,7 @@ import { Journeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
-import { boardWorld, type BoardWorld } from "../board-fixture.ts";
+import { boardWorld, type BoardWorld } from "../board-world.ts";
 
 let w: BoardWorld | undefined;
 afterEach(async () => {

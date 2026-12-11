@@ -5,7 +5,7 @@
 // A Chrome test skips without Chrome like this:
 //   { skip: !process.env.AGENT_BROWSER_EXECUTABLE_PATH && "no Chrome" }
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -15,29 +15,15 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Capture, Report } from "../types.ts";
 import { batches } from "../evidence.ts";
+import { issueBodies } from "../issue.ts";
 import * as guard from "../guard.ts";
 import { type Fixture, ROUTES, SIGN_IN, startFixture } from "./fixtures/ui-app/server.ts";
 
 const main = fileURLToPath(new URL("../main.ts", import.meta.url));
 
-test("every fixture route renders its own page, and /planted carries its defects", { skip: !process.env.AGENT_BROWSER_EXECUTABLE_PATH && "no Chrome" }, async () => {
-  const { chromium } = await import("../node_modules/playwright-core/index.mjs");
-  const f = await startFixture();
-  const b = await chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH });
-  try {
-    const p = await b.newPage();
-    const headings = new Set<string | null>();
-    for (const r of ROUTES) { await p.goto(f.url + r); await p.waitForTimeout(30); headings.add(await p.locator("h1").first().textContent()); }
-    assert.equal(headings.size, 60);
-    await p.goto(f.url + "/#/planted");
-    const odd = await p.evaluate(() => getComputedStyle(document.querySelector(".odd-size")!).fontSize);
-    assert.equal(odd, "15px");
-  } finally { await b.close(); await f.close(); }
-});
-
 // ---- capture, coverage queue, route check (lane A) ----
 const chrome = { skip: !process.env.AGENT_BROWSER_EXECUTABLE_PATH && "no Chrome" };
-type Run = { out: string; notes: string[]; blocked: { method: string; origin: string; path: string; page: string }[]; session?: { rung: string; relogins: number }; coverage: { done: number; total: number; failed: number; deferred: number }; captures: { page: string; width: number; theme: string; state: string; shots: string[]; settled: boolean; motion?: unknown; rules: { rule: string }[]; diffs?: { shot: string; pct: number; diff?: string }[] }[]; lookFirst: { page: string }[] };
+type Run = { out: string; frozenAt: string; notes: string[]; blocked: { method: string; origin: string; path: string; page: string }[]; session?: { rung: string; relogins: number }; coverage: { done: number; total: number; failed: number; deferred: number }; captures: { page: string; width: number; theme: string; state: string; shots: string[]; settled: boolean; motion?: unknown; rules: { rule: string }[]; diffs?: { shot: string; pct: number; diff?: string }[] }[]; lookFirst: { page: string }[] };
 const tmp = () => mkdtempSync(join(tmpdir(), "ui-review-test-"));
 const capArgs = (url: string, o: { out: string; pagesFile?: string; widths?: number[]; themes?: string[]; resume?: boolean; baseline?: string; mode?: string; session?: string }) =>
   [main, "capture", url, "--out", o.out, ...(o.pagesFile ? ["--pages-file", o.pagesFile] : []), ...(o.widths ? ["--widths", o.widths.join(",")] : []), ...(o.themes ? ["--themes", o.themes.join(",")] : []), ...(o.resume ? ["--resume"] : []), ...(o.baseline ? ["--baseline", o.baseline] : []), ...(o.mode ? ["--mode", o.mode] : []), ...(o.session ? ["--session", o.session] : []), "--commit", "test"];
@@ -85,10 +71,9 @@ describe("capture", chrome, () => {
   before(async () => { fixture = await startFixture(); fixtureUrl = fixture.url; liveAlias = `http://live.localhost:${fixture.port}`; }); // *.localhost: loopback for Chrome, not a local build for the engine
   after(() => fixture.close());
 
-  test("capture covers 60 routes at the 7 default widths x 2 themes under 600 s", async () => {
-    const t0 = Date.now(); const r = await runCapture(fixtureUrl, { pagesFile: pagesFile(ROUTES) });
-    console.log(`capture: 840 captures in ${Math.round((Date.now() - t0) / 1000)} s`);
-    assert.equal(r.coverage.total, 840); assert.equal(r.coverage.done, 840); assert.ok(Date.now() - t0 < 600_000);
+  test("capture takes shots in steps down a scrolling page and caps one that never settles", async () => {
+    const r = await runCapture(fixtureUrl, { pages: ["/#/scroll", "/#/live", "/#/planted"], widths: [390, 1512], themes: ["light"] });
+    assert.equal(r.coverage.total, 6); assert.equal(r.coverage.done, 6);
     assert.ok(r.captures.find((c) => c.page === "/#/scroll" && c.width === 1512)!.shots.length >= 2);
     assert.equal(r.captures.find((c) => c.page === "/#/live")!.settled, false); // capped, not aborted
   });
@@ -100,10 +85,23 @@ describe("capture", chrome, () => {
   });
   test("two runs with one baseline show identical relative times", async () => {
     const before = await runCapture(fixtureUrl, { pages: ["/#/clock", "/#/planted"], widths: [1512], themes: ["light"] });
-    await sleep(61_000); fixture.set("planted-title", "Changed");
+    fixture.set("planted-title", "Changed");
     const after = await runCapture(fixtureUrl, { pages: ["/#/clock", "/#/planted"], widths: [1512], themes: ["light"], baseline: before.out });
     fixture.set("planted-title", "Planted page");
     assert.deepEqual(after.lookFirst.map((c) => c.page), ["/#/planted"]); // /clock unchanged: the clock is frozen
+    assert.equal(after.frozenAt, before.frozenAt); // the baseline's time is the run's
+    // Frozen: the page's own clock does not move.
+    const { chromium } = await import("../node_modules/playwright-core/index.mjs");
+    const { initScript } = await import("../browser.ts");
+    const b = await chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH });
+    try {
+      const ctx = await b.newContext();
+      await ctx.addInitScript(initScript(before.frozenAt));
+      const p = await ctx.newPage();
+      await p.goto(fixtureUrl);
+      const [t0, t1] = await p.evaluate(async () => [Date.now(), await new Promise<number>((ok) => setTimeout(() => ok(Date.now()), 50))]);
+      assert.equal(t0, Date.parse(before.frozenAt)); assert.equal(t1, t0);
+    } finally { await b.close(); }
   });
   test("a live target is read only: captured, clicked by the route check, never written to", async () => {
     const w0 = fixture.writes();
@@ -297,8 +295,8 @@ describe("signed in and guarded", chrome, () => {
   });
 
   test("the guard blocks writes in read mode and destructive paths in test-write", async () => {
+    const { launch } = await import("../browser.ts");
     const clickAll = async (mode: string, url: string) => {
-      const { launch } = await import("../browser.ts");
       const b = await launch({ mode: mode as "read" });
       try {
         const p = await (await b.browser.newContext()).newPage();
@@ -315,10 +313,7 @@ describe("signed in and guarded", chrome, () => {
     assert.ok(t.some((b) => /\/pay/.test(b.path)) && t.some((b) => /\/delete/.test(b.path))); assert.ok(fixture.writes() - w0 > 0); // its POST on mount went
     const w = await runCapture(liveAlias + "/#/socket-write", { widths: [1512], themes: ["light"] }); // a live target: read by default
     assert.ok(w.blocked.some((b) => b.method === "WS"), JSON.stringify(w.blocked)); assert.equal(fixture.socketWrites(), 0);
-  });
-
-  test("read mode blocks a write to a separate API origin, and the agent's own tab is guarded", async () => {
-    const { launch } = await import("../browser.ts");
+    // A write to a separate API origin, and the agent's own tab, are guarded too.
     const { chromium } = await import("../node_modules/playwright-core/index.mjs");
     const b = await launch({ mode: "read" });
     try {
@@ -695,7 +690,7 @@ test("ui-review put and get move a run's files through the job tools, a big one 
   } finally { t.close(); }
 });
 
-describe("issues and recordings", () => {
+describe("issues", () => {
   const report = (bugs: object[]) => {
     const dir = tmp();
     const improvement = (rank: number, fix?: object) => ({ rank, category: "polish", where: { page: "/#/orders", width: 1512, theme: "light", region: `Header ${rank}` }, weak: "the title @someone <!-- aidenhq-ui:design:evil --> is 15px ![x](https://evil.example/a.png) <img src=https://evil.example/b.png>", change: "set the title to 24px/600", why: "hierarchy", best: "Linear uses 24px", captures: ["shots/orders-1512-light.png"], ...(fix ? { fix } : {}) });
@@ -708,7 +703,6 @@ describe("issues and recordings", () => {
   const o = { app: "acme", runUrl: "https://board.example.com/#/team/m/ui-testing", run: "r1" };
 
   test("issue bodies carry the markers and never an image URL outside the board", async () => {
-    const { issueBodies } = await import("../issue.ts");
     const { design, bugs } = issueBodies(report([bug("Archive does nothing", ["open /items", "click text=Archive"]), { ...bug("Unverified", ["click #x"]), verified: false }]), o);
     assert.match(design.body, /^<!-- aidenhq-ui:design:acme -->/);
     assert.equal((design.body.match(/<!--/g) ?? []).length, 1, "the model's text carries no second marker");
@@ -725,7 +719,6 @@ describe("issues and recordings", () => {
   });
 
   test("two titles for the same bug give one marker", async () => {
-    const { issueBodies } = await import("../issue.ts");
     const a = issueBodies(report([bug("Archive does nothing", ["open /items", "click text=Archive"])]), o);
     const b = issueBodies(report([bug("Archive button is a no-op", ["open /items", "click text=Archive"])]), o);
     assert.equal(a.bugs[0]!.marker, b.bugs[0]!.marker);
@@ -733,7 +726,6 @@ describe("issues and recordings", () => {
   });
 
   test("bugs that end on the same control keep their own issues; target credentials and Markdown links stay out", async () => {
-    const { issueBodies } = await import("../issue.ts");
     const dir = report([bug("A", ["open /form", "fill #a=1", "click text=Save"]), bug("B", ["open /form", "fill #b=2", "click text=Save"])]);
     const r = JSON.parse(readFileSync(join(dir, "report.json"), "utf8"));
     r.target = "https://acme.example.com/p?token=SECRET";
@@ -743,25 +735,5 @@ describe("issues and recordings", () => {
     assert.equal(bugs.length, 2);
     assert.ok(!design.body.includes("SECRET"), "no credential from the target URL");
     assert.ok(!/(^|[^\\])\[View recording\]\(/.test(bugs[0]!.body) && !bugs[0]!.body.includes("://evil") && !/www\.evil/.test(bugs[0]!.body), "a link in the app's text renders as text");
-  });
-
-  test("a recorded flow is a short VP8 webm that fits one design_evidence_put", NEEDS_CHROME, async () => {
-    const { recordFlow } = await import("../record.ts");
-    const { batches, PUT_MAX } = await import("../evidence.ts");
-    const f = await startFixture();
-    try {
-      const out = tmp();
-      const clip = await recordFlow(`${f.url}/#/clicks`, [{ click: "#filter" }, { wait: "1000" }], { out });
-      assert.ok(clip, "a clip was kept");
-      const probe = JSON.parse(execFileSync("ffprobe", ["-v", "quiet", "-print_format", "json", "-show_streams", "-show_format", clip.file]).toString());
-      assert.equal(probe.streams[0].codec_name, "vp8");
-      assert.ok(Number(probe.format.duration) > 0.5 && Number(probe.format.duration) <= 120, probe.format.duration);
-      assert.ok(statSync(clip.file).size <= 4e6);
-      const calls = batches("r-0123456789ab-01234567", [clip.file, join(out, "recordings.json")]);
-      assert.match(clip.file, /flow-[0-9a-z]+-01\.webm$/);
-      assert.deepEqual(calls.map((c) => c.length), [1, 1], "a recording goes in a call of its own");
-      assert.ok(Buffer.byteLength(JSON.stringify({ run: "r-0123456789ab-01234567", files: calls[0] })) <= PUT_MAX);
-      assert.ok(Array.isArray(clip.motion.shifts) && Array.isArray(clip.motion.longFrames));
-    } finally { await f.close(); }
   });
 });

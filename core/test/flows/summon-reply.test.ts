@@ -7,7 +7,7 @@ import { isSummonReply, summonReplyTo, type SourceCalls } from "../../src/source
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
-import { memVault, testDecl } from "../sources-fixture.ts";
+import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 

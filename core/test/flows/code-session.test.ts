@@ -9,6 +9,7 @@ import { comment, grant, resumeWait, type AttemptCtx } from "../../src/work/inde
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { codePart } from "../../src/code/index.ts";
+import { sh } from "../box-world.ts";
 
 // The launch step's refusals and provenance, on real Postgres and real git with no computer behind it: a stub launcher
 // records every call, so a refusal can be shown to have reached nothing. The sessions themselves run in
@@ -21,13 +22,6 @@ afterEach(async () => {
   w = undefined;
   for (const f of cleanup.splice(0).reverse()) await f();
 });
-
-const sh = async (cwd: string, ...cmd: string[]) => {
-  const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null" } });
-  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  if (code !== 0) throw new Error(`${cmd.join(" ")}: ${err}`);
-  return out.trim();
-};
 
 // `local/demo` with two commits on main, and a third commit only under refs/pull/1/head (a fork's PR head).
 async function repos(dir: string) {

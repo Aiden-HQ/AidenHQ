@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { type RawRoute } from "../../src/board/index.ts";
-import { closeBoards, nextPing, setup } from "../board-auth-world.ts";
+import { closeBoards, nextPing, setup } from "../board-world.ts";
 
 afterAll(closeBoards);
 

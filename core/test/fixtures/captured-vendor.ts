@@ -6,7 +6,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { z } from "zod";
 import type { SourceCalls } from "../../src/sources/index.ts";
 import { world } from "../fixture.ts";
-import { memVault } from "../sources-fixture.ts";
+import { memVault } from "./source-world.ts";
 import { until } from "../until.ts";
 import { fakeVendor, type FakeVendor, type VItem } from "./fake-source.ts";
 
