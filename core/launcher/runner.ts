@@ -1,8 +1,10 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { type Box, docker, EXTRA } from "./docker.ts";
+import type { Config } from "./config.ts";
+import { type Box, docker, ensureImage, EXTRA, RUN_MS } from "./docker.ts";
 import { containerName, LABEL, type RunnerSpec } from "./protocol.ts";
+import { Problem, type Runners } from "./runtime.ts";
 
 // The self-hosted GitHub Actions runners (the ci module's), ported from legacy's aidenhq-ci-runner@ units and ops/ci-runner.sh:
 // one fresh container per job, exactly the container legacy ran (runc, its own CI network, no capability, no mount, no socket,
@@ -41,7 +43,7 @@ const NetInfo = z.array(
   }),
 );
 /** Whether the CI network is exactly computer-net.sh's (its bridge, so the firewall rule names it; no container-to-container traffic). */
-export async function ciNetworkReady(): Promise<boolean> {
+async function ciNetworkReady(): Promise<boolean> {
   const r = await docker(["network", "inspect", CI_NET.name]);
   const net = r.exitCode === 0 ? NetInfo.parse(JSON.parse(r.stdout))[0] : undefined;
   const ipam = net?.IPAM.Config?.[0];
@@ -84,6 +86,18 @@ export async function startRunner(o: { state: string; id: string; gen: number; s
   } finally {
     rmSync(file, { force: true });
   }
+}
+
+/** CI runners on this server's Docker, on the CI network and firewall the updater makes. */
+export function dockerRunners(cfg: Config): Runners {
+  return {
+    async prepare(image) {
+      if (!cfg.ciFirewall || !existsSync(cfg.ciFirewall) || !(await ciNetworkReady())) throw new Problem(503, "busy", "the CI network or its firewall rule is not in place (the updater makes both)");
+      await ensureImage(image, RUN_MS, (e) => new Problem(503, "busy", `pulling ${image}: ${e.slice(0, 300)}`));
+    },
+    start: (id, gen, spec, image) => startRunner({ state: cfg.state, id, gen, spec, image, timeoutMs: RUN_MS, firewall: () => Boolean(cfg.ciFirewall && existsSync(cfg.ciFirewall)) }),
+    busy: runnerBusy,
+  };
 }
 
 /** Start files a launcher that died mid-start left in its state folder: removed when it starts again. */

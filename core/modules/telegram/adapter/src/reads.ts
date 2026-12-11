@@ -1,5 +1,6 @@
 // The read tools. They go straight to TDLib (never a read-state method: td.ts refuses those in code); every message text and title is
 // fenced as untrusted data. The kernel reaches them with the adapter's bearer alone: a read needs no signed authorization.
+import { fail, json } from "@aidenhq/core-sdk/adapter-serve";
 import { readFileSync } from "node:fs";
 import { fence } from "@aidenhq/core-sdk/fence";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -13,8 +14,6 @@ type Msg = Td.message;
 type Chat = Td.chat;
 
 export const NOT_CONNECTED = "Telegram isn't connected: pair it from its setup page";
-export const json = (v: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(v) }] });
-export const fail = (text: string) => ({ isError: true, content: [{ type: "text" as const, text }] });
 
 export const chatId = z.string().regex(/^-?[0-9]{1,20}$/);
 export const msgId = z.string().regex(/^[0-9]{1,20}$/);

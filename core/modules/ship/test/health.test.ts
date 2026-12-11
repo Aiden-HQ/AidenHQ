@@ -6,7 +6,7 @@ import { sharedWorld } from "../../../test/shared-world.ts";
 import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
 // In legacy Ship's every PR pass timed out for hours and nothing said so. A pass that keeps failing for 15 minutes makes
-// Ship report itself degraded (the kernel carries it to the fleet's settler: test/flows/host-api.test.ts). Only an observed
+// Ship report itself degraded (the kernel carries it to the fleet's settler: test/flows/module-api.test.ts). Only an observed
 // recovery reports ok, carrying it as evidence: the pass succeeding, or its PR closing. A restart remembers what failed and what
 // was told, so it never sends an ok it did not observe.
 

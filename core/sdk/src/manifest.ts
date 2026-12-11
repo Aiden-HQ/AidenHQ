@@ -20,7 +20,7 @@ const moduleName = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "a module name is lo
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "2.4.0";
+export const MODULE_API = "2.5.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^2.0.0" } as const;
 // semver.org's grammar.

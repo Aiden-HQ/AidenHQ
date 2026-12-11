@@ -21,3 +21,4 @@ export * from "./zoned.ts";
 export * from "./retry.ts";
 export * from "./fit.ts";
 export * from "./push-stream.ts";
+export * from "./feed-source.ts";
