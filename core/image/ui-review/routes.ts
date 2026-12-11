@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Page as PwPage } from "playwright-core";
-import { launch, ready, routeOf, workerContext } from "./browser.ts";
+import { launch, ready, routeOf, workerContext, type PageUi } from "./browser.ts";
 import { modeOf, pageOf } from "./guard.ts";
 import { readSession, signedOut } from "./login.ts";
 import { pageList } from "./pages.ts";
@@ -33,13 +33,9 @@ export function alike(a: string, b: string): number {
   return A.size + B.size === 0 ? 1 : both / (A.size + B.size - both);
 }
 
-// In-page helpers injected once per document by `prep` (window.__uiRoutes); `routeOf` mirrors browser.ts.
+// In-page helpers injected once per document by `prep` (window.__uiRoutes); `routeOf` is the prelude's (browser.ts).
 const HELPERS = () => {
-  const routeOf = (u: URL) => {
-    if (!u.hash.startsWith("#/")) return u.pathname + u.search;
-    const q = u.hash.indexOf("?"), p = (q < 0 ? u.hash : u.hash.slice(0, q)).replace(/\/+$/, ""), query = q < 0 ? "" : u.hash.slice(q);
-    return u.pathname + u.search + (p === "#" && !query ? "" : p + query);
-  };
+  const { routeOf } = (window as unknown as { __ui: PageUi }).__ui; // as: PAGE_PRELUDE (browser.ts) sets it
   const seen = (e: Element) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && !e.closest("[inert], [aria-hidden=true]"); };
   const label = (e: Element) => (e.getAttribute("aria-label") || e.textContent || e.getAttribute("title") || e.tagName).trim().replace(/\s+/g, " ").slice(0, 40);
   const here = () => routeOf(new URL(location.href));

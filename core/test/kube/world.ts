@@ -23,6 +23,8 @@ export type World = {
   log: string[];
   db: { up: boolean; schema: number; opened: string | null };
   vault: Map<string, string>;
+  /** The host's data folder (`dumps/` is the dump pod's `/dumps`). */
+  root: string;
   /** Throw Killed when this step starts: a command name, `pod dump`, or `phase <p>` right after that phase is recorded. */
   killAt: string | null;
   /** The next host: same API and store, maybe another node or release. */
@@ -122,7 +124,7 @@ export function world(o: { desired?: CoreManifest; selfImage?: string; node?: st
   const rec = hosted({ host: wrapped, store, desired: want });
   const api = hostApi({ k, store, host: wrapped, rec, desired: want, key: () => "updater-key", opsKey: () => "ops", disk: async () => ({ free: 1e11, total: 2e11 }) });
   const w: World = {
-    k, store, host: wrapped, rec, api, log, db, vault,
+    k, store, host: wrapped, rec, api, log, db, vault, root,
     get killAt() {
       return self.killAt;
     },

@@ -90,7 +90,7 @@ tests:
               scope: user
               unit: aidenhq-ci-runner@7.service
             exp_annotations:
-              summary: "systemd unit aidenhq-ci-runner@7.service (user) has failed (CI runners, aidenhq-ci-net, timers)"
+              summary: "systemd unit aidenhq-ci-runner@7.service (user) has failed (CI runners, aidenhq-ci-net, timers); it cannot report the updater itself"
 
   # A healthy core host, as the updater's textfiles write it (src/updater/host-metrics.ts: units are the host's own, scope="system"; the
   # kernel and its services are compose containers of project aidenhq, a stopped one is the updater's own incident, not a rule here):
@@ -286,7 +286,7 @@ tests:
               severity: warning
               file: /textfile/units.prom
             exp_annotations:
-              summary: "textfile /textfile/units.prom not rewritten for over 5 minutes (the updater writes units.prom and containers.prom, the kernel its own)"
+              summary: "textfile /textfile/units.prom not rewritten for over 5 minutes (the updater writes every textfile here)"
 
   # A failed unit of the host's own systemd (the updater runs as root, so scope="system").
   - name: a failed system unit reads as UnitFailed
@@ -305,4 +305,4 @@ tests:
               scope: system
               unit: aidenhq-kernel-updates.service
             exp_annotations:
-              summary: "systemd unit aidenhq-kernel-updates.service (system) has failed (CI runners, aidenhq-ci-net, timers)"
+              summary: "systemd unit aidenhq-kernel-updates.service (system) has failed (CI runners, aidenhq-ci-net, timers); it cannot report the updater itself"

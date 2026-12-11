@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { eventId, eventOf, messageOf } from "../src/map.ts";
+import { eventId, eventOf, messageOf, retryAfterMs } from "../src/map.ts";
 
 // An event's identity is its channel and ts inside the Slack team (the event's `ns`); a revision follows. A planner finds the message in it.
 test("the message of an event id is found whatever transition or revision follows it", () => {
@@ -50,4 +50,10 @@ test("addressing facts come from Slack's own fields: the kind by channel_type, t
   expect(eventOf(msg({}), undefined, { team: "T1" })?.event.addressing).toMatchObject({ mentions_owner: null, reply_to_owner: null, owner_in_thread: null, owner_active_recent: null, mentions_others: null, conversation_size: null });
   // No channel_type: the kind is unknown, whatever the id says.
   expect(eventOf(msg({ channel_type: undefined }), "UOWNER", undefined)?.event.addressing?.conversation).toBeNull();
+});
+
+test("a 429 without a usable Retry-After waits the one fallback; the header is read in any case", () => {
+  expect(retryAfterMs({})).toBe(30_000);
+  expect(retryAfterMs({ "retry-after": "soon" })).toBe(30_000);
+  expect(retryAfterMs({ "Retry-After": "7" })).toBe(7000);
 });

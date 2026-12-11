@@ -7,6 +7,7 @@
 // slack-mcp's reactions.ts; the kernel's sweep runs it once per connected workspace.
 import { createHash } from "node:crypto";
 import { isMap, type HostApi } from "@aidenhq/core-sdk";
+import { retryAfterMs } from "./map.ts";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (isMap(v) ? v : {});
@@ -244,7 +245,7 @@ async function getJson(slack: SlackGet, method: string, params: Record<string, s
       clearTimeout(timer);
     }
     if (res.status !== 429 || attempt >= 2) break;
-    await o.sleep(Math.min((Number(res.headers["retry-after"]) || 30) * 1000, Math.max(0, o.deadline - o.now())));
+    await o.sleep(Math.min(retryAfterMs(res.headers), Math.max(0, o.deadline - o.now())));
   }
   if (res.status < 200 || res.status >= 300) return { ok: false, detail: `${method} answered HTTP ${res.status}`, method };
   let json: Obj | undefined;

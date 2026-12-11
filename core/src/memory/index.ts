@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { maskVendorTokens, refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 
 // Agent memory as rows, with the checks and limits of kernel/src/memory.ts. The view is what a work item's context
@@ -12,9 +12,9 @@ const SOURCE_MAX = 300;
 
 export const SECRET_SHAPES =
   /\b(sk-[\w-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|ahq[a-z]?_[A-Za-z0-9_.-]{16,})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+// The vendor token shapes, then the shorter legacy ones memory has always masked.
 export const redact = (t: string) =>
-  t
-    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[secret]")
+  maskVendorTokens(t, "[secret]")
     .replace(new RegExp(SECRET_SHAPES.source, "g"), "[secret]")
     .replace(/:\/\/[^/\s@]+@/g, "://…@")
     .replace(/([?&](?:token|key|secret|password|sig|access_token)=)[^&\s'"]+/gi, "$1…");

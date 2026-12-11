@@ -4,7 +4,7 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 import { entryOf, readConfig } from "../src/config.ts";
-import { POST_CONFIRM_MS } from "../src/state.ts";
+import { POST_CONFIRM_MS } from "../src/coverage.ts";
 import { callOutcome, deliverPr, drain, finishCheck, newRuns, postOutcome, setMarkers, settle, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.

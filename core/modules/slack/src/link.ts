@@ -1,6 +1,6 @@
 import { sourceGap, z, type HostApi } from "@aidenhq/core-sdk";
 import { deliveryFailed, deliveryStored } from "./health.ts";
-import { isObj, str } from "./map.ts";
+import { isObj, retryAfterMs, str } from "./map.ts";
 import { pinsScope } from "./source.ts";
 
 // One Socket Mode connection kept up for as long as it is wanted: ask Slack for an address, connect, store each envelope through
@@ -61,7 +61,7 @@ export async function openAddress(ctx: HostApi, key: Key): Promise<string> {
   const res = await ctx.http.fetch({ url: API, method: "POST", ...key }).catch((err: unknown) => {
     throw err instanceof Error && MISSING.test(err.message) ? new NotConfigured(err.message) : err;
   });
-  if (res.status === 429) throw new Retry("slack: apps.connections.open is rate limited", (Number(res.headers["retry-after"]) || BACKOFF_MIN_MS / 1000) * 1000);
+  if (res.status === 429) throw new Retry("slack: apps.connections.open is rate limited", retryAfterMs(res.headers));
   let json: unknown;
   try {
     json = JSON.parse(res.body);

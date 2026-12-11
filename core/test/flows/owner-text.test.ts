@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import type { Actor } from "../../src/kinds/index.ts";
+import { redact } from "../../src/memory/index.ts";
 import { MASK, maskSecrets } from "../../src/text/index.ts";
 import { comment } from "../../src/work/index.ts";
 import { boardWorld, type BoardWorld } from "../board-fixture.ts";
+import { VENDOR_TOKEN_SAMPLES, repeatTo } from "../vendor-tokens.ts";
 
 let w: BoardWorld | undefined;
 afterEach(async () => {
@@ -63,4 +65,31 @@ test("an attested owner's channel message is masked", async () => {
   await x.tx((t) => comment(t, task, { body: `owner ${KEY}`, by: attested }));
   const all = await bodies(x);
   expect(all).toContain(`owner ${MASK}`);
+});
+
+
+test("every vendor token shape is masked in owner text and memory (host-metrics checks a log line)", () => {
+  const leaks = VENDOR_TOKEN_SAMPLES.flatMap((token) => {
+    const text = `before ${token} after`;
+    const masked = { owner: maskSecrets(text), memory: redact(text) };
+    return Object.entries(masked)
+      .filter(([, out]) => out.includes(token.split(/\s/).at(-1) ?? token) || !out.startsWith("before ") || !out.endsWith(" after"))
+      .map(([name]) => `${name}: ${token.slice(0, 12)}`);
+  });
+  expect(leaks).toEqual([]);
+});
+
+test("memory also masks the shorter legacy shapes", () => {
+  for (const token of [`ghp_${repeatTo("a1B2", 24)}`, `sk-${repeatTo("abc1", 20)}`, `github_pat_${repeatTo("ab_1", 24)}`, `ahq_${repeatTo("Ab9x", 20)}`]) expect(redact(`x ${token} y`)).toBe("x [secret] y");
+});
+
+test("a password holding a token is masked whole", () => {
+  const token = VENDOR_TOKEN_SAMPLES.find((t) => t.startsWith("ahq")) ?? "";
+  expect(maskSecrets(`password: "pre-${token}-post"`)).toBe(`password: "${MASK}"`);
+});
+
+test("a Slack token with an underscore is masked whole in owner text and memory", () => {
+  const token = `xoxb-${repeatTo("1234567890ab_", 30)}`;
+  expect(maskSecrets(`x ${token} y`)).toBe(`x ${MASK} y`);
+  expect(redact(`x ${token} y`)).toBe("x [secret] y");
 });

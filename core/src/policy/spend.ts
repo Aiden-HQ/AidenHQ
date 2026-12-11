@@ -59,7 +59,7 @@ const HELD = heldOf("s");
 // the board's spend: what it settled at, or while a call is really running (its attempt, its sandbox, or for a keyed call
 // without an attempt its first minutes) its reservation. A reservation whose attempt and sandbox are gone is stale, and a call
 // closed at its estimate was never priced: neither is spend, so neither can hold a limit.
-const COUNTED = `case when s.status = 'estimated' then 0
+export const COUNTED = `case when s.status = 'estimated' then 0
   when s.status <> 'reserved' then s.cost_usd
   when a.state = 'running' or (s.attempt_id is null and s.at >= now() - interval '${KEYED_ABANDONED}')
     or exists (select 1 from core.sandboxes x where x.workspace_id = s.workspace_id and x.envelope = coalesce(s.parent_id, s.id) and x.state not in ('exited', 'collected')) then ${HELD}

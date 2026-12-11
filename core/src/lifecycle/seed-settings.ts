@@ -5,7 +5,7 @@
 import { loadConfig } from "../config/index.ts";
 import { bundledManifests, modulesDir } from "../cutover/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
-import { createSettings, NO_MODULES, type ModuleFacts } from "../settings/index.ts";
+import { createSettings, manifestFacts, NO_MODULES, type ModuleFacts } from "../settings/index.ts";
 import { openStore } from "../store/index.ts";
 
 type Env = Record<string, string | undefined>;
@@ -15,10 +15,7 @@ function officialFacts(env: Env): ModuleFacts[] {
   return [...bundledManifests(modulesDir(env)).manifests.values()].map((m) => ({
     name: m.name,
     tier: "official",
-    requires: m.requires ?? [],
-    settings: m.settings ?? {},
-    writeTools: Object.entries(m.connections ?? {}).flatMap(([c, d]) => [...d.tools.write, ...(d.tools.destructive ?? [])].map((t) => `${c}.${t}`)),
-    safeguard: m.provides !== undefined,
+    ...manifestFacts(m),
     foreign: false,
     validates: false,
     secrets: {},

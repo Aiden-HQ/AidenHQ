@@ -4,13 +4,13 @@ Decisions as they were made, one file each, numbered in order. The live docs und
 ADR is not updated when the code changes, and a later ADR supersedes an earlier one by saying so.
 
 Format: `# ADR NNNN: <decision>`, then `Status: accepted (<date>)`, `Context` (2 to 4 lines), `Decision`, `Consequences` and
-`Supersedes` (earlier decisions, or "none"). Keep each under 25 lines. An ADR records a decision and carries no
+`Supersedes` (earlier decisions, or "none"). Keep each short, under about 60 lines: an ADR is history, not guidance. An ADR records a decision and carries no
 architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-once]`).
 
 - [0001](0001-greenfield-core.md) Build a new core behind the module contract (approach B)
 - [0002](0002-paperclip-removed.md) Paperclip is removed; tasks, schedules and approvals live in the core
 - [0003](0003-one-postgres.md) One Postgres, no SQLite
-- [0004](0004-owned-agent-loop.md) One owned agent loop; the coding harness is a tool
+- [0004](0004-owned-agent-loop.md) One owned agent loop; the coding harness is a tool (superseded by 0024)
 - [0005](0005-settings-live-rows.md) Settings are live revisioned rows, not compiled from the instance repo
 - [0006](0006-one-module-protocol.md) One module protocol: a bundled worker and a sandboxed third-party worker
 - [0007](0007-board-only-console.md) The Board is the only console

@@ -1,8 +1,7 @@
 # Hosting core on Kubernetes
 
 One install per person: one namespace (`aidenhq-<handle>`), one release, one `data` disk. The chart
-(`deploy/helm/core`) owns what never changes with a release; the **host** pod renders the rest. Design:
-`docs/superpowers/specs/2026-12-10-hosted-core-design.md`; decision: ADR 0033.
+(`deploy/helm/core`) owns what never changes with a release; the **host** pod renders the rest. Decision: ADR 0033.
 
 ## What runs
 

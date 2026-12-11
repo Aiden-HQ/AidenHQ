@@ -41,6 +41,14 @@ test("a kernel still starting is waited for before the route is judged", async (
   expect(await verifyRoute(local, q, { waitMs: 15_000 })).toMatchObject({ ok: true });
 });
 
+test("route table: local on a LAN takes the board and the apps ports on the chosen LAN address, and nothing wider", async () => {
+  const lan: Exposure = { mode: "local", lan: true, ip: "192.168.1.20" };
+  const on = (addr: string) => [{ addr: "127.0.0.1", port: 3121 }, { addr: "127.0.0.1", port: 3130 }, { addr: "192.168.1.20", port: 3121 }, { addr, port: 3130 }];
+  const replies = { "http://192.168.1.20:3121/ready": READY };
+  expect(await hop(lan, probe({ replies, listeners: on("192.168.1.20") }))).toBe("ok");
+  expect(await hop(lan, probe({ replies, listeners: on("0.0.0.0") }))).toBe("local: 3130 is bound to 0.0.0.0, expected 127.0.0.1");
+});
+
 test("route table: public", async () => {
   const replies = { "https://203.0.113.7/ready": READY, "https://0-signin.203-0-113-7.sslip.io/ready": READY };
   expect(await verifyRoute(pub, probe({ replies }))).toEqual({ ok: true, url: "https://203.0.113.7", notes: [] });

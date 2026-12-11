@@ -1,11 +1,24 @@
+import type { Manifest } from "@aidenhq/core-sdk";
 import { CORE_SETTINGS, CORE_WRITE_TOOLS } from "./core-settings.ts";
 import { SECRET_LOOKING, SETTING_KEY, SettingDecl, type SecretShape, type Tier } from "./decide.ts";
 
 /**
  * What settings needs to know about one loaded module. Phase 3a's `Registry` fills it from each validated manifest; until
  * then tests build it directly. `writeTools` are the module's write and destructive tools as `<connection>.<tool>`;
- * `safeguard` is true when the module declares a write check, the AI reviewer hook or an executor provider.
+ * `safeguard` is true when the module declares a write check or the fleet's settler: the roles `review_gate`, `publish_facts` and `fleet_ops`.
  */
+const SAFEGUARD_ROLES: readonly string[] = ["review_gate", "publish_facts", "fleet_ops"];
+
+/** The facts every manifest gives alone: what a loaded module and a bundled one (the settings seed) share. */
+export function manifestFacts(m: Manifest): Pick<ModuleFacts, "requires" | "settings" | "writeTools" | "safeguard"> {
+  return {
+    requires: m.requires ?? [],
+    settings: m.settings ?? {},
+    writeTools: Object.entries(m.connections ?? {}).flatMap(([c, d]) => [...d.tools.write, ...(d.tools.destructive ?? [])].map((t) => `${c}.${t}`)),
+    safeguard: m.provides?.some((r) => SAFEGUARD_ROLES.includes(r)) === true,
+  };
+}
+
 export type ModuleFacts = {
   name: string;
   tier: Tier;

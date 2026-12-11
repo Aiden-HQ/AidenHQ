@@ -45,7 +45,7 @@ line here. Docs say how the product works now: no history notes; history goes to
   test table, supply chain), `SECURITY.md` (reporting a vulnerability).
 - Concepts and shape: `GLOSSARY.md` (the shared words, one definition each; also read into every agent handbook), `docs/concepts.md` (the map of the parts), `docs/architecture.md` (components, trust boundaries, the owner
   MCP).
-- Running: `docs/USAGE.md` (day to day), `docs/operations/` (restore, a Postgres major upgrade), `docs/hosting/kubernetes.md`.
+- Running: `docs/USAGE.md` (day to day), `docs/operations/` (restore, updates, owner lockout, secrets), `docs/hosting/kubernetes.md`.
 - Building modules: `core/AGENTS.md` (the module contract, manifests, settings, tools), `core/modules/agent-anatomy.md` (agents,
   routines, teammates and local modules), `docs/design/sharing.md` (publishing one of the instance's own modules).
 - How features work: `docs/design/` (one doc per feature, describing it as built): access and exposure (`access.md`,
@@ -119,6 +119,9 @@ One line per pair: when the left changes, update the right in the same PR (the r
   ("After the user authenticates the MCP").
 - The Add connection form's address and prefill parameters (`#/settings/connections/add`: `name`, `kind`, `url`, `header`, `guide`) → the chief-of-staff skill `connect-something` and the owner MCP's `connect` (`add_connection`).
 - Setup flows (`board.setup_flows`) or owner-channel transports → `site/prompt.md`'s connect step (distro repo).
+- The install prompt's env keys and setting keys (distro `site/prompt.md`: `AIDENHQ_EXPOSURE`, `AIDENHQ_OWNER_NAME`, `channels`)
+  → the installer's env reads (`core/bin/updater.ts`) and `core/src/settings/core-settings.ts`.
+- `docs/architecture.md` → `.deepsec/data/repo/INFO.md` (the security scanner's repo summary).
 
 ## Contributing flow
 

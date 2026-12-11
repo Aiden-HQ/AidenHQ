@@ -1,7 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { MarketplacePin, type AgentId, type AttemptRef, type TaskId } from "../../src/kinds/index.ts";
-import { classify, type Rating, type Subject } from "../../src/settings/index.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseManifest } from "@aidenhq/core-sdk";
+import { classify, manifestFacts, type Rating, type Subject } from "../../src/settings/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { comment, fleetCatalog } from "../../src/work/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
@@ -809,6 +812,16 @@ test("a published input schema lists every union variant's properties", async ()
   // The `subject` of a change names each of its kinds, with their fields.
   const subject = (rows.find((r) => r.tool === "change_settings")?.input_schema as { properties: { changes: { items: { properties: { subject: { oneOf: { properties: Record<string, unknown> }[] } } } } } }).properties.changes.items.properties.subject;
   expect(subject.oneOf.map((v) => Object.keys(v.properties).join(","))).toContain("kind,field,schedule");
+});
+
+test("a safeguard is a module that provides a write check, not any provided role", () => {
+  const safeguard = (name: string) => {
+    const p = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, `../../modules/${name}/manifest.yaml`), "utf8")), "official");
+    if (!p.ok) throw new Error(p.errors.join("; "));
+    return manifestFacts(p.manifest).safeguard;
+  };
+  expect(["code-review", "github", "ship", "fleet-steward"].map(safeguard)).toEqual([true, true, true, true]);
+  expect(safeguard("ci")).toBe(false);
 });
 
 test("change_settings refuses a teammate name another agent holds, or a key, or a bad shape; a save that keeps the name is not re-checked", async () => {

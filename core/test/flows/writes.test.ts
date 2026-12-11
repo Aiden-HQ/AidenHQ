@@ -474,6 +474,12 @@ test("a decision its run's reassignment cancels moves the write with its decisio
   const other = await w.agent("other");
   await w.tx((x) => assign(x, task, { to: { agent: other }, by: w.owner, authority: "owner" }));
   expect(await followed(dec.id)).toBe("cancelled");
+  // The log says so once for each: the decision and the write it held.
+  const logged = await w.q("select kind, source_id, body from events.log where kind in ('decision.cancelled', 'write.cancelled') order by position");
+  expect(logged).toEqual([
+    { kind: "write.cancelled", source_id: `write.cancelled:${dec.write_id}`, body: {} },
+    { kind: "decision.cancelled", source_id: `decision.cancelled:${dec.id}`, body: { write: dec.write_id } },
+  ]);
   expect(v.calls).toHaveLength(0);
 });
 

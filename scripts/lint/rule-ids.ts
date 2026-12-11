@@ -79,6 +79,22 @@ check("rule-ids: every cited id is defined", () => {
   if (bad.length) throw new Error(bad.join("\n"));
 });
 
+check("rule-ids: every repo path a conventions doc names exists", () => {
+  const bad: string[] = [];
+  for (const f of docs) read(f).split("\n").forEach((line, i) => {
+    for (const m of line.matchAll(/`([A-Za-z0-9_.@-]+(?:\/[A-Za-z0-9_.@-]+)+\/?)`/g)) {
+      const p = m[1]!;
+      if (existsSync(join(dir, p.split("/")[0]!)) && !existsSync(join(dir, p))) bad.push(`${f}:${i + 1} names \`${p}\`, which does not exist; fix the path or delete the sentence`);
+    }
+  });
+  if (bad.length) throw new Error(bad.join("\n"));
+});
+
+check("rule-ids: every ADR has a Status line", () => {
+  const bad = files.filter((f) => /^docs\/adr\/\d{4}-[^/]+\.md$/.test(f) && !/^Status: \S/m.test(read(f)));
+  if (bad.length) throw new Error(bad.map((f) => `${f} has no "Status: accepted (<date>)" line`).join("\n"));
+});
+
 const words = (text: string) => text.toLowerCase().replace(/\[r:[^\]]*\]/g, " ").split(/[^a-z0-9]+/).filter(Boolean);
 
 check("rule-ids: no file restates a rule", () => {

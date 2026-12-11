@@ -8,7 +8,7 @@ import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, Works
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import { maskSecrets, taskTitle } from "../text/index.ts";
 import type { Tx } from "../store/index.ts";
-import type { TaskWaits } from "../writes/index.ts";
+import { cancelForRun, type TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 import { requesterOf } from "./requester.ts";
@@ -475,12 +475,7 @@ async function supersede(w: W, run: string, why = "reassigned or closed") {
 /** Cancels a run's engine task, its pending decisions and its parked writes (a supersede, the owner's Stop). */
 export async function cancelRun(w: W, run: string) {
   await w.engine.cancel(w.tx, run);
-  await w.tx.query(
-    "update core.decisions d set state = 'cancelled' from core.writes x where d.workspace_id = $1 and x.workspace_id = $1 and x.id = d.write_id and x.attempt_id = $2 and d.state = 'pending' and x.wait_task is null",
-    [w.ws, run],
-  );
-  // A decision a self-task holds outlives the run that made the write: the owner still decides it there.
-  await w.tx.query("update core.writes set state = 'cancelled', updated_at = now() where workspace_id = $1 and attempt_id = $2 and state = 'awaiting_decision' and wait_task is null", [w.ws, run]);
+  await cancelForRun(w.tx, w.ws, run);
 }
 
 /**

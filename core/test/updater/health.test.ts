@@ -217,9 +217,12 @@ test("a crowded disk is measured for the fleet's read whether or not it is low, 
   expect(w.health.usedBy()).toBeNull();
 });
 
-test("a disk over 80% used runs the no-age reclaim, leaving the reserve prune alone", async () => {
+test("a disk over 80% used for 15 minutes runs the no-age reclaim, leaving the reserve prune alone", async () => {
   const w = setup({ free: [19e9], total: 100e9, reclaim: async () => undefined, cache: async () => undefined });
   await w.health.tick();
+  // DiskSpaceLow's `for: 15m`: the first reading over 80% is not yet the alert.
+  expect(w.calls).not.toContain("reclaim tight");
+  await w.at(15);
   expect(w.calls).toContain("reclaim tight");
   expect(w.calls).toContain("cache tight");
   expect(w.calls).not.toContain("prune");
@@ -239,6 +242,8 @@ test("6 h of falling samples trigger the alert's forecast clause while free is u
   const w = setup({ free, total: 100e9, reclaim: async () => undefined, cache: async () => undefined });
   await w.health.tick();
   for (let i = 0; i < 23; i++) await w.at(15);
+  expect(w.calls).not.toContain("reclaim tight");
+  await w.at(15);
   expect(w.calls).toContain("reclaim tight");
 });
 
@@ -252,9 +257,11 @@ test("a falling disk with under 6 h of samples leaves the forecast clause inert"
 test("a sweep still running at the next disk tick does not postpone the reserve prune", async () => {
   let release!: () => void;
   const held = new Promise<void>((resolve) => (release = resolve));
-  // 19 GB free (81% used) starts the tight sweep; the next tick reads 10 GB, below the 15 GB reserve.
-  const w = setup({ free: [19e9, 10e9, 10e9, 10e9], total: 100e9, reclaim: () => held, cache: async () => undefined });
-  const sweep = w.health.tick();
+  // 19 GB free (81% used) for 15 minutes starts the tight sweep; the next tick reads 10 GB, below the 15 GB reserve.
+  const w = setup({ free: [19e9, 19e9, 10e9, 10e9, 10e9], total: 100e9, reclaim: (tight) => (tight ? held : Promise.resolve()), cache: async () => undefined });
+  await w.health.tick();
+  w.calls.length = 0;
+  const sweep = w.at(15);
   while (!w.calls.includes("reclaim tight")) await new Promise((resolve) => setTimeout(resolve, 1));
   await w.at(15);
   expect(w.calls).toContain("prune");

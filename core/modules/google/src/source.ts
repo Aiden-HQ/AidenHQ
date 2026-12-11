@@ -465,7 +465,7 @@ export const docsDecl: SourceDecl = {
     trashed, summary, summary_rev, summary_model, summary_prompt, summarized_at, ${COMMON}, tsv, account
   FROM src_docs.doc`,
       comment:
-        "Documents (source drive: the files each connected Google account can see; files modified in the last 30 days, then every change). One row per account and file: a file two accounts can see is two rows, and account says whose access the row records (trashed also means the account lost access). Metadata, the link, and a short summary by a cheap model (summary_model, summary_prompt) of revision summary_rev, made once the doc was quiet 3 hours: a pointer for finding documents, never evidence. Read the document live (drive_read_file / docs_read, or Glean) before quoting, claiming or acting on it. container = shared drive id, else parent folder id. baseline = from the first sync. Changes (title, revision = an edit, trashed, owner_email): src_docs.changes.",
+        "Documents (source drive: the files each connected Google account can see; files modified in the last 30 days, then every change). One row per account and file: a file two accounts can see is two rows, and account says whose access the row records (trashed also means the account lost access). Metadata and the link; the summary columns are unused (the doc-summaries summaries are read with doc_summaries). Read the document live (drive_read_file / docs_read, or Glean) before quoting, claiming or acting on it. container = shared drive id, else parent folder id. baseline = from the first sync. Changes (title, revision = an edit, trashed, owner_email): src_docs.changes.",
     },
     {
       name: "changes",

@@ -189,3 +189,16 @@ test("a single reply larger than a page is paged by its own id", async () => {
   expect(pieces.length).toBeGreaterThan(1);
   expect(pieces.map((r) => r.content).join("")).toBe(replyText);
 });
+
+// docs_read names a tab as docs_write does: by id or title, and a title two tabs share is refused.
+test("docs_read refuses an ambiguous tab title and a missing tab, and reads a unique title or an id", async () => {
+  const tab = (tabId: string, title: string, text: string) => ({ tabProperties: { tabId, title }, documentTab: { body: { content: [{ paragraph: { elements: [{ textRun: { content: `${text}\n` } }] } }] } } });
+  const doc = { documentId: "doc1", title: "Plan", tabs: [tab("t1", "Notes", "first"), tab("t2", "Notes", "second"), tab("t3", "Budget", "third")] };
+  const g = { api: { ...GOOGLE }, get: async (schema: { parse: (v: unknown) => unknown }) => schema.parse(doc) } as unknown as Google;
+  const read = (args: Record<string, unknown>) =>
+    docsReads.docs_read!.run({ document: "https://docs.google.com/document/d/doc1/edit", ...args }, { g, ctx: { call: { bound: { account: "work" } } } as unknown as HostApi, zone: async () => "UTC", owner: async () => "me@corp.com" }) as Promise<{ tab: { id: string; content: string } }>;
+  await expect(read({ tab_id: "notes" })).rejects.toThrow(/several tabs are titled "notes"/);
+  await expect(read({ tab_id: "gone" })).rejects.toThrow(/no tab "gone"/);
+  expect((await read({ tab_id: "budget" })).tab.id).toBe("t3");
+  expect((await read({ tab_id: "t2" })).tab.content).toContain("second");
+});

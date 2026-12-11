@@ -1,9 +1,10 @@
 // Motion measurements, never from video: computed transitions, running animations, :hover/:active rules, @keyframes, long animation frames, and layout shift while controls are hovered (clicked only on a local build). An animation held by fill-mode after finishing is not motion (filter by playState).
 import type { Page as PwPage } from "playwright-core";
+import type { PageUi } from "./browser.ts";
 import type { Motion } from "./types.ts";
 
 const SETTLE = async () => {
-  const sel = (e: Element) => e.tagName.toLowerCase() + (typeof e.className === "string" && e.className.trim() ? "." + e.className.trim().split(/\s+/).slice(0, 2).join(".") : "");
+  const { sel } = (window as unknown as { __ui: PageUi }).__ui; // as: PAGE_PRELUDE (browser.ts) sets it
   const ms = (d: string) => (d.endsWith("ms") ? parseFloat(d) : parseFloat(d) * 1000);
   const groups = new Map<string, { property: string; duration: number; easing: string; n: number; ex: Set<string> }>();
   for (const e of document.querySelectorAll("body *")) {

@@ -31,6 +31,17 @@ const scopes: ScopeDecl[] = [
   { scope: "drive", retire: "keep", historyDays: 0, everyMs: 60_000 },
 ];
 
+// An HTTP date starts with a day name in all three forms RFC 9110 accepts; an ISO date or other text is not one.
+const HTTP_DATE = /^[A-Za-z]{3,9},? /;
+/** Graph's `Retry-After` (any header case): delay seconds or an HTTP date; undefined when it sends neither. */
+export function retryAfterMs(headers: Record<string, string>, now: Date): number | undefined {
+  const sent = Object.entries(headers).find(([k]) => k.toLowerCase() === "retry-after")?.[1]?.trim();
+  if (!sent) return undefined;
+  if (/^\d+$/.test(sent)) return Number(sent) * 1000;
+  const at = HTTP_DATE.test(sent) ? Date.parse(sent) : NaN;
+  return Number.isNaN(at) ? undefined : Math.max(0, at - now.getTime());
+}
+
 class GraphError extends Error {
   readonly status: number;
   readonly code: string | undefined;
@@ -101,8 +112,7 @@ function microsoftFns(http: Http, { now }: Deps) {
     } catch {
       // A body that is not JSON is reported as text below.
     }
-    const retry = Number(res.headers["retry-after"]);
-    throw new GraphError(res.status, `Microsoft Graph ${res.status}: ${String(body.error?.message ?? res.body).slice(0, 300)}`, body.error?.code, Number.isFinite(retry) ? retry * 1000 : undefined);
+    throw new GraphError(res.status, `Microsoft Graph ${res.status}: ${String(body.error?.message ?? res.body).slice(0, 300)}`, body.error?.code, retryAfterMs(res.headers, now()));
   }
 
   // The mailbox's address names every event, as legacy did.

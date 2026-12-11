@@ -25,6 +25,13 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
   with a Zod schema and derive the type from it. Inside the boundary, trust the types: no defensive re-checks.
 - **[R:code.module-entries]** A module is a folder with one public entry (`index.ts`). Import another module only through its
   entry; no import cycles. Enforced by: `.dependency-cruiser.mjs` (`bun run boundaries`).
+- **[R:code.reader-load]** SHOULD: a new reader answers "where does X come from?" and "what can change X?" in under 30
+  seconds. A file over 1,000 lines is checked for two jobs, and a PR that pushes a file past 1,000 is presumed wrong
+  (a review rule, not a gate). Checked by: code review.
+- **[R:code.refactor-pin]** MUST: a refactor is pinned first by a flow test that passes before and after (name it in the PR);
+  where none exists, write it first. A big reshape also compares the old and new outputs on the same inputs. A change of
+  medium risk or above names the one fact its safety rests on and proves it by running code. A bug found on the way is
+  reported, not fixed inside the refactor. Checked by: code review.
 - **[R:code.tests-through-entries]** Tests import a module only through its entry, so a refactor inside it breaks nothing. Enforced by: `.dependency-cruiser.mjs`.
 - **[R:code.seam-tests]** Test flows, not units: a test drives the product through its real entry (an HTTP route, a tool
   call, an inbound event, a module's tick) on a real Postgres and asserts what a user or caller sees. Almost no unit tests:
@@ -36,6 +43,8 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
   - Skip tests of test machinery (CI-config evaluators, file-to-suite maps), except a check that proves a gate bites.
   - A fix adds at most the test that fails without it, edited into the flow file that owns the behaviour.
   - A flaky test follows [R:code.test-determinism]; deleting tests is welcome.
+  - MUST keep the cheap proofs: the only test of a security behaviour, a migration or storage format, or the module API
+    contract stays, and a test that currently fails is reported as a possible bug, not deleted.
 - **[R:code.test-determinism]** A test waits on a condition, never on wall time: an injected clock or fake timers, no real
   sleep. Move the clock, then kick the loops once and wait for the state (`core/test/until.ts`); a background loop's backstop
   timer never decides a test. A test that passes only on a fast machine is a flaky test.
@@ -67,6 +76,7 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
 - **[R:code.comments]** Write a comment only for a non-obvious why, in one line: an invariant, trust boundary, API quirk or
   ordering trap. No restating, narration, history, section/issue/PR numbers, review-round notes or commented-out code. A
   "don't change this" comment is a missing test or type: write that instead. Rationale goes to the module README or
-  `docs/design/`, a still-true TODO to a GitHub issue.
+  `docs/design/`, a still-true TODO to a GitHub issue. SHOULD also strip deslop from code you touch: try/catch or guards on trusted
+  internal paths, casts that only silence types, nesting that early returns flatten.
 - **[R:code.security-critical-review]** Code for auth, the vault, grants, policy and signing gets tests derived from its
   spec and a dedicated Codex Astra (high) security review before it merges; real findings are fixed on the PR.

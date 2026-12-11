@@ -185,7 +185,7 @@ async function announce(tx: Tx, ws: WorkspaceId, o: { decision: string; actor: A
 const lockTask = (tx: Tx, ws: WorkspaceId, task: TaskId) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, task]);
 
 // An approval is a task state plus a decision row. The row is the truth: the write's `awaiting_decision` follows it
-// (here through `ask` and `answered`; `cancelRun` and `importWrite` set both together), and every check of whether a
+// (here through `ask` and `answered`; `cancelForRun` and `importWrite` set both together), and every check of whether a
 // write is asked about or approved reads the row.
 async function approvalOf(tx: Tx, ws: WorkspaceId, w: { id: string; digest: string }): Promise<z.infer<typeof Approval> | undefined> {
   const { rows } = await tx.query("select *, expires_at <= now() as lapsed from core.decisions where workspace_id = $1 and write_id = $2", [ws, w.id]);
@@ -215,6 +215,25 @@ async function move(tx: Tx, ws: WorkspaceId, w: { id: string; state: WriteState;
   if (!r.rowCount) throw new Error(`write ${w.id} moved away from ${t.from} concurrently`);
   // Events carry the state only: the vendor's result stays on the write row, behind the write's own access.
   if (t.event) await event(tx, ws, t.event, w.id, actor, w.task_id);
+}
+
+/**
+ * Cancels a run's pending decisions and the writes awaiting them (a supersede, the owner's Stop), each write through its own
+ * transition, so the log holds one `decision.cancelled` and one `write.cancelled` for each. A decision a self-task holds
+ * outlives the run that made the write: the owner still decides it there. Under the task lock the caller holds; every row is
+ * locked before the event head, the order a write's other transitions take.
+ */
+export async function cancelForRun(tx: Tx, ws: WorkspaceId, run: string): Promise<void> {
+  const decisions = await tx.query(
+    `update core.decisions d set state = 'cancelled' from core.writes x
+     where d.workspace_id = $1 and x.workspace_id = $1 and x.id = d.write_id and x.attempt_id = $2 and d.state = 'pending' and x.wait_task is null
+     returning d.id, d.task_id, d.write_id`,
+    [ws, run],
+  );
+  const writes = await tx.query("select id, task_id from core.writes where workspace_id = $1 and attempt_id = $2 and state = 'awaiting_decision' and wait_task is null order by id for no key update", [ws, run]);
+  const system: Actor = { kind: "system" };
+  for (const r of writes.rows) await move(tx, ws, { id: String(r.id), state: "awaiting_decision", task_id: TaskId.nullable().parse(r.task_id) }, { kind: "decided", decision: "cancelled" }, system);
+  for (const r of decisions.rows) await event(tx, ws, "decision.cancelled", String(r.id), system, TaskId.parse(r.task_id), { write: String(r.write_id) });
 }
 
 function result(w: WriteRow): ToolResult {

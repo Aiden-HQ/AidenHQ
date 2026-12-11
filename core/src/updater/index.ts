@@ -26,7 +26,7 @@ export { LAYOUT_MARK, cutoverCore, cutoverPaths, type CoreSide, type CoreSideDep
 export { FreezeStatus, OPEN_SQL, PC_RESET_SH, QUIESCE_SQL, RESET_SQL, TERMINATE_SQL, WRITABLE_SESSION, hasWarehouse, isWarehouse, legacyHost, type LegacyHost, type LegacyMounts, type Leftovers, type LegacyRecord, type WarehouseAccess } from "./legacy-host.ts";
 export { LegacyReclaim, ROLLBACK_WINDOW_MS, decideLegacyReclaim, planLegacyReclaim, reclaimLegacy, windowEnd, type LegacyReclaimDeps, type LegacyReclaimStep } from "./legacy-reclaim.ts";
 export { appendInstallLog, INSTALL_LOG, install, type InstallDeps, type InstallFlags } from "./install.ts";
-export { SelfUpdated, wire } from "./wire.ts";
+export { SelfUpdated, serviceRestart, wire } from "./wire.ts";
 export { seedFiles } from "./seed.ts";
 export { moduleVolume, volumeOwners } from "./module-services.ts";
 export { carryServices, serviceLine, servicePlans, type ServicePlan } from "./services-carry.ts";
