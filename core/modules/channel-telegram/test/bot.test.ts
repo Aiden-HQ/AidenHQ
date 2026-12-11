@@ -325,9 +325,11 @@ test("a long transcript is echoed clipped to one notice and delivered whole", ()
   expect(reply?.kind === "reply" ? reply.body : "").toBe(`(voice note, transcribed) ${heard}`);
 });
 
-test("the board's pairing shows whether the owner is paired, and the module answers the bot's link from getMe", async () => {
+test("the board's pairing: offered for a connected unpaired bot, paired once its code is sent, the bot's link from getMe, a stalled unused code before it", async () => {
   h = await botWorld();
   const x = h;
+  const decl = declsOf(x.host.registry.modules.values(), undefined).find((d) => d.name === "telegram_bot");
+  expect(decl?.pairs).toBe("telegram_bot");
   expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false });
   expect(await x.host.pairing.status("nope")).toMatchObject({ code: "unknown_connection" });
   // No bot token is saved here, so the link can't be made: the code still comes, for the owner to send by hand.
@@ -335,6 +337,10 @@ test("the board's pairing shows whether the owner is paired, and the module answ
   if ("kind" in r) throw new Error(r.why);
   expect(r.link).toBeUndefined();
   expect(r.command).toBe(`/start ${r.code}`);
+  // A fresh code is not stalled; one unused for a minute is, with nothing observed where the connection declares no pair_stalled.
+  expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false });
+  await x.db.owner.pool.query("update core.pairing_codes set expires_at = expires_at - interval '2 minutes' where connection = 'telegram_bot' and used_at is null");
+  expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false, stalled: { observed: [] } });
   await message(x, { text: `/start ${r.code}` });
   expect(await x.host.pairing.status("telegram_bot")).toMatchObject({ paired: true, paired_at: expect.any(String) });
   // The link is the bot's own address with the code as /start's argument (the board appends it).
@@ -343,23 +349,6 @@ test("the board's pairing shows whether the owner is paired, and the module answ
   expect(await ask('{"ok":true,"result":{"username":"my_aiden_bot"}}')).toEqual({ link: "https://t.me/my_aiden_bot?start=" });
   expect(seen).toEqual(["cred https://api.telegram.org/bot<token>/getMe"]);
   await expect(ask('{"ok":false}')).rejects.toThrow("getMe failed");
-}, 60_000);
-
-test("a connected bot that is not paired yet is still offered its setup", async () => {
-  h = await botWorld();
-  const x = h;
-  const decl = declsOf(x.host.registry.modules.values(), undefined).find((d) => d.name === "telegram_bot");
-  expect(decl?.pairs).toBe("telegram_bot");
-}, 60_000);
-
-test("a code unused for a minute is stalled, with nothing observed where the connection declares no pair_stalled", async () => {
-  h = await botWorld();
-  const x = h;
-  const r = await x.host.pairing.mint("telegram_bot");
-  if ("kind" in r) throw new Error(r.why);
-  expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false });
-  await x.db.owner.pool.query("update core.pairing_codes set expires_at = expires_at - interval '2 minutes' where connection = 'telegram_bot' and used_at is null");
-  expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false, stalled: { observed: [] } });
 }, 60_000);
 
 const press = (callback: string, extra: Record<string, unknown> = {}) => [{ position: "9", kind: "callback", actor: { kind: "connector", attestedOwner: true }, body: { text: callback, data: { callback, ...extra } }, source: "telegram_bot" }];
