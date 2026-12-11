@@ -2,11 +2,12 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { startRouter } from "../../src/conversation/index.ts";
 import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { assign, close, closeRetiredRoutineTasks, dropParked, episodeKey, enqueue, conversationChat, matches, moduleOwnsEvent, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerBreach, HandlerRetry, type Delivered } from "../../src/work/index.ts";
+import { assign, close, closeRetiredRoutineTasks, dropParked, episodeKey, enqueue, conversationChat, matches, moduleOwnsEvent, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, startConsumer, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerBreach, HandlerRetry, type Delivered } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -540,8 +541,13 @@ test("a batch that fails only as a whole is worked through one event at a time, 
 test("a subscription for a rare kind catches up over many pages of other events in one pass", () =>
   run(async (s) => {
     const [sub] = await s.subscribe("watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*", kind: ["rare"] } }]);
+    const start = BigInt((await s.subRow(sub!)).position);
     // 1,000 events of another kind, one rare event every 100: twenty log pages, one page of matches.
     await s.send(...Array.from({ length: 1000 }, (_, i) => ({ id: `m${i}`, kind: i % 100 === 99 ? "rare" : "message" })));
+    // The router catches up in bounded passes; then the subscription starts at the beginning of that span for one kick.
+    await drained(s, sub!);
+    await s.w.q("update core.subscriptions set position = $2 where id = $1", [sub, start.toString()]);
+    s.handled.length = 0;
     await s.w.core.pass();
     expect(BigInt((await s.subRow(sub!)).position)).toBe(await s.head());
     expect(s.handled.flatMap(ids)).toEqual(Array.from({ length: 10 }, (_, i) => `m${i * 100 + 99}`));
@@ -552,7 +558,11 @@ test("a subscription for a rare kind catches up over many pages of other events 
 test("a subscription behind by many pages drains them on one kick", () =>
   run(async (s) => {
     const sub = await s.sub();
+    const start = BigInt((await s.subRow(sub)).position);
     await s.send(...Array.from({ length: 120 }, (_, i) => ({ id: `b${i}` })));
+    await drained(s, sub);
+    await s.w.q("update core.subscriptions set position = $2 where id = $1", [sub, start.toString()]);
+    s.handled.length = 0;
     await s.w.core.pass();
     expect(BigInt((await s.subRow(sub)).position)).toBe(await s.head());
     expect(s.handled.map((b) => b.length)).toEqual([50, 50, 20]);
@@ -1770,4 +1780,72 @@ test("a reply to an agent's chat lands on its chat task, and names one target", 
     await drained(s, sub);
     expect(await s.w.q("select body, authority from core.comments where task_id = $1 and kind = 'comment'", [chat])).toEqual([{ body: "hello", authority: "owner" }]);
     expect(await s.refused()).toEqual([expect.stringContaining("names one task"), expect.stringContaining("names one task")]);
+  }));
+
+type Held = {
+  w: Awaited<ReturnType<typeof world>>;
+  hostReboot(id: string): Promise<unknown>;
+  router(o?: { maxEvents?: number; budgetMs?: number }): ReturnType<typeof startRouter>;
+  position(): Promise<bigint>;
+};
+
+// Held before reopen: no runtime router or consumer runs, so a test drives its own pass exactly.
+async function held(fn: (h: Held) => Promise<void>) {
+  const w = await world({ reopen: { whenOpen: () => new Promise<void>(() => {}), isOpen: () => false } });
+  const hostReboot = (id: string) =>
+    w.tx((x) => append(x.tx, x.ws, { source: "core", sourceId: `host-reboot:${id}`, kind: "host.reboot", actor: { kind: "system" }, body: { reason: id } }));
+  const router = (o: { maxEvents?: number; budgetMs?: number } = {}) =>
+    startRouter({ ...w.core.work, store: w.core.store, summonOf: () => undefined, summonsOn: async () => true, signature: () => "" }, o);
+  const position = async () => BigInt(String((await w.q("select position from core.subscriptions where owner_kind = 'router'"))[0]?.position ?? 0));
+  try {
+    await fn({ w, hostReboot, router, position });
+  } finally {
+    await w.close();
+  }
+}
+
+test("the router catches up at most its per-pass budget, and the rest on the next pass", () =>
+  held(async (h) => {
+    for (let i = 0; i < 5; i++) await h.hostReboot(String(i));
+    const router = h.router({ maxEvents: 3, budgetMs: 60_000 });
+    await router.pass();
+    expect(await h.position()).toBe(3n);
+    expect(BigInt(String((await h.w.q("select position from events.heads"))[0]?.position))).toBe(5n);
+    await router.pass();
+    expect(await h.position()).toBe(5n);
+  }));
+
+test("module lanes deliver already-routed events while the pass's route is still blocked", () =>
+  held(async (h) => {
+    // Subscribed before the events, so the lane has them behind its cursor once the router's checkpoint moves over them.
+    await h.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_core", filter: { connection: "core", resource: "*" } }]));
+    const start = BigInt(String((await h.w.q("select position from events.heads"))[0]?.position ?? 0));
+    for (let i = 0; i < 10; i++) await h.hostReboot(String(i));
+    // Half-way through a backlog: the lane can deliver the five already routed while this pass's route stays blocked.
+    const routed = start + 5n;
+    const head = start + 10n;
+    await h.w.q("insert into core.subscriptions (workspace_id, owner_kind, position) values ($1, 'router', $2)", [h.w.ws, routed.toString()]);
+    const sub = z.string().parse((await h.w.q("select id from core.subscriptions where module = 'watcher' and handler = 'on_core'"))[0]?.id);
+    const delivered: Delivered[][] = [];
+    let routeStarted = false;
+    let release!: () => void;
+    const blocked = new Promise<void>((r) => (release = r));
+    const consumer = startConsumer(h.w.core.store, h.w.core.work, {
+      backstopMs: 60_000,
+      route: async () => {
+        routeStarted = true;
+        await blocked;
+      },
+      ports: {
+        workspace: h.w.ws,
+        subscribers: { handle: async (_module, _handler, events) => (delivered.push(events), []) },
+        callsOf: () => ({ tools: {} }),
+        dbOnly: () => true,
+      },
+    });
+    await until("the module lane to deliver while the route is still blocked", async () => routeStarted && String((await h.w.q("select position from core.subscriptions where id = $1", [sub]))[0]?.position) === routed.toString());
+    release();
+    await consumer.close();
+    expect(delivered.flat()).toHaveLength(5);
+    expect(String((await h.w.q("select position from events.heads"))[0]?.position)).toBe(head.toString());
   }));
