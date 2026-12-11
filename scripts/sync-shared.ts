@@ -20,6 +20,8 @@ export const SHARED: Record<string, string[]> = {
   // A stored login's bounded vocabulary (spellings, unwrapping): the kernel's session check reads it by path, and the sign-in
   // job's request guard ships in the computer image (its own build context, so it holds a copy).
   "core/src/text/hidden.ts": ["core/image/ui-review/hidden.ts"],
+  // The app CI template installs Bun the way the product does: the same checksummed download (no copy of the pin or the sums elsewhere).
+  "ops/lib/bun.sh": ["core/modules/ci/template/.github/supply-chain/bun.sh"],
 };
 const SKIP = new Set(["node_modules", "dist"]);
 

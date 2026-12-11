@@ -2,8 +2,9 @@
 # Bun's GitHub release and refusing a download whose sha256 isn't the pinned one. No root: it lives in the user's own data
 # dir, one folder per version (${XDG_DATA_HOME:-~/.local/share}/aidenhq/bun-<version>/bun), so the unprivileged apply can
 # install it before it needs it and a version bump never touches the running one. Node (already on every host) checks and
-# unzips it, so no unzip or sha256sum is needed. aidenhq-distro's .github/core/install-bun.sh pins the same files.
-# Sourced by CI's Bun action (.github/actions/bun). Run by hand (`. ops/lib/bun.sh && ensureBun`), it puts Bun on that shell's PATH.
+# unzips it, so no unzip or sha256sum is needed. aidenhq-distro's .github/core/install-bun.sh pins the same version; its linux-x64 zip
+# is the standard build, this one is the baseline (hosts here may be VMs without AVX2, the distro's runners are not).
+# Sourced by CI's Bun action (.github/actions/bun) and, copied (scripts/sync-shared.ts), by the app CI template. Run by hand (`. ops/lib/bun.sh && ensureBun`), it puts Bun on that shell's PATH.
 AIDENHQ_BUN_VERSION=1.4.5
 
 ensureBun() {
@@ -20,7 +21,7 @@ ensureBun() {
     # Downloaded and unpacked in a folder of its own, beside the target, then renamed into place: two installs at once never
     # touch each other's files.
     mkdir -p "$dir" && tmp="$(mktemp -d "$dir/.part.XXXXXX")" || return 1
-    if ! curl -fsSL --retry 3 --connect-timeout 20 --max-time 300 -o "$tmp/$f" "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/$f"; then
+    if ! curl -fsSL --retry 3 --connect-timeout 20 --max-time 300 -o "$tmp/$f" "https://github.com/oven-sh/bun/releases/download/bun-v$AIDENHQ_BUN_VERSION/$f"; then
       rm -rf "$tmp"; echo "bun: downloading $f failed" >&2; return 1
     fi
     # The zip's one file named .../bun, inflated, written beside the target and renamed into place.

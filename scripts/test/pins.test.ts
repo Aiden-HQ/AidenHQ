@@ -23,6 +23,9 @@ test("pins: unpinned images, actions, installs and undeclared apt pins fail; new
   const wf = scanFile(".github/workflows/ci.yml", `steps:\n  - uses: actions/checkout@${"b".repeat(40)} # v7.0.1\n  - uses: actions/setup-node@v7\n  - uses: ./local\n`);
   assert.equal(wf.problems.length, 1);
   assert.equal(wf.pins[0]?.version, "v7.0.1");
+  // A release download tagged by a variable the file sets is the pin of that value.
+  const viaVar = scanFile("ops/lib/tool.sh", 'TOOL_VERSION=1.2.3\ncurl -fsSL -o f "https://github.com/acme/tool/releases/download/tool-v$TOOL_VERSION/f"\n');
+  assert.deepEqual(viaVar.pins.map((p) => [p.kind, p.package, p.version]), [["github-release", "acme/tool", "tool-v1.2.3"]]);
   // An apt pin is dated from the sources declared above it; none declared is an error that says which line to add.
   const sh = scanFile("ops/setup.sh", [
     "apt-get install -y jq",
