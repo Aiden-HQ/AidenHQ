@@ -426,6 +426,20 @@ test("a summons to an agent whose thread chat the owner reassigned re-files it t
     expect((await s.chats(s.ada)).filter((c) => c.conversation === `${CONN}|acct|C0TEAM|7.1`)).toHaveLength(1);
   }));
 
+test("the owner calling a teammate by name summons it; the same words from someone else, or the name mid-sentence, do not", () =>
+  run({}, async (s) => {
+    await s.post({ id: "v1", text: "Ada, can you check the invoice?", owner: false, author: "U9" });
+    await s.post({ id: "v0", text: "I told Ada, she agreed", owner: true });
+    await s.post({ id: "v3", text: "Adam, see this", owner: true });
+    await pass(s.w);
+    expect(await s.claims()).toEqual([]);
+    await s.post({ id: "v2", text: "Ada, keep track of this", owner: true });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    const [task] = await s.tasksOf(s.ada);
+    expect((await s.comments(task.id)).map((c) => c.body)).toEqual(["Ada, keep track of this"]);
+  }));
+
 test("a stranger in a summoned conversation is external", () =>
   run({}, async (s) => {
     await s.post({ id: "m1", text: "@Ada please look", owner: true });

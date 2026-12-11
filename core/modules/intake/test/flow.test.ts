@@ -36,7 +36,7 @@ async function fileFor(x: IW, item: string, _conv: string): Promise<{ number: nu
   const ref = { ws: x.ws, agent: randomUUID(), task: randomUUID(), attempt: `run-${randomUUID()}`, fence: 1, authority: "external" } as never;
   const call = (tool: string, args: unknown) => x.host.workers.invoke("intake", `tool:intake.${tool}`, args, 20_000, { bound: { connection: "intake", account: "default" }, ref });
   expect(await call("intake_items", {})).toMatchObject({ ok: true, value: { items: expect.arrayContaining([expect.objectContaining({ item })]) } });
-  const r = await call("intake_decide", { decisions: [{ item, outcome: "owner", title: "Reply to Dana", body: "Dana asks you to sign off." }] });
+  const r = await call("intake_decide", { decisions: [{ item, outcome: "owner", kind: "needs-response", title: "Reply to Dana", body: "Dana asks you to sign off." }] });
   expect(r).toMatchObject({ ok: true, value: { decided: 1 } });
   const key = `intake:item:${createHash("sha256").update(item).digest("hex").slice(0, 32)}`;
   await settledOn(x, "code files the task", async () => (await x.q("select 1 from core.task_markers where marker = $1 and filer = 'intake'", [key])).length === 1);
@@ -53,7 +53,15 @@ test("intake files once per conversation across a restart", async () => {
   const standing = await h.q("select s.task_id from core.subscriptions s where s.routine = 'intake.intake-work'");
   expect(standing[0]?.task_id).toBeTruthy();
   expect((await h.q("select 1 from core.inputs where task_id = $1 and key like 'sub:%'", [standing[0]?.task_id])).length).toBeGreaterThan(0);
+  // The judgment run is held to its routine's tools: it decides through intake_decide and can file no task of its own, so one
+  // message is one filing (Intake's, under the item's key), never a second from the run's task_create.
+  const [scope] = await h.q("select tools from core.tasks where id = $1", [standing[0]?.task_id]);
+  expect(scope?.tools).toEqual(expect.arrayContaining(["intake.intake_decide", "intake.intake_items", "core.task_close"]));
+  expect(scope?.tools).not.toEqual(expect.arrayContaining(["core.task_create"]));
+  expect(scope?.tools).not.toEqual(expect.arrayContaining(["core.task_assign"]));
   const { id } = await fileFor(h, "google_workspace:owner@example.com:m1", "gmail:t1");
+  // The decided kind is the filed task's label.
+  expect(await h.q("select labels from core.tasks where id = $1", [id])).toEqual([{ labels: ["needs-response"] }]);
   // Filed once: the agent's decision delivered again files nothing more.
 
   // The kernel stops and starts again on the same database.
@@ -62,12 +70,13 @@ test("intake files once per conversation across a restart", async () => {
   h = await intakeWorld({ restart: again });
   await post(h, "google_workspace", "message", mail("m2", "t1"));
   await settledOn(h, "the second message is settled", async () => (await processed(h as IW, "google_workspace:owner@example.com:m2")).length === 1);
-  // The same conversation's later message is noted on its one task, never filed again.
-  await settledOn(h, "the note lands on the task", async () => (await (h as IW).q("select 1 from core.comments where task_id = $1 and body like '%wrote%'", [id])).length === 1);
+  // The same conversation's later message is judged with its one task named, never filed again, and posts no bare comment.
+  await settledOn(h, "the second message waits for judgment", async () => (await rows(h as IW, "select 1 from intake.items where id = 'google_workspace:owner@example.com:m2' and state = 'queued'")).length === 1);
+  expect(await (h as IW).q("select 1 from core.comments where task_id = $1 and body like '%wrote%'", [id])).toEqual([]);
   expect(await h.q("select count(*)::int as n from core.task_markers where marker = 'source:gmail:t1'")).toEqual([{ n: 1 }]);
   // The owed filing settled once the core showed it (read back on the dispatcher's next look): nothing is owed any more.
   await settledOn(h, "the filing is settled", async () => (await rows(h as IW, "select 1 from intake.items where filings <> '[]'")).length === 0);
-  expect(await processed(h, "google_workspace:owner@example.com:m2")).toEqual([{ action: "note+judge" }]);
+  expect(await processed(h, "google_workspace:owner@example.com:m2")).toEqual([{ action: "judge" }]);
 }, 120_000);
 
 test("subscriber writes go through Intake's own agent: the label clear needs inbox-agent's grant and the event's authority", async () => {
@@ -143,9 +152,10 @@ test("the owner's reassignment of an Intake-filed task becomes a sender rule; th
   await x.tx((w) => assign(w, id, { to: { agent: engineer }, by: { kind: "user", user: x.ownerId }, authority: "owner" }));
   await settledOn(x, "the reassignment becomes a rule", async () => (await rows(x, "select 1 from intake.rules where action = 'route:engineer'")).length === 1);
   expect(await rows(x, "select origin, key from intake.rules")).toEqual([{ origin: "owner", key: "slack|author|U7" }]);
-  // Una's reply in the same thread lands on the task the engineer now holds, never on a second one.
+  // Una's reply in the same thread is judged against the task the engineer now holds, never filed as a second one.
   await post(x, "slack", "message", { resource: "C3", id: "C3:1765000000.000200", thread: "1765000000.000100", author: "U7", author_name: "Una", text: "any news?" });
-  await settledOn(x, "the reply is noted on the task", async () => (await x.q("select 1 from core.comments where task_id = $1 and body like '%wrote%'", [id])).length === 1);
+  await settledOn(x, "the reply is judged", async () => (await processed(x, "slack:C3:1765000000.000200"))[0]?.action === "judge");
+  expect(await x.q("select 1 from core.task_markers where marker = 'source:slack:C3:1765000000.000100' and task_id <> $1", [id])).toEqual([]);
   // Una's next message, in another thread, is filed for the engineer by the rule, through the kernel's task writer.
   await post(x, "slack", "message", { resource: "C4", id: "C4:1765000001.000100", author: "U7", author_name: "Una", text: "still red" });
   await settledOn(x, "the rule files the teammate's task", async () => (await x.q("select 1 from core.task_markers where marker = 'source:slack:C4:1765000001.000100'")).length === 1);

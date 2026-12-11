@@ -232,3 +232,12 @@ test("a recovery walk's edit, reaction and delete carry no queue number and are 
   expect(p.invalid ?? []).toEqual([]);
   expect(p.items.map((i) => i.table)).toEqual(["message", "reaction", "message"]);
 });
+
+test("a message carries its addressing as Telegram says it: a mention or a reply of the owner, the users it tags; the rest unknown", async () => {
+  const { addressingOf } = await import("../src/map.ts");
+  const chat = (type: "dm" | "group" | "channel") => ({ id: "8", type, title: "Synthetic", muted: false, folders: [], archived: false });
+  const msg = (type: "dm" | "group" | "channel", o: Record<string, unknown> = {}) => ({ kind: "message" as const, chat: chat(type), message_id: "1", at: T0.toISOString(), sender_id: "20", outgoing: false, from_owner: false, bot: false, text: "synthetic", media: null, reply_to_message_id: null, thread_root_id: null, topic_id: null, mentions_me: false, replies_to_me: false, agent_sent: false, mentioned: [], reply_to_sender: null, edit_date: 0, ...o });
+  expect(addressingOf(msg("group", { mentioned: ["30"] }))).toEqual({ conversation: "group", conversation_size: null, mentions_owner: false, mentions_others: true, group_mention: null, reply_to_owner: false, owner_in_thread: null, owner_active_recent: null, external: null });
+  expect(addressingOf(msg("dm", { replies_to_me: true }))).toMatchObject({ conversation: "direct", conversation_size: 2, reply_to_owner: true });
+  expect(addressingOf(msg("channel", { mentions_me: true }))).toMatchObject({ conversation: "channel", mentions_owner: true });
+});

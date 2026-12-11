@@ -33,3 +33,21 @@ test("the owner's task emoji is an event with its target; another person's or an
   expect(react({ user: "UOTHER" })).toBeNull();
   expect(react({ reaction: "eyes" })).toBeNull();
 });
+
+test("addressing facts come from Slack's own fields: the kind by channel_type, the owner by user id, an unknown as null", () => {
+  const msg = (o: Record<string, unknown>) => ({ team_id: "T1", event: { type: "message", channel: "C0BIG", channel_type: "mpim", user: "U1", text: "A long update; <@U2> owns the rollout.", ts: "1701000300.000100", ...o } });
+  const seven = ["UOWNER", "U1", "U2", "U3", "U4", "U5", "U6"];
+  // A seven-person group DM whose id starts with C: a group by its type, its size from Slack's member list, nobody it names is the owner.
+  expect(eventOf(msg({}), "UOWNER", { team: "T1", members: seven })?.event.addressing).toEqual({
+    conversation: "group", conversation_size: 7, mentions_owner: false, mentions_others: true, group_mention: false, reply_to_owner: false, owner_in_thread: false, owner_active_recent: null, external: null,
+  });
+  // A channel reply to the owner's own message, a group handle, and an author from another workspace.
+  const reply = eventOf(msg({ channel: "C9", channel_type: "channel", text: "<!subteam^S1> see above", thread_ts: "1701000200.000100", parent_user_id: "UOWNER", user_team: "T2" }), "UOWNER", { team: "T1" })?.event.addressing;
+  expect(reply).toMatchObject({ conversation: "channel", conversation_size: null, mentions_owner: false, group_mention: true, reply_to_owner: true, owner_in_thread: true, external: true });
+  // The owner named by id; a DM is two people.
+  expect(eventOf(msg({ channel: "D1", channel_type: "im", text: "<@UOWNER> can you sign off?" }), "UOWNER", { team: "T1" })?.event.addressing).toMatchObject({ conversation: "direct", conversation_size: 2, mentions_owner: true, mentions_others: false });
+  // With no verified owner, nothing about the owner is known.
+  expect(eventOf(msg({}), undefined, { team: "T1" })?.event.addressing).toMatchObject({ mentions_owner: null, reply_to_owner: null, owner_in_thread: null, owner_active_recent: null, mentions_others: null, conversation_size: null });
+  // No channel_type: the kind is unknown, whatever the id says.
+  expect(eventOf(msg({ channel_type: undefined }), "UOWNER", undefined)?.event.addressing?.conversation).toBeNull();
+});

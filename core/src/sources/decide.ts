@@ -498,8 +498,10 @@ export type Route =
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // The teammates a message summons, by key: `cc <Name>`, `cc: <Name>`, `@<Name>` (each optionally `@AidenHQ` after the
-// name) or a bare `<Name>@AidenHQ`, case-insensitive and word-bounded. A plain mention of a name never summons.
-export function matchSummons(text: string, roster: readonly Pick<Teammate, "key" | "name">[]): string[] {
+// name) or a bare `<Name>@AidenHQ`, case-insensitive and word-bounded. With `vocative` (the owner's own words only), a message
+// that opens by calling the teammate by name also summons it: `<Name>, …` or `<Name>: …` (after an optional "hey" or "hi").
+// A plain mention of a name never summons.
+export function matchSummons(text: string, roster: readonly Pick<Teammate, "key" | "name">[], o: { vocative?: boolean } = {}): string[] {
   const out: string[] = [];
   for (const t of roster) {
     const names = [...new Set([t.name.trim(), t.name.replace(/\s+/g, "")])].filter(Boolean).map((n) => esc(n).replace(/ +/g, "\\s+"));
@@ -507,7 +509,8 @@ export function matchSummons(text: string, roster: readonly Pick<Teammate, "key"
     const n = `(?:${names.join("|")})`;
     const end = "(?![\\w@-]|\\.\\w)";
     const re = new RegExp(`(?:^|[^\\w@.])(?:cc(?:\\s*:\\s*|\\s+)@?${n}(?:@aidenhq)?|@${n}(?:@aidenhq)?|${n}@aidenhq)${end}`, "iu");
-    if (re.test(text) && !out.includes(t.key)) out.push(t.key);
+    const called = o.vocative === true && new RegExp(`^\\s*(?:(?:hey|hi)\\s+)?${n}\\s*[,:]`, "iu").test(text);
+    if ((called || re.test(text)) && !out.includes(t.key)) out.push(t.key);
   }
   return out;
 }
@@ -525,7 +528,7 @@ export function route(i: RouteInput): Route {
   const close = i.claims.filter((c) => c.state === "filed" && !c.taskOpen).map((c) => c.id);
   const open = i.claims.filter((c) => !close.includes(c.id));
   const busy = new Set(open.map((c) => c.agent));
-  const named = owner && !reach ? matchSummons(f.text ?? "", i.roster) : reach === "*" ? matchSummons(f.text ?? "", i.roster) : [];
+  const named = owner && !reach ? matchSummons(f.text ?? "", i.roster, { vocative: true }) : reach === "*" ? matchSummons(f.text ?? "", i.roster, { vocative: owner }) : [];
   const keys = reach && reach !== "*" ? [reach] : named;
   const wanted = i.roster.filter((t) => keys.includes(t.key) && !busy.has(t.id));
   const opens = i.on ? wanted : [];

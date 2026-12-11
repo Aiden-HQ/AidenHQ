@@ -97,6 +97,25 @@ export const ScopeDecl = z.strictObject({
 });
 export type ScopeDecl = z.infer<typeof ScopeDecl>;
 
+// Who a message is addressed to, as its connection knows it: routing facts in code, each `null` when the source cannot say
+// (never guessed). `conversation`: a one-to-one DM, a group chat, or a channel; `conversation_size`: its members when known;
+// `mentions_owner`: names the owner by user id; `group_mention`: a group handle (`@here`, a user group); `reply_to_owner`:
+// answers the owner's own message; `owner_in_thread`: the owner started the thread or wrote in it earlier;
+// `owner_active_recent`: the owner wrote in the conversation in the 24 hours before it; `external`: the author is outside
+// the owner's workspace or organisation.
+export const Addressing = z.strictObject({
+  conversation: z.enum(["direct", "group", "channel"]).nullable(),
+  conversation_size: z.number().int().min(1).nullable(),
+  mentions_owner: z.boolean().nullable(),
+  mentions_others: z.boolean().nullable(),
+  group_mention: z.boolean().nullable(),
+  reply_to_owner: z.boolean().nullable(),
+  owner_in_thread: z.boolean().nullable(),
+  owner_active_recent: z.boolean().nullable(),
+  external: z.boolean().nullable(),
+});
+export type Addressing = z.infer<typeof Addressing>;
+
 export const SourceEvent = z.strictObject({
   connection: z.string().optional(),
   // The vendor namespace the id is unique in, for a source that declares `namespace: "event"`.
@@ -121,6 +140,7 @@ export const SourceEvent = z.strictObject({
   from_owner: z.boolean().optional(),
   to_agent: z.string().optional(),
   entry: z.string().optional(),
+  addressing: Addressing.optional(),
 });
 export type SourceEvent = z.infer<typeof SourceEvent>;
 
