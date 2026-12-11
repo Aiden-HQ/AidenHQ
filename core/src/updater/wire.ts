@@ -179,7 +179,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         if (!f.publicIPv4) throw new Error("this host has no public IPv4 address to serve HTTPS on");
         return { mode: "public", ip: f.publicIPv4 };
       case "tailscale": {
-        const tailnet = f.tailnet ?? ((await joinWithVaultKey({ run: exec, vault: (name) => secrets.get(name), dir: join(paths.run, "updater") })) ? await probe().tailnet() : null);
+        // A host installed with --no-tailscale gets the pinned package first, as the installer would have put it there.
+        const install = () => hostSetup({ run: exec, paths, log: (l) => console.error(`updater: ${l}`), tailscale: true }).packages().then(() => undefined);
+        const tailnet = f.tailnet ?? ((await joinWithVaultKey({ run: exec, vault: (name) => secrets.get(name), dir: join(paths.run, "updater"), install })) ? await probe().tailnet() : null);
         if (!tailnet) throw new Error("this host is not on a tailnet: run `tailscale up` first, or put a tailnet auth key in the vault as tailscale_authkey");
         return { mode: "tailscale", name: tailnet.name, ip: tailnet.ip };
       }

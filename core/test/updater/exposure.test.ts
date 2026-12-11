@@ -215,20 +215,34 @@ test("the front door listens on any private address, a tailnet's or a private ne
 test("a later switch to the tailnet joins it with the vault's tailscale_authkey, passed through a root-only file that is then removed", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-tskey-"));
   const seen: { argv: string; key: string; mode: number }[] = [];
+  let installed = true;
+  const steps: string[] = [];
   const run: Exec = async (argv) => {
+    if (argv[0] === "sh") return { code: installed ? 0 : 1, out: "", err: "" };
     const file = argv.find((a) => a.startsWith("--auth-key=file:"))?.slice("--auth-key=file:".length) ?? "";
+    steps.push("up");
     seen.push({ argv: argv.join(" ").replace(file, "<file>"), key: readFileSync(file, "utf8"), mode: statSync(file).mode & 0o777 });
     return { code: 0, out: "", err: "" };
   };
-  expect(await joinWithVaultKey({ run, vault: async (name) => (name === "tailscale_authkey" ? "tskey-auth-xyz" : undefined), dir })).toBe(true);
-  // The key is never in argv.
+  const install = async () => {
+    steps.push("install");
+    installed = true;
+  };
+  expect(await joinWithVaultKey({ run, vault: async (name) => (name === "tailscale_authkey" ? "tskey-auth-xyz" : undefined), dir, install })).toBe(true);
+  // The key is never in argv, and a host that has Tailscale already installs nothing.
   expect(seen).toEqual([{ argv: "tailscale up --auth-key=file:<file>", key: "tskey-auth-xyz", mode: 0o600 }]);
+  expect(steps).toEqual(["up"]);
   expect(readdirSync(dir)).toEqual([]);
+  // A host installed with --no-tailscale gets the package first.
+  installed = false;
+  steps.length = 0;
+  expect(await joinWithVaultKey({ run, vault: async () => "tskey-auth-xyz", dir, install })).toBe(true);
+  expect(steps).toEqual(["install", "up"]);
   // No key in the vault: nothing runs, and the switch is refused as before.
-  expect(await joinWithVaultKey({ run, vault: async () => undefined, dir })).toBe(false);
-  expect(seen).toHaveLength(1);
-  const failing: Exec = async () => ({ code: 1, out: "", err: "invalid key" });
-  await expect(joinWithVaultKey({ run: failing, vault: async () => "tskey-auth-bad", dir })).rejects.toThrow("joining the tailnet failed: invalid key");
+  steps.length = 0;
+  expect(await joinWithVaultKey({ run, vault: async () => undefined, dir, install })).toBe(false);
+  expect(steps).toEqual([]);
+  const failing: Exec = async (argv) => (argv[0] === "sh" ? { code: 0, out: "", err: "" } : { code: 1, out: "", err: "invalid key" });
+  await expect(joinWithVaultKey({ run: failing, vault: async () => "tskey-auth-bad", dir, install })).rejects.toThrow("joining the tailnet failed: invalid key");
   expect(readdirSync(dir)).toEqual([]);
 });
-

@@ -332,10 +332,12 @@ export async function tailscaleUp(run: Exec, keyFile: string): Promise<void> {
 }
 
 /** A later switch to the tailnet on a host not on one: the vault's `tailscale_authkey`, if it holds one, joins it, so the switch needs
- *  no shell on the host. The key passes through a root-only file in `dir`, removed after. False when the vault holds none. */
-export async function joinWithVaultKey(d: { run: Exec; vault(name: string): Promise<string | undefined>; dir: string }): Promise<boolean> {
+ *  no shell on the host. `install` first puts Tailscale on a host installed without it. The key passes through a root-only file in
+ *  `dir`, removed after. False when the vault holds none. */
+export async function joinWithVaultKey(d: { run: Exec; vault(name: string): Promise<string | undefined>; dir: string; install(): Promise<void> }): Promise<boolean> {
   const key = await d.vault("tailscale_authkey");
   if (!key) return false;
+  if ((await d.run(["sh", "-c", "command -v tailscale"], { timeoutMs: 15_000 })).code !== 0) await d.install();
   mkdirSync(d.dir, { recursive: true, mode: 0o700 });
   const file = join(d.dir, `tailscale-key-${randomUUID()}`);
   writeFileSync(file, key, { mode: 0o600 });
