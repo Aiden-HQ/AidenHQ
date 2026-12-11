@@ -28,8 +28,9 @@ device, or by a signed-in account through the board, the one approvals UI (the b
 or a batch, or the MCP token at the board's `/mcp`). Each app's admins manage its access on the My apps host's `/access`. App
 hosts get host-only `__Host-` cookies through a one-time handoff, never a shared cookie. Every agent job and every check runs in
 an agent computer (gVisor box, `core/launcher/`); no process on the host runs repo code. A job box's only credential is its
-kernel job token (`ahqj_`), with one exception: an agent job's box asks the kernel for a one-hour GitHub App installation token
-narrowed to one repo ([github-identity.md](github-identity.md)); the owner's token never enters a box. A box sees only what the
+kernel job token (`ahqj_`), with two exceptions: an agent job's box asks the kernel for a one-hour GitHub App installation token
+narrowed to one repo ([github-identity.md](github-identity.md)), and a box on the Claude plan has the plan's login mounted
+read-write at `/claude-login`, where its shell can read it ([R:core.box-no-credentials]); the owner's own token never enters a box. A box sees only what the
 launcher mounts: its workspace, engine home and out folder, never the secrets dir, the data dir or the Docker socket; a check
 box gets only its snapshot and out folder.
 

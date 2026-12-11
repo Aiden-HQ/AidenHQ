@@ -5,7 +5,7 @@ description: "What an agent's design contains: its definition, grants, handbook 
 
 # Designing the agent
 
-Start from the closest build kit (`modules/agent-builder/templates/README.md` lists the teammate templates; each is a folder under
+Start from the closest build kit (`core/modules/agent-builder/templates/README.md` lists the teammate templates; each is a folder under
 `core/modules/library-hub/kits/<kind>/` in the product, a complete protocol 2 module (`manifest.yaml`) and handbook the
 Engineer can copy) and the closest agents in `team`. The design has:
 

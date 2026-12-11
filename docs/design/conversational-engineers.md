@@ -19,7 +19,8 @@ comment); past the cap the oldest comments are left out (`core/src/loop/codex-pr
 ## Writes are gated in code
 
 No write is the Engineer's call. Pushes, PRs, merges, closes, repo creation and applies are write records the core checks and
-tiers ([ADR 0013](../adr/0013-policy-and-write-record.md), [ADR 0018](../adr/0018-settings-authority-and-autonomy.md)); the AI
-reviewer, and at the owner's tier the owner, checks each against the request chain. In the computer, the `aidenhq` command
+gates ([ADR 0013](../adr/0013-policy-and-write-record.md), [ADR 0018](../adr/0018-settings-authority-and-autonomy.md)) by access class
+([R:core.destructive-only-review]): a reversible write (opening a PR, `pr_close`; declared `review: none` in the
+`github` manifest) runs; a destructive one goes to the AI reviewer, and at the owner's tier to the owner, against the request chain. In the computer, the `aidenhq` command
 (`core/image/bin/aidenhq`) has `publish` (a branch onto its repository), `apply` (an instance-repository module change),
 `clone` and `ship checkout`; each goes to the kernel with the box's sandbox token, and the box holds no credential.

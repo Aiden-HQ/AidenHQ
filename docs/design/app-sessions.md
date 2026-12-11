@@ -23,7 +23,7 @@ exactly as for a visitor at its front door.
 1. **Mint.** The owner MCP's `app_session(app, role?)` (admin only, a write tool, so the bearer is re-checked) asks the kernel
    (`appSession`, `core/src/modhost/gate.ts`). The kernel checks the bearer (a ready admin), that the app runs, and the role:
    `admin` by default, `member`, or one of the app's own manifest roles; never `blocked`. It answers a
-   token (`ahqs_` + 32 random bytes), the made-up origin and an end: at most an hour, never past the MCP bearer's own expiry. The
+   token (`ahqs_` + 32 random bytes), the made-up origin and an end: an hour at most, checked against the owner's account staying live. The session does not follow the MCP bearer: revoking the bearer leaves it valid until its own end or a kernel restart. The
    kernel keeps only the token's hash, in memory (a kernel restart ends every session: call again).
 2. **Drive.** The tool's text holds the Playwright snippet: route `app_origin/**` to `relay` (`<board>/mcp/apps/<app>`) with the
    token in `X-AidenHQ-App-Session`, then `page.goto(app_origin)`. It relays with Node's fetch, so the board's address never

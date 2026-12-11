@@ -16,5 +16,5 @@ ongoing output is right (not just whether runs succeeded) and files the cheapest
 ## App quality checks
 
 An app's `/api/health` may return `checks: [{name, ok, count, sample}]`: rules about its own data.
-`core/modules/apps-platform/src/checks.ts` collects them (bounded) with the health probe. A failing check is a quality
-finding for the app's owner, never an availability incident, so bad data never triggers a rollback.
+`core/modules/apps-platform/src/checks.ts` collects them (bounded) with the health probe. A failing check is returned in `app_check`'s `quality` field, for the app's owner to read; no finding is filed or routed, and
+it is never an availability incident, so bad data never triggers a rollback or fails the overall check.

@@ -4,8 +4,8 @@ What every AidenHQ app holds. A change that touches an app brings the part it to
 for one on its own.
 
 - **Built on the app starter and the design system.** shadcn/ui + Tailwind from the product's app starter
-  (`modules/apps-platform/starter/`; `/opt/aidenhq/app-starter` in an agent computer), with its `tokens.css` and `shadcn.css` kept unchanged (the design system's rules:
-  `modules/apps-platform/design-system/`; `/opt/aidenhq/design-system`). A new repository the Engineer's repo-creation tool makes holds only a README; the app's own work (the starter, and the CI template while the ci module is on, as its first change) is committed on it; an existing app repo copies the starter in. An app still on the old plain-CSS kit or server-rendered pages
+  (`core/modules/apps-platform/starter/`; `/opt/aidenhq/app-starter` in an agent computer), with its `tokens.css` and `shadcn.css` kept unchanged (the design system's rules:
+  `core/modules/apps-platform/design-system/`; `/opt/aidenhq/design-system`). A new repository the Engineer's repo-creation tool makes holds only a README; the app's own work (the starter, and the CI template while the ci module is on, as its first change) is committed on it; an existing app repo copies the starter in. An app still on the old plain-CSS kit or server-rendered pages
   moves to the starter when its UI is next changed (the design-system README's migration guide). How to build the UI:
   skill `design-system`.
 - **Data through the starter's helpers.** An app's own tables live in `migrations/*.sql` (applied once each by `ready()` in

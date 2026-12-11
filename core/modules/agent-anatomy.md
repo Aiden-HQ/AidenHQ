@@ -2,7 +2,7 @@
 
 Part of the modules' `AGENTS.md` (building a module). Read this before changing an agent, skill, routine or memory.
 
-- **Parts.** `module.yaml` declares the agents, routines, connections and grants. `agents/<key>/AGENTS.md` is the mission
+- **Parts.** `manifest.yaml` declares the agents, routines, connections and grants. `agents/<key>/AGENTS.md` is the mission
   only; `skills/<name>/SKILL.md` is the how-to. An agent grants a connection as `connection: read|write|[tools]`.
 - **Skills.** Each agent lists every skill it uses in `skills:`; the effective list is
   `(skills ∪ overrides.all.skills.add ∪ overrides.agents.<key>.skills.add) − overrides.agents.<key>.skills.remove`.
@@ -17,15 +17,15 @@ Part of the modules' `AGENTS.md` (building a module). Read this before changing 
   `contains`, `bot`, `data`; the same selector a module's `subscribes:` uses). A routine with `event` and no schedule is live
   (a run starts as events arrive); `event` with `schedules` reads on its schedule, or also live with `wake: live`. The run reads
   its events with `routine_events`, page by page, and acknowledges each page it finished with `ack` (the kernel's `events.ts` cuts
-  the range). A connection adds an event kind by listing it in its `events: { kinds: [...] }` (modules/slack/module.yaml) and
+  the range). A connection adds an event kind by listing it in its `events: { kinds: [...] }` (`core/modules/slack/manifest.yaml`) and
   mapping the vendor event to a logged event in its service (slack-live `map.ts` `toSourceEvent`, which sends the owner's
   `reaction_added` and `reaction_removed` for the task emoji); a routine's `kind` then names it.
 - **Recipes** (`kind: recipe`, core/AGENTS.md): a module that is one routine on an existing agent, whose
   description is the run's instructions. Its `uses` lists every tool the run calls; the kernel gives the run only those.
 - **Scheduled work is a declared routine, never a service clock.** A module that runs something on a schedule declares a
-  routine in module.yaml: `schedules: [{ schedule: "0 8 * * 1-5", timezone: "${settings.timezone}", label }]`. Each schedule is
+  routine in manifest.yaml: `schedules: [{ schedule: "0 8 * * 1-5", timezone: "${settings.timezone}", label }]`. Each schedule is
   one five-field cron line (a date no month has is refused); a routine that needs several lines lists several schedules.
-  Paperclip runs the clock, so the run happens even while the module's service is down.
+  The kernel runs the clock, so the run happens even while the module's service is down.
   - A schedule the owner switches on starts `status: paused`. A routine whose work needs a connection declares
     `needs: [<connection>]` (`name?` when the connection is optional): its schedules wait until that connection is ready (docs/design/featureful-start.md). On/off is the routine's live Resume/Pause, and the time is the `overrides.routines.<key>.schedules` field.
   - User-written instructions reach the run through `${settings.<key>}` in the routine's `description`.
@@ -57,6 +57,6 @@ Part of the modules' `AGENTS.md` (building a module). Read this before changing 
   no memory files. An agent uses `memory_note`, `memory_forget`, `memory_read` and `memory_rewrite`.
 - **Self-change.** An agent edits its own handbook, skill list, `library` skills and `library` routines with `self_change`;
   each change is a Tier 1 card.
-- **Sharing.** The owner publishes a local module (`github.publish_module`): its `module.yaml` (each agent's identity is its
+- **Sharing.** The owner publishes a local module (`github.publish_module`): its `manifest.yaml` (each agent's identity is its
   entry there, in every module), agents' `AGENTS.md`, skills and code go out, memory never (docs/design/sharing.md).
 

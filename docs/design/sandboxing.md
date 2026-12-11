@@ -33,7 +33,10 @@ trusted) with `--memory`/`--memory-swap`, `--cpus` and `--pids-limit` set, `--sh
   ([R:core.box-no-credentials], [R:core.box-token]). It arrives in a 0600 env file the launcher deletes once the runtime has
   read it. The model key and every connection's key stay in the kernel: the box reaches the model gateway and the tools only
   through the launcher's box listener, with the token, and the kernel checks grants. Repos arrive as kernel-made git bundles
-  and pushes go through `code.push`; the box holds no GitHub token.
+  and pushes go through `code.push`. Two exceptions, both narrow: a session on the Claude plan gets the plan's login folder
+  mounted read-write at `/claude-login` (`PLAN_LOGIN`, `core/launcher/protocol.ts`), which its shell can read; and a trusted
+  session's `gh` asks the kernel for a one-hour GitHub read token narrowed to one repo (`core/image/bin/gh`). The owner's own
+  tokens never enter a box.
 - **Network.** `core/launcher/computer-net.sh` makes the computers network: no traffic between boxes (`enable_icc=false`), and
   an nft table that drops anything addressed to the host (its LAN, tailnet and bridge addresses) except the launcher's one
   listener port. Boxes keep the public Internet.
@@ -58,6 +61,10 @@ A service image is built in a `build` box, never by the host's Docker daemon. Th
 a digest-pinned rootless BuildKit image as the container's command, on the computers network, with `--cap-drop ALL` plus
 `SETUID` and `SETGID` (rootless BuildKit's `newuidmap`), and three mounts: the public resolvers, the context read-only and an
 out folder. No socket, token, login, secret or host credential.
+
+An app's image built from source is not a module build: the launcher builds the app folder on the host daemon's BuildKit
+(`core/launcher/appbuild.ts`: fixed flags, no entitlement, secret, ssh or build arg), so that Dockerfile runs under the host
+daemon's default build network, not in a gVisor box. Only trusted repos reach it (an app's `own_repo`/`repo`).
 
 ## Modules and apps
 
