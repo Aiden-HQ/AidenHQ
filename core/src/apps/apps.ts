@@ -336,7 +336,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
   // cannot answer (Docker down, the socket gone) is the platform's fault, not the app's: it comes back as `fault`, never as an unhealthy app.
   add("apps.health", z.strictObject({}), async () => {
     const { rows } = await d.store.pool.query(
-      `select a.name, a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+      `select a.name, a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled and m.tier <> 'third-party'
        where a.workspace_id = $1 and a.enabled order by a.name`,
       [d.ws],
     );
@@ -414,12 +414,12 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     return { no_auto_rollback: check ? await check(await sourceOf(a.name, decl), a.sha) : false };
   });
   // The apps the platform's own reconcile pass deploys (for no agent), as legacy's reconcileTick: every enabled app with a
-  // repository to build from, with its repository (lowercase, as the change feed names it) and
+  // repository to build from (never a third-party module's: it deploys images only), with its repository (lowercase, as the change feed names it) and
   // branch. `auto`: it deploys when its branch moves (`auto_deploy`, default unless stateful); `first`: it gets its first
   // deploy once declared (every stateless app).
   const autoDeploying = async () => {
     const { rows } = await d.store.pool.query(
-      `select a.name, a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+      `select a.name, a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled and m.tier <> 'third-party'
        where a.workspace_id = $1 and a.enabled order by a.name`,
       [d.ws],
     );
