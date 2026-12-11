@@ -37,7 +37,7 @@ export const READ = {
   securityStatus: ["ubuntu-security-status", "--format", "json"],
 } as const;
 
-export function parseDf(text: string): { root_free_gb: number | null; boot_free_gb: number | null } {
+function parseDf(text: string): { root_free_gb: number | null; boot_free_gb: number | null } {
   const out: { root_free_gb: number | null; boot_free_gb: number | null } = { root_free_gb: null, boot_free_gb: null };
   for (const line of text.split("\n")) {
     const f = line.trim().split(/\s+/);

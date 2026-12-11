@@ -93,10 +93,7 @@ test("a team's defaults and members may describe themselves; a member's text fol
 }, 180_000);
 
 test("work given to the team goes to the repo's owner, else the member with continuity on the parent, else the least loaded", async () => {
-  w = await world();
-  const x = w;
-  const settings = createSettings(x.core.store, NO_MODULES);
-  const engineer = await x.agent("engineer", false, "engineering");
+  const { x, settings, engineer } = await teamWorld();
   // Work delegated to the engineer (a task filed for it, a routine's run).
   const delegate = (title: string, parent?: TaskId) => x.tx((t) => createTask(t, { title, assignee: { agent: engineer }, by: system, authority: "owner", route: true, ...(parent ? { parent } : {}) }));
   // No team names it: the engineer takes its own work.
@@ -139,13 +136,16 @@ test("work given to the team goes to the repo's owner, else the member with cont
   expect(await assignee(x, owners)).toBe(amara);
 }, 60_000);
 
+// A world with the engineer template agent and the settings to save a team through.
+async function teamWorld() {
+  const x = (w = await world());
+  return { x, settings: createSettings(x.core.store, NO_MODULES), engineer: await x.agent("engineer", false, "engineering") };
+}
+
 const engineDeps = (x: World) => ({ engine: x.core.engine, now: () => new Date(), attests: () => false });
 
 test("a task no member can take stays on the address, parked, and the requester is told", async () => {
-  w = await world();
-  const x = w;
-  const settings = createSettings(x.core.store, NO_MODULES);
-  const engineer = await x.agent("engineer", false, "engineering");
+  const { x, settings, engineer } = await teamWorld();
   expect(await saveTeams(settings, x.ws, ENGINEERING({ kenji: { name: "Kenji" }, amara: { name: "Amara" } }))).toMatchObject({ revision: expect.any(String) });
   await x.q("update core.agents set enabled = false where key in ('kenji', 'amara')");
   const parked = await x.tx((t) => createTask(t, { title: "Nobody home", assignee: { agent: engineer }, by: system, authority: "owner", route: true }));
@@ -170,10 +170,7 @@ test("a task no member can take stays on the address, parked, and the requester 
 }, 60_000);
 
 test("a never-started task on a busy member moves to a free one that scores higher", async () => {
-  w = await world();
-  const x = w;
-  const settings = createSettings(x.core.store, NO_MODULES);
-  const engineer = await x.agent("engineer", false, "engineering");
+  const { x, settings, engineer } = await teamWorld();
   await x.q("insert into core.projects (workspace_id, name, repos) values ($1, 'Product', '{acme/api}')", [x.ws]);
   const team = (weights: { repo: number; continuity: number; load: number }) => ({ engineering: { template: "engineering.engineer", defaults: { max_parallel: 1 }, routing: { weights }, members: { kenji: { name: "Kenji", repos: ["acme/api"] }, amara: { name: "Amara" } } } });
   expect(await saveTeams(settings, x.ws, team({ repo: 3, continuity: 1, load: 1 }))).toMatchObject({ revision: expect.any(String) });

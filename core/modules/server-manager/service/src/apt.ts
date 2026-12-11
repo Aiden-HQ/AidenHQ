@@ -251,13 +251,13 @@ function aptInstallArgv(list: string[], mode?: "-s" | "--print-uris"): string[] 
   ];
 }
 
-export const installArgv = (list: string[], simulate = false) => aptInstallArgv(list, simulate ? "-s" : undefined);
+const installArgv = (list: string[], simulate = false) => aptInstallArgv(list, simulate ? "-s" : undefined);
 
 /**
  * The download estimate's words: `--print-uris` in place of `-s`, because `apt-get -s` prints no `Need to get … of archives.` line (apt 2.8.4, 3.3.6); `-s` proves the plan, this answers the space and changes nothing.
  * `C` is part of the environment: apt localizes `Need to get`, and a host whose locale the SSH session doesn't carry would print another language. `LANG` and `LANGUAGE` too: `LANGUAGE` with `LC_ALL=C` still routes through gettext on some builds.
  */
-export const estimateArgv = (list: string[]) => aptInstallArgv(list, "--print-uris");
+const estimateArgv = (list: string[]) => aptInstallArgv(list, "--print-uris");
 
 /** The two lock guards: apt waits for the dpkg lock up to its timeout and `flock -w 600` holds the lock file, so a concurrent unattended-upgrades run is waited out, never raced; past the bound it fails as a lock timeout. */
 export const LOCKED = ["flock", "-w", "600", "-x", "/var/lib/dpkg/lock-frontend"];
