@@ -109,8 +109,9 @@ test("an enrolment whose session a revocation ends meanwhile issues no device", 
   try {
     await held.query("begin");
     await held.query("select 1 from core.users where id = $1 for update", [user]);
+    const pid = (await held.query("select pg_backend_pid() as pid")).rows[0].pid;
     const enrolling = b.send("POST", "/api/push", { subscription: sub(1), label: "Pixel" });
-    await until("the enrolment to wait on the account row", async () => (await b.x.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")).rowCount === 1, 30_000);
+    await until("the enrolment to wait on the account row", async () => (await b.x.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid)) and query like '%core.users%for share%'", [pid])).rowCount === 1, 30_000);
     await held.query(`delete from auth.session where "userId" = $1`, [user]);
     await held.query("commit");
     expect((await enrolling).status).toBe(403);

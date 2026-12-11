@@ -220,6 +220,12 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     forget();
     return out;
   };
+  const endMcp = async (tx: Tx, user: string) => {
+    await tx.query(`delete from auth.oauth_access_token where "userId" = $1`, [user]);
+    await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1`, [user]);
+    await tx.query(`delete from auth.oauth_consent where "userId" = $1`, [user]);
+    await tx.query(`delete from auth.verification where case when value like '{"type":"authorization_code"%' then value::jsonb ->> 'userId' = $1::text else false end`, [user]);
+  };
   // What a credential reset ends besides sessions: the account's paired devices, unused pairing codes and every MCP grant
   // (tokens, consents and unredeemed authorization codes), so each device pairs and each MCP client consents again. The
   // account's row is taken first, as a device's issue takes it (holdSession), so a device issued by a session this ends is
@@ -227,10 +233,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
   const endGrants = async (tx: Tx, ws: WorkspaceId, user: UserId) => {
     const { rows } = await tx.query("select role from core.users where workspace_id = $1 and id = $2 for update", [ws, user]);
     if (rows[0]?.role === "owner") await tx.query("delete from core.push_subscriptions where workspace_id = $1 and device_id is null", [ws]);
-    await tx.query(`delete from auth.oauth_access_token where "userId" = $1`, [user]);
-    await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1`, [user]);
-    await tx.query(`delete from auth.oauth_consent where "userId" = $1`, [user]);
-    await tx.query(`delete from auth.verification where case when value like '{"type":"authorization_code"%' then value::jsonb ->> 'userId' = $1::text else false end`, [user]);
+    await endMcp(tx, user);
     await tx.query("update core.devices set revoked_at = now() where workspace_id = $1 and user_id = $2 and revoked_at is null", [ws, user]);
     await tx.query("delete from core.pair_codes where workspace_id = $1 and user_id = $2 and used_at is null", [ws, user]);
   };
@@ -461,11 +464,9 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       });
     },
 
-    // A new password needs the current one (wrong tries count toward the account's limit, as sign-in's do). It ends every
-    // session of the account, its paired devices and its MCP grants; the answer is a new session's cookie, which replaces this one.
-    // Better Auth writes the password in its own transaction, so the grants end first: a crash between the two leaves the old
-    // password with the grants gone, and repeating the change finishes it. They end again once the old sessions are gone, so
-    // none an old session made in between survives.
+    // A new password needs the current one (wrong tries count toward the account's limit, as sign-in's do). In one transaction
+    // it replaces the password and ends every session of the account, its paired devices and its MCP grants; the answer is a new
+    // session's cookie, which replaces this one.
     async changePassword(cookie: string, user: UserId, b: { current: string; password: string }): Promise<{ cookie: string } | Refusal> {
       const { rows } = await store.pool.query("select email, workspace_id from core.users where id = $1", [user]);
       const key = z.string().parse(rows[0]?.email);
@@ -474,17 +475,27 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       if (weak) return weak;
       const wrong = refuse("invalid_credentials", "the password is wrong");
       return passwordGate(key, b.current, wrong, async () => {
+        const ctx = await auth.$context;
         const { rows: held } = await store.pool.query(`select password from auth.account where "userId" = $1 and "providerId" = 'credential'`, [user]);
-        const hash: unknown = held[0]?.password;
-        if (typeof hash !== "string" || !(await (await auth.$context).password.verify({ hash, password: b.current }))) return wrong;
-        // The session may have ended while this waited its turn: only a live one of this account changes anything.
+        const old: unknown = held[0]?.password;
+        if (typeof old !== "string" || !(await ctx.password.verify({ hash: old, password: b.current }))) return wrong;
         const s = await auth.api.getSession({ headers: new Headers({ cookie }) }).catch(refused);
         if (s?.user.id !== user) return wrong;
-        await revoking((tx) => endGrants(tx, ws, user));
-        const r = await auth.api.changePassword({ body: { currentPassword: b.current, newPassword: b.password, revokeOtherSessions: true }, headers: new Headers({ cookie }), returnHeaders: true }).catch(refused);
-        if (!r) return wrong;
+        const hash = await ctx.password.hash(b.password);
+        const changed = await revoking(async (tx) => {
+          // The account's row first, as every revocation and a device's issue take it; then the session and the password are
+          // checked again, as either may have changed while this waited.
+          await tx.query("select 1 from core.users where id = $1 for update", [user]);
+          if (!(await tx.query(`select 1 from auth.session where id = $1 and "expiresAt" > now()`, [s.session.id])).rowCount) return false;
+          const set = await tx.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential' and password = $3`, [user, hash, old]);
+          if (!set.rowCount) return false;
+          await tx.query(`delete from auth.session where "userId" = $1`, [user]);
+          await endGrants(tx, ws, user);
+          return true;
+        });
+        if (!changed) return wrong;
         fails.delete(key);
-        await revoking((tx) => endGrants(tx, ws, user));
+        const r = await auth.api.newSession({ body: { user }, returnHeaders: true });
         return { cookie: cookiesOf(r.headers) };
       });
     },
@@ -508,11 +519,20 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
         return id;
       });
       if (!user) return refuse("forbidden", "this account can't sign in here");
-      const r = await auth.api.oidcSession({ body: { user }, returnHeaders: true });
+      const r = await auth.api.newSession({ body: { user }, returnHeaders: true });
       return { cookie: cookiesOf(r.headers) };
     },
 
-    oauth: (origin: string) => ({ handler: (req: Request): Promise<Response> => oauthFor(origin).handler(req) }),
+    // Better Auth writes a consent or an authorization code after it reads the session. One written for a session a revocation
+    // ended meanwhile is withdrawn with the account's other MCP grants, so none outlives the session that gave it.
+    oauth: (origin: string) => ({
+      handler: async (req: Request): Promise<Response> => {
+        const s = req.headers.get("cookie") ? await auth.api.getSession({ headers: req.headers }).catch(refused) : undefined;
+        const res = await oauthFor(origin).handler(req);
+        if (s && !(await store.pool.query("select 1 from auth.session where id = $1", [s.session.id])).rowCount) await store.tx((tx) => endMcp(tx, s.user.id));
+        return res;
+      },
+    }),
 
     // The MCP clients the user allowed: one per consent, with when it last got a token.
     async mcpClients(user: UserId): Promise<{ id: string; client: string; name: string; lastUsed: string | null }[]> {
@@ -600,11 +620,9 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
 
     /** Holds the account against a credential revocation for the rest of the caller's transaction, and says whether the
      * request's own session still stands. A device is issued only after it, so none outlives a revocation of its session. */
-    async holdSession(tx: Tx, user: UserId, cookie: string): Promise<boolean> {
-      const s = await auth.api.getSession({ headers: new Headers({ cookie }) }).catch(refused);
-      if (s?.user.id !== user) return false;
-      await tx.query("select 1 from core.users where id = $1 for share", [user]);
-      return (await tx.query(`select 1 from auth.session where id = $1 and "expiresAt" > now()`, [s.session.id])).rowCount === 1;
+    async holdSession(tx: Tx, s: BoardSession): Promise<boolean> {
+      await tx.query("select 1 from core.users where id = $1 for share", [s.user]);
+      return (await tx.query(`select 1 from auth.session where id = $1 and "userId" = $2 and "expiresAt" > now()`, [s.id, s.user])).rowCount === 1;
     },
 
     /** A paired device for the owner's own session (a phone turning on notifications), in the caller's transaction, after holdSession. */
