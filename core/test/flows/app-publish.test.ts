@@ -19,11 +19,14 @@ function rig(o: { head?: string; changes?: Awaited<ReturnType<AppCode["changes"]
     start: async () => refuse("x", "x"),
     changes: async () => o.changes ?? { files: [["a.ts", "a\n"]], delete: [], seed: "5".repeat(40) },
   };
+  const held: boolean[] = [];
   const write: OwnerWrite = async (w) => {
     asked.push({ tool: `${w.connection}.${w.tool}`, key: w.key, args: w.args });
+    // What the write's own preparation finds: a ticket for exactly these arguments.
+    if (w.tool === "publish_app") held.push(tickets.take({ ...(w.args as object), repo: "acme-agents/other" }), tickets.take(w.args));
     return o.answer?.(`${w.connection}.${w.tool}`, asked.length) ?? { kind: "ok", result: w.tool === "publish_app" ? { branch: "build/x", number: 7, url: "https://github.com/acme-agents/tracker/pull/7" } : {} };
   };
-  return { asked, tickets, run: () => publishAppCode({ code, tickets, write }, prop, { base: "5".repeat(40), files: { "a.ts": "a\n" } }) };
+  return { asked, tickets, held, run: () => publishAppCode({ code, tickets, write }, prop, { base: "5".repeat(40), files: { "a.ts": "a\n" } }) };
 }
 
 test("a new app: its repository is made and given its settings, then the change set is published with the owner's ticket", async () => {
@@ -31,9 +34,8 @@ test("a new app: its repository is made and given its settings, then the change 
   expect(await r.run()).toEqual({ repo: "acme-agents/tracker", branch: "build/x", number: 7, url: "https://github.com/acme-agents/tracker/pull/7" });
   expect(r.asked.map((a) => a.tool)).toEqual(["github.repo_create", "github.repo_settings", "code.publish_app"]);
   const publish = r.asked[2];
-  // The ticket is for exactly the arguments the write carries, and spent by the first asking (a replay finds none).
-  expect(r.tickets.take({ ...(publish?.args as object), repo: "acme-agents/other" })).toBe(false);
-  expect(r.tickets.take(publish?.args)).toBe(true);
+  // The ticket is for exactly the arguments the write carries, and none is left once the asking ends.
+  expect(r.held).toEqual([false, true]);
   expect(r.tickets.take(publish?.args)).toBe(false);
   expect(publish?.args).toMatchObject({ repo: "acme-agents/tracker", deploy: "main", seed: "5".repeat(40), files: [{ path: "a.ts", text: "a\n" }] });
   expect(String((publish?.args as { branch: string }).branch)).toMatch(/^build\/[0-9a-f]{12}$/);
@@ -75,4 +77,11 @@ test("a write still being sent is not sent again under a fresh key", async () =>
   const busy = rig({ head: "7".repeat(40), changes: { files: [["a.ts", "a\n"]], delete: [] }, answer: () => ({ kind: "refused", code: "in_flight", why: "this write is being sent right now" }) });
   expect(await busy.run()).toMatchObject({ kind: "refused", code: "in_flight" });
   expect(busy.asked).toHaveLength(1);
+});
+
+test("a publication answered from its row leaves no unused ticket behind", async () => {
+  const r = rig({ head: "7".repeat(40), changes: { files: [["a.ts", "a\n"]], delete: [] }, answer: () => ({ kind: "ok", result: {} }) });
+  const write = r.asked;
+  await publishAppCode({ code: { head: async () => "7".repeat(40), destination: () => undefined, validate: () => undefined, changes: async () => ({ files: [["a.ts", "a\n"]], delete: [] }) } as unknown as AppCode, tickets: r.tickets, write: async (w) => (write.push({ tool: w.tool, key: w.key, args: w.args }), { kind: "ok", result: {} }) }, prop, { base: "5".repeat(40), files: { "a.ts": "a\n" } });
+  expect(r.tickets.take(write[0]?.args)).toBe(false);
 });

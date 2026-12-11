@@ -45,6 +45,8 @@ export async function publishAppCode(
   const owned = async (w: Parameters<OwnerWrite>[0], ticket?: unknown): Promise<{ result: unknown } | Refusal> => {
     if (ticket) d.tickets.issue(ticket);
     const r = await d.write(w);
+    // A write that answered from its row prepared nothing: its ticket goes unused, and never authorizes a later call.
+    if (ticket) d.tickets.take(ticket);
     if (r.kind === "refused") return refuse(r.code, r.why);
     if (r.kind === "failed") return refuse("tool_failed", r.error.slice(0, 300));
     if (r.kind === "unknown") return refuse("delivery_unknown", `${w.connection} ${w.tool} may or may not have been done: look at ${repo} before proposing again`);
