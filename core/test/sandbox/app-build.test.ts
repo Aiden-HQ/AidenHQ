@@ -1,37 +1,26 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorkspaceId } from "../../src/kinds/index.ts";
 import { HostRefused } from "../../src/modhost/index.ts";
 import { appImages, launcherBuilds, runOf, type AppImage, type AppSource } from "../../src/apps/index.ts";
 import { codeHostFor, gitCache, launcherApps, localCodeHost } from "../../src/sandbox/index.ts";
+import { linux } from "../gates.ts";
 import { until } from "../until.ts";
+import { boxNetwork, freePort, KEY, startLauncher } from "./launcher-world.ts";
 
 // App images built from source end to end: a local repository, the kernel's git cache, the real launcher and the host
 // daemon's BuildKit (real Docker), then the image deployed by its id on the launcher's app kind. Everything carries the run
 // prefix and is removed at the end.
 
-const linux = process.platform === "linux";
-const core = join(import.meta.dir, "../..");
 const RUN = `ab${Math.random().toString(36).slice(2, 7)}`;
-const KEY = "launcher-key-0123456789-0123456789";
 const BASE = "oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18";
-const NETWORK = linux ? "aidenhq-core-boxes" : `ahq-test-${RUN}`;
-const octet = 150 + Math.floor(Math.random() * 100);
-const NET = linux ? { bridge: "ahq-core-boxes", subnet: "10.231.10.0/24", gateway: "10.231.10.1" } : { bridge: `ahqb${RUN.slice(2, 7)}`, subnet: `10.231.${octet}.0/24`, gateway: `10.231.${octet}.1` };
+const net = boxNetwork(RUN, `ahqb${RUN.slice(2, 7)}`);
 const POOL = `10.${240 + Math.floor(Math.random() * 10)}.0.0/16`;
 const WS = "00000000-0000-4000-8000-00000000a0b1" as WorkspaceId;
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const s = createServer().listen(0, "127.0.0.1", () => {
-      const a = s.address() as AddressInfo;
-      s.close(() => resolve(a.port));
-    });
-  });
 const sh = (cmd: string, args: string[], o: { cwd?: string } = {}) =>
   execFileSync(cmd, args, { encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" }, stdio: ["ignore", "pipe", "pipe"], ...(o.cwd ? { cwd: o.cwd } : {}) });
 const git = (cwd: string, ...args: string[]) => sh("git", ["-c", "user.name=T", "-c", "user.email=t@t", ...args], { cwd }).trim();
@@ -87,20 +76,15 @@ const built = async (a: AppSource, sha?: string): Promise<AppImage> => {
 beforeAll(async () => {
   controlPort = await freePort();
   writeFileSync(join(state, "key"), KEY);
-  if (linux) sh("sudo", ["-n", "bash", join(core, "launcher/computer-net.sh")]);
-  else sh("docker", ["network", "create", "--subnet", NET.subnet, "--gateway", NET.gateway, "-o", `com.docker.network.bridge.name=${NET.bridge}`, "-o", "com.docker.network.bridge.enable_icc=false", NETWORK]);
+  net.up();
   makeRepo();
-  proc = Bun.spawn(["bun", "launcher/main.ts"], {
-    cwd: core,
-    env: {
-      ...process.env, LAUNCHER_STATE: state, LAUNCHER_KEY_FILE: join(state, "key"), KERNEL_URL: "http://127.0.0.1:9", LAUNCHER_LISTEN: `127.0.0.1:${controlPort}`,
-      LAUNCHER_NETWORK: NETWORK, LAUNCHER_NET_BRIDGE: NET.bridge, LAUNCHER_NET_SUBNET: NET.subnet, LAUNCHER_NET_GATEWAY: NET.gateway, SANDBOX_RUNTIME: "runc", LAUNCHER_APP_POOL: POOL,
+  proc = await startLauncher(
+    {
+      ...process.env, ...net.env, LAUNCHER_STATE: state, LAUNCHER_KEY_FILE: join(state, "key"), KERNEL_URL: "http://127.0.0.1:9", LAUNCHER_LISTEN: `127.0.0.1:${controlPort}`, LAUNCHER_APP_POOL: POOL,
       ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `127.0.0.1:${await freePort()}` }),
     },
-    stdout: "ignore",
-    stderr: "inherit",
-  });
-  await until("the launcher's health", async () => (await fetch(`http://127.0.0.1:${controlPort}/health`).catch(() => undefined))?.ok, 30_000);
+    controlPort,
+  );
 }, 120_000);
 
 afterAll(async () => {
@@ -108,7 +92,7 @@ afterAll(async () => {
   for (const n of sh("docker", ["network", "ls", "-q", "--filter", `name=aidenhq-app-${RUN}`]).split("\n").filter(Boolean)) sh("docker", ["network", "rm", n]);
   for (const r of sh("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]).split("\n").filter((x) => x.startsWith(`aidenhq-app/${RUN}-`))) sh("docker", ["rmi", "-f", r]);
   proc?.kill();
-  if (!linux) sh("docker", ["network", "rm", NETWORK]);
+  net.down();
   rmSync(state, { recursive: true, force: true });
   rmSync(data, { recursive: true, force: true });
 });
@@ -170,7 +154,7 @@ test("a build reaches no Docker socket, launcher state or entitlement, and a fai
     `RUN test ! -e /var/run/docker.sock && test ! -e ${state} && ! env | grep -q LAUNCHER_ && echo isolated-ok`,
     // On the release topology the launcher's box listener is on the computers network's gateway, a host address the default
     // build network reaches as legacy's did: without a box's credential it answers nothing a build could use.
-    ...(linux ? [`RUN bun -e 'const r = await fetch("http://${NET.gateway}:8200/api/v1/models", { signal: AbortSignal.timeout(5000) }).catch(() => undefined); console.log("box listener", r?.status ?? "unreachable"); if (r?.ok) process.exit(1)'`] : []),
+    ...(linux ? [`RUN bun -e 'const r = await fetch("http://${net.gateway}:8200/api/v1/models", { signal: AbortSignal.timeout(5000) }).catch(() => undefined); console.log("box listener", r?.status ?? "unreachable"); if (r?.ok) process.exit(1)'`] : []),
     "",
   ].join("\n"));
   // Host networking and a required build secret are never granted.
