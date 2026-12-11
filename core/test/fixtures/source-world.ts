@@ -293,12 +293,12 @@ export async function sourcesDb() {
 
 // One chat message as a source's page transaction appends it: the connection is its source and actor, and only the
 // connection that attests (`attests`) carries the owner's attestation.
-export type Message = { id: string; text?: string; kind?: string; owner?: boolean; author?: string; connection?: string; resource?: string; thread?: string; url?: string; account?: string; day0?: boolean };
+export type Message = { id: string; text?: string; kind?: string; owner?: boolean; author?: string; connection?: string; resource?: string; thread?: string; url?: string; account?: string; day0?: boolean; to_agent?: string; entry?: string; data?: Record<string, unknown> };
 export const message = (m: Message, attests = "attesting") => {
   const connection = m.connection ?? attests;
   const kind = m.kind ?? "message";
   const author = m.author ?? (m.owner ? "UOWNER" : "U9");
-  const body = { id: m.id, kind, resource: m.resource ?? "C1", text: m.text ?? m.id, author, connection, ...(m.account ? { account: m.account } : {}), ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.url ? { url: m.url } : {}), ...(m.day0 ? { recovered: true, day0: true } : {}) };
+  const body = { id: m.id, kind, resource: m.resource ?? "C1", text: m.text ?? m.id, author, connection, ...(m.account ? { account: m.account } : {}), ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.url ? { url: m.url } : {}), ...(m.day0 ? { recovered: true, day0: true } : {}), ...(m.to_agent ? { to_agent: m.to_agent } : {}), ...(m.entry ? { entry: m.entry } : {}), ...(m.data ? { data: m.data } : {}) };
   return { source: connection, sourceId: m.id, kind, actor: { kind: "connector" as const, connection, externalId: author, attestedOwner: m.owner === true && connection === attests }, body };
 };
 // Messages appended in one commit, so one consumer pass reads them as one batch.

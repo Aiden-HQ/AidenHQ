@@ -1,14 +1,14 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { append } from "../../src/events/index.ts";
-import type { AgentId, TaskId } from "../../src/kinds/index.ts";
+import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { commitPage, type SourceCalls } from "../../src/sources/index.ts";
-import { assign, close, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
+import { assign, close, conversationChat, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
+import { channelChat } from "../chat-fixture.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { memVault, testDecl } from "../fixtures/source-world.ts";
+import { memVault, post, testDecl, type Message } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 
 // The summoning source: its connection attests, its manifest declares the 👀 reaction and one designated read tool.
@@ -32,7 +32,9 @@ function gated() {
   };
 }
 
-async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reaction?: boolean; reactOutcome?: "failed" | "unknown" } = {}) {
+// `plain`: the watcher declares neither chats nor a summons, so only its subscription's effects (`ref.handle`) act on a message.
+async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reaction?: boolean; reactOutcome?: "failed" | "unknown"; plain?: boolean } = {}) {
+  const ref: { handle: (events: Delivered[], handler?: string, module?: string) => Promise<unknown> } = { handle: async () => [] };
   const reacts: unknown[] = [];
   const reactTools: string[] = [];
   const executor: Executor = {
@@ -54,11 +56,12 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reac
     },
   };
   const seen: Delivered[] = [];
+  const handled: Delivered[][] = [];
   const w = await world({
     executor,
     sources: {
       loaded: [
-        { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], ...(o.reaction === false ? {} : { chats: true }), summon: o.reaction === false ? {} : { react: "react", by_entry: { "bot:entry": "other.react_bot" } } },
+        o.plain ? { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"] } : { module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], ...(o.reaction === false ? {} : { chats: true }), summon: o.reaction === false ? {} : { react: "react", by_entry: { "bot:entry": "other.react_bot" } } },
         // A reaction-less source on a connection that does not attest: its to_agent field must still be stripped.
         ...(o.reaction === false ? [{ module: "plainmail", connection: "plain", decl: testDecl({ name: "plainmail", views: [], reads: {} }), reads: [], summon: {} }] : []),
       ],
@@ -66,7 +69,7 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reac
       vault: memVault(),
     },
     consumer: {
-      subscribers: { handle: async (_m, _h, events) => (seen.push(...events), []) },
+      subscribers: { handle: async (m, h, events) => (seen.push(...events), handled.push(events), ref.handle(events, h, m)) },
       callsOf: () => ({ tools: {} }),
     },
   });
@@ -78,6 +81,18 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reac
   const ada = await w.tx((x) => x.tx.query("insert into core.agents (workspace_id, key, name, model) values ($1, 'ada', 'Ada', 'test') returning id", [x.ws])).then((r) => r.rows[0].id as AgentId);
   return {
     w,
+    ref,
+    // A module's subscriptions as its load declares them, by id in the order given.
+    subscribe: async (module: string, subs: Parameters<typeof syncModuleSubscriptions>[3]) => {
+      await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, module, subs));
+      return Promise.all(subs.map(async (x) => z.string().parse((await w.q("select id from core.subscriptions where module = $1 and handler = $2", [module, x.handler]))[0]?.id)));
+    },
+    handled,
+    // Each call is its own commit; messages given together land in one, so one pass reads them as one batch.
+    send: (...ms: Message[]) => post(w, ...ms),
+    position: async (id: string) => BigInt((await w.q("select position from events.log where source_id = $1", [id]))[0].position),
+    subRow: async (id: string) => (await w.q("select position, state, tries from core.subscriptions where id = $1", [id]))[0],
+    head: async () => BigInt((await w.q("select position from events.heads"))[0].position),
     reacts,
     reactTools,
     checks,
@@ -88,14 +103,8 @@ async function setup(o: { answer?: (n: number) => Answer | Promise<Answer>; reac
     // The agent's chats as the Board reads them: the channel chat first, each conversation's own.
     chats: (agent: AgentId) => w.q("select id, conversation, conversation_channel, conversation_thread, conversation_url from core.tasks where chat_agent = $1 order by conversation nulls first, conversation", [agent]),
     agent: async (key: string, name: string) => (await w.q("insert into core.agents (workspace_id, key, name, model) values ($1, $2, $3, 'test') returning id", [w.ws, key, name]))[0].id as AgentId,
-    // One message as the source posts it, appended as the page transaction would (connection and actor host-bound).
-    post: (m: { id: string; text: string; owner?: boolean; author?: string; resource?: string; thread?: string; to_agent?: string; entry?: string; connection?: string; data?: Record<string, unknown> }) =>
-      w.tx((x) => {
-        const connection = m.connection ?? CONN;
-        const attests = connection === CONN;
-        const body = { id: m.id, kind: "message", resource: m.resource ?? "D1", text: m.text, author: m.author ?? (m.owner ? "UOWNER" : "U9"), connection, account: "acct", url: `https://example.slack.com/archives/${m.resource ?? "D1"}/p${m.thread ?? m.id}`, ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.to_agent ? { to_agent: m.to_agent } : {}), ...(m.entry ? { entry: m.entry } : {}), ...(m.data ? { data: m.data } : {}) };
-        return append(x.tx, x.ws, { source: connection, sourceId: m.id, kind: "message", actor: { kind: "connector", connection, externalId: body.author, attestedOwner: m.owner === true && attests }, body });
-      }),
+    // One message as the source posts it: a DM of the account `acct` unless it names its own resource, linked as Slack links it.
+    post: (m: Message) => post(w, { resource: "D1", account: "acct", url: `https://example.slack.com/archives/${m.resource ?? "D1"}/p${m.thread ?? m.id}`, ...m }),
     intakeInputs: () => w.q("select body, authority, sender from core.inputs where task_id = $1 and key like 'event:%' order by revision", [standing]),
     claims: () => w.q("select id, state, agent_id, events, task_id from core.summon_claims order by opened_at"),
     dispositions: () => w.q("select outcome, why, position, source_id from core.dispositions order by at"),
@@ -908,4 +917,168 @@ test("a summons re-sent while the teammate holds the conversation takes its own 
     await pass(s.w);
     await until("the plain line is held", async () => (await s.comments(task.id)).length === 3, 15_000);
     expect(s.reacts).toHaveLength(2);
+  }));
+
+// A module's replies and stops on the owner's chats, from its subscription's effects (the `plain` world: no summons in the way).
+const text = (e: Delivered) => z.object({ text: z.string() }).parse(e.body).text;
+const ids = (events: Delivered[]) => events.map((e) => z.object({ id: z.string() }).parse(e.body).id);
+const comments = async (s: S, task: TaskId) => (await s.w.q("select body from core.comments where task_id = $1 and kind = 'comment' order by at", [task])).map((r) => r.body as string);
+const outcomes = async (s: S, kind: string) => (await s.w.q("select source, body from events.log where kind = $1 order by position", [kind])).map((r) => ({ source: String(r.source), ...(r.body as { outcome: string; why?: string; position?: string }) }));
+// Passes until the subscription has read up to the log's head.
+const drained = async (s: S, ...subs: string[]) => {
+  for (const sub of subs) {
+    let caught = false;
+    for (let i = 0; i < 20 && !caught; i++) {
+      await s.w.core.pass();
+      caught = BigInt((await s.subRow(sub)).position) >= (await s.head());
+    }
+    if (!caught) throw new Error("the subscription never caught up");
+  }
+};
+const watcherSub = async (s: S) => (await s.subscribe("watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }]))[0]!;
+
+// A run on the agent's chats that holds until the test lets it go.
+const holdRuns = (s: S, agent: AgentId) => {
+  const gate = Promise.withResolvers<void>();
+  s.w.bodies.set(agent, async () => (await gate.promise, {}));
+  return gate;
+};
+
+test("each Slack thread its own chat and the DM its own, a second message reusing its thread's chat", () =>
+  run({ plain: true }, async (s) => {
+    const agent = await s.w.agent("aide");
+    const chat = await s.w.task(agent, { title: "Chat with aide" });
+    await channelChat(s.w.q, agent, chat);
+    const sub = await watcherSub(s);
+    // Each owner message lands on the chat for the conversation it came by: the effect names none, so the event's own body
+    // supplies the account, channel, thread and link, as an unmigrated source's reply does.
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "reply", position: e.position, agent: "aide", body: text(e) }));
+    await s.send({ id: "t1", text: "first thread", owner: true, thread: "100.1", url: "https://example.slack.com/archives/C1/p1001", account: "acct" });
+    await s.send({ id: "t2", text: "second thread", owner: true, thread: "200.2", account: "acct" });
+    await s.send({ id: "d1", text: "in the DM", owner: true, account: "acct" });
+    await s.send({ id: "t3", text: "again in the first", owner: true, thread: "100.1", account: "acct" });
+    for (let i = 0; i < 3 && BigInt((await s.subRow(sub)).position) < (await s.head()); i++) await drained(s, sub);
+    // One chat per conversation, and no fourth: the DM's own (the agent's `chat_task`) and one for each thread, naming its
+    // channel, its thread root and a link back to the thread.
+    const chats = await s.w.q("select id, conversation, conversation_channel, conversation_thread, conversation_url from core.tasks where chat_agent = $1 order by conversation nulls first", [agent]);
+    expect(chats).toMatchObject([
+      { id: chat, conversation: null },
+      { conversation: `${CONN}|acct|C1|100.1`, conversation_channel: "C1", conversation_thread: "100.1", conversation_url: expect.stringContaining("/archives/C1/p1001") },
+      { conversation: `${CONN}|acct|C1|200.2`, conversation_channel: "C1", conversation_thread: "200.2" },
+    ]);
+    expect(chats).toHaveLength(3);
+    // The second message in the first thread landed on that thread's own chat.
+    expect(await Promise.all(chats.map((c) => comments(s, TaskId.parse(c.id))))).toEqual([["in the DM"], ["first thread", "again in the first"], ["second thread"]]);
+  }));
+
+test("an owner's stop ends the live run on that agent's chat only, once, and its receipt reaches only its own module", () =>
+  run({ plain: true }, async (s) => {
+    const agent = await s.w.agent("aide");
+    const gate = holdRuns(s, agent);
+    const chat = await s.w.task(agent, { title: "Chat with aide" });
+    await channelChat(s.w.q, agent, chat);
+    await until("the chat's run is live", async () => (await s.w.attempts(chat)).length === 1);
+    // Another module reading everything the watcher module emits, and the watcher reading its own receipts.
+    const [otherSub] = await s.subscribe("other", [{ handler: "notes", filter: { connection: "watcher", resource: "*" } }]);
+    const [sub, receiptsSub] = await s.subscribe("watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }, { handler: "receipts", filter: { connection: "watcher", resource: "*" } }]);
+    const seen: Record<string, string[]> = { notes: [], receipts: [] };
+    s.ref.handle = async (events, handler) => {
+      if (handler !== "on_chat") return (seen[handler ?? ""]?.push(...events.map((e) => e.kind)), []);
+      return events.map((e) => ({ kind: "stop", position: e.position, agent: text(e) }));
+    };
+    // Not the owner's word, and an agent with no chat: both refused, and the run goes on.
+    await s.send({ id: "t1", text: "aide" });
+    await s.send({ id: "t2", text: "nobody", owner: true });
+    await drained(s, sub!);
+    expect((await s.w.attempts(chat))[0]).toMatchObject({ state: "running" });
+    await s.send({ id: "t3", text: "aide", owner: true });
+    await drained(s, sub!);
+    expect((await s.w.attempts(chat))[0]).toMatchObject({ state: "superseded", why: "stopped by the owner" });
+    gate.resolve();
+    // With no live run left, a second stop is idle; a replay of the one that stopped stops nothing and adds no receipt.
+    await s.send({ id: "t4", text: "aide", owner: true });
+    await drained(s, sub!);
+    expect(await s.w.core.subscriptions.replay(s.w.ws, sub!, await s.position("t3"), s.w.owner)).toBeUndefined();
+    await drained(s, sub!, otherSub!, receiptsSub!);
+    const stops = await outcomes(s, "stop.outcome");
+    expect(stops.map((o) => [o.source, o.outcome])).toEqual([["watcher", "refused"], ["watcher", "refused"], ["watcher", "stopped"], ["watcher", "idle"]]);
+    expect([stops[0]?.why, stops[1]?.why]).toEqual([expect.stringContaining("does not carry the owner's authority"), expect.stringContaining("agent nobody has no chat")]);
+    expect(seen).toEqual({ notes: [], receipts: ["stop.outcome", "stop.outcome", "stop.outcome", "stop.outcome"] });
+  }));
+
+// `/stop` stops the agent's chat run; anything else is a reply to the agent's chat.
+const stopOrReply = (s: S) => (s.ref.handle = async (events) => events.map((e) => (text(e) === "/stop" ? { kind: "stop", position: e.position, agent: "aide" } : { kind: "reply", position: e.position, agent: "aide", body: text(e) })));
+
+test("a stop batched after the owner's message stops the run that message starts; a reassigned chat is not the agent's", () =>
+  run({ plain: true }, async (s) => {
+    const agent = await s.w.agent("aide");
+    const gate = holdRuns(s, agent);
+    const sub = await watcherSub(s);
+    stopOrReply(s);
+    // Both in one batch: the message's run starts before the stop is applied, so the stop ends it.
+    await s.send({ id: "b1", text: "start something", owner: true }, { id: "b2", text: "/stop", owner: true });
+    await drained(s, sub);
+    expect(s.handled.some((b) => ids(b).join(",") === "b1,b2")).toBe(true);
+    const chat = TaskId.parse((await s.w.q("select chat_task from core.agents where id = $1", [agent]))[0]?.chat_task);
+    expect((await outcomes(s, "stop.outcome")).map((o) => o.outcome)).toEqual(["stopped"]);
+    // Stopped before it ran: no run is live, and none runs after.
+    await s.w.core.pass();
+    expect(await s.w.pending(agent, chat)).toMatchObject({ live_run: null });
+    expect((await s.w.attempts(chat)).filter((a) => a.state === "running")).toEqual([]);
+    gate.resolve();
+    // The task moved to another agent (a chat no longer can; this is a pointer left from before): it stops nothing of the new assignee's.
+    const other = await s.w.agent("other-aide");
+    await s.w.q("update core.tasks set assignee_agent_id = $2, chat_agent = null where id = $1", [chat, other]);
+    await s.send({ id: "b3", text: "/stop", owner: true });
+    await drained(s, sub);
+    expect((await outcomes(s, "stop.outcome")).map((o) => o.why ?? o.outcome)).toEqual(["stopped", expect.stringContaining("has no chat it is assigned")]);
+  }));
+
+test("a stop in a thread with no chat of its own stops nothing, never the DM's chat", () =>
+  run({ plain: true }, async (s) => {
+    const agent = await s.w.agent("aide");
+    // The DM's first turn runs a body that does nothing, installed before its task so the live one replaces it between settled runs.
+    s.w.bodies.set(agent, async () => ({}));
+    const dm = await s.w.task(agent, { title: "Chat with aide" });
+    await s.w.settled(dm);
+    await channelChat(s.w.q, agent, dm);
+    // A live run on the DM's chat: a stop asked in an unrelated thread (no chat of its own) must leave it running.
+    const gate = holdRuns(s, agent);
+    const sub = await watcherSub(s);
+    stopOrReply(s);
+    // A failed check below must still release the run: a held run keeps the world from closing, and the timeout would hide the failure.
+    try {
+      await s.send({ id: "s1", text: "start", owner: true });
+      await drained(s, sub);
+      // The run the reply started is claimed on its own, after the subscription has read the reply.
+      await until("the DM's run is live", async () => (await s.w.attempts(dm)).some((a) => a.state === "running"));
+      await s.send({ id: "s2", text: "/stop", owner: true, thread: "9.9" });
+      await drained(s, sub);
+      // The stop names no run in that thread, so it is idle; the DM's run was never touched.
+      expect((await outcomes(s, "stop.outcome")).map((o) => o.outcome)).toEqual(["idle"]);
+      expect((await s.w.attempts(dm)).some((a) => a.state === "running")).toBe(true);
+    } finally {
+      gate.resolve();
+    }
+  }));
+
+test("a /stop written in a thread without a mention reaches the chat the bot mention opened, and answers as its entry", () =>
+  run({ plain: true }, async (s) => {
+    const agent = await s.w.agent("aide");
+    // The bot mention opened thread 5.1's chat through `slack:bot`: the chat's key carries that entry.
+    const thread = { key: `${CONN}|acct|C1|5.1|slack:bot`, channel: "C1", thread: "5.1", url: "https://example.slack.com/archives/C1/p51" };
+    const chat = await s.w.tx((x) => conversationChat(x, agent, s.w.owner, thread));
+    if (!chat) throw new Error("the thread's chat was not made");
+    const gate = holdRuns(s, agent);
+    await until("the thread chat's run is live", async () => (await s.w.attempts(chat)).length === 1);
+    const sub = await watcherSub(s);
+    stopOrReply(s);
+    // The owner's own /stop in that thread with no mention: Slack's event carries no entry, so its key has no `|slack:bot`.
+    await s.send({ id: "x1", text: "/stop", owner: true, thread: "5.1", account: "acct" });
+    await drained(s, sub);
+    expect((await s.w.attempts(chat))[0]).toMatchObject({ state: "superseded", why: "stopped by the owner" });
+    expect((await outcomes(s, "stop.outcome")).map((o) => o.outcome)).toEqual(["stopped"]);
+    // The answer goes back in the thread, as the entry the chat was opened with (the bot the owner mentioned).
+    expect((await s.w.q("select body from events.log where kind = 'notice.owner' and body->>'kind' = 'reply'"))[0]?.body).toMatchObject({ channel: "C1", thread: "5.1", entry: "slack:bot" });
+    gate.resolve();
   }));
