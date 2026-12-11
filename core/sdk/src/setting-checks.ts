@@ -1,4 +1,5 @@
-// Setting-value and host checks shared by the kernel, the manifest loader and the Board. This file imports nothing: the Board web bundles it.
+// Setting-value and host checks shared by the kernel, the manifest loader and the Board. This file imports nothing at runtime: the Board web bundles it.
+import type { SettingDecl } from "./manifest.ts";
 
 const bound = (n: number) => n.toLocaleString("en-US");
 type NumberBounds = { min?: number | undefined; max?: number | undefined; whole?: boolean | undefined; exclusiveMin?: boolean | undefined };
@@ -21,6 +22,98 @@ export function numberProblem(value: unknown, b: NumberBounds): string | null {
     return b.exclusiveMin ? `a number above ${lo} and at most ${hi}` : `a number from ${lo} to ${hi}`;
   }
   return null;
+}
+
+// ---- A setting's value: the one rule the kernel refuses by and the Board form checks before Save.
+
+/** The declared type, or the one `default` (or a number range) implies; otherwise one line of text. */
+export function typeOf(d: SettingDecl): NonNullable<SettingDecl["type"]> {
+  if (d.type) return d.type;
+  if (Array.isArray(d.default)) return "array";
+  if (typeof d.default === "boolean") return "boolean";
+  if (typeof d.default === "number" || d.min !== undefined || d.max !== undefined || d.whole || d.exclusiveMin) return "number";
+  if (d.default !== null && typeof d.default === "object") return "object";
+  return "string";
+}
+
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const plain = (s: string) => !/[\x00-\x1f\x7f$]/.test(s);
+
+/** Whether `tz` is a named IANA zone (Asia/Dubai, UTC), never a numeric offset: Postgres reads offsets with the opposite sign to Intl. */
+export function ianaZone(tz: string): boolean {
+  if (!/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/.test(tz)) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A structured value: at most 8 levels and 2,000 values, keys of letters, digits, _ . - / or *, plain strings.
+function boundedProblem(v: unknown): string | null {
+  let n = 0;
+  const walk = (x: unknown, depth: number): string | null => {
+    if (++n > 2000 || depth > 8) return "at most 8 levels and 2000 values";
+    if (x === null || typeof x === "boolean" || (typeof x === "number" && Number.isFinite(x))) return null;
+    if (typeof x === "string") return x.length <= 500 && plain(x) ? null : "plain text of at most 500 characters, no control characters or $";
+    if (Array.isArray(x)) {
+      for (const y of x) {
+        const p = walk(y, depth + 1);
+        if (p) return p;
+      }
+      return null;
+    }
+    if (!isMap(x)) return "plain values only";
+    for (const [k, y] of Object.entries(x)) {
+      if (!/^[\w./*-]{1,64}$/.test(k)) return `${k.slice(0, 40)} isn't a key`;
+      const p = walk(y, depth + 1);
+      if (p) return p;
+    }
+    return null;
+  };
+  return walk(v, 0);
+}
+
+/** Why `v` can't be this setting's value, in words that follow "<key>: " (the form: "Needs …"), or null. `null` (reset) always passes. */
+export function settingProblem(d: SettingDecl, v: unknown): string | null {
+  if (v === null) return null;
+  const type = typeOf(d);
+  if (type === "object") return !isMap(v) ? "a map" : boundedProblem(v);
+  const like = d.pattern === undefined ? undefined : new RegExp(d.pattern);
+  const wanted = `a value like ${d.pattern}`;
+  if (d.entry) {
+    if (!Array.isArray(v)) return "a list of entries";
+    const entry = d.entry;
+    const name = (x: unknown) => (isMap(x) ? x[entry] : x);
+    if (v.length > 50 || v.some((x) => typeof name(x) !== "string")) return `at most 50 entries, each a name or a map with its ${entry}`;
+    const p = boundedProblem(v);
+    if (p) return p;
+    return like && v.some((x) => !like.test(String(name(x)))) ? wanted : null;
+  }
+  if (type === "string" && d.max !== undefined) {
+    if (typeof v !== "string") return "text";
+    if (new TextEncoder().encode(v).length > d.max) return `at most ${bound(d.max)} bytes`;
+    return /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v) ? "text without control characters" : null;
+  }
+  if (type === "array" ? !Array.isArray(v) : Array.isArray(v)) return type === "array" ? "a list" : "one value, not a list";
+  const each: unknown[] = Array.isArray(v) ? v : [v];
+  if (each.length > 50 || each.some((x) => !(typeof x === "string" || typeof x === "number" || typeof x === "boolean") || (typeof x === "string" && (x.length > 500 || !plain(x))))) return "plain values only";
+  if (type === "boolean" && typeof v !== "boolean") return "true or false";
+  if (type === "string" && typeof v !== "string") return "text";
+  if (d.values && each.some((x) => !(d.values as unknown[]).includes(x))) return `one of ${d.values.join(", ")}`;
+  if (type === "timezone" && (typeof v !== "string" || !ianaZone(v))) return "an IANA time zone, such as Asia/Dubai";
+  if (type === "url") {
+    const p = urlProblem(v, d.host);
+    if (p) return p;
+  }
+  if (type === "number" || hasBounds(d)) {
+    const p = numberProblem(v, d);
+    if (p) return p;
+  }
+  // A pattern describes text: a list under one holds only text (a `true` is not the name "true").
+  if (like && Array.isArray(v) && v.some((x) => typeof x !== "string")) return `a list of text matching ${d.pattern}`;
+  return like && each.some((x) => !(x === "" && !Array.isArray(v)) && !like.test(String(x))) ? wanted : null;
 }
 
 const SECRET_PARAM = /token|key|secret|sig|password|passwd|auth|code|session|credential/i;

@@ -3,8 +3,8 @@
 // made from; the bar then becomes a receipt ("Saved", with Undo for 30 s). A stale base shows the value that is there now
 // with "Use <theirs>" and "Keep mine"; the draft stays until one is chosen. The rows come from `GET /api/settings`
 // (`SettingRow`), so what a control is follows the setting's declaration.
-import { hasBounds, numberProblem, urlProblem } from "../../sdk/src/setting-checks";
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { hasBounds, numberProblem, settingProblem } from "../../sdk/src/setting-checks";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { repoValue } from "../../sdk/src/repo-name";
 import { useLiveSave } from "./live-save";
 import { settingsApi, type Change, type SettingRow } from "./kernel-settings";
@@ -48,14 +48,14 @@ const multi = (r: SettingRow) => Array.isArray(effective(r)) && Boolean(r.decl?.
 const isChoice = (r: SettingRow) => Boolean(r.decl?.values?.length) && !multi(r);
 const isEntryList = (r: SettingRow) => Boolean(r.decl?.entry) && Array.isArray(effective(r));
 const isBoolean = (r: SettingRow) => r.decl?.type === "boolean" || typeof effective(r) === "boolean";
-/** A map or a list of maps: its module's page edits it, never a row of text. */
+/** A map or a list of maps: edited as JSON, never as a row of text. */
 const isStructured = (r: SettingRow) => {
   const v = effective(r);
-  return !isEntryList(r) && Boolean(v) && typeof v === "object" && (!Array.isArray(v) || v.some((x) => x && typeof x === "object"));
+  return !isEntryList(r) && (r.decl?.type === "object" || (Boolean(v) && typeof v === "object" && (!Array.isArray(v) || v.some((x) => x && typeof x === "object"))));
 };
 const isNumber = (r: SettingRow) => r.decl?.type === "number" || typeof effective(r) === "number" || hasBounds(r.decl);
 
-const holdsValue = (r: SettingRow, o: RowOpts) => isChoice(r) || multi(r) || isEntryList(r) || isBoolean(r) || Boolean(o.control);
+const holdsValue = (r: SettingRow, o: RowOpts) => isChoice(r) || multi(r) || isEntryList(r) || isBoolean(r) || isStructured(r) || Boolean(o.control);
 /** The value a row sends: a held value as it is, text parsed back to the setting's type. */
 const typed = (r: SettingRow, o: RowOpts, draft: unknown): unknown => {
   if (holdsValue(r, o)) return draft;
@@ -128,24 +128,51 @@ function EntryListEditor({ r, agents, value, set, disabled }: { r: SettingRow; a
   );
 }
 
-/** Why the value can't be saved, in words that finish "Needs …", or null. Bounds are checked here, before Save. */
+/** Why the value can't be saved, in words that finish "Needs …", or null. The form's own rules (a required row, an agent and a different name for each entry) come first; the rest is the kernel's (`settingProblem`). */
 function problemOf(r: SettingRow, o: RowOpts, next: unknown): string | null {
   const d = r.decl;
-  // A page's own control keeps the values as text or maps it makes itself: only the declared pattern is checked here.
-  if (isEntryList(r) && !o.control) return entryProblem(r, next);
-  if (holdsValue(r, o) && !o.control) return null;
-  if (o.control) {
-    // The kernel's rule for an entry list (settings/decide.ts): each item is a name, or a map with its entry field, and matches the pattern.
-    const name = (x: unknown) => (d?.entry && x && typeof x === "object" && !Array.isArray(x) ? (x as Entry)[d.entry] : x);
-    const bad = [next].flat().some((x) => (d?.entry && typeof name(x) !== "string") || (d?.pattern !== undefined && typeof name(x) === "string" && !new RegExp(d.pattern).test(name(x) as string)));
-    return bad ? (d?.pattern ? `a value like ${d.pattern}` : "a value for each entry") : null;
-  }
-  if (d?.type === "url") return next === null ? (d.required || o.required ? "a value" : null) : urlProblem(next, d.host);
-  if (isNumber(r)) return numberProblem(next, hasBounds(d) ? { min: d?.min, max: d?.max, whole: d?.whole, exclusiveMin: d?.exclusiveMin } : { min: 0 });
-  const bad = [next].flat().find((x) => d?.pattern && typeof x === "string" && x !== "" && !new RegExp(d.pattern).test(x));
-  if (bad !== undefined) return `a value like ${d?.pattern}`;
-  if ((d?.required || o.required) && (next === "" || next === undefined)) return "a value";
-  return null;
+  if (!d) return null;
+  if (isEntryList(r) && !o.control) return entryProblem(r, next) ?? settingProblem(d, next);
+  if (o.control) return settingProblem(d, d.repo ? repoValue(next) : next);
+  if (isStructured(r)) return settingProblem(d, next);
+  if (holdsValue(r, o)) return null;
+  if ((d.required || o.required) && (next === "" || next === undefined || next === null)) return "a value";
+  // A number with no declared bounds is never negative.
+  if (isNumber(r)) return numberProblem(next, hasBounds(d) ? d : { min: 0 });
+  return settingProblem(d, next);
+}
+
+const jsonText = (v: unknown) => JSON.stringify(v ?? null, null, 2);
+
+/** A map or a list of maps, edited as text; the text is kept only while it parses. */
+function Json({ label, value, set }: { label: string; value: unknown; set: (v: unknown) => void }) {
+  const [draft, setDraft] = useState(() => jsonText(value));
+  const [bad, setBad] = useState(false);
+  // Discard, Undo or a refresh replaces the value: the text follows unless it already says the same.
+  useEffect(() => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(draft);
+    } catch {
+      parsed = Symbol();
+    }
+    if (!same(parsed, value)) (setDraft(jsonText(value)), setBad(false));
+  }, [value]);
+  return (
+    <>
+      <textarea className="ui-input mset-json" aria-label={label} aria-invalid={bad} rows={Math.min(14, draft.split("\n").length + 1)} spellCheck={false} value={draft}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          try {
+            set(JSON.parse(e.target.value));
+            setBad(false);
+          } catch {
+            setBad(true);
+          }
+        }} />
+      {bad && <span className="mset-bad" role="alert">That isn't valid yet; the last valid text is what Save sends.</span>}
+    </>
+  );
 }
 
 function Control({ r, o, value, set, disabled, invalid, agents }: { r: SettingRow; o: RowOpts; value: unknown; set: (v: unknown) => void; disabled: boolean; invalid: boolean; agents: string[] }) {
@@ -162,7 +189,7 @@ function Control({ r, o, value, set, disabled, invalid, agents }: { r: SettingRo
   }
   if (isBoolean(r)) return <Switch on={value === true} onChange={set} label={name} disabled={disabled} />;
   if (isEntryList(r)) return <EntryListEditor r={r} agents={agents} value={value} set={set} disabled={disabled} />;
-  if (isStructured(r)) return <span className="st-readonly" title="A map: its module's page edits it, or ask Aiden.">{valueText(effective(r))}</span>;
+  if (isStructured(r)) return <Json label={name} value={value ?? (Array.isArray(effective(r)) ? [] : {})} set={set} />;
   const numeric = isNumber(r);
   return (
     <span className="st-numfield">
@@ -219,7 +246,7 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
   };
   // Only a row the owner touched is a change, and only while it differs from what the row holds now.
   const edits = [...shown, ...shownAdvanced]
-    .filter((r) => r.key in draft && optsOf(r).readonly === undefined && (!isStructured(r) || optsOf(r).control))
+    .filter((r) => r.key in draft && optsOf(r).readonly === undefined)
     .map((r) => ({ r, next: typed(r, optsOf(r), draft[r.key]) }))
     .filter(({ r, next }) => !same(next, effective(r)));
   const problems = new Map(edits.flatMap(({ r, next }) => { const p = problemOf(r, optsOf(r), next); return p ? [[r.key, p] as const] : []; }));
@@ -269,7 +296,7 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
         </div>
       );
     return (
-      <div key={r.key} className={`st-set-wrap${edited ? " edited" : ""}${isEntryList(r) || o.wide ? " st-set-list" : ""}`} title={r.decl?.doc}>
+      <div key={r.key} className={`st-set-wrap${edited ? " edited" : ""}${isEntryList(r) || isStructured(r) || o.wide ? " st-set-list" : ""}`} title={r.decl?.doc}>
         <FieldRow
           title={rowTitle(r)}
           help={
