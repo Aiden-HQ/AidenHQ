@@ -96,7 +96,7 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
       case "none":
         return { ws: gate.ws };
       case "session": {
-        const s = await gate.identity.session(req.headers.get("cookie") ?? "");
+        const s = await gate.identity.session(req.headers.get("cookie") ?? "", true);
         // A credential of another workspace in the same store is no credential here (this listener serves `gate.ws` only).
         if (!s || s.workspace !== gate.ws) return json(401, { code: "signed_out", why: "sign in" });
         if (s.role !== "owner") return json(403, { code: "not_owner", why: "only the owner uses the board" });
@@ -161,7 +161,9 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
     const res = await serve(req, fresh);
     if (!fresh.length) return res;
     const out = new Response(res.body, res);
-    for (const c of fresh) out.headers.append("set-cookie", c);
+    // A route that replaces the session itself (a password change) already set that cookie: its answer stands.
+    const set = new Set(out.headers.getSetCookie().map((c) => c.split("=")[0]));
+    for (const c of fresh) if (!set.has(c.split("=")[0])) out.headers.append("set-cookie", c);
     return out;
   };
 }

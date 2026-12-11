@@ -721,6 +721,17 @@ test("a session used after updateAge is extended a year and its cookie re-sent w
   expect((await b.at("/api/session", { headers: { cookie: cookieOf(used) } })).status).toBe(200);
 });
 
+test("a password change due for renewal answers with the new session's cookie only", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  await b.w.core.store.pool.query(`update auth.session set "updatedAt" = now() - interval '2 days'`);
+  const changed = await b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });
+  expect(changed.status).toBe(200);
+  const tokens = changed.headers.getSetCookie().filter((c) => c.startsWith("better-auth.session_token=") && !/Max-Age=0/.test(c));
+  expect(tokens).toHaveLength(1);
+  expect((await b.at("/api/session", { headers: { cookie: cookieOf(changed) } })).status).toBe(200);
+});
+
 test("sessions mark this browser, the session names its build, and a new password ends other sessions", async () => {
   const b = await setup();
   const first = await b.signIn();

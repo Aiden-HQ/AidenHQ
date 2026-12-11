@@ -424,10 +424,11 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       passwordGate(b.email, b.password, bad(), (key) => signInOnce(key, b, admit)),
 
 
-    // `fresh`: the cookie pairs Better Auth set when this read extended the session (at most once per `updateAge`); the HTTP gate sends
-    // them on, so the browser's cookie and the row expire together. A remembered read never carries it. `renew: false` for a read
-    // that cannot answer with a cookie (an open stream's liveness check): it never extends the row.
-    async session(cookie: string, renew = true): Promise<(BoardSession & { fresh?: string }) | undefined> {
+    // `renew`: the read may extend the session (at most once per `updateAge`), and `fresh` is then the cookie pairs Better Auth set,
+    // which the caller must send on so the browser's cookie and the row expire together. Only the board's HTTP gate renews: any
+    // other read (an open stream's liveness check, an app handoff, an OAuth authorize) could not deliver the cookie. A remembered
+    // read never carries `fresh`.
+    async session(cookie: string, renew = false): Promise<(BoardSession & { fresh?: string }) | undefined> {
       const hit = known.get(cookie);
       if (hit && hit.until > Date.now()) return hit.session;
       known.delete(cookie);
