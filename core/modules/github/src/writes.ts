@@ -233,7 +233,7 @@ export const writes: Record<string, Write> = {
       ...ref,
       event: z.enum(["comment"]),
       body: z.string().min(1).max(60_000).describe("Review text"),
-      comments: z.array(z.object({ path: z.string().min(1).max(500), line: z.number().int().min(1), end_line: z.number().int().min(1).optional(), body: z.string().min(1).max(8000) })).max(50).optional().describe("Line comments on the new side of the diff; end_line makes a range"),
+      comments: z.array(z.object({ path: z.string().min(1).max(500), line: z.number().int().min(1), end_line: z.number().int().min(1).optional(), body: z.string().min(1).max(9000) })).max(50).optional().describe("Line comments on the new side of the diff; end_line makes a range"),
       commit_id: z.string().regex(/^[0-9a-f]{40}$/).optional().describe("The head commit you reviewed (head_sha from github_issue_read): refused when the pull request moved since; left out, the current head"),
     }),
     async (a) => {

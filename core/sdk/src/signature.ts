@@ -76,15 +76,16 @@ export function expandField(args: unknown, field: string): string[] {
 /** Every concrete path a tool's `signs` names in `args`. */
 export const signedFieldsIn = (args: unknown, signs: string): string[] => signedPaths(signs).flatMap((p) => expandField(args, p));
 
+// A copy of `node` with the path's last key set to `value`; every object or list on the path is copied, nothing else is.
+function setIn(node: unknown, keys: string[], value: string): Record<string, unknown> | unknown[] {
+  const [key = "", ...rest] = keys;
+  const set = rest.length ? setIn(holds(node, key) ? Object.getOwnPropertyDescriptor(node, key)?.value : undefined, rest, value) : value;
+  if (Array.isArray(node)) return node.map((v, i) => (i === Number(key) ? set : v));
+  return { ...(isMap(node) ? node : {}), [key]: set };
+}
+
 /** A copy of `args` with the concrete path set to `value`; every object or list on the path is copied, nothing else is. */
-export function withField<T extends Record<string, unknown> | unknown[]>(args: T, field: string, value: string): T {
-  const [key = "", ...rest] = field.split(".");
-  const inner = Object.getOwnPropertyDescriptor(args, key)?.value;
-  const set = rest.length ? withField(holds(inner, rest[0] ?? "") ? (Array.isArray(inner) ? [...inner] : { ...inner }) : {}, rest.join("."), value) : value;
-  if (Array.isArray(args)) {
-    const copy = [...args];
-    copy[Number(key)] = set;
-    return copy as T;
-  }
-  return { ...args, [key]: set };
+export function withField(args: Record<string, unknown>, field: string, value: string): Record<string, unknown> {
+  const out = setIn(args, field.split("."), value);
+  return isMap(out) ? out : args;
 }

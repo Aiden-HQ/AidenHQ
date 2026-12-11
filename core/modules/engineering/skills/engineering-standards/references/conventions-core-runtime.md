@@ -21,7 +21,7 @@ cite them) for any change under `core/` that touches them; the other areas are `
 - **[R:core.destructive-only-review]** Only a destructive tool goes to review; reversible writes run with no review and no
   decision. An escalation opens a decision bound to the write's digest with a deadline, and only the owner (a session or a
   paired device) decides it. Enforced by: `core/test/flows/writes.test.ts`.
-- **[R:core.signed-writes]** A tool that declares `signs` gets the agent's signature appended in code to that field before
+- **[R:core.signed-writes]** A tool that declares `signs` gets the agent's signature appended in code to that field (every field it lists: a `[]` path such as `comments[].body` signs each list item) before
   the digest is taken, so review, the owner's decision and the vendor see the same text; empty text is refused. Enforced by: `core/test/flows/writes.test.ts`.
 - **[R:core.delivery-unknown]** A write is an intent row under its effect key, then one claim to `sending`, then the vendor
   call. A process that dies after the claim leaves the write `unknown` unless the executor's `status` proves the outcome;
