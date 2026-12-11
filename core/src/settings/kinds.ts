@@ -1,3 +1,4 @@
+import { teammateNameProblem } from "../../sdk/src/setting-checks.ts";
 import { cronProblem, nextSlot, validZone } from "../schedule/index.ts";
 import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
@@ -152,7 +153,10 @@ const agentText = (field: AgentTextField) =>
     })
     .transform((v) => v.trim());
 const AGENT_SCHEMA = {
-  name: z.string().trim().min(1).max(80),
+  name: z.string().trim().superRefine((v, c) => {
+    const why = teammateNameProblem(v, "", {});
+    if (why) c.addIssue({ code: "custom", message: why });
+  }),
   models: AgentModels,
   enabled: z.boolean(),
   handbook: z.string().max(120_000),
@@ -175,6 +179,16 @@ const agent: SubjectKind = {
     if (s.kind !== "agent") return undefined;
     const row = await one(tx, `select ${AGENT_COLUMN[s.field]} as v from core.agents where workspace_id = $1 and id = $2`, [ws, s.agent]);
     return row ? { value: row.v } : undefined;
+  },
+  // A name another agent holds (as its name or key) is refused, under the save's locks; a save that leaves the name alone is not re-checked.
+  async check(tx, ws, s, after) {
+    if (s.kind !== "agent" || s.field !== "name") return undefined;
+    const { rows } = await tx.query("select id, key, name from core.agents where workspace_id = $1", [ws]);
+    const all = rows.map((r) => z.object({ id: z.string(), key: z.string(), name: z.string() }).parse(r));
+    const me = all.find((a) => a.id === s.agent);
+    if (!me || me.name === after) return undefined;
+    const why = teammateNameProblem(after, me.key, Object.fromEntries(all.map((a) => [a.key, { name: a.name }])));
+    return why ? refuse("invalid", why) : undefined;
   },
   async write(tx, ws, s, v) {
     if (s.kind !== "agent") return;

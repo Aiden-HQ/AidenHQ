@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { numberProblem, SettingDecl } from "../../sdk/src/manifest.ts";
+import { urlProblem } from "../../sdk/src/setting-checks.ts";
 import { repoValue } from "../../sdk/src/repo-name.ts";
 import { AgentId, DECISIONS_HEAD, DECISIONS_HEADING, isMap, ownerDecisions, MarketplacePin, PIN_URL, type Refusal, refuse, validZone } from "../kinds/index.ts";
 
 // The pure half of settings: value rules, subjects, the authority table, the autonomy gate and undo planning. Setting
 // declarations are the SDK's `SettingDecl`, so a third-party manifest validates with no core import.
 
-export { numberProblem, SettingDecl };
+export { numberProblem, SettingDecl, urlProblem };
 const Scalar = z.union([z.string(), z.number(), z.boolean()]);
 
 export const SETTING_KEY = /^[a-z][a-z0-9_]{0,60}$/;
@@ -16,37 +17,6 @@ const NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 // ---- Values.
 
 const bound = (n: number) => n.toLocaleString("en-US");
-
-const SECRET_PARAM = /token|key|secret|sig|password|passwd|auth|code|session|credential/i;
-const hostMatches = (host: string, pattern: string) => {
-  const h = host.toLowerCase();
-  const p = pattern.toLowerCase();
-  return p.startsWith("*.") ? h.endsWith(p.slice(1)) && h.length > p.length - 1 : h === p;
-};
-
-/** Why `value` can't be this URL setting, or null (ported from kernel/sdk/src/url-setting.ts). Empty means not set. */
-export function urlProblem(value: unknown, host?: string): string | null {
-  if (value === "" || value == null) return null;
-  if (typeof value !== "string") return "a URL is text";
-  if (value.length > 500) return "at most 500 characters";
-  if (/[\s\x00-\x1f\x7f$]/.test(value)) return "no spaces, control characters or $";
-  let u: URL;
-  try {
-    u = new URL(value);
-  } catch {
-    return "not a URL (it starts with https://)";
-  }
-  if (u.protocol !== "https:") return "https:// only";
-  if (u.username || u.password) return "no user name or password in the URL: sign in with Connect instead";
-  if (u.hash) return "no #fragment";
-  if (u.hostname.endsWith(".")) return "a host name without a trailing dot";
-  const name = u.hostname.toLowerCase();
-  if (!name.includes(".") || /^\[|^[\d.]+$/.test(name) || /(^|\.)(localhost|local|internal|home|lan)$/i.test(name)) return "a public host name (not an IP address or a local name)";
-  if (host && !hostMatches(name, host)) return `the host must be ${host.startsWith("*.") ? `a ${host.slice(2)} address (${host})` : host}`;
-  const secret = [...u.searchParams.keys()].find((k) => SECRET_PARAM.test(k));
-  if (secret) return `no credentials in the URL (the "${secret}" parameter): connections sign in with Connect, and secrets live in the vault`;
-  return null;
-}
 
 /** The declared type, or the one `default` (or a number range) implies; otherwise one line of text. */
 

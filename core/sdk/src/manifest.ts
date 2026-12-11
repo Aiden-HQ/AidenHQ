@@ -1,5 +1,8 @@
 import { z } from "zod";
 import { ToolName } from "./protocol.ts";
+import { numberProblem } from "./setting-checks.ts";
+
+export { hasBounds, numberProblem } from "./setting-checks.ts";
 
 // The module manifest (`core/modules/<m>/manifest.yaml`). One schema validates official, local and third-party modules;
 // `parseManifest` adds the tier powers after the schema parse. This package imports nothing from core/src.
@@ -435,27 +438,6 @@ export const SettingDecl = z.strictObject({
   when: z.record(z.string(), SettingScalar).optional(),
 });
 export type SettingDecl = z.infer<typeof SettingDecl>;
-
-const bound = (n: number) => n.toLocaleString("en-US");
-type NumberBounds = Pick<SettingDecl, "min" | "max" | "whole" | "exclusiveMin">;
-
-/** Why `value` can't be this setting's number, or null when it can (ported unchanged from kernel/sdk/src/number-setting.ts): one check for the loader, the kernel and the Board. */
-export function numberProblem(value: unknown, b: NumberBounds): string | null {
-  if (typeof value !== "number" || !Number.isFinite(value)) return "a number";
-  if (b.whole && !Number.isInteger(value)) return "a whole number";
-  const { min, max } = b;
-  const lo = min === undefined ? undefined : bound(min);
-  const hi = max === undefined ? undefined : bound(max);
-  if (min !== undefined && (b.exclusiveMin ? value <= min : value < min)) {
-    if (hi === undefined) return b.exclusiveMin ? `a number above ${lo}` : `a number ${lo} or more`;
-    return b.exclusiveMin ? `a number above ${lo} and at most ${hi}` : `a number from ${lo} to ${hi}`;
-  }
-  if (max !== undefined && value > max) {
-    if (lo === undefined) return `a number at most ${hi}`;
-    return b.exclusiveMin ? `a number above ${lo} and at most ${hi}` : `a number from ${lo} to ${hi}`;
-  }
-  return null;
-}
 
 // First path segments the kernel's own listener serves (the Board's API, its sign-in and OAuth, the owner MCP, the
 // first run, 3a's `/c/`): a sign-in's callback outside them can never shadow one of their routes.

@@ -810,3 +810,24 @@ test("a published input schema lists every union variant's properties", async ()
   const subject = (rows.find((r) => r.tool === "change_settings")?.input_schema as { properties: { changes: { items: { properties: { subject: { oneOf: { properties: Record<string, unknown> }[] } } } } } }).properties.changes.items.properties.subject;
   expect(subject.oneOf.map((v) => Object.keys(v.properties).join(","))).toContain("kind,field,schedule");
 });
+
+test("change_settings refuses a teammate name another agent holds, or a key, or a bad shape; a save that keeps the name is not re-checked", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  const intake = await x.agent("intake");
+  await x.q("update core.agents set name = 'Intake Desk' where id = $1", [intake]);
+  await x.q("update core.agents set name = 'intake-desk' where id = $1", [agent]);
+  const rename = async (to: string) => {
+    const r = await call(x, agent, "change_settings", { changes: [{ subject: { kind: "agent", agent: "aiden", field: "name" }, value: to, base: 0 }] });
+    await x.settled(r.task);
+    return r.results[0];
+  };
+  // "Intake Desk" is another agent's name; its handle is "intakedesk", and "INTAKE" is the key.
+  expect(await rename("intakedesk")).not.toMatchObject({ kind: "ok" });
+  expect(await rename("INTAKE")).not.toMatchObject({ kind: "ok" });
+  expect(await rename("a".repeat(25))).not.toMatchObject({ kind: "ok" });
+  expect(await rename("one two three four five")).not.toMatchObject({ kind: "ok" });
+  expect(await x.q("select name from core.agents where id = $1", [agent])).toEqual([{ name: "intake-desk" }]);
+  expect(JSON.stringify(await rename("Intake Desk"))).toContain("already an agent");
+  expect(await rename("Chief")).toMatchObject({ kind: "ok" });
+});
