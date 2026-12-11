@@ -158,8 +158,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   app_front: {
     title: "Front door address",
-    doc: "app_login header-jwt: where the front door reaches the apps gate, as <tailnet IPv4>:<port> (such as 100.64.0.1:8445). The server listens there, on its tailnet address only, in every exposure mode; the front door sends each shared host's name and its signed identity header (app_identity). Unset: no front door listener.",
-    pattern: "^100\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}:\\d{4,5}$",
+    doc: "app_login header-jwt: where the front door reaches the apps gate, as <private IPv4>:<port>: a tailnet address (such as 100.64.0.1:8445) or a private network's (10.x, 172.16-31.x, 192.168.x). The server listens there, on that private address only, in every exposure mode; the front door sends each shared host's name and its signed identity header (app_identity). Unset: no front door listener.",
+    pattern: "^\\d{1,3}(\\.\\d{1,3}){3}:\\d{4,5}$",
     writers: ["owner"],
     apply: "host",
   },

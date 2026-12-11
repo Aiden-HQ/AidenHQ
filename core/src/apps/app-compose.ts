@@ -16,7 +16,7 @@ const EnvMap = z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/).refine
 const Volume = z.strictObject({ name: AppVolume.shape.name, target: AppVolume.shape.target, read_only: z.literal(true).optional() });
 // One service's container settings, as kept with the generation.
 const Settings = {
-  // The platform's own AIDENHQ_* values are never the file's (AIDENHQ_ANONYMOUS would open the app to unsigned callers).
+  // The platform's own AIDENHQ_* values are never the file's (an AIDENHQ_APP of its own would claim another app's identity tokens).
   env: EnvMap,
   read_only: z.literal(true).optional(),
   tmpfs: z.array(z.string().regex(/^\/[A-Za-z0-9._/-]{0,200}(:[a-z0-9=,]{1,100})?$/)).max(8).optional(),
