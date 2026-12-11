@@ -6,7 +6,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildDev, createApi, isDev, releaseChoice, runningOf, skippedStop, fileStore, forward, Refused, resume, runUpgrade, updateRequest, updateWorker, type CoreManifest, type DevDeps, type Exec, type UpdaterState, type WorkerDeps } from "../../src/updater/index.ts";
+import { buildDev, createApi, isDev, releaseChoice, restoreCommands, restoreSteps, runningOf, skippedStop, fileStore, forward, Refused, resume, runUpgrade, updateRequest, updateWorker, type CoreManifest, type DevDeps, type Exec, type UpdaterState, type WorkerDeps } from "../../src/updater/index.ts";
 import { fakeHost, h, manifest, PREVIOUS, source, state } from "./world.ts";
 
 const roots: string[] = [];
@@ -195,6 +195,30 @@ test("a build refuses what it cannot run: off main, the classic image store, mod
   await expect(world(ON_PREVIOUS, { classic: true }).run(["--build", DEV_A])).rejects.toThrow("dev builds need Docker's containerd image store");
   await expect(world(ON_PREVIOUS, { foreign: { voice: { services: { whisper: { image: "voice-whisper" } } } } }).run(["--build", DEV_A])).rejects.toThrow("module images it neither builds nor pins: voice-whisper");
   expect(() => updateRequest(["--build", "abc"])).toThrow(Refused);
+});
+
+// Disaster recovery (docs/operations/restore.md): a dev build was never published, so a clean server cannot install it. A dump's
+// record carries its manifest, base release and commit included: the base release is installed, the commit built again on it,
+// and the server then runs exactly the release `restore` requires.
+test("a backup taken on a dev build restores via its base release and a rebuild of its commit; an unknown commit fails loudly", async () => {
+  const old = world(ON_PREVIOUS);
+  await output(() => old.run(["--build", DEV_A]));
+  const dumped = runningOf((await old.store.read()) as UpdaterState) as CoreManifest;
+  expect(restoreSteps(dumped)).toEqual({ install: PREVIOUS.release, build: DEV_A });
+  expect(restoreCommands(dumped, "/root/backup")).toEqual([`aidenhq-updater install --release ${PREVIOUS.release}`, `aidenhq-updater update --build ${DEV_A}`, "aidenhq-updater restore /root/backup"]);
+  // A release's dump needs only that release.
+  expect(restoreCommands(PREVIOUS, "/root/backup")).toEqual([`aidenhq-updater install --release ${PREVIOUS.release}`, "aidenhq-updater restore /root/backup"]);
+
+  // The clean server, after `install --release <base>`: the rebuild leaves it running the dump's own release and commit.
+  const fresh = world(ON_PREVIOUS);
+  expect((await output(() => fresh.run(["--build", restoreSteps(dumped).build as string]))).code).toBe(0);
+  expect(runningOf((await fresh.store.read()) as UpdaterState)).toMatchObject({ release: dumped.release, kernel: dumped.kernel, base: dumped.base });
+
+  // A commit main does not hold is refused by the rebuild, and a record that cannot name its base or commit is refused at once.
+  const unknown = { ...dumped, release: `dev-${h("f", 12)}`, kernel: h("f", 40) };
+  await expect(world(ON_PREVIOUS).run(["--build", restoreSteps(unknown).build as string])).rejects.toThrow("is not on Aiden-HQ/AidenHQ main");
+  expect(() => restoreSteps({ ...dumped, base: undefined })).toThrow("names no base release or another commit");
+  expect(() => restoreSteps({ ...dumped, kernel: DEV_B })).toThrow("names no base release or another commit");
 });
 
 test("a self-update during the run: the service carries it on and the worker reports its end", async () => {

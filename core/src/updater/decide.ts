@@ -128,6 +128,20 @@ export const settled = (s: UpdaterState): boolean => (s.phase === "good" ? s.set
 export const runningOf = (s: UpdaterState): CoreManifest | null =>
   s.phase === "good" || s.phase === "failed_forward" || s.phase === "reopening" ? s.to : s.from;
 
+/** What a server runs before `restore` takes a dump of `from` (docs/operations/restore.md): that release, installed. A dev build was
+ *  never published, so it is its base release, installed, then its exact commit built again on top (`update --build`). */
+export function restoreSteps(from: CoreManifest): { install: string; build: string | null } {
+  if (!isDev(from.release)) return { install: from.release, build: null };
+  if (!from.base || from.release !== `dev-${from.kernel.slice(0, 12)}`) throw new Error(`the dump is ${from.release}'s database, but its record names no base release or another commit: it cannot be rebuilt here`);
+  return { install: from.base, build: from.kernel };
+}
+
+/** The owner's commands for `restoreSteps`, in order, ending with the restore. */
+export const restoreCommands = (from: CoreManifest, folder: string): string[] => {
+  const s = restoreSteps(from);
+  return [`aidenhq-updater install --release ${s.install}`, ...(s.build ? [`aidenhq-updater update --build ${s.build}`] : []), `aidenhq-updater restore ${folder}`];
+};
+
 /** How many nights a release refused only at the image pull is tried again before it waits for Update now. */
 export const NIGHT_RETRIES = 3;
 /** A retry waits this long after the failure it follows: past the same night's 05:00 close, so it lands in a later night. */
