@@ -33,6 +33,7 @@ import {
   SignInOptions,
   Ok,
 } from "./contract.ts";
+import { cleared, setCookies } from "./cookies.ts";
 import { refused, sameOrigin } from "./http.ts";
 import { NoInput, route, type AnyRoute, type RawRoute } from "./route.ts";
 
@@ -55,7 +56,6 @@ export type AuthDeps = {
   oidcExecute?: Parameters<typeof createOidc>[0]["execute"];
 };
 
-const SESSION_S = 30 * 86_400;
 const OIDC_ONLY = { ...refuse("oidc_only", "this install signs in with its OIDC provider only"), status: 403 };
 // The routes `login: oidc` closes: every way in that needs a password, an authenticator or the first-run token
 // (first run, TOTP enrolment included, is phase 7's `/v1/firstrun/*`).
@@ -64,12 +64,6 @@ const PASSWORD_DOORS = new Set(["POST /api/sign-in", "POST /api/sign-in/enroll",
 const OIDC_CALLBACK = "/auth/oidc/callback";
 const Str = z.string().min(1);
 
-// Cookie-header pairs from Better Auth as the browser keeps them. A `__Host-` one carries `Secure` itself (a browser drops it
-// without); the gate adds `Secure` to any other over https.
-const attrs = (name: string, maxAge: number) => `Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${name.startsWith("__Host-") ? "; Secure" : ""}`;
-export const setCookies = (pairs: string, maxAge = SESSION_S) => pairs.split("; ").filter((p) => p.includes("=")).map((p) => `${p}; ${attrs(p, maxAge)}`);
-const cleared = (cookie: string) =>
-  cookie.split(";").map((c) => c.trim().split("=")[0] ?? "").filter((n) => /^(__Host-)?better-auth\./.test(n)).map((n) => `${n}=; ${attrs(n, 0)}`);
 // Only a path on this origin; anything else returns home.
 const safeNext = (n: string | null | undefined) => (n && /^\/(?![/\\])[\w\-./?=&%#:~+]*$/.test(n) ? n : "/");
 const redirect = (to: string, cookies: string[] = []) => {

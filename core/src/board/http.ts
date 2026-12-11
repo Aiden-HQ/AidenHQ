@@ -1,6 +1,7 @@
 import { labelRoute } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { Refusal, UserId, WorkspaceId } from "../kinds/index.ts";
+import { setCookies } from "./cookies.ts";
 import { InputError, isRaw, isRefusal, refusalBody, statusOf, type AnyRoute, type Ctx } from "./route.ts";
 
 // The legacy board's headers; `frame-src 'self'` keeps module page frames on this origin.
@@ -90,16 +91,18 @@ async function inputOf(req: Request): Promise<{ ok: true; value: unknown } | { o
 /** The one gate: each route's own credential check, the CSRF check on cookie mutations, Zod in and out, refusals as statuses. */
 export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Promise<Response> {
   // Each credential is read only on the routes that take it: a cookie never opens a bearer route, nor a bearer a cookie one.
-  const who = async (req: Request, hit: Hit, origin: string): Promise<Who | Response> => {
+  const who = async (req: Request, hit: Hit, origin: string, fresh: string[]): Promise<Who | Response> => {
     switch (hit.route.auth) {
       case "none":
         return { ws: gate.ws };
       case "session": {
-        const s = await gate.identity.session(req.headers.get("cookie") ?? "");
+        const s = await gate.identity.session(req.headers.get("cookie") ?? "", true);
         // A credential of another workspace in the same store is no credential here (this listener serves `gate.ws` only).
         if (!s || s.workspace !== gate.ws) return json(401, { code: "signed_out", why: "sign in" });
         if (s.role !== "owner") return json(403, { code: "not_owner", why: "only the owner uses the board" });
         if (req.method !== "GET" && !sameOrigin(req, origin)) return json(403, { code: "cross_site", why: "this request didn't come from the board's own page" });
+        // A read that extended the session carries the cookie to re-send, so the browser's expires with the row.
+        if (s.fresh) fresh.push(...setCookies(s.fresh));
         return { ws: s.workspace, user: s.user };
       }
       case "bearer": {
@@ -121,7 +124,7 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
     }
   };
 
-  return async (req) => {
+  const serve = async (req: Request, fresh: string[]): Promise<Response> => {
     const origin = gate.origin();
     const url = new URL(req.url);
     const shut = gate.closed?.(req.method, url.pathname, gate.ws);
@@ -129,7 +132,7 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
     const hit = match(routes, req.method, url.pathname);
     if (!hit) return json(404, { code: "not_found", why: "no such route" });
     labelRoute(req, `${hit.route.method} ${hit.route.path}`);
-    const w = await who(req, hit, origin);
+    const w = await who(req, hit, origin, fresh);
     if (w instanceof Response) return w;
     const via = hit.route.auth === "bearer" ? "mcp" : "board";
     const ctx: Omit<Ctx<undefined>, "input"> = { ...w, via, params: hit.params, req };
@@ -151,5 +154,16 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
       return json(500, { code: "internal", why: "the kernel's answer didn't match its contract" });
     }
     return json(200, parsed.data);
+  };
+
+  return async (req) => {
+    const fresh: string[] = [];
+    const res = await serve(req, fresh);
+    if (!fresh.length) return res;
+    const out = new Response(res.body, res);
+    // A route that replaces the session itself (a password change) already set that cookie: its answer stands.
+    const set = new Set(out.headers.getSetCookie().map((c) => c.split("=")[0]));
+    for (const c of fresh) if (!set.has(c.split("=")[0])) out.headers.append("set-cookie", c);
+    return out;
   };
 }

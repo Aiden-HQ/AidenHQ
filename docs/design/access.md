@@ -90,7 +90,7 @@ The board's `/mcp` (bearer-only, never cookies) lets the owner's own Claude or C
 Accounts use Better Auth inside the kernel, stored in Postgres (ADR 0011; `core/src/identity`).
 
 - **Credentials.** Sign-in is a password and then an authenticator code (or a backup code); a user without a confirmed
-  authenticator never holds a session. Sessions last 30 days, sliding. After 10 failed sign-ins for one email within 15 minutes,
+  authenticator never holds a session. A session ends after 365 days without use; each use extends it (at most once a day) and re-sends the cookie, so an owner who keeps using the board never signs in again. After 10 failed sign-ins for one email within 15 minutes,
   further tries are refused unchecked.
 - **Roles.** `owner` and `member`. A member signs in with a password and an authenticator.
 - **Invites and resets.** An invite is a one-time link (72 hours; a new link for the same email kills older ones). A reset link
