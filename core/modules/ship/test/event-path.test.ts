@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { z } from "@aidenhq/core-sdk";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
@@ -45,6 +46,13 @@ test("a burst of feed events across many PRs costs milliseconds each, and the wo
 
 const due = (h: ShipWorld, position: number) => h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, 30_000, {});
 const emits = (v: unknown) => (Array.isArray(v) ? v : []).filter((e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "emit").length;
+/** The PRs a pass nudged, from its `pr_note` calls. */
+const nudged = (v: unknown) =>
+  (Array.isArray(v) ? v : []).flatMap((e) => {
+    if (typeof e !== "object" || e === null || !("kind" in e) || e.kind !== "call" || !("tool" in e) || e.tool !== "pr_note" || !("args" in e)) return [];
+    const args = z.record(z.string(), z.unknown()).safeParse(e.args);
+    return args.success && typeof args.data["number"] === "number" ? [args.data["number"]] : [];
+  });
 
 test("a pass that rounds a full page asks for the next at once, and the last page asks for none", async () => {
   h = await fresh();
@@ -59,6 +67,33 @@ test("a pass that rounds a full page asks for the next at once, and the last pag
   if (!("ok" in second)) throw new Error(second.why);
   expect(emits(second.value)).toBe(0);
   expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.adoptions where next_at <= now()")).rows[0]?.n).toBe(0);
+});
+
+test("a pass with more quiet work than its call allows returns what it reached, asks for the next and finishes before the deadline", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 } } });
+  // Every quiet PR needs a code-host read; 30 of them at this pace outlast the pass's call.
+  await h.facts({ checks: { state: "red", failing: 1 }, readMs: 400 });
+  const numbers = Array.from({ length: 30 }, (_, k) => 800 + k);
+  await h.db.owner.pool.query("insert into mod_ship.watched (repo, number, author, draft, activity) select $1, n, 'zed', false, now() - interval '8 days' from unnest($2::int[]) as n", [REPO, numbers]);
+  const tick = (position: number) => h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, 10_000, {});
+  const started = performance.now();
+  const first = await tick(74_000);
+  const ms = performance.now() - started;
+  if (!("ok" in first)) throw new Error(first.why);
+  const reached = nudged(first.value);
+  expect(reached.length).toBeGreaterThan(0);
+  expect(reached.length).toBeLessThan(numbers.length);
+  expect(emits(first.value)).toBe(1);
+  expect(ms).toBeLessThan(10_000);
+  // The duty is released, so the continuation reaches the PRs this pass left.
+  expect((await h.db.owner.pool.query("select 1 from mod_ship.duties where name = 'quiet'")).rows).toHaveLength(0);
+  const second = await tick(74_001);
+  if (!("ok" in second)) throw new Error(second.why);
+  const next = nudged(second.value);
+  expect(next.length).toBeGreaterThan(0);
+  expect(emits(second.value)).toBe(1);
+  expect(new Set([...reached, ...next]).size).toBe(reached.length + next.length);
 });
 
 test("an opening that waits while Ship is paused is adopted once Ship resumes", async () => {
