@@ -274,9 +274,9 @@ export function messageAt(ev: Ev): number {
 }
 
 // The earlier messages an item is judged with: a few, each clipped, and a DM's or group's lines only from a short window before it.
-export const EARLIER_MAX = 2;
+const EARLIER_MAX = 2;
 const EARLIER_CHARS = 300;
-export const EARLIER_WINDOW_MS = 12 * 3_600_000;
+const EARLIER_WINDOW_MS = 12 * 3_600_000;
 export type Earlier = { from: string; owner?: true; at: string; text: string };
 const threadOf = (ev: Ev) => ev.thread ?? str(ev.data?.thread);
 

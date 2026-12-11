@@ -349,8 +349,10 @@ const parsed = (raw: string): unknown => {
 };
 
 /** One item decided as the judgment run does: the page, the model's call, and one more answer to a refusal; still refused, it files nothing. */
-async function decideArm(models: Models, model: string, instructions: string, i: Item, earlier: boolean, key: string): Promise<Judged | undefined> {
-  const pick = models.resolve(model);
+async function decideArm(arm: { models: Models; model: string; instructions: string }, i: Item, o: { earlier: boolean; key: string }): Promise<Judged | undefined> {
+  const { models, instructions } = arm;
+  const { earlier, key } = o;
+  const pick = models.resolve(arm.model);
   const page = resultText({ kind: "ok", result: { items: [itemRow(i, earlier)], done: true } }, { connection: "intake", tool: "intake_items", fenced: true });
   const input: Input[] = [{ role: "user", content: `intake_items returned:\n${page}` }];
   let refused = 0;
@@ -544,7 +546,8 @@ const Decided = z.object({ main: Judged, context: Judged });
 type Decided = z.infer<typeof Decided>;
 
 /** The context arm against main on the same rows: items it newly catches or misses, filings it adds or drops, and a bootstrap 95% interval of the weighted differences. */
-export function paired(rows: readonly Row[], a: string, b: string, mode: Mode, reps = BOOTSTRAPS) {
+export function paired(rows: readonly Row[], mode: Mode, reps = BOOTSTRAPS) {
+  const [a, b] = ["model_main", "model_context"];
   const both = rows.filter((r) => outcomeOf(r, a, mode) && outcomeOf(r, b, mode));
   const o = (r: Row, arm: string) => outcomeOf(r, arm, mode)?.o;
   const count = (x: Outcome, y: Outcome) => both.filter((r) => o(r, a) === x && o(r, b) === y).length;
@@ -655,7 +658,7 @@ async function main() {
         decided[i.id] = had;
         return;
       }
-      const [main, context] = await Promise.all([decideArm(models, model, pa, i, false, `decide-a:${i.id}`), decideArm(models, model, pb, i, true, `decide-b:${i.id}`)]);
+      const [main, context] = await Promise.all([decideArm({ models, model, instructions: pa }, i, { earlier: false, key: `decide-a:${i.id}` }), decideArm({ models, model, instructions: pb }, i, { earlier: true, key: `decide-b:${i.id}` })]);
       if (main && context) decided[i.id] = { main, context };
     });
     const keyed = Object.fromEntries(picked.flatMap((i) => (decided[i.id] ? [[armKey(i), decided[i.id]]] : [])));
@@ -679,7 +682,7 @@ async function main() {
     todo: table(rs, arms, "todo"),
     owner_waiting: table(rs, arms, "owner_waiting"),
     influence: { needs_task: influential(rs, arms, "needs_task"), waiting: influential(rs, arms, "waiting"), todo: influential(rs, arms, "todo") },
-    ...(values.arms ? { paired: Object.fromEntries((["needs_task", "waiting", "todo", "owner_waiting"] as const).map((m) => [m, paired(rs, "model_main", "model_context", m)])) } : {}),
+    ...(values.arms ? { paired: Object.fromEntries((["needs_task", "waiting", "todo", "owner_waiting"] as const).map((m) => [m, paired(rs, m)])) } : {}),
   });
   // The gate's own cost, where it could cost an ask: wide, unaddressed messages labelled asked that the owner did not answer fast.
   const gatedAsked = others.filter((i) => i.gated && verdicts.get(i.id)?.asked && !i.answeredFast).map((i) => ({ kind: i.kind, today: i.today, replied: i.replied }));
