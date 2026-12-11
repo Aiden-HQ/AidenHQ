@@ -255,6 +255,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   async function judge(who: string, association: string, isSigned: boolean, receipt: () => Promise<Receipt>): Promise<{ kind: Kind; sure: boolean; pending?: true }> {
     if ((await appBotOf(who)) === true) return { kind: "agent", sure: true };
     if (isSigned) {
+      // The fleet's echo is written through the sign-in itself: a receipt never makes someone else's PR, issue or comment the agent's.
+      if (who.toLowerCase() !== (await self())) return { kind: "outside", sure: true };
       const r = await receipt();
       return r === "pending" ? { kind: "outside", sure: false, pending: true } : { kind: r === "own" ? "agent" : "outside", sure: true };
     }
@@ -381,7 +383,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   };
   /** The next pass re-reads this list: an item it could not judge is not left behind a page's ETag. */
   const reread = (path: string) => {
-    for (const key of Object.keys(rs.pages)) if (key.startsWith(`${path}&`)) delete rs.pages[key];
+    for (const key of Object.keys(rs.pages)) if (key.startsWith(`${path}${path.includes("?") ? "&" : "?"}`)) delete rs.pages[key];
   };
   /** An item created at `at` that can't be judged yet: the next pass reads `path` back to it (never past the 2-day window). */
   let held = false;
@@ -417,7 +419,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   }
 
   // 3. Issue events (newest first by nature).
-  for (const e of await creations("issue events", `/repos/${repo}/issues/events`)) {
+  const eventsPath = `/repos/${repo}/issues/events`;
+  for (const e of await creations("issue events", eventsPath)) {
     const id = str(dig(e, "id"));
     if (!fresh(`ev:${id}`, dig(e, "created_at"))) continue;
     const pr = Boolean(dig(e, "issue", "pull_request"));
@@ -442,10 +445,17 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
       const same = !!bodyAt && Math.abs(Date.parse(bodyAt) - Date.parse(at)) <= CLOSE_SLACK;
       const known = rs.prs[String(n)];
       if (!rs.sent[seenKey] && !closeSeen(n, at) && (g || known)) {
-        rs.sent[seenKey] = t;
         const p = g ? prOf(body) : known;
+        const j = p && !p.author_kind ? await judge(p.author, p.association, p.signed === true, prReceipt(p)) : undefined;
+        // A PR opened and closed unseen whose write is still being sent: the close waits for a pass that can tell.
+        if (j?.pending) {
+          delete rs.sent[`ev:${id}`];
+          hold(str(dig(e, "created_at")), eventsPath);
+          continue;
+        }
+        rs.sent[seenKey] = t;
         if (p) {
-          p.author_kind = p.author_kind ?? (await judge(p.author, p.association, p.signed === true, prReceipt(p))).kind;
+          if (j) p.author_kind = j.kind;
           if (g && fresh(`pr:${n}`, dig(body, "created_at"))) emit(opened(p));
           const merged = same ? dig(body, "merged_at") : null;
           const sha = same ? dig(body, "merge_commit_sha") : null;

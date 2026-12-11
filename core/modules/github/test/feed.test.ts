@@ -619,10 +619,11 @@ test("authorship: signed text is the agent's when a write receipt names its node
   await s.scope.pass();
   const fleet = (n: number, body: string) => ({ ...pr(n, { user: "owner", head: String(n).repeat(40) }), node_id: `PR_kw${n}`, author_association: "OWNER", body });
   const sent = `Adds the export.${KERNEL_SIG}`;
-  const pulls = [fleet(1, sent), fleet(2, `Adds the export, edited.${KERNEL_SIG}`), fleet(3, sent), { ...fleet(4, sent), node_id: "MDExOlB1bGxSZXF1ZXN0NA==" }, fleet(5, `Adds the import.${KERNEL_SIG}`), fleet(6, "Adds the export.")];
+  const pulls = [fleet(1, sent), fleet(2, `Adds the export, edited.${KERNEL_SIG}`), fleet(3, sent), { ...fleet(4, sent), node_id: "MDExOlB1bGxSZXF1ZXN0NA==" }, fleet(5, `Adds the import.${KERNEL_SIG}`), fleet(6, "Adds the export."), { ...fleet(7, sent), user: { login: "dev" }, author_association: "MEMBER" }];
   // PR 1 is the fleet's write as sent; PR 2's was edited since; PR 3 carries text the fleet sent to another PR; PR 4's old-style
-  // node id matches no write; PR 5's write is still being sent; PR 6 is the owner's own, unsigned.
-  for (const n of [1, 2, 4]) s.receipts.delivered.set(n === 4 ? "MDExOlB1bGxSZXF1ZXN0NA==" : `PR_kw${n}`, sent);
+  // node id matches no write; PR 5's write is still being sent; PR 6 is the owner's own, unsigned; PR 7 was opened by someone
+  // else and its text written by the fleet (a fix task's description): the receipt is about the text, not who opened it.
+  for (const n of [1, 2, 4, 7]) s.receipts.delivered.set(n === 4 ? "MDExOlB1bGxSZXF1ZXN0NA==" : `PR_kw${n}`, sent);
   s.receipts.delivered.set("PR_kw9", sent);
   s.receipts.sending.add(`Adds the import.${KERNEL_SIG}`);
   const comment = (id: number, body: string) => ({ id, node_id: `IC_kw${id}`, issue_url: "https://api.github.com/repos/o/r/issues/6", html_url: `https://github.com/o/r/pull/6#issuecomment-${id}`, user: { login: "owner" }, author_association: "OWNER", body, created_at: "2026-12-01T12:00:30Z" });
@@ -638,7 +639,7 @@ test("authorship: signed text is the agent's when a write receipt names its node
   s.gh.set("/repos/o/r/issues/comments?sort=created&direction=desc", [comment(10, reply), comment(11, `On it.${KERNEL_SIG}`), comment(12, reply)]);
   s.gh.set("/repos/o/r/issues?state=all&sort=created&direction=desc", [issue]);
   const p = await s.scope.pass();
-  expect(kindsByNumber(p, "pull_request.opened")).toEqual({ 1: "agent", 2: "outside", 3: "outside", 4: "outside", 5: "outside", 6: "owner" });
+  expect(kindsByNumber(p, "pull_request.opened")).toEqual({ 1: "agent", 2: "outside", 3: "outside", 4: "outside", 5: "outside", 6: "owner", 7: "outside" });
   // A comment or issue whose write is still being sent waits for a pass that can tell.
   expect(Object.fromEntries(events(p).filter((e) => e.kind === "issue_comment.created").map((e) => [e.id, e.data?.author_kind]))).toEqual({ "comment:10": "agent", "comment:12": "outside" });
   expect(kindsByNumber(p, "issues.opened")).toEqual({});
@@ -663,6 +664,24 @@ test("authorship: signed text is the agent's when a write receipt names its node
   s.gh.set("/repos/o/r/pulls?state=open", pulls.map((x) => (x.number === 1 ? { ...x, body: `Adds the export, and more.${KERNEL_SIG}` } : x)));
   const edits = events(await s.scope.pass()).filter((e) => e.kind === "pull_request.edited");
   expect(edits.map((e) => [e.data?.number, e.data?.author_kind, e.data?.author_kind_before])).toEqual([[1, "outside", "agent"]]);
+});
+
+test("authorship: a PR opened and closed unseen while its write is still being sent is announced once the receipt settles", async () => {
+  const s = authorship();
+  s.gh.quietRepo("o/r");
+  s.gh.head("o/r", "a".repeat(40), 0);
+  await s.scope.pass();
+  const body = `Adds the export.${KERNEL_SIG}`;
+  const gone = { ...pr(9, { user: "owner", created: "2026-12-01T12:00:20Z" }), node_id: "PR_kw9", author_association: "OWNER", body, state: "closed", closed_at: "2026-12-01T12:00:40Z", merged_at: null };
+  s.gh.set("/repos/o/r/pulls/9", gone);
+  s.gh.set("/repos/o/r/issues/events", [{ id: 77, event: "closed", created_at: "2026-12-01T12:00:40Z", actor: { login: "owner" }, issue: { number: 9, pull_request: {}, html_url: "https://github.com/o/r/pull/9" } }]);
+  s.receipts.sending.add(body);
+  s.clock.now += 60_000;
+  expect(events(await s.scope.pass())).toEqual([]);
+  s.receipts.sending.clear();
+  s.receipts.delivered.set("PR_kw9", body);
+  s.clock.now += 60_000;
+  expect(events(await s.scope.pass()).map((e) => [e.kind, e.data?.author_kind])).toEqual([["pull_request.opened", "agent"], ["pull_request.closed", "agent"]]);
 });
 
 test("authorship: PRs kept before receipts were read are judged again once, so the fleet's open PRs read as its own", async () => {
