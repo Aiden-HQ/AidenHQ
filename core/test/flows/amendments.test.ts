@@ -265,7 +265,7 @@ test("finish commits reply, notice and close together", async () => {
 });
 
 // A parent's task files a child for `first`; each row scripts the child's runs and what the parent is told.
-type ChildRow = { name: string; attempts?: number; script: (a: { first: AgentId; second: AgentId }) => void; drive: (kid: TaskId, ptask: TaskId, second: AgentId) => Promise<void>; told: (kid: TaskId, ptask: TaskId, parent: AgentId, seen: unknown[][]) => Promise<void> };
+type ChildRow = { name: string; attempts?: number; script: (a: { first: AgentId; second: AgentId }) => void; drive: (kid: TaskId, ptask: TaskId, second: AgentId, parent: AgentId) => Promise<void>; told: (kid: TaskId, ptask: TaskId, parent: AgentId, seen: unknown[][]) => Promise<void> };
 const drive = (kid: TaskId, n: number) => async () => {
   await w?.tx((x) => comment(x, kid, { body: "go on", by: w?.owner ?? { kind: "system" } }));
   await w?.settled(kid, n);
@@ -303,8 +303,11 @@ const childRows: ChildRow[] = [
         throw new Error("boom");
       });
     },
-    drive: async (kid) => {
+    drive: async (kid, ptask, _second, parent) => {
       await drive(kid, 2)();
+      // The failure and the answer posted while the child stayed open reach the requester at once.
+      const told = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
+      expect(told.map((r) => r.body)).toMatchObject([{ child: kid, why: "its box timed out", earlier: ["the answer so far"] }]);
       // New input runs the same parked item again; it fails again (through `end`, its body threw): the episode was already told.
       await drive(kid, 3)();
     },
@@ -357,7 +360,7 @@ test.each(childRows)("child reply routing: $name", async (row) => {
   const ptask = await w.task(parent);
   const kid = await until("the child task", async () => kids[0]);
   await w.settled(kid);
-  await row.drive(kid, ptask, second);
+  await row.drive(kid, ptask, second, parent);
   await row.told(kid, ptask, parent, seen);
 });
 

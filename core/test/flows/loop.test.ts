@@ -123,6 +123,7 @@ test.each<[string, boolean, string | undefined, string, string[][]]>([
   const t = await w.task(agent, { title: "check in" });
   await w.settled(t);
   expect((await w.comments(t)).filter((c) => c.author.kind === "agent").map((c) => [c.kind, c.body])).toEqual(posted);
+  if (!posted.length) expect(await w.comments(t)).toEqual([]);
   expect((await w.attempts(t))[0]?.state).toBe("done");
 });
 

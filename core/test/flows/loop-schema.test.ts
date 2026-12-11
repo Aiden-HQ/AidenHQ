@@ -17,6 +17,7 @@ test("a catalog tool a model can't call says why", () => {
 test("prompt rev changes with content", () => {
   const shipped = loadPrompts(PROMPTS_DIR);
   for (const id of PROMPT_IDS) {
+    expect(shipped[id].text.trim().length).toBeGreaterThan(0);
     expect(shipped[id].rev).toMatch(/^[0-9a-f]{12}$/);
   }
 
