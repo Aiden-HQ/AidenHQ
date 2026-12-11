@@ -1,27 +1,11 @@
+import { maskVendorTokens } from "../kinds/index.ts";
+
 // A container's log tail becomes a metric label, so it leaves the host: every agent the monitoring connection serves can
 // query it and Prometheus keeps it. The values a log line leaks are masked before the tail is published. The updater is
-// compiled on its own (it imports only its own files and core/src/kinds), so this holds the shapes core/src/sources/mask.ts
-// scrubs, plus a connection string's password and the values a PostgreSQL error repeats; a new credential shape there belongs
-// here too. It masks values, never a whole line: the error class and the column still name the cause.
+// compiled on its own (it imports only its own files and core/src/kinds), so the vendor token shapes come from kinds; this adds
+// signed links, a connection string's password, bearer values, JSON members and the values a PostgreSQL error repeats. It masks
+// values, never a whole line: the error class and the column still name the cause.
 const LOG_MASK = "[secret masked]";
-
-const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
-const PATTERNS: RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
-  /\b(?:Private|Preshared)Key\s*=\s*[A-Za-z0-9+/]{42,44}={0,2}/gi,
-  /\bsk-ant-[A-Za-z0-9_-]{20,}/g,
-  /\bsk-or-[A-Za-z0-9_-]{20,}/g,
-  /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/g,
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{50,}/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\bxapp-[A-Za-z0-9-]{10,}/g,
-  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
-  /\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,
-  /\bahq[a-z]_[A-Za-z0-9_.-]{16,}/g, // the kernel's own agent, capability and sandbox tokens
-  JWT,
-  /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g, // a Telegram bot token
-];
 
 // A pre-authenticated link carries its credential in its query.
 const SIGNED = /((?:^|[?&])(?:sig|signature|tempauth|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|access_token|token|code)=)((?!\[secret masked\])[^&"'\s<>]+)/gi;
@@ -98,9 +82,7 @@ function maskSql(text: string): string {
 
 /** The text a metric label may carry: every credential shape masked, and a SQL error's values masked. */
 export function maskLogText(text: string): string {
-  let out = text;
-  for (const p of PATTERNS) out = out.replace(p, LOG_MASK);
-  out = out
+  const out = maskVendorTokens(text, LOG_MASK)
     .replace(SIGNED, (_m, name: string) => `${name}${LOG_MASK}`)
     .replace(USERINFO, (_m, lead: string, _pw: string, at: string) => `${lead}${LOG_MASK}${at}`)
     .replace(BEARER, (_m, scheme: string) => `${scheme} ${LOG_MASK}`)
