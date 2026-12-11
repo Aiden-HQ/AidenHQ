@@ -290,7 +290,7 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   starts held and opens only when `core_meta.reopened` has a row for its release), the SIGTERM drain and the update review.
   The updater takes the releases the distro's stable channel lists (or one the owner names) and trusts the distro's main (`src/updater/manifest.ts`, `docs/design/core-releases.md`).
   `release-pins.json` pins the upstream and official-module images a release names (`release-core.yml` adds the aidenhq image and the
-  ones it builds: the adapters, the gate, the computer, monitoring's Prometheus, Alertmanager and Grafana, the server manager's SSH service, Primer's server and the CI runner). `src/updater/` also renders the
+  ones it builds: the adapters, the gate, the computer, monitoring's Prometheus and Grafana, the server manager's SSH service, Primer's server and the CI runner). `src/updater/` also renders the
   compose file (`compose.ts`) and runs the host (`host.ts`: dump, restore, pull, up, prune; the kernel's AppArmor and seccomp profiles are
   in `src/updater/profiles/`). `bun run test:image` builds the image and proves the worker boundary (Linux, AppArmor; CI job `core-image`).
   The updater also writes monitoring's host metrics (`src/updater/host-metrics.ts`, legacy's `aidenhq-host-metrics` timer): `units.prom` and

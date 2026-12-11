@@ -1,7 +1,6 @@
 # Every container is an official foreign-runtime service the
-# release places (`foreign_enabled`): the images below are the published ones, and the release rebuilds `prometheus` and
-# `alertmanager` from this module's folder (their config changed: no board scrape, no Fleet Steward webhook) and re-pins
-# them. What the release defines and this manifest cannot say: mcp-grafana's Viewer service-account token file, node-exporter and cAdvisor's read-only host mounts (`/`, `/sys`,
+# release places (`foreign_enabled`): the images below are the published ones, and the release rebuilds `prometheus`
+# from this module's folder (its config changed) and re-pins it. What the release defines and this manifest cannot say: mcp-grafana's Viewer service-account token file, node-exporter and cAdvisor's read-only host mounts (`/`, `/sys`,
 # `/proc`), Grafana's published loopback port and admin password file, the service-name aliases Prometheus's targets use on the
 # module network, and the node-exporter textfile directory.
 protocol: 2
@@ -31,7 +30,7 @@ connections:
     # so every answer is fenced rather than read as the owner's.
     returns: untrusted
     tools:
-      # The alerts Alertmanager holds now, and a PromQL instant query. The fleet's own numbers (cards, spend, jobs) are kernel status, not scraped.
+      # The alerts Prometheus fires now, and a PromQL instant query. The fleet's own numbers (cards, spend, jobs) are kernel status, not scraped.
       read: [alerts, prometheus_query]
   # mcp-grafana (below) as an MCP connection, read-only (`--disable-write`): Prometheus and the dashboards through Grafana.
   # Its address is a setting because the release places the service and names it on the module network.
@@ -108,8 +107,8 @@ retention:
 legacy_import:
   files: [data/modules/monitoring/]
 worker: { entry: src/worker.ts }
-# Alertmanager's own API is read each minute (it cannot sign a webhook, and a poll needs no credential): one row per
-# alert that is active, and each pass raises and resolves the alerts' incidents.
+# Prometheus's own alerts API is read each minute (a poll needs no credential): one row per
+# firing alert, and each pass raises and resolves the alerts' incidents.
 sources:
   alerts: { connection: monitoring, reads: [alerts] }
 services:
@@ -143,15 +142,6 @@ services:
       - --store_container_labels=false
       - --enable_metrics=cpu,memory,diskIO,pressure
     limits: { memory: 512m, cpus: 1 }
-  alertmanager:
-    image: ghcr.io/aiden-hq/monitoring-alertmanager@sha256:867414c6a2d022e7106ed9bd1e0f4fb8dd5328be6ea0defd7cd86e8882925204
-    port: 9093
-    command:
-      - --config.file=/etc/alertmanager/alertmanager.yml
-      - --storage.path=/alertmanager
-      - --cluster.listen-address=
-    volume: true
-    limits: { memory: 128m, cpus: 0.5 }
   grafana:
     image: ghcr.io/aiden-hq/monitoring-grafana@sha256:647f8a6456250cc8b843198d3d6b4547fca0e33f3cea051e3b9b6416bd69b84c
     port: 3000
