@@ -70,36 +70,7 @@ const LEGACY = [
 
 // Names another module's port still owes, each with why: none is a task tool, and each line goes when its port lands.
 const OWED: Record<string, string> = {
-  "app-maintainer handbook: app_api": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: app_build_update": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: app_check": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: app_view": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: warehouse_query": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: primer_create_document": "the apps platform's agent tools are still being ported",
-  "app-maintainer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
   "architect skill agent-builder.agent-definition: app_api": "the apps platform's agent tools are still being ported",
-  "architect skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "engineer skill engineering.fleet-change: app_api": "the apps platform's agent tools are still being ported",
-  "engineer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  // A shared skill naming the review tools only Engineers hold (as in legacy).
-  "app-maintainer skill engineering.write-code: code_review_findings": "only Engineers review code (legacy granted the same)",
-  "app-maintainer skill engineering.write-code: code_review_resolve": "only Engineers review code (legacy granted the same)",
-  "app-maintainer skill engineering.write-code: github_pr_threads": "only Engineers review code (legacy granted the same)",
-  "architect skill engineering.write-code: code_review_findings": "only Engineers review code (legacy granted the same)",
-  "architect skill engineering.write-code: code_review_resolve": "only Engineers review code (legacy granted the same)",
-  "architect skill engineering.write-code: github_pr_threads": "only Engineers review code (legacy granted the same)",
-  "ui-designer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "ui-reviewer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "ui-designer skill engineering.write-code: code_review_findings": "only Engineers review code (legacy granted the same)",
-  "ui-designer skill engineering.write-code: code_review_resolve": "only Engineers review code (legacy granted the same)",
-  "ui-designer skill engineering.write-code: github_pr_threads": "only Engineers review code (legacy granted the same)",
-  "ui-reviewer skill engineering.write-code: code_review_findings": "only Engineers review code (legacy granted the same)",
-  "ui-reviewer skill engineering.write-code: code_review_resolve": "only Engineers review code (legacy granted the same)",
-  "ui-reviewer skill engineering.write-code: github_pr_threads": "only Engineers review code (legacy granted the same)",
-  "architect skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  "engineer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  "ui-designer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  "ui-reviewer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
   // The standards skill carries docs/conventions-core-*.md, which names core tools as code.
   "app-maintainer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
   "architect skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
@@ -112,19 +83,12 @@ const OWED: Record<string, string> = {
   "ui-designer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
   "ui-reviewer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
   // The shared Google skills name every Gmail and Drive write; each agent holds the ones legacy granted it.
-  "aria skill google.gmail-writes: gmail_archive": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_label": "Aria sends and drafts only (legacy granted the same)",
-  "aria skill google.gmail-writes: gmail_mark_read": "Aria sends and drafts only (legacy granted the same)",
-  "aria skill google.gmail-writes: gmail_restore_to_inbox": "Aria sends and drafts only (legacy granted the same)",
-  "aria skill google.gmail-writes: gmail_trash": "Aria sends and drafts only (legacy granted the same)",
-  "aria skill google.gmail-writes: gmail_untrash": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_draft_delete": "Aria sends and drafts only; a single-draft delete is not granted",
   "assistant skill google.gmail-writes: gmail_label": "legacy never granted it to the Researcher",
   "assistant skill google.gmail-writes: gmail_draft_delete": "the shared skill names every Gmail write; a single-draft delete is not granted to the Researcher",
   "assistant skill google.docs-writes: drive_create_file": "legacy never granted it to the Researcher",
   "assistant routine inbox-zero.inbox-zero: routine_events": "paused until phase 4 serves the event routine reads",
-  "assistant skill chief-of-staff.research-tools: meeting_note_correct": "ops_mcp (the meeting notes) is not ported",
-  "assistant skill chief-of-staff.task-replies: meeting_note_correct": "ops_mcp (the meeting notes) is not ported",
   "fleet-steward skill fleet-steward.fleet-check: github_product_issue": "the Fleet Steward's port is in flight",
   "reviewer-manager handbook: code_review_dismiss": "dismissing a finding is the owner's on the board",
 };
@@ -259,15 +223,22 @@ describe("on the real modules' boot", () => {
       .array(z.object({ id: z.string(), key: z.string(), handbook: z.string(), skills: z.array(z.string()), settler: z.boolean() }))
       .parse(await w.q("select id, key, handbook, skills, settler from core.agents where workspace_id = $1 order by key", [w.ws]));
     const missing: string[] = [];
+    const offeredTo = new Map<string, Set<string>>();
     for (const a of agents) {
       const granted = (await w.q("select connection, tool from core.grants where workspace_id = $1 and agent_id = $2", [w.ws, a.id])).map((r) => Row.parse(r));
-      const offered = new Set([...granted.map((g) => `${g.connection}.${g.tool}`), ...always(a.settler)]);
+      offeredTo.set(a.id, new Set([...granted.map((g) => `${g.connection}.${g.tool}`), ...always(a.settler)]));
+    }
+    // A skill several agents list names the tools of each: a tool it names is offered through it when some agent listing it holds that tool.
+    const throughSkill = new Map<string, Set<string>>();
+    for (const a of agents) for (const s of a.skills) throughSkill.set(s, new Set([...(throughSkill.get(s) ?? []), ...(offeredTo.get(a.id) ?? [])]));
+    for (const a of agents) {
+      const offered = offeredTo.get(a.id) ?? new Set<string>();
       const has = (n: string, within: Set<string>) => [...within].some((o) => o.endsWith(`.${n}`));
       const check = (where: string, text: string, within: Set<string>) => {
         for (const n of named(text, vocabulary)) if (!has(n, within)) missing.push(`${a.key} ${where}: ${n}`);
       };
       check("handbook", a.handbook, offered);
-      for (const s of a.skills) check(`skill ${s}`, skillText(s), offered);
+      for (const s of a.skills) check(`skill ${s}`, skillText(s), throughSkill.get(s) ?? offered);
       const routines = z
         .array(z.object({ key: z.string().nullable(), task_template: z.object({ title: z.string(), body: z.string().optional(), tools: z.array(z.string()).optional() }).loose() }))
         .parse(await w.q("select key, task_template from core.schedules where workspace_id = $1 and agent_id = $2", [w.ws, a.id]));
@@ -278,6 +249,8 @@ describe("on the real modules' boot", () => {
       }
     }
     expect(missing.filter((m) => !OWED[m]).sort()).toEqual([]);
+    // An owed name that is offered now leaves the list.
+    expect(Object.keys(OWED).filter((k) => !missing.includes(k))).toEqual([]);
   }, 120_000);
 
   test("every ported connection module loads and publishes its tools and connections", async () => {
