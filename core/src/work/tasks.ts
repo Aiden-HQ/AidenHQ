@@ -10,7 +10,7 @@ import type { Tx } from "../store/index.ts";
 import { cancelForRun, type TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
-import { requesterOf } from "./requester.ts";
+import { requesterOf, type Purpose } from "./requester.ts";
 import { issueRefs, type OnlyIf } from "@aidenhq/core-sdk";
 
 export const ATTEMPT_CONTRACT = 1;
@@ -991,7 +991,7 @@ async function tellBlocked(w: W, task: TaskId, record: string): Promise<void> {
   const number = z.coerce.number().parse(rows[0]?.number);
   const why = record.split("\n")[0]?.replace(/\*\*/g, "") ?? "No member can take this task.";
   const text = `Task #${number} is blocked: ${why.replace(/^Blocked: /, "")} Enable a member, or give it to someone else.`;
-  await tellRequester(w, task, { key: `team-blocked:${task}`, item: "", title: `Team has no member for task #${number}`, body: { kind: "child.blocked", child: task, number, why: text }, notice: { kind: "alert", text }, by: { kind: "system" }, authority: "external", noticeDirectOwner: true });
+  await tellRequester(w, task, "failure", { key: `team-blocked:${task}`, item: "", title: `Team has no member for task #${number}`, body: { kind: "child.blocked", child: task, number, why: text }, notice: { kind: "alert", text }, by: { kind: "system" }, authority: "external" });
 }
 const EARLIER_MAX = 10;
 /** What a task's agents said on it (their comments and notices), with the authority and run each was said under, oldest first (the newest EARLIER_MAX). */
@@ -1085,7 +1085,7 @@ async function releaseEdges(w: W, closed: TaskId): Promise<Freed[]> {
  * the scope those runs share. Answers the requester task it went to.
  */
 async function deliverClose(w: W, task: TaskId, as: "done" | "cancelled", by: Actor, freed: Freed[], said?: { reply?: string; earlier: { body: string; authority: Authority; by: Actor }[] }): Promise<TaskId | undefined> {
-  const r = await requesterOf(w, task);
+  const r = await requesterOf(w, task, "answer");
   if (r.kind !== "agent") return undefined;
   if (by.kind === "agent" && (await attemptTask(w, by.attempt)) === r.task) return undefined;
   const words = said ?? { earlier: await saidOn(w, task) };
@@ -1150,11 +1150,11 @@ async function greetEmpty(w: W, task: TaskId): Promise<boolean> {
   const key = `greet:${task}`;
   if (!(await claimEffect(w, key, key, "greeting")).fresh) return true;
   const text = `**#${t.number} has no request:** "${t.title}" reached its agent with an empty description, so nothing has started. Write what to do as a comment on #${t.number}, or cancel it.`;
-  const route = t.created_by.kind === "agent" ? await requesterOf(w, task, { told: true }) : undefined;
+  const route = t.created_by.kind === "agent" ? await requesterOf(w, task, "notice") : undefined;
   // An agent's task tells the agent (or the settler) that asked; the owner's, and one nobody can be told of, is noted where it stands.
   if (route && route.kind !== "owner") {
     // Sent as the agent that made the task, so the follow-up keeps the recipe scope of the run that made it.
-    await tellRequester(w, task, { key, item: key, title: `#${t.number} has no request: ${t.title}`.slice(0, 200), body: { kind: "no_request", child: task, number: t.number, text }, notice: { kind: "decision", text }, by: t.created_by, authority: await authorityFor(w, t.created_by), noticeDirectOwner: false });
+    await tellRequester(w, task, "notice", { key, item: key, title: `#${t.number} has no request: ${t.title}`.slice(0, 200), body: { kind: "no_request", child: task, number: t.number, text }, notice: { kind: "decision", text }, by: t.created_by, authority: await authorityFor(w, t.created_by) });
   } else await notice(w, task, { body: t.created_by.kind === "agent" ? text : "Ready. What would you like me to do? (Or write it in the task description.)", by: { kind: "system" }, effectKey: `${key}:note`, item: key });
   await recordEffect(w, key, task);
   return true;
@@ -1390,20 +1390,15 @@ export async function priorFiling(w: W, d: { marker: string; related: string[]; 
   return { id, number: z.coerce.number().parse(found.number), status: z.string().parse(found.status), recorded };
 }
 
-// Tells the requester once per key: the requesting agent gets keyed input, the settler its own keyed task. The owner gets
-// a notice when it is the last resort, or when it asked directly and the caller says so (a failure, not a question); a
-// failure an agent requester handles never pages the owner.
+// Tells the requester (requesterOf) once per key: the requesting agent gets keyed input, the settler its own keyed task, and
+// the owner a notice when the route says so. `notice`: what the owner reads then (the `notice.owner` body's kind and text).
 export async function tellRequester(
   w: W,
   task: TaskId,
-  // `notice`: what the owner reads when the notice reaches them (the `notice.owner` body's kind and text).
-  // `ownerNever`: the owner is never noticed, even as the last-resort requester (a refusal is no page).
-  // `ownerCall`: a question's (questionRoute): false sends one that is no owner call to the settler, never the owner.
-  // `ownerDecision`: the Steward marked the task so a question with no `owner` class on it is the owner's.
-  // `answer`: a child's result (a failure included) goes to whoever asked, as a finished child's answer does (requesterOf `told`).
-  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string; subject?: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean; ownerNever?: boolean; ownerCall?: boolean; ownerDecision?: boolean; answer?: boolean },
+  purpose: Purpose,
+  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string; subject?: string }; by: Actor; authority: Authority },
 ): Promise<Requester> {
-  const r = await requesterOf(w, task, { told: !o.answer, ...(o.ownerCall === undefined ? {} : { ownerCall: o.ownerCall }), ...(o.ownerDecision === true ? { ownerDecision: true } : {}) });
+  const r = await requesterOf(w, task, purpose);
   const input = { sender: o.by, authority: o.authority, body: o.body };
   switch (r.kind) {
     case "agent":
@@ -1423,7 +1418,7 @@ export async function tellRequester(
       return { kind: "agent", agent: r.agent, task: settle };
     }
     case "owner":
-      if (!o.ownerNever && (o.noticeDirectOwner || r.fallthrough)) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:${o.key}`, actor: o.by, task, notice: o.notice });
+      if (r.notice) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:${o.key}`, actor: o.by, task, notice: o.notice });
       return { kind: "owner" };
     default: {
       const never: never = r;
