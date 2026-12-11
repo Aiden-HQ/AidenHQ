@@ -121,6 +121,19 @@ async function setChannels(x: HostWorld, modules: string[]) {
   await until("the channels setting", async () => JSON.stringify(x.core.view.get(x.ws, "channels")) === JSON.stringify(modules));
 }
 
+// Today's digest has gone (the owner's zone is UTC): routine notices now wait for tomorrow's.
+const digestSent = async (x: HostWorld) => {
+  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
+  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
+};
+// The next owner-local day's 9:00 has come.
+const nextMorning = (x: HostWorld) => {
+  const tomorrow = new Date();
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  tomorrow.setUTCHours(10, 0, 0, 0);
+  x.clock.offsetMs = tomorrow.getTime() - Date.now();
+};
+
 let n = 0;
 const notice = (x: HostWorld, notice: OwnerNotice, task?: TaskId) =>
   x.db.store.tx((tx) => recordNotice(tx, x.ws, { source: "core", key: `n:${++n}`, actor: { kind: "system" }, ...(task ? { task } : {}), notice }));
@@ -202,9 +215,7 @@ test("a chat reply goes at once, to the channel it answers first, in every round
 
 test("routine notices wait for the digest, and the owner's last channel goes first", async () => {
   const { x } = await world();
-  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
-  // Today's digest has gone.
-  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
+  await digestSent(x);
   // The owner wrote on ch-b (an attested message on its connection): it goes first from now on.
   await x.db.store.tx((tx) => append(tx, x.ws, { source: "test", sourceId: "owner-msg", kind: "message", actor: { kind: "connector", connection: "ch_b", externalId: "u1", attestedOwner: true }, body: {} }));
   await notice(x, { kind: "done", text: "Report filed." });
@@ -214,10 +225,7 @@ test("routine notices wait for the digest, and the owner's last channel goes fir
   expect((await notices(x)).map((r) => r.state)).toEqual(["digest", "digest", "delivered"]);
   expect(paths()).toEqual(["/ch-b"]);
   // The next owner-local day's 9:00 has come: one digest goes, and the routine rows are in it.
-  const tomorrow = new Date();
-  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-  tomorrow.setUTCHours(10, 0, 0, 0);
-  x.clock.offsetMs = tomorrow.getTime() - Date.now();
+  nextMorning(x);
   await pass(x);
   const rows = await notices(x);
   expect(rows.map((r) => r.state)).toEqual(["digested", "digested", "delivered", "delivered"]);
@@ -229,8 +237,7 @@ test("routine notices wait for the digest, and the owner's last channel goes fir
 // is still owed; an agent's own reply wait is not the owner's.
 test("an owner task that first blocks agent work pages once, and the digest says what is still waiting on the owner", async () => {
   const { x } = await world();
-  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
-  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
+  await digestSent(x);
   const agent = await x.agent("planner");
   const by = { kind: "agent" as const, agent, attempt: AttemptId.parse(crypto.randomUUID()) };
   const parent = await x.task(agent, { title: "Plan the launch" });
@@ -247,39 +254,13 @@ test("an owner task that first blocks agent work pages once, and the digest says
   // An agent's own reply wait is not the owner's.
   const other = await x.agent("other");
   await x.tx((t) => createTask(t, { title: "Child waits on parent", assignee: { agent: other }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r2", wait: "o:reply:p", requester: { kind: "agent", agent, task: parent } } }));
-  const tomorrow = new Date();
-  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-  tomorrow.setUTCHours(10, 0, 0, 0);
-  x.clock.offsetMs = tomorrow.getTime() - Date.now();
+  nextMorning(x);
   await pass(x);
   const digest = (await notices(x)).find((r) => String(r.source).startsWith("digest:"));
   expect(String(digest?.text)).toMatch(/Still waiting on you: 1 item, the oldest for \d+ days?/);
   // The world is shared: what this test left waiting goes with it.
   await x.db.owner.pool.query("delete from core.task_blockers where workspace_id = $1", [x.ws]);
   await x.db.owner.pool.query("update core.tasks set assignee_user_id = null, assignee_agent_id = $2, status = 'cancelled', waiting_on = null where workspace_id = $1 and assignee_user_id is not null", [x.ws, agent]);
-});
-
-test("the digest says each line once, and leaves out what an alert already told the owner", async () => {
-  const { x } = await world();
-  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
-  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
-  // A connection's need raised on two days (the same words), news, and a need on another connection that an alert covered.
-  await notice(x, { kind: "info", text: "GitHub: the agglayer organization needs single sign-on.", subject: "connection:github:sso:agglayer" });
-  await pass(x);
-  await x.q("update core.notices set created_at = created_at - interval '1 hour' where workspace_id = $1", [x.ws]);
-  await notice(x, { kind: "info", text: "GitHub: the agglayer organization needs single sign-on.", subject: "connection:github:sso:agglayer" });
-  await notice(x, { kind: "info", text: "A new release is out." });
-  await notice(x, { kind: "info", text: "Slack needs connecting again.", subject: "connection:slack" });
-  await notice(x, { kind: "alert", text: "Slack lost its credential: reconnect it in Settings.", subject: "connection:slack" });
-  await pass(x);
-  const tomorrow = new Date();
-  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-  tomorrow.setUTCHours(10, 0, 0, 0);
-  x.clock.offsetMs = tomorrow.getTime() - Date.now();
-  await pass(x);
-  const digest = (await notices(x)).find((r) => String(r.source).startsWith("digest:"));
-  expect(String(digest?.text)).toBe("Digest: 2 updates\n\n- GitHub: the agglayer organization needs single sign-on.\n- A new release is out.");
-  expect((await notices(x)).filter((r) => r.state === "digest").length).toBe(0);
 });
 
 test("slack and push deliver notices", async () => {
@@ -334,8 +315,7 @@ test("slack and push deliver notices", async () => {
   const pushes = v.seen.filter((r) => r.path.startsWith("/push/"));
   expect(pushes.map((r) => r.path).sort()).toEqual(["/push/laptop", "/push/phone"]);
   expect(pushes.every((r) => /^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=/.test(String(r.headers.authorization)) && r.headers["content-encoding"] === "aes128gcm")).toBe(true);
-  // The device that is gone (410) is forgotten; the stored write holds no key, only the subscription ids.
-  expect((await x.q("select id from core.push_subscriptions where workspace_id = $1", [x.ws])).map((r) => r.id)).toEqual(["phone"]);
+  // The stored write holds no key, only the subscription ids (a 410 forgets its device: push-approvals asserts that).
   // The device that took it records its last good delivery.
   expect((await x.q("select last_ok from core.push_subscriptions where id = 'phone'"))[0]?.last_ok).toBeInstanceOf(Date);
   const [write] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push'", [x.ws]);
@@ -388,10 +368,9 @@ test("slack_post goes out exactly as signed, and a user id opens the DM when it 
   expect(signed[0]?.text).toBe(bodies[2]?.[1].text);
 });
 
-test("the digest lists a notice once, and not at all when the owner was already told it as an alert", async () => {
+test("the digest lists a notice once, and not at all when the owner was already told it as an alert (by dedupe key or by the connection it is about)", async () => {
   const { x } = await world();
-  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
-  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
+  await digestSent(x);
   // Each notice is recorded, then every row is aged an hour, so the next is past the 10 minutes a repeat is refused within.
   const tell = async (n: OwnerNotice) => {
     await notice(x, n);
@@ -400,8 +379,8 @@ test("the digest lists a notice once, and not at all when the owner was already 
   };
   // The same line twice, past the 10 minutes a repeat is refused within: one line of the digest. The same key worded anew
   // replaces the earlier line.
-  await tell({ kind: "info", text: "GitHub org agglayer needs SSO.", dedupe_key: "sso:agglayer" });
-  await tell({ kind: "info", text: "GitHub org agglayer needs SSO.", dedupe_key: "sso:agglayer" });
+  await tell({ kind: "info", text: "GitHub org agglayer needs SSO." });
+  await tell({ kind: "info", text: "GitHub org agglayer needs SSO." });
   await tell({ kind: "info", text: "Brief ready.", dedupe_key: "brief" });
   await tell({ kind: "info", text: "Brief updated: two items settled.", dedupe_key: "brief" });
   await tell({ kind: "info", text: "Nothing else repeats." });
@@ -410,15 +389,15 @@ test("the digest lists a notice once, and not at all when the owner was already 
   await tell({ kind: "alert", text: "Disk is full: free some space.", dedupe_key: "disk" });
   // News after an alert of the same key is still news.
   await tell({ kind: "info", text: "Disk space is back.", dedupe_key: "disk" });
-  const tomorrow = new Date();
-  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-  tomorrow.setUTCHours(10, 0, 0, 0);
-  x.clock.offsetMs = tomorrow.getTime() - Date.now();
+  // A connection's need raised as news, then told as an alert about the same connection: the alert covers it.
+  await tell({ kind: "info", text: "Slack needs connecting again.", subject: "connection:slack" });
+  await tell({ kind: "alert", text: "Slack lost its credential: reconnect it in Settings.", subject: "connection:slack" });
+  nextMorning(x);
   await pass(x);
   const rows = await notices(x);
   const digest = rows.find((r) => r.kind === "report");
   expect(String(digest?.text)).toBe("Digest: 4 updates\n\n- GitHub org agglayer needs SSO.\n- Brief updated: two items settled.\n- Nothing else repeats.\n- Disk space is back.");
-  expect(rows.filter((r) => r.state === "duplicate").length).toBe(3);
+  expect(rows.filter((r) => r.state === "duplicate").length).toBe(4);
 });
 
 test("slack create-app is an owner write, and the new app's credentials are saved for the sign-in, never recorded", async () => {
