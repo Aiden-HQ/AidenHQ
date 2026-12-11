@@ -41,7 +41,7 @@ const call = async (client: Awaited<ReturnType<ReturnType<typeof world>["client"
   return SendAnswer.parse(JSON.parse(r.content[0]!.text));
 };
 const signed = { chat_id: "-1", text: `hello\n\n${SIG}` };
-const VENDOR = ["sendMessage", "addMessageReaction", "deleteMessages", "editMessageText", "setChatDraftMessage", "setMessageSenderBlockList"];
+const VENDOR = ["sendMessage", "addMessageReaction", "deleteMessages", "editMessageText", "setChatDraftMessage", "setMessageSenderBlockList", "forwardMessages"];
 const vendorCalls = (w: ReturnType<typeof world>) => VENDOR.reduce((n, t) => n + w.calls(t), 0);
 
 test("a signed send is delivered with the final message id", async () => {

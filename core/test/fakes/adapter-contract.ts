@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 // What every chat adapter owes the kernel's write gate, run once by each adapter's own test over MCP: nothing reaches the vendor
 // without the kernel's authorization for exactly these arguments, text goes out only with the agent's signature (the owner's own
 // action excepted), a forward never goes out, and a replay sends once. Vendor-specific cases (pairing, auth, shapes) stay per adapter.
-export type ContractWorld = {
+type ContractWorld = {
   call(tool: string, args: Record<string, unknown>, token?: string): Promise<SendAnswer>;
   // An authorization as the kernel mints it; each call gets its own effect key unless one is given.
   sign(tool: string, args: unknown, o?: Partial<SendAuth>): string;
@@ -14,7 +14,7 @@ export type ContractWorld = {
   tools(): Promise<string[]>;
 };
 
-export type AdapterSpec = {
+type AdapterSpec = {
   name: string;
   workspace: string;
   connection: string;
