@@ -932,11 +932,16 @@ export function controlServer(cfg: Config, rt: Runtime) {
     // repository's digest, which the generation then names, so a restart or rollback runs exactly it again.
     if (m === "POST" && p === "/app-pulls") {
       const ref = PullRef.parse(z.strictObject({ ref: z.string() }).parse(JSON.parse((await body(req, JSON_MAX)).toString("utf8"))).ref);
-      if (PinnedImage.safeParse(ref).success) return json(res, 200, { image: ref });
-      const pinned = await rt.resolveDigest(ref).catch((e: unknown) => {
+      const pinned = PinnedImage.safeParse(ref).success
+        ? ref
+        : await rt.resolveDigest(ref).catch((e: unknown) => {
+            throw e instanceof RuntimeFailed ? new Problem(502, "pull_failed", e.message) : e;
+          });
+      if (!PinnedImage.safeParse(pinned).success) throw new Problem(502, "pull_failed", `${ref} has no registry digest to pin`);
+      // On this host before any start needs it (a runtime that pulls at start leaves this out).
+      await rt.ensureImage?.(pinned, { pull: true, timeoutMs: RUN_MS }).catch((e: unknown) => {
         throw e instanceof RuntimeFailed ? new Problem(502, "pull_failed", e.message) : e;
       });
-      if (!PinnedImage.safeParse(pinned).success) throw new Problem(502, "pull_failed", `${ref} has no registry digest to pin`);
       return json(res, 200, { image: pinned });
     }
     const ai = /^\/app-images\/([^/]+)$/.exec(p);

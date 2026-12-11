@@ -33,6 +33,8 @@ export function appsImages(image: AppImages["image"], over: Partial<AppImages> =
 export function appsPort(o: { request?: AppPort["request"] } = {}) {
   const starts: { name: string; gen: number; spec: AppSpec }[] = [];
   const stops: { name: string; gen: number; remove: boolean }[] = [];
+  // Each image the launcher was asked to pull onto its host.
+  const pulls: string[] = [];
   const doors: { name: string; gen: number }[] = [];
   const gate = { door: (_name: string, _gen: number, _path: string, _forged: boolean): number => 401 };
   const flaky = new Set<string>();
@@ -61,6 +63,10 @@ export function appsPort(o: { request?: AppPort["request"] } = {}) {
       images.set(`${name}:${gen}`, spec.image);
       if (lost.has(spec.image)) throw new Error("the launcher's answer was lost");
       return s;
+    },
+    async pull(ref) {
+      pulls.push(ref);
+      return ref;
     },
     async stop(name, gen, opts) {
       stops.push({ name, gen, remove: opts?.remove === true });
@@ -96,7 +102,7 @@ export function appsPort(o: { request?: AppPort["request"] } = {}) {
     for (const [k, v] of images) kept.images.set(k, v);
   };
   const reset = () => {
-    for (const x of [starts, stops, doors]) x.length = 0;
+    for (const x of [starts, stops, doors, pulls]) x.length = 0;
     for (const x of [bad, crashing, refused, lost, flaky, now, images, reads, used]) x.clear();
     for (const [k, v] of kept.now) now.set(k, v);
     for (const [k, v] of kept.images) images.set(k, v);
@@ -104,7 +110,7 @@ export function appsPort(o: { request?: AppPort["request"] } = {}) {
     logged.length = 0;
     down.on = false;
   };
-  return { port, starts, stops, doors, gate, bad, crashing, refused, lost, flaky, now, down, used, logged, keep, reset };
+  return { port, starts, stops, pulls, doors, gate, bad, crashing, refused, lost, flaky, now, down, used, logged, keep, reset };
 }
 
 // The run world: the real apps-platform module deploys, restarts and rolls back a local module's app on the deploy port, with its

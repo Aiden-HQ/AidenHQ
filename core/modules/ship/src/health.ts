@@ -1,8 +1,7 @@
 import { retryAtOf, type HostApi } from "@aidenhq/core-sdk";
 import { parseEvent, prsOf } from "./events.ts";
 import { isWaitCode, waitOf } from "./round.ts";
-import { effective } from "./settings.ts";
-import { readConfig } from "./subscriber.ts";
+import { readConfig } from "./settings.ts";
 
 // Ship's own health (legacy loop.ts healthOf): degraded while some repo's scan or PR's pass, keyed by repo or
 // `repo#number`, has failed every time it was tried for 15 minutes, or while GitHub refuses a merge. The kernel's
@@ -100,7 +99,7 @@ async function retire(db: Db, keys: string[], evidence: string): Promise<void> {
 
 export const health = new Health();
 
-/** The PRs whose merge GitHub refuses (a missing App permission, a branch rule: subscriber.ts `onOutcome`), as Ship's degraded state:
+/** The PRs whose merge GitHub refuses (a missing App permission, a branch rule: work.ts `onOutcome`), as Ship's degraded state:
  *  the fleet's settler reads it (fleet_status `degraded_modules`) and sees to the cause while Ship asks again (backing off to hourly). Read from Ship's
  *  rows, so it holds across restarts, names GitHub's latest words, and ends once each merges, moves on or leaves Ship. */
 async function refusedMerges(ctx: HostApi): Promise<State | undefined | "unknown"> {
@@ -108,7 +107,7 @@ async function refusedMerges(ctx: HostApi): Promise<State | undefined | "unknown
   const cfg = await readConfig(ctx);
   if (cfg.paused) return "unknown";
   const { rows: all } = await ctx.db.query("select repo, number, refused from adoptions where state = 'active' and refused is not null order by refused_at desc nulls last, number");
-  const rows = all.filter((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled);
+  const rows = all.filter((r) => cfg.of(String(r.repo))?.enabled);
   const first = rows[0];
   if (!first) return undefined;
   const detail = `${rows.length} PR merge${rows.length === 1 ? "" : "s"} refused by GitHub (asked again, at most hourly); ${String(first.repo)}#${String(first.number)}: ${String(first.refused)}`.slice(0, 300);
@@ -126,7 +125,7 @@ async function refusedMerges(ctx: HostApi): Promise<State | undefined | "unknown
 async function stuckPrs(ctx: HostApi): Promise<void> {
   const cfg = await readConfig(ctx);
   if (cfg.paused) return;
-  const works = (repo: string) => effective(cfg.raw, repo, cfg.fleet)?.enabled === true;
+  const works = (repo: string) => cfg.of(repo)?.enabled === true;
   const { rows } = await ctx.db.query("select repo, number, head, wait_code, wait_why, (extract(epoch from now() - wait_since) * 1000)::float8 as age, to_json(wait_since) #>> '{}' as since from adoptions where state = 'active' and wait_since is not null and refused is null");
   const late = new Map<string, { episode: string; title: string; body: string }>();
   for (const r of rows) {
@@ -209,7 +208,7 @@ export async function tracked<T>(handler: string, input: unknown, ctx: HostApi, 
     throw err;
   } finally {
     const cfg = await readConfig(ctx).catch(() => undefined);
-    const works = cfg ? (repo: string) => effective(cfg.raw, repo, cfg.fleet)?.enabled === true : undefined;
+    const works = cfg ? (repo: string) => cfg.of(repo)?.enabled === true : undefined;
     await h.report(ctx, await refusedMerges(ctx).catch(() => "unknown" as const), works);
     await stuckPrs(ctx).catch((err: unknown) => console.error(`ship: its stuck PRs could not be told: ${err instanceof Error ? err.message : String(err)}`));
   }

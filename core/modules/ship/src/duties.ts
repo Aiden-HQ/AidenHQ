@@ -2,19 +2,20 @@
 //   quiet    a person's PR waiting on its author (a draft, or red checks, requested changes or a conflict, and no review asked
 //            of anyone), quiet for the repo's quiet_pr_days (a draft twice as long), gets one nudge in fixed words naming the
 //            date it closes; past that date (a later setting never moves it), it is closed, bound to the head the reminder was
-//            given at, the author's last activity and the reminder being on the PR; the closing words follow the confirmed
-//            close (subscriber.ts). Author activity or new commits start the quiet spell over; a close that never landed sends
+//            given at, the author's last activity and the reminder being on the PR; the closing words follow the close's
+//            delivered outcome (work.ts `onOutcome`). Author activity or new commits start the quiet spell over; a close that never landed sends
 //            the reminder again.
 //   sweep    once a day, the merged or closed PRs' head branches of the repos Ship works, each deleted at its tip.
 //   due      the PRs whose next round is due (`adoptions.next_at`, which every round sets from what it waits on) or that have
-//            intents waiting (`pending`), each in its own transaction (subscriber.ts `workPr`): one that fails backs off alone.
+//            intents waiting (`pending`), each in its own transaction (work.ts `workPr`): one that fails backs off alone.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { deliverOnce, retryAtOf, z } from "@aidenhq/core-sdk";
 import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
 import { CALL_COST_MS, DEFAULT_CALL_COST_MS, effectsCost, isPassCut, passDeadline, PassCut, roomIn } from "./deadline.ts";
 import { health, passKey } from "./health.ts";
-import { effective } from "./settings.ts";
-import { call, DUE_PRS, pass, QUIET_MARKER, storedEffects, workPr, type Cfg, type Effect, type Query } from "./subscriber.ts";
+import { call, QUIET_MARKER, storedEffects, type Effect, type Query } from "./intake.ts";
+import type { Cfg } from "./settings.ts";
+import { quietCloseRef, workPr } from "./work.ts";
 
 const DAILY = "20 hours";
 const DUE_PER_PASS = 20;
@@ -37,8 +38,8 @@ const REMINDER_LAG_MS = 3_600_000;
 const DAILY_MS = 20 * 3_600_000;
 const nudgeWords = (days: number, closeIn: number, author: string) => `This pull request has been quiet for ${days} days. It will be closed in ${closeIn} more days unless there is new activity from @${author}.`;
 
-/** The pass's own state: `at` when a read met a budget GitHub said is used up (its reset, epoch ms), so the rest of the tick waits for the next one; `spent` the filing time its returned calls have already reserved; `stopped` when a phase ran out of room and left the rest to the next pass; `left` one duty's share of that filing time, so a backlog in one does not starve the next; `cut` the pass's one monotonic deadline. */
-type Halt = { at?: number; spent: number; stopped?: boolean; left?: number | undefined; cut: number };
+/** The pass's own state: `at` when a read met a budget GitHub said is used up (its reset, epoch ms), so the rest of the tick waits for the next one; `spent` the filing time its returned calls have already reserved; `stopped` when a phase ran out of room and left the rest to the next pass; `left` one duty's share of that filing time, so a backlog in one does not starve the next; `cut` the pass's one monotonic deadline; `more` when it left work for the next pass at once, unless `failed`. */
+type Halt = { at?: number; spent: number; stopped?: boolean; left?: number | undefined; cut: number; more: boolean; failed: boolean };
 
 /** The filing time the pass can still spend before its deadline. */
 const roomLeft = (halt: Halt) => halt.cut - performance.now() - halt.spent;
@@ -140,7 +141,7 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
     const where = [w.repo, w.number];
     // Every row the scan reaches moves to the back of the next scan, so one this pass could not act on (or only read) never starves the rest.
     await q("update watched set checked_at = now() where repo = $1 and number = $2", where);
-    const days = effective(cfg.raw, w.repo, cfg.fleet);
+    const days = cfg.of(w.repo);
     if (!days?.enabled || days.quiet_pr_days === null) return out;
     const window = days.quiet_pr_days * 86_400_000 * (w.draft ? 2 : 1);
     const pr = { repo: w.repo, number: w.number };
@@ -184,13 +185,13 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
       // head the reminder was given at, the author's quiet spell, and the reminder itself being on the PR in time.
       await q("update watched set closing_at = now() where repo = $1 and number = $2", where);
       const by = new Date(Date.parse(w.nudged_at ?? "") + REMINDER_LAG_MS).toISOString();
-      out.push(call(position, CLOSE, { ...pr, head: w.nudge_head, quiet_since: new Date(w.activity).toISOString(), reminded: { marker: QUIET_MARKER, by } }));
+      out.push(call(position, CLOSE, { ...pr, head: w.nudge_head, quiet_since: new Date(w.activity).toISOString(), reminded: { marker: QUIET_MARKER, by } }, quietCloseRef(w.repo, w.number)));
     }
     if (out.length && ++count >= QUIET_PER_TICK) full = true;
     return out;
   }, halt);
   if (full || halt.stopped) {
-    pass.more = true;
+    halt.more = true;
     await deferDuty(q, "quiet", { backoff: halt.stopped === true && !full });
   } else await finishedDuty(q, "quiet");
   return out;
@@ -200,7 +201,7 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
   // The repos Ship works: its own entries and every repo it has adopted a PR on (the fleet's `org/*` names no list).
   const listed = z.object({ repos: z.record(z.string(), z.unknown()).optional() }).loose().catch({}).parse(cfg.raw).repos ?? {};
   const adopted = (await q("select distinct repo from adoptions")).rows.map((r) => String(r.repo));
-  const repos = [...new Set([...Object.keys(listed), ...adopted].map((r) => r.toLowerCase()))].filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled).sort();
+  const repos = [...new Set([...Object.keys(listed), ...adopted].map((r) => r.toLowerCase()))].filter((r) => cfg.of(r)?.enabled).sort();
   // Where the last pass stopped: a short call must resume there, never start again at the first sorted repository, or the ones
   // after it stay unreached. A configured repo that has gone resumes at the next one that remains.
   const cursor = z.object({ repo: z.string(), page: z.string().nullable() }).optional().parse((await q("select repo, page from sweep_cursor")).rows[0]);
@@ -261,11 +262,27 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
   if (resume !== undefined) await reached(resume.repo, resume.page);
   else await q("delete from sweep_cursor");
   if (stopped) {
-    pass.more = true;
+    halt.more = true;
     await deferDuty(q, "sweep", { backoff: true });
   } else await finishedDuty(q, "sweep");
   return out;
 }
+
+/** The PRs a work pass has something to do for now (`due` is when they became due): the one predicate the pass selects by (`duePrs`)
+ *  and `wake` asks, so an event never wakes a pass that would find nothing. */
+export const DUE_PRS = `(
+  select repo, number, due from (
+    select repo, number, ready_at as due from pending p where ready_at <= now()
+      -- A PR backing off after a failure waits whole: an intent recorded since does not cut its backoff short.
+      and not exists (select 1 from pending o where o.repo = p.repo and o.number = p.number and o.tries > 0 and o.ready_at > now())
+      and not exists (select 1 from adoptions a where a.repo = p.repo and a.number = p.number and a.fails > 0 and a.next_at > now())
+      -- A PR a pass deferred waits whole too: an intent recorded since does not cut its backoff short.
+      and not exists (select 1 from adoptions a where a.repo = p.repo and a.number = p.number and a.deferrals > 0 and a.next_at > now())
+    union all
+    select repo, number, next_at from adoptions a where state <> 'closed' and next_at <= now()
+      and not exists (select 1 from pending p where p.repo = a.repo and p.number = a.number and p.ready_at > now())
+  ) u where not exists (select 1 from round_claims c where c.repo = u.repo and c.number = u.number and c.until > now())
+) d`;
 
 /**
  * The work pass's PRs: those due a round, and those with intents waiting, longest due first, a page a pass. Each is worked in its own
@@ -282,7 +299,7 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
   for (const r of prior) out.push(...storedEffects(r.effects));
   halt.spent += effectsCost(out);
   const { rows } = await ctx.db.query(`select repo, number from ${DUE_PRS} group by repo, number order by min(due), repo, number limit ${DUE_PER_PASS}`);
-  if (rows.length === DUE_PER_PASS) pass.more = true;
+  if (rows.length === DUE_PER_PASS) halt.more = true;
   // A round starting with room before the tail is left behind there. One that would start with less than a call's filing room
   // has already lost the tail, and a short call's tail is behind it: it gets the pass's own deadline (where its reads and calls
   // stop) and that one call's room, so its cut is a deferral, never a round abandoned before it ran.
@@ -293,7 +310,7 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
     const key = `${position}|${pr.repo}#${pr.number}`;
     if (done.has(key)) continue;
     if (!roomIn(halt.cut) || out.length >= EFFECTS_PER_PASS || !roomForCalls(halt)) {
-      pass.more = true;
+      halt.more = true;
       halt.stopped = true;
       break;
     }
@@ -325,7 +342,7 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
         fate.now = "left";
         // Its transaction rolls back when the call ends; the claim backs it off, so the next pass starts on the PRs after it.
         round.catch(() => undefined);
-        pass.more = true;
+        halt.more = true;
         halt.stopped = true;
         await health.failed(ctx.db, `the round of ${passKey(pr)}`, new Error("its round outlived the work pass's call and backs off")).catch(() => undefined);
         console.error(`ship: the round of ${passKey(pr)} outlived the work pass's call and backs off`);
@@ -348,7 +365,7 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
         await ctx.db.query(`update pending set tries = tries + 1,
             ready_at = now() + least(power(2, tries), 60) * interval '1 second'
           where repo = $1 and number = $2 and not exists (select 1 from adoptions a where a.repo = $1 and a.number = $2)`, [pr.repo, pr.number]);
-        pass.more = true;
+        halt.more = true;
         halt.stopped = true;
         break;
       }
@@ -364,7 +381,7 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
         break;
       }
       await health.failed(ctx.db, `the round of ${passKey(pr)}`, err).catch(() => undefined);
-      pass.failed = true;
+      halt.failed = true;
       console.error(`ship: the round of ${passKey(pr)} failed and backs off: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
     }
   }
@@ -386,14 +403,14 @@ async function within<T>(p: Promise<T>, deadline: number): Promise<T | undefined
  *  is paused. Its effects stay within a subscriber reply's 500 (a daily duty pages: what it leaves is due on the next tick).
  *  `reserved` is the filing time the effects of earlier events in the same delivery already hold: this pass treats it as spent,
  *  so a batch never returns more calls than its one call can file. */
-export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false, reserved = 0): Promise<Effect[]> {
+export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false, reserved = 0): Promise<{ effects: Effect[]; more: boolean; failed: boolean }> {
   const position = z.object({ position: z.string() }).loose().parse(raw).position;
   // Paused, nothing runs and the intents wait (an opening or a hand-off adopts once Ship resumes, as it would have).
-  if (cfg.paused) return [];
+  if (cfg.paused) return { effects: [], more: false, failed: false };
   // One deadline for the whole pass, on the monotonic clock: every phase below checks the same instant.
-  const halt: Halt = { spent: Math.max(0, reserved), cut: passDeadline(ctx) };
+  const halt: Halt = { spent: Math.max(0, reserved), cut: passDeadline(ctx), more: false, failed: false };
   const out = await duePrs(ctx, position, cfg, halt);
-  if (asked) return out;
+  if (asked) return { effects: out, more: halt.more, failed: halt.failed };
   const duties = [["quiet", quiet], ["sweep", sweep]] as const;
   for (const [i, [name, duty]] of duties.entries()) {
     // With GitHub's budget used up, a daily duty is not claimed (its reads would all be refused); one it stopped partway is claimed again by the next tick.
@@ -406,7 +423,7 @@ export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false
     halt.stopped = false;
     // A daily duty does not start with GitHub's budget used up, a full reply, or less than one call's room left.
     if (!ran && (halt.at !== undefined || out.length >= EFFECTS_PER_PASS || !roomIn(halt.cut) || !roomForCalls(halt) || share === 0)) {
-      if (halt.at === undefined) pass.more = true;
+      if (halt.at === undefined) halt.more = true;
       continue;
     }
     halt.left = share;
@@ -422,5 +439,5 @@ export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false
     // ran has already costed them as it went.
     if (ran) halt.spent += effectsCost(owed);
   }
-  return out;
+  return { effects: out, more: halt.more, failed: halt.failed };
 }

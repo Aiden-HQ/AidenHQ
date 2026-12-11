@@ -12,7 +12,7 @@ import { handled, resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 const fresh = sharedWorld(() => shipWorld(), resetShipWorld);
 const REPO = "acme/api";
 const codes = Object.keys(WAITS) as WaitCode[];
-const src = ["round.ts", "subscriber.ts", "repair.ts"].map((f) => readFileSync(join(import.meta.dir, "../src", f), "utf8")).join("\n");
+const src = ["round.ts", "work.ts", "repair.ts"].map((f) => readFileSync(join(import.meta.dir, "../src", f), "utf8")).join("\n");
 
 test("every wait has an owner, and a machine's wait has a bound while a person's has none", () => {
   for (const code of codes) {

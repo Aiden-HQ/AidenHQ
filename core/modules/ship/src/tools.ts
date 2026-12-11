@@ -3,8 +3,7 @@
 // through the kernel's `settings.save` and may only tighten (what loosens is the owner's).
 import { z, type HostApi, isMap, REPO_NAME, RepoInput, repoArg, repoName } from "@aidenhq/core-sdk";
 import { isWaitCode, waitOf } from "./round.ts";
-import { readConfig } from "./subscriber.ts";
-import { CAP_KEYS, effective, presetOf, loosens, PRESETS, removable, TIERS, validate } from "./settings.ts";
+import { CAP_KEYS, effective, presetOf, loosens, PRESETS, readConfig, removable, TIERS, validate } from "./settings.ts";
 
 type Dict = Record<string, unknown>;
 
