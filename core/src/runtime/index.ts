@@ -344,12 +344,13 @@ export async function startCore(
       ? sb.kit.codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, baseImage: sb.image, now, ...(sb.harness ? { harness: sb.harness } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
       : undefined;
   // An agent's run as a Codex turn in its computer (ADR 0024), wherever the core runs a launcher.
-  // An Engineer's run brings the repos its task names that sessions may reach, with the push policy on them.
-  const named = sb ? { codeHost: sb.codeHost, listed: sb.scope.clone ?? sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined) } : undefined;
+  // An Engineer's run brings the repos its task names that sessions may reach (the instance repo too); every other run only the listed ones.
+  const namedFacts = sb ? { codeHost: sb.codeHost, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined) } : undefined;
+  const named = sb && namedFacts ? { clone: { ...namedFacts, listed: sb.scope.clone ?? sb.scope.listed }, listed: { ...namedFacts, listed: sb.scope.listed } } : undefined;
   // A run log is masked against the install's own secrets, as well as the token shapes maskSecrets knows.
   const runSecrets = sb?.secrets ?? (deps.modules ? () => deps.modules!.vault.list().flatMap((name) => secretValues(deps.modules!.vault.get(name) ?? "")) : undefined);
   const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
-  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(named && sb ? { filing: sb.kit.filingGate({ store, named }) } : {}), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
+  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, declared: host.declared, fleet: consumerGate(host), linkedState: linkedStateFrom(host), ...(named && sb ? { filing: sb.kit.filingGate({ store, named: named.clone }) } : {}), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.

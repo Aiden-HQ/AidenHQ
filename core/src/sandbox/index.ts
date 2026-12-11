@@ -29,5 +29,5 @@ export { INPUT_WAIT_MS, serveAck, serveInput, type AgentInbox, type AgentInput }
 export { catalogDigest } from "./catalog.ts";
 export { agentRuns, agentVolume, filingGate, mentionedRepos, THREAD_RUNS, type FilingGate, type AgentRunAsk, type AgentRunEnd, type AgentRuns, type Named, type RunLogFile, type RunLogPage, type RunLogPort, type RunLogView } from "./agent-run.ts";
 export { stallJudge, WINDOW_MS, type Step } from "./stall.ts";
-export { gitTokenGate } from "./token-gate.ts";
+export { gitTokenGate, thirdPartyAgent } from "./token-gate.ts";
 export { KERNEL_ANSWER, patchedSpec, SANDBOX_ENDED } from "../../launcher/protocol.ts";

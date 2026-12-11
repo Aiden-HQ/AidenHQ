@@ -3,8 +3,8 @@ import { isEngineControl } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
 import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
 import { AgentModels, disposition, type Disposition, type ProviderId } from "../models/index.ts";
-import { PolicyRefused } from "../policy/index.ts";
-import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
+import { PolicyRefused, scopeOf } from "../policy/index.ts";
+import { sandboxIdOf, thirdPartyAgent, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx, Unfinished } from "../work/index.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
@@ -241,9 +241,12 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         }),
       ),
     );
-    // An Engineer (one that codes and publishes) gets the repos its task names, as legacy's engineer profile did.
+    // An Engineer (one that codes and publishes) gets the repos its task names, the instance repo included; every other run gets
+    // the listed ones its task names, unless a recipe scope or a third-party module holds it to a narrower boundary (which covers
+    // the credential-free bundle too). `spec.repos` enables only the read-only bundle and a read token.
     const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
-    const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
+    const mayRead = engineer || ((await store.tx((tx) => scopeOf(tx, a.ws, a.item))) === null && !(await thirdPartyAgent(store, a)));
+    const named = mayRead ? Named.parse(await a.step("codex:repos", () => d.runs.named(a, engineer ? "clone" : "listed"))) : { repos: [], notes: [] };
     const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
     // A release proof's one turn, on the route it was filed for (loop/proof.ts): no reply, pause, nudge or retry.
     const proof = row.executor?.proof;

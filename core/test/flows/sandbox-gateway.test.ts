@@ -614,6 +614,10 @@ test("an agent box gets the bundles of its task's repos only", async () => {
   expect((await get("acme/secret/bundle")).status).toBe(403);
   const r = await get("acme/app/bundle");
   expect(r.status).toBe(200);
+  // The read token is exactly the run's repos too: a listed repo it was not given gets none.
+  const token = (repo: string) => w.post("/git-token", { repo });
+  expect((await token("acme/app")).status).toBe(200);
+  expect((await token("acme/secret")).status).toBe(403);
   const file = join(w.dir, "agent.bundle");
   await Bun.write(file, r);
   expect(await sh(w.dir, "git", "bundle", "list-heads", file)).toContain(`${shas.at(-1)} refs/heads/main`);
@@ -677,7 +681,7 @@ test("a box's git token is a read token on one reachable repo, for a trusted ses
     openPulls: async () => [],
   };
   const codeHost = codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake });
-  const w = await world({ codeHost, listed: (repo) => repo.startsWith("acme/") || repo.startsWith("local/") });
+  const w = await world({ codeHost, listed: (repo) => repo.startsWith("acme/") || repo.startsWith("local/"), spec: { also: ["acme/other", "acme/broken"] } });
   const ask = (repo: unknown, h: Record<string, string> = w.headers()) => w.post("/git-token", { repo }, h);
 
   // Any repo in the legacy scope, not only the session's own, narrowed to one repository and to reading.
@@ -719,7 +723,7 @@ test("a box's gh without the App it needs says what the owner does, and the owne
     openPulls: async () => [],
   };
   const needs: [string, AppGapKind | null][] = [];
-  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gap-"))), github: fake }), listed: (repo) => repo.startsWith("acme/"), appNeed: async (repo, gap) => void needs.push([repo, gap]) });
+  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gap-"))), github: fake }), listed: (repo) => repo.startsWith("acme/"), appNeed: async (repo, gap) => void needs.push([repo, gap]), spec: { also: ["acme/other", "acme/narrow", "acme/keyless"] } });
   const ask = async (repo: string) => {
     const r = await w.post("/git-token", { repo }, w.headers());
     return { status: r.status, text: await r.text() };
@@ -733,7 +737,9 @@ test("a box's gh without the App it needs says what the owner does, and the owne
   expect((await ask("acme/hidden")).text).toContain("signs in to GitHub on the board");
   // An App GitHub refuses fails even the reach check: it is still the App's own need, not "GitHub is down".
   expect(await ask("acme/keyless")).toEqual({ status: 502, text: expect.stringContaining("the owner removes it and creates it again") });
-  expect((await ask("acme/fine")).status).toBe(200);
+  // A repo the App serves, on a session whose own repo it is: a token, and the App's need clears.
+  const fine = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gap-"))), github: fake }), listed: (repo) => repo.startsWith("acme/"), appNeed: async (repo, gap) => void needs.push([repo, gap]), spec: { repo: "acme/fine" } });
+  expect((await fine.post("/git-token", { repo: "acme/fine" }, fine.headers())).status).toBe(200);
   expect(needs).toEqual([["acme/app", "not_set_up"], ["acme/other", "not_installed"], ["acme/narrow", "lacks"], ["acme/keyless", "broken"], ["acme/fine", null]]);
 });
 
@@ -747,7 +753,7 @@ test("a box's token ask for a repository outside the list is a line on the githu
     remote: (r) => r,
     openPulls: async () => [],
   };
-  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (repo) => scope.includes(repo), instanceRepo: "acme/instance", scopeNeed: true });
+  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (repo) => scope.includes(repo), instanceRepo: "acme/instance", scopeNeed: true, spec: { also: ["other/lib"] } });
   await w.db.owner.tx(async (tx) => {
     await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
     await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{\"kind\":\"http\"}', 'connected')", [w.ws]);
@@ -803,7 +809,7 @@ test("a repo that leaves the scope while its token is minting releases no creden
     remote: (r) => r,
     openPulls: async () => [],
   };
-  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: (repo) => scope.includes(repo) });
+  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: (repo) => scope.includes(repo), spec: { also: ["acme/other"] } });
   const r = await w.post("/git-token", { repo: "acme/other" }, w.headers());
   expect(r.status).toBe(403);
   expect(await r.text()).not.toContain("ghs_");
