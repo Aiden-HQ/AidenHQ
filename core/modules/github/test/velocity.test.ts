@@ -455,7 +455,13 @@ test("the live cursor moves up to when the pull requests were read, with no pull
 });
 
 test("a quiet repo's live walks cost no GraphQL once its lists are known empty, and a change is read at once", async () => {
-  const s = setup({ dates: [] });
+  // Every answer says the budget is at the bulk floor once `low` is set.
+  let low = false;
+  const floor: (h: Http) => Http = (h) => async (req) => {
+    const r = await h(req);
+    return low ? { ...r, headers: { ...r.headers, "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "100", "x-ratelimit-reset": String(Math.floor(T / 1000) + 900) } } : r;
+  };
+  const s = setup({ dates: [], wrap: floor });
   const since = iso(T - 2 * 3_600_000);
   const walk = async () => {
     s.gh.queries.length = 0;
@@ -466,8 +472,12 @@ test("a quiet repo's live walks cost no GraphQL once its lists are known empty, 
   // The first walk finds every window empty; the second asks each list's head, reads the windows again and keeps the heads.
   await walk();
   await walk();
-  // From then on a walk is conditional reads GitHub answers 304, and its coverage and watermark still move to now.
+  // From then on a walk is conditional reads GitHub answers 304, and its coverage and watermark still move to now. A 304 spends
+  // nothing, so a budget at its floor does not hold the walk back.
+  low = true;
   const quiet = await walk();
+  low = false;
+  expect(quiet.every((p) => p.yieldMs === undefined)).toBe(true);
   expect(s.gh.queries).toEqual([]);
   expect(s.gh.conditional.length).toBe(5);
   expect(s.gh.log.filter((l) => l.includes("created=")).length).toBe(0);

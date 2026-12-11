@@ -164,7 +164,8 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
   const done = (r: HttpResponse, path: string, graphql: boolean): Answer => {
     const body = parse(r);
     const key = rates.note(path, graphql, r);
-    if (key) {
+    // A 304 spends nothing (GitHub doesn't count it), so a walk whose reads were all 304s has no budget to pause for.
+    if (key && r.status !== 304) {
       touched.add(key);
       rates.spend(key, who);
     }
