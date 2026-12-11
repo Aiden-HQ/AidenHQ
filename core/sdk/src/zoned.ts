@@ -47,10 +47,12 @@ export function renderInZone(iso: string, zone: string | undefined): string {
   const epochMs = Date.parse(iso);
   if (Number.isNaN(epochMs)) return iso;
   const { date, time, offset } = wallAt(epochMs, zoneOrUtc(zone));
-  const secs = Math.abs(offset) / 1000;
-  const [h, m, sec] = [Math.floor(secs / 3600), Math.floor((secs % 3600) / 60), secs % 60].map((n) => String(n).padStart(2, "0"));
+  // A historical offset with seconds has no ISO form that parses back: the same instant in UTC.
+  if (offset % 60_000 !== 0) return new Date(epochMs).toISOString();
+  const mins = Math.abs(offset) / 60_000;
+  const [h, m] = [Math.floor(mins / 60), mins % 60].map((n) => String(n).padStart(2, "0"));
   const millis = epochMs % 1000;
-  return `${date}T${time}${millis ? `.${String(millis).padStart(3, "0")}` : ""}${offset < 0 ? "-" : "+"}${h}:${m}${sec === "00" ? "" : `:${sec}`}`;
+  return `${date}T${time}${millis ? `.${String(millis).padStart(3, "0")}` : ""}${offset < 0 ? "-" : "+"}${h}:${m}`;
 }
 
 /**

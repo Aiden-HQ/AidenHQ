@@ -24,7 +24,7 @@ test("edges: an unknown zone reads as UTC everywhere, a year before 1000 and a h
   expect(dateIn(Date.parse("2026-11-16T21:00:00Z"), "Mars/Base")).toBe("2026-11-16");
   expect(offsetMs(Date.parse("2026-11-16T21:00:00Z"), "Mars/Base")).toBe(0);
   expect(dayBounds("0999-01-02", "UTC")).toEqual(["0999-01-02T00:00:00.000Z", "0999-01-03T00:00:00.000Z"]);
-  expect(renderInZone("1900-01-01T00:00:00Z", "Europe/Paris")).toBe("1900-01-01T00:09:21+00:09:21");
+  expect(renderInZone("1900-01-01T00:00:00Z", "Europe/Paris")).toBe("1900-01-01T00:00:00.000Z");
 });
 
 test("the zone names: valid, or UTC", () => {
