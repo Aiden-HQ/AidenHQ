@@ -142,5 +142,5 @@ test("mcp_grafana_url's default host is the one the release lets mcp-grafana ser
   const pins = JSON.parse(readFileSync(new URL("../../../release-pins.json", import.meta.url), "utf8")) as { foreign: { monitoring: { services: { "mcp-grafana": { entrypoint: string[] } } } } };
   const argv = pins.foreign.monitoring.services["mcp-grafana"].entrypoint;
   const allowed = argv[argv.indexOf("--allowed-hosts") + 1];
-  expect(new URL(manifest.settings.mcp_grafana_url.default).host).toBe(allowed);
+  expect(new URL(manifest.settings.mcp_grafana_url.default).host).toBe(allowed ?? "");
 });
