@@ -43,8 +43,9 @@ dump holding them before it deletes that folder, so `restore-dump` never returns
    `aidenhq-updater install --release <release>`.
 2. Copy the dumps folder (with `codehost-local.tar` and `codehost-local.tar.for`, if the backup has them) and `master.key`
    into one folder on the new server.
-3. Restore with the newest updater. The install in step 1 leaves that release's own updater in place, and an updater older
-   than the dump's layout cannot read it:
+3. Install the newest updater, then restore with it. The install in step 1 leaves that release's own updater in place, and
+   an updater older than the dump's layout cannot read it. The newest one stays installed, so later `backup` and
+   `restore-dump` runs read the same layout (it runs any older release, as it does after a rollback):
 
    ```sh
    arch=linux-amd64   # linux-arm64 on an arm64 server
@@ -52,12 +53,14 @@ dump holding them before it deletes that folder, so `restore-dump` never returns
    rel=$(curl -fsSL "$main/stable.json" | sed -n 's/.*"newest": *"\([^"]*\)".*/\1/p') &&
    curl -fsSLo /tmp/aidenhq-updater "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/$rel/aidenhq-updater-$arch" &&
    curl -fsSL "$main/releases/$rel.json" | grep -q "\"$arch\": *\"sha256:$(sha256sum /tmp/aidenhq-updater | cut -d' ' -f1)\"" &&
-   chmod +x /tmp/aidenhq-updater &&
-   sudo /tmp/aidenhq-updater restore <folder>
+   sudo install -m 0755 /tmp/aidenhq-updater /usr/local/lib/aidenhq/aidenhq-updater &&
+   sudo systemctl restart aidenhq-updater.service &&
+   sudo /usr/local/lib/aidenhq/aidenhq-updater restore <folder>
    ```
 
-   The stable channel's newest release has the newest updater. The chain runs it only when its digest matches the release's
-   manifest on the distro's `main` (the manifest the updater itself trusts); a failed download or a mismatch stops it.
+   The stable channel's newest release has the newest updater. The chain installs it only when its digest matches the
+   release's manifest on the distro's `main` (the manifest the updater itself trusts); a failed download or a mismatch stops
+   it.
 
 The restore checks the dump and the roles file against their record, and the key against the fingerprint the record holds
 (a key from another install is refused before anything changes). Then it stops every service except Postgres. It puts

@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { migrationsDir } from "../../src/lifecycle/index.ts";
 import { migrate, openStore } from "../../src/store/index.ts";
-import { adopt, dockerHost, dumpDigest, exec, generationIn, Paths, readRecord, restorableRoles, sha256File, type Exec, type Host } from "../../src/updater/index.ts";
+import { adopt, dockerHost, dumpDigest, exec, generationIn, Paths, readRecord, restorableRoles, sha256File, sweep, type Exec, type Host } from "../../src/updater/index.ts";
 import { compose, pgTest } from "../gates.ts";
 import { until } from "../until.ts";
 
@@ -381,3 +381,23 @@ pgTest("restoring the roles never touches another database's logins, so their wr
     await psql(`drop role if exists "${login}"`, "postgres");
   }
 }, 60_000);
+
+test("files of the older layout written after the pointer (an updater from before generations) are the dump, and the sweep keeps them", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-layouts-"));
+  const gen = "gen-20261212T000000Z-00000001";
+  mkdirSync(join(dir, gen, "db"), { recursive: true });
+  writeFileSync(join(dir, gen, "db", "toc.dat"), "x");
+  writeFileSync(join(dir, "current"), `${gen}\n`);
+  const at = (f: string, s: number) => utimesSync(join(dir, f), s, s);
+  at("current", 1_000);
+  // Left over from before the pointer (a dump killed between its pointer and its sweep): the generation is the dump.
+  writeFileSync(join(dir, "pre-upgrade.dump"), "old");
+  at("pre-upgrade.dump", 900);
+  expect(generationIn(dir)?.name).toBe(gen);
+  // Written after it by an older updater: those files are the dump, and the sweep drops the stale pointer and generation.
+  at("pre-upgrade.dump", 1_100);
+  expect(generationIn(dir)?.name).toBeNull();
+  sweep(dir);
+  expect(readdirSync(dir).sort()).toEqual(["pre-upgrade.dump"]);
+  rmSync(dir, { recursive: true });
+});

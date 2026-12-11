@@ -46,17 +46,20 @@ export async function dumpDigest(path: string): Promise<string> {
 const inGen = (dir: string, name: string): Generation => ({ name, dump: join(dir, name, "db"), roles: join(dir, name, "roles.sql"), record: join(dir, name, "release.json") });
 
 /** The dump `dir` holds: the generation its pointer names, else the older layout's files, else null. A pointer that names a
- *  missing generation is an error, never a fallback. */
+ *  missing generation is an error, never a fallback. Both present: the newer one. A dump here only ever deletes the older
+ *  layout's files after its pointer is written, so files newer than the pointer were written by an updater from before
+ *  generations (a release installed for a restore, whose own updater knows only that layout). */
 export function generationIn(dir: string): Generation | null {
   const pointer = join(dir, POINTER);
-  if (existsSync(pointer)) {
+  const legacy = join(dir, LEGACY.dump);
+  if (existsSync(pointer) && !(existsSync(legacy) && statSync(legacy).mtimeMs > statSync(pointer).mtimeMs)) {
     const name = readFileSync(pointer, "utf8").trim();
     if (!GEN.test(name)) throw new Error(`${pointer} names "${name.slice(0, 80)}", which is not a dump generation`);
     const g = inGen(dir, name);
     if (!existsSync(g.dump)) throw new Error(`${pointer} names ${name}, which has no dump`);
     return g;
   }
-  if (existsSync(join(dir, LEGACY.dump))) return { name: null, dump: join(dir, LEGACY.dump), roles: join(dir, LEGACY.roles), record: join(dir, LEGACY.record) };
+  if (existsSync(legacy)) return { name: null, dump: legacy, roles: join(dir, LEGACY.roles), record: join(dir, LEGACY.record) };
   return null;
 }
 
@@ -92,16 +95,17 @@ export function publish(dir: string, g: Generation): void {
   sweep(dir);
 }
 
-/** What no reader uses: every generation the pointer does not name (a dump cut short, the one replaced), the older layout's files
- *  once a pointer exists, and their leftovers. With no pointer, the older layout's files stay (they are the dump). */
+/** What no reader uses: every generation but the current one (a dump cut short, the one replaced), the older layout's files when a
+ *  generation is current, the pointer when they are, and their leftovers. */
 export function sweep(dir: string): void {
   if (!existsSync(dir)) return;
-  const pointer = join(dir, POINTER);
-  const keep = existsSync(pointer) ? readFileSync(pointer, "utf8").trim() : null;
+  const current = generationIn(dir);
+  const keep = current?.name ?? null;
   for (const f of readdirSync(dir)) {
     const stale =
       (GEN.test(f) && f !== keep) ||
       (keep !== null && LEGACY_FILES.includes(f)) ||
+      (current !== null && keep === null && f === POINTER) ||
       [`${LEGACY.dump}.partial`, `${LEGACY.roles}.partial`, `${LEGACY.record}.tmp`, `${POINTER}.tmp`].includes(f);
     if (stale) rmSync(join(dir, f), { recursive: true, force: true });
   }
