@@ -89,6 +89,8 @@ export async function pinChange(d: { store: Store; git: GitCache }, { ws, repo, 
  * main passed no proposal check), is refused, never reviewed in part or sent on. Removed lines already ran in the pinned module. */
 export function changeRefusal(c: { cut: boolean; diff: string; declared: Set<string> }): Refusal | undefined {
   if (c.cut) return refuse("too_large_to_review", `what this pin changes is over ${CHANGE_MAX} characters, more than its review reads whole: land it in smaller reviewed changes (\`aidenhq apply\`)`);
+  // The reviewer reads text: a binary file's encoded patch is not content it (or the credential check) can judge.
+  if (/^GIT binary patch$/m.test(c.diff)) return refuse("binary_in_change", "what this pin changes includes a binary file, which its review can't read: a local module's files are text (take the binary out with a reviewed change)");
   const added = c.diff.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++ ")).join("\n");
   if (secretIn(added, { declared: c.declared })) return refuse("secret_in_change", "what this pin changes holds what looks like a credential: take it out of the instance repository with a reviewed change first. Keep secrets out of code: a module declares a secret by name and the owner sets its value on the board");
   return undefined;
@@ -167,8 +169,9 @@ export function proposeModule(d: ProposeDeps) {
   const dir = (name: string) => `modules/${name}`;
 
   // The commit the proposal makes, built in the cache and checked: parent `base`, every changed path under the module.
-  // Refused while the instance's main is not at `base`.
-  async function build(ws: WorkspaceId, p: { name: string; base: string; files: Record<string, string>; plan: string }): Promise<Omit<ProposePrepared, "name" | "base" | "files" | "plan"> | Refusal> {
+  // Refused while the instance's main is not at `base`. `reviewed`: the write pins under the AI reviewer (apply, library_change),
+  // so it binds the pin change for it; an unreviewed proposal (propose_module) binds only the running pin.
+  async function build(ws: WorkspaceId, p: { name: string; base: string; files: Record<string, string>; plan: string }, reviewed: boolean): Promise<Omit<ProposePrepared, "name" | "base" | "files" | "plan"> | Refusal> {
     const taken = await d.store.pool.query("select tier from core.modules where workspace_id = $1 and name = $2 and tier <> 'local'", [ws, p.name]);
     const tier = taken.rows[0]?.tier;
     if (tier === "official") return refuse("official_module", `${p.name} is an official module: a change to it is a pull request on the product repo`);
@@ -188,28 +191,29 @@ export function proposeModule(d: ProposeDeps) {
     if (stray) return refuse("outside_module", `${stray.slice(0, 120)} is outside ${dir(p.name)}/`);
     // The module runs what it ran before plus everything main holds for it beyond that: the change is measured from the running
     // pin. A module that never ran shows its folder as the files; what else it installs (its agents' instance rules) is the change.
+    if (!reviewed) return { repo, branch, expected, from: await runningPin(d.store, ws, p.name), change: "" };
     const change = await pinChange(d, { ws, repo, name: p.name, to: expected });
-    const shown = change.from === null ? { ...change, diff: change.rules } : change;
+    const shown = change.from === null ? { ...change, diff: change.rules, cut: change.rules.length > CHANGE_MAX } : change;
     const bad = changeRefusal(shown);
     if (bad) return bad;
     return { repo, branch, expected, from: change.from, change: shown.diff };
   }
 
   return {
-    async prepare(ws: WorkspaceId, raw: unknown): Promise<{ args: ProposePrepared } | Refusal> {
+    async prepare(ws: WorkspaceId, raw: unknown, reviewed = false): Promise<{ args: ProposePrepared } | Refusal> {
       const args = ProposeArgs.safeParse(raw);
       if (!args.success) return refuse("bad_args", "pass { name, base, files, plan }");
       const bad = proposalRefusal(args.data);
       if (bad) return bad;
       try {
-        const b = await build(ws, args.data);
+        const b = await build(ws, args.data, reviewed);
         return "kind" in b ? b : { args: { ...args.data, ...b } };
       } catch (e) {
         return refuse("proposal_unavailable", `the proposal could not be checked, so nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
       }
     },
     // Rebuilt and rechecked right before sending: the same commit, the main still at `base`, nothing outside the module.
-    async ready(ws: WorkspaceId, p: ProposePrepared): Promise<{ already: boolean } | Refusal> {
+    async ready(ws: WorkspaceId, p: ProposePrepared, reviewed: boolean): Promise<{ already: boolean } | Refusal> {
       const bad = proposalRefusal(p);
       if (bad) return bad;
       if (p.repo !== d.instanceRepo()) return refuse("no_instance_repo", "the instance repository changed since the proposal");
@@ -217,7 +221,7 @@ export function proposeModule(d: ProposeDeps) {
       if (defaultBranch !== p.branch) return refuse("base_moved", "the instance's default branch changed since the proposal");
       // The commit already in the main's history (a retry after a lost answer): delivered, nothing sent again.
       if (await this.landed(p)) return { already: true };
-      const b = await build(ws, p);
+      const b = await build(ws, p, reviewed);
       if ("kind" in b) return b;
       if (b.repo !== p.repo || b.branch !== p.branch || b.expected !== p.expected) return refuse("changed", "the proposal no longer builds the commit it was filed with, on the branch it was filed for");
       if (b.from !== p.from || b.change !== p.change) return refuse("pin_moved", `${p.name} was pinned again since this change was read, so what it reviewed is not what would run: make the change again`);

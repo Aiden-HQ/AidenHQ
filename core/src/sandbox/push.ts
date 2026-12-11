@@ -346,7 +346,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if (refused(had)) return had;
       const built = applyLibrary(had, caller, args.data, module);
       if ("kind" in built) return built;
-      return await propose.prepare(c.ws, { name: module, base: head, files: built.files, plan: built.plan });
+      return await propose.prepare(c.ws, { name: module, base: head, files: built.files, plan: built.plan }, true);
     } catch (e) {
       return refuse("proposal_unavailable", `the change could not be checked, so nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
     }
@@ -433,7 +433,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       const had = filesOf(await git.tree(instance, head, `modules/${name}`, 2_000_000), `modules/${name}`);
       if (refused(had)) return had;
       if (!had) return refuse("module_removed", `modules/${name}/ is gone from the branch: a module is removed from the board's Modules page`);
-      return await propose.prepare(c.ws, { name, base: tip, files: had, plan: `Applied from \`${branch}\` at ${head} of ${instance}, task ${ref.task}.` });
+      return await propose.prepare(c.ws, { name, base: tip, files: had, plan: `Applied from \`${branch}\` at ${head} of ${instance}, task ${ref.task}.` }, true);
     } catch (e) {
       return refuse("proposal_unavailable", `the change could not be checked, so nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
     }
@@ -496,7 +496,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     try {
       const bad = task ? await agentProposalRefusal(w.ws, task) : undefined;
       if (bad) return { outcome: "failed", error: bad.why };
-      const r = await propose.ready(w.ws, p);
+      const r = await propose.ready(w.ws, p, pin);
       if ("kind" in r) return { outcome: "failed", error: r.why };
       // Landed by an earlier try whose answer was lost: only the pin is left to do.
       if (r.already) return { outcome: "delivered", result: await landed(w.ws, p, pin) };
