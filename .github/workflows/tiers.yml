@@ -203,7 +203,7 @@ jobs:
       - if: steps.tier.outputs.run
         run: |
           log="$RUNNER_TEMP/ui-review.log"
-          docker run --rm --user 1000:1000 --shm-size 1g -v "$PWD/core/image/ui-review/test:/opt/aidenhq/ui-review/test:ro" aidenhq-computer:test \
+          docker run --rm --user 1000:1000 -e HOME=/tmp --shm-size 1g -v "$PWD/core/image/ui-review/test:/opt/aidenhq/ui-review/test:ro" aidenhq-computer:test \
             sh -c 'cd /opt/aidenhq/ui-review && node --test --test-reporter=spec test/ui-review.e2e.test.ts' > "$log" 2>&1 || { cat "$log"; exit 1; }
           cat "$log"
           for t in "the guard blocks writes in read mode and destructive paths in test-write" "the kernel's sign-in job signs in from its input file and writes only the session, never the login"; do

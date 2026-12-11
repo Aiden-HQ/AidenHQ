@@ -13,8 +13,9 @@ const pkgScripts = (d: string): Record<string, string> => {
   return existsSync(p) ? JSON.parse(readFileSync(p, "utf8")).scripts ?? {} : {};
 };
 
-/** The folders and files `bun test` is pointed at by `cmd` run in `d`, following `bun run <script>` into that package. */
-function roots(d: string, cmd: string, seen = new Set<string>()): string[] {
+/** The folders and files `bun test` is pointed at by `cmd` run in `d`, following `bun run <script>` into that package. A root carries the `--path-ignore-patterns` its command excludes. */
+type Root = { path: string; ignore: Bun.Glob[] };
+function roots(d: string, cmd: string, seen = new Set<string>()): Root[] {
   return cmd.split(/&&|;|\(|\)/).flatMap((seg) => {
     const t = seg.trim().split(/\s+/);
     const run = t.indexOf("run");
@@ -26,7 +27,8 @@ function roots(d: string, cmd: string, seen = new Set<string>()): string[] {
     if (at < 0) return [];
     // A path argument: an existing folder or test file (`--preload ./dom.ts` and the flags' values are neither).
     const given = t.slice(at + 2).filter((w, i, a) => a[i - 1] !== "--preload" && existsSync(join(dir, d, w)) && (w.endsWith("/") || !w.split("/").pop()!.includes(".") || /\.test\.tsx?$/.test(w)));
-    return given.length ? given.map((w) => normalize(join(d, w))) : [normalize(d)];
+    const ignore = [...seg.matchAll(/--path-ignore-patterns=['"]?([^'"\s]+)/g)].map((m) => new Bun.Glob(m[1]!));
+    return (given.length ? given.map((w) => normalize(join(d, w))) : [normalize(d)]).map((path) => ({ path, ignore }));
   });
 }
 
@@ -37,9 +39,10 @@ check("test-roots: every test file lies under a root CI runs", () => {
     ...areas.suites.flatMap((s) => roots(s.dir ?? s.name, s.run ?? "")),
     // core's flow tests and its tiers (sandbox, image, restart, bench) are `bun test` scripts of core/package.json.
     ...Object.values(pkgScripts("core")).flatMap((c) => roots("core", c)),
-  ].map((r) => r.replace(/\/$/, ""));
+  ].map((r) => ({ ...r, path: r.path.replace(/\/$/, "") }));
   const tests = execFileSync("git", ["-C", dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { encoding: "utf8", maxBuffer: 64 << 20 })
     .split("\0").filter((f) => /^(core|kernel|scripts)\/.*\.test\.tsx?$/.test(f) && existsSync(join(dir, f)));
-  const orphans = tests.filter((f) => !covered.some((r) => f === r || f.startsWith(`${r}/`)));
+  const runs = (f: string, r: Root) => (f === r.path || f.startsWith(`${r.path}/`)) && !r.ignore.some((g) => g.match(f));
+  const orphans = tests.filter((f) => !covered.some((r) => runs(f, r)));
   if (orphans.length) throw new Error(`${orphans.length} test file(s) no CI job runs (move under a root, or delete):\n${orphans.map((f) => `  ${f}`).join("\n")}`);
 });
