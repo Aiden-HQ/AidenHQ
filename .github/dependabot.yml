@@ -13,7 +13,6 @@ updates:
       - /core/image/runtime
       - /core/image/ui-review
       - /core/modules/apps-platform/starter
-      - /kernel/sdk
       - /scripts
       # Left out on purpose: core/image/deepsec-deps and core/image/deepsec-zod. Their versions are asserted by literal in
       # core/image/Dockerfile (the deepsec RUN step), so a bump moves the lockfile and those literals together, by hand.

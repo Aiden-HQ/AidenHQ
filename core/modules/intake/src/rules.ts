@@ -69,7 +69,7 @@ export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined;
 // How a source module names its items (`intake.sources` contributions): a source with none gets its connection name and channels.
 export type SourceDecl = { connection: string; prefix: string; label: string; channels?: boolean };
 
-// ---- The legacy event selector, copied (kernel/sdk/src/selector.ts; phase 4 ports the same matcher into core) ----
+// ---- The legacy event selector, copied (phase 4 ports the same matcher into core) ----
 
 export type Selector = { connection: string; resource: string[] | "*"; kind?: string[]; author?: string[]; label?: string[]; contains?: string[]; bot?: boolean; data?: Record<string, SelectorValue> };
 const lower = (s: string) => s.toLowerCase();

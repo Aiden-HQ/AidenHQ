@@ -3,7 +3,7 @@ import { cronProblem } from "../schedule/index.ts";
 
 const validCron = (cron: string) => cronProblem(cron) === undefined;
 
-// Legacy's plain-English schedules as the exact cron lines its parser produced (kernel/sdk/src/schedule.ts, ported to
+// Legacy's plain-English schedules as the exact cron lines its parser produced (the legacy branch's kernel/sdk/src/schedule.ts, ported to
 // core/src/modhost/schedule.ts until the core took cron only). Checkpoint code: the porter is its one caller, so a local module's
 // "every 30 minutes" keeps running when it moves to the new core. A phrase it can't say is the porter's step for a person.
 
@@ -17,9 +17,9 @@ const checked = (crons: string[]): Converted => (!crons.length || !crons.every(v
 const DAY = "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues?|wed|thu(?:rs?)?|fri|sat|sun)s?";
 const TIME = "(?:noon|midnight|\\d{1,2}(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?)?)";
 const NTH_WORD = "(?:first|second|third|fourth|1st|2nd|3rd|4th)";
-// as: the parser's own shape, copied unchanged from kernel/sdk/src/schedule.ts
+// as: the parser's own shape, copied unchanged from the legacy parser
 const dayIndex = (s: string) => ({ sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 })[s.slice(0, 3) as "sun"] as number;
-// as: the parser's own shape, copied unchanged from kernel/sdk/src/schedule.ts
+// as: the parser's own shape, copied unchanged from the legacy parser
 const nthIndex = (s: string) => ({ first: 1, "1st": 1, second: 2, "2nd": 2, third: 3, "3rd": 3, fourth: 4, "4th": 4 })[s] as number;
 
 /** "8am", "17:00", "5:30 pm", "noon" as minutes of the day; null when it isn't a time. */

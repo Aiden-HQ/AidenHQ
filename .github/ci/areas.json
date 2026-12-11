@@ -15,7 +15,6 @@
     {"name": "core/modules/apps-platform/starter", "dir": "core/modules/apps-platform/starter", "secs": 2, "run": "bun install --frozen-lockfile --ignore-scripts && bun run test && bun run build", "paths": ["core/modules/apps-platform/starter"]},
     {"name": "core/modules/apps-platform/gate", "dir": "core/modules/apps-platform/gate", "secs": 4, "run": "bun install --frozen-lockfile --ignore-scripts && bun run test && bun run typecheck", "paths": ["core/modules/apps-platform/gate", "core/package.json", "core/bun.lock"]},
     {"name": "core/modules/whatsapp/adapter/wa", "dir": "core/modules/whatsapp/adapter/wa", "secs": 4, "run": "go test ./...", "paths": ["core/modules/whatsapp/adapter/wa"]},
-    {"name": "kernel/sdk", "dir": "kernel/sdk", "secs": 3, "run": "bun install --frozen-lockfile --ignore-scripts --silent && bun test --parallel --timeout=30000 --path-ignore-patterns='**/*.e2e.test.ts' ./test/ && bun run typecheck", "paths": ["kernel/sdk", "scripts/sdk-pack.ts"]},
     {"name": "lint", "dir": ".", "noClaim": true, "secs": 4, "run": "bun install --frozen-lockfile --ignore-scripts && bun run lint", "paths": ["scripts", "ops", "lint", "core", ".githooks", ".dependency-cruiser.mjs", "docs", "CLAUDE.md", "AGENTS.md", "CONTRIBUTING.md", "GLOSSARY.md", "README.md", "SECURITY.md", "SETUP.md", ".oxlintrc.json", "package.json", "bun.lock", "bunfig.toml"]}
   ]
 }
