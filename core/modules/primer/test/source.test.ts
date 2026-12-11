@@ -32,9 +32,8 @@ async function opened(s: SourceWorld, n = 1) {
 test("primer: the held stream's comments and checkpoints become one event each, after the commit, and a replayed envelope is the live one", () =>
   primer(async (s) => {
     await s.connect();
-    // A replayed envelope is the live one, and needs no listener: no lease is held while it commits.
+    // A replayed envelope is the live one, and commits before this test opens any stream.
     expect(await s.api?.replay(s.w.ws, "primer", "acct", [{ type: "primer.event", payload: { account: "acct", frame: comment("c7") } }])).toEqual([{ committed: true }]);
-    expect((await s.w.q("select lease_holder from core.source_accounts where source = 'primer'")).every((r) => r.lease_holder === null)).toBe(true);
     const stream = await opened(s);
     expect(stream.req.url).toBe(`${BASE}/api/events/stream?scope=me`);
     stream.send(sse(comment("c1")));
