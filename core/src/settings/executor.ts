@@ -42,6 +42,17 @@ type Changes = { changes: z.infer<typeof Change>[]; quote?: string | undefined }
 
 const changesSchema = inputSchema(ChangesIn);
 
+// A valid call, typed against the schema: a refused call is shown the shape it should have sent (a pause of one schedule).
+const EXAMPLE: z.input<typeof ChangesIn> = { changes: [{ subject: { kind: "schedule", schedule: "<full uuid>", field: "paused" }, value: true, base: 0 }] };
+const EXAMPLE_JSON = JSON.stringify(EXAMPLE).replace('"base":0', '"base":<the subject\'s revision from fleet_status>');
+
+/** The first failing field of a rejected call, by its path, with the shape that is accepted. */
+function badShape(e: z.ZodError): Refusal {
+  const i = e.issues[0];
+  const at = i?.path.length ? i.path.join(".") : "(the call)";
+  return refuse("bad_args", `${at}: ${i?.message ?? "invalid"}. A valid call looks like ${EXAMPLE_JSON}; a subject's \`kind\` is one of setting, agent, grant, schedule, module, marketplace, each with exactly its own fields`);
+}
+
 const STALE_VALUE_CHARS = 400;
 
 /**
@@ -258,8 +269,7 @@ export async function installCoreTools(tx: Tx): Promise<void> {
 }
 
 /** The changes with each agent the caller named by its key read to its id; an agent that does not exist is refused by name. */
-async function withAgentIds(tx: Tx, ws: WorkspaceId, args: z.infer<typeof ChangesIn> | undefined): Promise<Changes | Refusal> {
-  if (!args) return refuse("bad_args", "pass { changes: [{ subject, value, base }] }");
+async function withAgentIds(tx: Tx, ws: WorkspaceId, args: z.infer<typeof ChangesIn>): Promise<Changes | Refusal> {
   const changes: Changes["changes"] = [];
   for (const c of args.changes) {
     if (c.subject.kind !== "agent" && c.subject.kind !== "grant") {
@@ -319,7 +329,9 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     if (!ref) return refuse("not_allowed", "a settings change is an agent's call");
     const ctx = ctxOf(ref.ws, ports, now());
     const out = await store.tx(async (tx): Promise<{ args: unknown } | Refusal> => {
-      const parsed = c.tool === "record_decision" ? await decision(tx, ref, c.args) : c.tool === "self_change" ? await selfChange(tx, ref, c.args) : await withAgentIds(tx, ref.ws, ChangesIn.safeParse(c.args).data);
+      const given = c.tool === "record_decision" || c.tool === "self_change" ? undefined : ChangesIn.safeParse(c.args);
+      if (given && !given.success) return badShape(given.error);
+      const parsed = given?.success ? await withAgentIds(tx, ref.ws, given.data) : c.tool === "record_decision" ? await decision(tx, ref, c.args) : await selfChange(tx, ref, c.args);
       if ("kind" in parsed) return parsed;
       // The quote is read now, in this run's own input (or the input of the run that filed this self-task): the time it
       // matched, bound through the rating, is what the execute step re-reads.

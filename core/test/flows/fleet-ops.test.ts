@@ -990,10 +990,16 @@ test("the settler pauses a failing routine with change_settings from what fleet_
     const s = await sw.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
     const r = await sw.tx((x) => x.tx.query("select id::text as schedule from core.schedules where key = 'm.flaky'")).then((q) => String(q.rows[0].schedule));
     const results: unknown[] = [];
-    sw.bodies.set(steward, async (ctx) => (results.push(await ctx.tool("pause", { connection: "core", tool: "change_settings", args: { changes: [{ subject: { kind: "schedule", schedule: r, field: "paused" }, value: true, base: 0 }] } })), {}));
+    sw.bodies.set(steward, async (ctx) => {
+      // A short id and a missing field: the refusal names the failing field and shows the valid shape.
+      results.push(await ctx.tool("pause0", { connection: "core", tool: "change_settings", args: { changes: [{ subject: { kind: "schedule", schedule: "9a75583e", field: "paused" }, value: true, base: 0 }] } }));
+      results.push(await ctx.tool("pause", { connection: "core", tool: "change_settings", args: { changes: [{ subject: { kind: "schedule", schedule: r, field: "paused" }, value: true, base: 0 }] } }));
+      return {};
+    });
     const t = await sw.task(steward);
     await sw.settled(t);
-    expect(results).toEqual([expect.objectContaining({ kind: "ok" })]);
+    expect(results).toEqual([expect.objectContaining({ kind: "refused", message: expect.stringContaining("changes.0.subject.schedule") }), expect.objectContaining({ kind: "ok" })]);
+    expect(JSON.stringify(results[0])).toContain('"kind":"schedule","schedule":"<full uuid>","field":"paused"');
     expect((await sw.q("select paused from core.schedules where key = 'm.flaky'"))[0].paused).toBe(true);
     const after = await sw.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
     expect(after.paused_routines.items).toEqual([{ routine: "m.flaky", agent: "steward", schedule: r, paused_rev: 1, paused_by: expect.stringContaining("agent steward via agent") }]);
