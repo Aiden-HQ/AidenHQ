@@ -23,7 +23,8 @@ import { ConnectionsView } from "./Connections";
 import { ReconnectBanner } from "./ReconnectBanner";
 import { TaskPage } from "./Drawer";
 import { SetupFlow } from "./SetupFlow";
-import { isTyping, setTimeFormat, useMedia } from "./util";
+import { setTimeFormat, useMedia } from "./util";
+import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
 import { setAppHosts } from "./markdown";
 import { BottomBar, Palette, PhoneSub, SubNav, TopNav, hrefOf, reconnectLine, type NavView } from "./Shell";
 import { TasksPage, TasksTabs, keepTab } from "./Tasks";
@@ -386,16 +387,12 @@ export function App() {
   const closePalette = useCallback(() => setPalette(false), []);
   const newTask = useCallback(() => (go("#/tasks"), setCreating(true)), []);
   // ⌘K / Ctrl K opens the palette and ⌘J / Ctrl J toggles Ask Aiden, from anywhere, typing included.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-      const k = e.key.toLowerCase();
-      if (k === "k") (e.preventDefault(), setPalette((o) => !o));
-      if (k === "j") (e.preventDefault(), toggleAsk());
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  useGlobalKey((e) => {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === "k") (e.preventDefault(), setPalette((o) => !o));
+    if (k === "j") (e.preventDefault(), toggleAsk());
+  });
 
   const toast = useCallback((text: string, action?: Toast["action"]) => {
     const id = Date.now() + Math.random();
@@ -446,27 +443,24 @@ export function App() {
     };
   }, []);
 
-  // The board's global keys; each page's own keys are its own (Tasks' map is task-keys.ts).
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (palette) return;
-      const el = e.target as HTMLElement;
-      const typing = isTyping(el);
-      if (e.key === "Escape") {
-        // A pane (Home's detail, Ask Aiden, the task page) already took this press.
-        if (e.defaultPrevented) return;
-        if (typing) return el.blur();
-        if (!viewOf(route)) return closeOverlay();
-        return;
-      }
-      if (typing || e.metaKey || e.ctrlKey || e.altKey || !viewOf(route)) return;
-      if (e.key === "b" && homeQ.data?.brief) return go("#/brief");
-      if (e.key === "?") return go("#/help");
-      // On Tasks A assigns (task-keys.ts); elsewhere it opens Agents.
-      if (e.key === "a" && view !== "tasks") return go("#/agents");
+  // The board's global keys; each page's own keys are its own (Tasks' map is task-keys.ts). The overlays a route opens (help, a run, the
+  // task page) are drawers Escape closes here; any other layer over them keeps the keys.
+  useGlobalKey((e) => {
+    if (overlayOpen(".drawer-backdrop")) return;
+    const el = e.target as HTMLElement;
+    const typing = isTyping(el);
+    if (e.key === "Escape") {
+      // A pane (Home's detail, Ask Aiden, the task page) already took this press.
+      if (e.defaultPrevented) return;
+      if (typing) return el.blur();
+      if (!viewOf(route)) return closeOverlay();
+      return;
     }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    if (typing || e.metaKey || e.ctrlKey || e.altKey || !viewOf(route)) return;
+    if (e.key === "b" && homeQ.data?.brief) return go("#/brief");
+    if (e.key === "?") return go("#/help");
+    // On Tasks A assigns (task-keys.ts); elsewhere it opens Agents.
+    if (e.key === "a" && view !== "tasks") return go("#/agents");
   });
 
   // ---------------------------------------------------------------- render

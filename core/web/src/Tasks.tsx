@@ -23,7 +23,8 @@ import type { TasksState, Toast } from "./tasks-state";
 import { Button, Dialog, DigestRow, Kbd, Monogram, RowDrawer, buttonClass } from "./ui";
 import type { DigestItem } from "./ui/DigestList";
 import { Icon, type IconName } from "./ui/icons";
-import { addDays, ago, agoLabel, clockTime, dayDate, isTyping, todayIn, when } from "./util";
+import { addDays, ago, agoLabel, clockTime, dayDate, todayIn, when } from "./util";
+import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
 import "./tasks.css";
 
 export type TasksTab = "mine" | "delegated" | "planning" | "all";
@@ -361,19 +362,12 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   };
   useTaskKeys({ rows: rows.map((c) => c.id), at, setAt: setAtKey, act, columns, toColumn, hop: mode === "board" ? hop : undefined, drawer: !!open }, !creating);
   // The page's own keys: / searches, C or N starts a new task, R shows the recurring tasks on All.
-  const tabRef = useRef(tab);
-  tabRef.current = tab;
-  useLayoutEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement;
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isTyping(el) || document.querySelector("dialog[open], .popover, .ap-scrim, .drawer-backdrop")) return;
-      if (e.key === "/") (e.preventDefault(), searchRef.current?.focus());
-      else if (e.key === "c" || e.key === "n") (e.preventDefault(), setCreating(++dialogs.current));
-      else if (e.key === "r" && tabRef.current === "planning") (e.preventDefault(), setShowRecurring((x) => !x));
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  useGlobalKey((e) => {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target) || overlayOpen()) return;
+    if (e.key === "/") (e.preventDefault(), searchRef.current?.focus());
+    else if (e.key === "c" || e.key === "n") (e.preventDefault(), setCreating(++dialogs.current));
+    else if (e.key === "r" && tab === "planning") (e.preventDefault(), setShowRecurring((x) => !x));
+  });
   const openCard = cardOf(open);
   // A row that leaves (done, moved, filtered out) closes its drawer.
   useLayoutEffect(() => void (open && !openCard && setOpen(null)), [open, openCard]);

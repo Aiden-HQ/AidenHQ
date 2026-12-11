@@ -2,8 +2,7 @@
 // (close as cancelled), A assign, L later, M merges into another task, the left and right arrows hop to the next column, D shows the Done column;
 // Shift+J or Shift+K ranks the task one place down or up its column; a number key moves the task to that column of the view,
 // counted left to right (a view whose columns are the kernel's lanes, Delegated, has none to move to). Each view supplies its rows and actions.
-import { useEffect, useRef } from "react";
-import { isTyping } from "./util";
+import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
 
 export type TaskAction = "down" | "up" | "open" | "done" | "dismiss" | "assign" | "later" | "page" | "merge" | "rankDown" | "rankUp" | "left" | "right" | "showDone";
 
@@ -19,8 +18,8 @@ export function keyOf(key: string, shift = false): { action: TaskAction } | { co
   return n ? { column: n } : null;
 }
 
-/** Another layer over the list (a dialog, a menu, the palette, the assign picker, the task page) takes the keys. */
-const LAYERS = "dialog[open], .palette-backdrop, .popover, .ap-scrim, .tp-page, .drawer-backdrop:not(:has(.tasks-drawer))";
+/** Tasks' own row drawer: J and K still walk the rows behind it. */
+const OWN_DRAWER = ".drawer-backdrop:has(.tasks-drawer)";
 
 interface TaskKeysView {
   /** Every row on screen, in order: what J and K walk. */
@@ -45,19 +44,15 @@ const OPEN = ".ui-digest-open, [data-open]";
 const rowEl = (id: string) => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`);
 
 /** Binds the key map on `window` while `on`. The view is read fresh on every press. */
-export function useTaskKeys(view: TaskKeysView, on = true) {
-  const ref = useRef(view);
-  ref.current = view;
-  useEffect(() => {
-    if (!on) return;
-    const onKey = (e: KeyboardEvent) => {
+export function useTaskKeys(v: TaskKeysView, on = true) {
+  useGlobalKey(
+    (e) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       const el = e.target as HTMLElement;
       if (isTyping(el)) return;
-      if (document.querySelector(LAYERS) || el.closest("#ask-aiden")) return;
+      if (overlayOpen(OWN_DRAWER) || el.closest("#ask-aiden")) return;
       const k = keyOf(e.key, e.shiftKey);
       if (!k) return;
-      const v = ref.current;
       // The row holding focus wins over the one J/K picked, so a click then a key acts on what was clicked.
       const focused = el.closest<HTMLElement>("[data-row]")?.dataset.row;
       const cur = focused && v.rows.includes(focused) ? focused : v.at && v.rows.includes(v.at) ? v.at : null;
@@ -101,10 +96,9 @@ export function useTaskKeys(view: TaskKeysView, on = true) {
       if (k.action === "open" && (v.drawer || (el.closest("button, a") && !el.matches(OPEN)))) return;
       e.preventDefault();
       v.act(k.action as Exclude<TaskAction, "down" | "up" | "left" | "right">, cur, rowEl(cur));
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [on]);
+    },
+    on,
+  );
 }
 
 /** The key hint beside the filters: the shared keys (Later only where the rows are the owner's), then this view's columns as number keys. */

@@ -1,7 +1,11 @@
 // Small shared parts: the menu popover, a date step, icons and the credit line.
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { isTyping, useGlobalKey } from "./ui/keys";
 import { addDays } from "./util";
+
+/** A menu's controls, in order: what its arrows and Tab walk. */
+const controls = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex="0"]')];
 
 /**
  * A menu opened from a button. It's drawn on the page itself, over everything (the drawer too), below
@@ -46,16 +50,19 @@ export function Popover({ anchor, onClose, className, align = "end", stop, child
   }, []);
   useEffect(() => {
     const outside = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && !anchor?.contains(e.target as Node) && close.current();
-    // The menu's own keys: arrows walk its items, Tab stays in it and leaves back to the button at either end, and
-    // Escape closes the menu only, not the task behind it.
-    const controls = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex="0"]')];
-    const keys = (e: KeyboardEvent) => {
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [anchor]);
+  // The menu's own keys: arrows walk its items, Tab stays in it and leaves back to the button at either end, and
+  // Escape closes the menu only, not the task behind it.
+  useGlobalKey(
+    (e) => {
       const el = ref.current;
       if (!el || !el.contains(e.target as Node)) return;
       const items = controls(el);
       const at = items.indexOf(e.target as HTMLElement);
       // In a text field the arrows, Home and End belong to the caret and to the field's own list handling.
-      const typing = e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+      const typing = isTyping(e.target);
       if (e.key === "Escape") {
         e.stopPropagation();
         close.current();
@@ -82,14 +89,10 @@ export function Popover({ anchor, onClose, className, align = "end", stop, child
           items[next]!.focus();
         }
       }
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("keydown", keys, true);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("keydown", keys, true);
-    };
-  }, [anchor]);
+    },
+    true,
+    { on: "document", capture: true },
+  );
   // A row that opens a drawer on click must not see a click that landed in its menu: the menu is portaled, so its
   // clicks still travel the React tree to the row.
   const inside = stop ? { onClick: (e: ReactMouseEvent) => e.stopPropagation(), onPointerDown: (e: ReactPointerEvent) => e.stopPropagation() } : {};
