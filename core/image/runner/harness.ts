@@ -28,7 +28,7 @@ export type HarnessOpts = {
 export type Inbox = { poll(signal: AbortSignal): Promise<{ id: string; text: string }[]>; read(ids: string[]): Promise<void> };
 // `steps`: the work a Codex turn did in its box (commands, file changes, web searches), never its MCP calls (the kernel counts those).
 // `resetAt`: when the plan limit a failed Claude Code turn met resets.
-export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; resetAt?: string };
+export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; commands?: { cmd: string; at: string; ms: number; exit: number | null }[]; resetAt?: string };
 export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
 
 // An adapter writes the session id here the moment it knows it, so it travels in the checkpoint's harness.tar.
