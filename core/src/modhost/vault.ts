@@ -1,6 +1,6 @@
-// The secret vault: one row per secret in `core.secrets`, sealed with AES-256-GCM under the install's master key (32 random
-// bytes in one file the installer shows once). Every row is decrypted at open, so a wrong or missing key fails the open and a
-// secret never reads as unset because it could not be read. Reads come from memory; a write changes memory at once and is
+// The secret vault: one row per secret in `core.secrets`, sealed with AES-256-GCM under the install's data key, which is stored
+// only wrapped (docs/design/master-key.md): the server key in `master.key` opens its server wrap at boot. Every row is decrypted
+// at open, so a wrong or missing key fails the open and a secret never reads as unset because it could not be read. Reads come from memory; a write changes memory at once and is
 // committed in order (its promise settles once it is), with a notification other processes' vaults reload the name from.
 // The files directory holds only what containers mount as single files: a write to a name whose file exists rewrites it in
 // place (a rename would leave the container holding the old file), and `project` makes one. A file there whose name has no
@@ -12,9 +12,15 @@ import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { errText } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
+import { openServerWrap, secretWrap, serverWrap, Wrap, wrapsFile, type WrapsFile } from "./keywrap.ts";
 import type { Vault } from "./moddb.ts";
 
-const KEY_VERSION = 1;
+/** Sealed under the data key. Version 1 is sealed directly under the server key: an install from before the data key, or a row an
+ *  older process overlapping an update wrote. It is read with the server key and re-sealed at the next open. */
+const KEY_VERSION = 2;
+const SERVER_VERSION = 1;
+/** `data` is absent only on a database the key wraps migration has not reached (docs/design/master-key.md). */
+type Keys = { server: Buffer; data?: Buffer };
 export const MASTER_KEY_FILE = "/var/lib/aidenhq/master.key";
 const CHANNEL = "aidenhq_secrets";
 /** Legacy's vault in transit during a cutover, read as files by the tail stage: never taken in. */
@@ -26,6 +32,10 @@ export type DbVault = Vault & {
   project(name: string): Promise<void>;
   /** Resolves once every write so far is committed. */
   flush(): Promise<void>;
+  /** The data key wrapped under a password or a recovery code, for `core.key_wraps` (the key itself never leaves the vault). */
+  wrapKey(kind: "password" | "recovery", secret: string): Promise<Wrap>;
+  /** A backup's `key-wraps.json` for the dump `dump` (its sha256): the wraps, with a check under the data key bound to it. */
+  wrapsFile(dump: string, wraps: Wrap[]): WrapsFile;
   close(): Promise<void>;
 };
 
@@ -48,16 +58,19 @@ export function readMasterKey(file: string): Buffer {
 
 const aad = (ws: string, name: string, version: number) => Buffer.from(`${ws}\n${name}\n${version}`);
 
-function seal(key: Buffer, ws: string, name: string, value: string): Buffer {
+function seal(keys: Keys, ws: string, name: string, value: string): Buffer {
   const nonce = randomBytes(12);
-  const c = createCipheriv("aes-256-gcm", key, nonce);
-  c.setAAD(aad(ws, name, KEY_VERSION));
+  const c = createCipheriv("aes-256-gcm", keys.data ?? keys.server, nonce);
+  c.setAAD(aad(ws, name, versionOf(keys)));
   const body = Buffer.concat([c.update(value, "utf8"), c.final()]);
   return Buffer.concat([nonce, body, c.getAuthTag()]);
 }
 
-function unseal(key: Buffer, ws: string, row: { name: string; key_version: number; box: Buffer }): string {
-  if (row.key_version !== KEY_VERSION) throw new Error(`secret ${row.name} is sealed with key version ${row.key_version}, which this release does not hold`);
+const versionOf = (keys: Keys) => (keys.data ? KEY_VERSION : SERVER_VERSION);
+
+function unseal(keys: Keys, ws: string, row: { name: string; key_version: number; box: Buffer }): string {
+  const key = row.key_version === KEY_VERSION ? keys.data : row.key_version === SERVER_VERSION ? keys.server : undefined;
+  if (!key) throw new Error(`secret ${row.name} is sealed with key version ${row.key_version}, which this release does not hold`);
   try {
     const d = createDecipheriv("aes-256-gcm", key, row.box.subarray(0, 12));
     d.setAAD(aad(ws, row.name, row.key_version));
@@ -119,11 +132,78 @@ const DELETE = `with d as (delete from core.secrets where workspace_id = $1 and 
 const pgCode = (e: unknown): string => (typeof e === "object" && e !== null && "code" in e && typeof e.code === "string" ? e.code : "");
 const retryable = (e: unknown) => /^(ECONNREFUSED|ECONNRESET|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|08000|08001|08003|08004|08006|53300|57P01|57P02|57P03)$/.test(pgCode(e));
 const ROWS = "select name, key_version, box from core.secrets where workspace_id = $1";
+type Row = { name: string; key_version: number; box: Buffer };
 
+/** One transaction on the key wraps at a time, across processes: two first opens never make two data keys. */
+async function keyTx<T>(pool: pg.Pool, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+  const c = await pool.connect();
+  try {
+    await c.query("begin");
+    await c.query("select pg_advisory_xact_lock(hashtext('aidenhq.key_wraps'))");
+    const out = await fn(c);
+    await c.query("commit");
+    return out;
+  } catch (e) {
+    // ignore: the connection is released either way, and the error that matters is `e`.
+    await c.query("rollback").catch(() => undefined);
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
+/** Every row still sealed under the server key re-sealed under the data key, in place, in the caller's transaction. */
+async function resealOld(c: pg.PoolClient, keys: Keys) {
+  const old = (await c.query<Row & { workspace_id: string }>("select workspace_id, name, key_version, box from core.secrets where key_version = $1 for update", [SERVER_VERSION])).rows;
+  for (const r of old)
+    await c.query("update core.secrets set key_version = $3, box = $4 where workspace_id = $1 and name = $2", [r.workspace_id, r.name, KEY_VERSION, seal(keys, r.workspace_id, r.name, unseal(keys, r.workspace_id, r))]);
+}
+
+/** The install's data key, opened from its server wrap. An install with no server wrap and nothing sealed under a data key (one from
+ *  before it, or a new one) gets one now, in the transaction that moves its rows onto it, so a crash leaves it as it was. */
+async function dataKeyOf(pool: pg.Pool, server: Buffer): Promise<Buffer | undefined> {
+  // A newer image opening a database it will hand back to an older kernel (Kubernetes' rollback provisions with its own image):
+  // nothing moves until the migration has made the table.
+  if ((await pool.query("select to_regclass('core.key_wraps') is null as old")).rows[0]?.old) return undefined;
+  return keyTx(pool, async (c) => {
+    const held: unknown = (await c.query("select wrap from core.key_wraps where kind = 'server' and state = 'current'")).rows[0]?.wrap;
+    let data: Buffer | undefined;
+    if (held !== undefined) {
+      data = openServerWrap(server, Wrap.parse(held));
+      if (!data) throw new Error("the master key does not open this install's data key: is it the key this install was made with?");
+    } else {
+      const sealed = await c.query("select 1 from core.secrets where key_version = $1 union all select 1 from core.key_wraps limit 1", [KEY_VERSION]);
+      if (sealed.rowCount) throw new Error("this install's secrets are sealed under a data key it holds no server wrap for: restore the backup again, or put back the master key it was made with");
+      data = randomBytes(32);
+      await c.query("insert into core.key_wraps (kind, state, wrap) values ('server', 'current', $1)", [JSON.stringify(serverWrap(server, data))]);
+    }
+    await resealOld(c, { server, data });
+    return data;
+  });
+}
+
+/** A restored database's data key wrapped again under this server's key (`aidenhq key-wraps --server`), once every row opens with
+ *  it. A row still sealed under the old server's own key cannot be read here, so it refuses. */
+export async function rewrapServer(pool: pg.Pool, server: Buffer, data: Buffer): Promise<void> {
+  await keyTx(pool, async (c) => {
+    for (const r of (await c.query<Row & { workspace_id: string }>("select workspace_id, name, key_version, box from core.secrets")).rows) {
+      if (r.key_version !== KEY_VERSION) throw new Error(`secret ${r.name} is sealed under the old server's own key, which this server does not hold`);
+      unseal({ server, data }, r.workspace_id, r);
+    }
+    await c.query(
+      `insert into core.key_wraps (kind, state, wrap) values ('server', 'current', $1)
+       on conflict (kind, state) do update set wrap = excluded.wrap, made_at = now()`,
+      [JSON.stringify(serverWrap(server, data))],
+    );
+  });
+}
+
+/** `key` is the server key (`master.key`). */
 export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: WorkspaceId; key: Buffer; dir: string; listen?: boolean; log?(line: string): void }): Promise<DbVault> {
   const log = o.log ?? ((l: string) => console.error(l));
   const pool = o.store.pool;
-  type Row = { name: string; key_version: number; box: Buffer };
+  const data = await dataKeyOf(pool, o.key);
+  const keys: Keys = data ? { server: o.key, data } : { server: o.key };
   // Writes go through a connection of their own: a caller awaiting a write inside its transaction holds a pooled connection,
   // so writes drawing on the same pool could wait on each other until it ran dry.
   const writer = new pg.Pool({ ...pool.options, max: 1 });
@@ -135,13 +215,13 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
   let tail: Promise<void> = Promise.resolve();
   const commit = (name: string, value: string | undefined, after?: () => void): Promise<void> => {
     pending.set(name, (pending.get(name) ?? 0) + 1);
-    const box = value === undefined ? null : seal(o.key, o.ws, name, value);
+    const box = value === undefined ? null : seal(keys, o.ws, name, value);
     const run = async () => {
       // A connection failure is tried again until it lands (the database is the only copy), and said each time; never its value.
       // A permanent one is said once and thrown to the caller: acknowledging it would say a single-use token was saved.
       for (let wait = 500; ; wait = Math.min(wait * 2, 30_000)) {
         try {
-          await writer.query(box ? UPSERT : DELETE, box ? [o.ws, name, KEY_VERSION, box] : [o.ws, name]);
+          await writer.query(box ? UPSERT : DELETE, box ? [o.ws, name, versionOf(keys), box] : [o.ws, name]);
         } catch (e) {
           if (!retryable(e)) {
             log(`vault: saving ${name} failed and is not retried (${errText(e)})`);
@@ -175,7 +255,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
       const rows = (await pool.query<Row>(names ? `${ROWS} and name = any($2)` : ROWS, names ? [o.ws, names] : [o.ws])).rows;
       const seen = new Set(rows.map((r) => r.name));
       for (const row of rows) if (!pending.has(row.name)) {
-        const value = unseal(o.key, o.ws, row);
+        const value = unseal(keys, o.ws, row);
         cache.set(row.name, value);
         committed.set(row.name, value);
       }
@@ -196,7 +276,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
   try {
     // Every row is decrypted before anything is written, so a wrong key fails the open and leaves the table as it was.
     for (const row of (await pool.query<Row>(ROWS, [o.ws])).rows) {
-      const value = unseal(o.key, o.ws, row);
+      const value = unseal(keys, o.ws, row);
       cache.set(row.name, value);
       committed.set(row.name, value);
     }
@@ -206,7 +286,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
       const taken = await pool.query<{ name: string }>(
         `with w as (insert into core.secrets (workspace_id, name, key_version, box) select $1, n, $2, b from unnest($3::text[], $4::bytea[]) as t(n, b)
          on conflict do nothing returning name) select name, pg_notify('${CHANNEL}', name) from w`,
-        [o.ws, KEY_VERSION, adopt.map(([n]) => n), adopt.map(([n, v]) => seal(o.key, o.ws, n, v))],
+        [o.ws, versionOf(keys), adopt.map(([n]) => n), adopt.map(([n, v]) => seal(keys, o.ws, n, v))],
       );
       const values = new Map(adopt);
       for (const { name } of taken.rows) {
@@ -283,6 +363,14 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
       return done;
     },
     flush: () => tail,
+    wrapKey(kind, secret) {
+      if (!keys.data) throw new Error("this database has no key wraps yet: run `aidenhq migrate` first");
+      return secretWrap(keys.data, kind, secret);
+    },
+    wrapsFile(dump, wraps) {
+      if (!keys.data) throw new Error("this database has no key wraps yet: run `aidenhq migrate` first");
+      return wrapsFile(keys.data, dump, wraps);
+    },
     async close() {
       await tail;
       await listener?.close();

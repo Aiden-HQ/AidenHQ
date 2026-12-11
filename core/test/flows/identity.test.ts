@@ -331,7 +331,7 @@ test("a legacy hash rehashed at sign-in never overwrites a password another proc
       await held.query("begin");
       await held.query(`update auth.account set password = $2 where "userId" = $1`, [user, changed]);
       const signing = id.signIn({ ...owner, totp: await codeFrom(enrolled.uri) });
-      await waitFor(async () => (await db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like 'update auth.account%'")).rowCount === 1, 30_000);
+      await waitFor(async () => (await db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like 'select 1 from auth.account%for update'")).rowCount === 1, 30_000);
       await held.query("commit");
       expect(await signing).toHaveProperty("cookie");
     } finally {

@@ -97,3 +97,34 @@ None found in the diff.
 ### Nits
 
 None.
+# Round 5 (N19c reconciliation with OD4b, gpt-6.3-astra high, 2026-12-12)
+
+Reviewed the edit that makes `master.key` the server key and the data key new and wrapped. The fixes are recorded in the note's "Review history".
+
+## Verdict
+
+**Revise before building.** The envelope design satisfies OD4b. The transactional re-seal, missing-server-wrap refusal, ordinary Compose rollback and K5 password-change transaction are sound. Four important gaps remain.
+
+## Must-fix
+
+1. **Kubernetes rollback cannot provision the old database.** Rollback restores the pre-N19 dump and calls `up(s.from)`. Kubernetes runs `provision` and `secret get/put` using the **new host image**, even for the previous release. Its vault will query a nonexistent `core.key_wraps` table. Give this rollback path explicit legacy-compatible provisioning, or run those commands on the previous image. Never re-seal a database about to run the old kernel. [Design:76–79](docs/design/master-key.md:76) · [run.ts:271–284](core/src/updater/run.ts:271) · [kube/host.ts:394–403](core/src/kube/host.ts:394) · [kube/main.ts:165–168](core/src/kube/main.ts:165)
+
+2. **Prove the recovered key belongs to the selected dump before changing the host.** Route 3 authenticates a standalone wrap. A valid `key-wraps.json` from another install can pass, with the mismatch discovered only after repositories and database have been replaced. Routes 1–2 check a fingerprint without authenticating the archived server wrap. Bind the wraps to the generation, verify the candidate against archived encrypted data before stopping anything, and use that exact generation throughout. Today `restoreDump` resolves `current` again. [Design:197–214](docs/design/master-key.md:197) · [dumps.ts:73–77](core/src/updater/dumps.ts:73) · [verbs.ts:145–157](core/src/updater/verbs.ts:145) · [host.ts:1553–1570](core/src/updater/host.ts:1553)
+
+3. **Route 3 leaves an unusable local rollback dump.** `adopt` copies the original database and its source-server fingerprint. Re-wrapping the live database does nothing to that copy. A subsequent `restore-dump` reinstates the foreign server wrap and the kernel cannot boot. After re-wrapping, publish a fresh local dump under the destination key instead of adopting the source generation. Check the key before manual `restore-dump` drops anything. [verbs.ts:62–75](core/src/updater/verbs.ts:62) · [verbs.ts:157–170](core/src/updater/verbs.ts:157) · [dumps.ts:118–125](core/src/updater/dumps.ts:118)
+
+4. **Keep app writers stopped until re-wrapping succeeds.** Today's `restored()` immediately follows database restoration. A subsequent one-shot failure therefore restarts app boxes against a database the retry will drop, losing intervening writes. Move `restored()` past successful key installation and verification. Test both a thrown error and a killed updater followed by retry. [Design:210–214](docs/design/master-key.md:210) · [verbs.ts:157–163](core/src/updater/verbs.ts:157) · [host.ts:773–791](core/src/updater/host.ts:773)
+
+## Should-fix
+
+- **Authenticate portable wraps at export.** `bound_to` proves credential freshness alone. A damaged password or recovery ciphertext can survive both exports and replace the last usable backup. Add an integrity check keyed by the data key over each portable wrap and its binding. [Design:122–124](docs/design/master-key.md:122) · [Design:176–190](docs/design/master-key.md:176)
+- **Make concurrent-open requirements explicit.** Use one checked-out connection through commit, lock version-1 rows before re-sealing, and retain subscription-before-snapshot plus buffered notifications. The separate writer ignores the [advisory lock](https://www.postgresql.org/docs/18/explicit-locking.html#ADVISORY-LOCKS). Gate reconnect reloads until key initialization completes. [vault.ts:129–144](core/src/modhost/vault.ts:129) · [vault.ts:173–224](core/src/modhost/vault.ts:173)
+- **Simplify route 3.** The updater already holds the recovered data key and can read the destination server key. Construct the new server wrap there and pass only ciphertext to the validating one-shot. This removes the raw-key transport. Password enrolment still needs memory-backed stdin because today's `Exec` accepts only a file. [host.ts:38](core/src/updater/host.ts:38) · [host.ts:83–93](core/src/updater/host.ts:83) · [wire.ts:104–113](core/src/updater/wire.ts:104)
+- **Cover dev builds.** They retain the installed updater, so a pre-N19 updater can back up a new kernel without exporting portable wraps. Specify the compatible-updater requirement or support extracting wraps from the dump. [dev-build.ts:94–97](core/src/updater/dev-build.ts:94)
+
+## Nits
+
+- A pre-N19 backup restored onto its required matching release migrates on the subsequent N19 upgrade. [Design:200–202](docs/design/master-key.md:200)
+- Fix “a key that does not fits” at [line 212](docs/design/master-key.md:212).
+
+I found no additional direct raw-key disclosure in the proposed paths after the listed installer removals. This was a static review of the supplied design diff against `origin/main`.

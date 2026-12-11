@@ -6,6 +6,11 @@
 //   schema --packaged           print how many migrations this image packages (no database)
 //   schema --modules            print the fingerprint of the official modules' migrations this image packages (no database)
 //   secret get <name> [--out <file>] | put <name>   one vault secret: printed or written to a root-only file (exit 3 when unset), or set from stdin (empty unsets it)
+//   key-wraps --out <file> [--dump <sha256>] [--enrol]   the owner's portable key wraps for a backup, as JSON in a root-only file (--enrol:
+//                               the owner's password from stdin wraps the data key first when none is bound); --server: a restored database's
+//                               server wrap replaced by the one on stdin, made under this server's master key; --open <file> --dump <sha256>
+//                               --out <file>: restore's unwrap, with no database: the secret on stdin opens the backup's wraps file, and the
+//                               answer is the data key wrapped under this server's master key ({} when it does not open)
 //   prepared                    exit 0 when the held kernel passed its gate (asks the listener)
 //   open --release <r>          insert core_meta.reopened for <r> (idempotent) and wake the held kernel
 //   ready                       exit 0 when the kernel is open and ready
@@ -41,11 +46,11 @@
 //   settings seed               a hosted install's first settings from stdin (JSON {key: value}), each saved once: an owner's later edit is kept
 //   host                        the hosted install's host (Kubernetes): the updater's engine, its private API and the launcher (docs/hosting/kubernetes.md)
 import { z } from "zod";
-import { closeSync, constants, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Manifest } from "@aidenhq/core-sdk";
-import { migrationsDir, moduleMigrations, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink, watchKernel, withVault } from "../src/lifecycle/index.ts";
+import { migrationsDir, moduleMigrations, packagedSchema, probeReady, recordOpen, runKernel, runKeyWraps, runMigrate, runOpenWraps, runProvision, runReset, runServerRewrap, runSetupLink, watchKernel, withVault } from "../src/lifecycle/index.ts";
 import { accountsLive, appHostOf, archiveLegacy, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, instanceAtHead, instanceDir, localLine, localManifests, modulesDir, portLocalModules, type LocalModule, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
 import { bwrapSandbox } from "../src/modhost/index.ts";
 import { pingParent } from "../src/proc/index.ts";
@@ -123,6 +128,27 @@ switch (cmd) {
         closeSync(fd);
       }
     } else process.stdout.write(value);
+    break;
+  }
+  case "key-wraps": {
+    // The password and the wraps never reach argv, stdout or a log line: stdin in, a root-only file out.
+    if (args.includes("--server")) {
+      await runServerRewrap(process.env, await Bun.stdin.text());
+      break;
+    }
+    const out = flag("--out");
+    if (!out) throw new Error(usage);
+    const dump = flag("--dump");
+    const wrapsPath = flag("--open");
+    const answer = wrapsPath
+      ? { wrap: await runOpenWraps(process.env, { file: readFileSync(wrapsPath, "utf8"), dump: dump ?? "", secret: await Bun.stdin.text() }) }
+      : await runKeyWraps(process.env, { ...(dump ? { dump } : {}), ...(args.includes("--enrol") ? { enrol: () => Bun.stdin.text() } : {}) });
+    const fd = openSync(out, constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW);
+    try {
+      writeSync(fd, JSON.stringify(answer));
+    } finally {
+      closeSync(fd);
+    }
     break;
   }
   case "prepared":

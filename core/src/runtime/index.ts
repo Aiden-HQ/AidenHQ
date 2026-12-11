@@ -5,7 +5,7 @@ import type { BoardOpts, BoardPart, OwnerUpdates } from "../board/index.ts";
 import type { AppsHost, AppsPart, ExportAuthority, WorkspaceFiles } from "../apps/index.ts";
 import type { CutoverPart } from "../cutover/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
-import { createIdentity, type Identity } from "../identity/index.ts";
+import { createIdentity, type Identity, type KeyWrapper } from "../identity/index.ts";
 import type { HostPorts } from "../loop/index.ts";
 import { installLocalTools, installWebTools } from "../tool-rows/index.ts";
 import { CODE, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId } from "../kinds/index.ts";
@@ -53,6 +53,8 @@ type CoreDeps = {
   body?: AttemptBody;
   loop?(x: { store: Store; billing: Billing; host?: HostPorts; runs?: AgentRuns }): LoopParts;
   secret(name: string): string;
+  /** The vault's data key wrapped under the owner's password (the kernel's vault; absent in tests that open none). */
+  wrapKey?: KeyWrapper;
   now?(): Date;
   attests?(connection: string): boolean;
   leaseSeconds?: number;
@@ -205,7 +207,7 @@ export async function startCore(
   // The module host's sign-ins return to the board's https address, when it has one.
   const boardHttps = deps.board?.origin?.startsWith("https:") ? deps.board.origin : undefined;
   const store = openStore(databaseUrl);
-  const identity = createIdentity(store, deps.secret, boardHttps !== undefined);
+  const identity = createIdentity(store, deps.secret, boardHttps !== undefined, deps.wrapKey);
   // Absent an explicit port, settings read the module host started below (none: the core alone).
   let loadedHost: ModuleHost | undefined;
   const ports = deps.settings ?? (deps.modules ? registrySettingsPorts(deps.modules.ws, () => loadedHost) : NO_MODULES);

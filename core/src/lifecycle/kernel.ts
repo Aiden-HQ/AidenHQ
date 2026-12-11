@@ -304,6 +304,7 @@ export async function runKernel(env: Env): Promise<void> {
     // Every agent's fleet read carries the live deploy, as the updater reports it.
     loop: (x) => loop.build(updater ? { ...x, deploy: deployPort(updater) } : x),
     secret,
+    wrapKey: (kind, pw) => vault.wrapKey(kind, pw),
     migrations: dir,
     reopen: gate,
     appsGate: { ...(env.AIDENHQ_APP_ORIGIN ? { appOrigin: env.AIDENHQ_APP_ORIGIN } : {}), ...(env.AIDENHQ_DOOR_ORIGIN ? { doorOrigin: env.AIDENHQ_DOOR_ORIGIN } : {}), ...(env.AIDENHQ_GATE_URL ? { url: env.AIDENHQ_GATE_URL } : {}) },
