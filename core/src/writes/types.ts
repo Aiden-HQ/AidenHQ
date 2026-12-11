@@ -18,14 +18,14 @@ export type ToolCall = { connection: string; tool: string; args: unknown; accoun
 // `unauthorized`: a read that failed because the connection holds no usable credential for the account (or the vendor answered 401):
 // the owner must connect again, so a source reading it is waiting on authorization, not failing.
 export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; code: string; why: string } | { kind: "failed"; error: string; unauthorized?: true } | { kind: "unknown" };
-// `detachDelivery` (owner chat): a delivery that lands `unknown`, or a send the gate escalates, is held by a self-task
-// and the call returns at once, so the calling task never waits on the owner.
+// `detachDecision` (owner chat, boxes): a send the gate escalates is held by a self-task and the call returns at once, so the
+// calling task never waits on the owner.
 // `resume`: the self-task holding a detached decision sends that write after the owner approved it.
 // `epoch`: the box generation a call came from; a write made again in a later epoch of the same work item is the same operation.
-export type ToolStep = (name: string, call: (ToolCall & { detachDelivery?: boolean; epoch?: string }) | { resume: WriteId }) => Promise<ToolResult>;
+export type ToolStep = (name: string, call: (ToolCall & { detachDecision?: boolean; epoch?: string }) | { resume: WriteId }) => Promise<ToolResult>;
 export type WaitOn = { kind: "decision"; run: string; wait: string; decision: string } | { kind: "delivery"; run: string; wait: string; write: WriteId };
 // A wait a self-task holds for a write made on another task: no run waits on it.
-export type DetachedWait = { kind: "decision"; wait: string; decision: string; write: WriteId } | { kind: "delivery"; wait: string; write: WriteId };
+export type DetachedWait = { kind: "decision"; wait: string; decision: string; write: WriteId };
 // Implemented by `work`, which owns the task lifecycle; writes moves task waits only through it.
 export type TaskWaits = {
   wait(tx: Tx, ws: WorkspaceId, task: TaskId, on: WaitOn): Promise<void>;

@@ -320,7 +320,7 @@ export function createNotices(d: Deps) {
 
   /**
  * "Still waiting on you", computed from the rows now: what the owner alone can move that agent work waits on (their tasks an agent's
- * work is blocked on, and asks to them). An agent's reply wait and a delivery wait are not the owner's. Undefined when there is none.
+ * work is blocked on, and asks to them). An agent's reply wait is not the owner's. Undefined when there is none.
  */
 async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string | undefined> {
   const { rows } = await tx.query(

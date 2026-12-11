@@ -5,12 +5,12 @@ import type { Actor, AgentId, Authority, Input, TaskId, UserId, WriteId } from "
 
 export type Requester = { kind: "agent"; agent: AgentId; task: TaskId } | { kind: "owner" };
 // A wait with no `run` is detached: no suspended run waits on it, so its end enqueues the assignee instead of resuming a
-// run. A detached decision or delivery wait is a self-task holding a write made elsewhere; a detached reply wait is an
-// imported legacy owner wait (E8-6).
+// run. A detached decision wait is a self-task holding a write made elsewhere; a detached reply wait is an imported legacy
+// owner wait (E8-6). A delivery wait is always a run's (an earlier kernel's).
 export type WaitOn =
   | { kind: "reply"; run?: string | undefined; wait: string; requester: Requester }
   | { kind: "decision"; run?: string | undefined; wait: string; decision: string; write?: WriteId | undefined }
-  | { kind: "delivery"; run?: string | undefined; wait: string; write: WriteId };
+  | { kind: "delivery"; run: string; wait: string; write: WriteId };
 export type Status = "open" | "waiting_owner" | "done" | "cancelled";
 export type Assignee = { agent: AgentId } | { user: UserId };
 // Who filed the task: an agent's `task_create`, or a module's subscriber (a module is not an agent, so it gets an event, not a part).
@@ -29,7 +29,7 @@ export type TaskEvent =
   | { kind: "assign"; to: Assignee; by: Actor; authority: Authority; quiet?: boolean }
   | { kind: "wait"; on: WaitOn }
   | { kind: "decided"; payload: unknown; detached?: Input }
-  | { kind: "delivery_resolved"; payload: unknown; detached?: Input }
+  | { kind: "delivery_resolved"; payload: unknown }
   | { kind: "wait_expired"; wait: string }
   | { kind: "close"; as: "done" | "cancelled" }
   | { kind: "reopen"; by: Actor; authority: Authority };
@@ -98,11 +98,13 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       const toOwner = e.on.kind === "delivery" || (e.on.kind === "reply" && e.on.requester.kind === "owner");
       return { state: { ...t, status: "waiting_owner", waiting: e.on }, effects: [{ kind: "event", event: toOwner ? "task.waiting_owner" : "task.waiting" }] };
     }
-    case "decided":
-    case "delivery_resolved": {
-      const kind = e.kind === "decided" ? "decision" : "delivery";
-      if (t.waiting?.kind !== kind) return { state: t, effects: [] };
+    case "decided": {
+      if (t.waiting?.kind !== "decision") return { state: t, effects: [] };
       if (t.waiting.run === undefined) return { state: { ...t, status: "open", waiting: null }, effects: e.detached ? enqueue(e.detached) : [] };
+      return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "signal", wait: t.waiting.wait, payload: e.payload }] };
+    }
+    case "delivery_resolved": {
+      if (t.waiting?.kind !== "delivery") return { state: t, effects: [] };
       return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "signal", wait: t.waiting.wait, payload: e.payload }] };
     }
     case "wait_expired": {

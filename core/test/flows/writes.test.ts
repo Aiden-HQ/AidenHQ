@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { effectKey, type StepCtx } from "../../src/engine/index.ts";
 import { AttemptId, UserId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
@@ -40,7 +41,7 @@ async function setup(o: { access: "write" | "destructive"; signs?: string; revie
   w.bodies.set(agent, async (a: AttemptCtx) => {
     // A run woken by the end of a wait only looks; it never sends again.
     if (a.inputs.some((i) => (i.body as { kind?: string } | null)?.kind === "wait.ended")) return {};
-    results.push(await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello there" }, ...(o.detach ? { detachDelivery: true } : {}) }));
+    results.push(await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello there" }, ...(o.detach ? { detachDecision: true } : {}) }));
     await a.step("after-send", async () => void (await w.mark("after-send")));
     return {};
   });
@@ -208,21 +209,6 @@ test("a write the module proves at once returns its result and arms nothing", as
   expect(results).toEqual([{ kind: "failed", error: "not there" }]);
   expect((await writes(task))[0].state).toBe("failed");
   expect(await w.q("select 1 from core.fact_waits where workspace_id = $1", [w.ws])).toHaveLength(0);
-});
-
-test("a confirm task an earlier kernel made is retired, linked by the write's id, and its write proved", async () => {
-  const { v, task } = await setup({ access: "write", execute: async () => ({ outcome: "unknown", why: "lost" }) });
-  const row = await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown"));
-  await done(task);
-  const confirm = await w.tx((x) =>
-    createTask(x, { title: "Confirm whether chat.send was delivered", assignee: { agent: row.agent_id }, parent: task, by: { kind: "agent", agent: row.agent_id, attempt: AttemptId.parse(row.attempt_id) }, authority: "external", effect: { key: "legacy-confirm", item: "legacy" }, waiting: { kind: "delivery", wait: `write:${row.id}:delivery`, write: row.id } }),
-  );
-  await w.q("update core.writes set wait_task = $2 where id = $1", [row.id, confirm]);
-  v.proof.now = { state: "delivered", result: null };
-  await w.core.writes.proveUnknowns();
-  expect((await w.q("select status from core.tasks where id = $1", [confirm]))[0].status).toBe("cancelled");
-  expect((await writes(task))[0].state).toBe("delivered");
-  expect((await writes(task))[0].wait_task).toBeNull();
 });
 
 test("the digest covers the rendered request", async () => {
@@ -539,33 +525,42 @@ const journalStep =
   async <T>(_name: string, fn: () => Promise<T>): Promise<T> =>
     fn();
 
-test("an owner's word that lands between the sweep's read and its retirement leaves the reopened confirm task alone", async () => {
-  const { task } = await setup({ access: "write", execute: async () => ({ outcome: "unknown", why: "lost" }) });
+
+// What an earlier kernel left: a task waiting on a delivery with no run, an agent's "Confirm whether" self-task, and a write
+// operation carried from before the operation table. The migration settles them, so no code drains them.
+test("the settling migration opens a delivery wait with a notice and arms the proof, ends confirm tasks and drops old operations", async () => {
+  const { v, task } = await setup({ access: "write", execute: async () => ({ outcome: "unknown", why: "lost" }) });
   const row = await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown"));
   await done(task);
-  const confirm = await w.tx((x) =>
-    createTask(x, { title: "Confirm whether chat.send was delivered", assignee: { agent: row.agent_id }, parent: task, by: { kind: "agent", agent: row.agent_id, attempt: AttemptId.parse(row.attempt_id) }, authority: "external", effect: { key: "race-confirm", item: "race" }, waiting: { kind: "delivery", wait: `write:${row.id}:delivery`, write: row.id } }),
-  );
+  await w.db.owner.pool.query("alter table core.write_ops add column legacy boolean not null default false; create index write_ops_legacy_item on core.write_ops (workspace_id, item, prepared, ordinal) where legacy");
+  const mk = (title: string, waiting?: unknown) =>
+    w.tx((x) => createTask(x, { title, assignee: { agent: row.agent_id }, parent: task, by: { kind: "agent", agent: row.agent_id, attempt: AttemptId.parse(row.attempt_id) }, authority: "external", effect: { key: title, item: "legacy" }, ...(waiting ? { waiting: waiting as never } : {}) }));
+  const detached = await mk("Waits on a delivery", { kind: "delivery", wait: `write:${row.id}:delivery`, write: row.id });
+  const run = await mk("A run waits", { kind: "delivery", run: "r1", wait: "o:delivery:w", write: row.id });
+  const confirm = await mk("Confirm whether chat.send was delivered");
   await w.q("update core.writes set wait_task = $2 where id = $1", [row.id, confirm]);
-  // The owner resolves the write right after the sweep has read its candidates and before it takes the locks.
-  const pool = w.core.store.pool;
-  const query = pool.query.bind(pool);
-  let raced = false;
-  Object.assign(pool, { query: async (...a: Parameters<typeof query>) => {
-    const out = await query(...a);
-    if (!raced && typeof a[0] === "string" && a[0].includes("Confirm whether")) {
-      raced = true;
-      await w.tx((x) => w.core.writes.resolveUnknown(x.tx, x.ws, row.id, "delivered", { user: w.ownerId }));
-    }
-    return out;
-  } });
-  try {
-    await w.core.writes.proveUnknowns();
-  } finally {
-    Object.assign(pool, { query });
-  }
-  expect(raced).toBe(true);
-  // The owner's resolution reopened the self-task; the sweep did not cancel it or unlink it.
-  expect((await w.q("select status from core.tasks where id = $1", [confirm]))[0].status).not.toBe("cancelled");
-  expect((await writes(task))[0]).toMatchObject({ state: "delivered", wait_task: confirm });
+  const item = crypto.randomUUID();
+  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'done')", [w.ws, item, row.agent_id, task]);
+  await w.q("insert into core.write_ops (workspace_id, item, epoch, digest, ordinal, step_key, prepared, write_id, legacy) values ($1, $2, 'pre-upgrade', 'd', 1, 'k', 'd', $3, true)", [w.ws, item, row.id]);
+
+  const sql = readFileSync(new URL("../../migrations/202612111500_settle_delivery_waits.sql", import.meta.url), "utf8");
+  await w.db.owner.pool.query(sql);
+
+  expect((await w.q("select status, waiting_on from core.tasks where id = $1", [detached]))[0]).toMatchObject({ status: "open", waiting_on: null });
+  expect((await w.q("select kind, body from core.comments where task_id = $1", [detached])).map((c) => c.kind)).toEqual(["notice"]);
+  expect(await w.q("select source, key, agent_id from core.fact_waits where task_id = $1 and ended_at is null", [detached])).toEqual([{ source: "core:writes", key: `write:${row.id}`, agent_id: row.agent_id }]);
+  expect((await writes(task))[0].state).toBe("unknown");
+  // A run parked on a delivery keeps its wait: ending it takes the engine.
+  expect((await w.q("select status, waiting_on->>'kind' as kind from core.tasks where id = $1", [run]))[0]).toEqual({ status: "waiting_owner", kind: "delivery" });
+  expect((await w.q("select status from core.tasks where id = $1", [confirm]))[0].status).toBe("cancelled");
+  expect((await writes(task))[0].wait_task).toBeNull();
+  expect(await w.q("select 1 from core.write_ops where item = $1", [item])).toEqual([]);
+
+  // The proof settles the write and wakes the opened task's agent, as it does a live write's.
+  v.proof.now = { state: "delivered", result: null };
+  await w.q("update core.writes set proved_at = now() - interval '1 day' where id = $1", [row.id]);
+  await w.core.writes.proveUnknowns();
+  expect((await writes(task))[0].state).toBe("delivered");
+  expect(await w.q("select 1 from core.fact_waits where task_id = $1 and ended_at is null", [detached])).toEqual([]);
+  expect(Number((await w.q("select revision from core.pending where task_id = $1", [detached]))[0]?.revision)).toBeGreaterThan(0);
 });
