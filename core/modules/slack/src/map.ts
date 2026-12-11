@@ -231,6 +231,8 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
   const otherBot = !target && !dm && !bot && HUMAN.test(str(ev.user) ?? "") && author !== owner && (!subtype || OWN_SUBTYPES.has(subtype)) && !namedOwner && !ownerThread && named.some((u) => u !== owner && !ours && route?.isBot?.(u) === true);
   const parties = [...new Set([...named, ...(dm ? (route?.members ?? []) : [])])].filter((u) => u !== author);
   const revision = edit;
+  // An edit is news at its revision's time (it may add an ask the owner's earlier reply did not answer).
+  const sentAt = tsDate(edit ?? ts);
   const addressing = addressingOf({ type, text, owner, reply: root !== undefined && root !== ts, parentUser: str(ev.parent_user_id), members: type === "mpim" ? route?.members?.length : route?.size, userTeam: str(ev.user_team), team });
   // A person's message in a small channel (a size Slack stated) is read by Intake though it names nobody: it may still be an ask.
   const small = !bot && addressing.conversation === "channel" && addressing.conversation_size !== null && addressing.conversation_size < GROUP_GATE;
@@ -240,7 +242,7 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
     event: {
       connection: "slack", ns: team, resource: channel, id: eventId(channel, ts), ...(revision ? { revision } : {}), object: eventId(channel, ts), kind: target ? "message" : kind, ...(author ? { author } : {}), text: text.slice(0, 2000), bot,
       url: permalink(channel, ts), ...(thread ? { thread } : {}), from_owner: fromOwner, ...(parties.length ? { parties } : {}),
-      ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true } : {}), data: { ...(tsDate(ts) ? { sent_at: tsDate(ts) } : {}), ...(otherBot ? { other_bot: true } : {}) }, addressing,
+      ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true } : {}), data: { ...(sentAt ? { sent_at: sentAt } : {}), ...(otherBot ? { other_bot: true } : {}) }, addressing,
     },
   };
 }

@@ -85,6 +85,11 @@ export async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> 
   });
 }
 
+/** The labels Intake acts on, lower case (its `signals` point: the manifest's own contribution). */
+export async function signalLabels(host: HostApi["host"]): Promise<string[]> {
+  return entries(await host("points.read", { point: "signals" })).flatMap((e) => (isMap(e.entry) && s(e.entry.label) ? [String(e.entry.label).toLowerCase()] : []));
+}
+
 /** A core task as `tasks.find` tells it: its filings carry the producer's key and (for Intake's own) evidence. */
 export type Found = { task: string; number: number; title: string; created_at: string | null; status: string; assignee: string | null; filings: { key: string; filer: string; role: string; evidence?: Record<string, unknown> | null }[] };
 const asFound = (v: unknown): Found[] =>
@@ -160,6 +165,6 @@ export async function teammateGap(host: HostApi["host"]): Promise<(agent: string
 export type Base = Omit<Ctx, "marker">;
 /** The rules in their order (owner, module, builtin), the source names and the directory for the connections. */
 export async function base(ctx: HostApi, q: Query, connections: string[] = []): Promise<Base> {
-  const [stored, mod, sources, refuse] = await Promise.all([storedRules(q), moduleRules(ctx.host), sourceDecls(ctx.host), refuser(ctx.host, connections)]);
-  return { rules: [...stored, ...mod, ...BUILTIN], refuse, sources };
+  const [stored, mod, sources, refuse, labels] = await Promise.all([storedRules(q), moduleRules(ctx.host), sourceDecls(ctx.host), refuser(ctx.host, connections), signalLabels(ctx.host)]);
+  return { rules: [...stored, ...mod, ...BUILTIN], refuse, sources, labels };
 }

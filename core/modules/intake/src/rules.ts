@@ -69,7 +69,7 @@ export type Marker = { conv: string; task: string; number: number; key: string |
 export type Settled = { action: "drop" | "leave" | "route" | "close" | "judge"; target?: string; task?: string; keys?: string[]; closedTask?: number; rule?: string; why: string; source?: string; labels?: string[]; missed?: { target: string; reason: string } };
 // `refuse(agent, connection)`: why that teammate can't take an item from the connection now (removed, disabled, no read
 // access), or undefined when it can.
-export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined; refuse: (agent: string, connection: string) => string | undefined; sources: SourceDecl[] };
+export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined; refuse: (agent: string, connection: string) => string | undefined; sources: SourceDecl[]; labels: string[] };
 // How a source module names its items (`intake.sources` contributions): a source with none gets its connection name and channels.
 // `conv`: the conversation key after the prefix, `{resource}:{thread}` unless it names the thread alone (a mailbox's thread ids are the
 // vendor's own, so the account is not part of them). `clear`: the call that takes what asked for the agents off a conversation whose task
@@ -216,6 +216,8 @@ function decide(ev: Ev, ctx: Ctx): Settled {
     const src = sourceOf(ctx, ev.connection);
     const label = str(ev.data?.label);
     if (isLabel(ev)) {
+      // A label another consumer asked a source to report is that consumer's.
+      if (!ctx.labels.some((l) => l === label?.toLowerCase())) return { action: "drop", why: "a label Intake does not act on" };
       const m = ctx.marker(c);
       // The label route's key is the conversation's, with `label:` after the prefix (`gmail:label:<thread>`).
       const source = `${src.prefix}:label:${c.slice(src.prefix.length + 1)}`;

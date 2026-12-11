@@ -10,7 +10,7 @@ const SOURCES: SourceDecl[] = [
   { connection: "slack", prefix: "slack", label: "Slack" },
   { connection: "telegram_account", prefix: "telegram", label: "Telegram" },
 ];
-const ctx = (): Ctx => ({ rules: [], marker: () => undefined, refuse: () => undefined, sources: SOURCES });
+const ctx = (): Ctx => ({ rules: [], marker: () => undefined, refuse: () => undefined, sources: SOURCES, labels: ["aiden"] });
 const TS = "1700000000.000100";
 const AT = Date.parse("2023-11-14T22:13:20.000Z");
 
@@ -101,4 +101,10 @@ test("markers: a label route's key follows the conversation, so a source whose t
   const c = { ...ctx(), sources: two };
   expect(settle(added("r1"), c)).toMatchObject({ source: "chat:label:r1:t1" });
   expect(settle(added("r2"), c)).toMatchObject({ source: "chat:label:r2:t1" });
+});
+
+test("markers: a label another consumer asked a source to report is not Intake's signal", () => {
+  const other: Ev = { connection: "google_workspace", resource: "me@example.com", id: "me@example.com:t1:label:L9:+:1", object: "me@example.com:t1", kind: "label_added", thread: "t1", data: { label: "Receipts" } };
+  expect(settle(other, ctx())).toMatchObject({ action: "drop" });
+  expect(settle({ ...other, kind: "label_removed" }, ctx())).toMatchObject({ action: "drop" });
 });

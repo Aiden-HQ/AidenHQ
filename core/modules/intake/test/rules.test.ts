@@ -14,6 +14,7 @@ const ctx = (o: { rules?: Rule[]; markers?: Marker[]; refuse?: () => string | un
   marker: (c) => o.markers?.find((m) => m.conv === c),
   refuse: o.refuse ?? (() => "it is not on the team"),
   sources: SOURCES,
+  labels: ["aiden"],
 });
 const mail = (over: Partial<Ev> = {}): Ev => ({ connection: "google_workspace", resource: "owner@example.com", kind: "message", thread: "t1", author: "dana@acme.com", author_name: "Dana", text: "Renewal terms\nCan you sign off?", ...over, id: `owner@example.com:${over.id ?? "m1"}` });
 const owner = (key: string, action: string): Rule => {
@@ -101,7 +102,7 @@ const declared = (module: string) => {
 test("microsoft declares its mail source and leaves OneDrive file changes, so a file is never judged as mail", () => {
   const { rules, sources } = declared("microsoft");
   expect(sources).toEqual([{ connection: "microsoft_365", prefix: "outlook", label: "Email", channels: false }]);
-  const c: Ctx = { rules: [...rules, ...BUILTIN], marker: () => undefined, refuse: () => "it is not on the team", sources };
+  const c: Ctx = { rules: [...rules, ...BUILTIN], marker: () => undefined, refuse: () => "it is not on the team", sources, labels: ["aiden"] };
   const file: Ev = { connection: "microsoft_365", resource: "owner@example.com", id: "owner@example.com:f1", kind: "drive_file", text: "Budget.xlsx" };
   expect(settle(file, c)).toMatchObject({ action: "leave", rule: "module:microsoft:microsoft-drive-files" });
   const mailEv: Ev = { connection: "microsoft_365", resource: "owner@example.com", id: "owner@example.com:m1", kind: "message", thread: "AAQk1", author: "dana@acme.com", text: "Renewal\nSign off?" };
@@ -117,7 +118,7 @@ test("Outlook items are ordered by their own sent time", () => {
 
 test("a Linear issue assigned to the owner routes to the owner through linear's own declared rule", () => {
   const { rules, sources } = declared("linear");
-  const c: Ctx = { rules: [...rules, ...BUILTIN], marker: () => undefined, refuse: () => undefined, sources };
+  const c: Ctx = { rules: [...rules, ...BUILTIN], marker: () => undefined, refuse: () => undefined, sources, labels: ["aiden"] };
   const ev: Ev = { connection: "linear", resource: "ENG", id: "ENG:issue-1:assigned", kind: "issue_assigned", text: "Fix the build" };
   expect(settle(ev, c)).toMatchObject({ action: "route", target: "owner", rule: "module:linear:route-owner" });
 });
