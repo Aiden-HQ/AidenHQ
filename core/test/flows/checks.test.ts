@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,30 +36,6 @@ function stub(root: string, name: string) {
   );
 }
 
-beforeAll(async () => {
-  const official = mkdtempSync(join(tmpdir(), "ahq-checks-"));
-  const local = mkdtempSync(join(tmpdir(), "ahq-checks-local-"));
-  stub(official, "keeper");
-  stub(official, "outsider");
-  stub(local, "localscan");
-  h = await hostWorld({ dirs: { official, local }, livenessMs: 10_000 });
-  for (const m of ["keeper", "outsider", "localscan"]) if (!h.host.registry.modules.has(m)) throw new Error(`${m} did not load: ${h.host.registry.refused.get(m) ?? "absent"}`);
-  const store = h.core.store, limits = h.core.settings.limits;
-  const reach: CodeHost = { reach: async (r) => r !== "acme/gone", reachable: async (r) => r !== "acme/gone", as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => `https://example.test/${r}.git`, openPulls: async () => [] };
-  const git = { fetch: async () => ({ head: TIP, defaultBranch: "trunk" }), resolve: async (_repo: string, ref: string) => (ref === "trunk" || ref === "dev" ? TIP : undefined) };
-  bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: (r) => r === "acme/notes", git, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: (id) => keptRead(id) } });
-});
-afterAll(async () => {
-  await h?.close();
-});
-beforeEach(async () => {
-  files.clear();
-  keptRead = async (id) => files.get(id);
-  await h.core.store.pool.query("delete from core.sandboxes where workspace_id = $1", [h.ws]);
-  await h.core.store.pool.query("delete from core.staged_files where workspace_id = $1", [h.ws]);
-  await h.core.store.pool.query("delete from core.apps where workspace_id = $1", [h.ws]);
-});
-
 const tool = (module: string, name: string, input: unknown) => h.host.workers.invoke(module, `tool:${module}.${name}`, input, 30_000, { bound: { connection: module, account: "default" } });
 const reason = async (id: string) => (await h.core.store.pool.query("select stop_reason from core.sandboxes where id = $1", [id])).rows[0]?.stop_reason;
 const sha256 = (t: string) => createHash("sha256").update(t).digest("hex");
@@ -74,116 +50,142 @@ async function check(module: string, run: string, o: { running?: boolean } = {})
   return id;
 }
 
-// `checks.heads` and `checks.app_repos`: what a module that starts checks at the current head reads: each repo's branch tip
-// (a repo the code host cannot reach answers its own error, the others still answer) and the repos the install's apps build from.
-
-test("heads are each repo's branch tip, with an unreachable repo's own error; app repos are the enabled apps' with a repo", async () => {
-  expect(await tool("keeper", "heads", { repos: [{ repo: "acme/api" }, { repo: "acme/api", branch: "dev" }, { repo: "acme/api", branch: "nope" }, { repo: "acme/gone" }] })).toEqual({
-    ok: true,
-    value: [{ repo: "acme/api", sha: TIP }, { repo: "acme/api", sha: TIP, branch: "dev" }, { repo: "acme/api", error: "acme/api has no branch nope", branch: "nope" }, { repo: "acme/gone", error: "acme/gone is not a repository this install's checks may read" }],
+describe("the checks.* host functions", () => {
+  beforeAll(async () => {
+    const official = mkdtempSync(join(tmpdir(), "ahq-checks-"));
+    const local = mkdtempSync(join(tmpdir(), "ahq-checks-local-"));
+    stub(official, "keeper");
+    stub(official, "outsider");
+    stub(local, "localscan");
+    h = await hostWorld({ dirs: { official, local }, livenessMs: 10_000 });
+    for (const m of ["keeper", "outsider", "localscan"]) if (!h.host.registry.modules.has(m)) throw new Error(`${m} did not load: ${h.host.registry.refused.get(m) ?? "absent"}`);
+    const store = h.core.store, limits = h.core.settings.limits;
+    const reach: CodeHost = { reach: async (r) => r !== "acme/gone", reachable: async (r) => r !== "acme/gone", as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => `https://example.test/${r}.git`, openPulls: async () => [] };
+    const git = { fetch: async () => ({ head: TIP, defaultBranch: "trunk" }), resolve: async (_repo: string, ref: string) => (ref === "trunk" || ref === "dev" ? TIP : undefined) };
+    bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: (r) => r === "acme/notes", git, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: (id) => keptRead(id) } });
   });
-  const apps = [["notes", { repo: "acme/notes", branch: "dev" }, true], ["own", { own_repo: "acme/own" }, true], ["bare", {}, true], ["off", { repo: "acme/off" }, false]] as const;
-  for (const [name, decl, enabled] of apps) await h.core.store.pool.query("insert into core.apps (workspace_id, name, module, owner, decl, enabled) values ($1, $2, 'keeper', 'owner', $3, $4)", [h.ws, name, JSON.stringify(decl), enabled]);
-  expect(await tool("keeper", "apps", {})).toEqual({ ok: true, value: [{ app: "notes", repo: "acme/notes", branch: "dev" }, { app: "own", repo: "acme/own", branch: "main" }] });
-});
+  afterAll(async () => {
+    await h?.close();
+  });
+  beforeEach(async () => {
+    files.clear();
+    keptRead = async (id) => files.get(id);
+    await h.core.store.pool.query("delete from core.sandboxes where workspace_id = $1", [h.ws]);
+    await h.core.store.pool.query("delete from core.staged_files where workspace_id = $1", [h.ws]);
+    await h.core.store.pool.query("delete from core.apps where workspace_id = $1", [h.ws]);
+  });
 
-test("a module that is not official sees only the app repos its checks may read", async () => {
-  for (const [name, repo] of [["notes", "acme/notes"], ["secret", "acme/private"]] as const) await h.core.store.pool.query("insert into core.apps (workspace_id, name, module, owner, decl, enabled) values ($1, $2, 'localscan', 'owner', $3, true)", [h.ws, name, JSON.stringify({ repo })]);
-  expect(await tool("localscan", "apps", {})).toEqual({ ok: true, value: [{ app: "notes", repo: "acme/notes", branch: "main" }] });
-});
+  // `checks.heads` and `checks.app_repos`: what a module that starts checks at the current head reads: each repo's branch tip
+  // (a repo the code host cannot reach answers its own error, the others still answer) and the repos the install's apps build from.
 
-// `checks.stop`: a module stops its own running check (a review of a head the PR has left); the box's desired run then reads the
-// stop reason, as it does for any sandbox. A finished check, another module's check and a repeat change nothing.
+  test("heads are each repo's branch tip, with an unreachable repo's own error; app repos are the enabled apps' with a repo", async () => {
+    expect(await tool("keeper", "heads", { repos: [{ repo: "acme/api" }, { repo: "acme/api", branch: "dev" }, { repo: "acme/api", branch: "nope" }, { repo: "acme/gone" }] })).toEqual({
+      ok: true,
+      value: [{ repo: "acme/api", sha: TIP }, { repo: "acme/api", sha: TIP, branch: "dev" }, { repo: "acme/api", error: "acme/api has no branch nope", branch: "nope" }, { repo: "acme/gone", error: "acme/gone is not a repository this install's checks may read" }],
+    });
+    const apps = [["notes", { repo: "acme/notes", branch: "dev" }, true], ["own", { own_repo: "acme/own" }, true], ["bare", {}, true], ["off", { repo: "acme/off" }, false]] as const;
+    for (const [name, decl, enabled] of apps) await h.core.store.pool.query("insert into core.apps (workspace_id, name, module, owner, decl, enabled) values ($1, $2, 'keeper', 'owner', $3, $4)", [h.ws, name, JSON.stringify(decl), enabled]);
+    expect(await tool("keeper", "apps", {})).toEqual({ ok: true, value: [{ app: "notes", repo: "acme/notes", branch: "dev" }, { app: "own", repo: "acme/own", branch: "main" }] });
+  });
 
-test("a module stops its own running check; another module's is no check at all, and a finished one is left as it ended", async () => {
-  const running = await check("keeper", "keeps", { running: true });
-  const stop = (module: string, id: string) => tool(module, "stop", { id });
-  expect(await stop("outsider", running)).toMatchObject({ why: expect.stringContaining(`no check ${running} of module outsider`) });
-  expect(await reason(running)).toBeNull();
-  expect(await stop("keeper", running)).toEqual({ ok: true, value: { stopped: true } });
-  expect(await reason(running)).toBe("superseded");
-  // A repeat keeps the first reason.
-  await h.core.store.pool.query("update core.sandboxes set stop_reason = 'deadline' where id = $1", [running]);
-  expect(await stop("keeper", running)).toEqual({ ok: true, value: { stopped: true } });
-  expect(await reason(running)).toBe("deadline");
-  const done = await check("keeper", "keeps", { running: true });
-  await h.core.store.pool.query("update core.sandboxes set state = 'exited', ended_at = now() where id = $1", [done]);
-  expect(await stop("keeper", done)).toEqual({ ok: true, value: { stopped: false } });
-  expect(await reason(done)).toBeNull();
-});
+  test("a module that is not official sees only the app repos its checks may read", async () => {
+    for (const [name, repo] of [["notes", "acme/notes"], ["secret", "acme/private"]] as const) await h.core.store.pool.query("insert into core.apps (workspace_id, name, module, owner, decl, enabled) values ($1, $2, 'localscan', 'owner', $3, true)", [h.ws, name, JSON.stringify({ repo })]);
+    expect(await tool("localscan", "apps", {})).toEqual({ ok: true, value: [{ app: "notes", repo: "acme/notes", branch: "main" }] });
+  });
 
-// `checks.kept`: the file a finished `keep: true` recipe left at /aidenhq-out/keep is served to the module that ran the check,
-// and to no other; never while the check runs, never for a recipe that declares no keep.
+  // `checks.stop`: a module stops its own running check (a review of a head the PR has left); the box's desired run then reads the
+  // stop reason, as it does for any sandbox. A finished check, another module's check and a repeat change nothing.
 
-test("a check's kept file is served to the module that ran it, and refused to any other", async () => {
-  const id = await check("keeper", "keeps");
-  files.set(id, Buffer.from(JSON.stringify({ entries: [{ path: "gen/out.txt" }] })));
-  expect(await tool("keeper", "kept", { id })).toEqual({ ok: true, value: { kept: JSON.stringify({ entries: [{ path: "gen/out.txt" }] }) } });
-  // Another module's check reads as no check at all.
-  expect(await tool("outsider", "kept", { id })).toMatchObject({ error: expect.any(String), why: expect.stringContaining(`no check ${id} of module outsider`) });
-  // A finished check that kept nothing (or more than the cap) has none.
-  const empty = await check("keeper", "keeps");
-  expect(await tool("keeper", "kept", { id: empty })).toEqual({ ok: true, value: { none: true } });
-});
+  test("a module stops its own running check; another module's is no check at all, and a finished one is left as it ended", async () => {
+    const running = await check("keeper", "keeps", { running: true });
+    const stop = (module: string, id: string) => tool(module, "stop", { id });
+    expect(await stop("outsider", running)).toMatchObject({ why: expect.stringContaining(`no check ${running} of module outsider`) });
+    expect(await reason(running)).toBeNull();
+    expect(await stop("keeper", running)).toEqual({ ok: true, value: { stopped: true } });
+    expect(await reason(running)).toBe("superseded");
+    // A repeat keeps the first reason.
+    await h.core.store.pool.query("update core.sandboxes set stop_reason = 'deadline' where id = $1", [running]);
+    expect(await stop("keeper", running)).toEqual({ ok: true, value: { stopped: true } });
+    expect(await reason(running)).toBe("deadline");
+    const done = await check("keeper", "keeps", { running: true });
+    await h.core.store.pool.query("update core.sandboxes set state = 'exited', ended_at = now() where id = $1", [done]);
+    expect(await stop("keeper", done)).toEqual({ ok: true, value: { stopped: false } });
+    expect(await reason(done)).toBeNull();
+  });
 
-test("nothing is served while the check runs, nor for a recipe that keeps no file", async () => {
-  const running = await check("keeper", "keeps", { running: true });
-  files.set(running, Buffer.from("{}"));
-  expect(await tool("keeper", "kept", { id: running })).toMatchObject({ why: expect.stringContaining("has not finished with a receipt") });
-  const plain = await check("keeper", "plain");
-  files.set(plain, Buffer.from("{}"));
-  expect(await tool("keeper", "kept", { id: plain })).toMatchObject({ why: expect.stringContaining("keeps no file") });
-});
+  // `checks.kept`: the file a finished `keep: true` recipe left at /aidenhq-out/keep is served to the module that ran the check,
+  // and to no other; never while the check runs, never for a recipe that declares no keep.
 
-test("a kept file stored on the row is served as soon as it is committed, and a launcher miss rechecks the row", async () => {
-  keptRead = async () => undefined;
-  const id = await check("keeper", "keeps");
-  // The reconciler stored the copy before the folder went: the row serves it whether or not the purge is marked.
-  await h.core.store.pool.query("update core.sandboxes set kept = $2 where id = $1", [id, Buffer.from("stored early")]);
-  expect(await tool("keeper", "kept", { id })).toEqual({ ok: true, value: { kept: "stored early" } });
-  await h.core.store.pool.query("update core.sandboxes set kept = null where id = $1", [id]);
-  // The folder goes between checks.kept's row read and its launcher read: the recheck finds the stored copy.
-  keptRead = async (got) => {
-    if (got !== id) return undefined;
+  test("a check's kept file is served to the module that ran it, and refused to any other", async () => {
+    const id = await check("keeper", "keeps");
+    files.set(id, Buffer.from(JSON.stringify({ entries: [{ path: "gen/out.txt" }] })));
+    expect(await tool("keeper", "kept", { id })).toEqual({ ok: true, value: { kept: JSON.stringify({ entries: [{ path: "gen/out.txt" }] }) } });
+    // Another module's check reads as no check at all.
+    expect(await tool("outsider", "kept", { id })).toMatchObject({ error: expect.any(String), why: expect.stringContaining(`no check ${id} of module outsider`) });
+    // A finished check that kept nothing (or more than the cap) has none.
+    const empty = await check("keeper", "keeps");
+    expect(await tool("keeper", "kept", { id: empty })).toEqual({ ok: true, value: { none: true } });
+  });
+
+  test("nothing is served while the check runs, nor for a recipe that keeps no file", async () => {
+    const running = await check("keeper", "keeps", { running: true });
+    files.set(running, Buffer.from("{}"));
+    expect(await tool("keeper", "kept", { id: running })).toMatchObject({ why: expect.stringContaining("has not finished with a receipt") });
+    const plain = await check("keeper", "plain");
+    files.set(plain, Buffer.from("{}"));
+    expect(await tool("keeper", "kept", { id: plain })).toMatchObject({ why: expect.stringContaining("keeps no file") });
+  });
+
+  test("a kept file stored on the row is served as soon as it is committed, and a launcher miss rechecks the row", async () => {
     keptRead = async () => undefined;
-    await h.core.store.pool.query("update core.sandboxes set kept = $2 where id = $1", [id, Buffer.from("stored during the race")]);
-    return undefined;
-  };
-  expect(await tool("keeper", "kept", { id })).toEqual({ ok: true, value: { kept: "stored during the race" } });
+    const id = await check("keeper", "keeps");
+    // The reconciler stored the copy before the folder went: the row serves it whether or not the purge is marked.
+    await h.core.store.pool.query("update core.sandboxes set kept = $2 where id = $1", [id, Buffer.from("stored early")]);
+    expect(await tool("keeper", "kept", { id })).toEqual({ ok: true, value: { kept: "stored early" } });
+    await h.core.store.pool.query("update core.sandboxes set kept = null where id = $1", [id]);
+    // The folder goes between checks.kept's row read and its launcher read: the recheck finds the stored copy.
+    keptRead = async (got) => {
+      if (got !== id) return undefined;
+      keptRead = async () => undefined;
+      await h.core.store.pool.query("update core.sandboxes set kept = $2 where id = $1", [id, Buffer.from("stored during the race")]);
+      return undefined;
+    };
+    expect(await tool("keeper", "kept", { id })).toEqual({ ok: true, value: { kept: "stored during the race" } });
+  });
+
+  // `checks.input`: a module uploads a file and names it in an `input` spec field. The bytes are kept under the module (the staged-file
+  // store), and a check of another module, or of a sha nobody uploaded, is refused before anything is recorded.
+
+  /** The tool's own answer: its value, or the refusal as a thrown error. */
+  async function call(module: string, name: string, input: unknown): Promise<unknown> {
+    const r = (await tool(module, name, input)) as { ok?: true; value?: unknown; why?: string; error?: string };
+    if (r.ok) return r.value;
+    throw new Error(r.why ?? r.error ?? "refused");
+  }
+  const start = (module: string, context: string) => call(module, "start", { check: "judge", repo: "acme/api", sha: HEAD, spec: { context } });
+
+  test("an uploaded input is kept under its module and names a check's input field", async () => {
+    const content = JSON.stringify({ title: "t", threads: Array.from({ length: 100 }, (_, i) => ({ body: "x".repeat(1000), i })) });
+    expect(content.length).toBeGreaterThan(100_000);
+    expect(await call("keeper", "upload", { content })).toEqual({ sha256: sha256(content) });
+    expect(await h.q("select module, convert_from(bytes, 'UTF8') = $1 as same from core.staged_files", [content])).toEqual([{ module: "keeper", same: true }]);
+    const ran = await start("keeper", sha256(content));
+    expect(ran).toMatchObject({ id: expect.stringMatching(/^chk_/) });
+    expect(await h.q("select spec->'spec' as spec from core.sandboxes where kind = 'check'")).toEqual([{ spec: { context: sha256(content) } }]);
+    // Uploading the same bytes again is the same file.
+    await call("keeper", "upload", { content });
+    expect(await h.q("select count(*)::int as n from core.staged_files")).toEqual([{ n: 1 }]);
+  }, 30_000);
+
+  test("an input sha no module uploaded, or one another module uploaded, refuses the run", async () => {
+    const { sha256: sha } = (await call("keeper", "upload", { content: "hello" })) as { sha256: string };
+    await expect(start("keeper", sha256("never uploaded"))).rejects.toThrow(/no file this module uploaded/);
+    await expect(start("outsider", sha)).rejects.toThrow(/no file this module uploaded/);
+    await expect(call("keeper", "upload", { content: "" })).rejects.toThrow();
+    await expect(call("keeper", "upload", { content: "x".repeat(2 * 1024 * 1024 + 1) })).rejects.toThrow();
+    expect(await h.q("select count(*)::int as n from core.sandboxes")).toEqual([{ n: 0 }]);
+  }, 30_000);
 });
-
-// `checks.input`: a module uploads a file and names it in an `input` spec field. The bytes are kept under the module (the staged-file
-// store), and a check of another module, or of a sha nobody uploaded, is refused before anything is recorded.
-
-/** The tool's own answer: its value, or the refusal as a thrown error. */
-async function call(module: string, name: string, input: unknown): Promise<unknown> {
-  const r = (await tool(module, name, input)) as { ok?: true; value?: unknown; why?: string; error?: string };
-  if (r.ok) return r.value;
-  throw new Error(r.why ?? r.error ?? "refused");
-}
-const start = (module: string, context: string) => call(module, "start", { check: "judge", repo: "acme/api", sha: HEAD, spec: { context } });
-
-test("an uploaded input is kept under its module and names a check's input field", async () => {
-  const content = JSON.stringify({ title: "t", threads: Array.from({ length: 100 }, (_, i) => ({ body: "x".repeat(1000), i })) });
-  expect(content.length).toBeGreaterThan(100_000);
-  expect(await call("keeper", "upload", { content })).toEqual({ sha256: sha256(content) });
-  expect(await h.q("select module, convert_from(bytes, 'UTF8') = $1 as same from core.staged_files", [content])).toEqual([{ module: "keeper", same: true }]);
-  const ran = await start("keeper", sha256(content));
-  expect(ran).toMatchObject({ id: expect.stringMatching(/^chk_/) });
-  expect(await h.q("select spec->'spec' as spec from core.sandboxes where kind = 'check'")).toEqual([{ spec: { context: sha256(content) } }]);
-  // Uploading the same bytes again is the same file.
-  await call("keeper", "upload", { content });
-  expect(await h.q("select count(*)::int as n from core.staged_files")).toEqual([{ n: 1 }]);
-}, 30_000);
-
-test("an input sha no module uploaded, or one another module uploaded, refuses the run", async () => {
-  const { sha256: sha } = (await call("keeper", "upload", { content: "hello" })) as { sha256: string };
-  await expect(start("keeper", sha256("never uploaded"))).rejects.toThrow(/no file this module uploaded/);
-  await expect(start("outsider", sha)).rejects.toThrow(/no file this module uploaded/);
-  await expect(call("keeper", "upload", { content: "" })).rejects.toThrow();
-  await expect(call("keeper", "upload", { content: "x".repeat(2 * 1024 * 1024 + 1) })).rejects.toThrow();
-  expect(await h.q("select count(*)::int as n from core.sandboxes")).toEqual([{ n: 0 }]);
-}, 30_000);
 
 // The spec a check is started with.
 
