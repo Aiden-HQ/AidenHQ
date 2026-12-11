@@ -214,16 +214,18 @@ test("a later top-level ask in the same Slack DM is offered its open task, and n
 test("an open task of another thread in the channel, for the same people in the last 72 hours, is offered as related", async () => {
   h = await fresh();
   const chan = (ts: string, over: Record<string, unknown> = {}) => logged("slack", "message", { resource: "C12", id: `C12:${ts}`, thread: ts, author: "U_DANA", author_name: "Dana", text: "Can you sign this off?", ...over });
-  const mk = (thread: string, author: string) => coreTask(h, { markers: [`source:slack:C12:${thread}`, "channel:slack:C12"], key: `intake:item:${thread}`, evidence: { author, conv: `slack:C12:${thread}` } });
+  const mk = (thread: string, author: string, parties: string[] = []) => coreTask(h, { markers: [`source:slack:C12:${thread}`, "channel:slack:C12"], key: `intake:item:${thread}`, evidence: { author, parties, conv: `slack:C12:${thread}` } });
   const old = await mk("1796000000.000100", "U_DANA");
   await sql(h, "update core.tasks set created_at = now() - interval '4 days' where id = $1", [old.id]);
-  const dana = await mk("1796229458.000100", "U_DANA");
+  const dana = await mk("1796229458.000100", "U_DANA", ["U_PAT"]);
   await mk("1796229459.000100", "U_LEE");
   const same = chan("1796305163.000200");
   const lee = chan("1796305164.000300", { author: "U_LEE2", author_name: "Lee" });
   const mentioned = chan("1796305165.000400", { author: "U_NEW", parties: ["U_DANA"] });
   const inThread = chan("1796305166.000500", { thread: "1796229458.000100" });
-  await batch(h, [same, lee, mentioned, inThread]);
+  // A reply by a party the earlier filing named, in no thread (found through the channel marker too).
+  const party = chan("1796305167.000600", { author: "U_PAT", thread: undefined });
+  await batch(h, [same, lee, mentioned, inThread, party]);
   await claimQueued(h);
   const read = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
   const related = new Map(read.items.map((i) => [String(i.item), i.related_task]));
@@ -232,6 +234,7 @@ test("an open task of another thread in the channel, for the same people in the 
     ["slack:C12:1796305164.000300", undefined],
     ["slack:C12:1796305165.000400", { number: String(dana.number), title: "Email from Dana" }],
     ["slack:C12:1796305166.000500", undefined],
+    ["slack:C12:1796305167.000600", { number: String(dana.number), title: "Email from Dana" }],
   ]));
   // The agent may note on the offered task; a task of another person in the channel is refused.
   const other = await mk("1796229460.000100", "U_LEE");
