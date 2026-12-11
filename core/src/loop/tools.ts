@@ -293,10 +293,14 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         await comment(w, t.id, { body: p.body, by: by.actor, effect: by.effect, ...(p.note ? { attach: true } : {}) });
         if (p.note) return { ok: "noted: it wakes no one" };
         if (closed && p.reopen) return { ok: `commented, and task #${t.number} is open again: its agent is woken with your comment` };
-        if (closed) return { ok: `commented, but task #${t.number} is ${shut} and stays closed; to take it up again, comment with \`reopen: true\` on a task you asked for, or file a new task` };
+        // The status after the comment: the owner's word reopens a closed task, an agent's does not.
+        const after = z.string().parse((await w.tx.query("select status from core.tasks where workspace_id = $1 and id = $2", [ws, t.id])).rows[0]?.status);
+        if (after === "done" || after === "cancelled") return { ok: `commented, but task #${t.number} is ${after} and stays closed; to take it up again, comment with \`reopen: true\` on a task you asked for, or file a new task` };
         return { ok: starts ? "commented" : NO_START };
       });
-      const r = z.object({ ok: z.string() }).or(z.object({ error: z.string() })).parse(said);
+      // A string is a result journaled before the two paths became one: a retry replays it.
+      const r = z.string().or(z.object({ ok: z.string() })).or(z.object({ error: z.string() })).parse(said);
+      if (typeof r === "string") return ok(r);
       return "ok" in r ? ok(r.ok) : error("not_delegated", r.error);
     },
   }),
