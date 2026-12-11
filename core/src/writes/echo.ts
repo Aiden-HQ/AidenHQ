@@ -15,8 +15,8 @@ const Row = z.object({ id: WriteId, task_id: TaskId.nullable(), state: z.enum(["
 
 /**
  * Whether text a source reports at `target` (a comment, a pull request body) is one of `connections`' own signed writes: the
- * write's recorded answer is about `target` (one of its top-level fields is exactly that id, never an id quoted inside the text or
- * a nested object it carries) and the text it sent has the same content hash. A vendor id unique across objects (GitHub's node
+ * write's recorded answer is about `target` (its own `id` or `node_id` is exactly that id: never an id in its text, title or a
+ * nested object it carries) and the text it sent has the same content hash. A vendor id unique across objects (GitHub's node
  * id) also fixes the repository and the kind of object. The send claims its
  * row before the vendor call and records the answer after it, so an echo can arrive while the row is still `sending`, with no
  * target yet: that is `pending`, never `own`, and the caller judges it again once the write settles. A write that ended
@@ -26,7 +26,7 @@ export async function echoOf(store: Pick<Store, "pool">, ws: WorkspaceId, connec
   const { rows } = await store.pool.query(
     `select id, task_id, state, args, signed->>'field' as field from core.writes
       where workspace_id = $1 and connection = any($2) and signed is not null
-        and (state = 'sending' or (state = 'delivered' and jsonb_typeof(outcome) = 'object' and exists (select 1 from jsonb_each_text(outcome) o where o.value = $3)))
+        and (state = 'sending' or (state = 'delivered' and $3::text in (outcome->>'id', outcome->>'node_id')))
       order by updated_at`,
     [ws, connections, target],
   );
