@@ -296,6 +296,11 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
      group by repo, number order by min(due), repo, number limit ${DUE_PER_PASS}`,
   );
   if (rows.length === DUE_PER_PASS) pass.more = true;
+  // A round starting with room before the tail is left behind there. One that would start with less than a call's filing room
+  // has already lost the tail, and a short call's tail is behind it: it gets the pass's own deadline (where its reads and calls
+  // stop) and that one call's room, so its cut is a deferral, never a round abandoned before it ran.
+  const tail = ctx.call.deadline() - TAIL_RESERVE_MS;
+  const roundCut = () => (tail - Date.now() > EFFECT_RESERVE_MS ? tail : ctx.call.deadline() - PASS_RESERVE_MS + EFFECT_RESERVE_MS);
   for (const r of rows) {
     const pr = { repo: String(r.repo), number: Number(r.number) };
     const key = `${position}|${pr.repo}#${pr.number}`;
@@ -326,7 +331,7 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
         fate.now = "committing";
         return got;
       });
-      let got = await within(round, ctx.call.deadline() - TAIL_RESERVE_MS);
+      let got = await within(round, roundCut());
       // Already committing: its answer is moments away, and it is this pass's.
       if (got === undefined && fate.now === "committing") got = await round;
       if (got === undefined) {
@@ -351,6 +356,8 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
         await ctx.db.query(`update adoptions set deferrals = deferrals + 1,
             next_at = case when deferrals = 0 then now() else now() + least(power(2, deferrals), 60) * interval '1 second' end
           where repo = $1 and number = $2`, [pr.repo, pr.number]);
+        // The deferral is what waits now: the round's claim (for one that outlives the call) must not hold this PR back for a minute.
+        await ctx.db.query("delete from round_claims where repo = $1 and number = $2", [pr.repo, pr.number]);
         await ctx.db.query(`update pending set tries = tries + 1,
             ready_at = now() + least(power(2, tries), 60) * interval '1 second'
           where repo = $1 and number = $2 and not exists (select 1 from adoptions a where a.repo = $1 and a.number = $2)`, [pr.repo, pr.number]);
