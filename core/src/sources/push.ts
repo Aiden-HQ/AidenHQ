@@ -142,7 +142,8 @@ function envelopeOf(wh: SourceWebhook, raw: Buffer, headers: Headers): Parsed {
   }
 }
 
-type WebhookDeps = PushDeps & { ws: WorkspaceId; vault: Pick<Vault, "get">; loaded(): LoadedSource[] };
+// `secret`: the module secret a webhook verifies with, read from the vault by the module host (its one owner).
+type WebhookDeps = PushDeps & { ws: WorkspaceId; secret(module: string, name: string): string | undefined; loaded(): LoadedSource[] };
 
 // One verified route per source that declares a webhook: its manifest path, or `/hooks/<source>/<account>`. The
 // signature is checked over the raw bytes with the module's vault secret before anything is parsed or module code runs;
@@ -166,7 +167,7 @@ export function mountWebhooks(http: Http, deps: WebhookDeps): void {
       path,
       async (req, params) => {
         const raw = Buffer.from(await req.arrayBuffer());
-        const secret = deps.vault.get(`secrets/${src.module}/${wh.verify.secret}`);
+        const secret = deps.secret(src.module, wh.verify.secret);
         const ok = secret !== undefined && secret !== "" && (wh.verify.scheme === "slack-v0" ? slackVerified(secret, raw, req.headers, deps.now().getTime()) : hmacVerified(secret, raw, req.headers.get(wh.verify.header)));
         if (!ok) {
           await refused(deps, deps.ws, name, "signature", { scheme: wh.verify.scheme, ...(secret ? {} : { note: "the signing secret is not set" }) });

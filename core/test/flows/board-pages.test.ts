@@ -6,14 +6,14 @@ import { createOTP } from "@better-auth/utils/otp";
 import type { z } from "zod";
 import { startHttp } from "../../src/http/index.ts";
 import { allowedKeysOf, boardListen, pageRoutes, reachRoutes, type PageDecl, type PagesPort, type SecretsPort } from "../../src/board/index.ts";
-import { secretMaps } from "../../src/modhost/index.ts";
+import { moduleSecretName, moduleSecrets, type LoadedModule } from "../../src/modhost/index.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InvokeResult } from "../../src/modhost/index.ts";
 import type { Refusal } from "../../src/kinds/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
-import { moduleFacts, settingsWorld } from "../settings-fixture.ts";
+import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { fileVault } from "../file-vault.ts";
 
 // Typed out, not imported: the frame's policy is the legacy board's, byte for byte.
@@ -69,19 +69,28 @@ function fakeHost(pages: PageDecl[]) {
   return { host, port };
 }
 
-function fakeSecrets() {
-  const stored = new Map<string, Record<string, string>>();
-  const puts: { key: string; entry: Record<string, string> | null }[] = [];
-  const port: SecretsPort = {
-    keys: async () => [...stored.keys()],
-    async put(_ws, _module, _secret, key, entry): Promise<{ ok: true } | Refusal> {
-      puts.push({ key, entry });
-      if (entry) stored.set(key, entry);
-      else stored.delete(key);
-      return { ok: true };
+// The module host's secret store over a file vault, checked by the settings as the runtime composes it.
+function hostSecrets(x: SettingsWorld) {
+  const vault = fileVault(mkdtempSync(join(tmpdir(), "page-secrets-")));
+  const registry = {
+    get modules() {
+      return new Map(x.facts.map((f) => [f.name, { name: f.name, manifest: { secrets: f.secrets } } as unknown as LoadedModule]));
     },
   };
-  return { stored, puts, port };
+  const s = moduleSecrets({ vault, registry, creds: { put: async () => true, accounts: async () => [], remove: async () => undefined }, check: (c) => x.s.checkSecret(x.ws, c), rebind: async () => {}, changed: async () => {} });
+  const puts: { key: string; entry: Record<string, string> | null }[] = [];
+  const port: Pick<SecretsPort, "keys" | "putEntry"> = {
+    keys: async (_ws, module, secret) => s.keys(module, secret),
+    async putEntry(_ws, module, secret, key, entry) {
+      const r = await s.ownerSaveEntry(module, secret, key, entry);
+      if ("ok" in r) puts.push({ key, entry });
+      return r;
+    },
+  };
+  const kitKeys = () => s.keys("kit", "kit_keys");
+  // An entry stored as an earlier save left it.
+  const store = (key: string, entry: Record<string, string>) => vault.put(moduleSecretName("kit", "kit_keys"), JSON.stringify({ ...JSON.parse(vault.get(moduleSecretName("kit", "kit_keys")) || "{}"), [key]: entry }));
+  return { puts, port, kitKeys, store, vault };
 }
 
 async function setup(o: { frameMs?: number } = {}) {
@@ -102,7 +111,7 @@ async function setup(o: { frameMs?: number } = {}) {
   const enrolled = await x.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const { host, port } = fakeHost([KIT]);
-  const secrets = fakeSecrets();
+  const secrets = hostSecrets(x);
   let bot = false;
   const routes = [
     ...pageRoutes({ store: x.core.store, pages: port, settings: x.s, modules: () => x.facts, writes: x.core.writes, secrets: secrets.port, ...(o.frameMs ? { frameMs: o.frameMs } : {}) }),
@@ -323,7 +332,7 @@ test("a cleared secret key goes to validate and fails closed", async () => {
   expect([clear.status, (await clear.json()).code]).toEqual([422, "invalid"]);
   expect(b.x.validateCalls.at(-1)).toEqual({ module: "kit", input: { secret: { name: "kit_keys", op: "clear", key: "web-1" } } });
   expect(b.secrets.puts.length).toBe(1);
-  expect(b.secrets.stored.has("web-1")).toBe(true);
+  expect(b.secrets.kitKeys()).toEqual(["web-1"]);
   // The module says the key is free: the clear goes through.
   b.x.setValidator(async () => ({ ok: true }));
   expect((await put({ secret: "kit_keys", key: "web-1", values: null })).status).toBe(200);
@@ -374,7 +383,7 @@ test("the reach card reads each way's setting and stored keys, never a value", a
   expect(await reach("aria")).toEqual({ rows: [{ id: "kit:kit_app", label: "Own app", kind: "app", state: "off", detail: "Not set up", manage: { module: "kit", page: "kit" } }], address: false, bot: false });
   expect(await b.x.s.ownerSave(b.x.ws, b.user, [{ subject: { kind: "setting", key: "kit_agents" }, value: [{ agent: "aria" }], base: 0 }], "board")).toMatchObject({ revision: expect.any(String) });
   expect((await reach("aria")).rows[0]).toMatchObject({ state: "needs", detail: "Waiting for its app tokens" });
-  b.secrets.stored.set("aria", { private_key: SENTINEL });
+  await b.secrets.store("aria", { private_key: SENTINEL });
   b.setBot(true);
   const on = await reach("aria");
   expect([on.rows[0].state, on.bot, JSON.stringify(on).includes(SENTINEL)]).toEqual(["on", true, false]);
@@ -385,8 +394,8 @@ test("the reach card shows an app's own problem from the module's status view, a
   const b = await setup();
   await b.x.q("insert into core.module_contributions (workspace_id, point, contributor, id, entry) values ($1, 'board.reach', 'kit', 'kit_app', $2)", [b.x.ws, JSON.stringify({ id: "kit_app", label: "Own app", kind: "app", setting: "kit_agents", secret_map: "kit_keys", status_view: "kit_status" })]);
   expect(await b.x.s.ownerSave(b.x.ws, b.user, [{ subject: { kind: "setting", key: "kit_agents" }, value: [{ agent: "aria" }, { agent: "bo" }], base: 0 }], "board")).toMatchObject({ revision: expect.any(String) });
-  b.secrets.stored.set("aria", { private_key: SENTINEL });
-  b.secrets.stored.set("bo", { private_key: SENTINEL });
+  await b.secrets.store("aria", { private_key: SENTINEL });
+  await b.secrets.store("bo", { private_key: SENTINEL });
   const row = async (key: string) => ((await (await b.get(`/api/teammates/${key}/reach`)).json()) as { rows: { state: string; detail: string }[] }).rows[0];
   expect(await row("aria")).toMatchObject({ state: "needs", detail: "the bot token and the app-level token are from different apps" });
   // The list setting accepts bare keys too: the card knows such an entry.
@@ -396,16 +405,17 @@ test("the reach card shows an app's own problem from the module's status view, a
   expect(await row("bo")).toMatchObject({ state: "needs", detail: "Waiting for its first connection" });
 });
 
-test("a JSON-map secret lists its keys and writes one entry at a time", () => {
+test("a JSON-map secret lists its keys and writes one entry at a time", async () => {
   const vault = fileVault(mkdtempSync(join(tmpdir(), "maps-")));
-  const maps = secretMaps(vault);
+  const registry = { modules: new Map([["kit", { name: "kit", manifest: { secrets: { kit_keys: {} } } } as unknown as LoadedModule]]) };
+  const maps = moduleSecrets({ vault, registry, creds: { put: async () => true, accounts: async () => [], remove: async () => undefined }, rebind: async () => {}, changed: async () => {} });
   expect(maps.keys("kit", "kit_keys")).toEqual([]);
-  maps.put("kit", "kit_keys", "aria", { private_key: SENTINEL });
-  maps.put("kit", "kit_keys", "bob", { private_key: "b" });
+  await maps.ownerSaveEntry("kit", "kit_keys", "aria", { private_key: SENTINEL });
+  await maps.ownerSaveEntry("kit", "kit_keys", "bob", { private_key: "b" });
   expect(maps.keys("kit", "kit_keys")).toEqual(["aria", "bob"]);
-  maps.put("kit", "kit_keys", "aria", null);
+  await maps.ownerSaveEntry("kit", "kit_keys", "aria", null);
   expect([maps.keys("kit", "kit_keys"), JSON.parse(vault.get("secrets/kit/kit_keys") ?? "{}")]).toEqual([["bob"], { bob: { private_key: "b" } }]);
-  expect(() => maps.put("kit", "kit_keys", "Bad Key", null)).toThrow();
+  expect(await maps.ownerSaveEntry("kit", "kit_keys", "Bad Key", null)).toMatchObject({ code: "invalid" });
 });
 
 test("the board's page may frame its own host name on any port (the module door), and no other", async () => {

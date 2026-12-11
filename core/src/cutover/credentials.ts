@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { authOf, callbackOrigin, canRefresh, connectionDir, hasSettingRef, LEGACY_SIGNED_OUT, legacySignedOut, pasteableSecrets, SIGNIN_LOOPBACK, signingSecret, StoredToken } from "../modhost/index.ts";
+import { authOf, callbackOrigin, canRefresh, connectionDir, hasSettingRef, LEGACY_SIGNED_OUT, legacySignedOut, pasteableSecrets, readModuleSecret, SIGNIN_LOOPBACK, signingSecret, StoredToken } from "../modhost/index.ts";
 import { ADAPTER_ACCOUNT, BUILTIN_ACCOUNT, CARRIED_ACCOUNT } from "./connections.ts";
 import { KIND, listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
@@ -402,7 +402,7 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       }
       // Saved whole by an earlier run of this stage (the key, and each connection's sign-in from it): saving again would log
       // the sign-in a second time.
-      const done = ctx.vault?.get(`secrets/${module}/${name}`) === value && (await everySaved(ctx, port, signs, { access_token: value }));
+      const done = (ctx.vault && readModuleSecret(ctx.vault, module, name)) === value && (await everySaved(ctx, port, signs, { access_token: value }));
       const r = done ? ({ ok: true } as const) : await port.saveSecret(module, name, value);
       if (!("ok" in r)) {
         drop("refused");
@@ -516,7 +516,7 @@ async function seedRedirects(ctx: StepCtx, port: CredentialsPort, kept: Found[])
     if (!module || !decl || oauth?.register !== "preregistered" || oauth.device || decl.route.https_only || decl.route.loopback_only) continue;
     // The client the sign-in will start with (signin.ts `preregistered`): a pasted id, else the module's public one.
     const spec = oauth.client;
-    const id = (spec?.id_secret ? ctx.vault?.get(`secrets/${module}/${spec.id_secret}`) : undefined) || (spec?.id && !hasSettingRef(spec.id) ? spec.id : undefined);
+    const id = (spec?.id_secret ? (ctx.vault && readModuleSecret(ctx.vault, module, spec.id_secret)) : undefined) || (spec?.id && !hasSettingRef(spec.id) ? spec.id : undefined);
     if (!id) continue;
     const accounts = kept.filter((f) => f.connection === connection);
     // Only legacy's memory for this very client is taken as is: the sign-in's unkeyed memory and the board's callback are this
@@ -605,7 +605,7 @@ function boundTo(b: Binding, stored: z.infer<typeof Stored>, folded: Binding | u
 export function hostCredentials(host: {
   registry: { modules: Map<string, { manifest: Manifest; tier: string }>; connection(name: string): { decl: Connection } | undefined };
   credentials: { put(connection: string, account: string, token: StoredToken): Promise<boolean>; binding(connection: string): Binding; folded(connection: string): Binding | undefined; destination(connection: string): Binding };
-  saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | { kind: "refused"; why: string }>;
+  secrets: { ownerSave(module: string, name: string, value: string): Promise<{ ok: true } | { kind: "refused"; why: string }> };
   readOwner(c: { connection: string; tool: string; args: unknown }): Promise<{ kind: string; error?: string; why?: string; code?: string }>;
 }): CredentialsPort {
   // Legacy's values go only to the release's own modules: its vault names are flat, and a local or third-party module
@@ -619,7 +619,7 @@ export function hostCredentials(host: {
     folded: (connection) => host.credentials.folded(connection),
     destination: (connection) => host.credentials.destination(connection),
     put: (connection, account, token) => host.credentials.put(connection, account, token),
-    saveSecret: (module, name, value) => host.saveSecret(module, name, value),
+    saveSecret: (module, name, value) => host.secrets.ownerSave(module, name, value),
     // Only a call that reached the vendor answers for the token: a refusal before it (a tool not listed while held, a transport
     // the client does not read) leaves the bound token standing.
     probe: async (connection, tool, args) => {
