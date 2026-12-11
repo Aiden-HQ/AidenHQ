@@ -175,6 +175,8 @@ describe("a layer over the board takes the keys", () => {
     const d = dialog();
     await key("?");
     expect(location.hash).toBe("#/");
+    await key("k", { metaKey: true });
+    expect(document.querySelector(".palette")).toBeNull();
     d.remove();
     await key("?");
     expect(location.hash).toBe("#/help");

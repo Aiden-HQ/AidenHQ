@@ -386,11 +386,12 @@ export function App() {
   const [palette, setPalette] = useState(false);
   const closePalette = useCallback(() => setPalette(false), []);
   const newTask = useCallback(() => (go("#/tasks"), setCreating(true)), []);
-  // ⌘K / Ctrl K opens the palette and ⌘J / Ctrl J toggles Ask Aiden, from anywhere, typing included.
+  // ⌘K / Ctrl K opens the palette and ⌘J / Ctrl J toggles Ask Aiden, from anywhere, typing included. A dialog, menu or sheet keeps
+  // the palette from opening behind it.
   useGlobalKey((e) => {
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
     const k = e.key.toLowerCase();
-    if (k === "k") (e.preventDefault(), setPalette((o) => !o));
+    if (k === "k" && (palette || !overlayOpen(".drawer-backdrop"))) (e.preventDefault(), setPalette((o) => !o));
     if (k === "j") (e.preventDefault(), toggleAsk());
   });
 
