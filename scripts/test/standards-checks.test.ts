@@ -17,7 +17,7 @@ const fails = (r: { ok: boolean; out: string }, message: RegExp) => { assert.equ
 
 before(() => {
   dir = mkdtempSync(join(tmpdir(), "standards-"));
-  for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/rule-ids.ts", "scripts/lint/image-policy.ts", "scripts/sync-shared.ts", "docs/conventions-code.md", ".github/ci/areas.json"]) cpSync(join(real, f), join(dir, f), { recursive: true });
+  for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/rule-ids.ts", "scripts/lint/new-test-bans.ts", "scripts/lint/image-policy.ts", "scripts/sync-shared.ts", "docs/conventions-code.md", ".github/ci/areas.json"]) cpSync(join(real, f), join(dir, f), { recursive: true });
   assert.ok(run("bun", ["install", "--frozen-lockfile", "--ignore-scripts", "--silent"]).ok, "the pinned dependencies install");
   put(".gitignore", "node_modules\nmodules.away\n");
   put("app/src/old.ts", "export const old = 1\n");
@@ -27,6 +27,23 @@ before(() => {
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 const reset = () => { git("reset", "-q", "--hard"); git("clean", "-fdq"); };
+
+test("an added test line that sleeps or skips without a gate fails; a marked pause, an old line and a gate pass", () => {
+  // The planted lines are split so this file holds none itself.
+  const OLD_TEST = `import { test } from "bun:test";\nawait Bun.${"sleep"}(5);\n`;
+  put("app/test/old.test.ts", OLD_TEST); git("add", "-A"); git("commit", "-q", "-m", "old test", "--no-verify");
+  const addTest = (line: string) => { put("app/test/old.test.ts", `${OLD_TEST}${line}\n`); git("add", "app/test/old.test.ts"); return run("bun", ["scripts/lint/new-test-bans.ts", "--staged"]); };
+  fails(addTest(`await Bun.${"sleep"}(50);`), /\[R:code\.test-determinism\]/);
+  fails(addTest(`await new Promise((done) => setTimeout(${"done"}, 50));`), /until/);
+  fails(addTest(`test.${"runIf"}(hasDocker)("x", () => {});`), /gates\.ts/);
+  fails(addTest(`test.${"skipIf"}(!linux)("x", () => {});`), /\[R:code\.test-tiers\]/);
+  fails(addTest(`const bw = linux ? test : test.${"skip"};`), /gates\.ts/);
+  for (const ok of [`// sleep: the vendor answers slowly, which is what this test is about\nawait Bun.${"sleep"}(50);`, 'linuxTest("x", () => {});']) {
+    const r = addTest(ok);
+    assert.ok(r.ok, r.out);
+  }
+  git("reset", "-q", "--hard", "HEAD~1");
+});
 
 test("the whole tree is judged by the root lint: core and the scripts alike", () => {
   const lint = (dir: string) => run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", dir]);

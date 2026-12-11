@@ -11,6 +11,7 @@ if [ "$needs_install" = 1 ] && [ ! -x node_modules/.bin/depcruise ]; then
   exit 1
 fi
 status=0
+has '\.tsx?$' && { bun scripts/lint/new-test-bans.ts --staged || status=1; }
 if has '^core/'; then
   # the staged tree, not the working copy: an unstaged fix must not hide a staged violation
   snap=$(mktemp -d) || exit 1
