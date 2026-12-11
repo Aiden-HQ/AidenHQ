@@ -47,4 +47,11 @@ describe("device cache", () => {
     expect(calls).toBe(1);
   });
 
+  it("drops chat drafts with the cache on sign-out", () => {
+    localStorage.setItem("draft:t1", "half a message");
+    localStorage.setItem("other", "kept");
+    clearCache();
+    expect(localStorage.getItem("draft:t1")).toBeNull();
+    expect(localStorage.getItem("other")).toBe("kept");
+  });
 });

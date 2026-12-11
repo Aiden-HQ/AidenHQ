@@ -106,7 +106,7 @@ card: **Ask Aiden**, then **Tips** (each dismissable, Hide tips, kept per owner)
 is one line with Dismiss.
 
 **Through the owner MCP** (the install prompt finishes setup this way), each step is a tool on the same routes: `teammates`
-(the list and the one to start with), `change_settings` (turn its module on, rename it, `notify_transports`), `connect` (its
+(the list and the one to start with), `change_settings` (turn its module on, rename it, `channels`), `connect` (its
 setup flows), `set_up_teammate` (its routines resumed, its first look run once), `notify_test`, and `finish_onboarding`.
 Hiring is `ask` with the agent that builds teammates. The hiring page's **Build in Claude** hands the owner's own Claude the
 same job ([build-in-claude.md](build-in-claude.md)).

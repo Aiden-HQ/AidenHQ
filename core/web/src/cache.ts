@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 const signedOut = (e: unknown) => e instanceof Error && e.message === "sign in";
 
 const PREFIX = "aidenhq.cache.";
+const DRAFT_PREFIX = "draft:";
 const ACCOUNT_KEY = `${PREFIX}account`;
 const DATA_KEY = `${PREFIX}data`;
 /** The shape of what is kept: an entry written by a board whose responses had another shape is never painted (the persister's buster). Bump it when a cached response changes shape. */
@@ -131,7 +132,7 @@ export function adoptStoredAccount() {
   attach();
 }
 
-/** Drop every cached response, in memory and in storage. */
+/** Drop every cached response and every unsent chat draft, in memory and in storage. */
 export function clearCache() {
   stopSaving();
   stopSaving = () => {};
@@ -139,7 +140,7 @@ export function clearCache() {
   account = null;
   const s = storage();
   try {
-    if (s) for (let i = s.length - 1; i >= 0; i--) if (s.key(i)?.startsWith(PREFIX)) s.removeItem(s.key(i)!);
+    if (s) for (let i = s.length - 1; i >= 0; i--) if (s.key(i)?.startsWith(PREFIX) || s.key(i)?.startsWith(DRAFT_PREFIX)) s.removeItem(s.key(i)!);
   // ignore: no storage: nothing to clear
   } catch {}
 }

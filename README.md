@@ -57,7 +57,7 @@ goes through approval gates that code enforces, below the model.
   connect sensitive accounts.
 - **Every change can be read and rolled back.** Your local modules (agents, handbooks, skills, apps) live in your private
   instance repo, and settings are revisioned, with undo.
-- **One door in.** HTTPS on the server's public IP, Tailscale, a Cloudflare tunnel or an SSH tunnel, behind your
+- **One door in.** HTTPS on the server's public IP, Tailscale or an SSH tunnel, behind your
   board sign-in (password and authenticator, or your own identity provider). Text from the outside world is data, never instructions.
 
 ## How it works
