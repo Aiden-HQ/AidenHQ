@@ -116,11 +116,11 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
     }
     return got;
   };
-  const run = async (c: pg.PoolClient, module: string, sql: string, params: unknown[], deadline: number) => {
+  // `begin` opens the transaction in the same round trip: a statement's setup is one simple-protocol query, not three.
+  const run = async (c: pg.PoolClient, module: string, sql: string, params: unknown[], deadline: number, begin = false) => {
     const ms = deadline - Date.now();
     if (ms <= 0) throw new Expired();
-    await c.query(`set local search_path = ${ident(schemaOf(module))}`);
-    await c.query(`set local statement_timeout = ${Math.max(1, Math.floor(ms))}`);
+    await c.query(`${begin ? "begin; " : ""}set local search_path = ${ident(schemaOf(module))}; set local statement_timeout = ${Math.max(1, Math.floor(ms))}`);
     // The extended protocol takes one statement only, even with no parameters.
     const q: pg.QueryConfig & { queryMode: "extended" } = { text: sql, values: params, queryMode: "extended" };
     const r = await c.query(q);
@@ -133,8 +133,7 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
       if (q?.tx) return run(q.tx, module, sql, params, deadline);
       const c = await client(module, deadline);
       try {
-        await c.query("begin");
-        const out = await run(c, module, sql, params, deadline);
+        const out = await run(c, module, sql, params, deadline, true);
         if (q?.alive && !q.alive()) throw new Error("the call ended before the statement committed");
         await c.query("commit");
         return out;
