@@ -94,12 +94,12 @@ test("restart mid start", async () => {
 test("restart mid history page", async () => {
   const r = await rig(true);
   try {
-    const third = await r.hold("fetch:3");
+    const second = await r.hold("history:2");
     const w1 = await r.start();
-    await marked(r, "fetch:3");
+    await marked(r, "history:2");
     expect(Number((await r.q("select count(*) as n from src_test.message"))[0]?.n)).toBeGreaterThan(0);
     await r.killClaimed(w1);
-    await third();
+    await second();
     await r.start();
     expect(asWalked(await r.result())).toEqual(walked);
   } finally {
@@ -110,11 +110,12 @@ test("restart mid history page", async () => {
 // Killed while the scope waits on authorization (a refused history page committed the wait); the owner's reconnect after the
 // restart resumes the walk at its committed page.
 test("restart mid authorization wait", async () => {
-  const r = await rig(true, { AUTH: "3" });
+  const r = await rig(true, { AUTH: "2" });
   try {
     const w1 = await r.start();
     await until("the scope waits on authorization", async () => (await r.q("select 1 from core.source_scopes where auth is not null and live_run is null")).length > 0, 30_000);
-    const [held] = await r.q("select history from core.source_scopes");
+    const [held] = await r.q("select history, auth from core.source_scopes");
+    expect(held?.auth?.walk).toBe("history");
     expect(held?.history?.page).toBeDefined();
     await r.kill(w1);
     await r.start({ RECONNECT: "1" });

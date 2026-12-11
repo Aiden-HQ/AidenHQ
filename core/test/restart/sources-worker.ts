@@ -9,8 +9,8 @@ import { inStep } from "./latch.ts";
 
 // A worker process for the sources restart test: the real runner over a fixed vendor (forty messages at a fixed time,
 // five to a page), with the clock set just before them. Every start and fetch bumps a counter and waits at its latch, so the
-// test can kill the process before a cursor or a page commits. Live fetches also wait at their own latch. With AUTH, that
-// fetch is refused for authorization once; with RECONNECT, a restarted worker connects the account again (the owner's fix).
+// test can kill the process before a cursor or a page commits. With AUTH, that history fetch is refused for authorization
+// once; with RECONNECT, a restarted worker connects the account again (the owner's fix).
 const env = z.object({ DATABASE_URL: z.string(), WS: z.string(), BASE: z.coerce.number(), HISTORY: z.string().optional(), AUTH: z.coerce.number().optional(), RECONNECT: z.string().optional() }).parse(process.env);
 const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 2 });
 // The clock is set before the messages (a first sync reads them live) or, for HISTORY, after them (a history walk reads them).
@@ -26,11 +26,11 @@ vendor.calls.start = async (...a) => {
 };
 const fetch = vendor.calls.fetch;
 vendor.calls.fetch = async (...a) => {
-  const n = await count("fetch");
-  await inStep(pool, `fetch:${n}`);
-  // Live reads count apart (`live:1`, `live:2`, ...), so a test can stop one mid-page.
-  if (a[4] === "live") await inStep(pool, `live:${await count("live")}`);
-  if (n === env.AUTH) return { needsAuthorization: { cause: "expired", message: "the token expired", url: "https://vendor.test/reauthorize" } };
+  await inStep(pool, `fetch:${await count("fetch")}`);
+  // Live and history reads also count apart (`live:1`, `history:2`, ...), so a test can stop one walk mid-page.
+  const walk = await count(a[4]);
+  await inStep(pool, `${a[4]}:${walk}`);
+  if (a[4] === "history" && walk === env.AUTH) return { needsAuthorization: { cause: "expired", message: "the token expired", url: "https://vendor.test/reauthorize" } };
   return fetch(...a);
 };
 
