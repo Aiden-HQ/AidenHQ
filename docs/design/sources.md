@@ -75,9 +75,12 @@ behind or has a gap.
 
 - **Bulk intent.** A scope a feature requires runs while bulk ingest is off; an optional one (org, velocity, a whole
   repository) runs only with bulk ingest on. A new connection starts bulk-off.
-- **Empty.** A source reads Empty when a recent finished pass reported warehouse rows and the source's data tables now hold
-  none, so a view serving nothing is a contradiction rather than "nothing yet". Empty is shown on the source's running
-  scopes; Resync is offered only on a running scope that walks history, since a feed with no history would report success
+- **Empty.** A running scope reads Empty when its own recent finished pass reported warehouse rows and its rows are now
+  gone, so a view serving nothing is a contradiction rather than "nothing yet". A scope's rows are the rows of the
+  source's tables whose text scope column holds the source's scheduler scopes (Slack's channel ids); a source with no such
+  table (a feed, or scope columns that hold something else, like Jira's board id) is asked as a whole: none of its data
+  tables holds a row. Resync asks the same question, so the Board offers it and it rebuilds exactly the scope that lost its
+  rows. Resync is offered only on a running scope that walks history, since a feed with no history would report success
   without writing the missing tables. `fleet_status.empty_sources` reports the same condition to the steward.
 - **Retired.** A scope the source no longer declares, or one bulk ingest left out, is `retired`: its rows follow its
   `retire` (`keep` or `purge`), and its latest retirement record keeps the reason and whether bulk ingest dropped it. The

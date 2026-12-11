@@ -200,7 +200,7 @@ export async function setupGuide(
   return { module, ...(redirect ? { redirect } : {}), flows: f.map((w) => ({ ...w, steps: w.steps.map((x) => (x.text ? { ...x, text: fill(x.text) } : x)) })) };
 }
 
-type ConnectionDeps = {
+export type ConnectionDeps = {
   store: Store;
   settings: Pick<Settings, "read" | "checkSecret" | "ownerSave">;
   /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */
@@ -216,6 +216,8 @@ type ConnectionDeps = {
   secrets?: SecretSavePort;
   /** The owner's own connections (3a's module host); absent, adding one refuses `not_wired`. */
   added?: Added;
+  /** Which of a source's scopes have lost their own rows (the question Resync asks); absent, the whole source is asked. */
+  scopesEmpty?: (tx: Tx, ws: WorkspaceId, source: string, scopes: readonly string[]) => Promise<Map<string, boolean>>;
   /** The code part's reading of the GitHub App (its vault and the github row), run before the door's tiles are read. */
   appState?: (ws: WorkspaceId) => Promise<void>;
 };
@@ -452,24 +454,33 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
           [ctx.ws],
         );
         const parsed = rows.map((raw) => z.object({ source: z.string(), account: z.string(), scope: z.string(), state: SourceRow.shape.state, covered_to: z.date().nullable(), baseline_from: z.date().nullable(), fails: z.number(), last_error: z.string().nullable(), auth: Auth.nullable(), history_days: z.number(), behind: z.boolean(), gap: z.boolean(), retired_why: z.string().nullable() }).parse(raw));
-        // "Empty" is a contradiction, not just a state: only a running scope whose source tables hold no data row while a
-        // finished pass this recent reported rows. A new connection with nothing yet, or one still starting, is not flagged.
+        // "Empty" is a contradiction, not just a state: only a running scope whose own rows are gone while a finished pass of
+        // that scope this recent reported rows. A new connection with nothing yet, or one still starting, is not flagged.
         const empty = new Map<string, boolean>();
+        const wholeSource = async (t: Tx, ws: WorkspaceId, source: string, scopes: readonly string[]) => {
+          const gone = (await sourceEmpty(t, ws, source)).empty;
+          return new Map(scopes.map((s) => [s, gone]));
+        };
+        const probe = d.scopesEmpty ?? wholeSource;
         for (const source of new Set(parsed.map((r) => r.source))) {
-          const running = parsed.some((r) => r.source === source && (r.state === "live" || r.state === "history"));
-          const probe = running ? await sourceEmpty(tx, ctx.ws, source) : { empty: false };
-          const reported = probe.empty && (await tx.query(
-            `select 1 from src_meta.ingest_run
+          const running = parsed.filter((r) => r.source === source && (r.state === "live" || r.state === "history"));
+          if (!running.length) continue;
+          const reported = new Set((await tx.query(
+            `select distinct scope from src_meta.ingest_run
              where workspace_id = $1 and source = $2 and status is null and error is null and finished is true and rows > 0
-               and finished_at >= now() - interval '2 hours' limit 1`,
+               and finished_at >= now() - interval '2 hours'`,
             [ctx.ws, source],
-          )).rowCount !== 0;
-          empty.set(source, reported);
+          )).rows.map((r) => String(r.scope)));
+          const reporting = running.filter((r) => reported.has(`${r.account}/${r.scope}`));
+          if (!reporting.length) continue;
+          const scopes = reporting.map((r) => r.scope);
+          const gone = await probe(tx, ctx.ws, source, scopes);
+          for (const r of reporting) empty.set(`${source}\0${r.account}\0${r.scope}`, gone.get(r.scope) === true);
         }
         const sources: z.infer<typeof SourceRow>[] = parsed.map((row) => {
           // A scope that is not running is not "Empty": the probe proves a running scope's tables lost the rows a pass reported.
           const running = row.state === "live" || row.state === "history";
-          const isEmpty = running && empty.get(row.source) === true;
+          const isEmpty = running && empty.get(`${row.source}\0${row.account}\0${row.scope}`) === true;
           // An empty source is flagged on every row, but Resync is offered only on a scope that walks history: a feed scope
           // with none writes no warehouse rows, so resyncing it would report success without repairing the empty tables.
           return { source: row.source, account: row.account, scope: row.scope, state: row.state, coveredTo: row.covered_to?.toISOString() ?? null, baselineFrom: row.baseline_from?.toISOString() ?? null, historyAll: row.history_days === HISTORY_ALL_DAYS, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, empty: isEmpty, why: row.state === "retired" ? row.retired_why : null, resync: row.auth !== null || row.gap || row.state === "retired" || (isEmpty && row.history_days !== 0) };

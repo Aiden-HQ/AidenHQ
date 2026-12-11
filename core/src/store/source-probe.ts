@@ -35,20 +35,28 @@ export async function sourceEmpty(q: RowsQuery, ws: string, source: string): Pro
 }
 
 /**
- * Whether the requested scope's own data rows are gone. A table that declares the column its rows are scoped by (`Table.scope`,
- * the same one a purge keys on) answers for one scope; a table that declares none (`users`, a change log) is shared by every
- * scope and cannot say one is gone. A source with no scoped data table (a feed, or one whose tables are all shared) answers
- * for the whole source, as `sourceEmpty` does.
+ * Which of the requested scopes have lost their own data rows. A table answers per scope when it declares a text scope column
+ * that holds the source's scheduler scopes (Slack's channel ids): a scope with no row in any such table is gone. A table with no
+ * scope column (`users`, a change log), or whose scope column holds something else (Jira's integer `board_id`, Linear's team),
+ * says nothing about one scope. When no table answers per scope, the whole source is asked, as `sourceEmpty` does. One query per
+ * scoped table, whatever the number of scopes.
  */
-export async function scopeEmpty(q: RowsQuery, ws: string, source: string, scope: string, tables: readonly Pick<Table, "name" | "scope">[]): Promise<{ applied: boolean; empty: boolean }> {
-  const scoped = tables.flatMap((t) => (t.scope === undefined || HOST.has(t.name) ? [] : [{ name: t.name, scope: t.scope }]));
-  if (!scoped.length) return sourceEmpty(q, ws, source);
+export async function scopesEmpty(q: RowsQuery, ws: string, source: string, scopes: readonly string[], tables: readonly Pick<Table, "name" | "scope" | "cols">[]): Promise<{ applied: boolean; empty: Map<string, boolean> }> {
+  const whole = async () => {
+    const w = await sourceEmpty(q, ws, source);
+    return { applied: w.applied, empty: new Map(scopes.map((s) => [s, w.empty])) };
+  };
+  const scoped = tables.flatMap((t) => (t.scope === undefined || HOST.has(t.name) || t.cols[t.scope] !== "text" ? [] : [{ name: t.name, scope: t.scope }]));
+  if (!scoped.length) return whole();
   const { rows } = await q.query("select schema from core.source_schemas where workspace_id = $1 and source = $2 and applied_at is not null", [ws, source]);
   const schema = rows[0]?.schema;
-  if (typeof schema !== "string") return { applied: false, empty: false };
+  if (typeof schema !== "string") return { applied: false, empty: new Map(scopes.map((s) => [s, false])) };
+  const known = [...new Set([...scopes, ...(await q.query("select distinct scope from core.source_scopes where workspace_id = $1 and source = $2", [ws, source])).rows.map((r) => z.string().parse(r.scope))])];
+  const held = new Set<string>();
   for (const t of scoped) {
-    const [has] = (await q.query(`select exists (select 1 from ${ident(schema)}.${ident(t.name)} where workspace_id = $1 and ${ident(t.scope)} = $2 limit 1) as has`, [ws, scope])).rows;
-    if (has?.has === true) return { applied: true, empty: false };
+    const { rows: present } = await q.query(`select distinct ${ident(t.scope)} as scope from ${ident(schema)}.${ident(t.name)} where workspace_id = $1 and ${ident(t.scope)} = any($2::text[])`, [ws, known]);
+    for (const r of present) held.add(z.string().parse(r.scope));
   }
-  return { applied: true, empty: true };
+  if (!held.size) return whole();
+  return { applied: true, empty: new Map(scopes.map((s) => [s, !held.has(s)])) };
 }

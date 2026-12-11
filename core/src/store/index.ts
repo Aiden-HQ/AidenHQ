@@ -5,7 +5,7 @@ import type { Config } from "../config/index.ts";
 import { BASELINE_MIGRATION } from "../kinds/index.ts";
 
 export { setBySql } from "./set-by.ts";
-export { scopeEmpty, sourceEmpty, type RowsQuery } from "./source-probe.ts";
+export { scopesEmpty, sourceEmpty, type RowsQuery } from "./source-probe.ts";
 export type Tx = pg.PoolClient;
 /** One lock for every change to a login's catalog rows (`grant connect on database`, `revoke create on schema public`, `alter role`):
  * they update one shared tuple (the database's, `public`'s), so two provisioners at once fail with "tuple concurrently updated".
