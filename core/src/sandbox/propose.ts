@@ -29,7 +29,9 @@ const WHO = { name: "AidenHQ", email: "aidenhq@users.noreply.github.com" };
 export const MODULE_BOUNDS = { files: LIMITS.files, file: LIMITS.file, total: LIMITS.total, isText: (s: string) => TEXT.test(s) };
 const ProposeArgs = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string() }).strict();
 // `from` and `change`: the pin change the write makes (`pinChange`), bound so the reviewer reads what will run, not only the write's own diff.
-export const ProposePrepared = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string(), repo: z.string(), branch: z.string(), expected: z.string(), from: z.string().nullable(), change: z.string() }).strict();
+// A write stored by an older kernel has neither: optional so it still decodes (its `status` can prove a commit that landed, and
+// `ready` skips the pin-moved check it has no measurement for), instead of leaving the write unknown across the upgrade.
+export const ProposePrepared = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string(), repo: z.string(), branch: z.string(), expected: z.string(), from: z.string().nullable().optional(), change: z.string().optional() }).strict();
 export type ProposePrepared = z.infer<typeof ProposePrepared>;
 type ProposeDeps = { store: Store; git: GitCache; codeHost: CodeHost; instanceRepo(): string | undefined };
 // The most a pin change's diff may be: what a reviewed push carries, within the reviewer's whole-write budget beside the files.
@@ -89,8 +91,8 @@ export async function pinChange(d: { store: Store; git: GitCache }, { ws, repo, 
  * main passed no proposal check), is refused, never reviewed in part or sent on. Removed lines already ran in the pinned module. */
 export function changeRefusal(c: { cut: boolean; diff: string; declared: Set<string> }): Refusal | undefined {
   if (c.cut) return refuse("too_large_to_review", `what this pin changes is over ${CHANGE_MAX} characters, more than its review reads whole: land it in smaller reviewed changes (\`aidenhq apply\`)`);
-  // The reviewer reads text: a binary file's encoded patch is not content it (or the credential check) can judge.
-  if (/^GIT binary patch$/m.test(c.diff)) return refuse("binary_in_change", "what this pin changes includes a binary file, which its review can't read: a local module's files are text (take the binary out with a reviewed change)");
+  // `publishes` encodes a binary file as a base85 patch: the added-line scan below sees neither its bytes nor its content.
+  if (/^GIT binary patch$/m.test(c.diff)) return refuse("binary_in_review", "what this pin changes holds a binary file, which the review can't read: a local module is text only, so keep the binary outside modules/<name>/ and agents/");
   const added = c.diff.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++ ")).join("\n");
   if (secretIn(added, { declared: c.declared })) return refuse("secret_in_change", "what this pin changes holds what looks like a credential: take it out of the instance repository with a reviewed change first. Keep secrets out of code: a module declares a secret by name and the owner sets its value on the board");
   return undefined;
@@ -193,6 +195,8 @@ export function proposeModule(d: ProposeDeps) {
     // pin. A module that never ran shows its folder as the files; what else it installs (its agents' instance rules) is the change.
     if (!reviewed) return { repo, branch, expected, from: await runningPin(d.store, ws, p.name), change: "" };
     const change = await pinChange(d, { ws, repo, name: p.name, to: expected });
+    // A module that never ran has no earlier folder to compare: its files are the proposal itself (already reviewed as `files`),
+    // so only the rules it installs are the change, and the discarded folder diff must not count against its size.
     const shown = change.from === null ? { ...change, diff: change.rules, cut: change.rules.length > CHANGE_MAX } : change;
     const bad = changeRefusal(shown);
     if (bad) return bad;
@@ -224,7 +228,8 @@ export function proposeModule(d: ProposeDeps) {
       const b = await build(ws, p, reviewed);
       if ("kind" in b) return b;
       if (b.repo !== p.repo || b.branch !== p.branch || b.expected !== p.expected) return refuse("changed", "the proposal no longer builds the commit it was filed with, on the branch it was filed for");
-      if (b.from !== p.from || b.change !== p.change) return refuse("pin_moved", `${p.name} was pinned again since this change was read, so what it reviewed is not what would run: make the change again`);
+      // A write stored before `from`/`change` were bound has no measured pin change to compare: its commit is what reconciles it.
+      if (p.change !== undefined && (b.from !== p.from || b.change !== p.change)) return refuse("pin_moved", `${p.name} was pinned again since this change was read, so what it reviewed is not what would run: make the change again`);
       return { already: false };
     },
     // Delivered when the instance's main holds the expected commit, at its tip or anywhere in its history.

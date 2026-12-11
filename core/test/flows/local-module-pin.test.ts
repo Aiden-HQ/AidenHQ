@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkPinDrift } from "../../src/lifecycle/index.ts";
 import type { WriteRecord } from "../../src/writes/index.ts";
-import { codeHostFor, codePush, gitCache, launcherClient, localCodeHost, openPrFacts } from "../../src/sandbox/index.ts";
+import { changeRefusal, codeHostFor, codePush, gitCache, launcherClient, localCodeHost, openPrFacts } from "../../src/sandbox/index.ts";
 import { createAgent, grant, type AttemptCtx, type IncidentPort } from "../../src/work/index.ts";
 import { codePart } from "../../src/code/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -29,6 +29,12 @@ const git = async (cwd: string, ...args: string[]) => {
   if (code !== 0) throw new Error(`git ${args.join(" ")}: ${err}`);
   return out.trim();
 };
+
+test("a pin change refuses a binary diff: the review reads text only", () => {
+  const binary = "diff --git a/modules/notes/bin.dat b/modules/notes/bin.dat\nnew file mode 100644\nindex 0000000..1111111\nGIT binary patch\nliteral 4\nLcmZ?wbhEHbRA\n\n";
+  expect(changeRefusal({ cut: false, diff: binary, declared: new Set() })).toMatchObject({ kind: "refused", code: "binary_in_review" });
+  expect(changeRefusal({ cut: false, diff: "--- a/x\n+++ b/x\n+text\n", declared: new Set() })).toBeUndefined();
+});
 
 const MANIFEST = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: notes\ntitle: Notes\ndescription: The agents' notes.\nagents:\n  scribe: { name: Scribe, description: Keeps the notes. }\n";
 const SKILL = (body: string) => `---\nname: tidy\ndescription: How notes are kept.\n---\n${body}\n`;
