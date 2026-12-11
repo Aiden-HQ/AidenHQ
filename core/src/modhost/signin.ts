@@ -709,9 +709,12 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         const c = d.registry.ownerOf(name)?.manifest.connections?.[name];
         if (!c) continue;
         const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-        // A worker, or a connection with no probe that borrows another's credential, has no way to prove itself: reporting it
-        // connected would also clear the rows that share the credential, which this check never observed.
-        if (!c.health && (c.transport.kind === "worker" || (typeof auth === "object" && "credential" in auth))) continue;
+        // Nothing here can prove this row healthy: an adapter attests its own pairing, a probe answers for itself, and a
+        // sign-in's saved credential is read. A worker with no probe, an unprobed route with no sign-in (the App-only
+        // github_approve), or one that borrows another's credential has no such proof: reporting it connected would clear a
+        // problem the module raised (and, for a borrow, rows this check never observed).
+        const borrows = typeof auth === "object" && "credential" in auth;
+        if (!c.health && (c.transport.kind === "worker" || (c.transport.kind !== "adapter" && (auth === "none" || borrows)))) continue;
         checked.push(name);
         await checkConnection(name, { selfOnly: true }).catch((err: unknown) => console.error(`modhost: re-checking ${name}'s problem failed`, err));
       }

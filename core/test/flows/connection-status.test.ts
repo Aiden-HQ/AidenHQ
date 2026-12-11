@@ -391,6 +391,21 @@ test("a connected report from an older observation leaves last_ok_at alone", asy
   expect(new Date(row.last_ok_at).getTime()).toBe(newer.getTime());
 });
 
+test("a check that started later is not hidden by an earlier one that finished later", async () => {
+  const c = await setup();
+  const startA = new Date("2026-12-11T10:00:00.000Z");
+  const startB = new Date("2026-12-11T10:00:01.000Z");
+  const doneA = new Date("2026-12-11T10:00:05.000Z");
+  const doneB = new Date("2026-12-11T10:00:06.000Z");
+  // A began first and its success records when it finished; B began after A but answers later. Ordering by A's completion
+  // would reject B as older even though it is the newer observation, leaving a connection connected after B failed.
+  expect(await c.report("glean", { status: "connected", at: doneA, observedAt: startA.getTime() })).toMatchObject({ changed: true });
+  expect(await c.report("glean", { status: "problem", problem: "its health probe failed", at: doneB, observedAt: startB.getTime() })).toMatchObject({ changed: true });
+  const [row] = await c.w.q("select status, problem, last_ok_at from core.connections where workspace_id = $1 and name = 'glean'", [c.w.ws]);
+  expect(row).toMatchObject({ status: "problem", problem: "its health probe failed" });
+  expect(new Date(row.last_ok_at).getTime()).toBe(doneA.getTime());
+});
+
 test("forget and disabled apply whatever time the observation began", async () => {
   const c = await setup();
   const newer = new Date("2026-12-11T10:00:00.000Z");

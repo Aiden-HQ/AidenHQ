@@ -168,10 +168,12 @@ test("rechecking a lender's problem leaves a borrower's own problem to its own c
 
 test("a problem no check can probe is left for its module", async () => {
   const s = await setup();
-  // The loader marks a worker connection with no probe; rechecking it would only restate its own problem as health.
-  await s.w.q("update core.connections set status = 'problem', problem = 'keeps hanging', last_ok_at = now() where workspace_id = $1 and name = 'sgn-worker'", [s.w.ws]);
+  // The loader marks a worker connection with no probe, and an HTTP route with neither sign-in nor probe (the App-only
+  // github_approve): rechecking either would only restate its own problem as health.
+  await s.w.q("update core.connections set status = 'problem', problem = 'keeps hanging', last_ok_at = now() where workspace_id = $1 and name = any($2)", [s.w.ws, ["sgn-worker", "sgn-open"]]);
   expect(await s.w.host.signin.recheckProblems()).toEqual([]);
   expect(await s.status("sgn-worker")).toMatchObject({ status: "problem", problem: "keeps hanging" });
+  expect(await s.status("sgn-open")).toMatchObject({ status: "problem", problem: "keeps hanging" });
 });
 
 test("a refresh refused after a newer success does not sign the connection out", async () => {

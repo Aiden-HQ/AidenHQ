@@ -247,7 +247,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       });
       // The rest of the row stays as it is, `last_ok_at` too: an account lapsing is no sign that the connection answered.
       if (JSON.stringify(next) !== JSON.stringify(row.accounts)) {
-        const x = await reportStatus(tx, d.ws, row.name, { status: row.status, accounts: next, ...(row.problem ? { problem: row.problem } : {}), ...(row.unbound ? { unbound: true as const } : {}), ...(row.last_ok_at ? { at: row.last_ok_at } : {}) });
+        const x = await reportStatus(tx, d.ws, row.name, { status: row.status, accounts: next, ...(row.problem ? { problem: row.problem } : {}), ...(row.unbound ? { unbound: true as const } : {}), keepSuccess: true, ...(row.last_ok_at ? { at: row.last_ok_at } : {}) });
         if (!("kind" in x) && x.changed) changed = true;
       }
     }

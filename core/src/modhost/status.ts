@@ -16,7 +16,7 @@ type Line = z.infer<typeof StatusLine>;
 type Account = z.infer<typeof StatusAccount>;
 
 /** `lines`/`accounts`/`account` left out keep what the row holds; null clears. "Expired" is `needs_connect` once it had worked. */
-export type StatusReport = { status: Status; /** Given, it is stored whatever the status (a tool-list drift beside a working connection); left out, only `problem` carries one. */ problem?: string | null; account?: string | null; lines?: Line[] | null; accounts?: Account[] | null; at?: Date; /** When the observation behind this report began: older than the row's newest success, it changes nothing. */ observedAt?: number; /** A write that only changes lines (a tool-list drift): the success timestamps stay as they are. */ keepSuccess?: true; /** An explicit disconnect: the connection reads as never connected. */ forget?: true; /** Signed out only because the saved accounts no longer fit the destination; any other report clears it. */ unbound?: true };
+export type StatusReport = { status: Status; /** Given, it is stored whatever the status (a tool-list drift beside a working connection); left out, only `problem` carries one. */ problem?: string | null; account?: string | null; lines?: Line[] | null; accounts?: Account[] | null; at?: Date; /** When the observation behind this report began: older than the row's newest observation, it changes nothing. */ observedAt?: number; /** A write that only changes lines (a tool-list drift): the success timestamps stay as they are, and it orders nothing. */ keepSuccess?: true; /** An explicit disconnect: the connection reads as never connected. */ forget?: true; /** Signed out only because the saved accounts no longer fit the destination; any other report clears it. */ unbound?: true };
 
 export const StatusRow = z.object({
   status: z.enum(["connected", "needs_connect", "problem", "disabled"]),
@@ -32,8 +32,9 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 // The instant each connection was explicitly signed out: `forget` clears the row's own timestamps, so this is what an
 // observation begun before the sign-out is compared with. A disconnected row is never restored by a check still in flight.
 const signedOutAt = new Map<string, number>();
-// The newest observation applied to each connection: a failure leaves `last_ok_at` alone, so without this an older check
-// that succeeds after a newer one failed would hide the failure. In memory only: a check in flight does not survive a restart.
+// The newest observation applied to each connection, by when that observation began. A success records when it finished in
+// `last_ok_at`, so ordering by that would let an earlier check that finishes later hide a newer one that failed. In memory
+// only: a check in flight does not survive a restart.
 const newestObservedAt = new Map<string, number>();
 
 /**
@@ -46,18 +47,20 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   if (!got.rows[0]) return refuse("unknown_connection", `no connection ${connection}`);
   const was = StatusRow.parse(got.rows[0]);
   if (was.status === "disabled" && s.status !== "disabled") return { changed: false };
+  const at = s.at ?? new Date();
   // A check or refresh that began before a newer sign-in or check says nothing about the newer one (the `markSignedOut` rule).
-  if (s.observedAt !== undefined && s.status !== "disabled" && !s.forget) {
+  // Order by when the observation began, never by when a success finished: overlapping checks are ordered by their start.
+  // A lines-only write observed nothing about the connection's health, so it orders nothing.
+  const observedAt = s.observedAt ?? (s.keepSuccess ? undefined : at.getTime());
+  if (observedAt !== undefined && s.status !== "disabled" && !s.forget) {
     const key = `${ws}/${connection}`;
     const outAt = signedOutAt.get(key);
-    if (outAt !== undefined && s.observedAt <= outAt) return { changed: false };
-    const latest = was.last_ok_at && (!was.connected_at || was.last_ok_at > was.connected_at) ? was.last_ok_at : was.connected_at;
-    const newest = Math.max(latest?.getTime() ?? 0, newestObservedAt.get(key) ?? 0);
-    if (newest > s.observedAt) return { changed: false };
-    newestObservedAt.set(key, s.observedAt);
+    if (outAt !== undefined && observedAt <= outAt) return { changed: false };
+    const newest = newestObservedAt.get(key);
+    if (newest !== undefined && newest > observedAt) return { changed: false };
+    newestObservedAt.set(key, observedAt);
   }
   if (s.forget) signedOutAt.set(`${ws}/${connection}`, Date.now());
-  const at = s.at ?? new Date();
   const next = {
     status: s.status,
     // A sign-in that no longer fits says why; only a failed check carries a default one.
@@ -106,7 +109,7 @@ export async function reportNeed(tx: Tx, ws: WorkspaceId, connection: string, ke
   if (was.status === "disabled") return { keys: keysOf(lines) };
   const keys = keysOf(next);
   if (need ? same(had, next.at(-1)) : !had) return { keys };
-  const r = await reportStatus(tx, ws, connection, { status: was.status, ...(was.problem ? { problem: was.problem } : {}), lines: next.length ? next : null, ...(was.last_ok_at ? { at: was.last_ok_at } : {}) });
+  const r = await reportStatus(tx, ws, connection, { status: was.status, ...(was.problem ? { problem: was.problem } : {}), lines: next.length ? next : null, keepSuccess: true, ...(was.last_ok_at ? { at: was.last_ok_at } : {}) });
   if ("kind" in r) return r;
   // Once a day at most per need, however often it comes and goes (a public repo's answer clears what a private one raised).
   // A need the owner dismissed stays on the row (the Board hides it) and never tells them again.
