@@ -1,5 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { costLedger } from "../../src/board/index.ts";
+import { scorecard } from "../../src/board/reads/agents.ts";
+import { trace } from "../../src/board/reads/trace.ts";
 import { AgentId, AttemptId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
 import { openTaskSpend } from "../../src/policy/index.ts";
 import { withDb } from "../harness.ts";
@@ -127,3 +129,23 @@ for (const [zone, NOW] of ZONES) {
     }
   });
 }
+
+test("an estimated row and a stale reservation count 0 on the run list, the scorecard, the trace and Costs", async () => {
+  const { db, ws } = await seed();
+  const q = async (sql: string, p: unknown[] = []) => (await db.store.pool.query(sql, [ws, ...p])).rows;
+  const sum = async (attempt: string) => Number((await q("select coalesce(sum(usd), 0)::float8 as usd from core.ledger where workspace_id = $1 and attempt_id = $2", [attempt]))[0].usd);
+  // r2 has an estimated 0.77 beside its settled rows; r4's 0.47 reservation outlived its failed attempt; r1's is a live call's.
+  const settled = async (attempt: string) => Number((await q("select coalesce(sum(cost_usd), 0)::float8 as usd from core.spend where workspace_id = $1 and attempt_id = $2 and status not in ('estimated', 'reserved')", [attempt]))[0].usd);
+  expect(await sum("r2")).toBeCloseTo(await settled("r2"), 9);
+  expect(await sum("r4")).toBeCloseTo(0.29, 9);
+  expect(await sum("r1")).toBeCloseTo((await settled("r1")) + 0.53, 9);
+
+  const t = (await db.store.tx((tx) => trace(tx, ws, "r2")))!;
+  expect(t.ledger.find((r) => r.status === "estimated")?.usd).toBeCloseTo(0.77, 9);
+  expect(t.usd).toBeCloseTo(await settled("r2"), 9);
+
+  const b = (await q("select id from core.agents where workspace_id = $1 and key = 'b'"))[0].id;
+  const card = await db.store.tx((tx) => scorecard(tx, ws, b, { now: NOW, tz: "UTC" }));
+  const week = Number((await q("select coalesce(sum(s.cost_usd), 0)::float8 as usd from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id where s.workspace_id = $1 and a.agent_id = $2 and s.at >= $3 and s.status not in ('estimated', 'reserved') and s.component is distinct from 'sandbox'", [b, new Date(NOW.getTime() - 6 * 24 * H)]))[0].usd);
+  expect(card.cost.usd).toBeCloseTo(week, 9);
+});
