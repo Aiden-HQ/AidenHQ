@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { dockerHost, exec, Paths, renderCompose, type Exposure } from "../../src/updater/index.ts";
+import { dockerHost, exec, renderCompose, type Exposure } from "../../src/updater/index.ts";
 import { manifest } from "../updater/world.ts";
+import { linuxTest } from "../gates.ts";
 
 // The worker boundary on the actual release image (spec 4.5 and 4.13), under the rendered compose with the profiles loaded:
 // the bundled worker's bwrap sandbox must start, and it must see neither the vault view, the updater's socket, kernel.env, the
@@ -104,20 +105,18 @@ afterAll(async () => {
   await exec(["docker", "rm", "-f", NOPROFILE]);
 }, 60_000);
 
-const bw = linux ? test : test.skip;
-
-bw("the image's docker client carries buildx, which the launcher builds app images with", async () => {
+linuxTest("the image's docker client carries buildx, which the launcher builds app images with", async () => {
   expect(await ok(["docker", "run", "--rm", "--entrypoint", "docker", IMAGE, "buildx", "version"])).toContain("github.com/docker/buildx");
 }, 60_000);
 
-bw("the held kernel reports prepared, so a worker sandbox starts under the profiles", async () => {
+linuxTest("the held kernel reports prepared, so a worker sandbox starts under the profiles", async () => {
   await host.prepared(120_000);
   const profile = (await ok(["docker", "inspect", "--format", "{{.HostConfig.SecurityOpt}}|{{.AppArmorProfile}}", `${project}-kernel-1`])).trim();
   expect(profile).toContain("apparmor=aidenhq-kernel");
   expect(profile).toEndWith("|aidenhq-kernel");
 }, 150_000);
 
-bw("the kernel process reads the vault and connects to the updater socket; the official worker's sandbox does neither", async () => {
+linuxTest("the kernel process reads the vault and connects to the updater socket; the official worker's sandbox does neither", async () => {
   await host.prepared(60_000);
   // The kernel is the container's PID 1: the pid whose /proc and root a worker must not reach.
   const code = probe(1);
@@ -142,7 +141,7 @@ bw("the kernel process reads the vault and connects to the updater socket; the o
   expect(mounts).not.toContain("updater");
 }, 120_000);
 
-bw("without the profiles the kernel never reports prepared (no unsandboxed fallback)", async () => {
+linuxTest("without the profiles the kernel never reports prepared (no unsandboxed fallback)", async () => {
   await ok(["docker", "run", "-d", "--name", NOPROFILE, "--network", `${project}_internal`, "--env-file", KERNEL_ENV, "-e", "AIDENHQ_RELEASE=noprofile", IMAGE, "kernel"]);
   const end = Date.now() + 25_000;
   let prepared = false;

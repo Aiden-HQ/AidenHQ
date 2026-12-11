@@ -8,8 +8,9 @@ import { fetchLocal, type MarketplaceHeads, type RepoTrees } from "../../src/mod
 import { gitCache, localCodeHost } from "../../src/sandbox/index.ts";
 import { classify } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
-import { fixtures, hostWorld, linux, type HostWorld } from "../modhost-world.ts";
+import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
+import { linuxTest } from "../gates.ts";
 
 const worlds: HostWorld[] = [];
 afterEach(async () => {
@@ -259,9 +260,7 @@ async function roundTrip(tier: "local" | "third-party") {
 }
 
 test("a shared stateful module round-trips as a local module", () => roundTrip("local"), 90_000);
-const sandboxed = linux ? test : test.skip;
-if (!linux) console.log("library-hub: a third-party install runs only in the Linux sandbox; skipped on", process.platform);
-sandboxed("a shared stateful module round-trips as a third-party module", () => roundTrip("third-party"), 90_000);
+linuxTest("a shared stateful module round-trips as a third-party module", () => roundTrip("third-party"), 90_000);
 
 test("an affected module shows one advisory and nothing changes", async () => {
   // The marketplace: c1 is affected, the installed pin c2 descends from it, and the fix c3 comes after.

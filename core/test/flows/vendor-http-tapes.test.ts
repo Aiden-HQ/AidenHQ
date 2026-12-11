@@ -19,4 +19,3 @@ for (const t of tapes) {
     if (process.env.TAPE_KINDS) console.log(JSON.stringify(r.kinds));
   }, 600_000);
 }
-test.skipIf(tapes.length > 0)("no recorded vendor HTTP tapes here", () => undefined);

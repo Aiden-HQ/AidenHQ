@@ -2,7 +2,7 @@
 // browser, and the kernel's next model step and next agent write follow at once, with Undo and a second page's stale save.
 // It needs a Chromium that playwright-core can launch (`bunx playwright-core install chromium-headless-shell`) and the
 // web's dependencies (`cd core/web && bun install`); without either it skips and says why, except on CI, where it fails.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,27 +10,19 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright-core";
+import type { BrowserContext, Locator, Page } from "playwright-core";
 import { z } from "zod";
-import type { AgentId, TaskId, UserId } from "../../src/kinds/index.ts";
+import type { TaskId, UserId } from "../../src/kinds/index.ts";
 import type { AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { owner, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { boardPart } from "../../src/board/index.ts";
+import { withBrowser } from "../gates.ts";
 
 const web = fileURLToPath(new URL("../../web/", import.meta.url));
 const why = !existsSync(join(web, "node_modules")) ? "core/web has no node_modules (run `bun install` there)" : undefined;
-const browser: Browser | undefined = why
-  ? undefined
-  : await chromium.launch().catch((e: unknown) => {
-      console.warn(`phase5-gate: no Chromium playwright-core can launch (${String(e).split("\n")[0]}); run \`bunx playwright-core install chromium-headless-shell\``);
-      return undefined;
-    });
-// CI installs both (ci.yml core-pg), so there a missing one fails instead of skipping: a skipped gate proves nothing.
-if (!browser && process.env.CI) throw new Error(`phase5-gate: ${why ?? "no browser"} on CI`);
-if (why) console.warn(`phase5-gate: skipped: ${why}`);
-else if (!browser) console.warn("phase5-gate: skipped: no browser");
+const { browser, browserTest } = await withBrowser(why);
 
 const alex = { email: "alex@example.com", name: "Alex", password: "phase five gate password" };
 const Out = z.object({ say: z.string() });
@@ -53,7 +45,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await ctx?.close();
-  await browser?.close();
   await w?.close();
   if (dist) rmSync(dist, { recursive: true, force: true });
 });
@@ -75,7 +66,7 @@ const receipt = (p: Page) => p.locator(".st-receipt");
 const shows = (l: Locator, value: string) => until(`the control shows ${value}`, async () => (await l.inputValue()) === value);
 const pressed = (l: Locator) => until("the choice is pressed", async () => (await l.getAttribute("aria-pressed")) === "true");
 
-test.skipIf(!browser)(
+browserTest(
   "phase 5 gate: settings saved in the browser apply live, undo, conflict across pages, and autonomy gates writes",
   async () => {
     const x = w!;

@@ -10,6 +10,7 @@ import { assign, grant } from "../../src/work/index.ts";
 import { aidenhq } from "../restart/cli.ts";
 import { gate, type Gate } from "../restart/kill.ts";
 import { until } from "../until.ts";
+import { linuxTest } from "../gates.ts";
 
 // The phase 6 gate: the kernel as its own process (the restart gate's worker, started through `startCore`), the real
 // launcher as its own process, real Docker (runc) and the real runner on the fake harness. A proxy in front of the
@@ -473,7 +474,7 @@ test("a session survives a real upgrade", async () => {
   expect(await g!.q("select 1 from core.spend where status = 'reserved'")).toEqual([]);
 }, 240_000);
 
-test.skipIf(!linux)("box cannot reach host services or push", async () => {
+linuxTest("box cannot reach host services or push", async () => {
   // Needs computer-net.sh's host firewall and a host that has the gateway address: Linux only (the Docker VM has neither).
   const s = await sandboxGate();
   await s.start();

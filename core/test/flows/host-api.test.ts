@@ -7,8 +7,9 @@ import { z } from "zod";
 import { netPolicy, type AppMint } from "../../src/modhost/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { fleetStatus } from "../../src/work/index.ts";
-import { fixtures, hostWorld, linux, probe, type HostWorld } from "../modhost-world.ts";
+import { fixtures, hostWorld, probe, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
+import { linux } from "../gates.ts";
 
 // A fake vendor on loopback, reachable as vendor.test only on its own port.
 const seen: { method: string; path: string; auth: string | null; body: string }[] = [];

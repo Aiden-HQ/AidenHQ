@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { exec, legacyHost, PC_RESET_SH, type LegacyRecord } from "../../src/updater/index.ts";
-import { devPgTest } from "./dev-pg.ts";
+import { pgTest } from "../gates.ts";
 
 const image = /image:\s*(\S+)/.exec(readFileSync(fileURLToPath(new URL("../../compose.dev.yaml", import.meta.url)), "utf8"))?.[1] ?? "";
 const HOME = "/other";
@@ -15,7 +15,7 @@ const DB = `${HOME}/instances/inst/db`;
 const pgCtl = (then: string) => `su postgres -c "pg_ctl -s -w -l /tmp/pg.log -D ${DB} -o '-k /tmp -c listen_addresses=' start && ${then}; pg_ctl -s -w -D ${DB} stop -m fast"`;
 const psql = (sql: string, db = "postgres") => `psql -h /tmp -U postgres -d ${db} -Atqc \\"${sql}\\"`;
 
-devPgTest("the rollback's reset clears Paperclip's read-only default on its stopped files, and fails loudly without its database", async () => {
+pgTest("the rollback's reset clears Paperclip's read-only default on its stopped files, and fails loudly without its database", async () => {
   const name = `pc-reset-${randomBytes(4).toString("hex")}`;
   const inPc = async (script: string) => {
     const r = await exec(["docker", "run", "--rm", "--network", "none", "--volumes-from", name, "--entrypoint", "sh", image, "-c", script]);

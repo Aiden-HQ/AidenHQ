@@ -8,8 +8,9 @@ import { append } from "../../src/events/index.ts";
 import { installCodeTools } from "../../src/sandbox/index.ts";
 import { subjectKey, type Subject } from "../../src/settings/index.ts";
 import { runAfterSetup } from "../../src/work/index.ts";
-import { fixtures, hostWorld, linux, type HostWorld } from "../modhost-world.ts";
+import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
+import { linuxTest } from "../gates.ts";
 
 let h: HostWorld | undefined;
 afterEach(async () => {
@@ -256,7 +257,7 @@ describe("on a world with the kit's routine and a clock", () => {
     expect(await tasks()).toBe(2);
   }, 60_000);
 
-  test.skipIf(!linux)("after_setup runs once when Get started finishes, and a third-party routine starts paused", async () => {
+  linuxTest("after_setup runs once when Get started finishes, and a third-party routine starts paused", async () => {
     const m = mod(h, "kit");
     const routine = m.manifest.routines?.["kit-daily"] ?? fail("no routine");
     expect(await h.host.publish({ ...m, manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, after_setup: true } } } })).toEqual({ ok: true });
@@ -293,7 +294,7 @@ describe("on a world with the kit's routine and a clock", () => {
 });
 
 // Third-party module code runs only in the Linux sandbox.
-test.skipIf(!linux)("a new module adds an agent, a tool, a setting and a routine with no kernel change", async () => {
+linuxTest("a new module adds an agent, a tool, a setting and a routine with no kernel change", async () => {
   // From a directory the kernel has never seen, as a third-party module in its own sandboxed worker.
   h = await world({ thirdParty: [join(root({ kit }), "kit")] });
   const m = mod(h, "kit");
@@ -315,7 +316,7 @@ test.skipIf(!linux)("a new module adds an agent, a tool, a setting and a routine
 
 
 // Third-party module code runs only in the Linux sandbox.
-test.skipIf(!linux)("a local module has every power an official one has", async () => {
+linuxTest("a local module has every power an official one has", async () => {
   const official = await world({ official: root({ kit }) });
   const asOfficial = await rows(official);
   await official.close();
@@ -410,7 +411,7 @@ test("a recipe run is held to its uses on every route", async () => {
 
 
 // Third-party module code runs only in the Linux sandbox.
-test.skipIf(!linux)("the untrusted ceiling holds after expansion", async () => {
+linuxTest("the untrusted ceiling holds after expansion", async () => {
   h = await world({ local: root({ kit, peer: join(decl, "peer") }) });
   // The core's own coding tools, as a kernel with computers installs them.
   const ws = h.ws;

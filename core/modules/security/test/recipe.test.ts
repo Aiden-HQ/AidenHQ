@@ -10,6 +10,7 @@ import { scanBatch, type Deps } from "../recipe/scan.ts";
 import { parseFeed } from "../recipe/zerowire.ts";
 import { parseResult } from "../src/result.ts";
 import { settle } from "../src/settle.ts";
+import { linuxTest } from "../../../test/gates.ts";
 
 const match = (id: string, name: string, version: string, extra: Record<string, unknown> = {}) => ({
   vulnerability: { id, severity: "High", description: "A flaw.", dataSource: `https://nvd.test/${id}`, fix: { state: "fixed", versions: ["3.0.2"] }, cvss: [{ metrics: { baseScore: 7.5 } }], ...extra },
@@ -35,8 +36,8 @@ test("the SBOM batch index names each target's file, error, commit and out-of-sc
   expect(readSbomBatch("/definitely/not/here")).toEqual({ finishedAt: null, targets: [], imagesComplete: false });
 });
 
-test("a batch read through its handle gives its targets, completeness and time", () => {
-  if (process.platform !== "linux") return; // the handle is read through /proc/<pid>/fd, as the legacy scanner did
+// The handle is read through /proc/<pid>/fd, as the legacy scanner did.
+linuxTest("a batch read through its handle gives its targets, completeness and time", () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-sbom-"));
   writeFileSync(join(dir, "targets.tsv"), "host\thost.json\t\t\t\n");
   writeFileSync(join(dir, "images.complete"), "");

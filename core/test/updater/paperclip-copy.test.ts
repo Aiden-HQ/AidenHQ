@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cutoverCore, exec, Paths, type CoreSideDeps, type Exec } from "../../src/updater/index.ts";
-import { compose, devPgTest } from "./dev-pg.ts";
+import { compose, pgTest } from "../gates.ts";
 
 // Real Postgres 18 (CI job core-pg): Paperclip's dump, with an extension in `public` and an index on its operator class, copied into
 // the core's `cutover_pc` by the cutover's own commands. The core's `docker compose -p aidenhq -f …` prefix is pointed at the dev
@@ -28,7 +28,7 @@ afterEach(async () => {
   for (const d of [db, src, "cutover_scratch"]) await psql(`drop database if exists ${d} with (force)`, "postgres");
 });
 
-devPgTest("Paperclip's schema reaches the core with the extensions its indexes use", async () => {
+pgTest("Paperclip's schema reaches the core with the extensions its indexes use", async () => {
   await psql("create extension pg_trgm; create extension fuzzystrmatch; create table issues (title text); insert into issues values ('cutover rehearsal'); create index issues_title on issues using gin (title gin_trgm_ops)", src);
   const file = join(mkdtempSync(join(tmpdir(), "ahq-pcopy-")), "paperclip.dump");
   const dumped = await exec([...compose, "exec", "-T", "postgres", "pg_dump", "-U", "postgres", "-Fc", src], { stdoutFile: file });
