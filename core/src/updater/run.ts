@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, nightFiling, next, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, isDev, nightFiling, next, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
 import { ROUTE_CAUSE, routeOpen } from "./overdue.ts";
 import { Busy, type StateStore, nodeFs, openEpisodes, withLock } from "./state.ts";
@@ -253,6 +253,8 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
  * (a retry that failed again already has its record, so it is not another attempt); any other failure drops it. */
 async function keepRetries(store: StateStore, s: UpdaterState, now: () => Date): Promise<void> {
   const release = s.to.release;
+  // A dev build is never re-filed: only its owner's root command runs it.
+  if (isDev(release)) return;
   if (s.phase === "good") return store.retryClear(release);
   if (!pullOnlyFailure(s)) return store.retries().then((all) => (release in all ? store.retryClear(release) : undefined));
   // A repair's rerun is neither the night's nor a new failure: it changes nothing.
@@ -337,10 +339,16 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   if (cur?.phase === "failed_hard") throw new Refused(`the update to ${cur.to.release} failed hard: run the installer again to repair first`);
   const from = cur ? runningOf(cur) : null;
   const force = o.force === true;
+  // A dev build is the owner's own: nothing automatic (the kernel's night or Update now, a platform's reconcile) installs one or
+  // moves a host off one. Its order against a release is the product's git history, which the root command checks (dev-build.ts).
+  const onDev = from !== null && isDev(from.release);
+  if ((onDev || isDev(target.release)) && o.origin === "kernel") throw new Refused(onDev ? `this host runs the dev build ${from.release}: only the root \`aidenhq-updater update <release>\` moves it` : `${target.release} is a dev build: only the root \`aidenhq-updater update --build\` installs it`);
   if (target.upgrade === "manual" && o.origin !== "install") throw new Refused(`${target.release} is a manual upgrade: run the installer to perform it`);
-  if (from && target.min_from && compareCore(from.release, target.min_from) < 0) throw new Refused(`${target.release} needs ${target.min_from} installed first`);
+  // A dev build stands for its base release in a later release's prerequisite.
+  const ran = from && (onDev ? from.base : from.release);
+  if (ran && target.min_from && compareCore(ran, target.min_from) < 0) throw new Refused(`${target.release} needs ${target.min_from} installed first`);
   if (force && from?.release !== target.release) throw new Refused(`force re-runs only the running release, not ${target.release}`);
-  if (!force && from && compareCore(target.release, from.release) <= 0) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
+  if (!force && from && (onDev || isDev(target.release) ? target.release === from.release : compareCore(target.release, from.release) <= 0)) throw new Refused(`${target.release} is not newer than the running ${from.release}`);
   const now = o.now ?? (() => new Date());
   // Only the kernel's night filing is `nightly`; the root CLI and the installer are the owner's own runs, so their failures
   // never use up a nightly retry. An older kernel's request reads as the night's (the default), which is what holds it to the

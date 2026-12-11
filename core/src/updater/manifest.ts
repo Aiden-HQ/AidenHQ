@@ -4,7 +4,7 @@
 // the caller retries it.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { CORE_NAME, CoreManifest, FORMAT, UpdaterDigests, chooseRelease, compareCore, untrustedImage } from "./decide.ts";
+import { CORE_NAME, CoreManifest, FORMAT, UpdaterDigests, chooseRelease, compareCore, isDev, untrustedImage } from "./decide.ts";
 import { isMap } from "../kinds/index.ts";
 
 // Frozen into every install (docs/design/core-releases.md "The contract"): never moved without a stop that reads the new place.
@@ -176,6 +176,12 @@ export function releaseChoice(d: { source: ReleaseSource; running(): Promise<{ r
   }
   /** The release an update takes (null: none), or the one a fresh install takes. */
   async function choose(forInstall: boolean) {
+    // A dev build is left only by the owner naming a release: no check offers one, and an installer rerun asks for it.
+    const dev = (await d.running())?.release;
+    if (dev && isDev(dev)) {
+      if (forInstall) throw new Refused(`this host runs the dev build ${dev}: name the release to install with --release`);
+      return null;
+    }
     const { run, ok: listed, stops } = await promoted(forInstall);
     // A host takes every listed stop on its way, whatever a later release's own `min_from` says.
     const ok = run ? listed.filter((x) => !stops.some((s) => compareCore(s, run.release) > 0 && compareCore(s, x.manifest.release) < 0)) : listed;
@@ -190,6 +196,8 @@ export function releaseChoice(d: { source: ReleaseSource; running(): Promise<{ r
   }
   async function newest(forInstall = false): Promise<{ manifest: CoreManifest; sha256: string }> {
     const found = await choose(forInstall);
+    const dev = (await d.running())?.release;
+    if (!found && dev && isDev(dev)) throw new Refused(`this host runs the dev build ${dev}: only the root \`aidenhq-updater update <release>\` moves it`);
     if (!found) throw new Refused("no promoted core release is newer than this one: name one with --release");
     return found;
   }

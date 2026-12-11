@@ -49,7 +49,7 @@ line here. Docs say how the product works now: no history notes; history goes to
 - How features work: `docs/design/` (one doc per feature, describing it as built): access and exposure (`access.md`,
   `app-doors.md`, `app-identity.md`, `app-sessions.md`), code (`code-review.md`, `github-identity.md`, `codehost-local.md`,
   `sandboxing.md`, `conversational-engineers.md`, `chatgpt-codex-backend.md`), agents and the fleet (`agent-coach.md`), setup
-  and releases (`guided-setup.md`, `build-in-claude.md`, `connections-simple.md`, `core-releases.md`, `featureful-start.md`,
+  and releases (`guided-setup.md`, `build-in-claude.md`, `connections-simple.md`, `core-releases.md`, `dev-deploy.md`, `featureful-start.md`,
   `minimal-core-install.md`), connections (`microsoft-365.md`, `public-contract.md`), data (`flow.md`, `monitoring.md`,
   `sources.md`, `task-search.md`), UI (`board-ui.md`, `agent-and-module-pages.md`, `design-system.md`).
 - Decisions as made: `docs/adr/` (one numbered record each; the live docs above describe how things work now).
