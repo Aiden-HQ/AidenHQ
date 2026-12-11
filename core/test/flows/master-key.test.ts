@@ -10,7 +10,8 @@ import { createIdentity } from "../../src/identity/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { runKeyWraps, runOpenWraps, runServerRewrap } from "../../src/lifecycle/index.ts";
 import { newMasterKey, newRecoveryCode, openServerWrap, openVault, openWrapsFile, parseWrapsFile, rewrapServer, serverWrap, Wrap } from "../../src/modhost/index.ts";
-import { withDb } from "../harness.ts";
+import { compose, pgTest } from "../gates.ts";
+import { dbNameOf, withDb } from "../harness.ts";
 
 let db: Awaited<ReturnType<typeof withDb>>;
 let ws: WorkspaceId;
@@ -31,17 +32,6 @@ const rows = async () => (await db.owner.pool.query<{ name: string; key_version:
 const serverWrapRow = async () => Wrap.parse((await db.owner.pool.query("select wrap from core.key_wraps where kind = 'server'")).rows[0]?.wrap);
 const passwordWrap = async () => (await db.owner.pool.query("select wrap, bound_to from core.key_wraps where kind = 'password'")).rows[0] as { wrap: unknown; bound_to: string } | undefined;
 const codeFrom = (uri: string) => createOTP(base32.decode(new URL(uri).searchParams.get("secret") ?? "")).totp();
-
-/** The database as plain SQL, from the pg_dump inside the container that serves the test database (no dump tool needed here). */
-async function plainDump(url: string): Promise<string> {
-  const u = new URL(url);
-  const ps = Bun.spawnSync(["docker", "ps", "--filter", `publish=${u.port || "5432"}`, "--format", "{{.Names}}"]);
-  const container = ps.stdout.toString().trim().split("\n")[0];
-  if (!container) throw new Error(`no container publishes port ${u.port}`);
-  const r = Bun.spawnSync(["docker", "exec", container, "pg_dump", "-U", u.username || "postgres", "-d", u.pathname.slice(1), "--data-only"], { maxBuffer: 256 << 20 });
-  if (r.exitCode !== 0) throw new Error(r.stderr.toString());
-  return r.stdout.toString();
-}
 
 /** A secret sealed as a vault before the data key sealed it: directly under the server key, version 1. */
 async function sealV1(server: Buffer, name: string, value: string) {
@@ -286,10 +276,9 @@ test("a backup's export: it waits for first run, enrols an unwrapped owner from 
   expect(opened && openServerWrap(clean, opened)).toEqual(data);
   expect(await runOpenWraps(cleanEnv, { file: text, dump: "d".repeat(64), secret: owner.password })).toBeUndefined();
   expect(await runOpenWraps(cleanEnv, { file: text, dump, secret: "not the password" })).toBeUndefined();
-  // Neither key, raw, base64 or hex (a bytea's dump form), in what the export hands out or in the decoded dump of the database.
-  const out = JSON.stringify(second) + (await plainDump(db.url));
-  expect(out).toContain("key_wraps");
-  for (const k of [server, data ?? Buffer.alloc(0)]) for (const form of [k.toString("base64"), k.toString("hex"), k.toString("latin1")]) expect(out).not.toContain(form);
+  // Neither key in what the export hands out.
+  const out = JSON.stringify(second);
+  for (const k of [server, data ?? Buffer.alloc(0)]) for (const form of [k.toString("base64"), k.toString("hex")]) expect(out).not.toContain(form);
   // A password change, a sign-in setting switched and switched back, or an authenticator reset and re-enrolment each move the
   // stamp, so a backup that straddles one is refused.
   const stampAfter = async (change: () => Promise<unknown>) => {
@@ -308,3 +297,16 @@ test("a backup's export: it waits for first run, enrols an unwrapped owner from 
   expect(await runKeyWraps(env, {})).toEqual({ need: "recovery" });
   await db.owner.pool.query("delete from core.settings where key = 'login'");
 }, 60_000);
+
+pgTest("neither key, raw, base64 or hex (a bytea's dump form), is in the decoded dump of a database holding its wraps", async () => {
+  const { server, v, data } = await install();
+  await v.put("auth_secret", "s1");
+  const id = createIdentity(db.store, secretFn, false, (k, pw) => v.wrapKey(k, pw));
+  expect(typeof (await id.signUp(ws, owner))).toBe("string");
+  await v.close();
+  const r = Bun.spawnSync([...compose, "exec", "-T", "postgres", "pg_dump", "-U", "postgres", "-d", dbNameOf(db.url), "--data-only"], { maxBuffer: 256 << 20 });
+  if (r.exitCode !== 0) throw new Error(r.stderr.toString());
+  const dump = r.stdout.toString();
+  expect(dump).toContain("key_wraps");
+  for (const k of [server, data]) for (const form of [k.toString("base64"), k.toString("hex"), k.toString("latin1")]) expect(dump).not.toContain(form);
+});
