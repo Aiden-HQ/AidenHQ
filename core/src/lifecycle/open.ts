@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Http } from "../http/index.ts";
 import { parse } from "yaml";
 import { MIGRATION_FILE, type Store } from "../store/index.ts";
@@ -10,6 +11,9 @@ import { MIGRATION_FILE, type Store } from "../store/index.ts";
 // `reopening`. On every later start (a crash, Docker's restart) the row is already there and the kernel opens at once.
 const CHANNEL = "core_meta_reopened";
 const BACKSTOP_MS = 2_000;
+/** An open kernel's `/ready` reads the database too: a pool that does not answer in this time is not ready, and an answer is kept this long. */
+const DB_TIMEOUT_MS = 2_000;
+const DB_CACHE_MS = 5_000;
 
 type Lifecycle = {
   readonly release: string;
@@ -19,6 +23,8 @@ type Lifecycle = {
   isOpen(): boolean;
   /** Resolves when the row for this release exists: LISTEN on the channel plus a 2 s backstop poll. */
   whenOpen(): Promise<void>;
+  /** The database answers `select 1` (cached; one query at a time, so a wedged pool never queues one per request). */
+  dbAnswers(): Promise<boolean>;
   close(): Promise<void>;
 };
 
@@ -27,6 +33,8 @@ export function createLifecycle(store: Store, release: string, o: { backstopMs?:
   let prepared = false;
   let waiting: Promise<void> | undefined;
   let stopWaiting: (() => Promise<void>) | undefined;
+  let answered: { at: number; ok: boolean } | undefined;
+  let asking: Promise<boolean> | undefined;
   const check = async () => {
     // Only ever set: a slower check that saw no row never undoes one that did.
     if (!open && (await store.pool.query("select 1 from core_meta.reopened where release = $1", [release])).rowCount === 1) open = true;
@@ -68,6 +76,13 @@ export function createLifecycle(store: Store, release: string, o: { backstopMs?:
       });
       return waiting;
     },
+    async dbAnswers() {
+      if (answered && Date.now() - answered.at < DB_CACHE_MS) return answered.ok;
+      asking ??= store.pool.query("select 1").then(() => true, () => false).finally(() => (asking = undefined));
+      const ok = await Promise.race([asking, sleep(DB_TIMEOUT_MS, false, { ref: false })]);
+      answered = { at: Date.now(), ok };
+      return ok;
+    },
     async close() {
       await stopWaiting?.();
     },
@@ -105,16 +120,18 @@ export function moduleMigrations(modules: string): string {
   return h.digest("hex");
 }
 
-/** `GET /live` for the process, `GET /ready` for the gate: 200 `aidenhq-ready <release> <install id>` only when open (the install id tells
- * this install from another AidenHQ a name might point at); held answers 503 (`aidenhq-held prepared <release>` once the held kernel
- * passed its checks, so `aidenhq prepared` can tell the two apart, and the updater can tell through the route which release holds). */
+/** `GET /live` for the process (never the database: an outage must not make Docker restart-loop the kernel), `GET /ready` for the gate:
+ * 200 `aidenhq-ready <release> <install id>` only when open and the database answers (the install id tells this install from another
+ * AidenHQ a name might point at), 503 `aidenhq-db-down <release>` when open and it does not; held answers 503 without reading the
+ * database (`aidenhq-held prepared <release>` once the held kernel passed its checks, so `aidenhq prepared` can tell the two apart, and
+ * the updater can tell through the route which release holds). */
 export function mountLifecycle(http: Http, lc: Lifecycle, o: { install?: string } = {}): void {
   http.route("GET", "/live", () => new Response("ok"));
-  http.route("GET", "/ready", () =>
-    lc.isOpen() && lc.isPrepared()
-      ? new Response(`aidenhq-ready ${lc.release}${o.install ? ` ${o.install}` : ""}`)
-      : new Response(lc.isPrepared() ? `aidenhq-held prepared ${lc.release}` : "aidenhq-held", { status: 503 }),
-  );
+  http.route("GET", "/ready", async () => {
+    if (!(lc.isOpen() && lc.isPrepared())) return new Response(lc.isPrepared() ? `aidenhq-held prepared ${lc.release}` : "aidenhq-held", { status: 503 });
+    if (!(await lc.dbAnswers())) return new Response(`aidenhq-db-down ${lc.release}`, { status: 503 });
+    return new Response(`aidenhq-ready ${lc.release}${o.install ? ` ${o.install}` : ""}`);
+  });
 }
 
 /** Which of `aidenhq prepared` / `aidenhq ready` is asking, answered from the listener's own `/ready`. */

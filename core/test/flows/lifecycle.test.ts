@@ -87,6 +87,38 @@ test("/ready is held, then held prepared, then ready", async () => {
   expect(await status("/webhook", "POST")).toEqual([200, '{"ok":true}']);
 });
 
+test("an open kernel whose database does not answer is not ready; a held one answers without reading it", async () => {
+  const d = await db();
+  let dead = false;
+  let asked = 0;
+  // The kernel's pool, cut off on demand: a query then never settles, as on a wedged pool.
+  const pool = new Proxy(d.store.pool, { get: (t, k) => (k === "query" ? (...a: Parameters<typeof t.query>) => (dead && a[0] === "select 1" ? (asked++, new Promise(() => {})) : t.query(...a)) : Reflect.get(t, k)) });
+  const lc = createLifecycle({ ...d.store, pool }, "r1", { backstopMs: 50 });
+  stops.push(() => lc.close());
+  const http = startHttp({ port: 0 });
+  stops.push(() => http.stop());
+  mountLifecycle(http, lc, { install: "install-1" });
+  const ready = async () => {
+    const r = await fetch(`${http.url}/ready`);
+    return [r.status, await r.text()] as const;
+  };
+  dead = true;
+  lc.markPrepared();
+  expect(await ready()).toEqual([503, "aidenhq-held prepared r1"]);
+  expect(asked).toBe(0);
+  dead = false;
+  await recordOpen(d.owner, "r1");
+  void lc.whenOpen();
+  await until("open", async () => lc.isOpen() || undefined, 2_000);
+  dead = true;
+  expect(await ready()).toEqual([503, "aidenhq-db-down r1"]);
+  expect(await probeReady(http.url, "prepared")).toBe(false);
+  // The answer is kept for 5 s, and the hung query is the only one: no request starts another.
+  expect(await ready()).toEqual([503, "aidenhq-db-down r1"]);
+  expect(asked).toBe(1);
+  expect((await fetch(`${http.url}/live`)).status).toBe(200);
+});
+
 test("the packaged schema is the migration count, with no database", async () => {
   const dir = new URL("../../migrations/", import.meta.url);
   const count = readdirSync(dir).filter((f) => f.endsWith(".sql")).length;
