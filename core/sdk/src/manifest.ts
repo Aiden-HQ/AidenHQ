@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ToolName } from "./protocol.ts";
-import { numberProblem } from "./setting-checks.ts";
+import { hostMatches, numberProblem } from "./setting-checks.ts";
 
 export { numberProblem } from "./setting-checks.ts";
 
@@ -1088,13 +1088,8 @@ export const Manifest = z.strictObject({
       // The secret goes only where it was declared to: this connection's destination is one of the secret's own hosts.
       const hosts = m.secrets?.[t.auth.secret_map]?.hosts ?? [];
       const to = t.kind === "http" && URL.canParse(t.base) ? new URL(t.base) : undefined;
-      // The kernel's own matching of a secret's hosts: a named port must be the one used, a wildcard is one leading label.
-      const matches = (pattern: string) => {
-        const [p = "", port] = pattern.toLowerCase().split(":");
-        if (!to || (port !== undefined && port !== to.port)) return false;
-        const rest = p.slice(1);
-        return p.startsWith("*.") ? to.hostname.endsWith(rest) && !to.hostname.slice(0, -rest.length).includes(".") && to.hostname.length > rest.length : p === to.hostname;
-      };
+      // The kernel's own matching of a secret's hosts.
+      const matches = (pattern: string) => to !== undefined && hostMatches(pattern, to.hostname, to.port);
       // Every origin the connection may reach is one of the secret's own, not only its base.
       for (const extra of def.hosts ?? []) if (!hosts.some((h) => h.toLowerCase() === extra.toLowerCase())) fail(["connections", c, "hosts"], `${extra} is not one of the hosts ${t.auth.secret_map} is declared for (${hosts.join(", ")})`);
       if (!hosts.some(matches)) fail(["connections", c, "transport", "base"], `${t.auth.secret_map} is declared for ${hosts.join(", ")}: this connection's address is none of them`);

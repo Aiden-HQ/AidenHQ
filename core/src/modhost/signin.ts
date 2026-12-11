@@ -16,7 +16,7 @@ import type { NetPolicy } from "./netpolicy.ts";
 import { authorize, deviceStart, devicePoll, discover, exchange, register, revoke, sameIssuer, SignInError, SignInUnavailable, type Client, type Pair, type StoredToken } from "./oauth.ts";
 import { hasSettingRef } from "./connection.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
-import { hostMatches } from "./host-api.ts";
+import { hostMatches } from "../../sdk/src/setting-checks.ts";
 import { redirectOf, resolveRoute, type Route } from "./route.ts";
 import { legacySignedOut, reportStatus } from "./status.ts";
 

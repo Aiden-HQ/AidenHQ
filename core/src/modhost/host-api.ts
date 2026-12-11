@@ -2,6 +2,7 @@ import { createHash, createHmac, createSign, randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import type pg from "pg";
 import { opParts } from "@aidenhq/core-sdk";
+import { hostMatches } from "../../sdk/src/setting-checks.ts";
 import { STAGED_MAX } from "./staged.ts";
 import { z } from "zod";
 import { AgentNotice, append, NOTICE_EVENT, type OwnerNotice } from "../events/index.ts";
@@ -90,19 +91,6 @@ const remaining = (c: LiveCall) => Math.max(1, c.deadline - Date.now());
 // permission refusal an identity switch would answer; the code host's own reader applies the same test (github/src/api.ts).
 const rateLimited = (r: { status: number; headers: Record<string, string>; body: string }) =>
   r.status === 403 && (r.headers["x-ratelimit-remaining"] === "0" || r.headers["retry-after"] !== undefined || /rate limit|abuse/i.test(r.body));
-
-// `*.example.com` covers exactly one more label; a port, when written, must match too.
-export function hostMatches(pattern: string, host: string, port: string): boolean {
-  const [p, pPort] = pattern.toLowerCase().split(":");
-  if (pPort !== undefined && pPort !== port) return false;
-  const h = host.toLowerCase();
-  if (!p) return false;
-  if (p.startsWith("*.")) {
-    const rest = p.slice(1);
-    return h.endsWith(rest) && !h.slice(0, -rest.length).includes(".") && h.length > rest.length;
-  }
-  return p === h;
-}
 
 // The hosts a connection's credential may go to: its transport's own host and the hosts it declares. An address still
 // waiting on its setting names no host yet.
