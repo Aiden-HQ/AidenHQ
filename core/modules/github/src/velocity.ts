@@ -1,5 +1,6 @@
 import { isoZ, DAY_MS, type Cursor, type Item, type Json, type Page } from "@aidenhq/core-sdk";
-import { edgeWait, OVERLAP_MS, READ_ATTEMPTS, sec, Yield, type Config, type Gh, type Read, type Tuning } from "./api.ts";
+import { OVERLAP_MS, sec, Yield, type Config, type Gh, type Read, type Tuning } from "./api.ts";
+import { edgeWait, READ_ATTEMPTS } from "./rate.ts";
 import { dig, isRec, list, str, type Row } from "./json.ts";
 import { completed, previousPaths } from "./complete.ts";
 import { commitRow, deploymentRow, jobRow, prRows, releaseRow, runRow, wholeLists } from "./rows.ts";

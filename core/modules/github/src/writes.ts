@@ -1,5 +1,6 @@
 import { RepoInput, z } from "@aidenhq/core-sdk";
-import { errorDetail, HttpError, NAME, parse as parseBody, parseRef, ref, Refused, request, splitRepo, writtenBy, type GitHub, type Ref } from "./client.ts";
+import { errorDetail, HttpError, NAME, parseRef, ref, Refused, request, splitRepo, writtenBy, type GitHub, type Ref } from "./client.ts";
+import { parse } from "./json.ts";
 import { assertTrusted, maintained } from "./maintainer.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { labelNames, threads } from "./reads.ts";
@@ -193,9 +194,9 @@ export const writes: Record<string, Write> = {
       const r = parseRef(a);
       const base = `/repos/${r.owner}/${r.repo}/issues/${r.number}`;
       const read = await gh.raw(base);
-      if (read.status >= 300) throw new HttpError(read.status, `GitHub ${read.status} for GET ${base}: ${errorDetail(parseBody(read.body))}`);
+      if (read.status >= 300) throw new HttpError(read.status, `GitHub ${read.status} for GET ${base}: ${errorDetail(parse(read.body))}`);
       // as: GitHub's documented issue answer.
-      const issue = parseBody(read.body) as Issue;
+      const issue = parse(read.body) as Issue;
       if (a.state && issue.pull_request) throw new Refused("pull requests aren't closed or reopened from here");
       if (a.body !== undefined && issue.pull_request) throw new Refused("a pull request's text isn't replaced from here");
       // A refresh never overwrites someone else's issue: only an AidenHQ-signed one opening with the new body's marker line.

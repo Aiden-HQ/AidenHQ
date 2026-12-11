@@ -1,5 +1,6 @@
 import { RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
-import { errorDetail, HttpError, parse, Refused, request, SHA, splitRepo } from "./client.ts";
+import { errorDetail, HttpError, Refused, request, SHA, splitRepo } from "./client.ts";
+import { parse } from "./json.ts";
 import { publishable, reviewOf } from "./codehost.ts";
 import { holdLabel } from "./merge-rule.ts";
 import { write, type Write } from "./tool.ts";

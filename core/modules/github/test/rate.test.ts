@@ -175,13 +175,13 @@ test("the tool and source faces read GitHub's answers alike", async () => {
     "429": ["rate_limited 60s", "rate_limited unnamed"],
     "429 retry-after": ["rate_limited 30s", "rate_limited 30s"],
     "403 spent": ["rate_limited 1800s", "rate_limited 1800s"],
-    "403 retry-after date": ["rate_limited 60s", failed("Error: GitHub GET /repos/acme/api: 403")],
-    "403 abuse": [failed("Error: GitHub 403 for GET"), "rate_limited unnamed"],
+    "403 retry-after date": ["rate_limited 90s", "rate_limited 90s"],
+    "403 abuse": ["rate_limited 60s", "rate_limited unnamed"],
     "403 text": ["rate_limited 60s", "rate_limited unnamed"],
     "403 plain": [failed("Error: GitHub 403 for GET"), failed("Error: GitHub GET /repos/acme/api: 403 Resource not accessib")],
     "502 then 200": ["ok", "ok"],
     "gql spent": ["rate_limited 1800s", "rate_limited 1800s"],
-    "gql retry-after": ["rate_limited 60s", "rate_limited 40s"],
+    "gql retry-after": ["rate_limited 40s", "rate_limited 40s"],
     "gql bare": ["rate_limited 60s", "rate_limited unnamed"],
   });
 });
