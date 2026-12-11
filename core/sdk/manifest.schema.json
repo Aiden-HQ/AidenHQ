@@ -2349,10 +2349,84 @@
           },
           "event": {
             "type": "object",
-            "propertyNames": {
-              "type": "string"
+            "properties": {
+              "connection": {
+                "type": "string",
+                "minLength": 1
+              },
+              "resource": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "*"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "author": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "label": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "contains": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "bot": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "history": {
+                "type": "boolean"
+              }
             },
-            "additionalProperties": {}
+            "required": [
+              "connection"
+            ],
+            "additionalProperties": false
           },
           "status": {
             "type": "string",

@@ -287,6 +287,27 @@ describe("dotted tool references", () => {
   for (const [label, raw, want] of rows) test(label, () => expect(errorsOf(raw)).toEqual(want === null ? [] : [want]));
 });
 
+describe("a routine's event", () => {
+  // One kind or resource may be written bare; "*" stays every resource; `history` is true or false; the rest is the selector.
+  const rows: [Record<string, unknown>, Record<string, unknown> | string][] = [
+    [{ connection: "c" }, { connection: "c", resource: "*" }],
+    [{ connection: "c", kind: "a.done" }, { connection: "c", resource: "*", kind: ["a.done"] }],
+    [{ connection: "c", resource: "velocity" }, { connection: "c", resource: ["velocity"] }],
+    [{ connection: "c", resource: "*", kind: ["x", "y"], history: true }, { connection: "c", resource: "*", kind: ["x", "y"], history: true }],
+    [{ connection: "c", data: { state: "open" }, bot: false }, { connection: "c", resource: "*", data: { state: "open" }, bot: false }],
+    [{ connection: "c", history: "yes" }, "history"],
+    [{ connection: "c", kinds: ["x"] }, "kinds: unknown key"],
+    [{ kind: "x" }, "connection"],
+  ];
+  for (const [event, want] of rows) {
+    test(JSON.stringify(event), () => {
+      const r = parseManifest(base({ routines: { r: { title: "R", agent: "a", description: "Runs on an event.", event } } }), "official");
+      if (typeof want === "string") expect(r.ok ? "" : r.errors.join("\n")).toContain(want);
+      else expect(r.ok && r.manifest.routines?.r?.event).toEqual(want);
+    });
+  }
+});
+
 describe("oauth scope groups", () => {
   const withScopes = (scopes: Record<string, unknown>) =>
     base({ connections: { demo: { transport: { kind: "http", base: "https://api.example.test", auth: { oauth: { register: "dynamic", scopes } } }, tools: { read: ["list"], write: [], destructive: [] } } } });

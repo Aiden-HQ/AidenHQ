@@ -595,6 +595,30 @@ const Agent = z.strictObject({
 });
 export type AgentDecl = z.infer<typeof Agent>;
 
+// The one event selector of the log's readers (a module's `subscribes:`, a routine's `event:`): `connection` is a name or
+// "*"; `resource` "*" or a list (case-insensitive); every other set key must hold: a list is any of its values, `contains` a
+// case-insensitive substring, `data` equality on flat keys.
+const SelectorValue = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+export const Selector = z.strictObject({
+  connection: z.string().min(1),
+  resource: z.union([z.literal("*"), z.array(z.string())]).default("*"),
+  kind: z.array(z.string()).optional(),
+  author: z.array(z.string()).optional(),
+  label: z.array(z.string()).optional(),
+  contains: z.array(z.string()).optional(),
+  bot: z.boolean().optional(),
+  data: z.record(z.string(), SelectorValue).optional(),
+});
+export type Selector = z.infer<typeof Selector>;
+// A routine's `event:`: the selector its runs wake on, `history` to start from the oldest retained event instead of the head. One
+// kind or one resource may be written bare, as legacy manifests did (`resource: velocity`); "*" stays every resource.
+const bare = z.string().transform((s) => [s]);
+const RoutineEvent = Selector.extend({
+  kind: z.union([z.array(z.string()), bare]).optional(),
+  resource: z.union([z.literal("*"), z.array(z.string()), bare]).default("*"),
+  history: z.boolean().optional(),
+});
+
 /**
  * A scheduled slot's pre-check, made in code before any model run. `open_work`: the agent has an open task of its own. Otherwise
  * a read tool (`<connection>.<tool>`, no arguments) the routine's agent holds: the slot files a run only unless the tool answers
@@ -613,8 +637,7 @@ const Routine = z.strictObject({
   description: text,
   // Each a five-field cron line (core/src/schedule); several lines become rows `<module>.<routine>#<n>`.
   schedules: z.array(z.strictObject({ schedule: text, timezone: z.union([SettingsRef, text]).optional(), label: z.string().optional() })).optional(),
-  // Phase 4's event routines.
-  event: z.record(z.string(), z.unknown()).optional(),
+  event: RoutineEvent.optional(),
   status: z.enum(["active", "paused"]).optional(),
   // Connections its slots wait on: a slot passes unrun, with its reason, while one is not connected; a `name?` one is never waited on.
   needs: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\??$/, "a connection name, with ? when optional")).optional(),
@@ -816,21 +839,6 @@ export const NATIVE_APPS_PAGE = "apps";
 export const PAGE_ID = /^[a-z][a-z0-9-]{0,30}$/;
 const Pages = z.record(z.string().regex(PAGE_ID, "a page id: lowercase letters, digits and -, starting with a letter"), PageEntry);
 
-// The one event selector of the log's readers (a module's `subscribes:`, a routine's `event:`): `connection` is a name or
-// "*"; `resource` "*" or a list (case-insensitive); every other set key must hold: a list is any of its values, `contains` a
-// case-insensitive substring, `data` equality on flat keys.
-const SelectorValue = z.union([z.string(), z.number(), z.boolean(), z.null()]);
-export const Selector = z.strictObject({
-  connection: z.string().min(1),
-  resource: z.union([z.literal("*"), z.array(z.string())]).default("*"),
-  kind: z.array(z.string()).optional(),
-  author: z.array(z.string()).optional(),
-  label: z.array(z.string()).optional(),
-  contains: z.array(z.string()).optional(),
-  bot: z.boolean().optional(),
-  data: z.record(z.string(), SelectorValue).optional(),
-});
-export type Selector = z.infer<typeof Selector>;
 // `subscribes: { <connection>: { handler, filter } }`: the worker handler the connection's events matching `filter` are
 // handed to (the connection is the key; `name?` is optional), `history` to start from the log's start rather than its head.
 // `on_behind: resync`: when retention overtakes it, the subscription moves past the gap itself instead of stopping until the
