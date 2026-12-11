@@ -9,7 +9,7 @@ import { createIdentity, type Identity, type KeyWrapper } from "../identity/inde
 import type { HostPorts } from "../loop/index.ts";
 import { installLocalTools, installWebTools } from "../tool-rows/index.ts";
 import { CODE, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId } from "../kinds/index.ts";
-import { moduleRetention, appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, markSignedOut, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { channelReceipts, moduleRetention, appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, markSignedOut, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
@@ -369,8 +369,24 @@ export async function startCore(
       ? sb.kit.codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? sb.kit.moduleFacts(host, sb.codeHost, sb.kit.shipMarkersFor(store, host.registry.ws)) : sb.kit.openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools }, ...(host && deps.modules ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(appCodeApi && appTickets ? { app: { pulls: sb.kit.githubPulls({ codeHost: sb.codeHost }), starter: appCodeApi.starter, tickets: appTickets, published: host ? sb.kit.publicationRecorder(host) : async () => undefined } } : {}) })
       : undefined;
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
-  // The settler's fleet operations and an agent's scope replay ride the `core` connection beside the settings tools; they act once the engine is up.
-  let sourcesDeps: SourcesDeps | undefined;
+  const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
+  const origin = deps.board?.origin;
+  const sourceList = new Map<string, LoadedSource>();
+  const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
+  // The source runner, wherever sources can load, even with none loaded yet: a module the owner turns on live brings its own.
+  const sd: SourcesDeps | undefined = srcCfg && {
+    store,
+    calls: srcCfg.calls,
+    needs: deps.sourceNeeds ?? loadedModules,
+    now,
+    attests,
+    source: (n) => sourceList.get(n),
+    loaded: () => [...sourceList.values()],
+    // The state a scope waits on the owner with opens that connection's Connect dialog.
+    ...(origin ? { connectLink: (connection: string) => `${origin}/#/settings/connections?connect=${encodeURIComponent(connection)}` } : {}),
+  };
+  // The settler's fleet operations and an agent's scope replay ride the `core` connection beside the settings tools; they act
+  // once the engine is up, and the engine builds the work they act with.
   let fleetWork: WorkDeps | undefined;
   const fleet = fleetOps({
     store,
@@ -378,47 +394,44 @@ export async function startCore(
     now,
     replay: (ws, sub, position, ...rest) => replaySubscription(ws, sub, position, ...rest),
     ...(deps.fleetHost ? { host: deps.fleetHost } : {}),
-    owe: async (tx, ws, source, account) => (sourcesDeps ? oweAccountTx(sourcesDeps, tx, ws, source, account) : undefined),
-    sources: () => sourcesDeps,
-    resync: async (ws, source, account, scope, claim) => (sourcesDeps ? resync(sourcesDeps, ws, source, account, scope, undefined, { claim }) : refuse("not_wired", "the source runner is not up yet: file it again")),
+    owe: async (tx, ws, source, account) => (sd ? oweAccountTx(sd, tx, ws, source, account) : undefined),
+    sources: () => sd,
+    resync: async (ws, source, account, scope, claim) => (sd ? resync(sd, ws, source, account, scope, undefined, { claim }) : refuse("not_wired", "this kernel runs no sources")),
   });
-  const replayTool = sourceReplayOps({ store, now, sources: () => sourcesDeps });
+  const replayTool = sourceReplayOps({ store, now, sources: () => sd });
+  // The writes the core serves itself, each under its connection and tool (no tool: the connection's other tools). The first
+  // match serves a call; a write's proof (named by its connection and key, not its tool) is the first record that knows it.
+  type Status = Awaited<ReturnType<NonNullable<Executor["status"]>>>;
+  type CoreTool = { connection: string; tool?: string; prepare: ToolPorts["prepare"]; read?: ToolPorts["read"]; execute: Executor["execute"]; status(w: { ws: WorkspaceId; connection: string; effectKey: string }): Promise<Status | undefined> };
+  const coreTools: CoreTool[] = [
+    { connection: CORE_CONNECTION, tool: FLEET_OPERATE, prepare: fleet.ports.prepare, execute: fleet.executor.execute, status: fleet.executor.status },
+    { connection: CORE_CONNECTION, tool: SOURCE_REPLAY, prepare: replayTool.ports.prepare, execute: replayTool.executor.execute, status: replayTool.executor.status },
+    { connection: CORE_CONNECTION, prepare: settings.tools.prepare, read: settings.tools.read, execute: settings.executor.execute, status: async (w) => (await settings.executor.status?.(w)) ?? "unknown" },
+    push
+      ? { connection: CODE, prepare: push.prepare, read: async () => noCode, execute: push.executor.execute, status: async (w) => (await push.executor.status?.(w)) ?? "unsupported" }
+      : { connection: CODE, prepare: async () => noCode, read: async () => noCode, execute: async () => ({ outcome: "failed", error: noCode.why }), status: async () => "unsupported" },
+  ];
+  const coreTool = (c: { connection: string; tool: string }) => coreTools.find((t) => t.connection === c.connection && (t.tool === undefined || t.tool === c.tool));
+  const coreOf = (connection: string) => coreTools.filter((t) => t.connection === connection);
   const tools: ToolPorts = {
-    prepare: (ref, c) =>
-      c.connection === CORE_CONNECTION
-        ? c.tool === FLEET_OPERATE ? fleet.ports.prepare(ref, c) : c.tool === SOURCE_REPLAY ? replayTool.ports.prepare(ref, c) : settings.tools.prepare(ref, c)
-      : c.connection === CODE ? (push ? push.prepare(ref, c) : Promise.resolve(noCode))
-      : hostTools ? hostTools.prepare(ref, c) : Promise.resolve({ args: c.args }),
-    read: (ref, c) =>
-      c.connection === CORE_CONNECTION ? settings.tools.read(ref, c)
-      : c.connection === CODE ? Promise.resolve(noCode)
-      : hostTools ? hostTools.read(ref, c) : Promise.resolve({ kind: "refused", code: "not_wired", why: "no module host serves reads in this build" }),
+    prepare: (ref, c) => coreTool(c)?.prepare(ref, c) ?? (hostTools ? hostTools.prepare(ref, c) : Promise.resolve({ args: c.args })),
+    read: (ref, c) => coreOf(c.connection).find((t) => t.read)?.read?.(ref, c) ?? (hostTools ? hostTools.read(ref, c) : Promise.resolve({ kind: "refused", code: "not_wired", why: "no module host serves reads in this build" })),
     ...(hostTools?.render ? { render: (ref, c) => (c.connection === CORE_CONNECTION || !hostTools.render ? Promise.resolve({ rendered: undefined }) : hostTools.render(ref, c)) } : {}),
   };
   const vendor = deps.executor ?? host?.executor ?? unwired;
-  const coreStatus = async (w: { ws: WorkspaceId; connection: string; effectKey: string }) => {
-    // Each core write is proved by its own tool's record; the settings executor answers for every other core tool.
-    const fleetStatus = await fleet.executor.status(w);
-    if (fleetStatus !== undefined) return fleetStatus;
-    const replayStatus = await replayTool.executor.status(w);
-    if (replayStatus !== undefined) return replayStatus;
-    return (await settings.executor.status?.(w)) ?? "unknown";
-  };
   const executor: Executor = {
-    execute: (w) =>
-      w.connection === CORE_CONNECTION
-        ? w.tool === FLEET_OPERATE ? fleet.executor.execute(w) : w.tool === SOURCE_REPLAY ? replayTool.executor.execute(w) : settings.executor.execute(w)
-      : w.connection === CODE ? (push ? push.executor.execute(w) : Promise.resolve({ outcome: "failed" as const, error: noCode.why }))
-      : vendor.execute(w),
-    status: (w) =>
-      w.connection === CORE_CONNECTION ? coreStatus(w)
-      : w.connection === CODE ? (push?.executor.status?.(w) ?? Promise.resolve("unsupported" as const))
-      : (vendor.status?.(w) ?? Promise.resolve("unsupported" as const)),
+    execute: (w) => coreTool(w)?.execute(w) ?? vendor.execute(w),
+    status: async (w) => {
+      const own = coreOf(w.connection);
+      if (!own.length) return (await vendor.status?.(w)) ?? "unsupported";
+      for (const t of own) {
+        const s = await t.status(w);
+        if (s !== undefined) return s;
+      }
+      return "unknown";
+    },
   };
-  const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
-  const origin = deps.board?.origin;
   const base = { now: deps.now ?? (() => new Date()), attests, ...(host ? { due: routineDue(host, store, host.registry.ws), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})) } : {}), ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
-  const sourceList = new Map<string, LoadedSource>();
   if (host) bindOwnerWords(host, { store, ws: host.registry.ws, work: base });
   const incidents = incidentPort((fn) => store.tx(fn), () => fleetWork);
   if (host) bindIncidents(host, { store, ws: host.registry.ws, run: incidents });
@@ -453,7 +466,6 @@ export async function startCore(
   } else if (host) {
     bindDeployBranches(host, async () => []);
   }
-  const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
   // `<module>/<source>` of each source whose declaration failed (a worker still starting): read again on a later reconcile pass.
   const declFailed = new Set<string>();
   const DECL_RETRY_MS = 30_000;
@@ -495,11 +507,7 @@ export async function startCore(
     // The sources' views may have changed: every app login reads exactly its declared sources' views again.
     await host?.apps.reconcile();
   }
-  const channels = (): Channel[] =>
-    host
-      ? [...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true, ...(c.channel.typing ? { typing: c.channel.typing } : {}), ...(c.channel.unpaired ? { unpaired: c.channel.unpaired } : {}), ...(c.channel.by_entry ? { byEntry: c.channel.by_entry } : {}) }] : [])))
-      : (deps.notices?.channels ?? []);
-  // The runner runs wherever sources can load, even with none loaded yet: a module the owner turns on live brings its own.
+  const channels = (): Channel[] => host?.registry.channels() ?? deps.notices?.channels ?? [];
   const runSources = srcCfg;
   let writes: Writes | undefined;
   // The attempt as an agent box's call acts for it (ADR 0024), set once the engine builds the attempt handler.
@@ -507,8 +515,7 @@ export async function startCore(
   for (const src of sourceList.values()) {
     if (src.summon && !reactionAllowed(host, src)) {
       console.error(`runtime: source ${src.decl.name}'s summon reaction ${String(src.summon.react)} is not a write tool of a connection of its module (a bare tool name is one of ${src.connection}); summons are off for it`);
-      const { summon: _off, ...rest } = src;
-      sourceList.set(src.decl.name, rest);
+      sourceList.set(src.decl.name, withoutSummon(src));
     }
   }
   const summonOf = (connection: string) => {
@@ -520,21 +527,14 @@ export async function startCore(
   // The summon reactions are this start's (a module reload keeps them); the channels' are read at each write, so a
   // channel turned on live can send.
   const summonReactions = [...sourceList.values()].flatMap((x) => (x.summon ? reactions(x.summon).map((react) => reactTarget(x.connection, react)) : []));
+  const isSummonReaction = (call: { connection: string; tool: string }) => summonReactions.some((t) => t.connection === call.connection && t.tool === call.tool);
+  // A source keeps its summons only where each reaction is one of this start's kernel receipts (a new one joins at the next
+  // start); one without a reaction needs no receipt.
+  const keepsSummon = (l: LoadedSource) => reactionAllowed(host, l) && reactions(l.summon!).every((react) => isSummonReaction(reactTarget(l.connection, react)));
   const startReceipts = [...(deps.systemTools ?? []), ...summonReactions];
   const kernelReceipt = (call: { connection: string; tool: string }) =>
-    summonReactions.some((t) => t.connection === call.connection && t.tool === call.tool)
-      ? { kind: "refused" as const, code: "tool_refuses" as const, why: `${call.connection} ${call.tool} is the kernel's acknowledgement of a summons; an agent does not call it` }
-      : undefined;
-  const systemTools = () => [
-    ...startReceipts,
-    ...channels().flatMap((c) => [c.tool, c.typing, c.unpaired].flatMap((tool) => (tool ? [{ connection: c.connection, tool }] : []))),
-    // A notice into a thread that came in by another identity sends through that entry's tool (`slack:app:<id>`): the kernel
-    // receipt must name it, or the system write is refused as not allowed.
-    ...channels().flatMap((c) => Object.values(c.byEntry ?? {}).flatMap((ref) => {
-      const dot = ref.indexOf(".");
-      return dot > 0 ? [{ connection: ref.slice(0, dot), tool: ref.slice(dot + 1) }] : [{ connection: c.connection, tool: ref }];
-    })),
-  ];
+    isSummonReaction(call) ? { kind: "refused" as const, code: "tool_refuses" as const, why: `${call.connection} ${call.tool} is the kernel's acknowledgement of a summons; an agent does not call it` } : undefined;
+  const systemTools = () => [...startReceipts, ...channelReceipts(channels())];
   const summonCheck: SourceCalls["summonCheck"] = runSources ? (...a) => runSources.calls.summonCheck(...a) : async () => {
     throw new Error("no source runs in this build");
   };
@@ -580,20 +580,7 @@ export async function startCore(
       const attempt = attemptHandler(attemptDeps, body);
       forBox = boxAttempt(attemptDeps);
       const summon = settleSummon({ ...work, store, summonOf, summonsOn, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
-      if (!runSources) return { attempt, summon };
-      const s: SourcesDeps = {
-        store,
-        calls: runSources.calls,
-        needs: deps.sourceNeeds ?? loadedModules,
-        now: base.now,
-        attests,
-        source: (n) => sourceList.get(n),
-        loaded: () => [...sourceList.values()],
-        // The state a scope waits on the owner with opens that connection's Connect dialog.
-        ...(origin ? { connectLink: (connection: string) => `${origin}/#/settings/connections?connect=${encodeURIComponent(connection)}` } : {}),
-      };
-      sourcesDeps = s;
-      return { attempt, summon, accounts: accountsHandler(s, signedIn) };
+      return { attempt, summon, ...(sd ? { accounts: accountsHandler(sd, signedIn) } : {}) };
     },
     { leaseSeconds: deps.leaseSeconds ?? LEASE_SECONDS, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
   );
@@ -614,7 +601,7 @@ export async function startCore(
         const down = new Set(rows.map((r) => String(r.name)));
         return channels().map((c) => ({ ...c, up: !down.has(c.connection) }));
       },
-      moduleOf: (connection) => [...(host?.registry.modules.values() ?? [])].find((m) => Object.hasOwn(m.manifest.connections ?? {}, connection))?.name ?? channels().find((c) => c.connection === connection)?.module,
+      moduleOf: (connection) => host?.registry.connection(connection)?.module.name ?? channels().find((c) => c.connection === connection)?.module,
       setting: (key) => view.get(ws, key),
       phoneDecides: (tx, call) => phoneDecides(tx, ws, call, settings.catalog(ws)),
       systemWrite: (w, call) => wr.systemWrite(w, call),
@@ -626,7 +613,6 @@ export async function startCore(
   const work: WorkDeps = { ...base, engine: started.engine };
   if (host) bindFactWaits(host, { store, ws: host.registry.ws, work });
   const w = writes;
-  const sd = sourcesDeps;
   if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);
   let proving = false;
   let lastSourcesReconcile = 0;
@@ -710,10 +696,7 @@ export async function startCore(
     // A summon reaction stays only where it is one of this start's kernel receipts; a new one joins at the next start.
     const added: LoadedSource[] = [];
     for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed, declFailed, only)) {
-      const { summon, ...rest } = l;
-      // A reaction-less summon needs no receipt; a reaction must be one of this start's.
-      const receipt = summon && reactionAllowed(host, l) && reactions(summon).every((react) => startReceipts.some((t) => t.connection === reactTarget(l.connection, react).connection && t.tool === reactTarget(l.connection, react).tool));
-      const src = receipt ? l : rest;
+      const src = l.summon && keepsSummon(l) ? l : withoutSummon(l);
       sourceList.set(l.decl.name, src);
       added.push(src);
     }
@@ -878,15 +861,7 @@ export async function startCore(
       fromGate: gate.isGate,
       ws,
       store,
-      access: async (connection, tool) => {
-        const { rows } = await store.pool.query("select access from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, connection, tool]);
-        const a = rows[0]?.access;
-        return a === "read" || a === "write" || a === "destructive" ? a : undefined;
-      },
-      open: (connection, tool) => {
-        const list = host.registry.connection(connection)?.decl.tools.app;
-        return list === undefined || list.includes(tool);
-      },
+      registry: host.registry,
       read: (by, call) => host.readAs(by, call, "external"),
       write: (call) => w.moduleWrite(ws, call),
       effectKey: appEffectKey,
@@ -1020,7 +995,7 @@ export async function startCore(
     pause() {
       paused = true;
       started.pause();
-      if (sourcesDeps) pausePasses(sourcesDeps);
+      if (sd) pausePasses(sd);
       for (const w of [writers?.consumer, writers?.scheduler]) void w?.close().catch((err: unknown) => console.error("runtime: pausing a writer failed", err));
     },
     async close() {
@@ -1049,7 +1024,7 @@ export async function startCore(
       await stage("delivery health", () => writers?.health?.close());
       await stage("consumer", () => writers?.consumer.close());
       await stage("scheduler", () => writers?.scheduler.close());
-      await stage("source passes", () => (sourcesDeps ? drainPasses(sourcesDeps) : undefined));
+      await stage("source passes", () => (sd ? drainPasses(sd) : undefined));
       await stage("settling", () => Promise.all(settling));
       await stage("sources reconciling", () => sourcesReconciling);
       await stage("work claims", () => started.close());
@@ -1098,6 +1073,8 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners, engine: Engine) {
     replay: (ws: WorkspaceId, source: string, account: string, envelopes: unknown[]) => replayEnvelopes(d, ws, { source, account }, envelopes),
   };
 }
+
+const withoutSummon = ({ summon: _off, ...rest }: LoadedSource): LoadedSource => rest;
 
 /** A local module's files at the instance repository's main, and that commit: what `build_kit` hands down, and the base its proposal names. */
 export async function instanceModule(git: GitCache, repo: string | undefined, name: string): Promise<{ base: string; files: { path: string; mode?: string; data?: Buffer }[] } | Refusal> {

@@ -7,6 +7,7 @@ import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { grantSourceReads } from "../sources/index.ts";
 import { lockCatalog, type Store, type Tx } from "../store/index.ts";
 import type { ToolCall, ToolResult } from "../writes/index.ts";
+import type { Registry } from "./registry.ts";
 
 // The apps modules declare (phase 3b Task 9; ported from kernel/src/app-principal.ts and apps-mcp's database.ts and
 // app-sources.ts). Their rows are written with the module's other declarations; each app with `database` gets its own
@@ -327,10 +328,7 @@ type AppCalls = {
   fromGate(req: Request): boolean;
   ws: WorkspaceId;
   store: Store;
-  // The tool's access, or undefined when no loaded module serves it.
-  access(connection: string, tool: string): Promise<"read" | "write" | "destructive" | undefined>;
-  // Whether the connection lets apps call the tool: its `tools.app` list when it declares one, else every tool.
-  open(connection: string, tool: string): boolean;
+  registry: Pick<Registry, "connection">;
   // A read as the owner agent (its grants), outside any attempt.
   read(by: { module: string; agent: string; app: string }, call: ToolCall): Promise<ToolResult>;
   // The core's module write (`writes.moduleWrite`), as the owner agent with `external` authority.
@@ -356,6 +354,17 @@ const STATE: Record<string, "pending" | "done" | "failed" | "unknown" | "refused
  * carries the app's request id (`_meta.idempotency_key`): the same id answers the recorded outcome and never sends again.
  */
 export function mountAppCalls(http: Http, d: AppCalls): void {
+  // The tool's access, or undefined when no loaded module serves it.
+  const accessOf = async (connection: string, tool: string) => {
+    const { rows } = await d.store.pool.query("select access from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, connection, tool]);
+    const a = rows[0]?.access;
+    return a === "read" || a === "write" || a === "destructive" ? a : undefined;
+  };
+  // Whether the connection lets apps call the tool: its `tools.app` list when it declares one, else every tool.
+  const open = (connection: string, tool: string) => {
+    const list = d.registry.connection(connection)?.decl.tools.app;
+    return list === undefined || list.includes(tool);
+  };
   const unauthorized = () => Response.json({ code: "unauthorized", why: "not a live app's credential" }, { status: 401 });
   const hidden = () => new Response("not found", { status: 404 });
   http.route("POST", "/apps/v1/c/:connection/mcp", async (req, params) => {
@@ -374,13 +383,13 @@ export function mountAppCalls(http: Http, d: AppCalls): void {
       const now = await d.apps.caller(tx, token);
       if (!now || now.app !== who.app || now.owner !== who.owner) return refuse("app_revoked", "this app's credential is revoked or the app changed");
       if (!(now.calls[connection] ?? []).includes(p.name)) return refuse("not_declared", `app ${who.app} does not declare ${connection}.${p.name} under calls`);
-      if (!d.open(connection, p.name)) return refuse("not_open", `connection ${connection} does not let apps call ${p.name} (its tools.app)`);
+      if (!open(connection, p.name)) return refuse("not_open", `connection ${connection} does not let apps call ${p.name} (its tools.app)`);
       return undefined;
     };
     const gone = await live();
     if (gone) return rpcError(id, gone.why);
     const by = { module: who.ownerModule, agent: who.owner };
-    const access = await d.access(connection, p.name);
+    const access = await accessOf(connection, p.name);
     let out: ToolResult;
     const headers: Record<string, string> = {};
     if (access === "read") {
