@@ -22,7 +22,7 @@ import { repairConflict } from "./repair.ts";
 import { APPROVE, ASSIGN, baseMergedOnly, carryVerify, carryWhy, DISMISS, intentBroken, intentOf, IntentSchema, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, REQUEST_REVIEW, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
 import { backoff, counted, decide, HELD, PAUSED, refusedWait, statusLine, waitOf, wantedAll, type Ask, type Asked, type Book, type Decision, type Fix, type WaitCode } from "./round.ts";
-import { effective, type Settings } from "./settings.ts";
+import { effective, isStopLabel, type Settings } from "./settings.ts";
 
 export type Query = HostApi["db"]["query"];
 export const ENGINEER = "engineer";
@@ -279,7 +279,6 @@ async function onPr(q: Query, rd: Reads, e: Ev, n: number, cfg: Cfg, at?: string
   }
   // A repo Ship is off for records nothing else and files nothing (the quiet-PR watch above still runs).
   if (!s?.enabled) return said;
-  const stopLabel = s.stop_label;
   switch (e.kind) {
     case "pull_request.opened":
       if (!adopting) break;
@@ -304,11 +303,11 @@ async function onPr(q: Query, rd: Reads, e: Ev, n: number, cfg: Cfg, at?: string
     case "pull_request.labeled": {
       const label = e.data.label ?? "";
       if (label === "ship" && adopting && s.handoff !== "none" && !(await isStopped(q, repo, n)) && (await rd.member(e.data.actor ?? ""))) out.push(...(await handOff(q, e, n, "label", e.data.actor ?? "", await rd.facts(), at)));
-      else if (label === stopLabel && row) await q("update adoptions set state = 'stopped' where repo = $1 and number = $2 and state <> 'closed'", [repo, n]);
+      else if (isStopLabel(label, s) && row) await q("update adoptions set state = 'stopped' where repo = $1 and number = $2 and state <> 'closed'", [repo, n]);
       break;
     }
     case "pull_request.unlabeled":
-      if (e.data.label === stopLabel && row?.state === "stopped") await q("update adoptions set state = 'active' where repo = $1 and number = $2", [repo, n]);
+      if (isStopLabel(e.data.label ?? "", s) && row?.state === "stopped") await q("update adoptions set state = 'active' where repo = $1 and number = $2", [repo, n]);
       // A member taking `ship` off hands the PR back (legacy): the adoption ends and its fix tasks are told, until a fresh hand-off
       // adopts it again as a new generation. A task's own PR stays its task's.
       else if (e.data.label === "ship" && row && row.state !== "closed" && row.via !== "task" && row.task === null && !e.bot && (await rd.member(e.data.actor ?? ""))) {
@@ -500,7 +499,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   // A fix that just ended may have found its merge undid the PR's change (stored at this head).
   if (settled.out.length) r = (await adoption(q, repo, n)) ?? r;
   const busy = settled.busy;
-  const live = r.state === "active" && f.state === "open" && !cfg.paused && !f.draft && !f.labels.includes(s.stop_label) && r.needs_handoff === null;
+  const live = r.state === "active" && f.state === "open" && !cfg.paused && !f.draft && !f.labels.some((l) => isStopLabel(l, s)) && r.needs_handoff === null;
   // A conflict gets Ship's own repair first (src/repair.ts): no agent and no review. The Engineer gets what it leaves.
   let leftover: string | undefined;
   // A stacked PR moves onto the default branch first: its conflicts are repaired against the base it ends on.

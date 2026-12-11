@@ -6,7 +6,7 @@
 // checks and members' comments or code review's findings go to the Engineer as one task; a green PR is merged. Whatever did not
 // land, or a fix that pushed nothing, is asked again after a wait that doubles (never capped: a stuck one is reported).
 import type { Facts } from "./codehost.ts";
-import type { Settings } from "./settings.ts";
+import { isStopLabel, type Settings } from "./settings.ts";
 
 export type Fix = "conflicts" | "ci" | "review" | "carry" | "intent";
 /** What the approval check said, as Ship reads it (approval-carry's verdict reason): `outage` is the checker's to finish, `approval` needs a person's approval, `changes` a reviewer asked for changes, `substantive` is a change a person must see. */
@@ -213,7 +213,7 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
   if (f.state !== "open") return { kind: "done" };
   if (paused) return wait("paused", "ship is paused");
   if (!s.enabled) return wait("off", "ship is off for this repo");
-  if (b.stopped || f.draft || f.labels.includes(s.stop_label)) return wait("stopped", "stopped: a draft or the stop label");
+  if (b.stopped || f.draft || f.labels.some((l) => isStopLabel(l, s))) return wait("stopped", "stopped: a draft or the stop label");
   // A fork's commit Ship can't vouch for: only a fresh hand-off takes the PR on.
   if (b.needsHandoff) return wait("fork_handoff", b.needsHandoff);
   // The App's approval of an earlier commit may still count for GitHub's rules (whoever merges): dismissed first, whatever else is
