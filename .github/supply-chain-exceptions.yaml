@@ -13,11 +13,6 @@
 # (core/modules/ci/template/.github/supply-chain/npm-age.ts); the others rest on review. core/modules/ci/template/.github/supply-chain/best-version.ts returns a listed
 # version for its package.
 exceptions:
-  - { ecosystem: apt, package: containerd.io, version: 2.4.2-4~ubuntu.24.04~noble, advisory: CVE-2026-119101, reason: "bundles runc 1.5.3 (released 2026-11-12) with the high-severity runc fix; installed on the host 2026-11-12" }
-  - { ecosystem: apt, package: containerd.io, version: 2.4.2-4~ubuntu.26.04~resolute, advisory: CVE-2026-119101, reason: "the same runc 1.5.3 fix, built for Ubuntu 26.04 (the new host)" }
-  - { ecosystem: apt, package: containerd.io, version: 2.4.2-4~ubuntu.22.04~jammy, advisory: CVE-2026-119101, reason: "the same runc 1.5.3 fix, built for Ubuntu 22.04 (installer host support, ops/vm/pins.json)" }
-  - { ecosystem: apt, package: containerd.io, version: 2.4.2-4~debian.12~bookworm, advisory: CVE-2026-119101, reason: "the same runc 1.5.3 fix, built for Debian 12 (installer host support, ops/vm/pins.json)" }
-  - { ecosystem: apt, package: containerd.io, version: 2.4.2-4~debian.13~trixie, advisory: CVE-2026-119101, reason: "the same runc 1.5.3 fix, built for Debian 13 (installer host support, ops/vm/pins.json)" }
   - { ecosystem: docker, package: node, version: 24.23.0-trixie-slim, advisory: CVE-2026-105483, reason: "node 24.23.0 (2026-12-01) carries fixes 24.22.3 lacks (net.BlockList fails closed when the peer address is unknown, TLS rejects forbidden hostname code points, https handles invalid TLS options on proxied requests); CVE-2026-105483 itself is already fixed in 24.22.1; the tag is under 7 days old" }
   - { ecosystem: apt, package: tailscale, version: 1.106.4, advisory: GO-2026-6865, reason: "the same 1.106.4 fixes (klauspost/compress v1.20.2, golang.org/x/net v0.62.0, also GO-2026-6860) for the host tailscaled; the release is under 7 days old" }
   - { ecosystem: apt, package: libcurl3t64-gnutls, version: 8.23.0-2~bpo13+1, advisory: CVE-2026-92391, reason: "trixie marks the 31 curl rows no-DSA, so trixie-security never ships a fix; trixie-backports 8.23.0 (2026-12-03) is the highest upstream fixed release (also CVE-2026-86414, -19931, -10536), and the pin is core/Dockerfile's bounded exception" }
