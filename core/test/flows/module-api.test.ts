@@ -592,6 +592,50 @@ describe("a vendor's echo", () => {
     expect(JSON.stringify(out)).toContain("<redacted>");
   }, 30_000);
 
+  // The vendor echoes the value it was sent in one spelling; whatever the spelling, the module never gets it back.
+  const SPELLINGS: [string, (v: string) => string][] = [
+    ["plain", (v) => v],
+    ["url-encoded", (v) => encodeURIComponent(v)],
+    ["json-escaped", (v) => JSON.stringify(v).slice(1, -1).replaceAll("/", "\\/")],
+    ["unicode-escaped", (v) => [...v].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("")],
+  ];
+  test.each([
+    ["a sign-in's key", { credential: true } as const, 'vendor/tok"en-echoed', "vendor/tok"],
+    ["a numeric key", { credential: true } as const, "98765432123", "98765432123"],
+    ["a map secret's short entry", { secret: "app_keys", secret_key: "aria", secret_field: "bot_token" } as const, "k9", "k9"],
+  ])("%s the vendor echoes in any spelling, in the body, a key, a header or an error page, never reaches the module", async (_n, how, key, needle) => {
+    const table = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: (req) => {
+        const token = (req.headers.get("authorization") ?? "").split(" ").at(-1) ?? "";
+        const spell = SPELLINGS.find(([n]) => new URL(req.url).pathname === `/${n}`)?.[1] ?? ((v: string) => v);
+        const s = spell(token);
+        if (new URL(req.url).searchParams.has("error")) return new Response(`<html>bad token ${s}</html>`, { status: 500 });
+        return new Response(`{"saw":"${s}","${s}":1,"n":${/^\d+$/.test(token) ? token : 0}}`, { headers: { "content-type": "application/json", "x-debug-auth": s } });
+      },
+    });
+    try {
+      const n = netPolicy({ allow: [`127.0.0.1:${table.port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true });
+      h = await hostWorld({ net: n, credentials: { "probe-vendor/a": { authorization: `Bearer ${key}` } } });
+      await h.vault.vault.put("secrets/probe/app_keys", JSON.stringify({ aria: { app_token: "unused-app-token", bot_token: key } }));
+      const calls = SPELLINGS.flatMap(([name]) => ["", "?error"].map((q) => ({ fn: "http.fetch", args: { url: `http://vendor.test:${table.port}/${name}${q}`, ...how } })));
+      const out = await probe(h, calls, { ref: { bound: { connection: "probe-vendor", account: "a" } } });
+      const answers = z.object({ ok: z.literal(true), value: z.array(z.object({ ok: z.object({ status: z.number(), body: z.string(), headers: z.record(z.string(), z.string()) }) })) }).parse(out).value;
+      expect(answers.map((a) => a.ok.status)).toEqual(SPELLINGS.flatMap(() => [200, 500]));
+      // Every spelling read back as the module would: URL-decoded, and a JSON body's keys, strings and numbers.
+      const texts = (v: unknown): string[] => (v !== null && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => [k, ...texts(x)]) : [String(v)]);
+      for (const { ok } of answers) {
+        const seen = [ok.body, ok.headers["x-debug-auth"] ?? ""];
+        const read = [...seen, ...seen.map((t) => decodeURIComponent(t.replace(/%(?![0-9A-Fa-f]{2})/g, "%25"))), ...(ok.status === 200 ? texts(JSON.parse(ok.body)) : [])];
+        for (const t of read) expect(t).not.toContain(needle);
+        expect(ok.body).toContain("<redacted>");
+      }
+    } finally {
+      table.stop(true);
+    }
+  }, 60_000);
+
   test("a credential echoed JSON-escaped is cut out too", async () => {
     h = await hostWorld({ net: net(), credentials: { "probe-vendor/a": { authorization: "Bearer vendor/token/escaped" } } });
     const out = await probe(h, [{ fn: "http.fetch", args: { url: `http://vendor.test:${vendor.port}/escaped`, credential: true } }], { ref: { bound: { connection: "probe-vendor", account: "a" } } });

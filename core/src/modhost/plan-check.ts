@@ -123,7 +123,8 @@ export function pointerGet(doc: unknown, pointer: string): unknown {
   return at;
 }
 
-const REF = /^(\d+)#(\/.*)?$/;
+/** A plan's reference to an earlier request's answer: `<index>#<json pointer>`. */
+export const REF = /^(\d+)#(\/.*)?$/;
 const isRef = (v: unknown): v is { $ref: string } => isMap(v) && Object.keys(v).length === 1 && typeof v.$ref === "string";
 function walkRefs(v: unknown, into: string[]): void {
   if (Array.isArray(v)) v.forEach((x) => walkRefs(x, into));

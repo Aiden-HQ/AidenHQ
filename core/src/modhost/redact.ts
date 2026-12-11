@@ -37,7 +37,8 @@ const jsonSpelling = (s: string): RegExp =>
 type Cut = (t: string) => string;
 // Each secret's patterns are built once per answer, not once per string in it.
 const cutter = (secrets: readonly string[]): Cut => {
-  const each = secrets.map((s) => ({ url: encodeURIComponent(s), json: jsonSpelling(s) }));
+  // An empty value (a cleared secret) would match everywhere.
+  const each = secrets.filter((s) => s !== "").map((s) => ({ url: encodeURIComponent(s), json: jsonSpelling(s) }));
   return (t) => each.reduce((x, { url, json }) => x.split(url).join("<redacted>").replace(json, "<redacted>"), t);
 };
 
@@ -46,7 +47,7 @@ export const redactText = (t: string, secrets: readonly string[]): string => cut
 
 /** A decoded answer with every string and key redacted, and a number that is a secret replaced: it stays valid JSON. */
 export function redactValue(v: unknown, secrets: readonly string[]): unknown {
-  if (!secrets.length) return v;
+  if (!secrets.some((s) => s !== "")) return v;
   const cut = cutter(secrets);
   const walk = (x: unknown): unknown => {
     if (typeof x === "string") return cut(x);
@@ -56,4 +57,18 @@ export function redactValue(v: unknown, secrets: readonly string[]): unknown {
     return x;
   };
   return walk(v);
+}
+
+/** An answer's text as the vendor sent it: a JSON body is redacted as a value (a number that is a secret included) and
+ *  stays JSON; any other text, or JSON that held no secret once decoded, is redacted as text. */
+export function redactBody(t: string, secrets: readonly string[]): string {
+  if (!secrets.some((s) => s !== "")) return t;
+  let v: unknown;
+  try {
+    v = JSON.parse(t);
+  } catch {
+    return redactText(t, secrets);
+  }
+  const out = JSON.stringify(redactValue(v, secrets));
+  return out === JSON.stringify(v) ? redactText(t, secrets) : out;
 }
