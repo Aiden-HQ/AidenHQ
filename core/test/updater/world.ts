@@ -98,6 +98,7 @@ export function fakeHost(log: string[], o: { installed?: number; digest?: string
     tidySecrets: async () => (rec("tidySecrets"), null),
     selfDigest: async () => (rec("selfDigest"), host.digest),
     packages: async () => rec("packages"),
+    packagesPending: () => false,
     selfReplace: async () => rec("selfReplace"),
   };
   function rec(name: string, arg?: string) {

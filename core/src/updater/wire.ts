@@ -372,6 +372,16 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     }
   };
   const settledJob = <T>(fn: () => Promise<T>): Promise<T> => inTurn(() => withSettled(dir, store, fn));
+  // A package convergence the update deferred (sandbox work was live) runs once no work is running, under the same lock a
+  // settings push takes: the daemon restart then stops no check, build or session.
+  const convergePackages = () =>
+    settledJob(async () => {
+      if (!host.packagesPending()) return;
+      await host.packages();
+      if (!host.packagesPending()) say("updater: converged the host's Docker packages to this release's pins");
+    }).catch((e: unknown) => {
+      if (!(e instanceof Busy)) console.error("updater: converging deferred host packages failed:", errText(e));
+    });
 
   const kernelTried = join(dir, "reboot-kernel");
   const newKernel = installedKernel({ store, tried: kernelTried });
@@ -616,7 +626,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const containerExits: ContainerExits = new Map();
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeTextfile, containerExits, cutover: () => readSecretsCutover(secretsCutoverFile(paths)) });
 
-  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
+  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
 }
 
 export { applyExposure, chooseDefault };

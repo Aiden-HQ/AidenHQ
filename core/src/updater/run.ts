@@ -73,8 +73,11 @@ export interface Host {
   /** `sha256:<hex>` of the running updater binary. */
   selfDigest(): Promise<string>;
   /** Converge the host's Docker, containerd, compose plugins and runsc to this release's pins (tailscale only where it is
-   * already installed). Throws on any apt failure. */
+   * already installed). Throws on any apt failure; with sandbox work live the restart would stop it, so it records the
+   * convergence as pending and returns, and a later idle pass runs it. */
   packages(): Promise<void>;
+  /** Whether a package convergence an earlier run deferred is still due (a later idle pass runs it). */
+  packagesPending(): boolean;
   /** Replace the updater binary with the release's (replaceBinary). */
   selfReplace(release: string, sha256: string): Promise<void>;
 }

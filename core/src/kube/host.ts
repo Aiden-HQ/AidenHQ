@@ -451,6 +451,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     selfDigest: async () => o.desired().updater[archKey()],
     // The platform updates its own nodes' packages; an update here only changes the workloads.
     packages: async () => undefined,
+    packagesPending: () => false,
     async selfReplace() {
       throw new Error("the platform replaces this host's image; it never replaces itself");
     },

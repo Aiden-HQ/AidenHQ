@@ -351,6 +351,10 @@ const ident = (s: string) => {
 const POLL_MS = 500;
 // A pull is retried this many times in all: a reset partway through a layer is transient, and containerd resumes what it has.
 const PULL_ATTEMPTS = 3;
+/** The kernel `busy` probe's bound before a package step decides whether sandbox work is live. */
+const PACKAGES_BUSY_MS = 5_000;
+/** A package run that failed is retried by the idle pass after this long, so an apt outage is not hammered every minute. */
+const PACKAGES_RETRY_MS = 60 * 60_000;
 function fsyncPath(path: string) {
   const fd = openSync(path, "r");
   try {
@@ -640,6 +644,18 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   // The app boxes a restore has stopped and not started yet, one id a line. They are down, so `docker ps` no longer names
   // them: without this record a failed or crashed restore would never know which apps to bring back.
   const pendingFile = join(paths.data, "restore-apps.pending");
+  // A package step this updater deferred because sandbox work was live: due from `at` on, and cleared once a pass converged the pins.
+  const packagesFile = join(paths.data, "updater", "packages.pending");
+  const packagesPending = (): boolean => {
+    if (!existsSync(packagesFile)) return false;
+    try {
+      const at = Date.parse(z.object({ at: z.string() }).parse(JSON.parse(readFileSync(packagesFile, "utf8"))).at);
+      return Number.isNaN(at) || now() >= at;
+    } catch {
+      return true;
+    }
+  };
+  const deferPackages = (at = now()): void => writeWhole(packagesFile, `${JSON.stringify({ at: new Date(at).toISOString() })}\n`, { mode: 0o600 });
   // The apps an update is holding down, for the kernel's health tick: `<data>/kernel` is the kernel's own data folder.
   const heldFile = join(paths.data, "kernel", HELD_APPS_FILE);
   function pendingApps(): string[] {
@@ -883,20 +899,40 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     verifyRoute: o.verifyRoute,
     selfReplace: o.selfReplace,
     // A package install restarts Docker. With an operator's own live-restore=false, app boxes with restart policy `no` stay down
-    // and the later quiesce no longer sees them; start the ones this step stopped, in their start order.
+    // and the later quiesce no longer sees them; start the ones this step stopped, in their start order. The restart also stops
+    // checks, builds and sessions, which a normal update deliberately leaves running: with work in flight it is deferred to a
+    // later idle pass instead (the marker `packagesPending` reads), so no in-flight work is lost.
     async packages() {
+      if ((await o.busy(PACKAGES_BUSY_MS).catch(() => undefined)) !== 0) {
+        deferPackages();
+        console.error("updater: host package convergence waits until no sandbox work is running");
+        return;
+      }
       const before = (await runningAppBoxes()).sort((a, b) => a.order - b.order).map((a) => a.id);
+      // The app boxes this step stopped that are still down: started again as the same containers, each failure with Docker's
+      // reason and its id recorded so a later restore start brings it back.
+      const restore = async (): Promise<string[]> => {
+        const running = new Set((await runningAppBoxes().catch(() => [])).map((a) => a.id));
+        const missing = before.filter((id) => !running.has(id));
+        const started = await startAppBoxes(missing).catch((err: unknown) => ({ failed: [`they could not be started: ${errText(err)}`], ids: missing }));
+        if (started.failed.length) await rememberApps(started.ids).catch(() => undefined);
+        return started.failed;
+      };
       try {
         await o.packages();
       } catch (e) {
-        const running = new Set((await runningAppBoxes().catch(() => [])).map((a) => a.id));
-        await startApps(before.filter((id) => !running.has(id)));
+        // The pins are still undone: a later idle pass retries the package run itself.
+        deferPackages(now() + PACKAGES_RETRY_MS);
+        const failed = await restore();
+        if (failed.length) throw new Error(`${errText(e)}; then ${failed.length} app box${failed.length === 1 ? "" : "es"} did not start: ${failed.join("; ")}`);
         throw e;
       }
-      const running = new Set((await runningAppBoxes()).map((a) => a.id));
-      const failed = await startApps(before.filter((id) => !running.has(id)));
+      // The packages converged: a deferred marker is done even if an app box below cannot be brought back.
+      rmSync(packagesFile, { force: true });
+      const failed = await restore();
       if (failed.length) throw new Error(`the package step left ${failed.length} app box${failed.length === 1 ? "" : "es"} stopped: ${failed.join("; ")}`);
     },
+    packagesPending,
     drain: o.drain,
     busy: o.busy,
 
