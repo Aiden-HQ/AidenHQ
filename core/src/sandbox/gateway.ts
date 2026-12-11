@@ -408,7 +408,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     }
     if (req.signal.aborted) return replay(first, held);
     const avoid = [...new Set([...(AVOIDED.get(avoidKey) ?? []), upstream])];
-    const second = await attempt(avoid);
+    const second = await attempt(avoid, true);
     // No other upstream would take it (or the retry failed): the first answer goes on, and the run keeps its routing.
     if (!("res" in second) || !second.res.ok || !second.res.body) {
       if ("res" in second) await second.res.body?.cancel().catch(() => undefined);
@@ -417,7 +417,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     }
     // A 200 can still be a failed stream: judged before the box is promised the fallback.
     const retried = await hold(second.res.body, d.holdMs ?? HOLD_MS);
-    if (retried.whole && second.inspect?.().failure !== undefined) {
+    if (retried.failed !== undefined || (retried.whole && second.inspect?.().failure !== undefined)) {
       await retried.reader.cancel().catch(() => undefined);
       console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it failed in its stream: passed on as it came`);
       return replay(first, held);
@@ -428,7 +428,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   }
 
   // One upstream call, billed as its own child of the envelope.
-  async function attempt(avoid: readonly string[] = []): Promise<Out> {
+  async function attempt(avoid: readonly string[] = [], quiet = false): Promise<Out> {
     const child = await chargeChild(d.store, env, usd, model, d.limits);
     if ("kind" in child) return { res: error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why) };
     const c: SpendRow = { ws: env.ws, id: child.id, child: true };
@@ -443,6 +443,8 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     let firstAt: number | undefined;
     const rec = (outcome: string, status?: number): CallRecord => ({ latencyMs: Date.now() - t0, ...(firstAt === undefined ? {} : { firstTokenMs: firstAt - t0 }), outcome, ...(status === undefined ? {} : { httpStatus: status }) });
     const note = (r: CallRecord) => d.store.tx((tx) => noteCall(tx, c.ws, c.id, r));
+    // A fallback's refusal is the retry's, not the run's: it is billed and replayed over, never remembered for the account.
+    const terminal = async (kind: ModelErrorKind, message: string, extra: Record<string, unknown> = {}): Promise<Response> => (quiet ? typed(kind, message, extra) : refuse(kind, message, extra));
 
     // A refusal for the provider's plan limit or a lost sign-in, recorded for the run (its kind, words and reset).
     const pausedBy = async (status: number, text: string): Promise<Pause | undefined> => {
@@ -485,7 +487,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       }
       // Sent, and no answer: the vendor may be running it. Never replayed; its hold stays for the reconciler.
       await note(rec("ambiguous"));
-      return { res: await refuse("ambiguous", `${LABEL[provider]} did not answer a call that was sent, so it is not made again`) };
+      return { res: await terminal("ambiguous", `${LABEL[provider]} did not answer a call that was sent, so it is not made again`) };
     }
     const header = res.headers.get("x-generation-id") ?? "";
     if (GENERATION.test(header)) await stamp(header);
@@ -518,8 +520,8 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
         return { reask: true };
       }
       if (kind === "transient") return { retry: { afterMs: retryAfterMs(res.headers.get("retry-after")) } };
-      if (kind === "model_unavailable") memory.set(scope("unavailable"), model, r.message);
-      return { res: await refuse(kind, r.message, { upstream_status: status }) };
+      if (kind === "model_unavailable" && !quiet) memory.set(scope("unavailable"), model, r.message);
+      return { res: await terminal(kind, r.message, { upstream_status: status }) };
     }
 
     // The plan always streams, whatever the harness asked.
@@ -605,7 +607,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
         if (cut.signal.aborted) {
           limit.clear();
           await settle();
-          return { res: await refuse("ambiguous", `${LABEL[provider]} gave no output in time: the call may have run, so it is not made again`) };
+          return { res: await terminal("ambiguous", `${LABEL[provider]} gave no output in time: the call may have run, so it is not made again`) };
         }
         // A failure that came after billed usage (a Messages stream's input) settles that usage, never a release.
         if (failure !== undefined && !tap.billed() && (unbilled || !named)) {
@@ -618,9 +620,9 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
           }
           // Quota, a lost sign-in or a refusal: its failure event goes on to the box, which ends the turn.
           if (!(r.kind === "quota" || r.kind === "auth")) {
-            if (r.kind === "model_unavailable") memory.set(scope("unavailable"), model, r.message);
+            if (r.kind === "model_unavailable" && !quiet) memory.set(scope("unavailable"), model, r.message);
             await d.store.tx((tx) => releaseUnstarted(tx, c, rec(r.kind, res.status)));
-            return { res: await refuse(r.kind, r.message) };
+            return { res: await terminal(r.kind, r.message) };
           }
         } else if (failure === undefined && !named && broke === undefined) {
           // Ended or cut before any event, output or generation: nothing started.
@@ -632,7 +634,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
           // A generation was named (or an event came, or the connection broke) and the stream ended with no output and no usage: it may have run.
           limit.clear();
           await settle();
-          return { res: await refuse("ambiguous", `${LABEL[provider]} ended a call it had started without any output: it may have run, so it is not made again`) };
+          return { res: await terminal("ambiguous", `${LABEL[provider]} ended a call it had started without any output: it may have run, so it is not made again`) };
         }
       }
     }

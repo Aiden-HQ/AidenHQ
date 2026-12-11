@@ -703,6 +703,31 @@ test("an upstream that drops a required tool argument is asked around once, and 
   expect(w.or.requests[2]?.body["provider"]).toEqual({ ...ZDR_ROUTING, ignore: ["badhost"] });
 });
 
+test("a re-ask no upstream can serve replays the first answer and leaves the model available", async () => {
+  const w = await world({ gw: { holdMs: 2_000 } });
+  const ns = (n: number) => ({ type: "namespace", name: "mcp__aidenhq", tools: Array.from({ length: n }, (_, i) => ({ type: "function", name: `t${i}`, parameters: { type: "object", properties: {} } })) });
+  const exec = { type: "function", name: "exec_command", parameters: { type: "object", properties: { cmd: { type: "string" } }, required: ["cmd"] } };
+  const lost = sse(
+    { type: "response.created", response: { id: "gen-only" } },
+    { type: "response.output_item.done", item: fnCall("c1", "exec_command", "{}") },
+    { type: "response.completed", response: { id: "gen-only", usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } },
+  );
+  w.or.served("gen-only", "OnlyHost", "onlyhost");
+  w.or.reply(
+    { ...lost, headers: { "x-generation-id": "gen-only" } },
+    { status: 404, headers: { "x-generation-id": "gen-retry" }, body: JSON.stringify({ error: { code: 404, message: "No allowed providers" } }) },
+    { events: answer("still fine") },
+  );
+  const first = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools: [exec, ns(99)] });
+  expect(await first.text()).toContain('"arguments":"{}"');
+  expect(w.or.requests[1]?.body["provider"]).toEqual({ ...ZDR_ROUTING, ignore: ["onlyhost"] });
+  // The fallback's no-route answer belongs to the retry, not to the account: the next call still reaches an upstream.
+  const later = await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true });
+  expect(later.status).toBe(200);
+  expect(await later.text()).toContain("still fine");
+  expect(w.or.requests).toHaveLength(3);
+});
+
 // Last in the file: an account that refuses the protocol is remembered for the process.
 test("OpenRouter is asked to defer none of a run's tools, unless there are too many or its account refuses the ask", async () => {
   const w = await world();
