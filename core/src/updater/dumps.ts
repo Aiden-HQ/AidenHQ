@@ -113,12 +113,15 @@ export function sweep(dir: string): void {
   }
 }
 
-/** Another folder's dump (a backup being restored), copied in as this folder's newest generation and published. */
-export function adopt(dir: string, from: Generation): Generation {
+/** Another folder's dump (a backup being restored), copied in as this folder's newest generation and published. `release`: the
+ *  manifest this server runs that dump on, recorded in place of the backup's (a dev build's local image ids are its own host's). */
+export function adopt(dir: string, from: Generation, release?: CoreManifest): Generation {
   const g = newGeneration(dir);
   try {
     cpSync(from.dump, g.dump, { recursive: true });
     for (const [src, dst] of [[from.roles, g.roles], [from.record, g.record]] as const) if (existsSync(src)) cpSync(src, dst);
+    const rec = release ? readRecord(g) : null;
+    if (rec) writeWhole(g.record, `${JSON.stringify({ ...rec, from: release })}\n`, { mode: 0o600 });
     publish(dir, g);
   } catch (e) {
     // Left in place once the pointer names it (only the sweep after failed); otherwise never published, so it goes.

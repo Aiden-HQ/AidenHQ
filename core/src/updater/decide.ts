@@ -128,6 +128,24 @@ export const settled = (s: UpdaterState): boolean => (s.phase === "good" ? s.set
 export const runningOf = (s: UpdaterState): CoreManifest | null =>
   s.phase === "good" || s.phase === "failed_forward" || s.phase === "reopening" ? s.to : s.from;
 
+/** What a server runs before `restore` takes a dump of `from` (docs/operations/restore.md): that release, installed. A dev build was
+ *  never published, so it is its base release, installed, then its exact commit built again on top (`update --build`). */
+export function restoreSteps(from: CoreManifest): { install: string; build: string | null } {
+  if (!isDev(from.release)) return { install: from.release, build: null };
+  if (!from.base || from.release !== `dev-${from.kernel.slice(0, 12)}`) throw new Error(`the dump is ${from.release}'s database, but its record names no base release or another commit: it cannot be rebuilt here`);
+  return { install: from.base, build: from.kernel };
+}
+
+const shellArg = (a: string): string => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replaceAll("'", `'\\''`)}'`);
+
+/** Why `restore` refuses a dump of `from` on a server that runs another release (`running`), with the steps that restore it on a
+ *  clean server (`install`: the release to install in place of a dev build's base the distro no longer publishes). The install leaves that release's own updater, older than the one reading the dump: the newest goes in after it. */
+export function restoreRefusal(running: string | null, from: CoreManifest, folder: string, install?: string): string {
+  const s = restoreSteps(from);
+  const steps = [`\`aidenhq-updater install --release ${install ?? s.install}\``, "the newest updater (docs/operations/restore.md, step 3)", ...(s.build ? [`\`aidenhq-updater update --build ${s.build}\``] : []), `\`aidenhq-updater restore ${shellArg(folder)}\``];
+  return `the dump is ${from.release}'s database, and this server runs ${running ?? "no release"}: restore it onto a clean server with ${steps.join(", then ")}`;
+}
+
 /** How many nights a release refused only at the image pull is tried again before it waits for Update now. */
 export const NIGHT_RETRIES = 3;
 /** A retry waits this long after the failure it follows: past the same night's 05:00 close, so it lands in a later night. */
