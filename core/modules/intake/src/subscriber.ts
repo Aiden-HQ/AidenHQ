@@ -1,7 +1,6 @@
 // Intake's subscribers. `batch` reads every item of the sources its agent may read; `on_task` reads the core's task
 // events. Each settles in code (rules.ts), writes Intake's own rows in mod_intake, and returns the effects the kernel
 // applies with its checkpoint, each naming the event that caused it so the work carries that event's own authority:
-//   comment  a note on the open owner task of a conversation (who wrote and where, never the words);
 //   enqueue  work for inbox-agent on its standing task: judge the items the dispatcher claimed for it;
 //   call     the Gmail label clear when a labelled thread's task closes, as inbox-agent.
 // The rows and the effects of one event are recorded together under its position, so a re-run of a batch (a crash
@@ -152,18 +151,17 @@ export function findingMarkers(ev: Ev, convs: string[]): string[] {
 }
 
 /**
- * Writes one settled item's rows and returns what it owes outside Intake now (a note); `queued` says the agent has something
- * to judge, `owed` that a filing waits for the dispatcher. Code files and closes what the rules decided.
+ * Writes one settled item's rows; `queued` says the agent has something to judge, `owed` that a filing waits for the
+ * dispatcher. Code files and closes what the rules decided. A message in a conversation with an open task is judged with
+ * that task named: only the agent's `note` (new information, in its words) reaches the task, never a bare "someone wrote".
  */
-async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; owner: boolean; position: string }): Promise<{ out: Out[]; queued: boolean; owed: boolean }> {
+async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; owner: boolean; position: string }): Promise<{ queued: boolean; owed: boolean }> {
   const { ev, s, c, owner } = it;
-  const out: Out[] = [];
   let queued = false;
   let owed = false;
   const cv = conv(ev, c);
-  await q("insert into processed (object, action, rule, missed) values ($1, $2, $3, $4) on conflict (object) do nothing", [objectOf(ev), s.action === "note" && s.judge ? "note+judge" : s.action, s.rule ?? null, s.missed ? JSON.stringify(s.missed) : null]);
-  if (ev.connection === "slack" && ev.bot === true) await q("insert into replies (id, conv, ev) values ($1, $2, $3) on conflict (id) do nothing", [itemId(ev), cv, JSON.stringify(ev)]);
-  const judge = s.action === "judge" || s.judge === true;
+  await q("insert into processed (object, action, rule, missed) values ($1, $2, $3, $4) on conflict (object) do nothing", [objectOf(ev), s.action, s.rule ?? null, s.missed ? JSON.stringify(s.missed) : null]);
+  const judge = s.action === "judge";
   if (s.action === "route") {
     // Rules decided the task (a teammate's, or the owner's: the Aiden label, the task emoji, an owner rule): code files it
     // under the route's own key, one per route source, with no message words in it.
@@ -180,13 +178,6 @@ async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; owner: boo
     ]);
     owed = true;
   }
-  if (s.action === "note" && s.task) {
-    const who = ev.author_name ?? ev.author ?? "someone";
-    // Who wrote and where, never the words: a note lands before anyone judges it, only on a task still open; a closed one is
-    // told back (`comment.outcome`) and the item is judged then.
-    out.push({ kind: "comment", task: s.task, body: `${s.why} ${who}${fromOwner(ev) ? " (you)" : ""} wrote${ev.url ? `: ${ev.url}` : " again"}.`, open_only: true });
-    if (!judge) await q("insert into items (id, conv, ev, state, outcome, decided_at, position) values ($1, $2, $3, 'decided', 'note', now(), $4) on conflict (id) do nothing", [itemId(ev), cv, JSON.stringify(ev), it.position]);
-  }
   // Labelled again while its close is owed: the label back supersedes the close.
   if (s.action === "leave" && s.keys?.length) await dropCloses(q, s.keys);
   if (s.action === "close") {
@@ -201,7 +192,7 @@ async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; owner: boo
     await queueItem(q, { id: itemId(ev), ev, c, hint: s.missed ? { action: "judge", rule: s.rule ?? null, missed: s.missed } : s.closedTask ? { action: "judge", closed_task: s.closedTask } : null, owner, position: it.position });
     queued = true;
   }
-  return { out, queued, owed };
+  return { queued, owed };
 }
 
 /** Drops owed closes of these keys that no pass has sent yet. */
@@ -245,7 +236,6 @@ async function onItem(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
   // task wins, and the item is judged with it named.
   if (s.action === "route" && !c.marker(conv(ev, c)) && (await chatTask(host, ev))) s = { action: "judge", why: `${s.why} Its chat already has an open task.`, ...(s.rule ? { rule: s.rule } : {}) };
   const r = await settleItem(q, { ev, s, c, owner, position: e.position });
-  out.push(...r.out);
   // The dispatcher asks the agent for what waits (judgment) and files what is owed: one wake for both.
   if (r.queued || r.owed) out.push({ kind: "emit", event: DUE, body: {} });
   return out;
@@ -435,7 +425,7 @@ async function noteRefused(q: Query, host: HostApi["host"], e: Delivered): Promi
   // The agent reads the closed task by its number (`closed_task`), as for any message in a conversation whose task closed.
   const [closed] = typeof b.task === "string" ? await find(host, { task: b.task }) : [];
   const hint = { action: "judge", ...(closed ? { closed_task: closed.number } : {}) };
-  const { rowCount } = await q("update items set state = 'queued', outcome = null, decided_at = null, hint = $2, claim = null, claim_until = null, reader = null, next_at = now(), fails = 0 where state = 'decided' and outcome = 'note' and (position = $1 or hint->>'noted' = $1::text || ':' || $3::text)", [b.position, JSON.stringify(hint), typeof b.task === "string" ? b.task : ""]);
+  const { rowCount } = await q("update items set state = 'queued', outcome = null, decided_at = null, hint = $2, claim = null, claim_until = null, reader = null, next_at = now(), fails = 0 where state = 'decided' and outcome = 'note' and hint->>'noted' = $1::text || ':' || $3::text", [b.position, JSON.stringify(hint), typeof b.task === "string" ? b.task : ""]);
   return rowCount ? [{ kind: "emit", event: DUE, body: {} }] : [];
 }
 

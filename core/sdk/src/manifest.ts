@@ -647,6 +647,9 @@ const Routine = z.strictObject({
   wake: z.string().optional(),
   when: z.record(z.string(), z.unknown()).optional(),
   webhook: z.union([z.boolean(), z.string()]).optional(),
+  // The tools its runs are held to, as a recipe's `uses` (resolved against its agent's grants): what a run of this routine
+  // may call, whatever else its agent holds.
+  uses: Grants.optional(),
 });
 export type RoutineDecl = z.infer<typeof Routine>;
 // A tick: the scheduler posts `<module>.tick` (body `{ name, slot }`) at each slot, with no agent and no task, for the

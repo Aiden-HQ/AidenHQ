@@ -4,6 +4,7 @@ import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { commitPage, type SourceCalls } from "../../src/sources/index.ts";
+import { matchSummons } from "../../src/sources/decide.ts";
 import { assign, close, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -424,6 +425,23 @@ test("a summons to an agent whose thread chat the owner reassigned re-files it t
     expect((await s.w.q("select assignee_user_id from core.tasks where id = $1", [chat.id]))[0]).toMatchObject({ assignee_user_id: null });
     // Still one chat for that thread, never a second with the same key.
     expect((await s.chats(s.ada)).filter((c) => c.conversation === `${CONN}|acct|C0TEAM|7.1`)).toHaveLength(1);
+  }));
+
+test("the owner calling a teammate by name summons it; the same words from someone else, or the name mid-sentence, do not", () =>
+  run({}, async (s) => {
+    expect(matchSummons("Ada, keep track of this", [{ key: "ada", name: "Ada" }], { vocative: true })).toEqual(["ada"]);
+    expect(matchSummons("hey ada: can you file it", [{ key: "ada", name: "Ada" }], { vocative: true })).toEqual(["ada"]);
+    expect(matchSummons("Ada, keep track of this", [{ key: "ada", name: "Ada" }])).toEqual([]);
+    expect(matchSummons("I told Ada, she agreed", [{ key: "ada", name: "Ada" }], { vocative: true })).toEqual([]);
+    expect(matchSummons("Adam, see this", [{ key: "ada", name: "Ada" }], { vocative: true })).toEqual([]);
+    await s.post({ id: "v1", text: "Ada, can you check the invoice?", owner: false, author: "U9" });
+    await pass(s.w);
+    expect(await s.claims()).toEqual([]);
+    await s.post({ id: "v2", text: "Ada, keep track of this", owner: true });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    const [task] = await s.tasksOf(s.ada);
+    expect((await s.comments(task.id)).map((c) => c.body)).toEqual(["Ada, keep track of this"]);
   }));
 
 test("a stranger in a summoned conversation is external", () =>

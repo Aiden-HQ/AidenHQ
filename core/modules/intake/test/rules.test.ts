@@ -45,8 +45,8 @@ test("a message addressed to another bot files nothing, even under a module rout
   const learned: Rule = { origin: "module", match: { connection: "slack", author: ["U_DANA"] }, action: "route:owner", key: "slack|author|U_DANA", source: "module:x:dana" };
   const ask: Ev = { connection: "slack", resource: "C13", id: "C13:1796229458.000100", kind: "message", author: "U_DANA", text: "<@U0OTHERBT> can you take this?", data: { other_bot: true } };
   expect(settle(ask, ctx({ rules: [learned] }))).toEqual({ action: "leave", why: "a message addressed to another bot" });
-  // A flagged reply in a conversation with an open task is still noted on it.
-  expect(settle(ask, ctx({ rules: [learned], markers: [{ conv: "slack:C13:1796229458.000100", task: "9", number: 9, key: null, author: "U_DANA", open: true, keys: [] }] }))).toEqual({ action: "note", task: "9", judge: true, why: "In a conversation with an open task." });
+  // A flagged reply in a conversation with an open task is still judged with that task named.
+  expect(settle(ask, ctx({ rules: [learned], markers: [{ conv: "slack:C13:1796229458.000100", task: "9", number: 9, key: null, author: "U_DANA", open: true, keys: [] }] }))).toEqual({ action: "judge", why: "In a conversation with an open task." });
   const direct: Ev = { ...ask, id: "C13:1796229458.000200", text: "Can you sign off?", data: {} };
   expect(settle(direct, ctx({ rules: [learned] }))).toMatchObject({ action: "route", target: "owner" });
   expect(settle(ask, ctx({ rules: [owner("slack|author|U_DANA", "drop"), learned] })).action).toBe("drop");
@@ -75,11 +75,11 @@ test("signals: a removed label closes, the task emoji pins, a held item is left 
   expect(settle(held, ctx({ rules: [owner("slack|author|U1", "route:owner")] })).action).toBe("leave");
 });
 
-test("an open conversation notes the item, and judges it whoever named writes: the owner, its asker, or another participant whose ask is its own", () => {
+test("a message in an open conversation is judged, never noted bare: the owner, its asker, or another participant whose ask is its own", () => {
   const m: Marker = { conv: "gmail:t1", task: "7", number: 7, key: null, author: "dana@acme.com", open: true, keys: [] };
-  expect(settle(mail({ author: "eve@acme.com" }), ctx({ markers: [m] }))).toMatchObject({ action: "note", task: "7", judge: true });
-  expect(settle(mail(), ctx({ markers: [m] }))).toMatchObject({ action: "note", judge: true });
-  expect(settle(mail({ author: "me@example.com", data: { from_owner: true } }), ctx({ markers: [m] }))).toMatchObject({ action: "note", judge: true });
+  expect(settle(mail({ author: "eve@acme.com" }), ctx({ markers: [m] }))).toEqual({ action: "judge", why: "In a conversation with an open task." });
+  expect(settle(mail(), ctx({ markers: [m] }))).toMatchObject({ action: "judge" });
+  expect(settle(mail({ author: "me@example.com", data: { from_owner: true } }), ctx({ markers: [m] }))).toMatchObject({ action: "judge" });
 });
 
 test("the selector matches as the legacy one does", () => {

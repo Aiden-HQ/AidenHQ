@@ -266,15 +266,17 @@ function zoneOf(tz: string | undefined, o: DeclOpts, at: string): string {
   return zone;
 }
 
-// A recipe's run is held to its `uses`, resolved against what its agent holds: a listed tool the agent lacks refuses
-// the recipe, `read` is the agent's read tools there, and a `connection?` the agent holds nothing on drops. Core tools
-// come as `core.<tool>`, and the web search and page reads when `web_search: true`.
-async function recipeTools(l: Load, man: Manifest, agent: string): Promise<string[] | undefined> {
-  if (man.kind !== "recipe") return undefined;
+// A recipe's run, and a routine's that declares `uses`, is held to its `uses`, resolved against what its agent holds: a
+// listed tool the agent lacks refuses it, `read` is the agent's read tools there, and a `connection?` the agent holds
+// nothing on drops. Core tools come as `core.<tool>`, and the web search and page reads when a recipe has `web_search: true`.
+type RoutineOf = NonNullable<Manifest["routines"]>[string];
+async function recipeTools(l: Load, man: Manifest, agent: string, routine?: RoutineOf): Promise<string[] | undefined> {
+  const uses = man.kind === "recipe" ? man.uses : routine?.uses;
+  if (!uses) return undefined;
   const heldRows = await l.tx.query("select connection, tool from core.grants where workspace_id = $1 and agent_id = $2", [l.ws, agent]);
   const held = (c: string) => new Set(heldRows.rows.filter((r) => r.connection === c).map((r) => String(r.tool)));
   const out = new Set<string>();
-  for (const [raw, g] of Object.entries(man.uses ?? {})) {
+  for (const [raw, g] of Object.entries(uses)) {
     const conn = bare(raw);
     if (conn === "core") {
       if (!Array.isArray(g)) refuse("uses.core lists the core tools the run calls by name");
@@ -292,7 +294,7 @@ async function recipeTools(l: Load, man: Manifest, agent: string): Promise<strin
     for (const t of list) if (!mine.has(t)) refuse(`uses ${conn}.${t}, which the recipe's agent doesn't hold`);
     for (const t of list) out.add(`${conn}.${t}`);
   }
-  if (man.web_search) for (const t of [WEB_SEARCH, WEB_FETCH]) out.add(t);
+  if (man.kind === "recipe" && man.web_search) for (const t of [WEB_SEARCH, WEB_FETCH]) out.add(t);
   return [...out].sort();
 }
 
@@ -301,11 +303,12 @@ export async function settleContributions({ tx, ws, admitted }: Load) {
   await tx.query("delete from core.module_contributions where workspace_id = $1 and not (split_part(point, '.', 1) = any($2))", [ws, [...admitted.keys()]]);
 }
 
-// Every other recipe's tools resolve again against today's tools and grants, so a tool reclassified or a grant dropped
-// since that recipe published never stays in its runs' scope. One that no longer resolves runs with no tools.
+// Every other recipe's (and scoped routine's) tools resolve again against today's tools and grants, so a tool reclassified
+// or a grant dropped since it published never stays in its runs' scope. One that no longer resolves runs with no tools.
 export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
   for (const r of [...c.admitted.values()].sort((a, b) => a.name.localeCompare(b.name))) {
-    if (r.name === publishing?.name || r.manifest.kind !== "recipe") continue;
+    const scoped = r.manifest.kind === "recipe" || Object.values(r.manifest.routines ?? {}).some((x) => x.uses !== undefined);
+    if (r.name === publishing?.name || !scoped) continue;
     const { rows } = await c.tx.query("select id, agent_id, task_template, key from core.schedules where workspace_id = $1 and module = $2 order by id", [c.ws, r.name]);
     let needs: string[] = [];
     try {
@@ -316,14 +319,16 @@ export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
       needs = (r.manifest.needs ?? []).filter((n) => !optional(n)).map(bare);
     }
     for (const row of rows) {
+      const routine = r.manifest.routines?.[String(row.key).replace(/^[^.]+\./, "").replace(/#\d+$/, "")];
+      // A module's routine with no `uses` of its own is not scoped.
+      if (r.manifest.kind !== "recipe" && routine?.uses === undefined) continue;
       let tools: string[] = [];
       try {
-        tools = (await recipeTools(c, r.manifest, String(row.agent_id))) ?? [];
+        tools = (await recipeTools(c, r.manifest, String(row.agent_id), routine)) ?? [];
       } catch (err) {
         if (!(err instanceof Refused)) throw err;
       }
       const template = Template.parse(row.task_template);
-      const routine = r.manifest.routines?.[String(row.key).replace(/^[^.]+\./, "").replace(/#\d+$/, "")];
       await c.tx.query("update core.schedules set task_template = $3, needs = $4 where workspace_id = $1 and id = $2", [c.ws, row.id, JSON.stringify({ ...template, tools }), [...new Set([...routineNeeds(routine?.needs), ...needs])].sort()]);
       await narrowOpen(c, String(row.id), tools);
     }
@@ -405,7 +410,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     // A third-party routine runs as its own module's agent; another module's agent only as a recipe, held to its uses.
     if (m.tier === "third-party" && man.kind !== "recipe" && agent.rows[0]?.module !== m.name) refuse(`${at} runs as agent ${r.agent}, another module's: a third-party routine runs as its own agent, or as a recipe held to its uses`);
     const agentId = Row.parse(agent.rows[0]).id;
-    const tools = await recipeTools(c, man, agentId);
+    const tools = await recipeTools(c, man, agentId, r);
     const settings = settingDefaults(man, r.description);
     const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}), ...(r.only_if ? { only_if: r.only_if } : {}) });
     // A routine runs in the install's timezone or a named one, never both: a timezone change moves all its lines or none.
