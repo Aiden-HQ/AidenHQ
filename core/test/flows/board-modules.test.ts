@@ -244,9 +244,11 @@ function fakeMarketplace(): { url: string; sha: string; commit(files: Record<str
         { name: "imposter", source: "./gadget" },
         { name: "packaged", source: { source: "npm", package: "gadget" } },
         { name: "Not A Name", source: "./gadget" },
+        { name: "broken", source: "./broken" },
       ],
     }),
     "gadget/manifest.yaml": manifest("gadget"),
+    "broken/manifest.yaml": manifest("broken", "connections:\n  wa:\n    transport: { kind: adapter, service: wa }\n    tools: { read: [list] }\n"),
   });
   const git = (...a: string[]) => sh(repo.dir, "git", ...a);
   const blob = (text: string) => {
@@ -383,6 +385,8 @@ test("a saved marketplace at its sha lists its modules", async () => {
   const got = await libraryListings(w.core.store, w.ws, { ...w.fetch, run: local });
   expect(got.listings).toEqual([{ name: "gadget", marketplace: "acme", title: "gadget", description: "A test module.", sha: mkt.sha, from: { url, path: "gadget" }, consent: { lines: [], needs: [], settings: [], sample: "", recipe: false } }]);
   expect(got.problems.length).toBeGreaterThan(0);
+  // A module listed only as it would load: the consent is never built from a manifest the loader refuses.
+  expect(got.problems.join("\n")).toContain("marketplace acme: broken not listed: its manifest would not load: connections.wa.transport.kind: adapter is not open to third-party modules");
 }, 30_000);
 
 test("an installed module moves to where its marketplace lists it now, and one already there is refused", async () => {
@@ -450,7 +454,6 @@ test("a branch or commit of a marketplace resolves to the commit it names and it
   // The address is held to the same rules as a saved marketplace's; a ref can't be an option.
   expect(await resolve({ url: "http://github.com/acme/market" })).toMatchObject({ status: 422, body: { code: "invalid" } });
   await expect(resolve({ url, ref: "--upload-pack=x" })).rejects.toThrow();
-  expect((await resolve({ url }, null)).status).toBe(403);
 
   // A name saved and removed earlier keeps its revision: the resolve answers it, and an add based on it lands (one based on 0 conflicts).
   const save = (value: { url: string; sha: string } | null, base: number) => w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "acme" }, value, base }], "board");
@@ -743,7 +746,7 @@ test("suggestions offer only official modules that are off, run something and wh
     writeFileSync(join(official, name, "manifest.yaml"), manifest(name, extra));
   };
   const conn = (...names: string[]) => `connections:\n${names.map((n) => `  ${n}:\n    transport: { kind: http, base: 'https://x.test', auth: none }\n    tools: { read: [t] }\n`).join("")}`;
-  const routine = (status = "active") => `routines:\n  r:\n    title: R\n    agent: a\n    description: d\n    status: ${status}\n`;
+  const routine = (status = "active") => `uses: { gmail: read }\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n    status: ${status}\n`;
   put("mailbox", conn("gmail", "docs"));
   put("digest", `kind: recipe\nneeds: [mailbox]\n${routine()}`);
   put("by-connection", `kind: recipe\nneeds: [gmail]\n${routine()}`);
@@ -775,7 +778,7 @@ test("GET /api/library/suggestions reads the catalogue, the off official modules
   mkdirSync(join(official, "mailbox"), { recursive: true });
   mkdirSync(join(official, "digest"), { recursive: true });
   writeFileSync(join(official, "mailbox", "manifest.yaml"), manifest("mailbox", "connections:\n  gmail:\n    transport: { kind: http, base: 'https://x.test', auth: none }\n    tools: { read: [t] }\n"));
-  writeFileSync(join(official, "digest", "manifest.yaml"), manifest("digest", "kind: recipe\nneeds: [mailbox]\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n"));
+  writeFileSync(join(official, "digest", "manifest.yaml"), manifest("digest", "kind: recipe\nneeds: [mailbox]\nuses: { gmail: read }\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n"));
   const routes = moduleRoutes({ store: w.core.store, settings: w.core.settings, modules: { registry: () => undefined, catalogue: () => catalogue(official), marketplaces: async () => [] }, fetch: w.fetch, root: w.root });
   const get = async () => {
     const r = routes.find((x) => x.method === "GET" && x.path === "/api/library/suggestions");

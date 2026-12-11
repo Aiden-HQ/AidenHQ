@@ -72,7 +72,7 @@ const Declared = z.object({
 });
 
 export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
-  const declared = (m: LoadedModule) => m.manifest.apps_host === true;
+  const declared = (m: LoadedModule) => m.manifest.powers?.includes("apps_host") === true;
   const add = <S extends z.ZodType>(name: string, args: S, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) => host.registerHostFn(name, args, (call, a) => run(call, args.parse(a)), declared);
 
   // The calling agent: the attempt's, or the agent a call outside an attempt was filed as; an app's own call carries the app.

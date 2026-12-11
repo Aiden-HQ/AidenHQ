@@ -16,8 +16,7 @@ const Row = z.object({ host: z.string().nullable(), aud: z.string().nullable(), 
 
 export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
   const pool = d.store.pool;
-  async function owner(ws: WorkspaceId, user: UserId | undefined) {
-    if (!user) return refuse("not_owner", "sign in as the owner");
+  async function owner(ws: WorkspaceId, user: UserId) {
     const { rows } = await pool.query("select role, disabled_at is null as live from core.users where workspace_id = $1 and id = $2", [ws, user]);
     return rows[0]?.role === "owner" && rows[0]?.live === true ? undefined : refuse("not_owner", "only the owner changes who opens an app");
   }
@@ -85,7 +84,6 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
       const bad = await owner(ctx.ws, ctx.user);
       if (bad) return bad;
       const user = ctx.user;
-      if (!user) return refuse("not_owner", "sign in as the owner");
       const name = await app(ctx.ws, ctx.params.app ?? "");
       if (typeof name !== "string") return name;
       const { host, aud, default_role: role } = ctx.input;
@@ -145,7 +143,6 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
       const bad = await owner(ctx.ws, ctx.user);
       if (bad) return bad;
       const user = ctx.user;
-      if (!user) return refuse("not_owner", "sign in as the owner");
       const name = await app(ctx.ws, ctx.params.app ?? "");
       if (typeof name !== "string") return name;
       const { email, role: r } = ctx.input;

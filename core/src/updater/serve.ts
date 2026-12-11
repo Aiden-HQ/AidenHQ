@@ -100,6 +100,7 @@ export async function serve(): Promise<void> {
     every("updater: watching /live", MIN, w.health.live),
     every("updater: watching the services", MIN, w.health.services),
     every("updater: the idle reboot check", MIN, () => w.reboot.step()),
+    every("updater: converging deferred host packages", MIN, w.convergePackages),
     every("updater: making Grafana's Viewer token", GRAFANA_TOKEN_MS, async () => {
       // Whole under the updater's lock and only while no update is unfinished: it writes the vault through the kernel image, a
       // database writer an update's quiesce does not see. A busy lock skips the round.

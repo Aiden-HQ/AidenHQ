@@ -175,7 +175,7 @@ test("progress deltas reach only that task's stream", async () => {
   };
   const [one, two] = [await task(), await task()];
   const route = sseRoutes(db.store, hub, counted, { session: async () => ({ id: crypto.randomUUID(), user: UserId.parse(user), workspace: ws, role: "owner" }) }).find((r) => r.path === "/api/tasks/:id/stream")!;
-  const open = async (t: string) => { const r = req().r; return tap(await route.raw(r, { ws, via: "board", params: { id: t }, req: r })); };
+  const open = async (t: string) => { const r = req().r; return tap(await route.raw(r, { ws, user: UserId.parse(user), via: "board", params: { id: t }, req: r })); };
   const a = await open(one);
   const b = await open(two);
   try {
@@ -190,7 +190,7 @@ test("progress deltas reach only that task's stream", async () => {
     expect(b.frames()).toEqual([{ event: "delta", data: JSON.stringify({ attempt: "at2", delta: "other" }) }]);
 
     const r = req().r;
-    const missing = await route.raw(r, { ws, via: "board", params: { id: crypto.randomUUID() }, req: r });
+    const missing = await route.raw(r, { ws, user: UserId.parse(user), via: "board", params: { id: crypto.randomUUID() }, req: r });
     expect(missing.status).toBe(404);
   } finally {
     a.stop();

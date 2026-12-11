@@ -5,7 +5,7 @@ import { z } from "zod";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { connectionDir, type CredentialStore } from "./credentials.ts";
-import type { Credentials } from "./host-api.ts";
+import type { Credentials } from "./outbound.ts";
 import { createMcp } from "./mcp.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";

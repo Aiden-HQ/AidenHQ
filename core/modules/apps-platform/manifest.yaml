@@ -1,11 +1,10 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^2.7.0
 name: apps-platform
 title: Apps platform
 description: Builds, runs and updates the small apps your agents make for you. Always on.
-apps_host: true
-owner_words: true
+powers: [apps_host, owner_words]
 migrations: true
 worker: { entry: src/worker.ts }
 # The accounts database's app tables, the platform's own store and every SQLite file of an app's volume; from the warehouse,

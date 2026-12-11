@@ -3,8 +3,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import type { Credentials } from "./host-api.ts";
-import { SignInUnavailable } from "./oauth.ts";
+import type { Credentials } from "./outbound.ts";
+import { credentialFor } from "./outbound.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { hasSettingRef } from "./connection.ts";
@@ -250,16 +250,11 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
         // The lookup (a refresh, perhaps) is held to the call's deadline and end like the exchange itself.
         // The lookup can still be a refresh when the deadline ends: that is the vendor being slow, not a missing sign-in.
         let settled = false;
-        const lookup = d.credentials.headers({ connection, account }).catch((err: unknown) => {
-          if (!(err instanceof SignInUnavailable)) console.error(`modhost: the credential of ${connection} could not be had`, err);
-          return err instanceof SignInUnavailable ? err : undefined;
-        }).finally(() => (settled = true));
-        const h = await bounded(lookup);
-        // An outage is the vendor's, not a missing sign-in: say so instead of sending the owner to reconnect.
-        if (h instanceof SignInUnavailable) return { kind: "not_sent", why: h.message };
+        const h = await bounded(credentialFor(d.credentials, { connection, account }).finally(() => (settled = true)));
         if (h === undefined && !settled) return { kind: "not_sent", why: `${connection} did not answer its credential lookup in time: the vendor may be down, so try again before reconnecting` };
-        if (!h) return { kind: "not_sent", why: `${connection} has no credential for account ${account}: connect it in Settings → Connections`, unauthorized: true };
-        auth = h;
+        if (!h || "missing" in h) return { kind: "not_sent", why: `${connection} has no credential for account ${account}: connect it in Settings → Connections`, unauthorized: true };
+        if ("outage" in h) return { kind: "not_sent", why: h.outage };
+        auth = h.headers;
       }
       const key = `${connection}\0${account}`;
       // A fresh wire record per attempt, ended by the call's deadline or end, or by its answer ending without a reply.

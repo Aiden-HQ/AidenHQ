@@ -12,7 +12,7 @@ import type { Store } from "../store/index.ts";
 import type { ToolResult, Writes } from "../writes/index.ts";
 import { Ok, PagesList, PageToolAnswer, PageToolInput, SecretMapInput, SecretMaps } from "./contract.ts";
 import type { McpPagesPort } from "./mcp.ts";
-import { isRaw, isRefusal, NoInput, route, type AnyRoute, type RawRoute } from "./route.ts";
+import { isRaw, isRefusal, NoInput, rawRoute, route, type AnyRoute } from "./route.ts";
 
 const VIEW_MIME = "text/html;profile=mcp-app";
 // Copied byte for byte from services/board/src/module-views.ts: an opaque origin with no network, cookies or navigation.
@@ -36,7 +36,7 @@ export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "man
   for (const m of [...modules].sort((a, b) => a.name.localeCompare(b.name))) {
     for (const [id, { view, settings, secret_maps, static: fixed, ...rest }] of Object.entries(m.manifest.pages ?? {})) {
       // The Board draws `apps` itself on the apps host's tools: no other module serves that id.
-      if (id === NATIVE_APPS_PAGE && !m.manifest.apps_host) {
+      if (id === NATIVE_APPS_PAGE && !m.manifest.powers?.includes("apps_host")) {
         console.error(`board: module ${m.name}'s page ${id} is left out: the Apps page is the apps platform's`);
         continue;
       }
@@ -128,7 +128,7 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
 
   const failed = (r: Exclude<InvokeResult, { ok: true }>) => refuse(r.error === "timeout" ? "page_timeout" : "page_failed", r.why.slice(0, 300));
 
-  const frame: RawRoute = {
+  const frame = rawRoute({
     method: "GET",
     path: "/api/pages/:id/frame",
     auth: "session",
@@ -154,7 +154,7 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
         headers: { "content-security-policy": FRAME_CSP, "x-frame-options": "SAMEORIGIN", "cache-control": "private, no-store", "content-type": FRAME_TYPE },
       });
     },
-  };
+  });
 
   const tool = route({
     method: "POST",
@@ -180,7 +180,6 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
       if (access.data === "destructive" && own.tier !== "official") return refuse("destructive", `${name} is destructive: only an official module's page calls it`);
       // A write, a destructive one too, is the owner's own press: the owner's action on the write record (no review), keyed by the press, so a retry applies once and has a receipt.
       if (!ctx.input.request) return refuse("needs_request", "a page's write carries the request id of its press");
-      if (!ctx.user) return refuse("not_owner", "only the owner's own session calls a page's write");
       const out = await d.writes.ownerWrite(ctx.ws, { connection: page.connection, tool: name, args: ctx.input.arguments, user: ctx.user, key: `page:${page.id}:${name}:${ctx.input.request}` });
       return out.kind === "refused" && out.code === "conflict" ? refuse("duplicate", "this request id already sent different arguments") : toolAnswer(out);
     },
@@ -270,7 +269,6 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
     input: NoInput,
     output: PagesList,
     handle: async (ctx) => {
-      if (!ctx.user) return refuse("not_owner", "sign in as the owner");
       return { pages: d.pages.pages(ctx.ws).map((p) => ({ id: p.id, title: p.title, icon: p.icon, order: p.order, module: p.module })) };
     },
   });
@@ -293,11 +291,11 @@ export function mcpPagesPort(routes: AnyRoute[], pages: PagesPort, origin: () =>
   return {
     // The Board draws `apps` itself (its tools are the owner MCP's `apps`): the platform serves no MCP view for it.
     pages: (ws) => pages.pages(ws).filter((p) => p.id !== NATIVE_APPS_PAGE).map((p) => ({ id: p.id, module: p.module, title: p.title, view: p.view, tools: p.tools })),
-    async html(ws, id) {
+    async html(ws, user, id) {
       const frame = find("GET", "/api/pages/:id/frame");
       if (!frame || !isRaw(frame)) throw new Error("the page frame route is missing");
       const req = new Request(`${origin()}/api/pages/${encodeURIComponent(id)}/frame`);
-      const res = await frame.raw(req, { ws, via: "mcp", params: { id }, req });
+      const res = await frame.raw(req, { ws, user, via: "mcp", params: { id }, req });
       if (!res.ok) throw new Error(`the page view answered ${res.status}`);
       return res.text();
     },

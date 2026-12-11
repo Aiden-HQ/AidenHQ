@@ -1,6 +1,6 @@
 import { z, isoZ, SourceEvent, type Json } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import type { Gh } from "./api.ts";
+import type { Echo, Gh } from "./api.ts";
 import { MEMBERS } from "./client.ts";
 import { dig, list, str } from "./json.ts";
 import { signer } from "./signed.ts";
@@ -15,6 +15,7 @@ import { signer } from "./signed.ts";
 
 const Kind = z.enum(["agent", "owner", "outside"]);
 type Kind = z.infer<typeof Kind>;
+type Receipt = Awaited<ReturnType<Echo>>;
 const Pr = z.object({
   n: z.number(), head: z.string(), base: z.string(), base_ref: z.string(), head_ref: z.string(), draft: z.boolean(), fork: z.boolean(), title: z.string(), body: z.string(),
   author: z.string(), association: z.string(), labels: z.array(z.string()), created_at: z.string(), url: z.string(), author_kind: Kind.optional(),
@@ -22,6 +23,10 @@ const Pr = z.object({
   kind_sure: z.boolean().optional(),
   // Whether the full body (not the clip kept in `body`) carries an AidenHQ signature; absent: read before this was kept.
   signed: z.boolean().optional(),
+  // The full body's hash (an edit is judged again; absent: read before this was kept), and what the kernel's write receipts
+  // answered for it once settled (`own`: the fleet's own write).
+  sum: z.string().optional(),
+  receipt: z.enum(["own", "none"]).optional(),
 });
 type Pr = z.infer<typeof Pr>;
 const Run = z.object({ id: z.number(), name: z.string(), suite: z.number(), status: z.string(), conclusion: z.string().nullable(), started: z.string().nullable(), completed: z.string().nullable() });
@@ -101,13 +106,15 @@ type Pass = { state: RepoState; events: FeedEvent[]; first: boolean; loss?: stri
 // `queue`: where approval-carry is on, a key (null where it is off): the default branch's merge queue is read. A repo it is
 // off for forgets its groups, so turning it on announces what is queued then.
 // `template`: the workspace's agent signature (`agent_signature`), read as AidenHQ's besides the default and legacy's footer.
-export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefined, t: number, queue: string | null, appLogin: () => Promise<string | undefined> = async () => undefined, template: string | undefined = undefined): Promise<Pass> {
+// `echo`: whether text at a GitHub node is the echo of one of the fleet's own writes (the kernel's `writes.echo`).
+export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefined, t: number, queue: string | null, appLogin: () => Promise<string | undefined> = async () => undefined, template: string | undefined = undefined, echo: Echo = async () => "none"): Promise<Pass> {
   const first = saved === undefined;
   // A working copy: nothing is kept unless the whole pass succeeds.
   const rs: RepoState = saved ? structuredClone(saved) : emptyState(t);
   const out: FeedEvent[] = [];
-  // A template not read under before (or none kept yet) reads every open PR's full body again: the cached pages hold only clips.
-  const resign = rs.sigs === undefined || (template !== undefined && !rs.sigs.includes(template));
+  // A template not read under before (or none kept yet), or a PR kept without its body's hash, reads every open PR's full body
+  // again: the cached pages hold only clips.
+  const resign = rs.sigs === undefined || (template !== undefined && !rs.sigs.includes(template)) || Object.values(rs.prs).some((p) => p.sum === undefined);
   rs.sigs = [...new Set([...(rs.sigs ?? []), ...(template ? [template] : [])])];
   const signed = signer(rs.sigs, "anywhere");
   const emit = (ev: Omit<FeedEvent, "resource">) => {
@@ -187,18 +194,23 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     }
     return { items: items.reverse(), cut: true };
   }
-  /** Created at or after the repo's baseline second, inside the 2-day window, and never sent: a creation to announce (its key remembered). */
-  const fresh = (key: string, created: unknown) => {
+  /** Created at or after the repo's baseline second, inside the 2-day window, and never sent: a creation to announce. */
+  const due = (key: string, created: unknown) => {
     const at = Date.parse(str(created));
-    if (!(at >= rs.base - (rs.base % 1000) && t - at < KEEP_SENT_MS) || rs.sent[key]) return false;
+    return at >= rs.base - (rs.base % 1000) && t - at < KEEP_SENT_MS && !rs.sent[key];
+  };
+  /** A creation to announce, its key remembered. */
+  const fresh = (key: string, created: unknown) => {
+    if (!due(key, created)) return false;
     rs.sent[key] = t;
     return true;
   };
 
-  // Who an author is (owner, 2026-12-11: uncertain text never gets owner authority): agent only when the author is the install's
-  // own App (its bot login, which the sign-in's `/user` never names). Text anyone else wrote that carries an AidenHQ signature is
-  // outside: the fleet may have posted it through the owner's sign-in, or anyone may have typed it, and nothing here tells which.
-  // Else owner when GitHub says the author belongs to the repo (its association, the sign-in itself, or write access), else outside.
+  // Who an author is (owner, 2026-12-11: uncertain text never gets owner authority): agent when the author is the install's own
+  // App (its bot login, which the sign-in's `/user` never names), or when signed text is, by the kernel's write receipts, the
+  // fleet's own write at that very node with that very text. Any other signed text is outside: the fleet may have posted it
+  // through the owner's sign-in, or anyone may have typed it, and nothing tells which. Else owner when GitHub says the author
+  // belongs to the repo (its association, the sign-in itself, or write access), else outside.
   async function self(): Promise<string> {
     if (rs.self === undefined) {
       const r = await gh.read("/user");
@@ -239,20 +251,45 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const login = await (app ??= appLogin().then((l) => l, () => "unknown" as const));
     return login === "unknown" ? "unknown" : who.toLowerCase() === login?.toLowerCase();
   }
-  async function judge(who: string, association: string, isSigned: boolean): Promise<{ kind: Kind; sure: boolean }> {
+  // `pending`: a write with this text is still being sent, so its target is not known yet: outside for now, judged again later.
+  async function judge(who: string, association: string, isSigned: boolean, receipt: () => Promise<Receipt>): Promise<{ kind: Kind; sure: boolean; pending?: true }> {
     if ((await appBotOf(who)) === true) return { kind: "agent", sure: true };
-    if (isSigned) return { kind: "outside", sure: true };
+    if (isSigned) {
+      // The fleet's echo is written through the sign-in itself: a receipt never makes someone else's PR, issue or comment the agent's.
+      if (who.toLowerCase() !== (await self())) return { kind: "outside", sure: true };
+      const r = await receipt();
+      return r === "pending" ? { kind: "outside", sure: false, pending: true } : { kind: r === "own" ? "agent" : "outside", sure: true };
+    }
     const m = await membership(who, association);
     return { kind: m.member ? "owner" : "outside", sure: m.sure };
   }
-  const kindOf = async (who: string, association: string, body: unknown): Promise<Kind> => (await judge(who, association, signed(str(body)))).kind;
+  // A node id the kernel can't take (an old-format one) matches no write.
+  const receiptOf = async (item: unknown): Promise<Receipt> => {
+    const node = str(dig(item, "node_id"));
+    const body = str(dig(item, "body"));
+    return /^[\w:.-]{1,200}$/.test(node) && body.trim() ? echo(node, body) : "none";
+  };
+  // An open PR's full text, as this pass read it (a 304 replays only the clip); a receipt still pending reads the list again next pass.
+  const texts = new Map<number, unknown>();
+  let rereadOpen = false;
+  const prReceipt = (p: Pr) => async (): Promise<Receipt> => {
+    if (p.receipt) return p.receipt;
+    const item = texts.get(p.n);
+    const r = item === undefined ? "pending" : await receiptOf(item);
+    if (r === "pending") rereadOpen = true;
+    else p.receipt = r;
+    return r;
+  };
 
-  const prOf = (p: unknown): Pr => ({
+  const prOf = (p: unknown): Pr => {
+    texts.set(Number(dig(p, "number")), p);
+    return {
     n: Number(dig(p, "number")), head: str(dig(p, "head", "sha")), base: str(dig(p, "base", "sha")), base_ref: short(dig(p, "base", "ref")), head_ref: short(dig(p, "head", "ref")), draft: dig(p, "draft") === true,
-    fork: str(dig(p, "head", "repo", "full_name")).toLowerCase() !== repo, title: sane(str(dig(p, "title"))), body: sane(str(dig(p, "body")).slice(0, TEXT_MAX + 1)), signed: signed(str(dig(p, "body"))),
+    fork: str(dig(p, "head", "repo", "full_name")).toLowerCase() !== repo, title: sane(str(dig(p, "title"))), body: sane(str(dig(p, "body")).slice(0, TEXT_MAX + 1)), signed: signed(str(dig(p, "body"))), sum: digest([str(dig(p, "body"))], 16),
     author: str(dig(p, "user", "login")) || "ghost", association: str(dig(p, "author_association")), labels: list(dig(p, "labels")).map((l) => short(dig(l, "name"))).slice(0, 100),
     created_at: str(dig(p, "created_at")), url: str(dig(p, "html_url")),
-  });
+  };
+  };
   const record = (p: Pr): FeedData => ({ number: p.n, head: p.head, base: p.base, base_ref: p.base_ref, head_ref: p.head_ref, draft: p.draft, fork: p.fork, author_kind: p.author_kind ?? "outside" });
   const reviewOf = (n: number) => (v: unknown): Review => ({ id: Number(dig(v, "id")), n, state: str(dig(v, "state")), commit: str(dig(v, "commit_id")), at: str(dig(v, "submitted_at")), author: str(dig(v, "user", "login")) || "ghost", url: str(dig(v, "html_url")) });
   const statusOf = (s: unknown): Status => ({ id: Number(dig(s, "id")), context: short(dig(s, "context")), state: str(dig(s, "state")), at: str(dig(s, "created_at")) });
@@ -290,13 +327,14 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   for (const p of open) {
     const before = was[String(p.n)];
     // A bot is judged again each pass: the install's App may have been unknown when it was first read, or replaced since. So
-    // is a person whose judgement rests on a failed permission read (or was made before that was recorded), and a body whose
-    // signature came or went (or was read under a new template).
-    if (before?.author_kind && !bot(p.author) && before.kind_sure === true && !resign && before.signed === p.signed) {
+    // is a person whose judgement rests on a failed permission read (or was made before that was recorded), or on a write
+    // receipt still pending, and an edited body (or one read under a new template). A settled receipt holds while the text does.
+    if (before?.receipt && before.sum === p.sum) p.receipt = before.receipt;
+    if (before?.author_kind && !bot(p.author) && before.kind_sure === true && !resign && before.sum === p.sum) {
       p.author_kind = before.author_kind;
       p.kind_sure = true;
     } else {
-      const j = await judge(p.author, p.association, p.signed === true);
+      const j = await judge(p.author, p.association, p.signed === true, prReceipt(p));
       p.author_kind = j.kind;
       p.kind_sure = j.sure;
     }
@@ -329,6 +367,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     emitClosed(p, g?.body);
   }
   rs.prs = now_;
+  if (rereadOpen) for (const url of Object.keys(rs.pages)) if (url.startsWith(`/repos/${repo}/pulls?state=open&`)) delete rs.pages[url];
 
   // 2-5. Creations, read back to the last completed pass minus VISIBLE_MS (a baseline: page one only), never past the 2-day window.
   const lookback = (rs.okAt ?? rs.base) - VISIBLE_MS;
@@ -344,16 +383,34 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   };
   /** The next pass re-reads this list: an item it could not judge is not left behind a page's ETag. */
   const reread = (path: string) => {
-    for (const key of Object.keys(rs.pages)) if (key.startsWith(`${path}&`)) delete rs.pages[key];
+    for (const key of Object.keys(rs.pages)) if (key.startsWith(`${path}${path.includes("?") ? "&" : "?"}`)) delete rs.pages[key];
+  };
+  /** An item created at `at` that can't be judged yet: the next pass reads `path` back to it (never past the 2-day window). */
+  let held = false;
+  const hold = (at: string, path: string) => {
+    if (deferredAt === undefined || Date.parse(at) < deferredAt) {
+      deferredAt = Date.parse(at);
+      rs.deferred = at;
+    }
+    held = true;
+    reread(path);
   };
 
   // 2. Issues opened (the list holds PRs too; they come from the snapshot above). The state is GitHub's now: one closed before it was listed is not new work.
-  for (const i of await creations("issues", `/repos/${repo}/issues?state=all&sort=created&direction=desc`)) {
-    if (dig(i, "pull_request") || !fresh(`issue:${str(dig(i, "id"))}`, dig(i, "created_at"))) continue;
+  const issuesPath = `/repos/${repo}/issues?state=all&sort=created&direction=desc`;
+  for (const i of await creations("issues", issuesPath)) {
+    const key = `issue:${str(dig(i, "id"))}`;
+    if (dig(i, "pull_request") || !due(key, dig(i, "created_at"))) continue;
     const author = str(dig(i, "user", "login")) || "ghost";
     const labels = list(dig(i, "labels")).map((l) => short(dig(l, "name"))).slice(0, 10);
     const association = str(dig(i, "author_association"));
-    const author_kind = await kindOf(author, association, dig(i, "body"));
+    const j = await judge(author, association, signed(str(dig(i, "body"))), () => receiptOf(i));
+    if (j.pending) {
+      hold(str(dig(i, "created_at")), issuesPath);
+      continue;
+    }
+    rs.sent[key] = t;
+    const author_kind = j.kind;
     const member = await isMember(author, association);
     emit({
       id: `${repo}#${str(dig(i, "number"))}:opened`, kind: "issues.opened", author, bot: bot(author), url: str(dig(i, "html_url")), ...clip(`${str(dig(i, "title"))}\n\n${str(dig(i, "body"))}`),
@@ -362,7 +419,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   }
 
   // 3. Issue events (newest first by nature).
-  for (const e of await creations("issue events", `/repos/${repo}/issues/events`)) {
+  const eventsPath = `/repos/${repo}/issues/events`;
+  for (const e of await creations("issue events", eventsPath)) {
     const id = str(dig(e, "id"));
     if (!fresh(`ev:${id}`, dig(e, "created_at"))) continue;
     const pr = Boolean(dig(e, "issue", "pull_request"));
@@ -387,10 +445,17 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
       const same = !!bodyAt && Math.abs(Date.parse(bodyAt) - Date.parse(at)) <= CLOSE_SLACK;
       const known = rs.prs[String(n)];
       if (!rs.sent[seenKey] && !closeSeen(n, at) && (g || known)) {
-        rs.sent[seenKey] = t;
         const p = g ? prOf(body) : known;
+        const j = p && !p.author_kind ? await judge(p.author, p.association, p.signed === true, prReceipt(p)) : undefined;
+        // A PR opened and closed unseen whose write is still being sent: the close waits for a pass that can tell.
+        if (j?.pending) {
+          delete rs.sent[`ev:${id}`];
+          hold(str(dig(e, "created_at")), eventsPath);
+          continue;
+        }
+        rs.sent[seenKey] = t;
         if (p) {
-          p.author_kind = p.author_kind ?? (await judge(p.author, p.association, p.signed === true)).kind;
+          if (j) p.author_kind = j.kind;
           if (g && fresh(`pr:${n}`, dig(body, "created_at"))) emit(opened(p));
           const merged = same ? dig(body, "merged_at") : null;
           const sha = same ? dig(body, "merge_commit_sha") : null;
@@ -409,26 +474,27 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     { what: "comments", path: `/repos/${repo}/issues/comments?sort=created&direction=desc`, id: "comment", kind: "issue_comment.created", data: (c: unknown) => ({ number: numberIn(dig(c, "issue_url")), pr: str(dig(c, "html_url")).includes("/pull/") }), tail: (c: unknown) => ({ created_at: str(dig(c, "created_at")) }) },
     { what: "review comments", path: `/repos/${repo}/pulls/comments?sort=created&direction=desc`, id: "review_comment", kind: "pull_request_review_comment.created", data: (c: unknown) => ({ number: numberIn(dig(c, "pull_request_url")), in_reply_to: typeof dig(c, "in_reply_to_id") === "number" ? Number(dig(c, "in_reply_to_id")) : null }), tail: () => ({}) },
   ];
-  let held = false;
   for (const k of commentKinds)
     for (const c of await creations(k.what, k.path)) {
       const author = str(dig(c, "user", "login")) || "ghost";
       const appBot = await appBotOf(author);
-      // GitHub won't say which login the App is: a bot's comment is read again next pass, never sent misjudged.
+      // GitHub won't say which login the App is, or the write it echoes is still being sent: the comment is read again next
+      // pass, never sent misjudged.
       if (appBot === "unknown") {
-        const at = str(dig(c, "created_at"));
-        if (deferredAt === undefined || Date.parse(at) < deferredAt) {
-          deferredAt = Date.parse(at);
-          rs.deferred = at;
-        }
-        held = true;
-        reread(k.path);
+        hold(str(dig(c, "created_at")), k.path);
         continue;
       }
-      if (!fresh(`${k.id}:${str(dig(c, "id"))}`, dig(c, "created_at"))) continue;
+      const key = `${k.id}:${str(dig(c, "id"))}`;
+      if (!due(key, dig(c, "created_at"))) continue;
+      const j = await judge(author, str(dig(c, "author_association")), signed(str(dig(c, "body"))), () => receiptOf(c));
+      if (j.pending) {
+        hold(str(dig(c, "created_at")), k.path);
+        continue;
+      }
+      rs.sent[key] = t;
       emit({
-        id: `${k.id}:${str(dig(c, "id"))}`, kind: k.kind, author, bot: bot(author), url: str(dig(c, "html_url")), ...clip(str(dig(c, "body"))),
-        data: { ...k.data(c), author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")), ...(appBot ? { app_bot: true } : {}), ...k.tail(c) },
+        id: key, kind: k.kind, author, bot: bot(author), url: str(dig(c, "html_url")), ...clip(str(dig(c, "body"))),
+        data: { ...k.data(c), author_kind: j.kind, ...(appBot ? { app_bot: true } : {}), ...k.tail(c) },
       });
     }
   if (!held) rs.deferred = undefined;

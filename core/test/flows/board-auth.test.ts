@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { authRoutes, buildIdOf, DEVICE_HEADER, isRaw, type Route } from "../../src/board/index.ts";
+import { z } from "zod";
+import { authRoutes, buildIdOf, DEVICE_HEADER, isRaw, NoInput, route, type Route } from "../../src/board/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { runReset } from "../../src/lifecycle/index.ts";
 import { newMasterKey, openVault, readMasterKey } from "../../src/modhost/index.ts";
@@ -185,6 +186,52 @@ test("device decides only while it stands", async () => {
   expect((await decide()).status).toBe(404);
   await revokePhone(b, paired.device);
   expect((await decide()).status).toBe(401);
+});
+
+// Each credential opens only its own routes and hands the route its own user (and device); a revoked one opens none.
+test("a cookie session, a paired device and an MCP bearer each reach only their own routes, as their own user", async () => {
+  const Echo = z.object({ user: z.string().nullable(), device: z.string().nullable() });
+  const probe = (auth: "session" | "bearer" | "device" | "none") =>
+    route({ method: "POST", path: `/api/probe/${auth}`, auth, input: NoInput, output: Echo, handle: async (c) => ({ user: c.user ?? null, device: c.device ?? null }) });
+  const b = await setup({ routes: [probe("session"), probe("bearer"), probe("device"), probe("none")] });
+  const cookie = await b.signIn();
+  const paired = await phone(b, b.user);
+  const token = randomBytes(24).toString("base64url");
+  await b.w.db.owner.tx(async (tx) => {
+    await tx.query(`insert into auth.oauth_client ("clientId", "redirectUris") values ('c1', '[]')`);
+    await tx.query(`insert into auth.oauth_consent ("clientId", "userId", scopes, "createdAt", "updatedAt") values ('c1', $1, '[]', now(), now())`, [b.user]);
+    await tx.query(`insert into auth.oauth_access_token (token, "clientId", "userId", resources, "expiresAt", "createdAt", scopes) values ($1, 'c1', $2, $3, now() + interval '1 hour', now(), '[]')`, [createHash("sha256").update(token).digest("base64url"), b.user, JSON.stringify([`${b.base}/api/probe/bearer`])]);
+  });
+  const creds: Record<string, Record<string, string>> = { cookie: { cookie, origin: b.base }, device: { [DEVICE_HEADER]: paired.deviceKey }, bearer: { authorization: `Bearer ${token}` }, nothing: {} };
+  const matrix = async () => {
+    const out: Record<string, Record<string, unknown>> = {};
+    for (const [name, headers] of Object.entries(creds)) {
+      out[name] = {};
+      for (const auth of ["session", "bearer", "device", "none"]) {
+        const r = await b.at(`/api/probe/${auth}`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: "{}" });
+        out[name][auth] = r.status === 200 ? await r.json() : r.status;
+      }
+    }
+    return out;
+  };
+  const me = { user: b.user, device: null };
+  const none = { user: null, device: null };
+  expect(await matrix()).toEqual({
+    cookie: { session: me, bearer: 401, device: 401, none },
+    device: { session: 401, bearer: 401, device: { user: b.user, device: paired.device }, none },
+    bearer: { session: 401, bearer: me, device: 401, none },
+    nothing: { session: 401, bearer: 401, device: 401, none },
+  });
+  // An expired bearer opens nothing; the owner's revocation ends the session and the device at once.
+  await b.w.db.owner.pool.query(`update auth.oauth_access_token set "expiresAt" = now() - interval '1 second'`);
+  expect((await matrix()).bearer).toEqual({ session: 401, bearer: 401, device: 401, none });
+  await b.w.db.owner.tx((tx) => b.w.core.identity.revokeAll(tx, b.w.ws, UserId.parse(b.user)));
+  expect(await matrix()).toEqual({
+    cookie: { session: 401, bearer: 401, device: 401, none },
+    device: { session: 401, bearer: 401, device: 401, none },
+    bearer: { session: 401, bearer: 401, device: 401, none },
+    nothing: { session: 401, bearer: 401, device: 401, none },
+  });
 });
 
 test("an OAuth bearer reaches /mcp only for its resource", async () => {

@@ -241,7 +241,7 @@ export function readHeldApps(dataDir: string | undefined, now = Date.now()): Hel
 /** Binds the `apps.*` host functions; answers the auto-deploying apps' branches, which the kernel serves as `codehost.deploy_branches`. */
 export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(): Promise<{ repo: string; branch: string }[]> } {
   bindLegacyGate(host, d);
-  const declared = (m: LoadedModule) => m.manifest.apps_host === true;
+  const declared = (m: LoadedModule) => m.manifest.powers?.includes("apps_host") === true;
   // The app's live declaration, refused for a caller that is neither its owner nor one of the apps platform's own agents.
   // The caller is the attempt's agent, or the agent a call outside an attempt was filed as (a module write, an app's call,
   // a read as an agent's grants); a call with neither acts for no one and is refused.

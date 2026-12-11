@@ -6,17 +6,18 @@ import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
 import { appOf, LACKED, lacks, planNeed, type AppMints } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
-import { TOKEN_SLOT, type Credentials } from "./host-api.ts";
+import { TOKEN_SLOT } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { SignInUnavailable } from "./oauth.ts";
+import { appToken, credentialFor, type Credentials } from "./outbound.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
-import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from "./plan-check.ts";
+import { pointerGet, pushRequest, REF, Rendered, targetOf, type PlanRequest } from "./plan-check.ts";
 import { TOOL_MS, type ResolvedConnection } from "./connection.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
-import { capped, mcpText } from "./tools.ts";
+import { capBytes, mcpText, servedBy } from "./tools.ts";
 import { OWNER_CALL, type Workers } from "./workers.ts";
 
 // The one signed write executor: [R:core.one-executor].
@@ -163,16 +164,12 @@ function classifyMcp(c: Connection, r: McpOutcome): Outcome {
 // connection's token goes (`/bot<token>/sendMessage`): the executor fills it at send time, so it is stored nowhere.
 const MAX_HTTP_REPLY = 8 * 1024 * 1024;
 const PLAN_MS = 10 * 60_000;
-const REF = /^(\d+)#(\/.*)?$/;
 const PushRow = z.object({ endpoint: z.string(), p256dh: z.string(), auth: z.string() });
 const Vapid = z.object({ subject: z.string().min(1), publicKey: z.string().min(1), privateKey: z.string().min(1) });
 const lower = (h: Record<string, string> | undefined) => Object.fromEntries(Object.entries(h ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
 
 export function createExecutor(d: Deps): Executor {
-  const owner = (connection: string): { m: LoadedModule; c: Connection; r: ResolvedConnection } | undefined => {
-    const r = d.registry.connection(connection);
-    return r && { m: r.module, c: r.decl, r };
-  };
+  const owner = (connection: string) => servedBy(d.registry, connection);
   const timeoutOf = (connection: string) => d.registry.connection(connection)?.timeoutMs ?? TOOL_MS;
 
   const load = async (id: string): Promise<Row | undefined> => {
@@ -268,7 +265,7 @@ export function createExecutor(d: Deps): Executor {
   // A worker's recorded answer as the write's outcome: its refusal failed, anything else delivered.
   function workerOutcome(result: unknown, r: Pick<Row, "connection" | "tool">, c: Connection): Outcome {
     const refused = refusedAnswer(c, result);
-    return refused === undefined ? { outcome: "delivered", result: capped(result, r) } : failed(refused);
+    return refused === undefined ? { outcome: "delivered", result: capBytes(result, r) } : failed(refused);
   }
 
   // A push for a stored subscription: only its own endpoint and keys, from the kernel's rows, and VAPID alone, never the
@@ -365,15 +362,10 @@ export function createExecutor(d: Deps): Executor {
     // An App-only connection's write is always filed as its App.
     if (c.app?.only && filedAs === undefined) return failed(`${r.connection} is its App's alone, and this write was not filed as it, so nothing was sent`);
     if (filedAs !== undefined) {
-      const mint = app ? d.mints?.[app.identity] : undefined;
-      if (!app || !mint || !c.app) return failed(`${r.connection}'s App can't send this write, so nothing was sent`);
-      let minted: { token: string; app: string } | undefined;
-      try {
-        minted = await mint.token(app.target, app.permissions);
-      } catch (err) {
-        return failed(`${r.connection}'s App can't be used, so nothing was sent: ${errText(err)}`);
-      }
-      if (!minted) return failed(`${r.connection}'s App no longer covers ${app.target} with what this write needs, so nothing was sent: ask for it again`);
+      if (!app || !d.mints?.[app.identity] || !c.app) return failed(`${r.connection}'s App can't send this write, so nothing was sent`);
+      const minted = await appToken(d.mints, app);
+      if ("broken" in minted) return failed(`${r.connection}'s App can't be used, so nothing was sent: ${minted.broken}`);
+      if ("none" in minted) return failed(`${r.connection}'s App no longer covers ${app.target} with what this write needs, so nothing was sent: ask for it again`);
       if (minted.app !== filedAs) return failed(`${r.connection}'s App was replaced since this write was filed, so nothing was sent: ask for it again`);
       headers = { authorization: `Bearer ${minted.token}` };
     } else if (auth.kind !== "none") {
@@ -395,18 +387,20 @@ export function createExecutor(d: Deps): Executor {
         }
       }
       // An outage reads as the vendor's sentence; only a missing sign-in sends the owner to reconnect.
-      let outage: SignInUnavailable | undefined;
-      const note = (err: unknown) => {
-        if (err instanceof SignInUnavailable) outage = err;
-        return undefined;
-      };
-      const have = auth.kind === "path_token"
-        ? (await d.creds.get(r.connection, r.account ?? undefined).catch(note))?.value
-        : await d.credentials.headers({ connection: r.connection, account: r.account ?? "default" }).catch(note);
-      if (outage) return failed(outage.message);
-      if (!have) return failed(`${r.connection} has no credential for account ${r.account ?? "default"}: connect it in Settings → Connections`);
-      if (typeof have === "string") token = have;
-      else headers = have;
+      const missing = `${r.connection} has no credential for account ${r.account ?? "default"}: connect it in Settings → Connections`;
+      if (auth.kind === "path_token") {
+        try {
+          token = (await d.creds.get(r.connection, r.account ?? undefined))?.value;
+        } catch (err) {
+          if (err instanceof SignInUnavailable) return failed(err.message);
+        }
+        if (!token) return failed(missing);
+      } else {
+        const cred = await credentialFor(d.credentials, { connection: r.connection, account: r.account ?? "default" });
+        if ("outage" in cred) return failed(cred.outage);
+        if ("missing" in cred) return failed(missing);
+        headers = cred.headers;
+      }
     }
     // A vendor's answer or error text may echo the path it was called at, or the credential headers it was sent.
     const secrets = secretsOf(headers, [token]);
@@ -544,7 +538,7 @@ export function createExecutor(d: Deps): Executor {
     // A plan's `report` joins the vendor's answer (an empty one, as Gmail's batchModify gives, is just the report).
     const report = rendered.data.report;
     const said = report ? { ...(isMap(answer) ? answer : answer === null || answer === "" ? {} : { answer }), ...report } : answer;
-    const result = redactValue(capped(said, r), secrets);
+    const result = redactValue(capBytes(said, r), secrets);
     return { outcome: "delivered", result: unsaved.length ? { ...(isMap(result) ? result : { answer: result }), unsaved } : result };
   }
 
@@ -563,7 +557,7 @@ export function createExecutor(d: Deps): Executor {
     const a = "ok" in out ? StatusAnswer.safeParse(out.value) : undefined;
     if (!a?.success) return "unknown";
     if (a.data.state !== "delivered") return a.data.state;
-    const result = capped(a.data.result ?? null, r);
+    const result = capBytes(a.data.result ?? null, r);
     // A proven write is told to its module like a confirmed one, whichever path proved it.
     await delivered(r, m, result);
     return { state: "delivered", result };
@@ -591,7 +585,7 @@ export function createExecutor(d: Deps): Executor {
         case "mcp":
         {
           const out = classifyMcp(o.c, await d.mcp.request(r.connection, r.account ?? "default", "tools/call", { name: r.tool, arguments: r.args }, { write: true }));
-          return out.outcome === "delivered" ? { outcome: "delivered", result: capped(out.result, r) } : out;
+          return out.outcome === "delivered" ? { outcome: "delivered", result: capBytes(out.result, r) } : out;
         }
         case "worker":
           return worker(r, o.m, o.c);
@@ -628,7 +622,7 @@ export function createExecutor(d: Deps): Executor {
       const done = await receipt(w.effectKey);
       if (done) {
         const refused = refusedAnswer(owner(w.connection)?.c, done.result);
-        return refused === undefined ? { state: "delivered" as const, result: capped(done.result, { connection: w.connection, tool: "result" }) } : { state: "failed" as const, error: refused };
+        return refused === undefined ? { state: "delivered" as const, result: capBytes(done.result, { connection: w.connection, tool: "result" }) } : { state: "failed" as const, error: refused };
       }
       const o = owner(w.connection);
       if (o?.c.transport.kind === "adapter" && d.adapter?.status) return d.adapter.status(w);

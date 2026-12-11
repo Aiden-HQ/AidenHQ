@@ -19,7 +19,7 @@ afterEach(async () => {
 
 // E1: the native Apps page is the apps platform's alone.
 test("no other module serves the native `apps` page id, whatever the module order", () => {
-  const mod = (name: string) => ({ name, manifest: { ...(name === "apps-platform" ? { apps_host: true } : {}), pages: { apps: { title: name, icon: "grid", order: 1, connection: name, tools: ["app_list"] } } } });
+  const mod = (name: string) => ({ name, manifest: { ...(name === "apps-platform" ? { powers: ["apps_host"] } : {}), pages: { apps: { title: name, icon: "grid", order: 1, connection: name, tools: ["app_list"] } } } });
   const pick = (names: string[]) => declaredPages(names.map(mod) as unknown as Parameters<typeof declaredPages>[0]).map((p) => p.module);
   // "aaa" sorts before "apps-platform": it used to win.
   expect(pick(["aaa-rogue", "apps-platform"])).toEqual(["apps-platform"]);
@@ -107,7 +107,7 @@ test("the owner MCP's page port lists the registry's pages, reads the frame and 
   const b = await setup();
   const mcp = mcpPagesPort(b.routes, b.port, () => b.base);
   expect(mcp.pages(b.x.ws)).toEqual([{ id: "kit", module: "kit", title: "Kit", view: "ui://kit/page", tools: ["kit_status"] }]);
-  expect(await mcp.html(b.x.ws, "kit")).toContain("<title>kit</title>");
+  expect(await mcp.html(b.x.ws, b.userId, "kit")).toContain("<title>kit</title>");
   const ok = await mcp.call(b.x.ws, b.userId, "kit", "kit_status", {});
   expect(ok).toMatchObject({ structuredContent: { tool: "kit_status", repos: ["a/b"] } });
   // A tool the page never declared is the route's own refusal.

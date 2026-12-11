@@ -192,23 +192,25 @@ describe("manifest", () => {
   });
 
   test("tier powers are one list", () => {
-    const productOnly: [string, Record<string, unknown>][] = [
-      ["tools.review", { connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "none" } }, sends: { wipe: { none: "no outward words here" } } }) } }],
-      ["returns: trusted", { connections: { demo: conn({ returns: "trusted" }) } }],
-      ["tools.gated", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: "none" }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { recheck: true, none: "no outward words here" } } }) } }],
-      ["tools.owner_actions", { connections: { demo: conn({ tools: { read: [], write: ["post"], destructive: [], owner_actions: { post: ["pinned"] } } }) } }],
-      ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
-      ["attests: true", { connections: { demo: conn({ attests: true }) } }],
-      ["provides", { provides: ["fleet_ops"] }],
-      ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
-      ["local_repos: true", { local_repos: true }],
-      ["owner_words: true", { owner_words: true }],
-      ["checks.scan.images: true", { checks: { scan: { recipe: "recipe", argv: ["bun", "/aidenhq-judge/scan.ts"], timeout_min: 30, title: "the scan", images: true } } }],
-      ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
-      ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
-    ];
-    expect(PRODUCT_ONLY.length).toBeGreaterThan(0);
-    for (const [key, over] of productOnly) {
+    // One manifest fragment per key of the list: a new key needs its own row here.
+    const productOnly: Record<(typeof PRODUCT_ONLY)[number], [string, Record<string, unknown>]> = {
+      "connections.<name>.tools.review: none | owner": ["tools.review", { connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "none" } }, sends: { wipe: { none: "no outward words here" } } }) } }],
+      "connections.<name>.tools.gated": ["tools.gated", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: "none" }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { recheck: true, none: "no outward words here" } } }) } }],
+      "connections.<name>.tools.owner_actions": ["tools.owner_actions", { connections: { demo: conn({ tools: { read: [], write: ["post"], destructive: [], owner_actions: { post: ["pinned"] } } }) } }],
+      "connections.<name>.returns: trusted": ["returns: trusted", { connections: { demo: conn({ returns: "trusted" }) } }],
+      "connections.<name>.channel": ["channel", { connections: { demo: conn({ channel: { send: "post" } }) } }],
+      "connections.<name>.attests: true": ["attests: true", { connections: { demo: conn({ attests: true }) } }],
+      "connections.<name>.app": ["connections.demo.app", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: "none" }, app: { target: "/repos/([^/]+/[^/]+)/.*", routes: [{ path: "/repos/[^/]+/[^/]+/issues", permission: "issues" }] } }) } }],
+      provides: ["provides", { provides: ["fleet_ops"] }],
+      publish_scope: ["publish_scope", { publish_scope: { holder_tool: "demo.list" } }],
+      powers: ["powers: local_repos", { powers: ["local_repos", "owner_words"] }],
+      adapter_env: ["adapter_env", { adapter_env: { X: "${settings.x}" }, settings: { x: { title: "X", type: "string" } } }],
+      legacy_import: ["legacy_import", { legacy_import: { files: ["a.json"] } }],
+      "checks.<name>.images: true": ["checks.scan.images: true", { checks: { scan: { recipe: "recipe", argv: ["bun", "/aidenhq-judge/scan.ts"], timeout_min: 30, title: "the scan", images: true } } }],
+      "prompts that reach other modules' agents": ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
+      "default_grants that reach other modules' agents": ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
+    };
+    for (const [key, over] of Object.values(productOnly)) {
       const raw = base(over);
       expect(errorsOf(raw, "official")).toEqual([]);
       for (const tier of ["local", "third-party"] as const) {
@@ -250,6 +252,62 @@ describe("manifest", () => {
     for (const key of ["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]) expect(errorsOf(base({ agents: { [key]: { name: "Agent" } } })).join("\n")).toContain("page names");
     expect(errorsOf(base({ agents: { "mailer": { name: "Agent" } } }))).toEqual([]);
   });
+});
+
+describe("dotted tool references", () => {
+  // `<connection>.<tool>` names a tool of another connection of this module; each declaration keeps its own access rule.
+  const refs = (demo: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    base({
+      connections: {
+        demo: conn(demo),
+        bot: conn({ tools: { read: ["peek"], write: ["react"], destructive: ["wipe"] }, sends: { react: { none: "an emoji reaction, no text" }, wipe: { signs: "text" } } }),
+      },
+      ...extra,
+    });
+  const summon = (s: Record<string, unknown>) => refs({}, { sources: { demo: { connection: "demo", summon: s } } });
+  const rows: [string, Record<string, unknown>, string | null][] = [
+    ["by_entry bot.react", refs({ channel: { send: "post", by_entry: { e: "bot.react" } } }), null],
+    ["by_entry bare", refs({ channel: { send: "post", by_entry: { e: "react" } } }), "connections.demo.channel.by_entry.e: react names no connection: write <connection>.<tool>"],
+    ["by_entry leading dot", refs({ channel: { send: "post", by_entry: { e: ".react" } } }), "connections.demo.channel.by_entry.e: .react names no connection: write <connection>.<tool>"],
+    ["by_entry a read", refs({ channel: { send: "post", by_entry: { e: "bot.peek" } } }), "connections.demo.channel.by_entry.e: bot.peek is not a write tool of a connection of this module"],
+    ["by_entry no connection", refs({ channel: { send: "post", by_entry: { e: "ghost.react" } } }), "connections.demo.channel.by_entry.e: ghost.react is not a write tool of a connection of this module"],
+    ["pair_link bare read", refs({ attests: true, pair_link: "list" }), null],
+    ["pair_link bare write", refs({ attests: true, pair_link: "post" }), "connections.demo.pair_link: pair_link post must be a read tool of an attesting connection"],
+    ["pair_link bot.peek", refs({ attests: true, pair_link: "bot.peek" }), null],
+    ["pair_stalled a write", refs({ attests: true, pair_stalled: "bot.react" }), "connections.demo.pair_stalled: pair_stalled bot.react must be a read tool of one of this module's connections"],
+    ["pair_link no connection", refs({ attests: true, pair_link: "ghost.peek" }), "connections.demo.pair_link: pair_link ghost.peek must be a read tool of one of this module's connections"],
+    ["react bare, unchecked", summon({ react: "nope" }), null],
+    ["react bot.react", summon({ react: "bot.react" }), null],
+    ["react a read", summon({ react: "bot.peek" }), "sources.demo.summon.react: bot.peek is not a write tool of a connection of this module"],
+    ["react by entry", summon({ by_entry: { e: "ghost.react" } }), "sources.demo.summon.react: ghost.react is not a write tool of a connection of this module"],
+    ["reply bare, own connection", summon({ reply: "post" }), null],
+    ["reply a signed destructive", summon({ reply: "bot.wipe" }), null],
+    ["reply unsigned", summon({ reply: "bot.react" }), "sources.demo.summon.reply: bot.react must declare sends.react.signs: text"],
+    ["reply a read", summon({ reply_first: "bot.peek" }), "sources.demo.summon.reply: bot.peek is not a write tool of a connection of this module"],
+    ["reply bare, missing", summon({ reply_by_entry: { e: "nope" } }), "sources.demo.summon.reply: nope is not a write tool of a connection of this module"],
+  ];
+  for (const [label, raw, want] of rows) test(label, () => expect(errorsOf(raw)).toEqual(want === null ? [] : [want]));
+});
+
+describe("a routine's event", () => {
+  // One kind or resource may be written bare; "*" stays every resource; `history` is true or false; the rest is the selector.
+  const rows: [Record<string, unknown>, Record<string, unknown> | string][] = [
+    [{ connection: "c" }, { connection: "c", resource: "*" }],
+    [{ connection: "c", kind: "a.done" }, { connection: "c", resource: "*", kind: ["a.done"] }],
+    [{ connection: "c", resource: "velocity" }, { connection: "c", resource: ["velocity"] }],
+    [{ connection: "c", resource: "*", kind: ["x", "y"], history: true }, { connection: "c", resource: "*", kind: ["x", "y"], history: true }],
+    [{ connection: "c", data: { state: "open" }, bot: false }, { connection: "c", resource: "*", data: { state: "open" }, bot: false }],
+    [{ connection: "c", history: "yes" }, "history"],
+    [{ connection: "c", kinds: ["x"] }, "kinds: unknown key"],
+    [{ kind: "x" }, "connection"],
+  ];
+  for (const [event, want] of rows) {
+    test(JSON.stringify(event), () => {
+      const r = parseManifest(base({ routines: { r: { title: "R", agent: "a", description: "Runs on an event.", event } } }), "official");
+      if (typeof want === "string") expect(r.ok ? "" : r.errors.join("\n")).toContain(want);
+      else expect<unknown>(r.ok ? r.manifest.routines?.r?.event : r.errors).toEqual(want);
+    });
+  }
 });
 
 describe("oauth scope groups", () => {
@@ -317,10 +375,5 @@ describe("the public module contract", () => {
     expect(errorsOf(base({ journeys: { pr: { label: "PR", start: "pr.opened", end: "pr.closed", stages: [] } } })).join()).toContain("stages");
     for (const k of ["teammate", "summon", "codehost", "isolation"]) expect(errorsOf(base({ [k]: {} })).length).toBeGreaterThan(0);
     expect(errorsOf(base({ agents: { helper: { name: "Helper", teammate: { job: "Helps", controls: ["x"] } } } })).join()).toContain("controls");
-  });
-  test("cutover-only and adapter keys are official only", () => {
-    for (const extra of [{ legacy_import: { files: ["a.json"] } }, { adapter_env: { X: "${settings.x}" }, settings: { x: { title: "X", type: "string" } } }]) {
-      expect(errorsOf(base(extra), "local").join()).toContain("product-only");
-    }
   });
 });

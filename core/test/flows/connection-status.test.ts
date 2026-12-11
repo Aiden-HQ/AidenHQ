@@ -285,7 +285,6 @@ test("choosing an organisation writes its apps' client values, records the choic
   expect(c.shared).toEqual([{ set: [], unset: [{ module: "glean", secret: "glean_client_id" }, { module: "jira", secret: "jira_client_id" }] }]);
   expect((await listed_(c)).organisation.chosen).toBeNull();
   expect((await choose("nobody")).body).toMatchObject({ code: "not_found" });
-  expect((await c.call("POST", "/api/connections/organisation", { input: { id: "acme" }, user: null })).status).toBe(403);
 });
 
 test("status change reaches every surface", async () => {
@@ -435,19 +434,10 @@ test("a stored secret is never returned", async () => {
     JSON.stringify(await c.call("GET", "/api/connections/banner")),
     JSON.stringify(await c.call("GET", "/api/connections/setup/:module", { params: { module: "glean" } })),
     JSON.stringify(await c.call("GET", "/v1/signin/routes", { user: null })),
-    JSON.stringify(await c.call("POST", "/api/secrets", { input: { module: "glean", secret: "api_token", value: SECRET }, user: null })),
   ];
   for (const b of bodies) expect(b).not.toContain(SECRET);
-  expect((await c.call("POST", "/api/secrets", { input: { module: "glean", secret: "api_token", value: SECRET }, user: null })).status).toBe(403);
-  // A member's session is not the owner's.
-  const member = (await w2(c)).member;
-  expect((await c.call("POST", "/api/secrets", { input: { module: "glean", secret: "api_token", value: SECRET }, user: member })).status).toBe(403);
   expect(c.saved).toHaveLength(1);
 });
-const w2 = async (c: Awaited<ReturnType<typeof setup>>) => {
-  const rows = await c.w.q("insert into core.users (workspace_id, email, name, role) values ($1, 'm@x.test', 'Member', 'member') returning id", [c.w.ws]);
-  return { member: rows[0].id as UserId };
-};
 
 describe("connectionView", () => {
   const at = new Date("2026-01-01T00:00:00Z");
@@ -570,7 +560,6 @@ test("connect, ingest and setup are the owner's", async () => {
   expect(started.body).toHaveProperty("url");
   expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "https://evil.test/" } })).status).toBe(422);
   expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "nope" }, input: {} })).status).toBe(404);
-  expect((await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: {}, user: null })).status).toBe(403);
 
   const events = async () => (await c.w.q("select body from events.log where kind = 'connection.status' order by position")).length;
   const before = await events();
@@ -586,7 +575,6 @@ test("connect, ingest and setup are the owner's", async () => {
   expect(list.model.providers.map((p) => p.id)).toEqual(["openrouter", "chatgpt", "claude"]);
   expect(list.model.providers[1]?.terms).toMatch(/own plan/);
   expect(list.tiles.some((t) => t.name === "chatgpt")).toBe(false);
-  expect((await c.call("POST", "/api/connections/:id/ingest", { params: { id: "glean" }, input: { on: false }, user: null })).status).toBe(403);
 
   const flows = await c.call("GET", "/api/connections/setup/:module", { params: { module: "glean" } });
   expect(flows.body).toMatchObject({ module: "glean", flows: [{ id: "app" }] });
@@ -773,7 +761,6 @@ describe("model provider sign-in", () => {
 
     // A provider that signs in another way takes no key, and only the owner may paste one.
     expect((await put("sk-good", "chatgpt")).body).toMatchObject({ code: "no_key" });
-    expect((await c.call("POST", "/api/models/providers/:id/key", { params: { id: "openrouter" }, input: { key: "sk-good" }, user: null })).status).toBe(403);
   });
 
   test("switching provider: a disconnected one is refused, a connected one takes the next model call", async () => {
@@ -822,7 +809,6 @@ test("a suggestion line is dismissed for good, and a module's setup is skipped a
   const tile = async (name: string) => (await listed_(c)).tiles.find((t) => t.name === name);
   await c.w.core.store.tx((tx) => reportStatus(tx, c.w.ws, "glean", { status: "connected", lines: [{ label: "Rate limit", value: "ok", state: "ok" }, { label: "Review as an App", value: "Not set up", state: "warn", hint: "post as its own App", key: "app-review" }] }));
   expect((await tile("glean"))?.lines?.map((l) => l.label)).toEqual(["Rate limit", "Review as an App"]);
-  expect((await c.call("POST", "/api/connections/:id/dismiss", { params: { id: "glean" }, input: { key: "app-review" }, user: null })).status).toBe(403);
   expect((await c.call("POST", "/api/connections/:id/dismiss", { params: { id: "nope" }, input: { key: "app-review" } })).status).toBe(404);
   expect((await c.call("POST", "/api/connections/:id/dismiss", { params: { id: "glean" }, input: { key: "app-review" } })).status).toBe(200);
   // The row stays for the next report, which raises the same line again: it stays dismissed.
@@ -836,7 +822,6 @@ test("a suggestion line is dismissed for good, and a module's setup is skipped a
   expect(await notices()).toBe(0);
 
   expect((await tile("glean"))?.setup).toEqual({ flow: "app", done: false, skipped: false });
-  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "glean" }, input: {}, user: null })).status).toBe(403);
   expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "zzz" }, input: {} })).status).toBe(404);
   expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "glean" }, input: {} })).status).toBe(200);
   expect((await tile("glean"))?.setup).toEqual({ flow: "app", done: false, skipped: true });

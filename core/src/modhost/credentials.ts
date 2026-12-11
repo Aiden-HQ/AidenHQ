@@ -4,7 +4,7 @@ import { z } from "zod";
 import { append } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import type { Credentials } from "./host-api.ts";
+import type { Credentials } from "./outbound.ts";
 import type { Vault } from "./moddb.ts";
 import { entryField, entryKeys, readModuleSecret } from "./module-secrets.ts";
 import type { NetPolicy } from "./netpolicy.ts";

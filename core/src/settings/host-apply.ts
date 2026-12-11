@@ -1,3 +1,4 @@
+import { Service } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import { Actor, Authority, HostConfig, HostResult, WorkspaceId } from "../kinds/index.ts";
@@ -111,7 +112,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined));
     // The module door exists while an enabled official module serves a `share` service (the gate's own predicate, on these values): 8447 follows it.
     const doorValues = new Map<string, string>();
-    const shares = z.record(z.string(), z.object({ share: z.boolean().optional(), when: z.record(z.string(), z.string()).optional() })).catch({});
+    const shares = z.record(z.string(), Service).catch({});
     for (const m of (await tx.query("select services from core.modules where workspace_id = $1 and tier = 'official' and state = 'loaded'", [ws])).rows) {
       for (const s of Object.values(shares.parse(m.services))) {
         if (s.share) for (const k of Object.keys(s.when ?? {})) if (!doorValues.has(k)) doorValues.set(k, String((await asOf(k)) ?? ""));

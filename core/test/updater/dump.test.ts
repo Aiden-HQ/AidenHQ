@@ -38,6 +38,7 @@ const migrateWith = async (env: Record<string, string>) => {
 };
 const hostFor = (run: Exec = exec): Host & { restoreRoles(): Promise<void> } =>
   dockerHost({
+    packages: async () => undefined,
     paths: { ...Paths, dumps },
     exec: run,
     compose,
@@ -183,7 +184,7 @@ pgTest("a backup copied to another folder restores onto a cluster that lost the 
       pg: { db },
       state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
       verifyRoute: async () => ({ ok: true }),
-      selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0,
+      selfReplace: async () => undefined, packages: async () => undefined, drain: async () => undefined, busy: async () => 0,
     });
     await onNew.restoreDump({ from: backup });
     expect(await rows()).toBe("1,2");

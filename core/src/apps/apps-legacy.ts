@@ -73,5 +73,5 @@ export async function legacyGate(d: { ws: WorkspaceId; store: Store }, call: Pic
 }
 
 export function bindLegacyGate(host: ModuleHost, d: { ws: WorkspaceId; store: Store }): void {
-  host.registerHostFn("apps.legacy_gate", Args, (call, raw) => legacyGate(d, call, raw), (m) => m.manifest.apps_host === true);
+  host.registerHostFn("apps.legacy_gate", Args, (call, raw) => legacyGate(d, call, raw), (m) => m.manifest.powers?.includes("apps_host") === true);
 }

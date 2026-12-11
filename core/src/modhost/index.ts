@@ -13,7 +13,8 @@ import { appsAccess, type Apps } from "./apps.ts";
 import type { AppMints } from "./app-account.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
 import { createExecutor } from "./executor.ts";
-import { hostFns, ownSourceRead, localComputeRead, type Credentials } from "./host-api.ts";
+import { hostFns, ownSourceRead, localComputeRead } from "./host-api.ts";
+import type { Credentials } from "./outbound.ts";
 import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
@@ -66,7 +67,7 @@ export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { KIT_KINDS, kitFiles, type KitKind } from "./kits.ts";
 export { ownerAction } from "./setup.ts";
 export { readOrganisations } from "./organisations.ts";
-export { ceilingOf, readRoutineEvent, readSkillTools, syncTeams, type Seed, type Subject } from "./declarations.ts";
+export { ceilingOf, readSkillTools, syncTeams, type Seed, type Subject } from "./declarations.ts";
 export { type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
 export { TIER } from "./module.ts";
 export { callbackOrigin, redirectOf, resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Route, type RouteInput } from "./route.ts";
@@ -779,9 +780,10 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       registry,
       // The connection's own read tool, run as the owner's page reads run: `tool` of the connection, or `connection.tool` of another of its module.
       read: async (connection, ref, args) => {
-        const [own, tool] = ref.includes(".") ? ref.split(".") : [connection, ref];
+        const dot = ref.indexOf(".");
+        const [own, tool] = dot > 0 ? [ref.slice(0, dot), ref.slice(dot + 1)] : [connection, ref];
         const m = registry.connection(connection)?.module;
-        const r = await toolHost.readFor(undefined, { connection: own ?? connection, tool: tool ?? ref, args }, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
+        const r = await toolHost.readFor(undefined, { connection: own, tool, args }, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
         return r.kind === "ok" ? r.result : undefined;
       },
     }),

@@ -344,7 +344,7 @@ export type DockerHostOpts = {
   recordOf?(of?: CoreManifest): Promise<{ from: CoreManifest | null; key?: string | undefined }>;
   /** After every `up`: what follows a start (the host firewall follows the ports it published). */
   afterUp?(): Promise<void>;
-} & Pick<Host, "verifyRoute" | "selfReplace" | "drain" | "busy">;
+} & Pick<Host, "verifyRoute" | "selfReplace" | "packages" | "drain" | "busy">;
 
 const ident = (s: string) => {
   if (!/^[A-Za-z0-9_]+$/.test(s)) throw new Error(`${s} is not a plain database name`);
@@ -368,6 +368,10 @@ exit "$fail"
 const FRONT_SERVICES = new Set(["caddy", "cloudflared", "front"]);
 // A pull is retried this many times in all: a reset partway through a layer is transient, and containerd resumes what it has.
 const PULL_ATTEMPTS = 3;
+/** The kernel `busy` probe's bound before a package step decides whether sandbox work is live. */
+const PACKAGES_BUSY_MS = 5_000;
+/** A package run that failed is retried by the idle pass after this long, so an apt outage is not hammered every minute. */
+const PACKAGES_RETRY_MS = 60 * 60_000;
 
 /** The old vault's last cutover outcome, which `secrets.prom` publishes: the updater's host-metrics loop reads it, so a live
  *  check needs no host shell. */
@@ -606,16 +610,9 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   // database is back (sessions, jobs and runners stay stopped).
   // `apps`: only the app boxes among the launcher's (an update's quiesce: checks, builds and sessions reach the database only through
   // the kernel, which is stopped, so they keep running and their results stand).
-  // `front`: Caddy, cloudflared and the front door keep running (an update's quiesce): they hold no database login, and a browser
-  // then gets Caddy's reconnecting page instead of a refused connection.
-  async function stopServices(o: { apps?: boolean; front?: boolean } = {}): Promise<string[]> {
-    await stopCompose(o.front ? { front: true } : {});
-    // The launcher's boxes outlive it (Docker's live restore keeps them): an app or a session may hold a database writer or a
-    // login the restore replaces, so every one of them stops with the services. The apps come back afterwards; the rest do not.
-    // They come back in the launcher's own start order (`aidenhq.order`, an older box has none): a service whose restart policy is
-    // `no` can depend on an earlier one and exit for good when it is started first.
+  async function runningAppBoxes() {
     const apps = await ok(["docker", "ps", "--no-trunc", "--filter", "label=aidenhq.kind=app", "--format", '{{.ID}}|{{.Label "aidenhq.order"}}|{{.Label "aidenhq.sandbox"}}'], "listing the running app boxes");
-    const boxes = apps.out
+    return apps.out
       .split("\n")
       .map((l) => l.trim())
       .filter(Boolean)
@@ -624,6 +621,17 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         return { id, order: Number(order || Number.POSITIVE_INFINITY), name: sandbox.startsWith("app-") ? sandbox.slice(4) : "" };
       })
       .filter((a) => a.id);
+  }
+
+  // `front`: Caddy, cloudflared and the front door keep running (an update's quiesce): they hold no database login, and a browser
+  // then gets Caddy's reconnecting page instead of a refused connection.
+  async function stopServices(o: { apps?: boolean; front?: boolean } = {}): Promise<string[]> {
+    await stopCompose(o.front ? { front: true } : {});
+    // The launcher's boxes outlive it (Docker's live restore keeps them): an app or a session may hold a database writer or a
+    // login the restore replaces, so every one of them stops with the services. The apps come back afterwards; the rest do not.
+    // They come back in the launcher's own start order (`aidenhq.order`, an older box has none): a service whose restart policy is
+    // `no` can depend on an earlier one and exit for good when it is started first.
+    const boxes = await runningAppBoxes();
     const running = boxes
       .slice()
       .sort((a, b) => a.order - b.order)
@@ -659,6 +667,18 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   // The app boxes a restore has stopped and not started yet, one id a line. They are down, so `docker ps` no longer names
   // them: without this record a failed or crashed restore would never know which apps to bring back.
   const pendingFile = join(paths.data, "restore-apps.pending");
+  // A package step this updater deferred because sandbox work was live: due from `at` on, and cleared once a pass converged the pins.
+  const packagesFile = join(paths.data, "updater", "packages.pending");
+  const packagesPending = (): boolean => {
+    if (!existsSync(packagesFile)) return false;
+    try {
+      const at = Date.parse(z.object({ at: z.string() }).parse(JSON.parse(readFileSync(packagesFile, "utf8"))).at);
+      return Number.isNaN(at) || now() >= at;
+    } catch {
+      return true;
+    }
+  };
+  const deferPackages = (at = now()): void => writeWhole(packagesFile, `${JSON.stringify({ at: new Date(at).toISOString() })}\n`, { mode: 0o600 });
   // The apps an update is holding down, for the kernel's health tick: `<data>/kernel` is the kernel's own data folder.
   const heldFile = join(paths.data, "kernel", HELD_APPS_FILE);
   function pendingApps(): string[] {
@@ -901,6 +921,41 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     },
     verifyRoute: o.verifyRoute,
     selfReplace: o.selfReplace,
+    // A package install restarts Docker. With an operator's own live-restore=false, app boxes with restart policy `no` stay down
+    // and the later quiesce no longer sees them; start the ones this step stopped, in their start order. The restart also stops
+    // checks, builds and sessions, which a normal update deliberately leaves running: with work in flight it is deferred to a
+    // later idle pass instead (the marker `packagesPending` reads), so no in-flight work is lost.
+    async packages() {
+      if ((await o.busy(PACKAGES_BUSY_MS).catch(() => undefined)) !== 0) {
+        deferPackages();
+        console.error("updater: host package convergence waits until no sandbox work is running");
+        return;
+      }
+      const before = (await runningAppBoxes()).sort((a, b) => a.order - b.order).map((a) => a.id);
+      // The app boxes this step stopped that are still down: started again as the same containers, each failure with Docker's
+      // reason and its id recorded so a later restore start brings it back.
+      const restore = async (): Promise<string[]> => {
+        const running = new Set((await runningAppBoxes().catch(() => [])).map((a) => a.id));
+        const missing = before.filter((id) => !running.has(id));
+        const started = await startAppBoxes(missing).catch((err: unknown) => ({ failed: [`they could not be started: ${errText(err)}`], ids: missing }));
+        if (started.failed.length) await rememberApps(started.ids).catch(() => undefined);
+        return started.failed;
+      };
+      try {
+        await o.packages();
+      } catch (e) {
+        // The pins are still undone: a later idle pass retries the package run itself.
+        deferPackages(now() + PACKAGES_RETRY_MS);
+        const failed = await restore();
+        if (failed.length) throw new Error(`${errText(e)}; then ${failed.length} app box${failed.length === 1 ? "" : "es"} did not start: ${failed.join("; ")}`);
+        throw e;
+      }
+      // The packages converged: a deferred marker is done even if an app box below cannot be brought back.
+      rmSync(packagesFile, { force: true });
+      const failed = await restore();
+      if (failed.length) throw new Error(`the package step left ${failed.length} app box${failed.length === 1 ? "" : "es"} stopped: ${failed.join("; ")}`);
+    },
+    packagesPending,
     drain: o.drain,
     busy: o.busy,
 

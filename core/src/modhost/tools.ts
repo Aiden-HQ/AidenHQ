@@ -6,10 +6,10 @@ import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
 import { appAccount, lacks, planNeed, type AppMints } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
-import type { Credentials } from "./host-api.ts";
+import type { Credentials } from "./outbound.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { SignInUnavailable } from "./oauth.ts";
+import { appToken, credentialFor } from "./outbound.ts";
 import { RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
 import { TOOL_MS, type ResolvedConnection } from "./connection.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./plan-check.ts";
@@ -61,8 +61,12 @@ type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Worker
 
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
 /** A result an agent is handed, at most MAX_RESULT bytes: over it, the notice that the call ran. */
-export const capped = (v: unknown, c: { connection: string; tool: string }): unknown => (sizeOf(v) > MAX_RESULT ? oversized(c.connection, c.tool, sizeOf(v)) : v);
-const capText = (t: string, c: { connection: string; tool: string }): string => (Buffer.byteLength(t) > MAX_RESULT ? oversized(c.connection, c.tool, Buffer.byteLength(t)) : t);
+/** The module serving a connection, its declaration and the connection as resolved now. */
+export const servedBy = (registry: Pick<Registry, "connection">, connection: string): { m: LoadedModule; c: Connection; r: ResolvedConnection } | undefined => {
+  const r = registry.connection(connection);
+  return r && { m: r.module, c: r.decl, r };
+};
+export const capBytes = <T>(v: T, c: { connection: string; tool: string }): T | string => (sizeOf(v) > MAX_RESULT ? oversized(c.connection, c.tool, sizeOf(v)) : v);
 const RenderRow = z.object({ signs: z.string().nullable(), sends: z.object({ verify: Verify.optional() }).loose().nullable() });
 const ToolRow = z.object({ sends: z.object({ refuse: z.string().optional() }).nullable(), input_schema: z.unknown() });
 // An upstream tool as tools/list gives it, and as a worker's `hook:tools` declares its own.
@@ -184,17 +188,11 @@ export async function listAll(mcp: Pick<Mcp, "request">, connection: string): Pr
 }
 
 export function createToolHost(d: Deps): ToolHost {
-  const owner = (connection: string): { m: LoadedModule; c: Connection; r: ResolvedConnection } | undefined => {
-    const r = d.registry.connection(connection);
-    return r && { m: r.module, c: r.decl, r };
-  };
+  const owner = (connection: string) => servedBy(d.registry, connection);
   const timeoutOf = (connection: string) => d.registry.connection(connection)?.timeoutMs ?? TOOL_MS;
   const left = (b: Bounds | undefined, connection: string) => (b ? Math.min(timeoutOf(connection), b.deadline - Date.now()) : timeoutOf(connection));
   const over = (b: Bounds | undefined) => Boolean(b && (b.signal.aborted || Date.now() >= b.deadline));
   const cancelled = (): Refusal => refuse("cancelled", "the calling module's call ended");
-  // The headers a credential lookup answers, or the vendor's unavailable sentence when its token endpoint is down.
-  const headersOrOutage = (connection: string, account: string): Promise<Record<string, string> | undefined | string> =>
-    d.credentials.headers({ connection, account }).catch((err: unknown) => (err instanceof SignInUnavailable ? err.message : undefined));
 
   const prepareIn = async (ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }, b?: Bounds): Promise<Prepared | Refusal> => {
     if (c.ws !== d.ws) return refuse("other_workspace", "this module host serves another workspace");
@@ -227,9 +225,9 @@ export function createToolHost(d: Deps): ToolHost {
       // bound is looked up by its exact name: the name "default" is never the current default.
       if (credentialed && c.account !== undefined && !(await d.creds.accounts(c.connection).catch(() => [])).some((a) => a.account === named)) return refuse("unknown_account", `${c.connection} has no account ${named}`);
       if (credentialed) {
-        const h = await headersOrOutage(c.connection, named);
-        if (typeof h === "string") return refuse("unavailable", h);
-        if (!h) return refuse("unknown_account", `${c.connection} has no account ${account}`);
+        const h = await credentialFor(d.credentials, { connection: c.connection, account: named });
+        if ("outage" in h) return refuse("unavailable", h.outage);
+        if ("missing" in h) return refuse("unknown_account", `${c.connection} has no account ${account}`);
       }
     }
     // The account the write will use is fixed now, so reconnecting as another account while it waits for review cannot
@@ -274,9 +272,9 @@ export function createToolHost(d: Deps): ToolHost {
         // the agent's entry in the secret map, never one a caller names). It must be one the kernel holds a credential for.
         if (isMap(r.value) && typeof r.value.account === "string" && o.c.accounts === "many") {
           account = r.value.account;
-          const h = await headersOrOutage(c.connection, account);
-          if (typeof h === "string") return refuse("unavailable", h);
-          if (!h) return refuse("unknown_account", `${c.connection} has no account ${account}`);
+          const h = await credentialFor(d.credentials, { connection: c.connection, account });
+          if ("outage" in h) return refuse("unavailable", h.outage);
+          if ("missing" in h) return refuse("unknown_account", `${c.connection} has no account ${account}`);
         }
       } else if (r.error !== "no_handler") return refuse("hook_failed", `${c.connection}'s hook:args: ${r.why}`);
     }
@@ -319,7 +317,7 @@ export function createToolHost(d: Deps): ToolHost {
       return len(x) > share ? { account: x.account, more: `this account's answer is ${len(x.result)} characters, more than fits beside the others: call again with account "${x.account}" to read it` } : x;
     };
     const fitted = len({ accounts: rows }) <= TOOL_RESULT_MAX ? rows : rows.map(fit);
-    return { kind: "ok", result: capped({ accounts: fitted }, c) };
+    return { kind: "ok", result: capBytes({ accounts: fitted }, c) };
   };
 
   // The transport call, then the module's `hook:result`, then the cap.
@@ -335,9 +333,9 @@ export function createToolHost(d: Deps): ToolHost {
     // A read the module answers itself, before the vendor is asked: its answer is the result (no `hook:result` after it).
     if (o.m.bundle && o.c.tools.answer?.includes(c.tool)) {
       const r = await d.workers.invoke(o.m.name, "hook:answer", { connection: c.connection, tool: c.tool, args: p.args, account: bound.account }, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...signal });
-      if ("ok" in r && isMap(r.value) && typeof r.value.refuse === "string") return refuse("hook_refused", capText(r.value.refuse, c));
-      if ("ok" in r && isMap(r.value) && "result" in r.value) return { kind: "ok", result: c.uncapped ? r.value.result : capped(r.value.result, c) };
-      if (!("ok" in r) && r.error !== "no_handler") return { kind: "failed", error: capText(`${c.connection}'s hook:answer: ${r.why}`, c) };
+      if ("ok" in r && isMap(r.value) && typeof r.value.refuse === "string") return refuse("hook_refused", capBytes(r.value.refuse, c));
+      if ("ok" in r && isMap(r.value) && "result" in r.value) return { kind: "ok", result: c.uncapped ? r.value.result : capBytes(r.value.result, c) };
+      if (!("ok" in r) && r.error !== "no_handler") return { kind: "failed", error: capBytes(`${c.connection}'s hook:answer: ${r.why}`, c) };
     }
     let out: ToolResult;
     switch (o.c.transport.kind) {
@@ -345,10 +343,10 @@ export function createToolHost(d: Deps): ToolHost {
         if (o.r.raw) {
           // An owner-added API: the built-in `get`, with the connection's credential.
           if (c.tool !== "get") return refuse("unknown_tool", `${c.connection}.${c.tool} is not a read`);
-          const headers = o.r.auth.kind === "none" ? {} : await headersOrOutage(bound.connection, bound.account);
-          if (typeof headers === "string") return refuse("unavailable", headers);
-          if (!headers) return { kind: "failed", error: `${c.connection} has no credential for ${bound.account}: connect it in Settings → Connections`, unauthorized: true };
-          out = await rawGet(o.c, p.args, { net: d.net, headers, timeoutMs: left(b, c.connection), ...signal });
+          const cred = o.r.auth.kind === "none" ? { headers: {} } : await credentialFor(d.credentials, bound);
+          if ("outage" in cred) return refuse("unavailable", cred.outage);
+          if ("missing" in cred) return { kind: "failed", error: `${c.connection} has no credential for ${bound.account}: connect it in Settings → Connections`, unauthorized: true };
+          out = await rawGet(o.c, p.args, { net: d.net, headers: cred.headers, timeoutMs: left(b, c.connection), ...signal });
           break;
         }
       // falls through: a module's http connection reads through its worker
@@ -380,7 +378,7 @@ export function createToolHost(d: Deps): ToolHost {
         return never;
       }
     }
-    if (out.kind === "failed") return { ...out, error: capText(out.error, c) };
+    if (out.kind === "failed") return { ...out, error: capBytes(out.error, c) };
     if (out.kind !== "ok") return out;
     let result = out.result;
     if (o.m.bundle) {
@@ -389,7 +387,7 @@ export function createToolHost(d: Deps): ToolHost {
       if ("ok" in r && isMap(r.value) && "result" in r.value) result = r.value.result;
       else if (!("ok" in r) && r.error !== "no_handler") return { kind: "failed", error: `${c.connection}'s hook:result: ${r.why}` };
     }
-    return { kind: "ok", result: c.uncapped ? result : capped(result, c) };
+    return { kind: "ok", result: c.uncapped ? result : capBytes(result, c) };
   };
 
   // An http connection's write, after phase 1 has signed it: the worker's `plan:` turns the signed logical args into
@@ -433,14 +431,10 @@ export function createToolHost(d: Deps): ToolHost {
       // GitHub already refused this App this permission on this target: the owner sends it instead, or an App-only
       // connection refuses, until the owner has had time to grant it.
       if (mint.lacks?.(need.target, need.permissions, need.operation)) return only ? refuse("app_lacks", lacks(need)) : { rendered: { requests, ...report } };
-      let minted: { app: string } | undefined;
-      try {
-        minted = await mint.token(need.target, need.permissions, { fresh: true });
-      } catch (err) {
-        return refuse("app_broken", `${c.connection}'s App can't be used, so nothing was filed (it is never sent as the owner instead): ${errText(err)}`);
-      }
-      if (only && !minted) return refuse("app_required", `the ${need.identity} App is not installed on ${need.target}, or has not accepted what this write needs, so nothing was filed`);
-      return { rendered: { requests, ...report }, ...(minted ? { account: appAccount(minted.app) } : {}) };
+      const minted = await appToken(d.mints, need, { fresh: true });
+      if ("broken" in minted) return refuse("app_broken", `${c.connection}'s App can't be used, so nothing was filed (it is never sent as the owner instead): ${minted.broken}`);
+      if (only && "none" in minted) return refuse("app_required", `the ${need.identity} App is not installed on ${need.target}, or has not accepted what this write needs, so nothing was filed`);
+      return { rendered: { requests, ...report }, ...("app" in minted ? { account: appAccount(minted.app) } : {}) };
     }
     // The push is encrypted when it is sent; here it only has to name a subscription the kernel holds. `all` is the
     // owner's every device, fixed now so the stored write names exactly the devices it reaches.

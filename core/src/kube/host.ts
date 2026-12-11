@@ -451,6 +451,9 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     capBuildCache: async () => undefined,
     // The platform replaces the host's image: the manifest's own digest stands for this binary.
     selfDigest: async () => o.desired().updater[archKey()],
+    // The platform updates its own nodes' packages; an update here only changes the workloads.
+    packages: async () => undefined,
+    packagesPending: () => false,
     async selfReplace() {
       throw new Error("the platform replaces this host's image; it never replaces itself");
     },

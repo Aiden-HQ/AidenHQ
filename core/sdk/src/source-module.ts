@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import type { HostApi, Json, ModuleDef } from "./module.ts";
+import { parseJson } from "./protocol.ts";
 import { AuthNeed, Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type ScopeDecl, type SourceDecl, type StartResult, type Table, type WebhookResult } from "./source.ts";
 
 // What a module's source implements, and the one adapter that serves it as the `source` ops the kernel invokes. A
@@ -181,14 +182,6 @@ export function toolObject(tool: string, result: unknown): Record<string, unknow
   if (Array.isArray(v)) return { items: v };
   if (typeof v === "object" && v !== null) return Object.fromEntries(Object.entries(v));
   throw new ShapeError(`${tool}: the answer isn't JSON (${String(result).slice(0, 120)})`);
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
 }
 
 // One of the module's own settings as the install holds it now (`settings.read`): its typed value, undefined while it has none.

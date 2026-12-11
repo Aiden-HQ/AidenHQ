@@ -2,6 +2,7 @@ import { createHash, createHmac, createSign, randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import type pg from "pg";
 import { opParts } from "@aidenhq/core-sdk";
+import { hostMatches } from "../../sdk/src/setting-checks.ts";
 import { STAGED_MAX } from "./staged.ts";
 import { z } from "zod";
 import { AgentNotice, append, NOTICE_EVENT, type OwnerNotice } from "../events/index.ts";
@@ -15,7 +16,8 @@ import { entryField, readModuleSecret } from "./module-secrets.ts";
 import type { ResolvedConnection } from "./connection.ts";
 import { TIER } from "./module.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
-import { redactText, secretsOf } from "./redact.ts";
+import { appToken, credentialFor, type Credentials } from "./outbound.ts";
+import { redactor, secretsOf } from "./redact.ts";
 import { HostRefused, HostUnauthorized, type HostFn, type LiveCall } from "./workers.ts";
 import { errText } from "../kinds/index.ts";
 
@@ -23,11 +25,6 @@ import { errText } from "../kinds/index.ts";
 // Where a `path_token` connection's token goes in a path (`/bot<token>/getUpdates`, URL-encoded): the kernel fills it, for a
 // planned write (the executor) and a module's read alike, so the worker never holds the token.
 export const TOKEN_SLOT = "%3Ctoken%3E";
-// A `path_token` connection's token is not a header: `pathToken` gives it for the kernel to fill the URL's `<token>` slot.
-export type Credentials = {
-  headers(c: { connection: string; account: string }): Promise<Record<string, string> | undefined>;
-  pathToken?(c: { connection: string; account: string }): Promise<string | undefined>;
-};
 type HostDeps = {
   store: Store;
   ws: WorkspaceId;
@@ -90,19 +87,6 @@ const remaining = (c: LiveCall) => Math.max(1, c.deadline - Date.now());
 // permission refusal an identity switch would answer; the code host's own reader applies the same test (github/src/api.ts).
 const rateLimited = (r: { status: number; headers: Record<string, string>; body: string }) =>
   r.status === 403 && (r.headers["x-ratelimit-remaining"] === "0" || r.headers["retry-after"] !== undefined || /rate limit|abuse/i.test(r.body));
-
-// `*.example.com` covers exactly one more label; a port, when written, must match too.
-export function hostMatches(pattern: string, host: string, port: string): boolean {
-  const [p, pPort] = pattern.toLowerCase().split(":");
-  if (pPort !== undefined && pPort !== port) return false;
-  const h = host.toLowerCase();
-  if (!p) return false;
-  if (p.startsWith("*.")) {
-    const rest = p.slice(1);
-    return h.endsWith(rest) && !h.slice(0, -rest.length).includes(".") && h.length > rest.length;
-  }
-  return p === h;
-}
 
 // The hosts a connection's credential may go to: its transport's own host and the hosts it declares. An address still
 // waiting on its setting names no host yet.
@@ -200,13 +184,17 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: 
       // the connection's own sign-in; a broken App fails the read rather than switch identity. A call bound to the App
       // (a write's recheck) reads as the owner where the App can't; an `owner` retry goes straight to the sign-in.
       const need = !o.owner && conn.decl.app && !a.graphql && (method === "GET" || method === "HEAD") ? appNeed(conn.decl, method, url) : undefined;
-      const mint = need ? d.mints?.[need.identity] : undefined;
-      let minted: { token: string; app: string } | undefined;
-      if (need && mint) minted = await mint.token(need.target, need.permissions).catch((err: unknown) => refuse(`${bound.connection}'s App can't be used: ${errText(err)}`));
+      const got = need ? await appToken(d.mints, need) : undefined;
+      if (got && "broken" in got) refuse(`${bound.connection}'s App can't be used: ${got.broken}`);
+      const minted = got && "token" in got ? got : undefined;
       // An App-only connection has no sign-in to fall back on: a read its App can't send is refused.
       if (conn.decl.app?.only && !minted) refuse(need ? `app_required: the ${need.identity} App is not installed on ${need.target}, or is not set up` : `app_required: ${bound.connection} is the ${conn.decl.app.identity ?? "install"} App's alone, and this request is not a repository read it can send`);
       if (minted && need) asApp = { id: minted.app, target: need.target, identity: need.identity, ...(conn.decl.app?.only ? { only: true as const } : {}) };
-      const creds = minted ? { authorization: `Bearer ${minted.token}` } : ((await d.credentials.headers(appOf(bound.account) !== undefined ? { connection: bound.connection, account: "default" } : bound)) ?? missing());
+      const cred = minted ? { headers: { authorization: `Bearer ${minted.token}` } } : await credentialFor(d.credentials, appOf(bound.account) !== undefined ? { connection: bound.connection, account: "default" } : bound);
+      // An outage, or a lookup that failed, is a failure the module may retry, never a missing sign-in.
+      if ("outage" in cred) throw new Error(cred.outage);
+      if ("error" in cred) throw cred.error;
+      const creds = "headers" in cred ? cred.headers : missing();
       for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
       Object.assign(headers, creds);
       // What the vendor echoes of the credential sent is cut out of its answer, as the executor cuts it; the App's token and
@@ -366,21 +354,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
         // A vendor's answer, or a failure, may echo the path, and with it a path token.
         const token = r.token;
         const cut = [token, ...(r.redact ?? [])].filter((v): v is string => v !== undefined && v !== "");
-        // Each value as sent, URL-encoded and JSON-escaped (a JSON answer that escapes a `/` or a `"` in it).
-        const clean = (t: string) => cut.reduce((x, v) => x.split(v).join("<redacted>").split(encodeURIComponent(v)).join("<redacted>").split(JSON.stringify(v).slice(1, -1).replaceAll("/", "\\/")).join("<redacted>"), t);
-        // A JSON answer may carry the secret in an escaped form (`\/`, `\uXXXX`) the text scrub can't see: its decoded strings and keys are scrubbed too.
-        const cleanJson = (t: string) => {
-          if (!cut.length) return t;
-          let v: unknown;
-          try {
-            v = JSON.parse(t);
-          } catch {
-            return clean(t);
-          }
-          const walk = (x: unknown): unknown => (typeof x === "string" ? clean(x) : Array.isArray(x) ? x.map(walk) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, y]) => [clean(k), walk(y)])) : x);
-          const out = JSON.stringify(walk(v));
-          return out === JSON.stringify(v) ? clean(t) : out;
-        };
+        const clean = redactor(cut).text;
         const bytes = a.answer === "base64";
         const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal }).catch((err: unknown) => {
           throw new Error(clean(errText(err)));
@@ -391,7 +365,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
         const headers = cut.length ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers;
         if (bytes && res.status >= 200 && res.status < 300) return { status: res.status, headers, body: "", body_base64: res.body.toString("base64"), ...(r.app ? { app: r.app.id } : {}) };
         const text = res.body.toString("utf8");
-        return { status: res.status, headers, body: cleanJson(text), ...(r.app ? { app: r.app.id } : {}) };
+        return { status: res.status, headers, body: clean(text), ...(r.app ? { app: r.app.id } : {}) };
       };
       let r = await prepared(d, call, a);
       let answer = await send(r);
@@ -441,7 +415,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       // A stream's frames can't be redacted as they arrive, so a path token never opens one.
       if (r.token) refuse("a path-token connection streams nothing");
       const secrets = r.redact ?? [];
-      if (secrets.length) hide = (t) => redactText(t, secrets);
+      if (secrets.length) hide = redactor(secrets).text;
       e = ending(call);
     } catch (err) {
       held.delete(key);

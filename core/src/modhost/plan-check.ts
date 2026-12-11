@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import PostalMime, { type Address } from "postal-mime";
 import { generateRequestDetails } from "web-push";
 import { z } from "zod";
-import { hostMatches } from "./host-api.ts";
+import { hostMatches } from "../../sdk/src/setting-checks.ts";
 import { errText, isMap } from "../kinds/index.ts";
 
 // The kernel's trusted side of a planned write ([R:core.one-executor]): what a module's `plan:` returned is checked
@@ -123,7 +123,8 @@ export function pointerGet(doc: unknown, pointer: string): unknown {
   return at;
 }
 
-const REF = /^(\d+)#(\/.*)?$/;
+/** A plan's reference to an earlier request's answer: `<index>#<json pointer>`. */
+export const REF = /^(\d+)#(\/.*)?$/;
 const isRef = (v: unknown): v is { $ref: string } => isMap(v) && Object.keys(v).length === 1 && typeof v.$ref === "string";
 function walkRefs(v: unknown, into: string[]): void {
   if (Array.isArray(v)) v.forEach((x) => walkRefs(x, into));

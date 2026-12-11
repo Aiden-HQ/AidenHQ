@@ -270,9 +270,9 @@ test("a missing secret or a disabled app starts nothing, a switched-off app stop
   // Generation 1 was the refused start above (it never ran, so nothing stopped it).
   expect(a.fake.stops).toEqual([{ name: "dash", gen: 2, remove: false }]);
   expect(await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: null }]);
-  // apps_host is product-only.
-  const r = parseManifest({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "m", title: "M", description: "A module.", apps_host: true }, "local");
-  expect(r.ok ? [] : r.errors).toEqual(["apps_host: true is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it"]);
+  // The apps_host power is product-only.
+  const r = parseManifest({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "m", title: "M", description: "A module.", powers: ["apps_host"] }, "local");
+  expect(r.ok ? [] : r.errors).toEqual(["powers: apps_host is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it"]);
 }, 60_000);
 
 test("an agent reads every app, acts only on the apps it owns, and an app only on itself", async () => {
