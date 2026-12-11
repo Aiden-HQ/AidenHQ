@@ -2,6 +2,7 @@ import { DeclResult, SourceDecl, type Json } from "@aidenhq/core-sdk";
 import { cpSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import pg from "pg";
 import { parse } from "yaml";
 import { z } from "zod";
 import { netPolicy, type NetPolicy } from "../../src/modhost/index.ts";
@@ -10,11 +11,39 @@ import { openTape, withTape, type Tape, type TapeMode } from "./tape.ts";
 import { dropModuleRoles } from "../harness.ts";
 import { hostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
-import { portedEvents, tableRows, type Output } from "./compare-mappers.ts";
 
-// A ported source run through the real module host on vendor traffic from a tape (phase 4 Tasks 7-13): the module's own
-// worker, the kernel's HTTP with the tape below credential injection, the real runner and page transaction. Replaying,
-// no request leaves; recording (the record script), the vendor is the live one, read-only by the host's own rules.
+// A source run through the real module host on vendor traffic from a tape (the record script, and replays of private tapes): the module's own worker, the kernel's HTTP with the tape below credential injection, the real runner and page transaction. Replaying,
+// no request leaves; recording, the vendor is the live one, read-only by the host's own rules.
+
+// What a run wrote: each table's key columns and rows (vendor columns only), and the event keys
+// `<connection>:<id>[:<revision>]`, the phase 0 capture's `source_key` without its release.
+export type Output = { tables: Record<string, { key: string[]; rows: Record<string, Json>[] }>; events: string[] };
+
+// The columns the kernel adds: never a vendor column.
+export const HOST = new Set(["workspace_id", "baseline", "first_seen_at", "ingested_at", "seq", "tsv"]);
+
+export const JsonValue: z.ZodType<Json> = z.lazy(() => z.union([z.null(), z.boolean(), z.number(), z.string(), z.array(JsonValue), z.record(z.string(), JsonValue)]));
+
+type Q = { query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
+const ident = pg.escapeIdentifier;
+
+// Rows of the named tables in `schema` (as JSON, host columns dropped). `ws` narrows a new-core table to one workspace.
+export async function tableRows(q: Q, schema: string, tables: { name: string; key: string[] }[], ws?: string): Promise<Output["tables"]> {
+  const out: Output["tables"] = {};
+  for (const t of tables) {
+    const { rows } = await q.query(`select to_jsonb(t) - $1::text[] as r from ${ident(schema)}.${ident(t.name)} t${ws ? " where workspace_id = $2" : ""}`, ws ? [[...HOST], ws] : [[...HOST]]);
+    out[t.name] = { key: t.key, rows: rows.map((r) => z.record(z.string(), JsonValue).parse(r.r)) };
+  }
+  return out;
+}
+
+// The run's event keys: every event its connection appended, as `<connection>:<id>[:<revision>]`.
+export async function eventKeys(q: Q, ws: string, connection: string): Promise<string[]> {
+  const { rows } = await q.query("select body->>'id' as id, body->>'revision' as revision from events.log where workspace_id = $1 and source = $2", [ws, connection]);
+  return rows.map((r) => `${connection}:${String(r.id)}${r.revision == null ? "" : `:${String(r.revision)}`}`);
+}
+
+// What a run is given.
 export type RunOpts = {
   // The module's folder (core/modules/<m>, or a test fixture), and the folders of the modules it requires.
   dir: string;
@@ -40,7 +69,7 @@ export type RunOpts = {
 };
 
 // Runs the source until every scope is live and polled once, then returns what it wrote and the tape's unused answers.
-export async function runPorted(o: RunOpts): Promise<{ output: Output; unused: string[]; missed: string[]; kinds: Record<string, number> }> {
+export async function runSourceTape(o: RunOpts): Promise<{ output: Output; unused: string[]; missed: string[]; kinds: Record<string, number> }> {
   const official = mkdtempSync(join(tmpdir(), "ahq-port-"));
   for (const d of [o.dir, ...(o.requires ?? [])]) cpSync(d, join(official, basename(d)), { recursive: true });
   const manifest = z.object({ name: z.string(), sources: z.record(z.string(), z.object({ connection: z.string() })) }).parse(parse(readFileSync(join(o.dir, "manifest.yaml"), "utf8")));
@@ -107,7 +136,7 @@ export async function runPorted(o: RunOpts): Promise<{ output: Output; unused: s
       rows = await passed(next, new Set(rows.flatMap((s, i) => (s.next_at === null ? [] : [i]))));
     }
     const tables = await tableRows(h.db.owner.pool, schemaOf(o.source), decl.tables.map((t) => ({ name: t.name, key: t.key })), h.ws);
-    const output = { tables, events: await portedEvents(h.db.owner.pool, h.ws, connection) };
+    const output = { tables, events: await eventKeys(h.db.owner.pool, h.ws, connection) };
     // How many events of each kind it wrote: what a tape exercised, without its text.
     const kinds = Object.fromEntries((await h.q("select kind, count(*)::int as n from events.log where workspace_id = $1 and source = $2 group by kind order by kind", [h.ws, connection])).map((r) => [String(r.kind), Number(r.n)]));
     // Written only after a full pass: a failed recording never replaces a good tape.
