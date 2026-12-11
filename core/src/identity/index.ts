@@ -425,15 +425,16 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
 
 
     // `fresh`: the cookie pairs Better Auth set when this read extended the session (at most once per `updateAge`); the HTTP gate sends
-    // them on, so the browser's cookie and the row expire together. A remembered read never carries it.
-    async session(cookie: string): Promise<(BoardSession & { fresh?: string }) | undefined> {
+    // them on, so the browser's cookie and the row expire together. A remembered read never carries it. `renew: false` for a read
+    // that cannot answer with a cookie (an open stream's liveness check): it never extends the row.
+    async session(cookie: string, renew = true): Promise<(BoardSession & { fresh?: string }) | undefined> {
       const hit = known.get(cookie);
       if (hit && hit.until > Date.now()) return hit.session;
       known.delete(cookie);
       // A revocation that runs while these reads are in flight must not leave a stale row remembered: serve this one
       // request, but cache the session only when no revocation has happened since the read began.
       const at = epoch;
-      const read = await auth.api.getSession({ headers: new Headers({ cookie }), returnHeaders: true }).catch(refused);
+      const read = await auth.api.getSession({ headers: new Headers({ cookie }), query: { disableRefresh: !renew }, returnHeaders: true }).catch(refused);
       const s = read?.response;
       if (!read || !s) return undefined;
       const u = await userRow(UserId.parse(s.user.id));

@@ -245,7 +245,7 @@ const lastEventId = (req: Request): bigint | undefined => {
 /** `GET /api/events` and `GET /api/tasks/:id/stream`: the HTTP gate checks the session at open, each ping after. */
 export function sseRoutes(store: Store, hub: Hub, bus: StreamBus, identity: Pick<Identity, "session">): RawRoute[] {
   const aliveFor = (req: Request, ws: WorkspaceId): Alive => async () => {
-    const s = await identity.session(req.headers.get("cookie") ?? "");
+    const s = await identity.session(req.headers.get("cookie") ?? "", false);
     return s?.role === "owner" && s.workspace === ws;
   };
   return [
