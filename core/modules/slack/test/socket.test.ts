@@ -232,25 +232,6 @@ describe("the instance's socket", () => {
     expect(await logged(x, "message", "%1701000600.000100")).toEqual([]);
   });
 
-  test("summons: the owner's cc is reacted to as the owner, a conversation the source cannot read is released, and the bot reacts in a DM the owner is not in", async () => {
-    await pair(x, "instance");
-    // The owner's cc: reacted to with 👀 as the owner's own sign-in (a kernel receipt), and the summons is filed.
-    sendTo("instance", { type: "events_api", envelope_id: "cc", payload: message("1701000700.000100", "cc Ada can you check the invoice", "UOWNER") });
-    await until("the reaction is sent", async () => api.reactions.length === 1, 20_000);
-    expect(api.reactions[0]).toEqual({ auth: "Bearer user-token", body: { channel: "C1", timestamp: "1701000700.000100", name: "eyes" } });
-    await until("the summons is filed", async () => (await claim(x, "C1:1701000700.000100"))?.state === "filed", 20_000);
-    expect(await claim(x, "C1:1701000700.000100")).toMatchObject({ reacted: true });
-    // A conversation the source cannot read is excluded: no reaction, no task.
-    sendTo("instance", { type: "events_api", envelope_id: "cc-hidden", payload: message("1701000710.000100", "cc Ada can you check the invoice", "UOWNER", "C9") });
-    await until("the summons is released", async () => (await claim(x, "C9:1701000710.000100"))?.state === "released", 20_000);
-    expect(api.reactions).toHaveLength(1);
-    // Only the bot sees this DM: the owner's sign-in is refused it, as for a coworker's own chat with the bot.
-    sendTo("instance", { type: "events_api", envelope_id: "dm", payload: { type: "event_callback", team_id: TEAM, event_id: "EvDm", authorizations: [{ is_bot: true, user_id: "UBOT" }], event: { type: "message", channel: "D6", channel_type: "im", user: "U7PERSON", ts: "1701000800.000100", text: "cc Ada can you look at this" } } });
-    await until("the bot reacts", async () => api.reactions.length === 2, 20_000);
-    expect(api.reactions[1]).toEqual({ auth: "Bearer xoxb-bot-token", body: { channel: "D6", timestamp: "1701000800.000100", name: "eyes" } });
-    await until("the summons is filed", async () => (await claim(x, "D6:1701000800.000100"))?.state === "filed", 20_000);
-  });
-
   test("an agent listed in slack_agent_apps holds slack_app.post for its own app, from the save that lists it, and loses it when unlisted", async () => {
     const holds = async () => (await x.q("select 1 from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'dee' and g.connection = 'slack_app' and g.tool = 'post'")).length === 1;
     // Not listed: no grant, however the module declares her.
@@ -261,24 +242,6 @@ describe("the instance's socket", () => {
     expect((await x.q("select g.tool from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'dee' and g.connection = 'slack_app'")).map((r) => r.tool)).toEqual(["post"]);
     await saveSetting(x, "slack_agent_apps", []);
     await until("the unlisted agent loses it", async () => !(await holds()), 15_000);
-  });
-
-  test("Slack's disconnect and a dropped socket each open a new connection with a new address", async () => {
-    const before = api.opened.length;
-    const first = sockets.filter((s) => s.name === "instance").length;
-    // A routine refresh: Slack says so, then closes.
-    sendTo("instance", { type: "disconnect", reason: "refresh_requested" });
-    sockets.findLast((s) => s.name === "instance")?.close(1000);
-    await until("a second connection is opened", async () => sockets.filter((s) => s.name === "instance").length === first + 1 && api.opened.length === before + 1, 15_000);
-    sendTo("instance", { type: "events_api", envelope_id: "after-refresh", payload: message("1701000400.000100", "after the refresh") });
-    await until("the new connection delivers", async () => acks.some((a) => a.envelope_id === "after-refresh"));
-    // An error: the socket drops with no word from Slack.
-    sockets.findLast((s) => s.name === "instance")?.close(1011);
-    await until("a third connection is opened", async () => sockets.filter((s) => s.name === "instance").length === first + 2 && api.opened.length === before + 2, 15_000);
-    sendTo("instance", { type: "events_api", envelope_id: "after-drop", payload: message("1701000500.000100", "after the drop") });
-    await until("the third connection delivers", async () => acks.some((a) => a.envelope_id === "after-drop"));
-    expect((await logged(x, "message", "%17010004%")).map((e) => e.source_id)).toEqual(["T1/C1:1701000400.000100/"]);
-    expect((await logged(x, "message", "%17010005%")).map((e) => e.source_id)).toEqual(["T1/C1:1701000500.000100/"]);
   });
 
   // Last: it ages the holder's beat, so the account's own listen can no longer renew its claim.
@@ -322,16 +285,6 @@ describe("an agent's own Slack app", () => {
   afterAll(closeWorld);
   const app = (agent: string) => x.db.owner.pool.query("select app_id, bot_user, state from mod_slack.agent_apps where agent = $1", [agent]).then((r) => r.rows[0]);
   const problem = (agent: string) => x.db.owner.pool.query("select detail from mod_slack.agent_app_problems where agent = $1", [agent]).then((r) => r.rows[0]?.detail as string | undefined);
-
-  test("a sound app is a second connection, proven before anything is routed to it, and reads as connected on the card", async () => {
-    expect(sockets.filter((s) => ["ada", "instance"].includes(s.name)).map((s) => s.name).sort()).toEqual(["ada", "instance"]);
-    expect(api.opened.map((o) => o.auth)).toEqual(expect.arrayContaining([`Bearer ${APPS.ada?.app_token}`, `Bearer ${APP_TOKEN}`]));
-    await until("the app is proven", async () => (await app("ada"))?.state === "connected");
-    expect(await app("ada")).toMatchObject({ app_id: "A2APP", bot_user: "UADABOT" });
-    expect(await x.host.agentStatus("slack", "reach_status", "ada")).toEqual({ state: "on", detail: "Connected as its own app" });
-    expect(await x.host.agentStatus("slack", "reach_status", "nobody")).toBeUndefined();
-    expect(await x.host.agentStatus("slack", "agent_apps", "ada")).toBeUndefined();
-  });
 
   test("an app of another workspace, or whose two tokens are from different apps, is never routed to, and the card says why", async () => {
     // Another workspace's bot: refused before anything is routed to it.

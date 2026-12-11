@@ -120,19 +120,23 @@ test("a gap sync of the tape leaves the expected rows and events", async () => {
       connection: "slack",
       impl: { decl },
       rows: async (table) => rows(table),
-      events: async () => [...events.keys()].map((source_id) => ({ source_id, kind: "message" })),
+      events: async () => [...events].map(([source_id, e]) => ({ source_id, kind: e.kind })),
     },
     slack,
   );
 
+  // What each event says of its message: who wrote it, whether the owner did, where, and the thread it belongs to (a message with
+  // none is its own thread's root). The `slack` connection's events name the conversation as their resource.
   const said = (id: string) => {
     const e = events.get(id);
-    return { author: e?.author, from_owner: e?.from_owner, ns: e?.ns, text: e?.text, thread: e?.thread };
+    return [e?.kind, e?.ns, e?.resource, e?.author, e?.bot, e?.from_owner, e?.text, e?.thread];
   };
-  expect(said("D1:1701000200.000100")).toEqual({ author: "UOWNER", from_owner: true, ns: "T1", text: "my answer", thread: undefined });
-  expect(said("D1:1701000300.000100")).toEqual({ author: "U2", from_owner: false, ns: "T1", text: "hello owner", thread: undefined });
-  expect(said("D1:1701000350.000100")).toEqual({ author: "UOWNER", from_owner: true, ns: "T1", text: "thread answer", thread: "1701000300.000100" });
-  expect(said("C1:1701000400.000100")).toEqual({ author: "U3", from_owner: false, ns: "T1", text: "<@UOWNER> can you look at this?", thread: "1701000400.000100" });
+  expect(said("D1:1701000100.000100:1701000120.000000")).toEqual(["message", "T1", "D1", "U2", false, false, "first words", undefined]);
+  expect(said("D1:1701000200.000100")).toEqual(["message", "T1", "D1", "UOWNER", false, true, "my answer", undefined]);
+  expect(said("D1:1701000300.000100")).toEqual(["message", "T1", "D1", "U2", false, false, "hello owner", undefined]);
+  expect(said("D1:1701000350.000100")).toEqual(["message", "T1", "D1", "UOWNER", false, true, "thread answer", "1701000300.000100"]);
+  expect(said("C1:1701000400.000100")).toEqual(["message", "T1", "C1", "U3", false, false, "<@UOWNER> can you look at this?", "1701000400.000100"]);
+  expect(said("C1:1701000060.000100")).toEqual(["message", "T1", "C1", "U2", false, false, "plain chatter", "1701000060.000100"]);
 });
 
 test("live copy and gap copy of one message are one event", async () => {
@@ -426,17 +430,40 @@ test("the warehouse relations keep every column a query reads", () =>
     expect(have.map(view).sort()).toEqual(want.sort());
   }));
 
+// One DM of three messages over two pages, small enough to read at a glance: the live cursor is reset to replay it from the start.
+const SMALL = ["1701000100.000100", "1701000200.000100", "1701000300.000100"];
+function smallDm(o: { failPage2?: boolean } = {}): Env & Tape {
+  let failed = !o.failPage2;
+  const env = homeEnv(tapeEnv());
+  const message = (ts: string) => ({ type: "message", user: "U2", text: `note ${ts}`, ts });
+  return {
+    ...env,
+    async api(method, params = {}) {
+      if (method !== "conversations.history") return env.api(method, params);
+      if (params.cursor === "D1p2") {
+        if (!failed) {
+          failed = true;
+          throw new SlackError(method, "invalid_cursor");
+        }
+        return { ok: true, messages: [message(SMALL[0] ?? "")] };
+      }
+      return { ok: true, has_more: true, response_metadata: { next_cursor: "D1p2" }, messages: [message(SMALL[2] ?? ""), message(SMALL[1] ?? "")] };
+    },
+  };
+}
+const rewind = (s: Awaited<ReturnType<typeof setup>>) => s.q("update core.source_scopes set live = $1 where scope = 'D1'", [JSON.stringify({ kind: "time", high: ISO(num(isObj(GAP.cursors) ? GAP.cursors.D1 : 0) * 1000) })]);
+
 test("second replay changes nothing", () =>
   committed(async (s) => {
-    const env = homeEnv(tapeEnv());
+    const env = smallDm();
     await s.pass(env);
     const rows = await s.rows();
     const events = await s.events();
-    expect(rows.map((r) => r.ts)).toEqual(["1701000100.000100", "1701000200.000100", "1701000300.000100", "1701000350.000100"]);
-    expect(new Set(events.map((e) => e.source_id)).size).toBe(events.length);
-    expect(events).toHaveLength(4);
-    // The live cursor moved on; replaying the same tape from the very start commits the same rows and no new event.
-    await s.q("update core.source_scopes set live = $1 where scope = 'D1'", [JSON.stringify({ kind: "time", high: ISO(num(isObj(GAP.cursors) ? GAP.cursors.D1 : 0) * 1000) })]);
+    expect(rows.map((r) => r.ts)).toEqual(SMALL);
+    expect(events).toHaveLength(3);
+    expect(new Set(events.map((e) => e.source_id)).size).toBe(3);
+    // The live cursor moved on; replaying the same pages from the very start commits the same rows and no new event.
+    await rewind(s);
     await s.pass(env);
     expect(await s.rows()).toEqual(rows);
     expect(await s.events()).toEqual(events);
@@ -444,13 +471,13 @@ test("second replay changes nothing", () =>
 
 test("dead cursor injected at page 2 repairs", () =>
   committed(async (s) => {
-    const env = homeEnv(tapeEnv({ fail: { cursor: "D1p2", times: 1 } }));
+    const env = smallDm({ failPage2: true });
     // Page 1 commits, page 2 answers invalid_cursor: the module says so and the host repairs from the committed time.
     expect(await s.pass(env)).toEqual(["page", "cursorInvalid"]);
-    // The repair restarts the listing from the committed high less the overlap: the tape's pages are read again, whole.
-    await s.q("update core.source_scopes set live = $1 where scope = 'D1'", [JSON.stringify({ kind: "time", high: ISO(num(isObj(GAP.cursors) ? GAP.cursors.D1 : 0) * 1000) })]);
+    // The repair restarts the listing from the committed high less the overlap: the pages are read again, whole.
+    await rewind(s);
     await s.pass(env);
-    expect((await s.rows()).map((r) => r.ts)).toEqual(["1701000100.000100", "1701000200.000100", "1701000300.000100", "1701000350.000100"]);
+    expect((await s.rows()).map((r) => r.ts)).toEqual(SMALL);
     const events = await s.events();
     expect(new Set(events.map((e) => e.source_id)).size).toBe(events.length);
   }));
@@ -1051,28 +1078,21 @@ test("with nobody to attest as the owner, nothing is announced as theirs", async
 const pushPage = (s: Awaited<ReturnType<typeof setup>>, items: Item[]) =>
   s.w.db.store.tx((tx) => commitPage(tx, s.w.ws, key("D1"), { items, done: true }, { kind: "webhook" }, { decl: s.parsed, attests: true, writes: () => true, now: new Date(NOW) }));
 
-test("a poll copy and a live copy of one message are one event in the log, in either order, with the same routing", () =>
-  committed(async (s) => {
-    forgetDms();
-    const live = await webhook(pushOf(), { type: "events_api", payload: envelope("events_api_dm") });
-    if (!("items" in live)) throw new Error("refused");
-    // The live copy first, then the poll that covers it.
-    await pushPage(s, live.items);
-    await s.pass(homeEnv(tapeEnv()));
-    const events = await s.q("select source_id, body from events.log where kind = 'message' and source_id like '%1701000300.000100%'");
-    expect(events.map((e) => e.source_id)).toEqual(["T1/D1:1701000300.000100/"]);
-    expect(events[0]?.body).toMatchObject({ ns: "T1", id: "D1:1701000300.000100", account: "default" });
-  }));
-
-test("the poll copy first and then the live one: still one event", () =>
-  committed(async (s) => {
-    forgetDms();
-    await s.pass(homeEnv(tapeEnv()));
-    const live = await webhook(pushOf(), { type: "events_api", payload: envelope("events_api_dm") });
-    if (!("items" in live)) throw new Error("refused");
-    await pushPage(s, live.items);
-    expect((await s.q("select source_id from events.log where kind = 'message' and source_id like '%1701000300.000100%'")).map((e) => e.source_id)).toEqual(["T1/D1:1701000300.000100/"]);
-  }));
+test("a poll copy and a live copy of one message are one event in the log, in either order, with the same routing", async () => {
+  for (const liveFirst of [true, false]) {
+    await committed(async (s) => {
+      forgetDms();
+      const live = await webhook(pushOf(), { type: "events_api", payload: envelope("events_api_dm") });
+      if (!("items" in live)) throw new Error("refused");
+      if (liveFirst) await pushPage(s, live.items);
+      await s.pass(homeEnv(tapeEnv()));
+      if (!liveFirst) await pushPage(s, live.items);
+      const events = await s.q("select source_id, body from events.log where kind = 'message' and source_id like '%1701000300.000100%'");
+      expect(events.map((e) => e.source_id)).toEqual(["T1/D1:1701000300.000100/"]);
+      expect(events[0]?.body).toMatchObject({ ns: "T1", id: "D1:1701000300.000100", account: "default" });
+    });
+  }
+}, 60_000);
 
 test("with bulk ingest off, what Intake needs is stored and announced and chatter is neither", () =>
   committed(async (s) => {

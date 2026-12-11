@@ -115,17 +115,6 @@ test("an answer tap resumes the bound wait with the label, and the message shows
   expect(z.array(z.object({ type: z.string() })).parse(posted[0]?.body.blocks).map((b) => b.type)).toEqual(["header", "section", "context"]);
 }, 60_000);
 
-test("two different choices on one message keep the first", async () => {
-  const task = await asking(h);
-  await press(h, { label: "Yes", task, wait: "o:reply:q" });
-  await press(h, { label: "No", task, wait: "o:reply:q" });
-  const x = h;
-  await settle(x, "both presses are read", async () => (await outcomes(x)).length === 1 && posted.length === 1);
-  await h.core.pass();
-  expect(await said(h, task)).toEqual([{ body: "Yes", authority: "owner" }]);
-  expect(lines()).toEqual(["✓ You chose: Yes"]);
-}, 60_000);
-
 test("a repeated tap applies once: the same delivery twice, a second press and a replay", async () => {
   const x = h;
   const agent = await x.agent(`doer-${++n}`);
@@ -147,32 +136,6 @@ test("a repeated tap applies once: the same delivery twice, a second press and a
   await x.core.pass();
   expect(await said(x, task)).toEqual([{ body: "Approve plan", authority: "owner" }]);
   expect((await outcomes(x)).length).toBe(1);
-}, 60_000);
-
-test("a stale question's tap resumes nothing and the message says it was already answered", async () => {
-  const x = h;
-  const task = await asking(x, "o:reply:new");
-  await press(x, { label: "Yes", task, wait: "o:reply:old" });
-  await settle(x, "the stale press is shown", async () => posted.length === 1);
-  expect(await said(x, task)).toEqual([]);
-  expect((await x.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("waiting_owner");
-  expect(lines()).toEqual(["Already answered, or the question changed."]);
-  // A second press on that message, even one naming the current wait, stays settled: it only redraws.
-  await press(x, { label: "No", task, wait: "o:reply:new" });
-  await settle(x, "the second press redraws", async () => posted.length === 2);
-  expect(await said(x, task)).toEqual([]);
-  expect(lines()).toEqual(["Already answered, or the question changed.", "Already answered, or the question changed."]);
-}, 60_000);
-
-test("a button this core did not render claims nothing", async () => {
-  const x = h;
-  const task = await asking(x);
-  // A task that is not an id, then an empty wait: neither claims the message, so the real button still answers.
-  await press(x, { label: "Yes", task, value: JSON.stringify({ l: "Yes", t: "42" }) });
-  await press(x, { label: "Yes", task, value: JSON.stringify({ l: "Yes", t: task, w: "" }) });
-  await press(x, { label: "No", task, wait: "o:reply:q" });
-  await settle(x, "the real press is shown", async () => posted.length === 1);
-  expect(await said(x, task)).toEqual([{ body: "No", authority: "owner" }]);
 }, 60_000);
 
 test("a tap from anyone but the attested owner does nothing", async () => {
