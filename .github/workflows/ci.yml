@@ -471,6 +471,17 @@ jobs:
       - name: SDK changes bump the version
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: |
+          # The module API: a manifest schema or module-contract change must move MODULE_API, which is the version of core/sdk/package.json, so a module's `core:` range can exclude kernels without the change.
+          api=$(sed -n 's/^export const MODULE_API = "\(.*\)";$/\1/p' core/sdk/src/manifest.ts)
+          cur=$(jq -r .version core/sdk/package.json)
+          if [ -z "$api" ] || [ "$api" != "$cur" ]; then
+            echo "::error::MODULE_API ($api) and core/sdk/package.json's version ($cur) must agree"
+            exit 1
+          fi
+          if ! git diff --quiet HEAD^1 HEAD -- core/sdk/manifest.schema.json core/sdk/src/module.ts && [ "$cur" = "$(git show HEAD^1:core/sdk/package.json | jq -r .version)" ]; then
+            echo "::error::the module contract (core/sdk/manifest.schema.json, core/sdk/src/module.ts) changed: bump MODULE_API and core/sdk/package.json's version"
+            exit 1
+          fi
           if git diff --quiet HEAD^1 HEAD -- kernel/sdk/src kernel/sdk/bin kernel/sdk/assets kernel/sdk/package.json kernel/sdk/tsconfig.json scripts/sdk-pack.ts; then exit 0; fi
           now=$(jq -r .version kernel/sdk/package.json)
           if [ "$now" = "$(git show HEAD^1:kernel/sdk/package.json | jq -r .version)" ]; then

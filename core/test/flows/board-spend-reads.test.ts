@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { costLedger } from "../../src/board/index.ts";
 import { AgentId, AttemptId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
-import { openTaskSpend } from "../../src/policy/index.ts";
+import { COUNTED, openTaskSpend } from "../../src/policy/index.ts";
 import { withDb } from "../harness.ts";
 import { serialCostLedger, rowScanOpenTaskSpend } from "../serial-cost-ledger.ts";
 
@@ -127,3 +127,14 @@ for (const [zone, NOW] of ZONES) {
     }
   });
 }
+
+test("core.ledger counts every spend row as the policy's COUNTED does", async () => {
+  const { db, ws } = await seed();
+  const { rows } = await db.store.pool.query(
+    `select s.id, l.usd::float8 as view, (${COUNTED})::float8 as counted from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
+     join core.ledger l on l.workspace_id = s.workspace_id and l.id = s.id where s.workspace_id = $1`,
+    [ws],
+  );
+  expect(rows.length).toBeGreaterThan(30);
+  expect(rows.filter((r) => Math.abs(r.view - r.counted) > 1e-9)).toEqual([]);
+});

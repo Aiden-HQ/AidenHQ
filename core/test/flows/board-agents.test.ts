@@ -143,6 +143,13 @@ test("memory shows the live facts newest first, and the scorecard counts the wee
   // to equal its estimate is labelled an estimate too, never the reverse.
   await x.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, reserved_usd, model, at) values ($1, $2, 's3', 'model:3', 'settled', 0.1, 0.1, 'm', now())", [x.ws, attempt]);
   expect(Scorecard.parse((await x.call("GET", "/api/agents/:key/scorecard", { params: { key: "keeper" } })).body).cost).toMatchObject({ billed: false });
+  // A call closed at its estimate was never priced: no total counts it (the scorecard's 0.5 + 0.1 settled stays), and the run's
+  // trace still lists it, labelled by its status.
+  await x.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, reserved_usd, model, at) values ($1, $2, 's4', 'model:4', 'estimated', 0.9, 0.9, 'm', now())", [x.ws, attempt]);
+  expect(Scorecard.parse((await x.call("GET", "/api/agents/:key/scorecard", { params: { key: "keeper" } })).body).cost.usd).toBeCloseTo(0.6, 9);
+  const trace = z.object({ usd: z.number(), ledger: z.array(z.object({ status: z.string(), usd: z.number() })) }).parse((await x.call("GET", "/api/attempts/:id", { params: { id: attempt } })).body);
+  expect(trace.usd).toBeCloseTo(0.85, 9);
+  expect(trace.ledger.find((r) => r.status === "estimated")?.usd).toBeCloseTo(0.9, 9);
   expect(card.daily).toHaveLength(7);
   expect(card.daily.reduce((n, d) => n + d.done, 0)).toBe(2);
   expect(card.window.days).toBe(7);

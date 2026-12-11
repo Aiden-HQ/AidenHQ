@@ -165,7 +165,7 @@ test("interrupted model call never leaves phantom spend", async () => {
     };
     await expect(model("model#1", { schema: Out, estimateUsd: 0.1, call })).rejects.toThrow("connection reset");
     expect(await model("model#1", { schema: Out, estimateUsd: 0.1, call })).toEqual({ say: "hi" });
-    expect(await ledger(db.store, f.ws)).toEqual([{ status: "estimated", usd: 0.1 }, { status: "settled", usd: 0.05 }]);
+    expect(await ledger(db.store, f.ws)).toEqual([{ status: "estimated", usd: 0 }, { status: "settled", usd: 0.05 }]);
     expect(await model("model#1", { schema: Out, estimateUsd: 0.1, call })).toEqual({ say: "hi" });
     // A fresh journal (a retry of the same work item) replays the stored output: no call, no reservation.
     expect(await modelStep(db.store, attemptOf(f, journal()), { limits: () => limits })("model#1", { schema: Out, estimateUsd: 0.1, call })).toEqual({ say: "hi" });

@@ -142,7 +142,7 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
     if (!store) return { ...refuse("no_default", `${key} has no default to reset to: save a value instead`), subject: key };
     const kind = kindOf(c.subject);
     if (store.value !== null || kind.stored === "home" || c.subject.kind === "setting") {
-      const bad = await kind.check?.(tx, ws, c.subject, store.value, ctx);
+      const bad = await kind.check?.(tx, ws, c.subject, store.value, ctx, changes);
       if (bad) return { ...bad, subject: key };
     }
     plan.push({ c, key, before, store });

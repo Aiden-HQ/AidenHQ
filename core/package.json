@@ -19,8 +19,7 @@
     "build:image": "docker build -f Dockerfile -t aidenhq:dev ..",
     "test:image": "bun test --timeout 900000 ./test/image/",
     "bench": "bun test ./test/bench/",
-    "eval": "bun run evals/run.ts",
-    "parity": "bun run evals/parity.ts"
+    "eval": "bun run evals/run.ts"
   },
   "dependencies": {
     "@aidenhq/core-sdk": "workspace:*",
@@ -30,7 +29,7 @@
     "absurd-sdk": "0.5.1",
     "better-auth": "1.7.29",
     "croner": "11.0.1",
-    "eventsource-parser": "3.1.1",
+    "eventsource-parser": "4.1.3",
     "graphql": "17.1.0",
     "openid-client": "6.9.1",
     "pg": "8.23.1",

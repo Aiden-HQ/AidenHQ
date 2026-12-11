@@ -14,7 +14,7 @@ builds from them. The theme (`tokens.css`, `shadcn.css`, `presets/`) lives only 
 moderate corner radius; badges, avatars and switches may be round. Dense but calm, little wasted space. Fluid from a phone to 2560.
 
 **Start from the starter.** A new app repo the Engineer's repo-creation tool makes holds only a README, so copy the starter in; so does any other app repo:
-`cp -r /opt/aidenhq/app-starter/. <repo>/`. Replace the sample data and example page with the app's own, and keep the
+copy `/opt/aidenhq/app-starter/` into it without `node_modules`, `dist`, `catalog.html` and `src/catalog/` (the starter's README lists them). Replace the sample data and example page with the app's own, and keep the
 identity check (`aidenhq-identity.mjs` around the handler in `server.mjs`). An existing app moves to the starter when its UI
 is next touched (migration guide in the design system's `README.md`).
 

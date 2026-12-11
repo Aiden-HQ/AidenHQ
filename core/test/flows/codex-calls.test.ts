@@ -145,6 +145,32 @@ test("a retried MCP request replays its first answer, not the handler against ne
   expect(retried.text).toBe(first.text);
 }, 30_000);
 
+test("an error that merely says no longer holds is not a lost task", async () => {
+  w = await loopWorld({ manualBoxes: true, reads: () => { throw new Error("the cache no longer holds that page"); } });
+  const l = w;
+  const { ac, caller, onBox } = await waiting(l);
+  await onBox();
+  const r = await ac.call(caller(), "gh__pr_read", { q: "x" });
+  expect(r.isError).toBe(true);
+  expect(r.text).toContain("error: failed:");
+  expect(r.text).not.toContain("stale_authority");
+}, 30_000);
+
+test("the advisor cap holds across the turns of one run", async () => {
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, onBox } = await waiting(l);
+  await onBox();
+  // An earlier turn's box (a pause, a markup retry) of the same work item used the five: this turn's box starts from them.
+  await l.db.owner.tx(async (t) => {
+    await t.query("create temp table prev on commit drop as select * from core.sandboxes where id = $1", [SBX]);
+    await t.query("update prev set id = 'sbx_earlier_turn', state = 'exited', run_state = '{\"advice\": 5}'::jsonb");
+    await t.query("insert into core.sandboxes select * from prev");
+  });
+  const r = await ac.call(caller(), "core__advisor_ask", { question: "Which way?", context: "x".repeat(400) });
+  expect(r.text).toContain("advisor_limit");
+}, 30_000);
+
 test("answers are journaled as rows: the newest 16 are readable, the last 200 steps stay applied, and a box from before the journal still replays", async () => {
   w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
   const l = w;
