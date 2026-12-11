@@ -122,11 +122,11 @@ test("a failed codex turn's cause carries its error event, request id included",
 test("guidePaths keeps the root's rules and conventions before the scoped handbooks the 80k budget can drop", () => {
   // Both loaders keep the first ~80k characters of guidance (review.ts guidance, self-review.ts guides). A change across many
   // agent folders must not spend that budget on scoped handbooks before the conventions every change is held to.
-  const paths = ["modules/a/AGENTS.md", "modules/b/AGENTS.md", "modules/c/probes/deep/AGENTS.md"];
+  const paths = ["core/modules/a/AGENTS.md", "core/modules/b/AGENTS.md", "core/modules/c/probes/deep/AGENTS.md"];
   const got = guidePaths(paths);
   assert.deepEqual(got.slice(0, 6), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-code.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
   // Then the scoped guides, a folder's parents before it, in sorted order, nothing dropped or repeated.
-  assert.deepEqual(got.slice(6), ["modules/REVIEW.md", "modules/AGENTS.md", "modules/CLAUDE.md", "modules/agent-anatomy.md", "modules/teammates.md", "modules/a/REVIEW.md", "modules/a/AGENTS.md", "modules/a/CLAUDE.md", "modules/b/REVIEW.md", "modules/b/AGENTS.md", "modules/b/CLAUDE.md", "modules/c/REVIEW.md", "modules/c/AGENTS.md", "modules/c/CLAUDE.md", "modules/c/probes/REVIEW.md", "modules/c/probes/AGENTS.md", "modules/c/probes/CLAUDE.md", "modules/c/probes/deep/REVIEW.md", "modules/c/probes/deep/AGENTS.md", "modules/c/probes/deep/CLAUDE.md"]);
+  assert.deepEqual(got.slice(6), ["core/REVIEW.md", "core/AGENTS.md", "core/CLAUDE.md", "docs/conventions-core.md", "core/modules/REVIEW.md", "core/modules/AGENTS.md", "core/modules/CLAUDE.md", "core/modules/agent-anatomy.md", "core/modules/a/REVIEW.md", "core/modules/a/AGENTS.md", "core/modules/a/CLAUDE.md", "core/modules/b/REVIEW.md", "core/modules/b/AGENTS.md", "core/modules/b/CLAUDE.md", "core/modules/c/REVIEW.md", "core/modules/c/AGENTS.md", "core/modules/c/CLAUDE.md", "core/modules/c/probes/REVIEW.md", "core/modules/c/probes/AGENTS.md", "core/modules/c/probes/CLAUDE.md", "core/modules/c/probes/deep/REVIEW.md", "core/modules/c/probes/deep/AGENTS.md", "core/modules/c/probes/deep/CLAUDE.md"]);
   assert.equal(new Set(got).size, got.length);
   assert.deepEqual(guidePaths(["README.md"]), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-code.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
 });
@@ -139,7 +139,7 @@ test("a tier's reason reads by a member and by an outsider", () => {
 
 test("a folder's linked rule files are instructions for the tier too: a small edit to one stays sensitive", () => {
   // guidePaths loads them as guidance, so a member's two-line edit must not fall to `trivial`: the tier list holds the same paths.
-  for (const path of ["modules/agent-anatomy.md", "modules/teammates.md"]) {
+  for (const path of ["core/modules/agent-anatomy.md"]) {
     assert.ok(matches(path, INSTRUCTIONS), `${path} is an instruction path`);
     const facts = factsOf([{ path, additions: 2, deletions: 0 }], { author: "member", base: "main", repo_class: "standard" });
     assert.equal(classify(facts, DEFAULT_RULES).tier, "sensitive");

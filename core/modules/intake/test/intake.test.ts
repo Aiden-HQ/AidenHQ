@@ -422,16 +422,24 @@ test("addressing facts decide where an ask of the owner can be filed: a big grou
   await seedItem(h, "slack:named", slack("C0BIGGROUP:1796675802.000100", { ...A, mentions_owner: true }), "slack:C0BIGGROUP:1796675802.000100");
   await seedItem(h, "slack:chan", slack("C0CHAN:1796675803.000100", { ...A, conversation: "channel", conversation_size: null, mentions_owner: true }, { resource: "C0CHAN" }), "slack:C0CHAN:1796675803.000100");
   await seedItem(h, "slack:dm", slack("D0DM:1796675804.000100", { ...A, conversation: "direct", conversation_size: 2 }, { resource: "D0DM" }), "slack:D0DM:1796675804.000100");
+  // A channel's size is its connection's fact: four people read like a small group, two hundred like a channel, none known as a channel.
+  await seedItem(h, "slack:small", slack("C0SMALL:1796675808.000100", { ...A, conversation: "channel", conversation_size: 4 }, { resource: "C0SMALL" }), "slack:C0SMALL:1796675808.000100");
+  await seedItem(h, "slack:large", slack("C0LARGE:1796675809.000100", { ...A, conversation: "channel", conversation_size: 200 }, { resource: "C0LARGE" }), "slack:C0LARGE:1796675809.000100");
+  await seedItem(h, "slack:unknown", slack("C0UNK:1796675810.000100", { ...A, conversation: "channel", conversation_size: null }, { resource: "C0UNK" }), "slack:C0UNK:1796675810.000100");
   await seedItem(h, "slack:unsized", slack("C0SOME:1796675805.000100", { ...A, conversation_size: null }, { resource: "C0SOME" }), "slack:C0SOME:1796675805.000100");
   // The facts reach the agent with each item.
   expect((await tool(h, "intake_items", {})).ok).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ item: "slack:big", addressing: A })]) });
-  const r = (await tool(h, "intake_decide", { decisions: ["big", "named", "chan", "dm", "unsized"].map((i) => ({ item: `slack:${i}`, outcome: "owner", ...ask })) })).ok;
-  expect(r).toMatchObject({ decided: 4, refused: [{ item: "slack:big", why: expect.stringContaining("not an ask of the owner: a message in a group of 7") }] });
+  const r = (await tool(h, "intake_decide", { decisions: ["big", "named", "chan", "dm", "unsized", "small", "large", "unknown"].map((i) => ({ item: `slack:${i}`, outcome: "owner", ...ask })) })).ok;
+  expect(r).toMatchObject({ decided: 5, refused: [
+    { item: "slack:big", why: expect.stringContaining("not an ask of the owner: a message in a group of 7") },
+    { item: "slack:large", why: expect.stringContaining("a message in a channel of 200") },
+    { item: "slack:unknown", why: expect.stringContaining("a message in a channel that") },
+  ] });
   // Refused, it stays this run's to decide again: nothing is allowed.
   expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:big", outcome: "nothing" }] })).ok).toMatchObject({ decided: 1 });
   expect(await sql(h, "select outcome from intake.items where id = 'slack:big'")).toEqual([{ outcome: "nothing" }]);
   // The kind is typed and stored as the task's label.
-  for (const i of ["named", "chan", "dm", "unsized"]) expect(await ops(h, `slack:${i}`)).toEqual([expect.objectContaining({ op: "create", owner: true, labels: ["needs-response"] })]);
+  for (const i of ["named", "chan", "dm", "unsized", "small"]) expect(await ops(h, `slack:${i}`)).toEqual([expect.objectContaining({ op: "create", owner: true, labels: ["needs-response"] })]);
   expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:x", outcome: "owner", kind: "urgent", title: "t", body: "b" }] })).error).toContain("kind is needs-response or todo");
   // A todo is the owner's own promise: someone else's message is refused as one, the owner's own is filed.
   await seedItem(h, "slack:promise", slack("C0SOME:1796675806.000100", { ...A, conversation: "direct" }, { resource: "C0SOME" }), "slack:C0SOME:1796675806.000100");

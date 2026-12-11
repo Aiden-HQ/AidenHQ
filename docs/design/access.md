@@ -58,7 +58,7 @@ updater's next start.
 - **Public certificate.** Let's Encrypt over TLS-ALPN-01 on 443 (the HTTP challenge is off, so there is no listener on 80);
   `default_sni` names the IP for clients that send no SNI. An app door's name (`<app>.<ip-with-dashes>.sslip.io`) is ordered on
   demand, only for names the gate approves ([app-doors.md](app-doors.md)).
-- **Cloudflare.** The tunnel's credentials are the vault secret `cloudflared_credentials.json`; every hostname (`board`, `signin`,
+- **Cloudflare.** The installer does not offer this mode: nothing creates the tunnel, so the vault secret `cloudflared_credentials.json` must already exist (a host that carried it over). The tunnel's credentials are that secret; every hostname (`board`, `signin`,
   `apps`, `door` and `*` under the domain, plus any shared app's own host) goes to Caddy on the compose network, which sends the
   board and sign-in names to the kernel and everything else to the gate. The gate makes every proxied answer
   `Cache-Control: private` and drops `CDN-Cache-Control` and `Cloudflare-CDN-Cache-Control`: Cloudflare caches by file extension

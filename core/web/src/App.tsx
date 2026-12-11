@@ -6,7 +6,7 @@ import { Invite } from "./Invite";
 import { PasswordReset } from "./PasswordReset";
 import { Consent, SignIn } from "./SignIn";
 import { isCategory, type Category } from "./settings-layout";
-import { clearCache, load, setAccount } from "./cache";
+import { clearCache, clearSession, load, setAccount } from "./cache";
 import { useEvents } from "./events";
 import { FreshnessStrip } from "./FreshnessStrip";
 import type { C, Of } from "./kernel";
@@ -317,7 +317,7 @@ function NotOwner({ name }: { name: string }) {
   const [error, setError] = useState("");
   const signOut = () =>
     void accountApi.signOut().then(
-      () => (clearCache(), location.reload()),
+      () => (clearSession(), location.reload()),
       (e: Error) => setError(`Sign-out didn't finish: ${e.message}. Try again.`),
     );
   return (
