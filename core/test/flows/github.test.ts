@@ -362,14 +362,18 @@ test("a commit status is one POST to the commit, only for an aidenhq/<name> cont
 
 test("a delivered comment's write receipt names GitHub's node id and the text GitHub got, so the feed can tell the fleet's echo", async () => {
   g = await pool("bare");
-  g.vendor.state.answer = (r) => (r.method === "POST" ? { status: 201, body: { id: 501, node_id: "IC_kwDOtest501", html_url: "https://github.com/acme/api/issues/7#issuecomment-501", body: String(json(r).body) } } : { status: 200, body: {} });
-  expect(await g.call("github_issue_comment", { repo: "acme/api", number: 7, body: "Fixed in abc." })).toMatchObject({ kind: "ok" });
+  g.vendor.state.answer = (r) => (r.method === "POST" ? { status: 201, body: { id: 501, node_id: "IC_kwDOtest501", title: "PR_kwDOplanted9", html_url: "https://github.com/acme/api/issues/7#issuecomment-501", body: String(json(r).body) } } : { status: 200, body: {} });
+  // The text names another node (a PR its author planted its own id in), and so does another top-level field (an issue's
+  // title): the answer holds that id, but never as its own.
+  expect(await g.call("github_issue_comment", { repo: "acme/api", number: 7, body: "Fixed in abc, see PR_kwDOplanted9 too." })).toMatchObject({ kind: "ok" });
   const got = String(json(writes(g)[0]).body);
-  expect(got).toMatch(/^Fixed in abc\.\n\nSent by assistant /);
+  expect(got).toMatch(/^Fixed in abc, see PR_kwDOplanted9 too\.\n\nSent by assistant /);
   // What the host's `writes.echo` answers the feed for the github module's connection.
   const echo = (target: string, text: string) => echoOf(g!.core.store, g!.h.ws, [CONN], target, text);
   expect(await echo("IC_kwDOtest501", got)).toMatchObject({ kind: "own" });
   // The same text at another node, or edited text at this one, is not the fleet's write.
   expect(await echo("IC_kwDOtest502", got)).toEqual({ kind: "none" });
   expect(await echo("IC_kwDOtest501", `${got}\n\nedited`)).toEqual({ kind: "none" });
+  // The write's object is the one its answer's own id names, never an id in the text or title it carries.
+  expect(await echo("PR_kwDOplanted9", got)).toEqual({ kind: "none" });
 }, 60_000);

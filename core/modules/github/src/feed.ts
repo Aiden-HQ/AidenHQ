@@ -27,6 +27,8 @@ const Pr = z.object({
   // answered for it once settled (`own`: the fleet's own write).
   sum: z.string().optional(),
   receipt: z.enum(["own", "none"]).optional(),
+  // Tracked (its head, the resync) but its opening not yet announced: its author could not be told when it was first read.
+  unannounced: z.boolean().optional(),
 });
 type Pr = z.infer<typeof Pr>;
 const Run = z.object({ id: z.number(), name: z.string(), suite: z.number(), status: z.string(), conclusion: z.string().nullable(), started: z.string().nullable(), completed: z.string().nullable() });
@@ -251,9 +253,12 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const login = await (app ??= appLogin().then((l) => l, () => "unknown" as const));
     return login === "unknown" ? "unknown" : who.toLowerCase() === login?.toLowerCase();
   }
-  // `pending`: a write with this text is still being sent, so its target is not known yet: outside for now, judged again later.
+  // `pending`: the bot's App identity can't be read now, or a write with this text is still being sent (its target is not known
+  // yet): outside for now, judged again later. Uncertain text never gets the owner's authority.
   async function judge(who: string, association: string, isSigned: boolean, receipt: () => Promise<Receipt>): Promise<{ kind: Kind; sure: boolean; pending?: true }> {
-    if ((await appBotOf(who)) === true) return { kind: "agent", sure: true };
+    const appBot = await appBotOf(who);
+    if (appBot === true) return { kind: "agent", sure: true };
+    if (appBot === "unknown") return { kind: "outside", sure: false, pending: true };
     if (isSigned) {
       // The fleet's echo is written through the sign-in itself: a receipt never makes someone else's PR, issue or comment the agent's.
       if (who.toLowerCase() !== (await self())) return { kind: "outside", sure: true };
@@ -326,6 +331,9 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   };
   for (const p of open) {
     const before = was[String(p.n)];
+    // A new PR whose author can't be told yet is tracked, but its opening (and the claims a subscriber reads off it) waits for
+    // the pass that can tell, rather than going out as an outsider's and being corrected by an edit.
+    const announce = !before || before.unannounced === true;
     // A bot is judged again each pass: the install's App may have been unknown when it was first read, or replaced since. So
     // is a person whose judgement rests on a failed permission read (or was made before that was recorded), or on a write
     // receipt still pending, and an edited body (or one read under a new template). A settled receipt holds while the text does.
@@ -337,11 +345,16 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
       const j = await judge(p.author, p.association, p.signed === true, prReceipt(p));
       p.author_kind = j.kind;
       p.kind_sure = j.sure;
+      if (announce && j.pending && !first) {
+        p.unannounced = true;
+        now_[String(p.n)] = p;
+        continue;
+      }
     }
     const kindBefore = before?.author_kind ?? "outside";
     now_[String(p.n)] = p;
     const base = pull(p);
-    if (!before) {
+    if (announce || !before) {
       const reopened = rs.closed.includes(p.n);
       if (reopened) emit({ ...base, id: nextId(`${repo}#${p.n}:reopened`), kind: "pull_request.reopened", data: record(p) });
       else emit(opened(p));

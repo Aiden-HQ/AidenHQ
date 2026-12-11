@@ -310,6 +310,47 @@ test("a PR opened by the install's own App is the agent's (never an outsider), b
   expect((await scope.pass()).items.length).toBe(1);
 });
 
+test("a bot whose App identity can't be read is never the owner's, however much it may write: its PR and issue wait for a pass that can tell", async () => {
+  const gh = fakeGithub();
+  const clock = { now: T0 };
+  const login = { fail: true };
+  const scope = scopeDriver(githubSource({ http: gh.http, now: () => clock.now, config: config({ repos: ["o/r"] }), appLogin: async () => (login.fail ? Promise.reject(new Error("GitHub 500")) : "Acme-Fleet[bot]") }), "feed:o/r");
+  gh.quietRepo("o/r");
+  gh.head("o/r", "a".repeat(40), 0);
+  await scope.pass();
+  // The App can write to the repo, so membership alone would call its text the owner's.
+  const bots = { ...pr(1, { user: "acme-fleet[bot]" }), author_association: "MEMBER" };
+  gh.set("/repos/o/r/collaborators/acme-fleet%5Bbot%5D/permission", { permission: "write" });
+  clock.now += 60_000;
+  gh.quietRepo("o/r", { pulls: [bots] });
+  gh.head("o/r", bots.head.sha, 1);
+  gh.set("/repos/o/r/issues?state=all&sort=created&direction=desc", [{ id: 99, node_id: "I_kw20", number: 20, title: "Bug", body: "It broke.", user: { login: "acme-fleet[bot]" }, author_association: "MEMBER", created_at: "2026-12-01T12:00:30Z", html_url: "https://github.com/o/r/issues/20", labels: [], state: "open" }]);
+  const page = await scope.pass();
+  expect(events(page)).toEqual([]);
+  // Still tracked meanwhile: its head's checks name it, and the level snapshot lists it.
+  expect((levels(page)[0]?.data?.prs as { number: number }[]).map((x) => x.number)).toEqual([1]);
+  login.fail = false;
+  clock.now += 60_000;
+  expect(events(await scope.pass()).map((e) => [e.kind, e.data?.author_kind])).toEqual([["pull_request.opened", "agent"], ["issues.opened", "agent"]]);
+});
+
+test("a PR open at the baseline whose App identity can't be read is in the resync, and its author is corrected by an edit, never a new opening", async () => {
+  const gh = fakeGithub();
+  const clock = { now: T0 };
+  const login = { fail: true };
+  const scope = scopeDriver(githubSource({ http: gh.http, now: () => clock.now, config: config({ repos: ["o/r"] }), appLogin: async () => (login.fail ? Promise.reject(new Error("GitHub 500")) : "Acme-Fleet[bot]") }), "feed:o/r");
+  const bots = { ...pr(1, { user: "acme-fleet[bot]" }), author_association: "MEMBER" };
+  gh.set("/repos/o/r/collaborators/acme-fleet%5Bbot%5D/permission", { permission: "write" });
+  gh.quietRepo("o/r", { pulls: [bots] });
+  gh.head("o/r", bots.head.sha, 1);
+  gh.head("o/r", "a".repeat(40), 0);
+  const resync = all(await scope.pass()).find((e) => e.kind === "github.resync");
+  expect((resync?.data?.open as { number: number; author_kind: string }[]).map((x) => [x.number, x.author_kind])).toEqual([[1, "outside"]]);
+  login.fail = false;
+  clock.now += 60_000;
+  expect(events(await scope.pass()).map((e) => [e.kind, e.data?.author_kind])).toEqual([["pull_request.edited", "agent"]]);
+});
+
 test("a comment carries the App bot's mark only on the install's own login", async () => {
   const gh = fakeGithub();
   const clock = { now: T0 };
@@ -639,18 +680,19 @@ test("authorship: signed text is the agent's when a write receipt names its node
   s.gh.set("/repos/o/r/issues/comments?sort=created&direction=desc", [comment(10, reply), comment(11, `On it.${KERNEL_SIG}`), comment(12, reply)]);
   s.gh.set("/repos/o/r/issues?state=all&sort=created&direction=desc", [issue]);
   const p = await s.scope.pass();
-  expect(kindsByNumber(p, "pull_request.opened")).toEqual({ 1: "agent", 2: "outside", 3: "outside", 4: "outside", 5: "outside", 6: "owner", 7: "outside" });
+  // PR 5 is not announced until its receipt settles.
+  expect(kindsByNumber(p, "pull_request.opened")).toEqual({ 1: "agent", 2: "outside", 3: "outside", 4: "outside", 6: "owner", 7: "outside" });
   // A comment or issue whose write is still being sent waits for a pass that can tell.
   expect(Object.fromEntries(events(p).filter((e) => e.kind === "issue_comment.created").map((e) => [e.id, e.data?.author_kind]))).toEqual({ "comment:10": "agent", "comment:12": "outside" });
   expect(kindsByNumber(p, "issues.opened")).toEqual({});
 
-  // The writes still being sent are delivered: the PR is judged again (GitHub's list unchanged), the comment and issue are announced.
+  // The writes still being sent are delivered: the PR, the comment and the issue are announced (GitHub's lists unchanged).
   for (const [target, text] of [["PR_kw5", `Adds the import.${KERNEL_SIG}`], ["IC_kw11", `On it.${KERNEL_SIG}`], ["I_kw20", issue.body]] as const) s.receipts.delivered.set(target, text);
   s.receipts.sending.clear();
   s.clock.now += 60_000;
   const q = await s.scope.pass();
   expect(events(q).map((e) => [e.kind, e.id.startsWith("o/r#") ? e.data?.number : e.id, e.data?.author_kind])).toEqual([
-    ["pull_request.edited", 5, "agent"],
+    ["pull_request.opened", 5, "agent"],
     ["issues.opened", 20, "agent"],
     ["issue_comment.created", "comment:11", "agent"],
   ]);
