@@ -166,7 +166,6 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       console.error("runners: the plan could not be read", errText(e));
       return;
     }
-    for (const a of [...owed.values()]) await alertOrg(a.org, a.since, a.detail);
     const { want, refused } = desiredRunners(plan, orgs);
     for (const r of refused) await raise(r.org, { label: `CI runners for ${r.org}`, value: `None run: ${r.org} ${r.why}.` });
     const byId = new Map(want.map((w) => [w.id, w]));
@@ -246,6 +245,8 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       filed.delete(key);
     }
     for (const key of [...owed.keys()]) if (!asked.has(key)) owed.delete(key);
+    // Still owed after the checks above, so its org is asked for and not healthy: its alert is written whatever the slots' backoff.
+    for (const a of [...owed.values()]) await alertOrg(a.org, a.since, a.detail);
     // A slot no longer in the plan keeps no failure state: the org coming back starts clean.
     for (const id of [...backoff.keys(), ...started.keys()]) if (!byId.has(id)) (backoff.delete(id), started.delete(id));
     for (const org of [...raised.keys()]) if (!asked.has(org) && !refused.some((r) => r.org.toLowerCase() === org)) await raise(org, null);

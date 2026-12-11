@@ -208,6 +208,16 @@ test("an alert whose incident write failed is written again on the next pass, wi
   await w.r.close();
 });
 
+test("an owed alert is dropped once its org is no longer asked for", async () => {
+  let asked = true;
+  const w = world({ plan: async () => ({ runners: asked ? [{ org: "aidenhq-alpha", slots: 1 }] : [], group: "", repos: [] }), mint: async () => ({ refused: "scope", why: "403: Must have admin rights" }), alertFails: () => asked });
+  await w.r.pass();
+  asked = false;
+  await w.r.pass();
+  expect(w.alerts).toEqual([]);
+  await w.r.close();
+});
+
 test("a later outage on the same day files its own alert", async () => {
   let refuse = true;
   const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), mint: async () => (refuse ? { refused: "other", why: "502: bad gateway" } : { token: "TOKENabcdefghij" }) });
