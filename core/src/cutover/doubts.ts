@@ -201,17 +201,16 @@ async function syncUncertain(d: { store: Store; work: WorkDeps }, tx: Tx, ws: Wo
   const owner = UserId.optional().parse((await tx.query("select id from core.users where workspace_id = $1 and role = 'owner' order by created_at limit 1", [ws])).rows[0]?.id);
   // Without an owner there is no one to file the item with: the import report still lists every record.
   if (!owner) return void (await listed(tx, ws, "tail", { kind: "uncertain-writes", ref: "no-owner", why: `${rows.length} uncertain writes listed in the import report: no owner to file one item with` }));
-  // The key is the oldest unproven write. An item the owner closed while that write was still unknown is dismissed: it is not filed again.
-  // One closed after its writes were proven (the system closes it) does not hide a later write.
-  const oldest = rows[0];
-  if (!oldest) return;
+  // An item the owner closed while a write it lists was still unknown is dismissed, whatever has been proven since: it is not filed again.
+  // One closed after its writes were proven (the system closes it) lists none of the remaining ones.
   const dismissed = await tx.query(
     `select 1 from cutover.obligations o join core.tasks t on t.workspace_id = o.workspace_id and t.id = o.task_id
-     where o.workspace_id = $1 and o.key like $2 and t.status in ('done', 'cancelled')
-       and exists (select 1 from unnest($3::text[]) k where o.key = k or o.key like k || ':%') limit 1`,
-    [ws, `${UNCERTAIN_TASK}%`, rows.map((r) => `${UNCERTAIN_TASK}:${r.id}`)],
+     where o.workspace_id = $1 and o.key like $2 and t.status in ('done', 'cancelled') and exists (select 1 from unnest($3::text[]) w where position(w in t.body) > 0) limit 1`,
+    [ws, `${UNCERTAIN_TASK}%`, rows.map((r) => r.id)],
   );
   if (dismissed.rows.length) return;
+  const oldest = rows[0];
+  if (!oldest) return;
   const task = await createTask({ ...d.work, tx, ws }, {
     title: UNCERTAIN_TITLE,
     body,
