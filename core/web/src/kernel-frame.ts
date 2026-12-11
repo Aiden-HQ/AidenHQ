@@ -1,5 +1,4 @@
-// The frame's reads from the kernel's Board API: who is signed in, the board (the Agents door's live dot and spend), and
-// the connections that need reconnecting (the phone's More sheet).
+// The frame's read from the kernel's Board API: who is signed in.
 import { HttpStatusError, kernel, type C, type Of } from "./kernel";
 
 export const frameApi = {
@@ -9,6 +8,4 @@ export const frameApi = {
       if (e instanceof HttpStatusError && e.status === 403 && e.code === "not_owner") return { user: "", name: "", role: "member", ready: true, login: "password", build: "" };
       throw e;
     }),
-  board: () => kernel.get<Of<typeof C.Board>>("/api/board"),
-  reconnect: () => kernel.get<Of<typeof C.ReconnectBanner>>("/api/connections/banner"),
 };

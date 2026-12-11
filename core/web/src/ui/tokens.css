@@ -73,7 +73,7 @@
   --tone-6-bg: light-dark(#e7defc, #33275a); --tone-6-fg: light-dark(#46238f, #dacdfc);
   --tone-7-bg: light-dark(#e2e6ea, #2b333c); --tone-7-fg: light-dark(#2f3a45, #d2d9e0);
 
-  /* The owner's own avatar (styles.css .avatar-me). */
+  /* The owner's own avatar. */
   --who-me: #495057;
 
   /* Costs chart series (Costs.tsx). */

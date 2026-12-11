@@ -5,6 +5,7 @@ import { useState } from "react";
 import { HttpStatusError } from "./kernel";
 import { uuid } from "./kernel-chat";
 import { opsApi, type ScheduledRow } from "./kernel-ops";
+import { scheduleChange, settingsApi } from "./kernel-settings";
 import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
 import { QueryPage } from "./QueryPage";
@@ -84,14 +85,15 @@ function ScheduleRow({ r, stale, reload }: { r: ScheduledRow; stale: boolean; re
       setRequest(null);
       return "Started. The result arrives as a message.";
     });
-  const pause = () => act(async () => void (await opsApi.saveSchedule(r.id, "paused", !r.paused, r.revs.paused)));
+  const save = (field: "paused" | "cron", value: unknown, base: number) => settingsApi.save([scheduleChange(r.id, field, value, base)]);
+  const pause = () => act(async () => void (await save("paused", !r.paused, r.revs.paused)));
   const change = () =>
     act(async () => {
       const read = readSchedule(text);
       if (!read.ok) throw new Error(`${read.error}. Try "${read.examples[0]}".`);
       const cron = read.cron;
       // The save rides the revision captured when editing began, so a change made elsewhere since is a conflict, not overwritten.
-      await opsApi.saveSchedule(r.id, "cron", cron, base);
+      await save("cron", cron, base);
       setEditing(false);
       return "Saved. The next run follows the new time.";
     });

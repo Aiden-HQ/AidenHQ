@@ -28,7 +28,7 @@ export class StaleAnswer extends Error {
 /** The owner's answer to the question a task waits on: `wait` names that question, so the kernel refuses a reply to a replaced one. */
 export async function answerTask(task: string, body: string, wait: string): Promise<Of<typeof C.Posted>> {
   try {
-    return await kernel.post<Of<typeof C.Posted>>(path`/api/tasks/${task}/comments`, { body, wait } satisfies In<typeof C.TaskComment>);
+    return await tasksApi.comment(task, body, { wait });
   } catch (e) {
     throw e instanceof HttpStatusError && e.status === 409 && e.code === "stale" ? new StaleAnswer() : e;
   }
@@ -57,7 +57,8 @@ export const tasksApi = {
   },
   /** One create per click: the 20 s deadline says it timed out instead of leaving the button spinning. */
   create: (t: TaskCreate) => kernel.post<Of<typeof C.TaskCreated>>("/api/tasks", t, 20_000),
-  comment: (id: string, body: string) => kernel.post<Of<typeof C.Posted>>(path`/api/tasks/${id}/comments`, { body }),
+  /** `request`: made once per send and resent on a retry, so a chat message is posted once. `wait`: the question a reply answers. */
+  comment: (id: string, body: string, extra: { request?: string; wait?: string } = {}) => kernel.post<Of<typeof C.Posted>>(path`/api/tasks/${id}/comments`, { body, ...extra } satisfies In<typeof C.TaskComment>),
   /** Reassigning stops the previous holder's run; the note is the new holder's first input. Answers who held it and where it sat: Undo is one more assign (and a plan). */
   assign: (id: string, to: string, note?: string) => kernel.post<Of<typeof C.Assigned>>(path`/api/tasks/${id}/assign`, { to, ...(note ? { note } : {}) }),
   close: (id: string, as: "done" | "cancelled") => kernel.post(path`/api/tasks/${id}/close`, { as }),

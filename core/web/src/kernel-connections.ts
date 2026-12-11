@@ -18,11 +18,8 @@ export const connectionsApi = {
   /** Restarts a scope behind its cursor, walks a gap, or clears a refused authorisation. */
   resync: (source: string, account: string, scope: string) => kernel.post<Of<typeof C.Ok>>(path`/api/sources/${source}/${account}/${scope}/resync`),
   banner: () => kernel.get<Of<typeof C.ReconnectBanner>>("/api/connections/banner"),
-  /** `account` reconnects one account of a connection; `returnTo` is the board page the vendor's tab comes back to. */
-  connect: (id: string, o: { account?: string; returnTo?: string; groups?: string[]; paste?: boolean } = {}) => kernel.post<ConnectStarted>(path`/api/connections/${id}/connect`, { returnTo: "/#/connections", ...o } satisfies In<typeof C.ConnectInput>),
-  /** An adapter's pairing: `phone` links by a code typed in the vendor's app instead of a QR code. The answer is a `pair` step. */
-  pairStart: (id: string, phone?: string) => kernel.post<PairStarted>(path`/api/connections/${id}/connect`, (phone ? { phone } : {}) satisfies In<typeof C.ConnectInput>),
-  pairState: (id: string) => kernel.get<PairState>(path`/api/connections/${id}/pair`),
+  /** `account` reconnects one account of a connection; `returnTo` is the board page the vendor's tab comes back to. An adapter's pairing starts here too (`T` is its `PairStarted` answer): `phone` links by a code typed in the vendor's app instead of a QR code. */
+  connect: <T = ConnectStarted>(id: string, o: { account?: string; returnTo?: string; groups?: string[]; paste?: boolean; phone?: string } = {}) => kernel.post<T>(path`/api/connections/${id}/connect`, { returnTo: "/#/connections", ...o } satisfies In<typeof C.ConnectInput>),  pairState: (id: string) => kernel.get<PairState>(path`/api/connections/${id}/pair`),
   /** The password or login code goes to this route and nowhere else. */
   pairSubmit: (id: string, value: string) => kernel.post<Of<typeof C.Ok>>(path`/api/connections/${id}/pair/submit`, { value } satisfies In<typeof C.PairSubmit>),
   pairCancel: (id: string) => kernel.post<Of<typeof C.Ok>>(path`/api/connections/${id}/pair/cancel`),

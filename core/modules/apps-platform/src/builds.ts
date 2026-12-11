@@ -96,8 +96,8 @@ export async function buildUpdate(input: unknown, ctx: HostApi): Promise<unknown
     await query("insert into builds (key, body, stage, updated_at) values ($1, $2, $3, $4) on conflict (key) do update set body = excluded.body, stage = excluded.stage, updated_at = excluded.updated_at", [keyOf(b.name, b.kind), JSON.stringify(b), b.stage, b.updated_at]);
     return b;
   }).then(async (b) => {
-    // The Apps page reads the record again: a teammate's is not on it, and each write is its own change.
-    if (b.kind !== "teammate") await ctx.events.append({ kind: "app.changed", sourceId: `build:${key}:${randomUUID()}`, body: { app: b.name } });
+    // The pages that show a build (Apps, Team, Hire, a Studio) read it again; each write is its own change.
+    await ctx.events.append({ kind: "app.changed", sourceId: `build:${key}:${randomUUID()}`, body: { app: b.name } });
     return b;
   });
 }

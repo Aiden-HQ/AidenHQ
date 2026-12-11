@@ -235,7 +235,7 @@ function UseDesign({ build, pick, sent, onSent, sending, setSending }: { build: 
     setSending(true);
     try {
       // The designer records its task as an identifier (T-42); the comments route takes the task's id.
-      await appsApi.comment((await tasksApi.find(build.design_task!)).id, `Use this design: ${pick}`);
+      await tasksApi.comment((await tasksApi.find(build.design_task!)).id, `Use this design: ${pick}`);
       onSent(pick);
       toast(`Sent: the UI designer hands “${pick}” to the engineer`);
     } catch (e) {
@@ -387,7 +387,7 @@ function Thread({ kind, name, title, task, mates }: { kind: StudioKind; name: st
   }
   if (!builder) return <p className="studio-thread-hint">No agent builds {KIND[kind].noun} here yet: hire the {KIND[kind].builder} under Agents to change this {KIND[kind].what}.</p>;
   const send = async (text: string, files: File[]) => {
-    const { identifier, task: made } = await appsApi.newChat(`About the ${KIND[kind].what} “${title}” (${name}): ${text}`, builder.key);
+    const { identifier, task: made } = await chatApi.start(builder.key, `About the ${KIND[kind].what} “${title}” (${name}): ${text}`);
     for (const f of files) await chatApi.attach(made, f);
     localStorage.setItem(kept, identifier);
     setStarted(identifier);

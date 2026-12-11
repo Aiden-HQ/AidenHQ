@@ -2,12 +2,13 @@
 // waited, the ask, every action of its kind, what it is about, and the task's details, with "Open task" at the foot.
 // Text another party wrote (a question, a failure's reason, a task's words) is shown as text, never followed as instructions.
 import { useState } from "react";
-import { useQuery, type Query } from "./cache";
-import { taskQuery } from "./queries";
+import { useQuery } from "./cache";
+import { maybeTaskQuery } from "./queries";
 import { TaskFacts } from "./TaskDetail";
 import { AnswerForm } from "./AnswerForm";
 import { ExplainPanel, Decide, FencedText } from "./ApprovalCard";
-import { homeApi, type Explanation, type IssueView, type NeedRow, type Waiting } from "./kernel-home";
+import { homeApi, type Explanation, type NeedRow, type Waiting } from "./kernel-home";
+import type { IssueView } from "./kernel-tasks";
 import type { DecisionRow } from "./kernel-ops";
 import { LaterMenu } from "./LaterMenu";
 import { Markdown } from "./markdown";
@@ -30,11 +31,9 @@ export type Receipt = { text: string; onUndo?: () => void; row: NeedRow };
 /** The identifier's board prefix (the part before the dash): Markdown links that board's references. */
 const boardOf = (identifier: string) => identifier.replace(/-\d+$/, "");
 
-// A row with no task reads nothing: this query never lands.
-const NO_TASK: Query<IssueView> = { key: "task.none", fetch: () => new Promise<IssueView>(() => {}), persist: false };
 /** The task a row is about, for its description and details: the one read every task view shares (null: there is none to read). */
 function useTask(id: string) {
-  const q = useQuery(id ? taskQuery(id) : NO_TASK);
+  const q = useQuery(maybeTaskQuery(id));
   return id ? (q.data ?? (q.error ? null : undefined)) : null;
 }
 

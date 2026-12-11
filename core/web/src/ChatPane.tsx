@@ -8,7 +8,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { CloseIcon } from "./components";
 import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, ranFor, shortTitle, type Line, type Stream } from "./conversation";
 import { isTeammate } from "./kernel-agents";
-import { StaleAnswer } from "./kernel-tasks";
+import { answerTask, StaleAnswer, tasksApi } from "./kernel-tasks";
 import { chatApi, sendRequests, streamPath, type Thread } from "./kernel-chat";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { Markdown } from "./markdown";
@@ -128,7 +128,7 @@ export function Conversation({ agent: asked, task, mates, compact, intercept, se
     (stick.current = true), setAtEnd(true);
     try {
       for (const f of files) await chatApi.attach(task, f);
-      if (text.trim()) await chatApi.say(task, text, requests.current.idFor(text));
+      if (text.trim()) await tasksApi.comment(task, text, { request: requests.current.idFor(text) });
       requests.current.landed();
       await Promise.resolve(load());
     } finally {
@@ -139,9 +139,9 @@ export function Conversation({ agent: asked, task, mates, compact, intercept, se
   const answer = (text: string) => {
     const wait = thread?.waiting?.wait;
     if (!wait) return Promise.reject(new Error("There is no question to answer."));
-    return chatApi.answer(task, text, wait).then(() => load(), (e) => (e instanceof StaleAnswer && void load(), Promise.reject(e)));
+    return answerTask(task, text, wait).then(() => load(), (e) => (e instanceof StaleAnswer && void load(), Promise.reject(e)));
   };
-  const retry = () => chatApi.retry(task).then(() => load(), (e: Error) => toast(`Couldn't retry: ${e.message}`));
+  const retry = () => tasksApi.retry(task).then(() => load(), (e: Error) => toast(`Couldn't retry: ${e.message}`));
   // Settle only at rest: the kernel says so when the agent is working or waits on the owner, and that is shown as it is said.
   const [settling, setSettling] = useState(false);
   const settle = async (settled: boolean) => {
@@ -160,7 +160,7 @@ export function Conversation({ agent: asked, task, mates, compact, intercept, se
     try {
       const running = thread?.attempts.find((a) => a.state === "running")?.id;
       if (!running) return "Nothing was running.";
-      const r = await chatApi.stop(task, running);
+      const r = await tasksApi.stop(task, running);
       await Promise.resolve(load());
       return r.stopped ? "" : "Nothing was running.";
     } catch (e) {

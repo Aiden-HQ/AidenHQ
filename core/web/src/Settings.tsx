@@ -7,6 +7,8 @@ import { ModelProviderPage } from "./ModelProvider";
 import { pushApi } from "./kernel-push";
 import { PhoneApp } from "./PhoneApp";
 import { QUERIES, channelsQuery, updateQuery } from "./queries";
+import { channelName } from "./channel-names";
+import { cap } from "./format";
 import { peek, useQuery } from "./cache";
 import { AutonomyPage, SkillsPage, SpendPage } from "./SettingsAgents";
 import { settingsApi } from "./kernel-settings";
@@ -203,8 +205,7 @@ function TimezoneInput({ value, set }: { value: string; set: (v: string) => void
   );
 }
 
-const TRANSPORT_NAMES: Record<string, string> = { slack: "Slack", "channel-telegram": "Telegram", "channel-push": "Phone app", whatsapp: "WhatsApp" };
-const transportName = (id: string) => TRANSPORT_NAMES[id] ?? id.replace(/^channel-/, "").replace(/^./, (c) => c.toUpperCase());
+const transportName = (id: string) => cap(channelName(id));
 
 /** The channels a message tries, in order: move one up or down, take one out, add one back. */
 function OrderControl({ value, set, candidates, ready, owner }: { value: string[]; set: (v: string[]) => void; candidates: string[]; ready: (id: string) => boolean | undefined; owner: boolean }) {

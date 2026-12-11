@@ -12,7 +12,7 @@ afterEach(async () => {
 });
 
 const Made = z.object({ identifier: z.string(), task: z.string(), comment: z.string() });
-const Row = z.object({ task: z.object({ id: z.string() }), open: z.boolean(), settled: z.boolean(), current: z.boolean(), link: z.string().nullable() });
+const Row = z.object({ task: z.object({ id: z.string() }), open: z.boolean(), settled: z.boolean(), current: z.boolean(), link: z.string().nullable(), source: z.string().nullable() });
 const Listed = z.object({ current: z.string().nullable(), currentRow: Row.nullable(), earlier: z.array(Row) });
 const chats = async (x: BoardWorld, key: string) => Listed.parse((await x.call("GET", "/api/agents/:key/chats", { params: { key } })).body);
 const newChat = async (x: BoardWorld, agent: string, text: string) => TaskId.parse(Made.parse((await x.call("POST", "/api/chats", { input: { agent, text } })).body).task);
@@ -53,6 +53,8 @@ test("a chat made for a Slack thread lists with a link back to the thread", asyn
   await x.q("update core.tasks set conversation = $2, conversation_channel = 'C0TEAM', conversation_thread = '1712345678.123456', conversation_url = $3 where id = $1", [chat, "slack|acct|C0TEAM|1712345678.123456", "https://example.slack.com/archives/C0TEAM/p1712345678123456"]);
   const listed = await chats(x, "helper");
   expect(listed.earlier.find((r) => r.task.id === chat)?.link).toBe("https://example.slack.com/archives/C0TEAM/p1712345678123456");
+  // The link says where it opens: the conversation's connection.
+  expect(listed.earlier.find((r) => r.task.id === chat)?.source).toBe("slack");
   // A Board chat has no source conversation, so no link.
   expect(listed.earlier.find((r) => r.task.id === chat)?.current).toBe(false);
   expect((await chats(x, "helper")).earlier.filter((r) => r.link !== null)).toHaveLength(1);

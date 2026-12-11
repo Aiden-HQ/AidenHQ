@@ -9,7 +9,7 @@ import { QUERIES, useHome } from "./queries";
 import { useQuery } from "./cache";
 import { FleetSkeleton } from "./Skeleton";
 import { BuildCard } from "./modules/apps-platform/BuildCard";
-import { APP_QUERIES, usePoll } from "./modules/apps-platform/hooks";
+import { APP_QUERIES } from "./modules/apps-platform/hooks";
 import { needsYou, openBuilds } from "./modules/apps-platform/apps-model";
 import { Button, Dialog, EmptyState, Face, Field, Input, LinkButton, Menu, Page, PageHeader, Tile, faceProps, faceStateOf } from "./ui";
 import { ago } from "./util";
@@ -98,7 +98,6 @@ export function TeamView() {
   const home = useHome().data;
   const live = useLiveSave(rosterQ.reload);
   const hires = useQuery(APP_QUERIES.teammateBuilds);
-  usePoll(hires.reload, 10_000);
   const roster = rosterQ.data?.roster;
   const header = <PageHeader title="Your team" sub="Each teammate owns one part of your work. Talk to them by name; the agents behind them do the rest." actions={<LinkButton variant="primary" href="#/agents/hire">Hire a teammate</LinkButton>} />;
   if (!roster) return <Page label="Team">{header}{rosterQ.error ? <EmptyState>Couldn't load your team: {rosterQ.error}</EmptyState> : <FleetSkeleton groups={[4]} />}</Page>;

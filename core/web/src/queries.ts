@@ -49,9 +49,9 @@ export const QUERIES = {
   // paints a reload (`paintedOf`); Home shows it as such until the live read lands.
   home: q<Home | HomePainted>("home", homeApi.read, { persist: paintedOf, on: ["home", "approvals", "tasks"], settleMs: 2_000 }),
   // The board: Tasks' inventory, and the Agents door's live dot and today's spend.
-  board: q("board", frameApi.board, { persist: true, on: ["tasks", "fleet", "settings"], settleMs: 1_000 }),
+  board: q("board", tasksApi.board, { persist: true, on: ["tasks", "fleet", "settings"], settleMs: 1_000 }),
   // Connections that worked and stopped: the phone's More sheet names the first under Connections. Memory only.
-  reconnect: q("connections.banner", frameApi.reconnect, { on: ["connections"] }),
+  reconnect: q("connections.banner", connectionsApi.banner, { on: ["connections"] }),
   // The roster and its attention strip (failed, idle, behind): Agents, the sidebar's faces, @-mentions.
   roster: q("agents.roster", agentsApi.read, { persist: true, on: ["fleet", "tasks", "settings"], settleMs: 1_000 }),
   // The Connections door, a module's Set up and Connect: the tiles and what each needs. Memory only.
@@ -69,7 +69,7 @@ export const QUERIES = {
     throw e;
   }), { persist: true, on: ["settings", "fleet"] }),
   // The roster the chat reads: who `@` offers (agents with a chat). Memory only.
-  chatAgents: q("chat.agents", chatApi.agents),
+  chatAgents: q("chat.agents", agentsApi.read),
 };
 
 /** One teammate's ways to reach it (its own Slack app, an address). Memory only. */
@@ -78,7 +78,7 @@ export const reachQuery = (agent: string) => q(`reach.${agent}`, () => modulesAp
 /** One agent's chat task and its earlier chats. Chats stay in memory: their text never goes to the device. */
 export const chatsQuery = (agent: string) => q(`chat.${agent}`, () => chatApi.chats(agent), { on: ["chat"] });
 /** One chat's thread (a task): its own chat and task events, and its approvals. */
-export const threadQuery = (task: string) => q(`chat.thread.${task}`, () => chatApi.thread(task), { gcTime: 5 * 60_000, on: ["chat", "tasks", "approvals"], scoped: (t) => [task, t.id] });
+export const threadQuery = (task: string) => q(`chat.thread.${task}`, () => tasksApi.task(task), { gcTime: 5 * 60_000, on: ["chat", "tasks", "approvals"], scoped: (t) => [task, t.id] });
 
 /** One task (the task page): its own events, and its sub-tasks' and lineage's, whose changes name them. `find` looks a reference up under the board's prefix. */
 export const taskQuery = (ref: string, find?: string) =>
@@ -86,6 +86,10 @@ export const taskQuery = (ref: string, find?: string) =>
     on: ["tasks", "approvals"],
     scoped: (t) => [t.id, ...t.children.map((c) => c.id), ...(t.lineage?.rows.map((r) => r.task.id) ?? [])],
   });
+// A view that may have no task reads this: it never lands.
+const NO_TASK: ReturnType<typeof taskQuery> = { key: "task.none", fetch: () => new Promise(() => {}), persist: false };
+/** `taskQuery(ref)`, or a read that never lands while there is no task to read (a hook cannot be skipped). */
+export const maybeTaskQuery = (ref: string | undefined) => (ref ? taskQuery(ref) : NO_TASK);
 /** One agent's page (a teammate's too): its runs, settings, handbook and memory. */
 export const agentPageQuery = (key: string) => q(`agents.page.${key}`, () => agentsApi.page(key), { on: ["fleet", "tasks", "settings"] });
 /** One agent's week: its scorecard. */

@@ -19,7 +19,7 @@ import { SkeletonLines } from "./Skeleton";
 import { actionOf } from "./Connections";
 import { BuildCard } from "./modules/apps-platform/BuildCard";
 import { needsYou, openBuilds } from "./modules/apps-platform/apps-model";
-import { APP_QUERIES, usePoll } from "./modules/apps-platform/hooks";
+import { APP_QUERIES } from "./modules/apps-platform/hooks";
 import { useBuildInClaude } from "./modules/apps-platform/build-in-claude";
 import { RenameDialog } from "./Team";
 import { Button, Dialog, Disclosure, EmptyState, Face, Input, LinkButton, Page, PageHeader, Section, Segmented, StatusDot, Tag, Tile, TileGrid, faceProps } from "./ui";
@@ -34,7 +34,6 @@ export function Hire({ setup, install }: { setup?: string; install?: string }) {
   const session = useQuery(QUERIES.session).data;
   const conns = useQuery(QUERIES.connections).data;
   const hires = useQuery(APP_QUERIES.teammateBuilds);
-  usePoll(hires.reload, 10_000);
   const [market, setMarket] = useState("all");
   // The pane open on one teammate (by ref) or one module (by name); `named` is the hire whose name step is up.
   const [pane, setPane] = useState<{ mate: string } | { module: string } | null>(null);
