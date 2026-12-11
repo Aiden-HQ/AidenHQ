@@ -871,22 +871,22 @@ test("`aidenhq reset` ends the owner's devices, pairing codes and MCP grants, an
   rmSync(keyFile);
 });
 
-test("a password change cut off at its credential write changes nothing, and repeated ends as an uninterrupted one", async () => {
+test("a password change cut off after its password write changes nothing, and repeated ends as an uninterrupted one", async () => {
   const b = await setup();
   const cookie = await b.signIn();
   const mine = await holdings(b, b.user, "owner");
   const grant = await mcpGrant(b, cookie);
-  // The credential write fails, as a crash there would leave it.
+  // The change fails at its last revocation, after the password is written, as a crash there would leave it.
   await b.w.db.owner.tx((tx) =>
     tx.query(`create function public.cut() returns trigger language plpgsql as $$ begin raise exception 'cut'; end $$;
-      create trigger cut before update of password on auth.account for each row execute function public.cut()`),
+      create trigger cut before delete on core.pair_codes for each row execute function public.cut()`),
   );
   const cut = await b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });
   expect(cut.status).toBeGreaterThanOrEqual(500);
   // One transaction: the old password, this session, the device and the grant all stand.
   expect(await b.w.core.identity.checkPassword(owner)).toEqual({ enrolled: true });
   expect([(await b.at("/api/session", { headers: { cookie } })).status, await mine.paired(), (await callMcp(b, grant.access)).status]).toEqual([200, true, 200]);
-  await b.w.db.owner.tx((tx) => tx.query("drop trigger cut on auth.account; drop function public.cut()"));
+  await b.w.db.owner.tx((tx) => tx.query("drop trigger cut on core.pair_codes; drop function public.cut()"));
   const again = await b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });
   expect(again.status).toBe(200);
   expect((await b.at("/api/session", { headers: { cookie: cookieOf(again) } })).status).toBe(200);
@@ -906,7 +906,7 @@ test("a device being issued as a password change starts ends with the change", a
     await held.query("select 1 from core.users where id = $1 for share", [b.user]);
     const pid = (await held.query("select pg_backend_pid() as pid")).rows[0].pid;
     const changing = b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });
-    await until("the change to wait on the account row", async () => (await b.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid)) and query like '%core.users%for update%'", [pid])).rowCount === 1, 30_000);
+    await until("the change to wait on the account row", async () => (await b.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid)) and query like '%core.users%for no key update%'", [pid])).rowCount === 1, 30_000);
     await held.query("insert into core.devices (workspace_id, user_id, name, key_hash) values ($1, $2, 'phone', $3)", [b.w.ws, b.user, createHash("sha256").update(key).digest("hex")]);
     await held.query("commit");
     expect((await changing).status).toBe(200);

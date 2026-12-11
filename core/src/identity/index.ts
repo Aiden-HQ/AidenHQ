@@ -220,6 +220,26 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     forget();
     return out;
   };
+  // One client's grant: every consent row of it (Better Auth may have stored two for overlapping first approvals), its tokens
+  // and its unredeemed authorization codes (kept as verification values), so none is exchanged even once it is allowed again.
+  const endClient = async (tx: Tx, user: string, client: string) => {
+    await tx.query(`delete from auth.oauth_consent where "userId" = $1 and "clientId" = $2`, [user, client]);
+    await tx.query(`delete from auth.oauth_access_token where "userId" = $1 and "clientId" = $2`, [user, client]);
+    await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1 and "clientId" = $2`, [user, client]);
+    await tx.query(
+      `delete from auth.verification where case when value like '{"type":"authorization_code"%'
+         then value::jsonb ->> 'userId' = $1::text and value::jsonb -> 'query' ->> 'client_id' = $2 else false end`,
+      [user, client],
+    );
+  };
+  // The client a browser's OAuth request is for: the authorize query's, or the consent body's own query.
+  const clientOf = async (req: Request): Promise<string | null> => {
+    const direct = new URL(req.url).searchParams.get("client_id");
+    if (direct || req.method !== "POST") return direct;
+    // ignore: a body that is not JSON names no client, and Better Auth answers it itself.
+    const body = z.object({ oauth_query: z.string() }).safeParse(await req.clone().json().catch(() => undefined));
+    return body.success ? new URLSearchParams(body.data.oauth_query).get("client_id") : null;
+  };
   const endMcp = async (tx: Tx, user: string) => {
     await tx.query(`delete from auth.oauth_access_token where "userId" = $1`, [user]);
     await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1`, [user]);
@@ -231,7 +251,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
   // account's row is taken first, as a device's issue takes it (holdSession), so a device issued by a session this ends is
   // either revoked here or refused there. An owner's push subscriptions carried from the legacy kernel have no device and go too.
   const endGrants = async (tx: Tx, ws: WorkspaceId, user: UserId) => {
-    const { rows } = await tx.query("select role from core.users where workspace_id = $1 and id = $2 for update", [ws, user]);
+    const { rows } = await tx.query("select role from core.users where workspace_id = $1 and id = $2 for no key update", [ws, user]);
     if (rows[0]?.role === "owner") await tx.query("delete from core.push_subscriptions where workspace_id = $1 and device_id is null", [ws]);
     await endMcp(tx, user);
     await tx.query("update core.devices set revoked_at = now() where workspace_id = $1 and user_id = $2 and revoked_at is null", [ws, user]);
@@ -482,21 +502,22 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
         const s = await auth.api.getSession({ headers: new Headers({ cookie }) }).catch(refused);
         if (s?.user.id !== user) return wrong;
         const hash = await ctx.password.hash(b.password);
-        const changed = await revoking(async (tx) => {
+        const fresh = await revoking(async (tx) => {
           // The account's row first, as every revocation and a device's issue take it; then the session and the password are
           // checked again, as either may have changed while this waited.
-          await tx.query("select 1 from core.users where id = $1 for update", [user]);
-          if (!(await tx.query(`select 1 from auth.session where id = $1 and "expiresAt" > now()`, [s.session.id])).rowCount) return false;
+          await tx.query("select 1 from core.users where id = $1 for no key update", [user]);
+          if (!(await tx.query(`select 1 from auth.session where id = $1 and "expiresAt" > now()`, [s.session.id])).rowCount) return undefined;
           const set = await tx.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential' and password = $3`, [user, hash, old]);
-          if (!set.rowCount) return false;
+          if (!set.rowCount) return undefined;
           await tx.query(`delete from auth.session where "userId" = $1`, [user]);
           await endGrants(tx, ws, user);
-          return true;
+          // The replacement session is made while the row is held (its insert takes only a key lock), so a revocation that
+          // waits on the row ends it too.
+          return cookiesOf((await auth.api.newSession({ body: { user }, returnHeaders: true })).headers);
         });
-        if (!changed) return wrong;
+        if (fresh === undefined) return wrong;
         fails.delete(key);
-        const r = await auth.api.newSession({ body: { user }, returnHeaders: true });
-        return { cookie: cookiesOf(r.headers) };
+        return { cookie: fresh };
       });
     },
 
@@ -523,13 +544,14 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       return { cookie: cookiesOf(r.headers) };
     },
 
-    // Better Auth writes a consent or an authorization code after it reads the session. One written for a session a revocation
-    // ended meanwhile is withdrawn with the account's other MCP grants, so none outlives the session that gave it.
+    // Better Auth writes a consent or an authorization code after it reads the session. What a browser's request wrote for its
+    // client, when a revocation ended that session meanwhile, is withdrawn, so no grant outlives the session that gave it.
     oauth: (origin: string) => ({
       handler: async (req: Request): Promise<Response> => {
         const s = req.headers.get("cookie") ? await auth.api.getSession({ headers: req.headers }).catch(refused) : undefined;
+        const client = s ? await clientOf(req) : null;
         const res = await oauthFor(origin).handler(req);
-        if (s && !(await store.pool.query("select 1 from auth.session where id = $1", [s.session.id])).rowCount) await store.tx((tx) => endMcp(tx, s.user.id));
+        if (s && client && !(await store.pool.query("select 1 from auth.session where id = $1", [s.session.id])).rowCount) await store.tx((tx) => endClient(tx, s.user.id, client));
         return res;
       },
     }),
@@ -558,21 +580,9 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     async revokeMcpClient(user: UserId, id: string, after?: (tx: Tx) => Promise<void>): Promise<boolean> {
       if (!z.uuid().safeParse(id).success) return false;
       return store.tx(async (tx) => {
-        // Every consent row of that client goes: Better Auth may have stored two for overlapping first approvals.
-        const { rows } = await tx.query(
-          `delete from auth.oauth_consent where "userId" = $2 and "clientId" = (select "clientId" from auth.oauth_consent where id = $1 and "userId" = $2) returning "clientId"`,
-          [id, user],
-        );
+        const { rows } = await tx.query(`select "clientId" from auth.oauth_consent where id = $1 and "userId" = $2`, [id, user]);
         if (!rows[0]) return false;
-        await tx.query(`delete from auth.oauth_access_token where "userId" = $1 and "clientId" = $2`, [user, rows[0].clientId]);
-        await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1 and "clientId" = $2`, [user, rows[0].clientId]);
-        // Its unredeemed authorization codes too (Better Auth keeps them as verification values): none can be exchanged
-        // after the revoke, even once the client is allowed again.
-        await tx.query(
-          `delete from auth.verification where case when value like '{"type":"authorization_code"%'
-             then value::jsonb ->> 'userId' = $1::text and value::jsonb -> 'query' ->> 'client_id' = $2 else false end`,
-          [user, rows[0].clientId],
-        );
+        await endClient(tx, user, z.string().parse(rows[0].clientId));
         await after?.(tx);
         return true;
       });
