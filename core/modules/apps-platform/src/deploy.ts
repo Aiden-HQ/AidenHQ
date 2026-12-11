@@ -196,7 +196,10 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, shorter, ends
   }
   // The running generation may be ahead of this table (a start whose record was lost): never reuse a generation.
   const gen = Math.max(num(rows[0]?.gen ?? 1), (running?.gen ?? 0) + 1);
-  await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state, auto_token, run) values ($1, $2, $3, $4, $5, 'starting', $6, $7)", [name, gen, image, sha, kind, autoAsk, runJson(settings)]);
+  // With the fingerprint of what it will run, so a generation a restart cut off is recorded with it too.
+  // ignore: a spec that can't be assembled leaves it out; the rollout then refuses the same way
+  const want = await ctx.host("apps.config", { name, image, run: settings }).catch(() => undefined);
+  await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state, auto_token, run, config) values ($1, $2, $3, $4, $5, 'starting', $6, $7, $8)", [name, gen, image, sha, kind, autoAsk, runJson(settings), isMap(want) ? strOrNull(want.config) : null]);
   // What a failed verdict restores: the generation running now, which the launcher keeps stopped through the verdict.
   const prev = running?.state === "running" ? running.gen : null;
   const verdict = await ctx.host("apps.rollout", { name, gen, image, run: settings, prev, until: endsAt, ...(shorter ? { grace_sec: shorter } : {}) });
