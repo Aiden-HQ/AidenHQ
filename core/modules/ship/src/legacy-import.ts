@@ -79,6 +79,7 @@ export default legacyImport("ship", async (run) => {
       t.carried("records");
       // Already there (a re-run): its fixes went in with it.
       if (!added.rowCount) continue;
+      if (stateOf(r) !== "closed") await q.query("insert into due (repo, number, next_at) values ($1, $2, now()) on conflict do nothing", [repo, r.number]);
       // The fixes asked at the counters' head: each act is one fix of that head and generation.
       const asked = new Set<string>();
       for (const act of r.counters?.acted ?? []) {

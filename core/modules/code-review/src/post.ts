@@ -3,11 +3,10 @@
 // `plain`, and only this file writes the markers (run, finding, counts) that other code reads back. The github tool's own
 // args step scrubs credentials and instance details and appends the signature.
 import { createHash } from "node:crypto";
-import { isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
+import { isMap, readTool, text, type HostApi, isPassCut, passRead, passRoom } from "@aidenhq/core-sdk";
 import { fence, plain } from "./comment-text.ts";
 import { backoffSecs, POST_CONFIRM, POST_CONFIRM_MS } from "./coverage.ts";
 import { storeTail } from "./delivery.ts";
-import { NoRoom, hasRoom, readWithin } from "./room.ts";
 import { setupCall } from "./setup.ts";
 import { cover, markDue, type Tx } from "./state.ts";
 import type { CallEffect } from "./status.ts";
@@ -177,7 +176,7 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
     };
     // deepsec's setup PR is an audit's only post.
     if (run.number === 0) {
-      if (!hasRoom(ctx)) break;
+      if (!passRoom(ctx)) break;
       try {
         const calls = await ctx.db.tx(async (tx) => {
           const claim = (await tx.query("update runs set posted = 'posted', post_position = $2 where id = $1 and posted = 'pending' returning review->'setup' as setup", [run.id, position])).rows[0];
@@ -188,7 +187,7 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
         out.push(...calls);
       } catch (e) {
         // The setup PR's read ran out of room: the claim rolled back, so the continuation asks again.
-        if (e instanceof NoRoom) break;
+        if (isPassCut(e)) break;
         throw e;
       }
       continue;
@@ -200,11 +199,11 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
       const key = `${run.repo}#${run.number}`;
       if (!marks.has(key)) {
         // The markers are a network read per item: its post stays owed, unclaimed, for the continuation pass.
-        if (!hasRoom(ctx)) break;
+        if (!passRoom(ctx)) break;
         marks.set(key, await markers(ctx, run).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))));
       }
       const got = marks.get(key);
-      if (got instanceof NoRoom) break;
+      if (isPassCut(got)) break;
       if (got instanceof Error) {
         // The post may have landed even though its markers cannot be read now: settle nothing, so a later read can still
         // confirm it posted (and its findings gate) or show it never landed.
@@ -268,7 +267,7 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
 
 /** The review and line-comment markers this install posted on the PR (github's `pr_review_runs`): reviews as `run@commit`, line comments as their call refs. */
 async function markers(ctx: HostApi, at: { repo: string; number: number }): Promise<{ reviews: Set<string>; comments: Set<string> }> {
-  const got = await readWithin(ctx, "reading a PR's posted reviews", () => readTool(ctx, "github", "pr_review_runs", { repo: at.repo, number: at.number }));
+  const got = await passRead(ctx, "reading a PR's posted reviews", () => readTool(ctx, "github", "pr_review_runs", { repo: at.repo, number: at.number }));
   const list = (k: string) => (isMap(got) && Array.isArray(got[k]) ? got[k].filter(isMap) : []);
   return { reviews: new Set(list("reviews").map((x) => `${text(x.run)}@${text(x.commit)}`)), comments: new Set(list("comments").map((x) => `${text(x.run)}${LINE}${text(x.finding)}`)) };
 }

@@ -28,13 +28,13 @@ test("a base branch that moved after a pass cached its pages is read again from 
     { files: [{ filename: "src/b.ts", additions: 1, deletions: 0 }], more: "1" },
     { files: [{ filename: "src/c.ts", additions: 1, deletions: 0 }] },
   ]);
-  // Each diff read takes 4 s: two fit a 25 s call's 10 s of room, a third does not.
+  // Each diff read takes 4 s: two fit a 15 s call's 10 s of room, a third does not.
   await setSlow(h, 4_000);
-  await tick(h, 25_000);
+  await tick(h, 15_000);
   expect(await cachedBases(h)).toEqual([E]);
   // The base advances (its tip moves) while the cached pages stay: the continuation must not mix them with the new diff.
   await setLive(h, { 7: { head: A, base: F, base_ref: "main", draft: false, fork: false, author: "dev" } });
-  await tick(h, 25_000);
+  await tick(h, 15_000);
   expect(await cachedBases(h)).toEqual([E, F]);
   // With its pages read against the live base, the head finishes from the cache.
   await setSlow(h, 0);

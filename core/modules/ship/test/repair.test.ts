@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
-import type { HostApi } from "@aidenhq/core-sdk";
+import { PASS_RESERVE_MS, type HostApi } from "@aidenhq/core-sdk";
 import { repairConflict } from "../src/repair.ts";
 import { effective, type Settings } from "../src/settings.ts";
 
@@ -47,8 +47,11 @@ function world() {
     asked: [] as string[],
     refuse: "" as string,
     runDelayMs: 0,
+    // How long the pass's call has left.
+    callMs: 60_000,
   };
   const ctx = {
+    call: { deadline: () => Date.now() + w.callMs },
     db: { query: (sql: string, params?: unknown[]) => client.query(sql, params) },
     tools: { call: async (connection: string, tool: string) => (w.asked.push(`${connection}.${tool}`), { kind: "ok", result: w.plan }) },
     host: async (fn: string, args: Record<string, unknown>) => {
@@ -174,12 +177,14 @@ test("a launch the pass cuts is asked again under the same key, which finds the 
   const p = pr();
   // A launch slower than the pass is cut, never awaited to the worker's deadline.
   w.runDelayMs = 5_000;
-  await expect(repairConflict(q, ctx, p, settings(), performance.now() + 1_500)).rejects.toThrow(/did not finish launching/);
+  w.callMs = PASS_RESERVE_MS + 1_500;
+  await expect(repairConflict(q, ctx, p, settings())).rejects.toThrow(/ran out of its call's room reading checks.run/);
   expect(w.runs).toHaveLength(1);
   expect(w.runs[0]?.["key"]).toMatch(/^ship-repair:[0-9a-f]{48}$/);
   // The replay at the same head and attempt asks under the same key: the kernel finds the check already started.
   w.runDelayMs = 0;
-  await repairConflict(q, ctx, p, settings(), performance.now() + 60_000);
+  w.callMs = 60_000;
+  await repairConflict(q, ctx, p, settings());
   expect(w.runs).toHaveLength(2);
   expect(w.runs[1]?.["key"]).toBe(w.runs[0]?.["key"]);
 });

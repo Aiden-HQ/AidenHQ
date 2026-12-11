@@ -1,8 +1,8 @@
 // A comment on a watched PR, handled by the work pass in log order: `aiden review`, `aiden why`, and the answers that close findings.
-import { Refused, isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
+import { Refused, isMap, readTool, text, type HostApi, passRead } from "@aidenhq/core-sdk";
 import type { Entry } from "./config.ts";
 import { statusCall, type CallEffect } from "./status.ts";
-import { forget, readWithin, resumable } from "./room.ts";
+import { forget, resumable } from "./cache.ts";
 import { answer, answerOf } from "./findings.ts";
 import type { Tx } from "./state.ts";
 import { type Delivered, type Effect } from "./events.ts";
@@ -63,7 +63,7 @@ export async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, 
 async function writer(ctx: HostApi, repo: string, login: string): Promise<boolean> {
   if (login.endsWith("[bot]")) return false;
   // A read that fails throws: the comment stays in the inbox and is tried again, never taken as no access.
-  const got = await readWithin(ctx, "reading a permission", () => readTool(ctx, "github", "repo_permission", { repo, login }));
+  const got = await passRead(ctx, "reading a permission", () => readTool(ctx, "github", "repo_permission", { repo, login }));
   return isMap(got) && got.member === true;
 }
 
@@ -71,7 +71,7 @@ async function writer(ctx: HostApi, repo: string, login: string): Promise<boolea
 const threadKeys = (repo: string, number: number, root: number) => `thread:${repo}#${number}:${root}:`;
 
 async function threadPage(ctx: HostApi, repo: string, number: number, root: number, offset: number): Promise<unknown> {
-  return resumable(ctx, `${threadKeys(repo, number, root)}${offset}`, () => readWithin(ctx, "reading a PR's threads", () => readTool(ctx, "github", "github_pr_threads", { repo, number, include_resolved: true, offset })));
+  return resumable(ctx, `${threadKeys(repo, number, root)}${offset}`, () => passRead(ctx, "reading a PR's threads", () => readTool(ctx, "github", "github_pr_threads", { repo, number, include_resolved: true, offset })));
 }
 
 // A top-level answer's reason starts with the finding id it answers.

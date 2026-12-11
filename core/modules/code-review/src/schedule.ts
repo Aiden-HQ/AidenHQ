@@ -1,12 +1,11 @@
 // What a PR head's tier owes: the coverage decision (coverage.ts `need`, which the gate reads too) acted on as queued, retried and
 // skipped review runs, and the asks of a member that queue a fresh one.
-import { isMap, repoNumberArgs, text, type HostApi } from "@aidenhq/core-sdk";
+import { isMap, repoNumberArgs, text, type HostApi, passRead } from "@aidenhq/core-sdk";
 import { TOO_MANY_RULE } from "../recipe/tiers.ts";
 import { entryOf, label, reviewsItself, sameCombo, tierOf, type Combo, type Entry, type Moment, type TierCfg } from "./config.ts";
 import { POST_CONFIRM_MS, need, retryAfterMs } from "./coverage.ts";
 import { loadConfig } from "./settings.ts";
 import { announce } from "./status.ts";
-import { readWithin } from "./room.ts";
 import { markDue, prRuns, runId, type Tx } from "./state.ts";
 import { carry, classifyHead, patchPrint, prFromRow, type Pr } from "./classify.ts";
 
@@ -84,7 +83,7 @@ const PROBE_MS = 30 * 60_000;
 async function probe(ctx: HostApi, tx: Tx, run: string): Promise<void> {
   const r = (await tx.query("select check_id, started_at < now() - interval '30 minutes' as old from runs where id = $1", [run])).rows[0];
   if (typeof r?.check_id !== "string" || r.old !== true) return;
-  const view = await readWithin(ctx, "probing a review", () => ctx.host("checks.result", { id: r.check_id }));
+  const view = await passRead(ctx, "probing a review", () => ctx.host("checks.result", { id: r.check_id }));
   if (isMap(view) && view.state === "exited") await tx.query("insert into finished (check_id) values ($1) on conflict do nothing", [r.check_id]);
 }
 

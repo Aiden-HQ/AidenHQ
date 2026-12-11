@@ -152,7 +152,7 @@ export async function newRuns(h: HostWorld): Promise<{ kind: "create_task"; mark
 }
 
 // The deadline the kernel gives a subscriber's call: a work pass keeps its reserve out of it, so a shorter one leaves less room.
-const CALL_MS = 30_000;
+const CALL_MS = 20_000;
 let position = 900_000;
 let outcomePosition = 600_000;
 /** Ends a run's check as the kernel's reconciler does (the row's record and a receipt signed with the test key, or another key

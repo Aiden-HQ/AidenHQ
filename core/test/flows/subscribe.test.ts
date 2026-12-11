@@ -23,10 +23,18 @@ const PUSHED = { connection: "core", resource: "*" as const, kind: ["code.pushed
 type Handle = (events: Delivered[], handler?: string, module?: string) => Promise<unknown>;
 async function setup(o: { review?: ReviewHook } = {}) {
   const sent: { tool: string; args: unknown }[] = [];
-  const executor: Executor = { execute: async (c) => (sent.push({ tool: c.tool, args: c.args }), { outcome: "delivered", result: { ok: true } }) };
   const handled: Delivered[][] = [];
   const asked: { module: string; handler: string; dbOnly: boolean; deadlineMs: number }[] = [];
-  const ref: { handle: Handle; calls: { as?: string; tools: Record<string, string[]> }; dbOnly: boolean } = { handle: async () => [], calls: { tools: {} }, dbOnly: true };
+  // `writeMs`: how long each write takes the vendor.
+  const ref: { handle: Handle; calls: { as?: string; tools: Record<string, string[]> }; dbOnly: boolean; writeMs: number } = { handle: async () => [], calls: { tools: {} }, dbOnly: true, writeMs: 0 };
+  const executor: Executor = {
+    execute: async (c) => {
+      // sleep: a slow vendor is the behaviour under test.
+      if (ref.writeMs) await new Promise((r) => setTimeout(r, ref.writeMs));
+      sent.push({ tool: c.tool, args: c.args });
+      return { outcome: "delivered", result: { ok: true } };
+    },
+  };
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
   const w = await world({
     executor,
@@ -660,6 +668,28 @@ test("an event delivery on module API 2.1 may not return a call: it is refused a
     await drained(s, own);
     expect(s.sent).toHaveLength(1);
   }));
+
+// A work pass's handler answers inside its deadline; the calls it returns are filed after, however long the vendor takes, so a
+// module never budgets its handler time for them.
+test("a work pass that returns 150 calls to a slow vendor is no breach: its handler kept its deadline, and every call is filed once", () =>
+  run(async (s) => {
+    await s.writer(["post"]);
+    const [, own] = await workPass(s);
+    s.ref.handle = async (events, handler) => (handler === "on_due" ? Array.from({ length: 150 }, (_, i) => ({ kind: "call", position: events[0]!.position, connection: CONN, tool: "post", args: { i } })) : []);
+    // 150 writes at 210 ms are past the work pass's 30 s.
+    s.ref.writeMs = 210;
+    const started = performance.now();
+    await s.emitOwn("w1");
+    await drained(s, own);
+    expect(performance.now() - started).toBeGreaterThan(30_000);
+    expect(s.asked.find((a) => a.handler === "on_due")?.deadlineMs).toBe(30_000);
+    expect(s.sent.map((x) => z.object({ i: z.number() }).parse(x.args).i)).toEqual(Array.from({ length: 150 }, (_, i) => i));
+    expect(await incidentOf(s, "watcher")).toEqual([]);
+    expect(await s.poison()).toEqual([]);
+    // Delivered once: another pass files nothing again.
+    await s.w.core.pass();
+    expect(s.sent).toHaveLength(150);
+  }), 120_000);
 
 test("a work pass's call acts for the source events it names (of), not for the system event that woke it", () =>
   run(async (s) => {
