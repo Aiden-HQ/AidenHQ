@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import type { HttpRequest, HttpResponse } from "@aidenhq/core-sdk";
+import { expectedGoogleDocs } from "../../../test/fixtures/expected-google.ts";
+import { checkExpected } from "../../../test/fixtures/source-suite.ts";
 import { sourcesDb, sourceWorld, tapedHttp, type SourceWorld } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
-import { readFileSync } from "node:fs";
 import { parseAddresses } from "../src/mail-map.ts";
-import { docsDecl, gmailSource, type Deps } from "../src/source.ts";
+import { docsDecl, docsSource, gmailSource, type Deps } from "../src/source.ts";
 
 // The connect time of every synthetic tape: its mail is dated from here, and its recorded requests carry times from here.
 const AT = new Date("2030-06-01T00:00:00Z");
@@ -68,19 +70,53 @@ test("gmail: mail to an agent's address opens a task for that agent, with no rea
     { summon: true, addresses: async () => parseAddresses([{ agent: "aria", address: "aria@example.com" }]) },
   ), 30_000);
 
-test("docs: the relations match legacy, plus workspace_id on the tables", async () => {
+// A Drive that lists two files for the owner: a document with its people and place, and a trashed one that is a row and no event.
+const driveHttp = async (req: HttpRequest): Promise<HttpResponse> => {
+  const j = (body: unknown): HttpResponse => ({ status: 200, headers: {}, body: JSON.stringify(body) });
+  const u = new URL(req.url);
+  const p = u.pathname.replace("/drive/v3", "");
+  if (p === "/about") return j({ user: { emailAddress: MAIL } });
+  if (p === "/changes/startPageToken") return j({ startPageToken: "10" });
+  if (p === "/drives") return j({ drives: [] });
+  if (p === "/changes") return j({ changes: [], newStartPageToken: "11" });
+  if (p === "/files") {
+    const mine = u.searchParams.get("q")?.startsWith("modifiedTime");
+    const doc = "application/vnd.google-apps.document";
+    return j({
+      files: mine
+        ? [
+            { id: "d1", name: "Plan", mimeType: doc, modifiedTime: "2030-05-30T01:00:00.000Z", createdTime: "2030-05-01T00:00:00.000Z", version: "5", webViewLink: "https://docs.google.com/document/d/d1", parents: ["fold1"], owners: [{ emailAddress: "Ann@Corp.test", displayName: "Ann" }], lastModifyingUser: { emailAddress: "Bo@Corp.test", displayName: "Bo" } },
+            { id: "d2", name: "Old", mimeType: doc, modifiedTime: "2030-05-25T01:00:00.000Z", version: "2", trashed: true },
+          ]
+        : [],
+    });
+  }
+  return { status: 404, headers: {}, body: "{}" };
+};
+
+test("docs: a first connect leaves the listed files as rows, announces the live one once, and a repeat changes nothing", async () => {
+  const w = await sourceWorld({ module: "google", connection: "google_workspace", impl: (now) => docsSource({ now }), http: driveHttp, at: AT, pin: true, features: ["meetings"], bulk: true });
+  try {
+    await w.connect();
+    await w.settle();
+    await checkExpected(w, expectedGoogleDocs);
+    const before = { events: await w.events(), rows: await w.rows("doc") };
+    await w.advance(5 * 60_000);
+    expect({ events: await w.events(), rows: await w.rows("doc") }).toEqual(before);
+  } finally {
+    await w.close();
+  }
+}, 60_000);
+
+// The external view's columns are a contract with whoever queries it: `summary*` stays though nothing writes it.
+test("docs: the views an outside reader selects keep their columns", async () => {
   const s = await sourcesDb();
   try {
     await s.apply(docsDecl, "google");
-    const got = await s.db.owner.pool.query(`select c.table_name, c.column_name, c.data_type, t.table_type from information_schema.columns c join information_schema.tables t using (table_schema, table_name) where c.table_schema = 'src_docs'`);
-    const mine: Record<string, { type: string; columns: Record<string, string> }> = {};
-    for (const r of got.rows) (mine[r.table_name] ??= { type: r.table_type, columns: {} }).columns[r.column_name] = r.data_type;
-    const legacy: Record<string, { type: string; columns: Record<string, string> }> = JSON.parse(readFileSync(join(import.meta.dir, "tapes", "docs-relations.legacy.json"), "utf8"));
-    // Legacy's DDL run in a scratch schema is the golden; the only addition is the leading tenant column on tables.
-    for (const rel of Object.values(legacy)) if (rel.type === "BASE TABLE") rel.columns.workspace_id = "uuid";
-    // The per-scope cursor table is the kernel's now (`src_meta.scopes`), not a relation of the schema.
-    delete legacy.scope;
-    expect(mine).toEqual(legacy);
+    const got = await s.db.owner.pool.query(`select table_name, column_name from information_schema.columns where table_schema = 'src_docs' and table_name in ('docs', 'changes') and column_name <> 'workspace_id'`);
+    const cols = (view: string) => got.rows.filter((r) => r.table_name === view).map((r) => String(r.column_name)).sort();
+    expect(cols("docs")).toEqual(["account", "baseline", "container", "created_at_src", "doc_id", "first_seen_at", "ingested_at", "last_modified_by", "mime_type", "owner_email", "owner_name", "revision", "seq", "source", "source_updated_at", "summarized_at", "summary", "summary_model", "summary_prompt", "summary_rev", "title", "trashed", "tsv", "url"]);
+    expect(cols("changes")).toEqual(["baseline", "entity", "entity_id", "field", "new_value", "observed_at", "old_value", "scope", "seq", "url"]);
   } finally {
     await s.close();
   }
