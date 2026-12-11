@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { AUTHORITIES, closedIssues, DECISION_LABEL, RepoInput, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo, writtenBy, UNTRUSTED, type GitHub } from "./client.ts";
-import { checksOf, decide, hasPrGate, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
+import { checksOf, decide, hasPrGate, HOLD_LABEL, isHold, MergeState, readsFiles, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
 import { MUTATIONS } from "./writes.ts";
@@ -128,7 +128,7 @@ async function allContexts(gh: GitHub, at: { owner: string; name: string; number
   return { ...rollup, contexts };
 }
 
-/** The merge state, its file list paged in full when GraphQL's first 100 were cut (a skipped image scan reads it).
+/** The merge state, its file list paged in full when GraphQL's first 100 were cut and the rule reads it (a skipped image scan).
  *  `contexts: false` skips paging the check rollups for a reader that judges none of them (a hold reads state alone). */
 async function mergeStateOf(gh: GitHub, at: { owner: string; name: string; number: number; contexts?: boolean }): Promise<MergeState> {
   const { owner, name, number, contexts = true } = at;
@@ -150,7 +150,9 @@ async function mergeStateOf(gh: GitHub, at: { owner: string; name: string; numbe
     const headCut = head?.statusCheckRollup?.contexts.pageInfo?.hasNextPage === true;
     if (base?.statusCheckRollup && !headCut && !hasPrGate(head?.statusCheckRollup)) base.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: base.oid }, base.statusCheckRollup, "baseAfter");
   }
-  if (!pr?.files?.pageInfo.hasNextPage) return state;
+  // A huge PR's files are 30 serial reads, enough to run a caller's call out: only the rule's one reader of them pays for them,
+  // and never for a PR past GitHub's 3,000, whose list stays cut however many pages are read.
+  if (!pr?.files?.pageInfo.hasNextPage || !readsFiles(pr) || (pr.changedFiles ?? 0) > FILE_PAGES * 100) return state;
   const nodes: { path: string; changeType: string }[] = [];
   let page = 1;
   for (; page <= FILE_PAGES; page++) {

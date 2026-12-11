@@ -1082,7 +1082,11 @@ export async function workPr(q: Query, ctx: HostApi, position: string, pr: { rep
 async function wake(q: Query, position: string | undefined, cfg: Cfg): Promise<Effect[]> {
   if (!position || cfg.paused) return [];
   if ((await q("select 1 from owed_calls limit 1")).rows.length) return [{ position, kind: "emit", event: DUE, body: {} }];
-  const { rows } = await q("select distinct repo from pending where ready_at <= now() union select distinct repo from adoptions where next_at <= now() and state <> 'closed'");
+  // A PR whose round is backing off (`round_claims`) has nothing for a pass until its claim runs out.
+  const { rows } = await q(
+    `select distinct repo from (select repo, number from pending where ready_at <= now() union select repo, number from adoptions where next_at <= now() and state <> 'closed') d
+     where not exists (select 1 from round_claims c where c.repo = d.repo and c.number = d.number and c.until > now())`,
+  );
   return rows.some((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled) ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
 }
 export const DUE = "ship.due";
