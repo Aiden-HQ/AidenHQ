@@ -11,8 +11,6 @@ export { ownerNotice, ownerUpdates, refusedUpdate, startUpdates, updateRefusals 
 export { upgradeProblems } from "./problems.ts";
 export { checkNextRelease, checkPinDrift, checkRefusedModules, type AddedModule, type NextRelease, type PinDrift } from "./module-compat.ts";
 export { runProvision } from "./provision.ts";
-export { adapterAt } from "./adapters.ts";
 export { envVault, runReset, runSetupLink, withVault } from "./links.ts";
-export { kernelFacts } from "./facts.ts";
-export { upgradeVector, type VectorDb, type VectorRow } from "./vector.ts";
+export { kernelFacts, upgradeVector, type VectorDb, type VectorRow } from "./kernel.ts";
 export { seedSettings } from "./seed-settings.ts";
