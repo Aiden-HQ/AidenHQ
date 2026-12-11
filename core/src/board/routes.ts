@@ -22,7 +22,7 @@ import { needs } from "./reads/needs.ts";
 import { boardRead, issueRead, type BoardIn } from "./reads/tasks.ts";
 import { trace } from "./reads/trace.ts";
 import { searchTasks } from "./search.ts";
-import { NoInput, rawRoute, route, type AnyRoute } from "./route.ts";
+import { NoInput, rawRoute, route, UPLOAD_MAX, type AnyRoute } from "./route.ts";
 import { settingsRoutes } from "./settings-routes.ts";
 
 const noOwner = refuse("not_owner", "sign in as the owner");
@@ -388,6 +388,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       method: "POST",
       path: "/api/tasks/:id/attachments",
       auth: "session",
+      maxBody: UPLOAD_MAX,
       input: TaskAttach,
       output: z.object({ id: z.string() }),
       handle: (ctx) =>
@@ -496,6 +497,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       method: "GET",
       path: "/api/writes/:id",
       auth: "session",
+      // An approval card's first read may wait on its summary model, which is bounded at 60 s.
+      seconds: 70,
       input: ExplainQuery,
       output: Explanation,
       async handle(ctx) {
@@ -871,6 +874,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       method: "GET",
       path: "/api/search",
       auth: "session",
+      // A search's query embedding takes up to 30 s.
+      seconds: 45,
       input: SearchQuery,
       output: SearchResult,
       // Each call bills its query embedding under its own request id; without an embedder the answer is keyword-only.

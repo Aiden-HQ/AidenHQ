@@ -13,7 +13,7 @@ import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";
 import { scheduleProblem, Subject, type Settings } from "../settings/index.ts";
 import { RECORD_DAYS } from "../work/index.ts";
 import type { Store } from "../store/index.ts";
-import { InputError, isRaw, isRefusal, rawRoute, refusalBody, type AnyRoute, type Method, type RawRoute, type Route } from "./route.ts";
+import { bodyOf, InputError, isRaw, isRefusal, rawRoute, refusalBody, UPLOAD_MAX, type AnyRoute, type Method, type RawRoute, type Route } from "./route.ts";
 
 /** Every owner tool name, this phase's and later phases': a module page whose opener or tool takes one fails its manifest load. */
 export const OWNER_TOOLS = ["status", "ask", "tasks", "get_task", "create_task", "update_task", "approvals", "decide", "fleet", "modules", "change_settings", "update", "connect", "attach_file", "teammates", "set_up_teammate", "notify_test", "finish_onboarding", "apps", "app_session", "app_build_update", "costs", "build_guide", "build_kit", "source_sample", "propose_module"] as const;
@@ -760,8 +760,6 @@ function boardTools(): OwnerTool[] {
 }
 
 const isRoute = (r: AnyRoute): r is Route => !isRaw(r);
-// The body an MCP call may carry: attach_file's 25 MiB as base64 (the listener's own bound for /mcp, board/serve.ts UPLOADS).
-const MCP_BODY_MAX = 34 * 1024 * 1024;
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 // Every Board route a tool calls: a missing one fails at start, not on the owner's first call.
 const NEEDS = [
@@ -799,7 +797,7 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
     }
     if (isRefusal(out)) return out;
     // What the web would receive: wire JSON, parsed by the route's own contract. A mismatch is the kernel's fault.
-    const parsed = r.output.safeParse(JSON.parse(JSON.stringify(out)));
+    const parsed = r.output.safeParse(JSON.parse(JSON.stringify(bodyOf(out))));
     if (!parsed.success) throw new Error(`owner MCP: ${method} ${path} answered outside its contract: ${parsed.error.message}`);
     return parsed.data;
   };
@@ -889,10 +887,13 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
       method: "POST",
       path: "/mcp",
       auth: "bearer",
+      // `ask` waits up to 50 s and a page's tool 60 s; the body may carry attach_file's attachment.
+      seconds: 90,
+      maxBody: UPLOAD_MAX,
       async raw(req, ctx) {
         const s = server(ctx.ws, ctx.user);
         // No session id generator: stateless, one server per request.
-        const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true, maxRequestBodySize: MCP_BODY_MAX });
+        const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true, maxRequestBodySize: UPLOAD_MAX });
         await s.connect(transport);
         try {
           return await transport.handleRequest(req);

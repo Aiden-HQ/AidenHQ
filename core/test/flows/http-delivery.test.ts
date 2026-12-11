@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { labelRoute, startHttp, type Http } from "../../src/http/index.ts";
+import { startHttp, type Http } from "../../src/http/index.ts";
 
 // How the listener delivers: the page is checked again each time and the fingerprinted files are kept for good (B2), every answer says how
 // long it took and the updater can read the per-route numbers behind the probe key (B3).
@@ -43,14 +43,14 @@ test("the page and the worker revalidate with a validator, fingerprinted files a
 test("every answer carries Server-Timing, labelled by route template, never by path", async () => {
   const h = site();
   h.route("GET", "/v1/things/:id", (_req, p) => Response.json({ id: p.id }));
-  h.catchAll(async (req) => {
-    if (new URL(req.url).pathname.startsWith("/api/board-thing/")) labelRoute(req, "GET /api/board-thing/:id");
-    return Response.json({ ok: true });
-  });
+  // A Board route is registered like any other, so its label is its pattern too.
+  h.route("GET", "/api/board-thing/:id", () => Response.json({ ok: true }), { json: true });
   const route = async (path: string) => /route;desc="([^"]*)"/.exec((await fetch(`${h.url}${path}`)).headers.get("server-timing") ?? "")?.[1];
   for (const id of ["a", "b", "c"]) expect((await fetch(`${h.url}/v1/things/${id}`)).headers.get("server-timing")).toMatch(/^total;dur=[\d.]+, route;desc="GET \/v1\/things\/:id"$/);
   expect(await route("/api/board-thing/9")).toBe("GET /api/board-thing/:id");
-  // A path a visitor made up is never a label.
+  // A path a visitor made up is never a label, and its 404 is the Board's JSON.
   expect(await route("/api/nobody-home-1")).toBe("other");
+  const missing = await fetch(`${h.url}/api/nobody-home-2`);
+  expect([missing.status, await missing.json()]).toEqual([404, { code: "not_found", why: "no such route" }]);
   expect(await route("/assets/index-abc.js")).toBe("static");
 });

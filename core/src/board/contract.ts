@@ -36,6 +36,16 @@ export const EnrollInput = Credentials;
 export const Enrolled = z.object({ uri: z.string() });
 export const PasswordChange = z.object({ current: z.string().max(1024), password: z.string().max(1024) });
 
+// First run's four steps, each bound to the one-time setup token (an unknown or missing one is a used link).
+const SetupToken = z.string().min(16).max(200);
+export const FirstRunQuery = z.object({ token: z.string().max(200).default("") });
+export const FirstRunState = z.object({ step: z.enum(["account", "totp", "finish"]), email: z.string().nullable(), name: z.string().nullable() });
+export const FirstRunAccount = z.strictObject({ token: SetupToken, email: z.email(), name: z.string().trim().min(1).max(200), password: z.string().min(1).max(1_000) });
+export const FirstRunAccountMade = z.object({ ok: z.literal(true), enrolled: z.boolean() });
+export const FirstRunTotp = z.strictObject({ token: SetupToken, password: z.string().min(1).max(1_000) });
+export const FirstRunTotpAnswer = z.union([z.object({ enrolled: z.literal(true) }), z.object({ enrolled: z.literal(false), uri: z.string() })]);
+export const FirstRunFinish = z.strictObject({ token: SetupToken, password: z.string().min(1).max(1_000), totp_code: z.string().regex(/^\d{6}$/), openrouter_key: z.string().trim().min(8).max(500).optional() });
+
 // --- People ---
 /** `enrolled`: the account has confirmed an authenticator (a member signs in with it; until then they enrol at the sign-in page). */
 export const Person = z.object({ id: z.string(), email: z.string(), name: z.string(), role: z.enum(["owner", "member"]), disabled: z.boolean(), enrolled: z.boolean() });
@@ -1167,11 +1177,6 @@ export const ProviderKeyInput = z.object({ key: z.string().trim().min(1).max(409
 export const SecretSave = z.object({ module: z.string().max(80), secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/), value: z.string().max(65536) });
 export const ReconnectBanner = z.object({ rows: z.array(z.object({ connection: z.string(), name: z.string() })) });
 export const IngestInput = z.object({ on: z.boolean() });
-export const SigninRoutes = z.object({
-  routes: z.array(z.object({ id: z.string(), connection: z.string(), label: z.string(), callback_path: z.string(), route: z.object({ via: z.enum(["callback", "loopback", "none"]), origin: z.string().optional(), why: z.string() }) })),
-});
-
-
 // --- App sharing (the apps platform's page; the gate reads these rows) ---
 
 const APP_NAME = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);

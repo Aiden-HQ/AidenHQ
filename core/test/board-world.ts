@@ -3,7 +3,7 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { hashPassword } from "better-auth/crypto";
 import { allowInsecureRequests } from "openid-client";
-import { boardListen, boardRoutes, connectionStatusPort, isRaw, mountBoard, serveBoard, sseRoutes, startHub, type AnyRoute, type BoardDeps, type BoardMountDeps, type ConnectionDeps, type McpPorts, type BoardPorts, type RawRoute, type Route } from "../src/board/index.ts";
+import { boardListen, boardRoutes, connectionStatusPort, isRaw, mountBoard, mountRoutes, sseRoutes, startHub, type AnyRoute, type BoardDeps, type BoardMountDeps, type ConnectionDeps, type McpPorts, type BoardPorts, type RawRoute, type Route } from "../src/board/index.ts";
 import { EMBEDDING_MODEL } from "../src/models/index.ts";
 import { runAfterSetup } from "../src/work/index.ts";
 import { startHttp, type Http, type HttpOptions } from "../src/http/index.ts";
@@ -52,12 +52,9 @@ export function connectionParts(): Pick<ConnectionDeps, "signin" | "pairing" | "
   return { signin: stub("signin"), pairing: stub("pairing"), provider: stub("provider"), setup: stub("setup"), secrets: stub("secrets"), added: stub<ConnectionDeps["added"]>("added", { list: async () => [] }), appState: async () => undefined };
 }
 
-// The origin the Board's own page is served from, in worlds with no listener.
-const BOARD = "http://board.test";
-
 /**
- * A running core with the Board's routes composed over it. `call` goes through the Board's one gate (`serveBoard`) as the
- * signed-in owner's page would, without a listener: `signedOut` sends no cookie. A route's params fill its path; a GET's
+ * A running core with the Board's routes composed over it on a listener of their own. `call` goes through the Board's one
+ * gate as the signed-in owner's page would: `signedOut` sends no cookie. A route's params fill its path; a GET's
  * input rides the query string, a POST's the JSON body.
  */
 export async function boardWorld(o: Opts = {}) {
@@ -66,23 +63,24 @@ export async function boardWorld(o: Opts = {}) {
   const work = { engine: w.core.engine, now, attests: () => false };
   const all = boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work, ports: { ...boardPorts(w.core, work), ...o.ports }, ...(o.summary ? { summary: o.summary } : {}) });
   const json = all.filter((r): r is Route => !isRaw(r));
-  const serve = serveBoard({ identity: w.core.identity, ws: w.ws, origin: () => BOARD }, all);
+  const http = startHttp({ port: 0, hostname: "127.0.0.1" });
+  mountRoutes(http, { identity: w.core.identity, ws: w.ws, origin: () => http.url, login: async () => "password" }, all);
   let session: Promise<string> | undefined;
   // Signs in once per world, on the first call that needs it.
   const cookie = () => (session ??= enrolOwner(w).then(({ totp }) => signInWith(w, totp)));
   async function call(method: "GET" | "POST", path: string, c: { input?: Record<string, unknown>; params?: Record<string, string>; signedOut?: boolean } = {}): Promise<{ status: number; body: unknown }> {
-    const url = new URL(path.replace(/:(\w+)/g, (_, k: string) => encodeURIComponent(c.params?.[k] ?? "")), BOARD);
+    const url = new URL(path.replace(/:(\w+)/g, (_, k: string) => encodeURIComponent(c.params?.[k] ?? "")), http.url);
     const headers: Record<string, string> = c.signedOut ? {} : { cookie: await cookie() };
     let body: string | undefined;
     if (method === "GET") for (const [k, v] of Object.entries(c.input ?? {})) url.searchParams.set(k, String(v));
     else {
       body = JSON.stringify(c.input ?? {});
-      Object.assign(headers, { origin: BOARD, "content-type": "application/json" });
+      Object.assign(headers, { origin: http.url, "content-type": "application/json" });
     }
-    const res = await serve(new Request(url, { method, headers, ...(body === undefined ? {} : { body }) }));
+    const res = await fetch(url, { method, headers, ...(body === undefined ? {} : { body }) });
     return { status: res.status, body: await res.json() };
   }
-  return { ...w, routes: all as AnyRoute[], json, call, now };
+  return { ...w, routes: all as AnyRoute[], json, call, now, close: async () => (await http.stop(), await w.close()) };
 }
 export type BoardWorld = Awaited<ReturnType<typeof boardWorld>>;
 
@@ -143,13 +141,13 @@ export async function closeBoards() {
 
 // A Board listener over a fresh core whose owner signs in for real. `sse`: the live streams on the listener, pinging at `pingMs`,
 // with the listener's idle cut at `idleTimeout` seconds. `idleTimeout` and `routes`: the listener's idle cut in seconds, and more routes on it.
-export async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?: number }; idleTimeout?: number; routes?: AnyRoute[] } = {}) {
+export async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?: number }; idleTimeout?: number; routes?: AnyRoute[] | ((w: World) => AnyRoute[]) } = {}) {
   const w: World = await world();
   cleanups.push(() => w.close());
   const { user, totp } = await enrolOwner(w);
   const settings = new Map<string, unknown>();
 
-  const extra: AnyRoute[] = [mcp, ...(o.routes ?? [])];
+  const extra: AnyRoute[] = [mcp, ...(typeof o.routes === "function" ? o.routes(w) : (o.routes ?? []))];
   if (o.sse) {
     const hub = startHub(w.core.store, { pingMs: o.sse.pingMs });
     cleanups.push(() => hub.close());

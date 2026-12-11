@@ -39,12 +39,26 @@ type Common = {
   auth: RouteAuth;
   // Never through the owner MCP: the owner does this on the Board's own page.
   boardOnly?: true;
+  // A credential-free mutation guarded as a cookie one is: `strict` like a session's; `scripts` also lets a
+  // request with no Origin through (a sign-in that sets the session cookies may come from a script with no browser headers).
+  csrf?: "strict" | "scripts";
+  // A way in that `login: oidc` closes (`password`: a password, an authenticator or a setup link), or one only it opens (`oidc`),
+  // read from the committed policy on every request.
+  door?: "password" | "oidc";
+  // The listener's bounds for this route: its body in bytes (1 MiB unless set) and the seconds its answer may take.
+  maxBody?: number;
+  seconds?: number;
 };
+
+// A task attachment: 25 MiB decoded, sent base64 inside JSON (4/3 of it, plus the fields), by the Board or the owner MCP's attach_file.
+export const UPLOAD_MAX = 34 * 1024 * 1024;
 
 // A JSON route: the gate parses `input` (query string for GET, JSON body otherwise), calls `handle`, parses the answer
 // with `output`, and turns a returned Refusal into its status with `{ code, why, ...extra }`.
 export type Route = Common & {
   output: z.ZodType;
+  // The status of a refusal code this route answers other than `statusOf` does; `*` is every code not named here or there.
+  statuses?: Record<string, number>;
   handle(ctx: AnyCtx): Promise<unknown>;
 };
 
@@ -64,6 +78,11 @@ type Def<S extends z.ZodType, A extends RouteAuth> = {
   path: string;
   auth: A;
   boardOnly?: true;
+  csrf?: "strict" | "scripts";
+  door?: "password" | "oidc";
+  maxBody?: number;
+  seconds?: number;
+  statuses?: Record<string, number>;
   // `NoInput` for a route that takes none.
   input: S;
   output: z.ZodType;
@@ -105,6 +124,18 @@ export function rawRoute<A extends RouteAuth>(d: Common & { auth: A; raw(req: Re
   };
 }
 
+/** A route's answer that also sets cookies (a session issued or ended); the gate sends `body` as any answer and adds them. */
+export class WithCookies {
+  readonly body: unknown;
+  readonly cookies: string[];
+  constructor(body: unknown, cookies: string[]) {
+    this.body = body;
+    this.cookies = cookies;
+  }
+}
+/** The answer's body, whatever cookies it set: what a caller in process (the owner MCP) reads. */
+export const bodyOf = (out: unknown): unknown => (out instanceof WithCookies ? out.body : out);
+
 export const isRefusal = (v: unknown): v is Refusal & Record<string, unknown> =>
   typeof v === "object" && v !== null && "kind" in v && v.kind === "refused" && "code" in v && typeof v.code === "string";
 
@@ -112,12 +143,15 @@ export const isRefusal = (v: unknown): v is Refusal & Record<string, unknown> =>
 const CONFLICT = new Set(["wrong_release", "stale_base", "changed_since", "rating_changed", "duplicate", "already_decided", "stale", "chat_busy", "chat_taken", "moved"]);
 const MISSING = new Set(["not_found", "unknown_task", "unknown_agent", "unknown_module", "unknown_connection"]);
 const FORBIDDEN = new Set(["not_owner", "forbidden", "oidc_only", "needs_owner_authority"]);
-export function statusOf(code: string): number {
+// A route's own `statuses` come first; its `*` stands for every other code.
+export function statusOf(code: string, statuses: Record<string, number> = {}): number {
+  const own = statuses[code];
+  if (own !== undefined) return own;
   if (code === "rate_limited") return 429;
   if (CONFLICT.has(code)) return 409;
   if (MISSING.has(code)) return 404;
   if (FORBIDDEN.has(code)) return 403;
-  return 422;
+  return statuses["*"] ?? 422;
 }
 
 // The refusal as the web and the owner MCP see it: code, why, and a SaveRefusal's subject, value and rev.

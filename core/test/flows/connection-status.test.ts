@@ -9,7 +9,6 @@ import {
   boardEventOf,
   bannerRows,
   Connections,
-  SigninRoutes,
   connectionRoutes,
   connectionStatusPort,
   connectionView,
@@ -435,7 +434,6 @@ test("a stored secret is never returned", async () => {
     JSON.stringify(await c.call("GET", "/api/connections")),
     JSON.stringify(await c.call("GET", "/api/connections/banner")),
     JSON.stringify(await c.call("GET", "/api/connections/setup/:module", { params: { module: "glean" } })),
-    JSON.stringify(await c.call("GET", "/v1/signin/routes", { user: null })),
   ];
   for (const b of bodies) expect(b).not.toContain(SECRET);
   expect(c.saved).toHaveLength(1);
@@ -506,19 +504,6 @@ describe("connectionView", () => {
     ];
     expect(bannerRows(rows)).toEqual([{ connection: "slack", name: "Slack" }, { connection: "glean", name: "glean long" }, { connection: "gw", name: "Google" }]);
   });
-});
-
-test("the sign-in routes read needs no cookie", async () => {
-  const c = await setup();
-  expect(c.find("GET", "/v1/signin/routes").auth).toBe("none");
-  const r = await c.call("GET", "/v1/signin/routes", { user: null });
-  expect(r.status).toBe(200);
-  const routes = SigninRoutes.parse(r.body).routes;
-  expect(routes.find((x) => x.id === "glean")).toEqual({ id: "glean", connection: "glean", label: "Glean", callback_path: "/callback", route: { via: "callback", origin: "https://board.test", why: "the board's own address" } });
-  expect(routes.find((x) => x.id === "jira")?.callback_path).toBe("/jira/callback");
-  // Declarations and routes only: no account name appears.
-  await c.report("glean", { status: "connected", account: "someone@x.test" });
-  expect(JSON.stringify((await c.call("GET", "/v1/signin/routes", { user: null })).body)).not.toContain("someone@x.test");
 });
 
 test("Test reports a device sign-in that ended once, then reads the connection itself", async () => {

@@ -6,13 +6,13 @@
 //   GET  /v1/firstrun/state?token=                                   the first unfinished step, for a reload
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import { readJson } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import { UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { refuse } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { setCookies } from "./cookies.ts";
-import type { AnyRoute } from "./route.ts";
+import { FirstRunAccount, FirstRunAccountMade, FirstRunFinish, FirstRunQuery, FirstRunState, FirstRunTotp, FirstRunTotpAnswer, Ok } from "./contract.ts";
+import { route, WithCookies, type AnyRoute } from "./route.ts";
 
 const TTL_MS = 24 * 3_600_000;
 export const hashToken = (raw: string) => createHash("sha256").update(raw).digest("hex");
@@ -70,16 +70,6 @@ export type FirstRunDeps = {
   after?(step: "signUpOwner" | "pending" | "enrollTotp" | "signIn" | "vault"): void;
 };
 
-const json = (status: number, body: unknown, cookies: string[] = []) => {
-  const h = new Headers({ "content-type": "application/json", "cache-control": "no-store" });
-  for (const c of cookies) h.append("set-cookie", c);
-  return new Response(JSON.stringify(body), { status, headers: h });
-};
-const no = (status: number, r: Refusal) => json(r.code === "busy" ? 409 : status, { code: r.code, why: r.why });
-const Account = z.strictObject({ token: z.string().min(16).max(200), email: z.email(), name: z.string().trim().min(1).max(200), password: z.string().min(1).max(1_000) });
-const Totp = z.strictObject({ token: z.string().min(16).max(200), password: z.string().min(1).max(1_000) });
-const Finish = z.strictObject({ token: z.string().min(16).max(200), password: z.string().min(1).max(1_000), totp_code: z.string().regex(/^\d{6}$/), openrouter_key: z.string().trim().min(8).max(500).optional() });
-
 const USED = refuse("setup_link_used", "this setup link was already used or has expired: ask for a new one");
 const WRONG = refuse("invalid_credentials", "the email, password or code is wrong");
 
@@ -109,30 +99,35 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
   // An owner that is not this token's own account closes the token: first run never touches an account it did not make.
   const foreign = (o: z.infer<typeof OwnerRow> | undefined, t: Token) => (o && o.id !== t.pending_user ? o : undefined);
 
-  const state: AnyRoute = {
+  // Each step answers a used, expired or unknown link 410, a wrong password or code 401, and another request on the same link 409.
+  const LINK = { setup_link_used: 410, invalid_credentials: 401, busy: 409 };
+
+  const state = route({
     method: "GET",
     path: "/v1/firstrun/state",
     auth: "none",
-    raw: async (req) => {
-      const raw = new URL(req.url).searchParams.get("token") ?? "";
-      const r = await withToken(raw, async (tx, t) => {
+    door: "password",
+    statuses: { busy: 409, "*": 410 },
+    input: FirstRunQuery,
+    output: FirstRunState,
+    handle: ({ input }) =>
+      withToken(input.token, async (tx, t) => {
         const o = await owner(tx);
         if (foreign(o, t) && !(o && t.pending_user === null && !o.enrolled)) return USED;
         // The first unfinished step: no account yet, an account without a confirmed authenticator, or one that only needs `finish`.
         return { step: t.pending_user === null ? "account" : o?.enrolled ? "finish" : "totp", email: t.email, name: t.name };
-      });
-      if ("kind" in r) return no(410, r);
-      return json(200, r);
-    },
-  };
+      }),
+  });
 
-  const account: AnyRoute = {
+  const account = route({
     method: "POST",
     path: "/v1/firstrun/account",
     auth: "none",
-    raw: async (req) => {
-      const b = await readJson(req, Account);
-      if (!b) return json(400, { code: "invalid_input", why: "the input doesn't match" });
+    door: "password",
+    statuses: { ...LINK, email_bound: 403 },
+    input: FirstRunAccount,
+    output: FirstRunAccountMade,
+    handle: async ({ input: b }) => {
       const r = await withToken(b.token, async (tx, t, h) => {
         const email = b.email.toLowerCase();
         // A recovery link presented to the running kernel lifts the account's sign-in lockout (the CLI's own counters are another process's).
@@ -159,19 +154,20 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         d.after?.("pending");
         return { enrolled: false };
       });
-      if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "email_bound" ? 403 : r.code === "invalid_credentials" ? 401 : r.code === "rate_limited" ? 429 : 422, r);
-      return json(200, { ok: true, enrolled: r.enrolled });
+      return "kind" in r ? r : { ok: true as const, enrolled: r.enrolled };
     },
-  };
+  });
 
-  const totp: AnyRoute = {
+  const totp = route({
     method: "POST",
     path: "/v1/firstrun/totp",
     auth: "none",
-    raw: async (req) => {
-      const b = await readJson(req, Totp);
-      if (!b) return json(400, { code: "invalid_input", why: "the input doesn't match" });
-      const r = await withToken(b.token, async (tx, t) => {
+    door: "password",
+    statuses: LINK,
+    input: FirstRunTotp,
+    output: FirstRunTotpAnswer,
+    handle: ({ input: b }) =>
+      withToken(b.token, async (tx, t) => {
         const o = await owner(tx);
         if (!o || o.id !== t.pending_user) return refuse("account_first", "make the account first");
         const ok = await d.identity.checkPassword({ email: o.email, password: b.password });
@@ -182,21 +178,22 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         if ("kind" in e) return e;
         d.after?.("enrollTotp");
         return { enrolled: false as const, uri: e.uri };
-      });
-      if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "invalid_credentials" ? 401 : r.code === "rate_limited" ? 429 : 422, r);
-      return json(200, r.enrolled ? { enrolled: true } : { enrolled: false, uri: r.uri });
-    },
-  };
+      }),
+  });
 
-  const finish: AnyRoute = {
+  const finish = route({
     method: "POST",
     path: "/v1/firstrun/finish",
     auth: "none",
-    raw: async (req) => {
-      // It sets the session cookies, so a cross-site form post (text/plain JSON) must not reach it.
-      if ((req.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() !== "application/json") return json(403, { code: "cross_site", why: "this request didn't come from the board's own page" });
-      const b = await readJson(req, Finish);
-      if (!b) return json(400, { code: "invalid_input", why: "the input doesn't match" });
+    door: "password",
+    // OpenRouter's own key check (10 s) and the provider's test call (90 s) before the setup token closes.
+    seconds: 120,
+    // It sets the session cookies, so a cross-site form post (text/plain JSON) must not reach it.
+    csrf: "scripts",
+    statuses: LINK,
+    input: FirstRunFinish,
+    output: Ok,
+    handle: async ({ input: b }) => {
       let cookie = "";
       const r = await withToken(b.token, async (tx, t, h) => {
         const o = await owner(tx);
@@ -232,10 +229,9 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         cookie = s.cookie;
         return { ok: true as const };
       });
-      if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "invalid_credentials" ? 401 : r.code === "rate_limited" ? 429 : r.code === "oidc_only" ? 403 : 422, r);
-      return json(200, { ok: true }, setCookies(cookie));
+      return "kind" in r ? r : new WithCookies({ ok: true }, setCookies(cookie));
     },
-  };
+  });
 
   return [state, account, totp, finish];
 }

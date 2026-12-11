@@ -121,6 +121,8 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       method: "POST",
       path: "/api/notify/test",
       auth: "session",
+      // A channel test waits for the channel's own send, which a push service may take 15 s to accept.
+      seconds: 90,
       input: NotifyTestInput,
       output: NotifyTestResult,
       async handle({ input }) {

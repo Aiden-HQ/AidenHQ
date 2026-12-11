@@ -19,6 +19,7 @@ test("the listener's idle cut ends neither a quiet event stream nor a slow page 
       method: "GET",
       path: "/api/pages/:id/frame",
       auth: "none",
+      seconds: 320,
       raw: async () => {
         await Bun.sleep(5000);
         return Response.json({ ok: true });
