@@ -203,7 +203,7 @@ test("the apps go to the gate and everything else to the kernel, in every mode",
   expect(block(pub, "https://203.0.113.7")).toContain("import outside");
   expect(block(pub, "https://0-signin.203-0-113-7.sslip.io")).toContain("import outside");
   const cf = renderCaddy(modes.cloudflare!);
-  expect(cf).toContain("@kernel host board.example.test signin.example.test");
+  expect(cf).toContain("@boardhost host board.example.test signin.example.test");
   expect(cf).toMatch(/handle @kernel \{\s+import outside\s+\}\s+handle \{\s+import gate_outside\s+\}/);
 });
 
@@ -245,4 +245,31 @@ test("a later switch to the tailnet joins it with the vault's tailscale_authkey,
   const failing: Exec = async (argv) => (argv[0] === "sh" ? { code: 0, out: "", err: "" } : { code: 1, out: "", err: "invalid key" });
   await expect(joinWithVaultKey({ run: failing, vault: async () => "tskey-auth-bad", dir, install })).rejects.toThrow("joining the tailnet failed: invalid key");
   expect(readdirSync(dir)).toEqual([]);
+});
+
+test("every mode's board sites answer a down kernel with Caddy's own page, JSON or plain text and Retry-After 3; the page names no update", () => {
+  for (const [name, e] of Object.entries(modes)) {
+    const text = renderCaddy(e);
+    expect([name, block(text, "(down)")]).toEqual([name, expect.stringContaining("handle_errors 502 503 504")]);
+    const snippet = block(text, "(down_reply)");
+    expect(snippet).toContain("header Retry-After 3");
+    expect(snippet).toContain("@json header Accept *application/json*");
+    expect(snippet).toContain('"code":"unavailable"');
+    expect(snippet).toContain("/ready");
+    expect(snippet).toContain("90000");
+    expect(snippet).toContain("prefers-color-scheme:dark");
+    expect(snippet).not.toMatch(/updating/i);
+    // A brace in the page would be read as a placeholder: each is escaped.
+    expect(snippet).not.toMatch(/(^|[^\\])\{(?!err\.status_code\})(?!\s*$)/m);
+    // The kernel's sites carry it: the loopback board site in every mode, and every outside board site.
+    expect(block(text, "http://:3121")).toContain("import down");
+    expect(block(text, "http://:3130")).not.toContain("import down");
+  }
+  expect(block(renderCaddy(modes.public!), "https://203.0.113.7")).toContain("import down");
+  expect(block(renderCaddy(modes.public!), "https://0-signin.203-0-113-7.sslip.io")).toContain("import down");
+  expect(block(renderCaddy(modes.tailscale!), "https://host.tailnet.ts.net")).toContain("import down");
+  const cf = block(renderCaddy(modes.cloudflare!), "http://:8080");
+  expect(cf).toContain("@boardhost host board.example.test signin.example.test");
+  expect(cf).toContain("import down_reply");
+  expect(cf).not.toContain("import down\n");
 });

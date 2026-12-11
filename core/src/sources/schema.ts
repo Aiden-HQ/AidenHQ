@@ -1,4 +1,4 @@
-import { COLUMN_TYPES, HOST_COLUMNS, HOST_TABLES, SourceDecl, type ParsedSourceDecl, type Table } from "@aidenhq/core-sdk";
+import { COLUMN_TYPES, HOST_COLUMNS, HOST_TABLES, SourceDecl, type ParsedSourceDecl, type Table, type ViewDecl } from "@aidenhq/core-sdk";
 import { createHash, randomBytes } from "node:crypto";
 import pg from "pg";
 import { z } from "zod";
@@ -57,6 +57,22 @@ export function validateDecl(raw: unknown): ParsedSourceDecl {
     if (t.edited && t.cols[t.edited] !== "timestamptz") throw new Error(`${where} column ${t.edited}: edited must be a timestamptz column`);
     if (t.seen && (t.cols[t.seen] !== "timestamptz" || t.key.includes(t.seen))) throw new Error(`${where} column ${t.seen}: seen must be a timestamptz column outside the key`);
   }
+  // The views the declaration derives from its tables and change log join the hand-written ones, so every consumer reads one list; a hand-written view may read a derived one, so those come first.
+  const sch = ident(schemaOf(d.name));
+  const derived: ViewDecl[] = [
+    ...d.tables.flatMap((t) => {
+      if (!t.view) return [];
+      for (const h of t.view.hide ?? []) {
+        if (!Object.hasOwn(t.cols, h)) throw new Error(`source ${d.name} table ${t.name} view ${t.view.name}: hides ${h}, which is not a column`);
+        // `tsv` carries the words of every searched column, so a hidden one must not be searched.
+        if (t.search?.includes(h)) throw new Error(`source ${d.name} table ${t.name} view ${t.view.name}: hides ${h}, which the table searches (its tsv would still carry the words)`);
+      }
+      const cols = [...Object.keys(t.cols).filter((c) => !t.view!.hide?.includes(c)), "baseline", "first_seen_at", "ingested_at", "seq", ...(t.search?.length ? ["tsv"] : [])];
+      return [{ name: t.view.name, comment: t.view.comment, select: `SELECT ${cols.map(ident).join(", ")} FROM ${sch}.${ident(t.name)}` }];
+    }),
+    ...(d.changes ? [{ name: "changes", comment: d.changes.comment, select: `SELECT seq, entity, entity_id, scope${d.changes.scope ? ` AS ${ident(d.changes.scope)}` : ""}, field, old_value, new_value, ${d.changes.url === false ? "" : "url, "}observed_at, false AS baseline FROM ${sch}.change` }] : []),
+  ];
+  d.views = [...derived, ...d.views];
   for (const v of d.views) {
     if (names.has(v.name) || RESERVED_TABLES.has(v.name)) throw new Error(`source ${d.name} view ${v.name}: the name is already a table`);
     names.add(v.name);

@@ -1316,23 +1316,25 @@ test("retention keeps 14 days of the ingest log and each scope's newest row, pas
   }), 30_000);
 
 test("two accounts on one scope keep their own cursors and uncovered ranges", () =>
-  run({}, async (s, v) => {
+  // Both accounts declare `c1` and `b/c1`: account `a/b` scope `c1` and account `a` scope `b/c1` share the text `test/a/b/c1`.
+  // Declared, not hand-made: the kernel's own reconcile (its first tick, then hourly) may land at any point and retires a scope
+  // the source does not declare.
+  run({ scopes: ["b/c1", "c1"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s, v) => {
     v.add("c1", "m1", s.now().getTime() + 1000);
     for (const account of ["a/b", "a"]) expect(await s.api.connect(s.w.ws, "test", account)).toBeUndefined();
-    const status = () => s.w.q("select account, scope, state, cursor, covered_to from src_meta.scopes where source = 'test' order by account");
-    await until("both accounts polled", async () => (await status()).filter((r) => r.state === "live" && r.covered_to !== null).length === 2);
-    // One row per account: neither overwrote the other's cursor.
-    expect((await status()).map((r) => [r.account, r.scope, r.cursor?.kind])).toEqual([["a", "c1", "time"], ["a/b", "c1", "time"]]);
-    // Account `a/b` scope `c1` and account `a` scope `b/c1` share the text `test/a/b/c1`: an uncovered range recorded for
-    // the first is never the second's to resync.
+    const status = () => s.w.q("select account, scope, state, cursor, covered_to from src_meta.scopes where source = 'test' order by account, scope");
+    const polled = () => s.w.q("select 1 from core.source_scopes where source = 'test' and state = 'live' and covered_to is not null and live_run is null");
+    // Each try starts whatever first poll is due, never waiting on the scheduler's own tick.
+    await until("both accounts polled", async () => {
+      await s.api.due();
+      return (await polled()).length === 4;
+    });
+    // One row per account and scope: neither account overwrote the other's cursor.
+    expect((await status()).map((r) => [r.account, r.scope, r.cursor?.kind])).toEqual([["a", "b/c1", "time"], ["a", "c1", "time"], ["a/b", "b/c1", "time"], ["a/b", "c1", "time"]]);
+    // An uncovered range recorded for account `a/b` scope `c1` is never account `a` scope `b/c1`'s to resync.
     await s.w.db.owner.pool.query(
       `insert into core.dispositions (workspace_id, subject_kind, subject, outcome, why, detail, source, account, scope)
        values ($1, 'source', 'test/a/b/c1', 'window_expired', 'test', '{"from":"2026-01-01T00:00:00Z","to":"2026-01-02T00:00:00Z"}', 'test', 'a/b', 'c1')`,
-      [s.w.ws],
-    );
-    await s.w.db.owner.pool.query(
-      `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live_since, live, history_days, every_ms)
-       values ($1, 'test', 'a', 'b/c1', 'live', 'keep', now(), '{"kind":"time","high":"2026-01-01T00:00:00Z"}', 0, 60000)`,
       [s.w.ws],
     );
     // The scope holds no rows of its own, so it re-baselines; it owes nothing for the other account's range.
