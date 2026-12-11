@@ -9,7 +9,7 @@ with confirm as (
      and t.status in ('open', 'waiting_owner') and t.parent_id = w.task_id and t.title like 'Confirm whether %' and t.created_by->>'kind' = 'agent'
      and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.blocker_id = t.id)
 ), cancelled as (
-  update core.tasks t set status = 'cancelled', waiting_on = null, updated_at = now()
+  update core.tasks t set status = 'cancelled', waiting_on = null, updated_at = now(), closed_at = coalesce(t.closed_at, now())
     from confirm c where t.workspace_id = c.workspace_id and t.id = c.task_id
   returning t.workspace_id, t.id
 ), unlinked as (
@@ -17,7 +17,7 @@ with confirm as (
 ), own_edges as (
   delete from core.task_blockers b using cancelled c where b.workspace_id = c.workspace_id and b.task_id = c.id
 ), ended_items as (
-  update core.work_items i set state = 'abandoned' from core.pending p, cancelled c
+  update core.work_items i set state = 'abandoned', ended_at = now() from core.pending p, cancelled c
    where p.workspace_id = c.workspace_id and p.task_id = c.id and p.live_run is null
      and i.workspace_id = p.workspace_id and i.id = p.item and i.state = 'open'
 ), retired as (
