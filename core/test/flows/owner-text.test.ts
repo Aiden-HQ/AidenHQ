@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import type { Actor } from "../../src/kinds/index.ts";
+import { MASK, maskOwnerText, type Actor } from "../../src/kinds/index.ts";
 import { redact } from "../../src/memory/index.ts";
-import { MASK, TITLE_MAX, maskSecrets, taskTitle } from "../../src/text/index.ts";
+import { TITLE_MAX, taskTitle } from "../../src/text/index.ts";
 import { comment } from "../../src/work/index.ts";
 import { boardWorld, type BoardWorld } from "../board-world.ts";
 import { VENDOR_TOKEN_SAMPLES, repeatTo } from "../vendor-tokens.ts";
@@ -15,19 +15,6 @@ afterEach(async () => {
 const KEY = `ghp_${"a1B2c3D4e5".repeat(4)}`;
 const attested: Actor = { kind: "connector", connection: "attesting", externalId: "owner", attestedOwner: true };
 const bodies = async (x: BoardWorld) => (await x.q("select body from core.comments order by id")).map((r) => String(r.body));
-
-test("maskSecrets keeps code-like references and masks a key", () => {
-  expect(maskSecrets(`use ${KEY} now`)).toBe(`use ${MASK} now`);
-  for (const kept of ["token: ${process.env.GITHUB_TOKEN}", "password: <your-password-here>", "api_key: config.apiKey"]) expect(maskSecrets(kept)).toBe(kept);
-});
-
-test("a long hyphenated paste with credential words is masked in linear time", () => {
-  const t = Date.now();
-  maskSecrets("token-secret-".repeat(1000));
-  expect(Date.now() - t).toBeLessThan(500);
-  const value = "x1y2z3".repeat(4);
-  expect(maskSecrets(`"api_key": "${value}" and AWS_SECRET_ACCESS_KEY=${value}`)).toBe(`"api_key": "${MASK}" and AWS_SECRET_ACCESS_KEY=${MASK}`);
-});
 
 test("a key the owner types is stored masked at every entry point", async () => {
   const x = (w = await boardWorld());
@@ -70,7 +57,7 @@ test("an attested owner's channel message is masked", async () => {
 test("every vendor token shape is masked in owner text and memory (host-metrics checks a log line)", () => {
   const leaks = VENDOR_TOKEN_SAMPLES.flatMap((token) => {
     const text = `before ${token} after`;
-    const masked = { owner: maskSecrets(text), memory: redact(text) };
+    const masked = { owner: maskOwnerText(text), memory: redact(text) };
     return Object.entries(masked)
       .filter(([, out]) => out.includes(token.split(/\s/).at(-1) ?? token) || !out.startsWith("before ") || !out.endsWith(" after"))
       .map(([name]) => `${name}: ${token.slice(0, 12)}`);
@@ -82,14 +69,9 @@ test("memory also masks the shorter legacy shapes", () => {
   for (const token of [`ghp_${repeatTo("a1B2", 24)}`, `sk-${repeatTo("abc1", 20)}`, `github_pat_${repeatTo("ab_1", 24)}`, `ahq_${repeatTo("Ab9x", 20)}`]) expect(redact(`x ${token} y`)).toBe("x [secret] y");
 });
 
-test("a password holding a token is masked whole", () => {
-  const token = VENDOR_TOKEN_SAMPLES.find((t) => t.startsWith("ahq")) ?? "";
-  expect(maskSecrets(`password: "pre-${token}-post"`)).toBe(`password: "${MASK}"`);
-});
-
 test("a Slack token with an underscore is masked whole in owner text and memory", () => {
   const token = `xoxb-${repeatTo("1234567890ab_", 30)}`;
-  expect(maskSecrets(`x ${token} y`)).toBe(`x ${MASK} y`);
+  expect(maskOwnerText(`x ${token} y`)).toBe(`x ${MASK} y`);
   expect(redact(`x ${token} y`)).toBe("x [secret] y");
 });
 

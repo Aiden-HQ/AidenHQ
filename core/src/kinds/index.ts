@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export { MASK, TRACKED, SECRET_KEYS, literalCredential, maskAssignments, maskBearer, maskLog, maskOwnerText, maskValues, maskVendorTokens, secretIn, secretValues } from "./secrets.ts";
+
 /**
  * The JSON Schema a tool publishes for its input, generated from its zod type so a union (a discriminated `kind`) lists each
  * variant's properties: a hand-written `{ type: "object" }` leaves strict MCP clients nothing to keep and they send `{}`.
@@ -351,29 +353,6 @@ export function cap(text: string, max: number): string {
   const kept = head(text, max);
   return `${kept}…(cut ${text.length - kept.length} chars)`;
 }
-
-// The vendor token shapes every masker of free text knows: owner text (text/mask.ts), a published log line
-// (updater/log-mask.ts) and agent memory. High-signal shapes only, so ordinary text, hashes and ids pass. The tape scrubber
-// (sources/mask.ts) keeps its own frozen copy: its output keys the recorded tapes.
-const VENDOR_TOKENS: RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
-  /\b(?:Private|Preshared)Key\s*=\s*[A-Za-z0-9+/]{42,44}={0,2}/gi, // WireGuard
-  /\bsk-ant-[A-Za-z0-9_-]{20,}/g,
-  /\bsk-or-[A-Za-z0-9_-]{20,}/g,
-  /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/g,
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{50,}/g,
-  /\bxox[abprs]-[A-Za-z0-9_-]{10,}/g,
-  /\bxapp-[A-Za-z0-9-]{10,}/g,
-  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
-  /\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,
-  /\bahq[a-z]_[A-Za-z0-9_.-]{16,}/g, // the kernel's own agent, capability, sandbox, session and device tokens
-  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, // JWT
-  /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g, // Telegram bot token
-];
-
-/** `text` with every vendor token shape replaced by `mask` (each consumer keeps its own marker). */
-export const maskVendorTokens = (text: string, mask: string): string => VENDOR_TOKENS.reduce((out, p) => out.replace(p, mask), text);
 
 /** Runs `fn` now and then every `ms`, never two at once (a slow run makes the next one wait rather than stack up); a failure is
  *  logged under `name`, once per cause until a run succeeds. */

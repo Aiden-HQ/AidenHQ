@@ -1,7 +1,6 @@
 import { z } from "zod";
-import { isMap, refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, literalCredential, refuse, secretIn, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
-import { literalCredential, secretIn } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import type { CodeHost } from "./codehost.ts";
 import type { GitCache } from "./git.ts";

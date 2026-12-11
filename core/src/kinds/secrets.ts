@@ -1,0 +1,214 @@
+// The one secret masker for free text: vendor token shapes and one linear assignment scanner, at two strengths.
+// `maskOwnerText` is high-signal (owner-typed text: tokens and credential assignments, references kept); `maskLog` adds signed
+// links, bearer and basic values and credential-named JSON members (a run log, a published log tail, a recorded tape).
+export const MASK = "[secret masked]";
+
+// Values shorter than this are never tracked as secrets: they are ordinary words ("false", "none") as often as not, and
+// a short secret sent back by a replayed mapper misses its recorded answer loudly.
+export const TRACKED = 8;
+
+const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g; // found by jwtSpans, in linear time
+const PRIVATE_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+
+// The vendor token shapes: high-signal only, so ordinary text, hashes and ids pass.
+const VENDOR_TOKENS: readonly RegExp[] = [
+  PRIVATE_KEY,
+  /\b(?:Private|Preshared)Key\s*=\s*[A-Za-z0-9+/]{42,44}={0,2}/gi, // WireGuard
+  /\bsk-ant-[A-Za-z0-9_-]{20,}/g,
+  /\bsk-or-[A-Za-z0-9_-]{20,}/g,
+  /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/g,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{50,}/g,
+  /\bxox[abprs]-[A-Za-z0-9_-]{10,}/g,
+  /\bxapp-[A-Za-z0-9-]{10,}/g,
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
+  /\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,
+  /\bahq[a-z]_[A-Za-z0-9_.-]{16,}/g, // the kernel's own agent, capability, sandbox, session and device tokens
+  JWT,
+  /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g, // Telegram bot token
+];
+
+// The tape strength's list, frozen: legacy's detector as the capture scrubbed with it. Its output keys the recorded tapes, so a
+// new shape joins VENDOR_TOKENS, and joins this list only together with a deliberate re-record.
+const TAPE_TOKENS: readonly RegExp[] = [
+  PRIVATE_KEY,
+  /\bPrivateKey\s*=\s*[A-Za-z0-9+/]{42,44}={0,2}/gi,
+  /\bPresharedKey\s*=\s*[A-Za-z0-9+/]{42,44}={0,2}/gi,
+  /\bsk-ant-[A-Za-z0-9_-]{20,}/g,
+  /\bsk-or-[A-Za-z0-9_-]{20,}/g,
+  /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/g,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{50,}/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\bxapp-[A-Za-z0-9-]{10,}/g,
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
+  /\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,
+  /\bahq[a-z]_[A-Za-z0-9_.-]{16,}/g,
+  JWT,
+  /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g,
+];
+
+type Hide = (original: string) => string;
+const NAME_RUN = /[A-Za-z0-9_-]*/y;
+
+// JWT's spans in linear time. The pattern retried at every `eyJ` of a long `eyJ…-eyJ…-` run scans to the run's end each time;
+// but its first part can only end where its name run does (the `.` follows), so only the run's first `eyJ` can start one: a
+// later one spans less of the same run. A JWT after a `-` still starts at its `eyJ`.
+function* jwtSpans(text: string): Generator<[number, number]> {
+  const start = /\beyJ/g;
+  const run = new RegExp(NAME_RUN);
+  const rest = /\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/y;
+  while (start.exec(text)) {
+    run.lastIndex = start.lastIndex;
+    run.exec(text);
+    rest.lastIndex = run.lastIndex;
+    if (run.lastIndex - start.lastIndex >= 8 && rest.test(text)) {
+      yield [start.lastIndex - 3, rest.lastIndex];
+      start.lastIndex = rest.lastIndex;
+    } else start.lastIndex = run.lastIndex;
+  }
+}
+
+function maskJwts(text: string, hide: Hide): string {
+  let out = "";
+  let from = 0;
+  for (const [at, end] of jwtSpans(text)) {
+    out += `${text.slice(from, at)}${hide(text.slice(at, end))}`;
+    from = end;
+  }
+  return out + text.slice(from);
+}
+
+const maskTokens = (text: string, tokens: readonly RegExp[], hide: Hide) => tokens.reduce((out, p) => (p === JWT ? maskJwts(out, hide) : out.replace(p, (m: string) => hide(m))), text);
+
+/** `text` with every vendor token shape replaced by `mask` (agent memory keeps its own marker). */
+export const maskVendorTokens = (text: string, mask: string): string => maskTokens(text, VENDOR_TOKENS, () => mask);
+
+/** Replaces each known value in `text` with the mask, in its plain and its JSON-escaped spelling, longest first (a short
+ *  one may sit inside a longer one). Text is never re-serialized, so a vendor's numbers and spelling stay exact. */
+export function maskValues(text: string, values: Iterable<string>): string {
+  let out = text;
+  for (const m of [...new Set(values)].filter((x) => x.length >= TRACKED).sort((x, y) => y.length - x.length)) {
+    out = out.split(m).join(MASK);
+    const escaped = JSON.stringify(m).slice(1, -1);
+    if (escaped !== m) out = out.split(escaped).join(MASK);
+  }
+  return out;
+}
+
+/** The values a stored secret holds: a JSON document's string leaves, or the value itself (a plain one, or a number no
+ *  leaf carries). */
+export function secretValues(raw: string): string[] {
+  const out: string[] = [];
+  const walk = (v: unknown): void => {
+    if (typeof v === "string") out.push(v);
+    else if (Array.isArray(v)) for (const x of v) walk(x);
+    else if (v !== null && typeof v === "object") for (const x of Object.values(v)) walk(x);
+  };
+  try {
+    walk(JSON.parse(raw));
+  } catch {
+    out.push(raw);
+  }
+  if (!out.length) out.push(raw);
+  return out;
+}
+
+// A placeholder naming a credential is not one: `token: ${process.env.GITHUB_TOKEN}`, `password: <your-password>`,
+// `secret: "{{ .Values.secret }}"`. In proposed code, neither is an unquoted property read: `api_key: config.apiKey`,
+// `token = page.nextPageToken`, `Token: z.string().optional()` (masking text has no such exemption).
+const PLACEHOLDER = /^(?:(?:\$\{[^{}]*\}|\\[nrt]|[^\w\s${}])+$|\$[A-Z_][A-Z0-9_]*$|\$\(|%[A-Za-z_]\w*%|\{\{|<[^<>]*>$)/;
+const PROPERTY = /^[A-Za-z_$][\w$]*(?:\([^()]*\))*(?:\??\.[A-Za-z_$][\w$]*(?:\([^()]*\))*)+(?:\(.*)?$/;
+const isPlaceholder = (value: string) => PLACEHOLDER.test(/^["'`]/.test(value) ? value.slice(1, -1) : value);
+const isReference = (value: string) => isPlaceholder(value) || (!/^["'`]/.test(value) && PROPERTY.test(value));
+
+// `password=…`, `secret: …`, `api_key = "…"`, and a name that only ends in one (`AWS_SECRET_ACCESS_KEY=…`): an assignment to a
+// name holding a credential word, whose value is `min`+ chars (a quoted one may hold anything but its quote). Found in linear
+// time: one attempt per name run that holds a credential word (a pattern retrying its leading name class at every word
+// boundary of a run is quadratic on long hyphenated text).
+const CREDENTIAL_WORD = /password|passwd|secret|token|api[_-]?key/gi;
+const assignedAt = (min: number) => new RegExp(`[A-Za-z0-9_-]*["'\`]?\\s*[:=]\\s*("[^"\\n]{${min},}"|'[^'\\n]{${min},}'|\`[^\`\\n]{${min},}\`|[^\\s"'\`,;]{${min},})`, "y");
+function* assignments(text: string, min: number): Generator<{ at: number; value: string }> {
+  const word = new RegExp(CREDENTIAL_WORD);
+  const assigned = assignedAt(min);
+  const run = new RegExp(NAME_RUN);
+  while (word.exec(text)) {
+    assigned.lastIndex = word.lastIndex;
+    const m = assigned.exec(text);
+    if (m) {
+      const value = m[1] ?? "";
+      yield { at: assigned.lastIndex - value.length, value };
+      word.lastIndex = assigned.lastIndex;
+    } else {
+      // Every later credential word in this run ends at the same place and fails the same way.
+      run.lastIndex = word.lastIndex;
+      run.exec(text);
+      word.lastIndex = run.lastIndex;
+    }
+  }
+}
+
+// Each assigned value hidden, quotes kept. A value already holding or starting the mask is left (a later pass meets earlier
+// masks); owner text instead masks a value only partly masked (a token inside a longer password) whole, and keeps a
+// placeholder as typed.
+function maskAssigned(text: string, min: number, hide: Hide, owner = false): string {
+  let out = "";
+  let from = 0;
+  for (const { at, value } of assignments(text, min)) {
+    const q = /^["'`]/.test(value) ? value.charAt(0) : "";
+    const plain = q ? value.slice(1, -1) : value;
+    if (owner ? plain === MASK || isPlaceholder(value) : value.includes(MASK) || text.startsWith(MASK, at)) continue;
+    out += `${text.slice(from, at)}${q}${hide(plain)}${q}`;
+    from = at + value.length;
+  }
+  return out + text.slice(from);
+}
+
+/** Owner-typed text (the Board, the owner's MCP, an attested channel) with a key the owner types or pastes masked before it
+ *  becomes task, comment or model content: the vendor token shapes and a credential-named assignment's value. */
+export const maskOwnerText = (text: string): string => maskAssigned(maskVendorTokens(text, MASK), 16, () => MASK, true);
+
+/** A credential-named assignment's value of `min`+ chars masked (a log masks short ones too). */
+export const maskAssignments = (text: string, min: number): string => maskAssigned(text, min, () => MASK);
+
+// A pre-authenticated link (a signed download URL) carries its credential in its query: the value is masked.
+const SIGNED = /((?:^|[?&])(?:sig|signature|tempauth|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|access_token|token|code)=)((?!\[secret masked\])[^&"'\s<>]+)/gi;
+const BEARER = /\b(Bearer|Basic)\s+((?!\[secret masked\])[A-Za-z0-9._~+/=-]{16,})/gi;
+export const SECRET_KEYS = "(?:authori[sz]ation|set-cookie|cookie|passw(?:or)?d|secret|client_secret|api[_-]?key|private[_-]?key|(?:access_|refresh_|auth_|id_)?token)";
+const JSON_SECRET = new RegExp(`("${SECRET_KEYS}"\\s*:\\s*)("(?:[^"\\\\]|\\\\.)*?")`, "gi");
+// A JSON document serialized inside a log line's string escapes its members' quotes: `\"password\":\"...\"` is a member too.
+const ESCAPED_JSON_SECRET = new RegExp(String.raw`(\\+"${SECRET_KEYS}\\+"\s*:\s*\\+")((?:[^"\\]|\\.)*?)(\\+")(?=\s*[,}]|$)`, "gi");
+
+/** A bearer or basic credential's value masked. */
+export const maskBearer = (text: string, hide: Hide = () => MASK): string => text.replace(BEARER, (_m, scheme: string, value: string) => `${scheme} ${hide(value)}`);
+
+/** Log text masked: the token shapes (`tape`: the tape scrubber's frozen list), a signed link's parameters, a credential
+ *  assignment of 16+ chars, a bearer or basic value and a credential-named JSON member. `found`, when given, hears each
+ *  original value masked (a tape uses it to mask the same value wherever it comes back). */
+export function maskLog(text: string, o: { found?: ((original: string) => void) | undefined; tape?: boolean } = {}): string {
+  const hide = (original: string) => {
+    o.found?.(original);
+    return MASK;
+  };
+  // A link's signed parameters first, so the assignment rule never swallows the parameters after them.
+  const out = maskTokens(text, o.tape ? TAPE_TOKENS : VENDOR_TOKENS, hide).replace(SIGNED, (_m, name: string, value: string) => `${name}${hide(value)}`);
+  return maskBearer(maskAssigned(out, 16, hide), hide)
+    .replace(ESCAPED_JSON_SECRET, (_m, name: string, value: string, close: string) => `${name}${hide(value)}${close}`)
+    .replace(JSON_SECRET, (_m, name: string, value: string) => `${name}"${hide(value.slice(1, -1))}"`);
+}
+
+/** Whether `value`, parsed from under the key `name`, is a literal credential: a credential name, and 16 characters or more
+ *  that are no placeholder or property read (the assignment rule, for a parsed document's fields). */
+export const literalCredential = (name: string, value: string) => new RegExp(CREDENTIAL_WORD.source, "i").test(name) && value.length >= 16 && !isReference(value);
+
+/** Whether text holds a literal credential (legacy's gate on proposed code): a known key shape, a bearer or basic value, or
+ *  an assignment to a credential name whose value is not a reference. `declared` are the names a module manifest's
+ *  reference fields hold (`secret: slack_bot_token`, an OAuth endpoint): one assigned, or as a key (`secrets:` then
+ *  `slack_bot_token:`), names a credential rather than holding one. */
+export function secretIn(text: string, o: { declared?: ReadonlySet<string> } = {}): boolean {
+  if (!jwtSpans(text).next().done || VENDOR_TOKENS.some((p) => p !== JWT && new RegExp(p.source, p.flags.replace("g", "")).test(text))) return true;
+  for (const m of text.matchAll(BEARER)) if (!isReference(m[2] ?? "")) return true;
+  const declared = (v: string) => o.declared?.has((/^["'`]/.test(v) ? v.slice(1, -1) : v).replace(/:$/, "")) === true;
+  for (const { value: v } of assignments(text, 16)) if (!isReference(v) && !declared(v)) return true;
+  return false;
+}

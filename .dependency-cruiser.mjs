@@ -25,21 +25,21 @@ export default {
       severity: "error",
       comment: "Keep reducers and kinds pure: move the I/O to the module's shell and pass its result in. The SDK's contract files (types and zod only) and its import-free repository parser may be read. [R:core.functional-core]",
       from: { path: "^core/src/(?:([^/]+)/decide[^/]*\\.ts|kinds/.+)$" },
-      to: { pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/$1/decide[^/]*\\.ts$", "node_modules/zod/", "^zod$", "^core/sdk/src/(?:source|module|manifest|repo-name|setting-checks)\\.ts$"], dependencyTypesNot: ["type-only"] },
+      to: { pathNot: ["^core/src/kinds/[^/]+\\.ts$", "^core/src/$1/decide[^/]*\\.ts$", "node_modules/zod/", "^zod$", "^core/sdk/src/(?:source|module|manifest|repo-name|setting-checks)\\.ts$"], dependencyTypesNot: ["type-only"] },
     },
     {
       name: "pure-core-types",
       severity: "error",
       comment: "A reducer may name another module's types (`import type`), never import its code: move the I/O to the module's shell and pass its result in. [R:core.functional-core]",
       from: { path: "^core/src/(?:([^/]+)/decide[^/]*\\.ts|kinds/.+)$" },
-      to: { dependencyTypes: ["type-only"], pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/$1/decide[^/]*\\.ts$", "^core/launcher/protocol\\.ts$", "^core/sdk/src/(?:source|module|manifest|setting-checks)\\.ts$", "node_modules/zod/", "^zod$"] },
+      to: { dependencyTypes: ["type-only"], pathNot: ["^core/src/kinds/[^/]+\\.ts$", "^core/src/$1/decide[^/]*\\.ts$", "^core/launcher/protocol\\.ts$", "^core/sdk/src/(?:source|module|manifest|setting-checks)\\.ts$", "node_modules/zod/", "^zod$"] },
     },
     {
       name: "pure-loop",
       severity: "error",
       comment: "The loop's render, parse, decide and fence are pure: move the I/O to the loop's shell and pass its result in. [R:core.functional-core]",
       from: { path: "^core/src/loop/(?:render|parse|decide|fence)\\.ts$" },
-      to: { pathNot: ["^core/src/kinds/index\\.ts$", "^core/src/loop/(?:render|parse|decide|fence)\\.ts$", "^core/sdk/src/fence\\.ts$", "^@aidenhq/core-sdk/fence$", "node_modules/zod/", "^zod$"] },
+      to: { pathNot: ["^core/src/kinds/[^/]+\\.ts$", "^core/src/loop/(?:render|parse|decide|fence)\\.ts$", "^core/sdk/src/fence\\.ts$", "^@aidenhq/core-sdk/fence$", "node_modules/zod/", "^zod$"] },
     },
     {
       name: "core-standalone",
@@ -53,7 +53,7 @@ export default {
       severity: "error",
       comment: "core/src/updater is the host updater, compiled on its own: it imports only zod, core/src/kinds, its own files, the launcher's computers-network script (embedded as text) and runtime built-ins. Take anything else through the Host port. [R:code.module-entries]",
       from: { path: "^core/src/updater/" },
-      to: { dependencyTypesNot: ["core"], pathNot: ["^core/src/updater/", "^core/src/kinds/index\\.ts$", "^core/launcher/computer-net\\.sh$", "node_modules/zod/", "^zod$", "^bun:ffi$"] },
+      to: { dependencyTypesNot: ["core"], pathNot: ["^core/src/updater/", "^core/src/kinds/[^/]+\\.ts$", "^core/launcher/computer-net\\.sh$", "node_modules/zod/", "^zod$", "^bun:ffi$"] },
     },
     {
       name: "sdk-standalone",

@@ -2,9 +2,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, SessionResult, ToolCatalog } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
-import { refuse, SandboxId, TaskId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { MASK, maskLog, maskValues, refuse, SandboxId, secretValues, TaskId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
-import { MASK, maskSecrets, maskValues, secretValues } from "../sources/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
@@ -239,7 +238,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
       const withheld = held.length ? `you have no grant on ${held.join(", ")}, which the run could read` : undefined;
       const sandbox = found.sandbox;
       const values = [...(d.secrets?.() ?? [])].flatMap(secretValues);
-      const mask = (text: string) => maskValues(maskSecrets(text), values);
+      const mask = (text: string) => maskValues(maskLog(text), values);
       const readPage = async (name: string): Promise<RunLogPage | undefined> => {
         const start = Math.max(0, from - RUN_LOG_EDGE);
         const got = await d.launcher.read(sandbox, name, start, RUN_LOG_EDGE + max + RUN_LOG_EDGE);

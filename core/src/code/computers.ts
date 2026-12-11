@@ -5,11 +5,10 @@ import { z } from "zod";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope, type SessionHarness } from "../sandbox/index.ts";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { secretValues, type WorkspaceId } from "../kinds/index.ts";
 import type { AppMints, Vault } from "../modhost/index.ts";
 import type { Models } from "../models/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
-import { secretValues } from "../sources/index.ts";
 
 type Env = Record<string, string | undefined>;
 // The coding computers: the launcher, the code host the install has, and legacy's repo scope. The box routes mount on the

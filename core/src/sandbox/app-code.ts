@@ -2,8 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { refuse, type Refusal } from "../kinds/index.ts";
-import { secretIn } from "../sources/index.ts";
+import { refuse, secretIn, type Refusal } from "../kinds/index.ts";
 import type { GitCache } from "./git.ts";
 
 // An app's code as the owner's Claude gets it and sends it back (build_kit's `app/` folder, propose_module's `app_base`), ported
