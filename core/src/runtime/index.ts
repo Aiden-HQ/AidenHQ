@@ -805,7 +805,7 @@ export async function startCore(
   let modulesLive: Awaited<ReturnType<typeof startModuleConvergence>> | undefined;
   const startModulesLive = async () => {
     // The apps follow once the modules' sources are in place: their grants read the source schemas.
-    if (host && !closing) modulesLive = await startModuleConvergence(store, host, (names) => modulesChanged(names).finally(() => appsFollow?.kick()));
+    if (host && !closing) modulesLive = await startModuleConvergence(store, host, (names) => modulesChanged(names).finally(() => appsFollow?.changed()));
   };
   // The `sources.*` host functions exist before the writers open the lease keeper, whose first pass starts each listen at once.
   const reader = runSources && schemaDeps ? sourceReader(schemaDeps) : undefined;
@@ -1078,28 +1078,43 @@ export async function instanceModule(git: GitCache, repo: string | undefined, na
 }
 
 /**
- * A module the owner switched off or on: its apps' source grants and credentials follow (their app calls stopped at once). Kicked
- * when the modules converge and by the minute pass, which reads whether the modules or apps changed (a change no convergence
- * made too); hourly as well, as a backstop. The first pass records what it finds. A failed pass is tried again at the next kick.
+ * A module the owner switched off or on: its apps' source grants and credentials follow (their app calls stopped at once).
+ * `changed`, once the modules converged and their sources are in place, reconciles at once; `kick`, the minute pass, only when
+ * the modules or apps differ from the last pass (a change no convergence made), or hourly as a backstop. The first kicked pass
+ * records what it finds. A failed pass is tried again at the next kick.
  */
 function followApps(store: Store, ws: WorkspaceId, reconcile: () => Promise<unknown>) {
   let seen: string | undefined;
   let at = Date.now();
-  return serialLane("apps: reconcile", async () => {
+  let owed = false;
+  const lane = serialLane("apps: reconcile", async () => {
+    const forced = owed;
+    owed = false;
     const { rows } = await store.pool.query(
       `select coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.modules where workspace_id = $1), '')
          || '|' || coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.apps where workspace_id = $1), '') as f`,
       [ws],
     );
     const now = String(rows[0]?.f);
-    if (seen === undefined) seen = now;
-    else if (now !== seen || Date.now() - at >= SOURCES_RECONCILE_MS) {
-      await reconcile();
+    if (seen === undefined && !forced) seen = now;
+    else if (forced || now !== seen || Date.now() - at >= SOURCES_RECONCILE_MS) {
+      await reconcile().catch((err: unknown) => {
+        owed ||= forced;
+        throw err;
+      });
       seen = now;
       at = Date.now();
     }
     return false;
   });
+  return {
+    kick: () => void lane.kick(),
+    changed() {
+      owed = true;
+      void lane.kick();
+    },
+    close: lane.close,
+  };
 }
 
 /** Puts the local module `name` at the instance-repository commit `sha`: its pinned source is saved as the owner's own settings save, once the reviewed change that made the commit has landed. */
