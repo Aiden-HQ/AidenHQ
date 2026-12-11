@@ -78,6 +78,13 @@ test("prefill: four weeks of meetings give hours covering at least 90% of them",
 test("aria settings are written only through her tools: the page proposes, her call saves, and every save is checked", async () => {
   h = await fresh();
   const x = h;
+  // Work someone else asked for never changes the owner's settings, and a line the kernel would refuse (a dollar sign) is
+  // refused before it is proposed or recorded.
+  const [external] = await run(x, [{ connection: "aria", tool: "aria_configure", args: { changes: { aria_stretch_hours: 1 } } }], { authority: "external" });
+  expect(external).toMatchObject({ kind: "refused", code: "hook_refused", why: expect.stringContaining("only the owner") });
+  expect(problem("aria_preferences", { lines: ["Prioritize deals over $10,000"] })).toMatch(/dollar/);
+  const [dollar] = await run(x, [{ connection: "aria", tool: "aria_configure", args: { changes: { aria_preferences: { lines: ["Prioritize deals over $10,000"] } } } }]);
+  expect(dollar).toMatchObject({ kind: "refused", code: "hook_refused", why: expect.stringContaining("dollar") });
   // The owner's page only proposes: nothing is saved until the owner's Save.
   const proposed = await page(x, "aria_configure", { changes: { aria_working_hours: { sat: "10:00-14:00" } } });
   expect(proposed._aidenhq).toEqual({ settings_change: [{ kind: "setting", key: "aria_working_hours", value: { ...(DEFAULTS.aria_working_hours as object), sat: "10:00-14:00" } }] });
@@ -90,7 +97,11 @@ test("aria settings are written only through her tools: the page proposes, her c
     { connection: "aria", tool: "aria_configure", args: { changes: { aria_stretch_hours: 1, aria_working_hours: { sat: "10:00-12:00" } } } },
     { connection: "aria", tool: "aria_configure", args: { changes: { aria_working_hours: { mon: "9am" } } } },
   ]);
-  expect(saved).toMatchObject({ kind: "ok", result: { changes: ["aria_working_hours changed", "aria_stretch_hours changed"] } });
+  // The write saves exactly what was pinned: every value whole with its revision, so the kernel's atomic save refuses the
+  // whole change if any one of them moved since.
+  expect(saved).toMatchObject({ kind: "ok", result: { changes: ["aria_working_hours changed", "aria_stretch_hours changed"], saved: { rev: { "setting:aria_stretch_hours": 1, "setting:aria_working_hours": 1 } } } });
+  const [pinned] = await x.q("select args from core.writes where tool = 'aria_configure' and args->'changes' ? 'aria_working_hours' order by created_at desc limit 1");
+  expect(pinned?.args).toEqual({ changes: { aria_stretch_hours: 1, aria_working_hours: { ...(DEFAULTS.aria_working_hours as object), sat: "10:00-12:00" } }, base: { aria_stretch_hours: 0, aria_working_hours: 0 } });
   expect(bad).toMatchObject({ kind: "refused", code: "hook_refused", why: expect.stringContaining("mon:") });
   expect((await setting(x, "aria_stretch_hours"))?.value).toBe(1);
   expect((await setting(x, "aria_working_hours"))?.value).toMatchObject({ mon: "09:00-18:00", sat: "10:00-12:00" });
@@ -105,24 +116,6 @@ test("aria settings are written only through her tools: the page proposes, her c
   const refused = await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "aria_stretch_hours" }, value: 9, base: stretch?.rev ?? 0 }], "board");
   expect(refused).toMatchObject({ code: "invalid", errors: [{ field: "aria_stretch_hours", message: "stretch hours is 0 to 6" }] });
   expect((await page(x, "aria_config", {})).settings).toMatchObject({ aria_stretch_hours: 1 });
-}, 90_000);
-
-test("aria's settings change only for the owner, only with values the kernel holds, each pinned to its revision", async () => {
-  h = await fresh();
-  const x = h;
-  // Work someone else asked for never changes the owner's settings.
-  const [external] = await run(x, [{ connection: "aria", tool: "aria_configure", args: { changes: { aria_stretch_hours: 1 } } }], { authority: "external" });
-  expect(external).toMatchObject({ kind: "refused", code: "hook_refused", why: expect.stringContaining("only the owner") });
-  // A line the kernel would refuse (a dollar sign) is refused before it is proposed or recorded.
-  expect(problem("aria_preferences", { lines: ["Prioritize deals over $10,000"] })).toMatch(/dollar/);
-  const [dollar] = await run(x, [{ connection: "aria", tool: "aria_configure", args: { changes: { aria_preferences: { lines: ["Prioritize deals over $10,000"] } } } }]);
-  expect(dollar).toMatchObject({ kind: "refused", code: "hook_refused", why: expect.stringContaining("dollar") });
-  // The write saves exactly what was pinned: every value whole with its revision, so the kernel's atomic save refuses the
-  // whole change if any one of them moved since (an owner edit to the same value included).
-  const [ok] = await run(x, [{ connection: "aria", tool: "aria_configure", args: { changes: { aria_stretch_hours: 1, aria_working_hours: { sat: "10:00-12:00" } } } }]);
-  expect(ok).toMatchObject({ kind: "ok", result: { saved: { rev: { "setting:aria_stretch_hours": 1, "setting:aria_working_hours": 1 } } } });
-  const [w] = await x.q("select args from core.writes where tool = 'aria_configure' order by created_at desc limit 1");
-  expect(w?.args).toEqual({ changes: { aria_stretch_hours: 1, aria_working_hours: { ...(DEFAULTS.aria_working_hours as object), sat: "10:00-12:00" } }, base: { aria_stretch_hours: 0, aria_working_hours: 0 } });
 }, 90_000);
 
 test("aria_suggest keeps her proposal for the page, and aria_config shows it with the owner's team", async () => {
