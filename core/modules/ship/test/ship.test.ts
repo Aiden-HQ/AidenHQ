@@ -189,7 +189,7 @@ test("a PR the kernel opened for the owner's app code is adopted when it opens, 
   // Published, no task, authored by a person (the owner's own sign-in made it where the App was not installed): adopted at once, silently.
   await h.facts({ published: true, checks: { state: "pending", failing: 0 } });
   expect(await feed(h, event("pull_request.opened", { number: 45, head: "h1" }, { author: "mudit" }))).toEqual([]);
-  expect(await rows(h, "select number, state, via, handed_by, task from mod_ship.adoptions where number = 45")).toEqual([{ number: 45, state: "active", via: "task", handed_by: null, task: null }]);
+  expect(await rows(h, "select number, state, via, task from mod_ship.adoptions where number = 45")).toEqual([{ number: 45, state: "active", via: "task", task: null }]);
   expect(await rows(h, "select number from mod_ship.watched where number = 45")).toEqual([]);
   // The code host's word that it opened (the feed may only baseline a repository first read after the PR opened) adopts it, once: the feed's own opening then adds nothing.
   await h.facts({ published: true, checks: { state: "pending", failing: 0 } });
@@ -252,7 +252,7 @@ test("one fix at a time per PR: a push while a fix task works files nothing and 
   h = await fresh();
   await h.setting("ship", ship);
   // A fix the legacy import carried over keeps nothing waiting: its task may have closed before the import.
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#21:old:g1:review', 'acme/api', 21, 'old', 1, 'legacy-task')");
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task, kinds) values ('ship:fix:acme/api#21:old:g1:review', 'acme/api', 21, 'old', 1, 'legacy-task', '{review}')");
   await h.facts({ review: { passed: false, open_findings: 2 } });
   const first = await feed(h, event("pull_request.labeled", { number: 21, label: "ship", actor: "maya" }));
   expect(tasks(first)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#21:h1:g1:review`] })]);
@@ -293,7 +293,7 @@ test("a fix at work holds the PR across a re-hand-off, and a reopened task holds
   expect(await waitRow(h, 26)).toMatchObject({ state: "active", wait_code: "fix_backoff" });
   // Reopened (the kernel sends no body), the fix is at work again: a new head files no second task.
   await taskEventWith(h, "task.reopened", "t27", null);
-  expect((await rows(h, "select ended from mod_ship.fixes where task = 't27'"))[0]).toEqual({ ended: false });
+  expect((await rows(h, "select run = 'ended' as ended from mod_ship.fixes where task = 't27'"))[0]).toEqual({ ended: false });
   expect((await rows(h, "select state from mod_ship.adoptions where number = 26"))[0]).toEqual({ state: "active" });
   await h.facts({ head: "h3", review: { passed: false, open_findings: 2 } });
   expect(tasks(await feed(h, event("pull_request.synchronize", { number: 26 })))).toEqual([]);
@@ -346,18 +346,18 @@ test("an imported fix row does not wait at this head, and a new fix re-files it"
   h = await fresh();
   await h.setting("ship", ship);
   // The import cannot know the task's status: its row is not Ship-filed, so it must not park the PR.
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#31:h1:g1:review', 'acme/api', 31, 'h1', 1, 'legacy-task')");
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task, kinds) values ('ship:fix:acme/api#31:h1:g1:review', 'acme/api', 31, 'h1', 1, 'legacy-task', '{review}')");
   await h.facts({ holds: "pass", review: { passed: false, open_findings: 1 }, threads: [{ id: "T1", comment: 101 }] });
   const out = await feed(h, event("pull_request.labeled", { number: 31, label: "ship", actor: "maya" }));
   expect(tasks(out)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#31:h1:g1:review`] })]);
-  expect((await rows(h, "select filed, task, ended, threads from mod_ship.fixes where number = 31"))[0]).toEqual({ filed: true, task: null, ended: false, threads: [101] });
+  expect((await rows(h, "select filed, task, run = 'ended' as ended, threads from mod_ship.fixes where number = 31"))[0]).toEqual({ filed: true, task: null, ended: false, threads: [101] });
 });
 
 test("an imported fix task at work can still push to its PR", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   // The import carries the task that was asked at this head; it is still at work, so its push must land.
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#38:h1:g1:review', 'acme/api', 38, 'h1', 1, 'legacy-task')");
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task, kinds) values ('ship:fix:acme/api#38:h1:g1:review', 'acme/api', 38, 'h1', 1, 'legacy-task', '{review}')");
   await h.facts({ review: { passed: true, open_findings: 0 } });
   await feed(h, event("pull_request.labeled", { number: 38, label: "ship", actor: "maya" }));
   expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "legacy-task" })).toMatchObject({ ship: { filedOn: ["legacy-task"] } });
@@ -367,7 +367,7 @@ test("an imported row from an earlier hand-off never takes the opener's push", a
   h = await fresh();
   await h.setting("ship", ship);
   // The import cannot know its task ended: a row from the old hand-off must not outlive it.
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#39:h1:g1:review', 'acme/api', 39, 'h1', 1, 'legacy-task')");
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task, kinds) values ('ship:fix:acme/api#39:h1:g1:review', 'acme/api', 39, 'h1', 1, 'legacy-task', '{review}')");
   await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
   await feed(h, event("pull_request.opened", { number: 39, head: "h1" }, { author: "aidenhq" }));
   await feed(h, event("issue_comment.created", { number: 39, pr: true }, { author: "maya", text: "/ship" }));
@@ -387,7 +387,7 @@ test("a reopened fix stays ended while a newer fix is at work", async () => {
   await taskEvent(h, "task.created", "t32b", [`ship:fix:${REPO}#32:h2:g1:review`]);
   // Reopening the earlier task must not revive it beside the current one.
   expect(await taskEventWith(h, "task.reopened", "t32a", null)).toEqual([]);
-  expect((await rows(h, "select ended from mod_ship.fixes where task = 't32a'"))[0]).toEqual({ ended: true });
+  expect((await rows(h, "select run = 'ended' as ended from mod_ship.fixes where task = 't32a'"))[0]).toEqual({ ended: true });
   expect((await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t32a" })) as { ship: { filedOn: string[] } }).toMatchObject({ ship: { filedOn: ["t32b"] } });
 });
 
@@ -402,7 +402,7 @@ test("a reopened fix stays ended while a newer fix is filed but not yet linked",
   expect(tasks(await taskEvent(h, "task.done", "t37a"))).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#37:h2:g1:review`] })]);
   // Reopening the earlier task while the newer row has no task yet must not revive it.
   expect(await taskEventWith(h, "task.reopened", "t37a", null)).toEqual([]);
-  expect((await rows(h, "select ended from mod_ship.fixes where task = 't37a'"))[0]).toEqual({ ended: true });
+  expect((await rows(h, "select run = 'ended' as ended from mod_ship.fixes where task = 't37a'"))[0]).toEqual({ ended: true });
   // Linked, the newer task is the only one the gate admits.
   await taskEvent(h, "task.created", "t37b", [`ship:fix:${REPO}#37:h2:g1:review`]);
   expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t37a" })).toMatchObject({ ship: { filedOn: ["t37b"] } });
@@ -439,7 +439,7 @@ test("a fix row whose task is not linked yet still keeps the PR busy", async () 
 test("a fix row whose task was never created stops holding the PR once the create window has passed", async () => {
   h = await fresh();
   await h.setting("ship", ship);
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, at) values ('ship:fix:acme/api#29:h1:g1:ci', 'acme/api', 29, 'h1', 1, true, now() - interval '11 minutes')");
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, at, kinds) values ('ship:fix:acme/api#29:h1:g1:ci', 'acme/api', 29, 'h1', 1, true, now() - interval '11 minutes', '{ci}')");
   await h.facts({ head: "h2" });
   const out = await feed(h, event("pull_request.labeled", { number: 29, label: "ship", actor: "maya" }));
   expect(calls(out, "pr_merge")).toEqual([{ repo: REPO, number: 29, head: "h2", ask: expect.stringMatching(/^ship:/), stop_label: "ship:stop" }]);
@@ -589,7 +589,7 @@ test("a fix row with no task never takes the opener's push, and a close without 
   await h.facts({ task: "t1" });
   await feed(h, event("pull_request.opened", { number: 14, head: "h1" }, { author: "aidenhq" }));
   // A legacy import records a CI round with no task (its `:ci` count): no task could push under that row.
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation) values ('ship:fix:acme/api#14:imported-1:g1:ci', 'acme/api', 14, 'imported-1', 1)");
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, kinds) values ('ship:fix:acme/api#14:imported-1:g1:ci', 'acme/api', 14, 'imported-1', 1, '{ci}')");
   const pushes = await op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
   expect(pushes).toMatchObject({ ship: { filedOn: ["t1"] } });
   // The PR closed without merging: its fix ends in code, and the opener's change has not landed, so it is not told to close.
@@ -626,11 +626,11 @@ test("a blocker outside the repo's fixes is a repair hold that admits the opener
   const pushes = () => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
   expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
   expect(await pushes()).not.toMatchObject({ ship: { hold: expect.anything() } });
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, task) values ('ship:fix:acme/api#15:h1:g1:review', 'acme/api', 15, 'h1', 1, true, 'fix15')");
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, task, kinds) values ('ship:fix:acme/api#15:h1:g1:review', 'acme/api', 15, 'h1', 1, true, 'fix15', '{review}')");
   expect(await pushes()).toMatchObject({ ship: { filedOn: ["fix15"] } });
   // A filed fix that is still at work keeps the PR waiting even once the blocker clears: end it, as a re-run that went
   // green leaves nothing for it to push.
-  await h.db.owner.pool.query("update mod_ship.fixes set ended = true where number = 15");
+  await h.db.owner.pool.query("update mod_ship.fixes set run = 'ended' where number = 15");
   // The red check is re-run green at the same head, and no PR event comes: the feed's snapshot shows the checks changed, and Ship merges.
   await h.facts({ task: "t1", checks: { state: "green", failing: 0 } });
   expect(calls(await snapshot(h, [entry(15, "h1", { checks: { state: "success", failed: [] } })]), "pr_merge")).toHaveLength(1);
@@ -1228,7 +1228,7 @@ test("the tick nudges a quiet person's PR in fixed words, closes it bound to its
   await h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '1 day'");
   const closing = await tick(h);
   expect(calls(closing, "pr_close")).toEqual([{ repo: REPO, number: 12, head: "h1", quiet_since: expect.any(String), reminded: { marker: "aidenhq-ship-quiet", by: expect.any(String) } }]);
-  // The closing words follow only the code host's confirmed close.
+  // The closing words follow only the close's delivered outcome.
   expect(calls(closing, "pr_note")).toEqual([]);
   // A close that never landed (here: no confirmation by the next day) sends the reminder again.
   await h.db.owner.pool.query("update mod_ship.watched set closing_at = now() - interval '21 hours'");
@@ -1239,7 +1239,7 @@ test("the tick nudges a quiet person's PR in fixed words, closes it bound to its
   await h.db.owner.pool.query("update mod_ship.watched set nudged_at = now() - interval '8 days', close_by = now() - interval '1 day'");
   await h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '1 day'");
   expect(calls(await tick(h), "pr_close")).toHaveLength(1);
-  const closed = await feed(h, event("codehost.pr_changed", { number: 12, change: "closed" }));
+  const closed = await said(h, `quiet-close:${REPO}#12`, "pr_close", "delivered");
   expect(calls(closed, "pr_note")).toEqual([{ repo: REPO, number: 12, marker: "aidenhq-ship-closed", body: expect.stringContaining("Closing") }]);
   // Paused, the tick does nothing.
   await h.setting("ship_paused", true);
@@ -1459,7 +1459,7 @@ test("a hand-off is judged on the PR GitHub reads now: a fork found there is dec
   await feed(h, event("pull_request.labeled", { number: 61, label: "ship", actor: "maya" }, { author: "maya" }));
   expect((await rows(h, "select author from mod_ship.adoptions where number = 61"))[0]?.author).toBe("zed");
   expect((await h.asked()).at(-1)).toMatchObject({ number: 61, comments: { author: "zed" } });
-  await h.db.owner.pool.query("update mod_ship.fixes set ended = true");
+  await h.db.owner.pool.query("update mod_ship.fixes set run = 'ended'");
   await h.facts({ mergeFail: "GitHub won't merge it (blocked by a branch rule)" });
   expect(calls(await feed(h, event("status", { head: "h1", prs: [61] })), "pr_assign")).toEqual([{ repo: REPO, number: 61, login: "zed" }]);
 });
@@ -1684,11 +1684,11 @@ test("open review threads: one fix names them, and after its push Ship resolves 
   expect(tasks(meanwhile)).toEqual([]);
   expect(calls(meanwhile, "pr_resolve_thread")).toEqual([]);
   // A task that ended with no push of its own answered nothing: no thread is resolved (they stay its, should it reopen).
-  await h.db.owner.pool.query("update mod_ship.fixes set ended = true");
+  await h.db.owner.pool.query("update mod_ship.fixes set run = 'ended'");
   expect(calls(await feed(h, event("pull_request_review_comment.created", { number: 76 })), "pr_resolve_thread")).toEqual([]);
   // Once the task ended with its push landed (the kernel's receipt), its threads are resolved.
-  await h.db.owner.pool.query("update mod_ship.fixes set ended = false, at = now()");
-  await h.db.owner.pool.query("update mod_ship.fixes set ended = true, pushed = 'h2'");
+  await h.db.owner.pool.query("update mod_ship.fixes set run = 'idle', at = now()");
+  await h.db.owner.pool.query("update mod_ship.fixes set run = 'ended', pushed = 'h2'");
   const pushed = await feed(h, event("pull_request_review_comment.created", { number: 76 }));
   expect(tasks(pushed)).toEqual([]);
   expect(await h.resolved()).toEqual([]);
@@ -1701,7 +1701,7 @@ test("open review threads: one fix names them, and after its push Ship resolves 
   expect(calls(added, "pr_resolve_thread")).toEqual([]);
   expect(tasks(added)).toEqual([expect.objectContaining({ body: expect.stringContaining("104") })]);
   // One the token can't resolve, once its fix landed, is a person's.
-  await h.db.owner.pool.query("update mod_ship.fixes set ended = true, pushed = 'h4'");
+  await h.db.owner.pool.query("update mod_ship.fixes set run = 'ended', pushed = 'h4'");
   await h.facts({ holds: "pass", threads: [{ id: "T4", comment: 104, canResolve: false }], head: "h4" });
   await feed(h, event("pull_request.synchronize", { number: 76, head: "h4" }));
   expect(await waitRow(h)).toMatchObject({ state: "active", wait_code: "threads_unresolvable", wait_why: expect.stringContaining("resolve") });
@@ -2008,7 +2008,7 @@ test("a fix's own push never cancels it: the push is marked, and the run's end c
   await taskEvent(h, "attempt.started", "t95");
   // Its push lands while the run still works: the new head's round closes nothing and files nothing.
   await taskEventWith(h, "code.pushed", "t95", { repo: REPO, branch: "agent/1/x", head: "h2" });
-  expect((await rows(h, "select pushed, ended from mod_ship.fixes where task = 't95'"))[0]).toEqual({ pushed: "h2", ended: false });
+  expect((await rows(h, "select pushed, run = 'ended' as ended from mod_ship.fixes where task = 't95'"))[0]).toEqual({ pushed: "h2", ended: false });
   await h.facts({ head: "h2" });
   const pushed = await feed(h, event("pull_request.synchronize", { number: 95, head: "h2" }));
   expect(pushed.filter((e) => e.kind === "close_marked" || e.kind === "create_task")).toEqual([]);
@@ -2060,11 +2060,11 @@ test("a fix whose run finished cleanly waits on the kernel's word, not a clock: 
   const unarmed = { position: String(pos++), kind: "task.unarmed", taskId: "t130", body: { module: "ship", agent: "a1", number: 5, item: "i1" } };
   const asked = (await op(h, "subscriber:ship.on_task", { events: [unarmed] })) as Out[];
   expect(asked).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], unarmed_item: "i1", body: expect.stringContaining("nothing left to carry it on") })]));
-  expect(await rows(h, "select ended, working, unarmed_item from mod_ship.fixes where number = 130")).toEqual([{ ended: false, working: false, unarmed_item: "i1" }]);
+  expect(await rows(h, "select run, unarmed_item from mod_ship.fixes where number = 130")).toEqual([{ run: "idle", unarmed_item: "i1" }]);
   expect(await waitRow(h, 130)).toMatchObject({ wait_code: "fix_settling" });
   // The kernel's lock let the close through: its cancellation ends the fix, and the PR backs off to ask again.
   await taskEvent(h, "task.cancelled", "t130");
-  expect(await rows(h, "select ended, working from mod_ship.fixes where number = 130")).toEqual([{ ended: true, working: false }]);
+  expect(await rows(h, "select run from mod_ship.fixes where number = 130")).toEqual([{ run: "ended" }]);
   expect(await waitRow(h, 130)).toMatchObject({ wait_code: "fix_backoff" });
   // A re-delivery and the same word again at a new position end nothing more.
   for (const again of [unarmed, { ...unarmed, position: String(pos++) }]) {
@@ -2082,16 +2082,16 @@ test("task.unarmed for a task that is no Ship fix changes nothing; one for a fix
   const marker = `ship:fix:${REPO}#131:h1:g1:review`;
   expect(tasks(await feed(h, event("pull_request.labeled", { number: 131, label: "ship", actor: "maya" })))).toHaveLength(1);
   await taskEvent(h, "task.created", "t131", [marker]);
-  const before = await rows(h, "select marker, ended, working, at from mod_ship.fixes order by marker");
+  const before = await rows(h, "select marker, run, at from mod_ship.fixes order by marker");
   expect(await taskEventWith(h, "task.unarmed", "t-other", { module: "ship", agent: "a1", number: 9, item: "i9" })).toEqual([]);
-  expect(await rows(h, "select marker, ended, working, at from mod_ship.fixes order by marker")).toEqual(before);
+  expect(await rows(h, "select marker, run, at from mod_ship.fixes order by marker")).toEqual(before);
   // A fix that pushed: the round's own path closes it (after its intent check) and goes on at the new head.
   await taskEvent(h, "attempt.started", "t131");
   await taskEventWith(h, "code.pushed", "t131", { repo: REPO, branch: "agent/1/x", head: "h2" });
   await h.facts({ head: "h2" });
   await taskEvent(h, "attempt.done", "t131");
   // The run's end already closed it as landed; the kernel's word after it finds nothing open.
-  expect((await rows(h, "select ended from mod_ship.fixes where task = 't131'"))[0]).toEqual({ ended: true });
+  expect((await rows(h, "select run = 'ended' as ended from mod_ship.fixes where task = 't131'"))[0]).toEqual({ ended: true });
   expect((await taskEventWith(h, "task.unarmed", "t131", { module: "ship", agent: "a1", number: 5, item: "i2" })).filter((e) => e.kind === "close_marked")).toEqual([]);
 });
 
@@ -2114,7 +2114,7 @@ test("a run that starts after the kernel's word keeps the fix; under the kill sw
   await h.setting("ship_paused", false);
   await dueNow(h, 134);
   expect((await tick(h)).filter((e) => e.kind === "close_marked")).toEqual([]);
-  expect(await rows(h, "select ended, unarmed_item from mod_ship.fixes where number = 134")).toEqual([{ ended: false, unarmed_item: null }]);
+  expect(await rows(h, "select run <> 'ended' as open, unarmed_item from mod_ship.fixes where number = 134")).toEqual([{ open: true, unarmed_item: null }]);
   // The retried run ends with nothing armed: core reports the same item again for that execution, and the fix ends on it.
   await taskEvent(h, "attempt.done", "t134");
   await taskEventWith(h, "task.unarmed", "t134", { module: "ship", agent: "a1", number: 5, item: "i1" });
@@ -2134,19 +2134,19 @@ test("a fix parked at its task's spend cap is kept for the kernel's resume, not 
   await taskEvent(h, "attempt.started", "t135");
   const cap = "Task spend cap reached: this task's settled spend and running calls come to $20.00 of $20.00 (settings.task_usd) and its next call needs $2.00";
   await taskEventWith(h, "attempt.failed", "t135", { why: cap });
-  expect(await rows(h, "select ended, working, capped from mod_ship.fixes where number = 135")).toEqual([{ ended: false, working: false, capped: true }]);
+  expect(await rows(h, "select run from mod_ship.fixes where number = 135")).toEqual([{ run: "capped" }]);
   expect(await waitRow(h, 135)).toMatchObject({ wait_code: "fix_capped" });
   // The kernel's word carries the same reason: it is no close, and no idle grace ends the fix either.
   const unarmed = { position: String(pos++), kind: "task.unarmed", taskId: "t135", body: { module: "ship", agent: "a1", number: 135, item: "i1", why: "parked", reason: cap } };
   expect(((await op(h, "subscriber:ship.on_task", { events: [unarmed] })) as Out[]).filter((e) => e.kind === "close_marked" || e.kind === "create_task")).toEqual([]);
-  expect(await rows(h, "select ended, unarmed_item, capped from mod_ship.fixes where number = 135")).toEqual([{ ended: false, unarmed_item: null, capped: true }]);
+  expect(await rows(h, "select run, unarmed_item from mod_ship.fixes where number = 135")).toEqual([{ run: "capped", unarmed_item: null }]);
   await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '61 minutes' where number = 135");
   await dueNow(h, 135);
   expect((await tick(h)).filter((e) => e.kind === "close_marked" || e.kind === "create_task")).toEqual([]);
   expect(await waitRow(h, 135)).toMatchObject({ wait_code: "fix_capped" });
   // The kernel resumes it when there is room: its run starts, the task is at work again, and a clean finish ends it as before.
   await taskEvent(h, "attempt.started", "t135");
-  expect(await rows(h, "select working, capped from mod_ship.fixes where number = 135")).toEqual([{ working: true, capped: false }]);
+  expect(await rows(h, "select run from mod_ship.fixes where number = 135")).toEqual([{ run: "working" }]);
   await taskEvent(h, "attempt.done", "t135");
   expect((await taskEventWith(h, "task.unarmed", "t135", { module: "ship", agent: "a1", number: 135, item: "i2" })).filter((e) => e.kind === "close_marked")).toHaveLength(1);
 });
@@ -2316,7 +2316,7 @@ test("a head moved only by a base merge keeps the fix at work; a push of someone
   const kept = await tick(h);
   expect(kept.filter((e) => e.kind === "close_marked" || e.tool === "pr_merge")).toEqual([]);
   expect((await h.asked()).filter((a) => "moved" in a)).toEqual([{ moved: { repo: REPO.toLowerCase(), number: 123, from: "h1", to: "h2" } }]);
-  expect(await rows(h, "select ended, moved_to from mod_ship.fixes where number = 123")).toEqual([{ ended: false, moved_to: "h2" }]);
+  expect(await rows(h, "select run = 'ended' as ended, moved_to from mod_ship.fixes where number = 123")).toEqual([{ ended: false, moved_to: "h2" }]);
   // Next, someone pushes a commit of their own (h3): the fix's work is on a head that is gone, and it ends.
   await h.facts({ head: "h3", mergesOnly: false, review: { passed: false, open_findings: 2 } });
   await feed(h, event("pull_request.synchronize", { number: 123, head: "h3" }));
@@ -2407,7 +2407,7 @@ test("a retargeted PR waits for a fix at work instead of updating its branch und
   await h.facts({ retarget: true });
   expect(calls(await feed(h, event("pull_request.labeled", { number: 35, label: "ship", actor: "maya" })), "pr_retarget")).toHaveLength(1);
   // A fix is at work on the branch: the retarget's update must not move the head out from under it.
-  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, task) values ('ship:fix:acme/api#35:h1:g1:review', 'acme/api', 35, 'h1', 1, true, 't35')");
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, task, kinds) values ('ship:fix:acme/api#35:h1:g1:review', 'acme/api', 35, 'h1', 1, true, 't35', '{review}')");
   await h.facts({ head: "h1", retarget: false });
   const out = await feed(h, event("pull_request.edited", { number: 35 }));
   expect(calls(out, "pr_update_branch")).toEqual([]);

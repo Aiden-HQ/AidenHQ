@@ -114,12 +114,15 @@ const DEFAULT_LIMITS = { memoryMb: 1024, cpus: 1, pids: 512 };
 export const DEFAULT_GRACE_S = 60;
 // How long the health tick waits for one app's launcher status before it reads that app as unknown.
 const HEALTH_LOOK_MS = 8_000;
-// How long a start may take (an image pull included) and still replace the running generation: the launcher refuses a
-// later cutover (`startBy`), and the caller's own deadline (`cutover_by`) shortens it, so the deploy call always
-// outlives its start and can still judge, route and roll back. The wait covers the launcher's stop and run after it.
+// How long a start may take and still replace the running generation: the launcher refuses a later cutover (`startBy`). Every
+// image is on the host before the start (`apps.rollout` pulls them first), so a start never waits on a download.
 export const START_WINDOW_MS = 45_000;
-// Docker's graceful stop of the replaced container (up to 30 s) and the new one's run.
-const CUTOVER_MS = 45_000;
+// What a rollout keeps of its call past the images' download for a failed verdict's restore (rollout.ts RESTORE_S); the start
+// window and the app's grace come before it.
+const RESTORE_MS = 45_000;
+const PULL_MIN_MS = 5_000;
+// An image built on this server: its local id.
+const LOCAL_IMAGE = /^sha256:[0-9a-f]{64}$/;
 // The identity gate's requests together, on one generation.
 const IDENTITY_MS = 30_000;
 // The vault key the deploy fingerprints are keyed with.
@@ -466,9 +469,29 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       return true;
     } });
   });
+  // An image on the launcher's host, pinned by its digest (one pull per reference: a second caller joins it), waited for up to
+  // `waitMs`; still downloading then, undefined (it carries on, and a later call joins it).
+  const pulls = new Map<string, Promise<string>>();
+  const pulled = async (ref: string, waitMs: number): Promise<string | undefined> => {
+    let p = pulls.get(ref);
+    if (!p) {
+      p = d.port.pull(ref).finally(() => pulls.delete(ref));
+      pulls.set(ref, p);
+    }
+    const got = await Promise.race([p, Bun.sleep(waitMs).then(() => undefined)]);
+    if (got === undefined) p.catch((e: unknown) => console.error(`apps: pulling ${ref} failed`, e));
+    return got;
+  };
   // `retry: false`: a build of this commit that already failed is the answer, not built again.
-  add("apps.image", z.strictObject({ name: NAME, sha: Sha.optional(), wait_s: z.number().int().min(0).max(120).optional(), retry: z.boolean().optional() }), async (call, a) => {
+  // `image`: a digest-pinned image given as is, pulled onto the host instead (still downloading after `wait_s`: `downloading`).
+  add("apps.image", z.strictObject({ name: NAME, sha: Sha.optional(), image: IMAGE.optional(), wait_s: z.number().int().min(0).max(120).optional(), retry: z.boolean().optional() }), async (call, a) => {
     const decl = await live(call, a.name);
+    if (a.image !== undefined) {
+      // One built here is its local id: nothing to pull.
+      if (LOCAL_IMAGE.test(a.image)) return { image: a.image };
+      const pinned = await pulled(a.image, (a.wait_s ?? 0) * 1000);
+      return pinned === undefined ? { downloading: true } : { image: pinned };
+    }
     try {
       return await images().image(await sourceOf(a.name, decl), a.sha, { waitMs: (a.wait_s ?? 0) * 1000, ...(a.retry === false ? { retry: false } : {}) });
     } catch (e) {
@@ -588,36 +611,24 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       await d.port.stop(name, gen);
     },
   });
-  // The launcher starts generation `gen` and keeps the running one serving through the pull, stopping (keeping) it only at the
-  // cutover. A refused or late start leaves that one running and routed; only this generation's staged credential goes.
+  // The launcher starts generation `gen`, stopping (keeping) the running one at the cutover. A refused start leaves that one running
+  // and routed; only this generation's staged credential goes.
   const startGen = async (name: string, gen: number, spec: AppSpec): Promise<AppStatus> => {
-    const started = d.port.start(name, gen, spec);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new HostRefused(`app ${name}'s image is still downloading: the running app keeps serving; deploy again in a few minutes`)), (spec.startBy ?? Date.now()) - Date.now() + CUTOVER_MS);
-    });
-    // The cutover happened: the gate answers "not running" at once instead of waiting on the stopped container. The serving
-    // credential stays: a failed verdict restores that generation as it was.
-    const cutOver = () => d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen < $3", [d.ws, name, gen]);
     let s: AppStatus;
     try {
-      s = await Promise.race([started, late]);
+      s = await d.port.start(name, gen, spec);
     } catch (err) {
       const now = await d.port.status(name).catch((e: unknown) => (console.error(`apps: reading ${name} after a failed start failed`, e), null));
-      // The launcher did start this generation (its answer was lost): judged like any start.
       if (now?.gen !== gen) {
-        // A start that still cuts over after this one gave up (its docker run began inside the window) replaced the routed
-        // container: it leaves the gate, and the deploy the answer asks for brings the app back.
-        // ignore: a late start refused by its window (`startBy`) or by Docker leaves the running generation as it was.
-        started.then(cutOver, () => undefined).catch((e: unknown) => console.error(`apps: retiring ${name}'s replaced route failed`, e));
         await host.apps.discard(name, gen);
         throw err;
       }
+      // The launcher did start this generation (its answer was lost): judged like any start.
       s = now;
-    } finally {
-      clearTimeout(timer);
     }
-    await cutOver();
+    // The cutover happened: the gate answers "not running" at once instead of waiting on the stopped container. The serving
+    // credential stays: a failed verdict restores that generation as it was.
+    await d.store.pool.query("update core.apps set address = null where workspace_id = $1 and name = $2 and gen < $3", [d.ws, name, gen]);
     return s;
   };
   // One rollout per app at a time: a deploy whose call ended leaves its rollout running here, and settling it joins that one.
@@ -639,6 +650,13 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       let spec: AppSpec;
       try {
         decl = await live(call, a.name);
+        // Every registry image of the generation on the host first (a restart's or rollback's may have been swept since it last ran);
+        // one built here is its local id, kept by `apps.image_keep`. A download that would leave the call no time to judge and
+        // restore starts nothing.
+        // At least a few seconds: an image already here answers at once, whatever the budget.
+        const waitMs = Math.max(PULL_MIN_MS, a.until - Date.now() - START_WINDOW_MS - RESTORE_MS - Math.min(a.grace_sec ?? Infinity, decl.health?.grace_sec ?? DEFAULT_GRACE_S) * 1000);
+        const refs = [...new Set([a.image, ...(a.run?.services ?? []).map((x) => x.image)])].filter((r) => !LOCAL_IMAGE.test(r));
+        if ((await Promise.all(refs.map((r) => pulled(r, waitMs)))).includes(undefined)) throw new HostRefused(`app ${a.name}'s image is still downloading: the running app keeps serving; deploy again in a few minutes`);
         spec = await specOf(a.name, decl, a.image, a.run, Date.now() + START_WINDOW_MS, () => host.apps.stage(a.name, a.gen));
       } catch (e) {
         return { healthy: false, started: false, detail: e instanceof Error ? e.message : String(e) };

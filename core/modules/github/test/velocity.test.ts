@@ -1,6 +1,7 @@
 import type { FetchResult, Json, Page } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
-import { readAgain, type Http, type Tuning } from "../src/api.ts";
+import type { Tuning } from "../src/api.ts";
+import { readAgain, type Http } from "../src/rate.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub } from "./fake-github.ts";
 

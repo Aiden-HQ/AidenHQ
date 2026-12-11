@@ -24,6 +24,7 @@ import { loadSkills, type SkillIndex } from "./skills.ts";
 import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
 import { authOf, signingSecret } from "./connection.ts";
 import { TIER } from "./module.ts";
+import { claimPass } from "./claims.ts";
 import { codeRefused, KERNEL_DIGEST, loadModules, lockDeclarations, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { dropParked } from "../work/index.ts";
 import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
@@ -347,7 +348,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     await toolHost.refreshStrict(name);
     unfinished.delete(name);
   };
-  const publish = (m: LoadedModule) => {
+  // `rivals`: the other revisions this pass starts, whose names compete with this one's (claims.ts).
+  const publish = (m: LoadedModule, rivals: ReadonlyMap<string, LoadedModule> = new Map()) => {
     const run = publishing.then(async (): Promise<{ ok: true } | { refused: string }> => {
       const refused = m.bundle ? codeRefused(m.tier, sandbox) : undefined;
       if (refused) return { refused };
@@ -355,7 +357,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if ("refused" in code) return code;
       let r: Awaited<ReturnType<typeof publishModule>> | undefined;
       try {
-        const opts = { ...decl, all: registry.modules, admitted: registry.modules, settled: true };
+        const opts = { ...decl, all: registry.modules, admitted: registry.modules, settled: true, rivals };
         const published = await publishModule(store, o.ws, m, opts);
         // Its own schema is migrated before its code can be reached, as at load. A migration that fails puts the
         // previous revision's rows back, so its running code keeps its own declarations; a first revision is refused
@@ -363,8 +365,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         r = "refused" in published ? published : await db.provision(m);
         if ("refused" in r && !("refused" in published)) {
           const before = registry.modules.get(m.name);
-          if (before) await publishModule(store, o.ws, before, opts);
-          else {
+          if (before) {
+            // The running revision's own rows come back against what runs, not this pass's candidates.
+            const back = await publishModule(store, o.ws, before, { ...opts, rivals: registry.modules });
+            if ("refused" in back) console.error(`modhost: module ${m.name}'s running revision could not be restored: ${back.refused}`);
+          } else {
             await refuseModule(store, o.ws, m.name, m.tier, r.refused, m.digest);
             // Contributions adopted by this first revision never reach a module that did not start.
             await settleDeclarations(store, o.ws, registry.modules, decl.seed);
@@ -488,40 +493,48 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           console.error(`modhost: module ${name}'s revision runs but its apps, bindings or tools are not updated; it is tried again`, err);
         }
       }
-      // A module refused over a name another module held is published once more after the rest of the pass: the holder
-      // may drop that name in a revision later in this same pass, and only then is the claim free.
-      const refusedInPass: { m: LoadedModule; why: string }[] = [];
-      for (const m of publishOrder(starting)) {
+      // Names two candidates claim go by the one claim rule before anything publishes. A candidate refused (a name another
+      // module held, or its own publish) is tried once more after the rest of the pass: the holder may drop that name in a
+      // revision later in this same pass, and only then is the claim free.
+      const start = async (pass: ReadonlyMap<string, LoadedModule>, last: boolean) => {
+        const again: LoadedModule[] = [];
+        let refusedNow = false;
+        let claimed;
         try {
-          const res = await publish(m);
-          if ("refused" in res) {
-            await refused(m.name, m.tier, res.refused, m.digest);
-            refusedInPass.push({ m, why: res.refused });
-          } else {
-            registry.refused.delete(m.name);
-            changed.push(m.name);
-          }
+          claimed = await claimPass(store, o.ws, pass, registry.modules, last);
         } catch (err) {
-          retry.add(m.name);
-          console.error(`modhost: module ${m.name} did not start; it is tried again`, err);
+          for (const name of pass.keys()) retry.add(name);
+          console.error("modhost: the modules' names could not be claimed; they are tried again", err);
+          return again;
         }
-      }
-      for (const { m, why } of refusedInPass) {
-        try {
-          const res = await publish(m);
-          if ("refused" in res) {
-            // A holder whose own publish failed this pass is retried, so keep this one in the pass that retries it.
-            if (retry.size) retry.add(m.name);
-            if (res.refused !== why) await refused(m.name, m.tier, res.refused, m.digest);
-          } else {
-            registry.refused.delete(m.name);
-            changed.push(m.name);
+        const refuse = async (m: LoadedModule, why: string) => {
+          if (!last) return void again.push(m);
+          refusedNow = true;
+          // A holder whose own publish failed this pass is retried, so keep this one in the pass that retries it.
+          if (retry.size) retry.add(m.name);
+          await refused(m.name, m.tier, why, m.digest);
+        };
+        for (const m of publishOrder([...claimed.kept.values()])) {
+          try {
+            const res = await publish(m, claimed.kept);
+            if ("refused" in res) await refuse(m, res.refused);
+            else {
+              registry.refused.delete(m.name);
+              changed.push(m.name);
+            }
+          } catch (err) {
+            retry.add(m.name);
+            // Still a claimant in the pass's last try, so a lower one never takes its names meanwhile.
+            if (!last) again.push(m);
+            console.error(`modhost: module ${m.name} did not start; it is tried again`, err);
           }
-        } catch (err) {
-          retry.add(m.name);
-          console.error(`modhost: module ${m.name} did not start; it is tried again`, err);
         }
-      }
+        // In the last try, a winner refused here frees its names: the candidates it beat get the last try again.
+        if (last && refusedNow) return claimed.lost.map(({ m }) => m);
+        for (const { m, why } of claimed.lost) await refuse(m, why);
+        return again;
+      };
+      for (let left = await start(new Map(starting.map((m) => [m.name, m])), false); left.length; ) left = await start(new Map(left.map((m) => [m.name, m])), true);
       // A followed list setting changed: every module agent's grants are seeded again against it.
       // Kept until it succeeds: a failed pass is tried again with the next.
       if (regrant) {

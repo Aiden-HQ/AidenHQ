@@ -113,7 +113,9 @@ test("with no filer the owner gets each problem once as a link, and nothing publ
   await owner("update events.log set at = now() - interval '2 hours' where source_id = 'extra:x'");
   await owner("insert into core.connections (workspace_id, name, module, transport, status, last_ok_at, optional) values ($1, 'extra', 'chat', '{}', 'needs_connect', now() - interval '2 hours', true)", [w.ws]);
   let now = new Date();
-  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), decl: (k) => (k === "chat_mode" ? "chat" : undefined), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  // Settings the catalog left out are a problem, never a refusal: an official module's are filed, a local one's only counted.
+  const declErrors = () => [{ module: "chat", why: "chat_mode is declared by both acme-ledger and chat", others: ["acme-ledger"] }, { module: "acme-ledger", why: "acme_private_key looks like a secret" }];
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), decl: (k) => (k === "chat_mode" ? "chat" : undefined), declErrors, repo: () => "Aiden-HQ/AidenHQ", now: () => now });
   await check.run(RELEASE, PRODUCT);
   const problems = (await w.q("select body from events.log where kind = 'upgrade.problem' order by source_id")).map((r) => r.body as { fingerprint: string });
   expect(problems.map((p) => p.fingerprint).sort()).toEqual([
@@ -122,6 +124,8 @@ test("with no filer the owner gets each problem once as a link, and nothing publ
     "product-bug:upgrade-module-kit",
     "product-bug:upgrade-setting-chat",
     "product-bug:upgrade-setting-undeclared",
+    "product-bug:upgrade-settings-chat",
+    "product-bug:upgrade-settings-local",
   ]);
   for (const s of secret) expect(JSON.stringify(problems)).not.toContain(s);
   // The local module's refusal, and the official name a third-party folder claims, are the install's own: told by module-compat.ts,

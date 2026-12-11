@@ -91,7 +91,7 @@ export function updateRefusals(store: Store, ws: WorkspaceId): Refusals {
 }
 
 /** `added`: the loaded modules the install added (local and third-party), each with its declared module API range. */
-type Deps = { store: Store; ws: WorkspaceId; incidents: IncidentPort; models: Models; billing: KeyedBilling; view: SettingsView; client: FullClient; settings?: Pick<Settings, "catalog">; added?(): AddedModule[]; now?(): Date };
+type Deps = { store: Store; ws: WorkspaceId; incidents: IncidentPort; models: Models; billing: KeyedBilling; view: SettingsView; client: FullClient; settings?: Pick<Settings, "catalog" | "catalogErrors">; added?(): AddedModule[]; now?(): Date };
 
 /** The loop's deps: the reviewer (a billed checker call), the owner notices and the durable refusals. */
 function loopDeps(d: Deps) {
@@ -125,6 +125,7 @@ function loopDeps(d: Deps) {
       // A report link to file needs no answer now: an info notice, never a page.
       owner: ownerNotice(d.store, d.ws, "info"),
       decl: (key) => d.settings?.catalog(d.ws).decl(key)?.module,
+      declErrors: () => d.settings?.catalogErrors(d.ws) ?? [],
       // Upgrade problems go to the product's own repository, the one the release came from (owner, 2026-12-09).
       repo: () => PRODUCT_REPO,
       now: d.now ?? (() => new Date()),

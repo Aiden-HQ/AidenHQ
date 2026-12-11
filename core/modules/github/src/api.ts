@@ -1,10 +1,9 @@
-import { NeedsAuthorization, type AuthNeed, type FetchFrom, type HttpRequest, type HttpResponse, type Json } from "@aidenhq/core-sdk";
-import { dig, isRec, str } from "./json.ts";
-import { Rates, type Tier } from "./rate.ts";
+import { HOUR_MS, NeedsAuthorization, type AuthNeed, type FetchFrom, type Json } from "@aidenhq/core-sdk";
+import { dig, isRec, list, str } from "./json.ts";
+import { HEADERS, transport, type Answer, type Http, type Rates, type Tier } from "./rate.ts";
 
 // What the module reaches GitHub through: the host's `http.fetch` (credential injected by the kernel for the bound account),
 // injected so a test serves recorded or synthetic answers.
-export type Http = (req: HttpRequest) => Promise<HttpResponse>;
 // `rates`: the worker's shared record of GitHub's budgets (rate.ts `rates`); a test leaves it out for one of its own.
 export type Deps = { http: Http; now(): number; config: Config; /** The bot login of the App the install writes as (the host's `app.identity`); undefined when no App is set up. */ appLogin?(): Promise<string | undefined>; warn?: (message: string) => void; rates?: Rates };
 // What to cover. Read from the module's settings by the worker (settings.read); a test passes lists.
@@ -111,78 +110,30 @@ export function orgLevelForbidden(error: unknown, variables: Record<string, unkn
 }
 
 const API = "https://api.github.com";
-const REST_HEADERS = { accept: "application/vnd.github+json", "user-agent": "aidenhq", "x-github-api-version": "2022-11-28" };
-const EDGE_FAILURE = new Set([408, 500, 502, 503, 504]);
-export const READ_ATTEMPTS = 3;
 const REST_REJECTED = /INVALID_CURSOR_ARGUMENTS|does not appear to be a valid cursor/i;
-
-const EDGE_BACKOFF_MS = 200;
-
-/** The pause before a read GitHub's edge failed is sent again: 200ms after the first attempt, 400ms after the second. */
-export const edgeWait = (attempt: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, EDGE_BACKOFF_MS * 2 ** (attempt - 1)));
-
-/** A read GitHub's edge failed as a whole (a 502 or 504 on a heavy page, a request-level GraphQL 5xx) sent again, a bounded
- *  number of times, a short backoff between: a read creates nothing, and one blink must not cut a whole pass. Never for a write. */
-export async function readAgain(send: () => Promise<HttpResponse>): Promise<HttpResponse> {
-  for (let attempt = 1; ; attempt++) {
-    const r = await send();
-    if (!EDGE_FAILURE.has(r.status) || attempt >= READ_ATTEMPTS) return r;
-    await edgeWait(attempt);
-  }
-}
-
-type Answer = { status: number; body: unknown; headers: Record<string, string>; etag: string };
 
 // `tier` (rate.ts): a warehouse walk is `bulk` and holds off at half of a limit; the change feed reads to the last request.
 // The host's http call can't wait, so a bulk walk checks before its first request (Yield) and pauses its scope after its
 // page while a budget it read from is at the floor (`pause`).
 export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tier, who = "tool", rest = API) {
-  const touched = new Set<string>();
-  let sent = false;
-  const refused = (status: number, h: Record<string, string>, body: unknown, budget?: string): RateLimited | undefined => {
-    const message = str(dig(body, "message"));
-    const retry = Number(h["retry-after"]);
-    const reset = Number(h["x-ratelimit-reset"]);
-    const limited = status === 429 || (status === 403 && (h["x-ratelimit-remaining"] === "0" || Number.isFinite(retry) || /rate limit|abuse/i.test(message)));
-    if (!limited) return undefined;
-    const ms = Number.isFinite(retry) ? retry * 1000 : Number.isFinite(reset) ? Math.max(0, reset * 1000 - deps.now()) : undefined;
-    return new RateLimited(ms, `GitHub rate limit: ${status} ${message.slice(0, 120)}${spenders(budget)}`.trim());
-  };
   // What this worker saw spent the budgets this walk read from: the scope that meets a limit is often not the one that spent it.
-  const spenders = (budget?: string): string => {
-    const named = rates.spenders(budget ? [budget] : touched);
+  const spenders = (keys: Iterable<string>): string => {
+    const named = rates.spenders(keys);
     return named ? ` (requests this window: ${named})` : "";
   };
-  const parse = (r: HttpResponse): unknown => {
-    if (!r.body) return null;
-    try {
-      return JSON.parse(r.body);
-    } catch {
-      return { message: r.body.slice(0, 200) };
-    }
-  };
-  const done = (r: HttpResponse, path: string, graphql: boolean): Answer => {
-    const body = parse(r);
-    const key = rates.note(path, graphql, r);
-    // A 304 spends nothing (GitHub doesn't count it), so a walk whose reads were all 304s has no budget to pause for.
-    if (key && r.status !== 304) {
-      touched.add(key);
-      rates.spend(key, who);
-    }
-    // A rate limit is transient (the walk pauses its scope), never an authorization refusal the owner must clear.
-    const limited = refused(r.status, r.headers, body, key);
-    if (limited) throw limited;
-    return { status: r.status, body, headers: r.headers, etag: r.headers["etag"] ?? "" };
-  };
-  const send = (req: HttpRequest, path: string, graphql: boolean): Promise<HttpResponse> => {
-    const key = rates.keyOf(path, graphql);
-    if (key) touched.add(key);
-    // Once a page has begun it is read to its end (a page thrown away would be read again); it pauses after.
-    const resetAt = sent || !key ? undefined : rates.heldTo(key, tier, deps.now());
-    if (resetAt !== undefined) throw new Yield(resetAt);
-    sent = true;
-    return readAgain(() => deps.http(req));
-  };
+  // A rate limit is transient (the walk pauses its scope), never an authorization refusal the owner must clear.
+  const t = transport(deps.http, rates, {
+    who,
+    tier,
+    now: deps.now,
+    once: true,
+    held: (resetAt) => new Yield(resetAt),
+    limited: (l) => {
+      const ms = l.at === undefined ? undefined : Math.max(0, l.at - l.now);
+      const why = l.inBody ? `GitHub rate limit: ${l.said}` : `GitHub rate limit: ${l.status} ${l.said.slice(0, 120)}`;
+      return new RateLimited(ms, `${why}${spenders(l.key ? [l.key] : t.touched)}`.trim());
+    },
+  });
   // A REST or GraphQL read GitHub answered with an authorization refusal only is a typed need, so the kernel backs its scope
   // off instead of retrying every pass; every other failure stays the ordinary error the walk already raises.
   const authorized = (r: Answer, path: string): Answer => {
@@ -191,7 +142,7 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
     if (need) throw new NeedsAuthorization(need);
     return r;
   };
-  const read = async (path: string, etag?: string): Promise<Answer> => done(await send({ url: `${rest}${path}`, credential: true, headers: { ...REST_HEADERS, ...(etag ? { "if-none-match": etag } : {}) } }, path, false), path, false);
+  const read = (path: string, etag?: string): Promise<Answer> => t.send({ url: `${rest}${path}`, credential: true, headers: { ...HEADERS, ...(etag ? { "if-none-match": etag } : {}) } }, path, false);
   return {
     // A read of the REST API whatever GitHub answers (a rate limit apart): for a caller that decides what a 403 or 404 means.
     read,
@@ -204,17 +155,10 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
     // A named query document (graphql/<name>.graphql) with its variables. A cursor GitHub rejects is CursorRejected; any
     // other error GitHub answers with fails the read, except errors that name single nodes (`partial`), which the caller reads.
     async graphql(document: string, variables: Record<string, unknown>, o: { partial?: boolean } = {}): Promise<{ data: unknown; errors: unknown[] }> {
-      const r = authorized(done(await send({ url: `${rest}/graphql`, credential: true, graphql: { document, variables }, headers: { "user-agent": "aidenhq" } }, "/graphql", true), "/graphql", true), "/graphql");
+      const r = authorized(await t.send({ url: `${rest}/graphql`, credential: true, graphql: { document, variables }, headers: HEADERS }, "/graphql", true), "/graphql");
       if (r.status >= 300) throw new Error(`GitHub GraphQL ${document}: ${r.status} ${str(dig(r.body, "message")).slice(0, 120)}`.trim());
-      const errors = isRec(r.body) && Array.isArray(r.body["errors"]) ? r.body["errors"] : [];
+      const errors = list(dig(r.body, "errors"));
       const text = JSON.stringify(errors).slice(0, 400);
-      if (errors.some((e) => str(dig(e, "type")) === "RATE_LIMITED")) {
-        // GitHub names the wait on this answer too: Retry-After for a secondary limit, else the window's reset once the budget is spent; never the scheduler's minimum.
-        const retry = Number(r.headers["retry-after"]);
-        const reset = Number(r.headers["x-ratelimit-reset"]);
-        const wait = Number.isFinite(retry) ? retry * 1000 : r.headers["x-ratelimit-remaining"] === "0" && Number.isFinite(reset) ? Math.max(0, reset * 1000 - deps.now()) : undefined;
-        throw new RateLimited(wait, `GitHub rate limit: ${text.slice(0, 120)}${spenders("owner/graphql")}`);
-      }
       if (REST_REJECTED.test(text)) throw new CursorRejected(text);
       // A GraphQL 200 carries its refusal inside `errors`: a FORBIDDEN the org's SSO or OAuth-app policy causes is the same
       // authorization refusal a REST 403 is, so the scope backs off rather than retrying every pass. An item's own refusal
@@ -234,7 +178,7 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
     // How long a bulk scope waits before its next page while a budget it read from is at its floor (none otherwise).
     pause: (): number | undefined => {
       const now = deps.now();
-      const resetAt = Math.max(0, ...[...touched].map((k) => rates.heldTo(k, tier, now) ?? 0));
+      const resetAt = Math.max(0, ...[...t.touched].map((k) => rates.heldTo(k, tier, now) ?? 0));
       return resetAt > now ? resetAt - now : undefined;
     },
   };
@@ -248,3 +192,5 @@ export type Read = { gh: Gh; from: FetchFrom; mode: "live" | "history"; state: R
 export type Tuning = { page?: number; window?: number; searchPage?: number; searchPages?: number };
 // A time as GitHub's search qualifiers and ours spell it: whole seconds.
 export const sec = (t: string): string => t.replace(/\.\d+Z$/, "Z");
+// How far a live walk reads back past its cursor (the source decl's `overlapMs`): a change GitHub lists late is still seen.
+export const OVERLAP_MS = 2 * HOUR_MS;

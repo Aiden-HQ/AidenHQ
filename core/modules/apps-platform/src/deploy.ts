@@ -487,6 +487,19 @@ async function deployAsk(input: unknown, ctx: HostApi, o: { reviewed?: boolean }
     image = answer.image;
     settings = isMap(answer.run) ? answer.run : null;
     commit = strOrNull(answer.sha);
+  } else {
+    // A digest given as is: on the host before the claim, as a build is (a slow download answers here, never during the start).
+    let pinned: unknown;
+    try {
+      pinned = await ctx.host("apps.image", { name, image, wait_s: BUILD_WAIT_S });
+    } catch (err) {
+      return failed("deploy_failed", message(err));
+    }
+    if (!isMap(pinned) || typeof pinned.image !== "string") {
+      await drop();
+      return { ok: false, app: name, detail: `app ${name}'s image is still downloading: the running app keeps serving; deploy again in a few minutes` };
+    }
+    image = pinned.image;
   }
   const built = image;
   const out = await exclusive(ctx, name, async (endsAt) => {

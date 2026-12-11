@@ -98,7 +98,6 @@ function skillTools(id: string, file: string): string[] {
   return "error" in r ? refuse(`skill ${id}: ${r.error} (${file})`) : r.tools;
 }
 
-const Owned = z.object({ key: z.string(), module: z.string().nullable() });
 const Row = z.object({ id: z.string() });
 
 /**
@@ -113,23 +112,8 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   const agents = Object.entries(man.agents ?? {});
   const keys = agents.map(([k]) => k);
 
-  // (1) Every name this revision claims is unowned or already its own.
-  for (const r of (await tx.query("select key, module from core.agents where workspace_id = $1 and key = any($2)", [ws, keys])).rows.map((x) => Owned.parse(x))) {
-    if (r.module !== m.name) refuse(`agent ${r.key} belongs to ${r.module ? `module ${r.module}` : "the install, not a module"}`);
-  }
-  for (const other of admitted.values()) {
-    if (other.name === m.name) continue;
-    for (const k of Object.keys(man.settings ?? {})) if (other.manifest.settings && Object.hasOwn(other.manifest.settings, k)) refuse(`setting ${k} belongs to module ${other.name}`);
-  }
+  // (1) Its names were claimed by `claimRefused` (claims.ts) in the same transaction; contributions are checked here.
   const labels = man.labels ?? [];
-  const takenLabels = await tx.query("select name, module from core.module_labels where workspace_id = $1 and name = any($2) and module <> $3", [ws, labels.map((l) => l.name), m.name]);
-  // A recorded owner that is gone from this load (turned off, or refused before the load) is retracted anyway; one whose
-  // new revision no longer declares the label has given it up. Either way the label is free for this revision to claim.
-  // Only an owner that is in this load and still declares the label keeps it.
-  for (const r of takenLabels.rows) {
-    const owner = String(r.module);
-    if (all.get(owner)?.manifest.labels?.some((l) => l.name === r.name) === true) refuse(`label ${String(r.name)} belongs to module ${owner}`);
-  }
   const contributions = contributionsOf(m, admitted);
   for (const c of contributions) {
     const taken = await tx.query("select contributor from core.module_contributions where workspace_id = $1 and point = $2 and id = $3 and contributor <> $4", [ws, c.point, c.id, m.name]);
