@@ -96,6 +96,8 @@ export class HandlerRetry extends Error {
   }
 }
 type DeliveryKind = "event" | "work";
+// A handler's checked answer, or why it failed (`refused`: a replay's caller lost its authority before a call was made).
+type Handled = { effects: Keyed[] } | { error: string; retryAt?: number; breach?: { reason: HandlerBreach["reason"]; ms: number }; refused?: Refusal };
 /** Work: what the module produced for itself (its emitted events, ticks and call receipts); anything else is an event. */
 const kindOf = (e: Delivered, module: string): DeliveryKind => (e.source === module && e.actor.kind === "system" ? "work" : "event");
 type Timing = { handler: string; kind: DeliveryKind; ms: number; events: number; outcome: string; at: Date };
@@ -640,8 +642,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   };
 
   // The handler's answer, checked whole before anything is applied; its calls are filed under their effect keys before the
-  // checkpoint commits, so a re-run batch files each once.
-  const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, kind: DeliveryKind, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`): Promise<{ effects: Keyed[] } | { error: string; retryAt?: number; breach?: { reason: HandlerBreach["reason"]; ms: number } }> => {
+  // checkpoint commits, so a re-run batch files each once. `recheck` (a replay's caller authority) runs at each call's claim.
+  const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, kind: DeliveryKind, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`, recheck?: () => Promise<void | Refusal>): Promise<Handled> => {
     const started = performance.now();
     let outcome = "ok";
     try {
@@ -653,7 +655,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (took >= SLOW_HANDLER_MS) console.warn(`consumer: ${kind === "work" ? "work pass" : "handler"} ${s.module}.${s.handler} took ${took} ms for ${events.length} events (${Math.round(took / events.length)} ms/event)`);
     }
     // A call's own failure to be filed is not the handler's: it is thrown, and the batch runs again with no try counted.
-    async function answer(): Promise<{ effects: Keyed[] } | { error: string; retryAt?: number; breach?: { reason: HandlerBreach["reason"]; ms: number } }> {
+    async function answer(): Promise<Handled> {
       const dbOnly = strict(s.module, kind);
       let raw: unknown;
       try {
@@ -687,6 +689,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         if (k.effect.kind !== "call") continue;
         const ev = events.find((x) => x.position === k.effect.position);
         if (!ev) continue;
+        const gone = await recheck?.();
+        if (gone) return { error: gone.why, refused: gone };
         k.result = await fileCall(s, k.effect, ev, keyOf(k.effect.position, k.n)).catch((err: unknown) => {
           outcome = "call_unfiled";
           throw err;
@@ -828,8 +832,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         const held = await still?.();
         if (held) return held;
         if (await store.tx((tx) => replaySettled(tx, ws, sub, at))) return refuse("settled", "the set-aside event was already replayed");
-        const done = await runHandler(s, events, calls, delivery, keyOf);
-        if ("error" in done) return refuse("handler_failed", done.error);
+        const done = await runHandler(s, events, calls, delivery, keyOf, still);
+        if ("error" in done) return done.refused ?? refuse("handler_failed", done.error);
         try {
           // Recheck in the transaction that commits the effects: authority revoked while the handler ran is refused there.
           const atClaim = await oneAtATime(() =>

@@ -881,29 +881,35 @@ test("a set-aside event whose replay effects the database refuses stays set asid
     expect(await s.poison()).toHaveLength(1);
   }, { review: approve }));
 
-test("fleet replay rechecks the settler's authority in the transaction that commits its effects", () =>
-  run(async (s) => {
-    const { sub } = await setAside(s, "p1");
-    const steward = await settler(s);
-    // Hold the replay's handler, revoke the grant while it runs, then let it try to commit: the claim recheck refuses.
-    const held = Promise.withResolvers<void>();
-    const entered = Promise.withResolvers<void>();
-    s.ref.handle = async () => {
-      entered.resolve();
-      await held.promise;
-      return [];
-    };
-    const result = await operate(s, steward, { subscription: sub, reason: "the fix is live" }, {
-      during: async () => {
-        await entered.promise;
-        await s.w.q("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'core' and tool = 'fleet_operate'", [s.w.ws, steward]);
-        held.resolve();
-      },
-    });
-    expect(result).toMatchObject({ kind: "failed", error: expect.stringContaining("not_granted") });
-    expect(await s.poison()).toHaveLength(1);
-    expect(await s.w.q("select 1 from events.log where kind = 'fleet.operated'")).toHaveLength(0);
-  }, { review: approve }));
+// With no call, the commit's recheck refuses; with a call, the call's claim refuses before anything is sent.
+for (const withCall of [false, true])
+  test(`fleet replay rechecks the settler's authority ${withCall ? "at a call's claim" : "in the transaction that commits its effects"}`, () =>
+    run(async (s) => {
+      const { sub } = await setAside(s, "p1");
+      const steward = await settler(s);
+      // A module on API 2.0 may still return a call from an event delivery.
+      await s.writer(["post"]);
+      s.ref.dbOnly = false;
+      // Hold the replay's handler, revoke the grant while it runs, then let it answer.
+      const held = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      s.ref.handle = async (events) => {
+        entered.resolve();
+        await held.promise;
+        return withCall ? events.map((e) => ({ kind: "call", position: e.position, connection: CONN, tool: "post", args: { text: "replayed" } })) : [];
+      };
+      const result = await operate(s, steward, { subscription: sub, reason: "the fix is live" }, {
+        during: async () => {
+          await entered.promise;
+          await s.w.q("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'core' and tool = 'fleet_operate'", [s.w.ws, steward]);
+          held.resolve();
+        },
+      });
+      expect(result).toMatchObject({ kind: "failed", error: expect.stringContaining("not_granted") });
+      expect(s.sent).toEqual([]);
+      expect(await s.poison()).toHaveLength(1);
+      expect(await s.w.q("select 1 from events.log where kind = 'fleet.operated'")).toHaveLength(0);
+    }, { review: approve }));
 
 test("expired replay window shows resync", () =>
   run(async (s) => {
