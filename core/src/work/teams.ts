@@ -33,7 +33,8 @@ const MEMBER = {
   description: agentText("description"),
 };
 const Member = z.strictObject(MEMBER, map(Object.keys(MEMBER).join(", ")));
-const Defaults = Member.omit({ name: true });
+// A team's defaults name no one; a null name reads as left out, as any null field does.
+const Defaults = z.preprocess((v) => (isMap(v) && v.name === null ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "name")) : v), Member.omit({ name: true }));
 const weight = (min: number) => z.number().min(min).max(10).optional();
 const TEAM = {
   template: rule(z.string().regex(/^[a-z0-9-]+\.[a-z0-9-]+$/), "<module>.<agent>"),

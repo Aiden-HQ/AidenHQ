@@ -144,6 +144,8 @@ test("a malformed teams value is refused with every problem named at its path", 
   expect(got).toEqual(cases.map(([, said]) => said));
   // A null field, defaults or routing reads as left out.
   expect(await saveTeams(x.core.settings, x.ws, eng({ members: { kenji: { name: "Kenji", repos: null, model: null } }, defaults: null, routing: null }))).toMatchObject({ revision: expect.any(String) });
+  expect(await saveTeams(x.core.settings, x.ws, eng({ defaults: { name: null, max_parallel: 2 } }))).toMatchObject({ revision: expect.any(String) });
+  expect((await agentRow(x, "kenji"))?.max_parallel).toBe(2);
   expect(await saveTeams(x.core.settings, x.ws, ENGINEERING({ kenji: { name: "Kenji" } }))).toMatchObject({ revision: expect.any(String) });
 }, 180_000);
 
