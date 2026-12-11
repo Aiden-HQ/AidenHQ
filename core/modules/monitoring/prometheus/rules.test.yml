@@ -277,9 +277,10 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              scope: system
               unit: aidenhq-kernel-updates.service
             exp_annotations:
-              summary: "systemd unit aidenhq-kernel-updates.service has failed (the updater's kernel-updates run or timer); it cannot report the updater itself, which writes this file"
+              summary: "systemd unit aidenhq-kernel-updates.service has failed (a kernel-updates run or timer, the apps node); it cannot report the updater itself, which writes this file"
 
   # A filesystem over 80% full for 15 minutes warns once; a roomy one beside it stays quiet.
   - name: a nearly full filesystem reads as DiskSpaceLow

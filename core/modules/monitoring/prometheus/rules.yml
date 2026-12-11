@@ -63,9 +63,9 @@ groups:
           aidenhq_unit_failed == 1
           and on() (time() - node_textfile_mtime_seconds{file=~".*/units\\.prom"} < 180)
         for: 5m
-        labels: { severity: warning }
+        labels: { severity: warning, scope: system } # scope keeps the incident's identity (its fingerprint) from before the series dropped the label
         annotations:
-          summary: "systemd unit {{ $labels.unit }} has failed (the updater's kernel-updates run or timer); it cannot report the updater itself, which writes this file"
+          summary: "systemd unit {{ $labels.unit }} has failed (a kernel-updates run or timer, the apps node); it cannot report the updater itself, which writes this file"
       # The CI runners (the ci module's containers, placed by the launcher on the aidenhq-ci network) are launcher boxes, not compose services:
       # the kernel's runner reconciler raises the incident for an org whose runners are down or cannot register (legacy's CiRunnersDown,
       # CiRunnerRestartLooping and CiRunnerBackoff), ten minutes in.

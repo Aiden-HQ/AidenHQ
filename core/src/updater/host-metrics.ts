@@ -6,6 +6,7 @@
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { APPS_NODE_UNIT } from "./apps-node.ts";
 import { PROJECT } from "./compose.ts";
 import type { BuildCachePrune, Result, SecretsCutoverState } from "./host.ts";
 import { errText } from "../kinds/index.ts";
@@ -21,8 +22,8 @@ export const HOST_METRICS_MS = 30_000;
  *  kernel writes its own files in the same folder. */
 const RETIRED_TEXTFILES: readonly string[] = [];
 
-/** The units `setup.ts` installs on the host: the updater and the daily kernel-updates run with its timer. */
-const UNITS = ["aidenhq-updater.service", "aidenhq-kernel-updates.service", "aidenhq-kernel-updates.timer"];
+/** The units the updater installs on the host: itself, the daily kernel-updates run with its timer, and a migrated install's apps node. */
+const UNITS = ["aidenhq-updater.service", "aidenhq-kernel-updates.service", "aidenhq-kernel-updates.timer", APPS_NODE_UNIT];
 
 type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 

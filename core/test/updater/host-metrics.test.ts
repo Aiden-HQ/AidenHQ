@@ -76,7 +76,7 @@ const CONTAINERS = [
   inspect({ id: "o1", name: "aidenhq-migrate", running: false }),
   inspect({ id: "s1", name: "sbom-batch", running: true, image: "anchore/syft:v1.57.2@sha256:00" }),
 ];
-const UNITS = ["aidenhq-updater.service loaded active running AidenHQ updater", "aidenhq-kernel-updates.service loaded failed failed Kernel updates", "aidenhq-kernel-updates.timer loaded active waiting Daily kernel updates"].join("\n");
+const UNITS = ["aidenhq-updater.service loaded active running AidenHQ updater", "aidenhq-kernel-updates.service loaded failed failed Kernel updates", "aidenhq-kernel-updates.timer loaded active waiting Daily kernel updates", "aidenhq-apps-node.service loaded failed failed Apps node"].join("\n");
 const DOCKER_DF = [
   '{"Type":"Images","TotalCount":3,"Active":2,"Size":"23.7GB","Reclaimable":"10GB (42%)"}',
   '{"Type":"Containers","TotalCount":1,"Active":1,"Size":"1.5MB","Reclaimable":"0B (0%)"}',
@@ -157,10 +157,11 @@ test("units.prom asks systemd for exactly the units setup installs and writes ac
   const h = host();
   await h.round();
   const listed = h.calls.find((c) => c[0] === "systemctl" && c[1] === "list-units") ?? [];
-  expect(listed.slice(listed.indexOf("--no-pager") + 1)).toEqual(["aidenhq-updater.service", "aidenhq-kernel-updates.service", "aidenhq-kernel-updates.timer"]);
+  expect(listed.slice(listed.indexOf("--no-pager") + 1)).toEqual(["aidenhq-updater.service", "aidenhq-kernel-updates.service", "aidenhq-kernel-updates.timer", "aidenhq-apps-node.service"]);
   const text = h.file("units.prom");
   expect(text).toContain('aidenhq_unit_failed{unit="aidenhq-kernel-updates.service"} 1');
   expect(text).toContain('aidenhq_unit_active{unit="aidenhq-kernel-updates.timer"} 1');
+  expect(text).toContain('aidenhq_unit_failed{unit="aidenhq-apps-node.service"} 1');
   expect(text).not.toContain("declared");
   expect(text).not.toContain("scope=");
 });
