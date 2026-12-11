@@ -273,6 +273,42 @@ export function messageAt(ev: Ev): number {
   return ev.at ? Date.parse(ev.at) : NaN;
 }
 
+// The earlier messages an item is judged with: a few, each clipped, and a DM's or group's lines only from a short window before it.
+export const EARLIER_MAX = 2;
+const EARLIER_CHARS = 300;
+export const EARLIER_WINDOW_MS = 12 * 3_600_000;
+export type Earlier = { from: string; owner?: true; at: string; text: string };
+const threadOf = (ev: Ev) => ev.thread ?? str(ev.data?.thread);
+
+/**
+ * Where an item's earlier messages come from: its thread, or for an unthreaded line in a direct or group chat, the chat's own
+ * unthreaded lines from the window before it. A channel's top-level line has none: its neighbours are other conversations.
+ */
+export function earlierScope(ev: Ev, ctx: Pick<Ctx, "sources">): { conv: string } | { chat: string; since: number } | undefined {
+  if (ev.kind !== "message" || ev.deleted) return undefined;
+  if (threadOf(ev)) return { conv: conv(ev, ctx) };
+  const at = messageAt(ev);
+  const chat = ev.addressing?.conversation === "direct" || ev.addressing?.conversation === "group";
+  return chat && Number.isFinite(at) ? { chat: `${ev.connection}|${ev.resource}`, since: at - EARLIER_WINDOW_MS } : undefined;
+}
+
+/** The last `EARLIER_MAX` messages of an item's scope strictly before it, oldest first, out of what Intake has seen (`seen`). */
+export function earlierOf(ev: Ev, ctx: Pick<Ctx, "sources">, seen: readonly Ev[]): Earlier[] {
+  const scope = earlierScope(ev, ctx);
+  const at = messageAt(ev);
+  if (!scope) return [];
+  const inScope = (e: Ev) => ("conv" in scope ? conv(e, ctx) === scope.conv :`${e.connection}|${e.resource}` === scope.chat && !threadOf(e) && messageAt(e) >= scope.since);
+  const byMessage = new Map<string, Ev>();
+  for (const e of seen) if (e.kind === "message" && !e.deleted && !e.revision && e.text?.trim() && messageAt(e) < at && inScope(e)) byMessage.set(`${e.connection}:${e.id}`, e);
+  return [...byMessage.values()]
+    .sort((a, b) => messageAt(a) - messageAt(b))
+    .slice(-EARLIER_MAX)
+    .map((e) => {
+      const text = (e.text ?? "").trim();
+      return { from: e.author_name ?? e.author ?? "unknown", ...(fromOwner(e) ? { owner: true as const } : {}), at: new Date(messageAt(e)).toISOString(), text: text.length > EARLIER_CHARS ? `${text.slice(0, EARLIER_CHARS)}…` : text };
+    });
+}
+
 /**
  * Why a `needs-response` task for the owner is refused for this item, or undefined when one may be filed: a message in a
  * channel or group conversation of `GROUP_GATE` or more members (a channel of unknown size counts as wide), that neither names the owner, nor answers the owner's
