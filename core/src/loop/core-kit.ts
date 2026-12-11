@@ -1,7 +1,7 @@
 import type { LinkedFact, LinkedTask } from "@aidenhq/core-sdk";
 import type { FilingGate, RunLogPort } from "../sandbox/index.ts";
 import { z } from "zod";
-import { Actor, AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, refuse, TaskId, UserId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Models } from "../models/index.ts";
 import { PolicyRefused, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -14,6 +14,8 @@ import type { CORE_DECLS, CoreToolName, Questions } from "../tool-rows/index.ts"
 import type { IsolatedRun } from "./pdf.ts";
 // What every core tool's handler shares: its environment, its result and the task lookups by number.
 
+// A list a tool returns holds at most this many rows.
+export const LIST_MAX = 50;
 export type BilledCall = <T>(ref: AttemptRef, step: string, o: BilledOpts<T>) => Promise<T>;
 export type Status = "done" | "cancelled";
 /** A module's setup steps as a person reads them here (the Board's setup page answer): the address its sign-in returns to, and each way's steps with their text. */
@@ -155,3 +157,46 @@ export const choicesText = (q: z.infer<typeof Questions> | undefined): string =>
   q ? q.map((x) => `\n\n**${x.question}**${x.multi ? " (pick any)" : ""}\n${x.options.map((o, i) => `- ${o}${i === 0 ? " (recommended)" : ""}`).join("\n")}`).join("") : "";
 /** The choices as the Board's form marker on the question's comment: one line, unable to close the comment early. */
 export const formMarker = (q: z.infer<typeof Questions> | undefined): string => (q ? `\n<!-- aidenhq-questions:${JSON.stringify(q).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->` : "");
+
+// A task tool's call: the acting ops, checked again under the transaction that acts, and its one journaled answer.
+const fail = (r: Refusal): CoreResult => error(r.code, r.why);
+export const isRefusal = (v: unknown): v is Refusal => z.object({ kind: z.literal("refused") }).safeParse(v).success;
+const Done = z.object({ text: z.string() });
+const Out = z.union([z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() }), Done]);
+// A step's answer, journaled whole: a refusal or the reply text, so a replay answers the same.
+export const answer = async (p: Promise<unknown>): Promise<CoreResult> => {
+  const r = Out.parse(await p);
+  return "code" in r ? fail({ kind: "refused", code: r.code, why: r.why }) : ok(r.text);
+};
+export const refused = refuse;
+
+/** A task tool's call: the core call plus its acting ops. */
+type TaskCall = CoreCall & {
+  /** This run's task (`n` undefined) or task number `n`, with its who and where. */
+  target(tx: Tx, n: number | undefined): Promise<Info | undefined>;
+  act: CoreAct;
+  /** Owner-only writes: the run's authority, not just the task's owner, must be the owner's own. A granted agent acting on outside input (a mail, a comment someone else wrote) can hold one of these tools and still not move the owner's work. */
+  ownerAct: CoreAct;
+};
+type CoreAct = (fn: Parameters<AttemptCtx["act"]>[1]) => ReturnType<AttemptCtx["act"]>;
+
+function taskCall(c: CoreCall): TaskCall {
+  const { a, ws, name, tool } = c;
+  // A granted tool's grant is checked again, and held, in the transaction that acts: a revocation either commits first and
+  // refuses the call, or waits for it.
+  const act: CoreAct = (fn) =>
+    a.act(name, async (w, by) => {
+      if (!c.granted) return fn(w, by);
+      const g = await w.tx.query("select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'core' and tool = $3 for share", [ws, a.agent, tool]);
+      const s = g.rowCount || !c.settler ? g : await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled for share", [ws, a.agent]);
+      return s.rowCount ? fn(w, by) : refused("not_granted", `${tool} is not one of your tools`);
+    });
+  return {
+    ...c,
+    target: async (tx, n) => (n === undefined ? infoById(tx, ws, a.task) : infoByNumber(tx, ws, n)),
+    act,
+    ownerAct: (fn) => act(async (w, by) => (by.authority === "owner" ? fn(w, by) : refused("needs_owner_authority", "only the owner's own request can move the owner's work"))),
+  };
+}
+/** A task tool's handler: it acts through its task call. */
+export const task = <P>(run: (c: TaskCall, p: P) => Promise<CoreResult>) => (c: CoreCall, p: P) => run(taskCall(c), p);

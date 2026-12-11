@@ -12,7 +12,7 @@ export { PAUSE_MS } from "./codex-body.ts";
 export { ACK, FAILED_REPLY, failedReply } from "./chat.ts";
 export { NO_REPLY } from "./parse.ts";
 export { createStream, type StreamBus, type StreamEvent } from "./stream.ts";
-export { coreTools } from "./tools.ts";
+export { coreTools } from "./tools/index.ts";
 export { MALICE_CODES } from "@aidenhq/core-sdk/reviewer";
 export { createReviewer } from "./review.ts";
 export { codexCalls, codexTools, REPEAT_MAX, RunState, type CodexCallsDeps } from "./codex-tools.ts";

@@ -20,7 +20,7 @@ import { fence, head } from "./fence.ts";
 import { leaksMarkup, NO_REPLY } from "./parse.ts";
 import { runProof } from "./proof.ts";
 import { searchesWeb } from "./web.ts";
-import { sideCall } from "./tools.ts";
+import { sideCall } from "./tools/side.ts";
 import type { StreamBus } from "./stream.ts";
 
 // An input that is a message on the task (not an assignment, an unblock or a part's result).

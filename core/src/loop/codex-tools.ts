@@ -10,10 +10,10 @@ import { readContext } from "./context.ts";
 import { callKind, runCall } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import type { ToolView } from "./render.ts";
-import { coreToolOf } from "./tools.ts";
+import { coreToolOf } from "./tools/index.ts";
 import { formMarker, refOf } from "./core-kit.ts";
 import { Questions } from "../tool-rows/index.ts";
-import { askAndWait } from "./task-tools.ts";
+import { askAndWait } from "./tools/task-ops.ts";
 import { countUse, didYouMean, legacyHint, TAIL_TOOLS, tailCall, tailSignal } from "./tail.ts";
 
 // A Codex run's tools (ADR 0024): what the loop would offer its work item, less what can't run inside one MCP call. Each
