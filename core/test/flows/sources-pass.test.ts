@@ -1628,7 +1628,7 @@ test("a doorbell starts a live pass at once, and a ring during a pass reads live
     const ring = async () => expect(await s.api.wake(s.w.ws, "test", "acct")).toBe(true);
     // Only the listen holding the account's lease may ring.
     expect(await s.api.wake(s.w.ws, "test", "acct")).toBe(false);
-    await s.w.q("update core.source_accounts set lease_holder = $1, lease_until = now() + interval '1 minute' where source = 'test' and account = 'acct'", [s.api.holder]);
+    await s.w.q("update core.source_accounts set lease_holder = $1, lease_until = now() + interval '1 day' where source = 'test' and account = 'acct'", [s.api.holder]);
     // Idle with its cadence far off: the ring alone starts the pass, with no clock moved and no scheduler tick.
     await s.w.q("update core.source_scopes set next_at = now() + interval '1 hour' where scope = 'c1'");
     const before = Number((await s.scope()).runs);
