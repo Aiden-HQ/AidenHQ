@@ -504,6 +504,14 @@ test("a malformed decision comes back refused with why and the rest stand; a mal
   // The owner owes nothing they wait on.
   await seedItem(h, "slack:self", ev("self", { author: "U_OWNER", from_owner: true }), "slack:D4:self");
   expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:self", outcome: "waiting", waiting: [{ title: "The deck", party: "U_OWNER" }] }] })).ok).toMatchObject({ decided: 0, refused: [{ item: "slack:self", why: expect.stringContaining("owes nothing") }] });
+  // A party given blank is refused, never taken for the author.
+  await seedItem(h, "slack:blank", ev("blank"), "slack:D4:blank");
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:blank", outcome: "waiting", waiting: [{ title: "Someone: the deck", party: " " }] }] })).ok).toMatchObject({ decided: 0, refused: [{ item: "slack:blank", why: expect.stringContaining("party, when given") }] });
+  // The owner writing again after their own promise leaves it a promise: only an ask of the owner is answered by their later word.
+  await seedItem(h, "slack:vow", ev("1796000001.000100", { author: "U_OWNER", from_owner: true, thread: "t9" }), "slack:D4:t9");
+  await seedItem(h, "slack:later", ev("1796000009.000100", { author: "U_OWNER", from_owner: true, thread: "t9" }), "slack:D4:t9");
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:vow", outcome: "owner", title: "Send Dana the deck", body: "You promised Dana the deck." }] })).ok).toMatchObject({ decided: 1 });
+  expect(await ops(h, "slack:vow")).toEqual([expect.objectContaining({ labels: ["todo"] })]);
   // A call with no decisions at all is refused with why: the kernel reads a refusal, not a delivery it cannot see.
   const bare = await h.host.workers.invoke("intake", "tool:intake.intake_decide", { decisions: [] }, 20_000, { bound: { connection: "intake", account: "default" }, ref: run() as never });
   expect(bare).toMatchObject({ error: "refused", why: expect.stringContaining("decisions is required") });

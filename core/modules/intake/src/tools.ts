@@ -133,6 +133,7 @@ function waitingOf(v: unknown): Waiting[] | string {
     const title = isMap(w) && typeof w.title === "string" ? w.title.trim().slice(0, TITLE_MAX) : "";
     if (!isMap(w) || !title) return "each waiting entry gives its title (what is owed and by whom)";
     const party = typeof w.party === "string" ? w.party.trim() : "";
+    if (w.party !== undefined && !party) return "a waiting entry's party, when given, names who owes it (leave it out for the item's other person)";
     const text = typeof w.text === "string" ? w.text.trim().slice(0, BODY_MAX) : "";
     out.push({ title, ...(party ? { party } : {}), ...(text ? { text } : {}), ...(typeof w.same === "string" && w.same ? { same: w.same } : {}) });
   }
@@ -140,7 +141,7 @@ function waitingOf(v: unknown): Waiting[] | string {
 }
 
 /** Who owes a waiting entry that names no party: someone else's message, its author; the owner's own, the one other person it names, else "unknown". */
-export function partyOf(ev: Ev): string {
+function partyOf(ev: Ev): string {
   if (!fromOwner(ev)) return ev.author ?? "unknown";
   const others = [...new Set((ev.parties ?? []).filter((p) => p && p !== ev.author))];
   return others.length === 1 && others[0] ? others[0] : "unknown";
@@ -214,7 +215,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
         continue;
       }
       // An ask the owner already answered in the thread files nothing: only the owner's own word settles it.
-      const stale = (d.outcome === "owner" || d.outcome === "alert") && (await answeredAfter(q, cv, ev)) !== undefined;
+      const stale = (d.outcome === "owner" || d.outcome === "alert") && !fromOwner(ev) && (await answeredAfter(q, cv, ev)) !== undefined;
       const kept: Outcome = stale ? "nothing" : d.outcome;
       // An owner task on the owner's own message is their promise (`todo`); on anyone else's, an ask of the owner
       // (`needs-response`), which what the item's connection says of who it is addressed to may refuse: an ask in a channel

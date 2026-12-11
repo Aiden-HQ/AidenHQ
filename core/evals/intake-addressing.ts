@@ -116,19 +116,17 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
       const pin = parts[2] === "pin";
       const [ch = "", root = ""] = pin ? [parts[3], parts[4]] : [parts[2], parts[3]];
       const l = byChannel.get(ch) ?? [];
-      const last = [...l].reverse().find((m) => m.root === root && human(m) && m.t <= t.created);
+      // A todo or waiting-on task filed right after the owner wrote is that owner message's (their promise or ask): one origin per task.
+      const latest = pin || !(t.labels.includes("todo") || t.labels.includes("waiting-on")) ? undefined : [...l].reverse().find((m) => m.root === root && (human(m) || isOwner(m)) && m.t <= t.created);
+      const mineOrigin = latest && isOwner(latest) ? latest : undefined;
+      const last = mineOrigin ?? [...l].reverse().find((m) => m.root === root && human(m) && m.t <= t.created);
       // The message the task was filed from: its author (a DM's task is offered to that sender's later messages) and its id
       // (a needs-response task the gate would have refused to file is no cover under the gate; a pin or a waiting task is never refused).
       open.set(ch, [...(open.get(ch) ?? []), { root, from: t.created, to: t.closed ?? Infinity, author: last?.user ?? null, cover: { origin: last ? `${ch}:${last.ts}` : null, pin, refuse: !pin && !t.labels.includes("waiting-on") } }]);
-      if (pin) continue;
-      const latest = [...l].reverse().find((m) => m.root === root && (human(m) || isOwner(m)) && m.t <= t.created);
-      if (latest && isOwner(latest)) {
-        const ko = `${ch}:${latest.ts}`;
-        if (!(filedOwner.get(ko) ?? []).some((x) => x.number === t.number)) filedOwner.set(ko, [...(filedOwner.get(ko) ?? []), t]);
-      }
-      if (!last) continue;
+      if (pin || !last) continue;
       const k = `${ch}:${last.ts}`;
-      if (!(filed.get(k) ?? []).some((x) => x.number === t.number)) filed.set(k, [...(filed.get(k) ?? []), t]);
+      const into = mineOrigin ? filedOwner : filed;
+      if (!(into.get(k) ?? []).some((x) => x.number === t.number)) into.set(k, [...(into.get(k) ?? []), t]);
     }
   }
   const out: Item[] = [];
@@ -422,7 +420,9 @@ export const KINDS = ["all", "direct", "group≤5", "group6+", "group?", "channe
 export function table(rows: readonly Row[], arms: readonly string[], mode: Mode) {
   return Object.fromEntries(
     KINDS.map((k) => {
-      const sub = k === "all" ? rows : rows.filter((r) => r.kind === k);
+      // Only the rows this scoring reads: the owner's own messages for `todo` and `owner_waiting`, everyone else's for the rest.
+      const mine = mode === "todo" || mode === "owner_waiting";
+      const sub = (k === "all" ? rows : rows.filter((r) => r.kind === k)).filter((r) => (r.fromOwner === true) === mine);
       return [k, { n: sub.length, asked: sub.filter((r) => r.asked).length, promised: sub.filter((r) => r.promised).length, owner_promised: sub.filter((r) => r.ownerPromised).length, owner_asked: sub.filter((r) => r.ownerAsked).length, dropped_answered: mode === "needs_task" ? sub.filter((r) => r.asked && r.fast).length : 0, covered: sub.filter((r) => r.covered).length, ...Object.fromEntries(arms.map((a) => [a, metrics(sub, a, mode, sub.length > 0)])) }];
     }),
   );
