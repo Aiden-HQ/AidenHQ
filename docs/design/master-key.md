@@ -198,11 +198,12 @@ set, which never carries `wraps`) is never touched by `backup`. `restore` takes 
    answer goes to a root-only file on a folder the kernel mounts, never to stdout, because every container logs to the
    journal, and never in argv. The entry exports every valid wrap: the password wrap if its binding matches, and the
    current recovery wrap. With them it exports a change stamp: the `login` setting's revision, the credential row's
-   `updatedAt` and each wrap row's `made_at`. If the owner has none of the kind it needs, the entry asks for enrolment.
+   `updatedAt` and each wrap row's `made_at`. Each export reads the policy, the owner's readiness, the credential and
+   the wraps in one `repeatable read` transaction, so its values come from one snapshot. If the owner has none of the kind it needs, the entry asks for enrolment.
    - **A password owner with no valid password wrap.** The updater needs a controlling terminal. It reads the password
      with echo off, or with `--password-stdin` reads stdin raw to EOF, removing nothing, so a password holding any
-     character the board accepts (a newline included) round-trips. Input is bounded at Better Auth's maximum password
-     length. It pipes the password from memory into the one-shot entry's stdin, which is never logged; no file holds it.
+     character the board accepts (a newline included) round-trips. Input is read as at most 4 bytes per character of Better Auth's maximum
+     password length, decoded as UTF-8, then checked against that maximum in characters exactly as the board checks it. It pipes the password from memory into the one-shot entry's stdin, which is never logged; no file holds it.
      The entry checks the password against the
      owner's credential hash with Better Auth's verifier. It writes the wrap under the one rule above and exports. One
      attempt per run: a wrong password writes nothing, and `backup` stops with no dump made. A one-shot process cannot
@@ -348,3 +349,11 @@ What the review changed:
 
 The review agreed that `master.key` stays the server copy and that a separate key-encryption key on the same disk would
 protect nothing more. It challenged no owner decision.
+
+After the final Astra round, the local Codex Sol review of the branch added the following. Each tightens a step above and
+changes no decision.
+
+- The enrolment password reaches the one-shot entry on stdin, never through a file.
+- `--password-stdin` reads raw to EOF, so a password with a newline round-trips.
+- Each export carries a change stamp read in one snapshot, so a `login` switch during the dump aborts the backup.
+- `backup` waits for first run to finish.
