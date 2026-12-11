@@ -2,10 +2,10 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { computersOpts, listedRepos, provisionInstanceRepo } from "../src/code/index.ts";
+import { computersOpts, listedRepos, provisionInstanceRepo } from "../../src/code/index.ts";
 
-import type { Models } from "../src/models/index.ts";
-import { fileVault } from "./file-vault.ts";
+import type { Models } from "../../src/models/index.ts";
+import { fileVault } from "../file-vault.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "ahq-computers-"));
 const keyFile = join(dir, "key");
@@ -63,8 +63,8 @@ test("listed repos: strings, { repo } entries and an object's keys at the declar
 });
 
 test("an agent's prompt facts carry the fleet org and the product and instance repos the settings hold, live", async () => {
-  const { kernelFacts } = await import("../src/lifecycle/index.ts");
-  const { repoSettings } = await import("../src/code/index.ts");
+  const { kernelFacts } = await import("../../src/lifecycle/index.ts");
+  const { repoSettings } = await import("../../src/code/index.ts");
   const held: Record<string, string> = {};
   const facts = kernelFacts((k) => held[k], repoSettings((k) => held[k]));
   expect(facts().agentsOrgs).toEqual(["local"]);
@@ -77,7 +77,7 @@ test("an agent's prompt facts carry the fleet org and the product and instance r
 });
 
 test("a fresh install's local instance repository is created once, with a commit on main the code host can read", async () => {
-  const { localCodeHost } = await import("../src/sandbox/index.ts");
+  const { localCodeHost } = await import("../../src/sandbox/index.ts");
   const local = join(mkdtempSync(join(tmpdir(), "ahq-inst-")), "codehost-local");
   await provisionInstanceRepo(local, "acme/instance");
   expect(await localCodeHost(local).reach("local/aidenhq-instance")).toBe(false);
