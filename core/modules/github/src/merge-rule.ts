@@ -24,10 +24,10 @@ const isGateCheck = (name: string | null | undefined): boolean => !!name && GATE
 /** The gate spellings a pull_request run posts (its static name and the raw `name:` expression a cancelled run leaves), never the scheduled run's `nightly-required`: a scheduled pass is not the PR's aggregate. What "the PR's gate is coming" tests. */
 const PR_GATE_NAMES = new Set([GATE_CHECK, "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'"]);
 const isPrGateCheck = (name: string | null | undefined): boolean => !!name && PR_GATE_NAMES.has(name);
-/** The label that holds a PR from every automatic merge. */
+/** The default label that holds a PR from every automatic merge; Ship passes its repo's own as `stop_label`. */
 export const HOLD_LABEL = "ship:stop";
 /** GitHub treats label names as one whatever their case: `Ship:Stop` is the hold. */
-export const isHold = (name: string): boolean => name.toLowerCase() === HOLD_LABEL;
+export const isHold = (name: string, label: string = HOLD_LABEL): boolean => name.toLowerCase() === label.toLowerCase();
 
 const Node = z.looseObject({
   __typename: z.string().optional(),
@@ -202,7 +202,7 @@ export type Decision =
   | { do: "done" | "fail"; why: string };
 
 /** The one readiness rule for a merge at `head`. */
-export function decide(s: MergeState, head: string, review: Review, path: Path = { queue: false }): Decision {
+export function decide(s: MergeState, head: string, review: Review, path: Path = { queue: false }, stopLabel: string = HOLD_LABEL): Decision {
   const pr = s.repository?.pullRequest;
   if (!pr) return { do: "fail", why: "not found on GitHub" };
   if (pr.state === "MERGED") return pr.headRefOid === head ? { do: "done", why: "already merged" } : { do: "fail", why: `merged by someone else at \`${pr.headRefOid.slice(0, 12)}\`, not the asked head` };
@@ -221,7 +221,7 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
   if (pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED")) return { do: "fail", why: "changes are requested on it" };
   if (pr.isDraft) return { do: "fail", why: "it is a draft" };
   if (pr.labels?.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 labels on it, so a hold can't be ruled out" };
-  if ((pr.labels?.nodes ?? []).some((l) => isHold(l.name))) return { do: "wait", why: `it carries the \`${HOLD_LABEL}\` label: merged once the label is removed` };
+  if ((pr.labels?.nodes ?? []).some((l) => isHold(l.name, stopLabel))) return { do: "wait", why: `it carries the \`${stopLabel}\` label: merged once the label is removed` };
   const rollup = rollupOf(pr);
   if (rollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
   // The observe twin of the approval check never gates (neutral, or in progress while the module judges); the required one gates when it failed.

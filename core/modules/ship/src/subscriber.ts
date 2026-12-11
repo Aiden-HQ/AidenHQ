@@ -507,11 +507,11 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (!busy && live && !r.fork && !f.retarget && s.fix.includes("conflicts")) {
     need();
     const rep = await repairConflict(q, ctx, { repo: e.repo, number: n, head: f.head, generation: r.generation, dirty: f.dirty }, s, cutoff, aside);
-    if (rep.kind === "apply") return [...out, { position: e.position, kind: "call", ...rep.call, ref: repairRef(e.repo, n, f.head) }, ...(await finish(q, e, n, r, f, { kind: "wait", code: "repair", why: "ship's repair is writing its merge commit" }))];
-    if (rep.kind === "hold") return [...out, ...(await finish(q, e, n, r, f, { kind: "wait", code: "repair_held", why: rep.why }))];
+    if (rep.kind === "apply") return [...out, { position: e.position, kind: "call", ...rep.call, ref: repairRef(e.repo, n, f.head) }, ...(await finish(q, e, n, r, f, s, { kind: "wait", code: "repair", why: "ship's repair is writing its merge commit" }))];
+    if (rep.kind === "hold") return [...out, ...(await finish(q, e, n, r, f, s, { kind: "wait", code: "repair_held", why: rep.why }))];
     if (rep.kind === "engineer") leftover = rep.why;
     // While the repair runs, a conflicting PR waits for it; once its words went to the Engineer, the round goes on as usual.
-    else if (f.dirty && !(await q(`select 1 from fixes where marker like $1 and marker ~ '${CONFLICTS}'`, [`${markerPrefix(e.repo, n, at)}%`])).rowCount) return [...out, ...(await finish(q, e, n, r, f, { kind: "wait", code: "repair", why: rep.why, ...(rep.in === undefined ? {} : { in: rep.in }) }))];
+    else if (f.dirty && !(await q(`select 1 from fixes where marker like $1 and marker ~ '${CONFLICTS}'`, [`${markerPrefix(e.repo, n, at)}%`])).rowCount) return [...out, ...(await finish(q, e, n, r, f, s, { kind: "wait", code: "repair", why: rep.why, ...(rep.in === undefined ? {} : { in: rep.in }) }))];
   }
   // The threads a fix task was asked to answer: Ship resolves them once that task ended at an earlier head; until then they wait for it.
   const taken = (await q("select head, ended, threads, pushed is not null as pushed, filed from fixes where repo = $1 and number = $2 and generation = $3 and threads <> '[]'::jsonb", [repo, n, r.generation])).rows;
@@ -583,7 +583,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // this head, and wait for the person's fresh review. A new approval at this head passes the check and the PR goes on.
     const tries = await upsertAsk(q, repo, n, f.head, "dismiss");
     out.push(call(e.position, DISMISS, { repo: e.repo, number: n, head: f.head }, askRef("dismiss", e.repo, n, f.head, tries)));
-    return [...out, ...(await finish(q, e, n, r, f, { kind: "wait", code: "reapprove", why: "the approval check could not carry the earlier approval to this head, so a person's fresh review is asked" }, book))];
+    return [...out, ...(await finish(q, e, n, r, f, s, { kind: "wait", code: "reapprove", why: "the approval check could not carry the earlier approval to this head, so a person's fresh review is asked" }, book))];
   }
   if (d.kind === "resolve") {
     // Resolutions are returned calls filed after the answer: page them by the filing time the pass has left, keeping one call for the
@@ -605,7 +605,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
       if (isPassCut(err)) throw err;
       return { pass: false, why: `the approval check could not be read: ${err instanceof Error ? err.message : String(err)}` };
     });
-    if (!check.pass) return [...out, ...(await finish(q, e, n, r, f, { kind: "wait", code: "carry_unread", why: check.why }, book))];
+    if (!check.pass) return [...out, ...(await finish(q, e, n, r, f, s, { kind: "wait", code: "carry_unread", why: check.why }, book))];
     // The code host's merge, bound to this head: its own merge rule (the gate this verdict came from) is checked again at
     // intent and right before sending, so Ship makes it as a module write with no agent and no review (`tools.gated`).
     // A refusal's words stay (its note, the fleet's health) while the ask is in flight; its wait is over (`refused_at`).
@@ -614,11 +614,11 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // of a stack is asked through its stack API (the code host sends it as the owner's sign-in), while the verdict still says the
     // merge goes through a queue.
     const stack = r.stack_head === f.head && f.viaQueue;
-    out.push(call(e.position, MERGE, { repo: e.repo, number: n, head: f.head, ask: `ship:${e.position}`, ...(stack ? { stack: "merge_queue" } : {}) }, mergeRef(e.repo, n, f.head, stack)));
+    out.push(call(e.position, MERGE, { repo: e.repo, number: n, head: f.head, ask: `ship:${e.position}`, stop_label: s.stop_label, ...(stack ? { stack: "merge_queue" } : {}) }, mergeRef(e.repo, n, f.head, stack)));
   }
   if (d.kind === "ask") {
     const tries = await upsertAsk(q, repo, n, f.head, d.ask);
-    const sent = askEffect(e, n, f, d, tries);
+    const sent = askEffect(e, n, f, d, tries, s.stop_label);
     if (sent) out.push(sent);
     if (d.ask === "retarget") await q("update adoptions set retargeted = true where repo = $1 and number = $2", [repo, n]);
   }
@@ -638,7 +638,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
       out.push(task);
     }
   }
-  return [...out, ...(await finish(q, e, n, r, f, d, book))];
+  return [...out, ...(await finish(q, e, n, r, f, s, d, book))];
 }
 
 /** A code-made write asked at this head: recorded once, or asked again (one more try, a fresh wait); → its try number. */
@@ -656,7 +656,7 @@ const APPROVAL_WAITS = new Set<WaitCode>(["approval", "app_cannot_approve", "rea
  * would cancel an approval; a member's PR gets its author assigned); where a person's approval is all that is left, a review is asked
  * on GitHub; the status note says what changed.
  */
-async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, d: Decision, book?: Book): Promise<Effect[]> {
+async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings, d: Decision, book?: Book): Promise<Effect[]> {
   const repo = e.repo.toLowerCase();
   const out: Effect[] = [];
   let decided = d;
@@ -695,10 +695,10 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, d: Decision,
     if (r.task && !w.quiet) out.push({ position: e.position, kind: "comment", task: r.task, body: `Ship holds ${url(e.repo, n)}: ${decided.why}. ${resumes}` });
     else if (!r.task && r.author && !/\[bot\]$/i.test(r.author)) out.push(call(e.position, ASSIGN, { repo: e.repo, number: n, login: r.author }));
   }
-  return [...out, ...(await note(q, e, n, r, late ?? decided))];
+  return [...out, ...(await note(q, e, n, r, late ?? decided, s.stop_label))];
 }
 
-function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask" }>, tries: number): Effect | undefined {
+function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask" }>, tries: number, stop_label: string): Effect | undefined {
   const pr = { repo: e.repo, number: n };
   const { head } = f;
   const ask: Ask = d.ask;
@@ -719,7 +719,7 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
       return call(e.position, FORK_REVIEW, { pr_url: url(e.repo, n), head }, askRef("fork_review", e.repo, n, head, tries));
     // The App's approving review at this head, named so a refusal ("needs a person") comes back (`onOutcome`).
     case "approve":
-      return call(e.position, APPROVE, { ...pr, head, ask: `ship:${e.position}` }, askRef("approve", e.repo, n, head, tries));
+      return call(e.position, APPROVE, { ...pr, head, stop_label, ask: `ship:${e.position}` }, askRef("approve", e.repo, n, head, tries));
     // Only the dismissal of the App's earlier approvals: the next round approves afresh, or leaves it to a person.
     case "unapprove":
       return call(e.position, APPROVE, { ...pr, head, dismiss_only: true, ask: `ship:${e.position}` }, askRef("unapprove", e.repo, n, head, tries));
@@ -740,7 +740,7 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
  *  here, so an unchanged status posts nothing, and nothing is ever edited); a fleet PR only what holds it for a person. A note counts
  *  as said only once its post is delivered (`onOutcome`): one that failed is sent again by a later round, one still in flight is not
  *  sent twice. */
-async function note(q: Query, e: Ev, n: number, r: Row, d: Parameters<typeof statusLine>[0]): Promise<Effect[]> {
+async function note(q: Query, e: Ev, n: number, r: Row, d: Parameters<typeof statusLine>[0], stopLabel = "ship:stop"): Promise<Effect[]> {
   // A fleet PR hears only what needs someone: a hold, or a machine's wait running late.
   const held = (d.kind === "wait" && waitOf(d.code).hold === true) || d.kind === "late";
   if (!member(r) && !held) return [];
@@ -750,7 +750,7 @@ async function note(q: Query, e: Ev, n: number, r: Row, d: Parameters<typeof sta
   // The hand-off line once, and again only when Ship works a PR it had said was held or paused.
   const resumed = r.saying === null && (r.said === null || r.said === PAUSED || r.said.startsWith(HELD));
   const decided = d.kind === "merge" && r.refused !== null ? undefined : statusLine(d);
-  const line = decided ?? refusal ?? (resumed && member(r) ? statusLine({ kind: "adopted" }) : undefined);
+  const line = decided ?? refusal ?? (resumed && member(r) ? statusLine({ kind: "adopted", stopLabel }) : undefined);
   if (!line || line === r.said || line === r.saying) return [];
   const ref = noteRef(e.repo, n);
   await q("update adoptions set saying = $3, saying_ref = $4, saying_at = now() where repo = $1 and number = $2", [e.repo.toLowerCase(), n, line, ref]);
@@ -1111,16 +1111,29 @@ export async function workPr(q: Query, ctx: HostApi, position: string, pr: { rep
   return out.map((x) => ({ ...x, position }));
 }
 
+/** The PRs a work pass has something to do for now (`due` is when they became due): the one predicate the pass selects by (`duties.ts`)
+ *  and `wake` asks, so an event never wakes a pass that would find nothing. */
+export const DUE_PRS = `(
+  select repo, number, due from (
+    select repo, number, ready_at as due from pending p where ready_at <= now()
+      -- A PR backing off after a failure waits whole: an intent recorded since does not cut its backoff short.
+      and not exists (select 1 from pending o where o.repo = p.repo and o.number = p.number and o.tries > 0 and o.ready_at > now())
+      and not exists (select 1 from adoptions a where a.repo = p.repo and a.number = p.number and a.fails > 0 and a.next_at > now())
+      -- A PR a pass deferred waits whole too: an intent recorded since does not cut its backoff short.
+      and not exists (select 1 from adoptions a where a.repo = p.repo and a.number = p.number and a.deferrals > 0 and a.next_at > now())
+    union all
+    select repo, number, next_at from adoptions a where state <> 'closed' and next_at <= now()
+      and not exists (select 1 from pending p where p.repo = a.repo and p.number = a.number and p.ready_at > now())
+  ) u where not exists (select 1 from round_claims c where c.repo = u.repo and c.number = u.number and c.until > now())
+) d`;
+
 /** Ship's own `ship.due` when the work pass has something to do now (an intent, a PR an event made due) in a repo Ship works and is
  *  not paused: the event path never waits on it. */
 async function wake(q: Query, position: string | undefined, cfg: Cfg): Promise<Effect[]> {
   if (!position || cfg.paused) return [];
   if ((await q("select 1 from owed_calls limit 1")).rows.length) return [{ position, kind: "emit", event: DUE, body: {} }];
-  // A PR whose round is backing off (`round_claims`) has nothing for a pass until its claim runs out.
-  const { rows } = await q(
-    `select distinct repo from (select repo, number from pending where ready_at <= now() union select repo, number from adoptions where next_at <= now() and state <> 'closed') d
-     where not exists (select 1 from round_claims c where c.repo = d.repo and c.number = d.number and c.until > now())`,
-  );
+  // The PRs the work pass would pick: a backing-off PR has nothing for a pass until its wait runs out.
+  const { rows } = await q(`select distinct repo from ${DUE_PRS}`);
   return rows.some((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled) ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
 }
 export const DUE = "ship.due";

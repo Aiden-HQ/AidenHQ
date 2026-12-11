@@ -66,7 +66,7 @@ const calls = (out: Out[], tool: string) => out.filter((e) => e.kind === "call" 
 const tasks = (out: Out[]) => out.filter((e) => e.kind === "create_task");
 const without = (out: Out[], ...tools: string[]) => out.filter((e) => !(e.kind === "call" && tools.includes(String(e.tool))));
 // Ship's own merge at one head: the code host's gated write, as a call effect.
-const merge = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: n, head, ask: expect.stringMatching(/^ship:/) }, ref: `merge:${REPO.toLowerCase()}#${n}@${head}` });
+const merge = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: n, head, ask: expect.stringMatching(/^ship:/), stop_label: "ship:stop" }, ref: `merge:${REPO.toLowerCase()}#${n}@${head}` });
 // The re-run asked at a head, moved past its grace so the head's red is judged again.
 const pastGrace = (x: ShipWorld) => x.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes' where kind = 'rerun'");
 
@@ -892,6 +892,22 @@ test("ship:stop pauses it, an assignee changes nothing, and a non-member's /ship
   await h.setting("ship_paused", true);
   await h.facts({ head: "h7" });
   expect(await feed(h, event("check_run.completed", { head: "h7", prs: [9] }))).toEqual([]);
+});
+
+test("a repo with a custom stop label: that label stops Ship, ship:stop does not, the note and the merge name it", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { stop_label: "halt" } } });
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  const handed = await feed(h, event("pull_request.labeled", { number: 9, label: "ship", actor: "maya" }));
+  expect(calls(handed, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("Add the `halt` label to stop it") })]);
+  // The default label is just a label here.
+  await feed(h, event("pull_request.labeled", { number: 9, label: "ship:stop", actor: "maya" }));
+  expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
+  await feed(h, event("pull_request.labeled", { number: 9, label: "halt", actor: "maya" }));
+  expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("stopped");
+  await feed(h, event("pull_request.unlabeled", { number: 9, label: "halt" }));
+  await h.facts({ head: "h5" });
+  expect(calls(await feed(h, event("check_run.completed", { head: "h5", prs: [9] })), "pr_merge")).toEqual([expect.objectContaining({ args: expect.objectContaining({ stop_label: "halt" }) })]);
 });
 
 test("a PR resumed from the stop label stops saying Ship is paused at its next round", async () => {
@@ -1895,7 +1911,7 @@ test("a hold's status note whose post failed is sent again while the PR is still
 });
 
 // The App's approving review (legacy `github.approve`): asked at a head the branch rules need a review on, per the tier's `approve`.
-const approval = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github_approve", tool: "pr_approve", args: { repo: REPO, number: n, head, ask: expect.stringMatching(/^ship:/) }, ref: `approve:${REPO.toLowerCase()}#${n}@${head}` });
+const approval = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github_approve", tool: "pr_approve", args: { repo: REPO, number: n, head, ask: expect.stringMatching(/^ship:/), stop_label: "ship:stop" }, ref: `approve:${REPO.toLowerCase()}#${n}@${head}` });
 
 test("a PR the branch rules need a review on is approved by the App where the tier's approve is on, once per head, and never merged before", async () => {
   h = await fresh();

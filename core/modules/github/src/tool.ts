@@ -22,3 +22,13 @@ export const write = <S extends z.ZodType>(
   plan: (a: z.infer<S>, c: Ctx) => Promise<PlanResult>,
   args?: (a: z.infer<S>, c: Ctx, recheck: boolean) => Promise<Record<string, unknown>>,
 ): Write => ({ description, input, plan: (a, c) => plan(input.parse(a), c), ...(args ? { args: (a, c, recheck) => args(input.parse(a), c, recheck) } : {}) });
+
+/** `work` raced against a deadline; the timer is cleared whichever finishes first, so no timer outlives a settled call. */
+export async function within<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error(`no answer in ${ms / 1000} s`)), ms)))]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

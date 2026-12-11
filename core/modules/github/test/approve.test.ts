@@ -107,6 +107,11 @@ test("an approval waits on code review's pass at that head and the hold label, a
   answers(w, { pr: pull({ labels: ["Ship:Stop"] }) });
   expect(await approve(w, {})).toMatchObject({ kind: "refused", why: expect.stringContaining("ship:stop") });
   expect(sent(w)).toHaveLength(0);
+  // A caller's own stop label holds it instead of the default.
+  expect(await approve(w, { stop_label: "halt" })).not.toMatchObject({ kind: "refused", why: expect.stringContaining("`halt`") });
+  answers(w, { pr: pull({ labels: ["halt"] }) });
+  expect(await approve(w, { stop_label: "halt" })).toMatchObject({ kind: "refused", why: expect.stringContaining("`halt`") });
+  expect(sent(w)).toHaveLength(0);
   // The dismissal alone needs neither: the earlier approval goes, nothing is approved.
   answers(w);
   await seed(w);
