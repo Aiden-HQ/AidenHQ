@@ -354,12 +354,15 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
     let measured: StepOut["measured"];
     let seen: number | undefined;
     let woken = false;
+    // A walk that yielded waits on its own clock (a rate floor, a module holding it back): the other walk reads on meanwhile.
+    const holds: Partial<Record<Walk, number>> = {};
+    const heldWalks = (): Walk[] => (["live", "history"] as const).filter((w) => (holds[w] ?? 0) > deps.now().getTime());
     for (let k = 0; ; k++) {
       if (overrun()) {
         await recordOverrun();
         return { rows };
       }
-      const out = StepOut.parse(await ctx.step(`page:${k}`, () => pageStep(deps, ctx, input.ws, src, key, { liveDone, last, seqFrom, relived }, began, k === 0)));
+      const out = StepOut.parse(await ctx.step(`page:${k}`, () => pageStep(deps, ctx, input.ws, src, key, { liveDone, last, seqFrom, relived, held: heldWalks() }, began, k === 0)));
       rows += out.rows;
       last = out.walk;
       if (out.relived) relived.push(out.relived);
@@ -372,27 +375,42 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
       if (out.walk === "live" && out.wakes !== undefined) seen = out.wakes;
       if (out.measured) measured = out.measured;
       if (out.delayMs !== undefined) {
-        // A pause that fits the budget is slept inside the pass (a journaled timer), so a pending history walk
-        // still moves; a longer one ends the pass and the next starts no earlier.
-        const pause = out.delayMs;
-        if (out.account) {
-          delayMs = pause;
+        // The wait belongs to the walk that asked for it, journaled so a replay holds it the same way.
+        // The account's wait, or one with no walk, ends the pass.
+        if (out.walk && !out.account) {
+          const pause = out.delayMs;
+          const hold = await ctx.step(`hold:${k}`, async () => new Date(deps.now().getTime() + pause).toISOString());
+          holds[out.walk] = Date.parse(hold);
+        } else {
+          delayMs = out.delayMs;
           break;
         }
-        // Decided once and journaled, so a replay after the timer follows the same branch.
-        const plan = await ctx.step(`delay:${k}`, async () => ({ sleep: !direct && deps.now().getTime() + pause - began.getTime() < PASS_MS, until: new Date(Date.now() + pause).toISOString() }));
-        if (!plan.sleep) {
-          delayMs = pause;
-          break;
-        }
-        await ctx.sleepUntil(`delay:${k}`, new Date(plan.until));
       }
       const s = await deps.store.tx((tx) => loadScope(tx, input.ws, key, { lock: false }));
       // The doorbell rang since the last live read: live takes its turn again, between a walk's pages too.
       if (liveDone && seen !== undefined && (s?.wakes ?? 0) > seen) liveDone = false;
-      if (!s || s.liveRun !== ctx.runId || (walkOf(s, { liveDone, last, now: deps.now() }) === undefined && !claimable(s))) break;
+      if (!s || s.liveRun !== ctx.runId) break;
+      if (walkOf(s, { liveDone, last, now: deps.now() }) === undefined && !claimable(s)) {
+        // What is left is a finished walk's own wait: the scope's next pass starts no earlier.
+        const left = Math.max(0, ...heldWalks().map((w) => (holds[w] ?? 0) - deps.now().getTime()));
+        if (left > 0) delayMs = left;
+        break;
+      }
       // Debt is walked by an engine run, which resumes after a crash: a direct pass that comes to owe ends here.
       if (direct && (s.owedFrom !== null || s.resync !== null)) break;
+      // Every walk left is holding: a wait that fits the budget is slept inside the pass (a journaled timer), a longer one
+      // ends the pass and the next starts no earlier than the first walk to be free.
+      if (walkOf(s, { liveDone, last, now: deps.now(), held: heldWalks() }) === undefined && !claimable(s)) {
+        const wakeAt = Math.min(...(["live", "history"] as const).flatMap((w) => (holds[w] === undefined ? [] : [holds[w]])));
+        // Decided once and journaled, so a replay after the timer follows the same branch.
+        const plan = await ctx.step(`delay:${k}`, async () => ({ sleep: !direct && wakeAt - began.getTime() < PASS_MS, pause: Math.max(0, wakeAt - deps.now().getTime()), until: new Date(wakeAt).toISOString() }));
+        if (!plan.sleep) {
+          delayMs = plan.pause;
+          break;
+        }
+        await ctx.sleepUntil(`delay:${k}`, new Date(plan.until));
+        for (const w of ["live", "history"] as const) if ((holds[w] ?? Infinity) <= Date.parse(plan.until)) delete holds[w];
+      }
     }
     if (!stopped) {
       if (overrun()) {
@@ -445,7 +463,7 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
 // A live scope that owes and walks nothing: its next step claims the debt into a recovery walk.
 const claimable = (s: Pick<ScopeState, "state" | "owedFrom" | "resync">) => s.state === "live" && s.owedFrom !== null && s.resync === null;
 
-async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, turn: { liveDone: boolean; last: Walk | undefined; seqFrom: string | undefined; relived: readonly Walk[] }, began: Date, first: boolean): Promise<StepOut> {
+async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, turn: { liveDone: boolean; last: Walk | undefined; seqFrom: string | undefined; relived: readonly Walk[]; held: readonly Walk[] }, began: Date, first: boolean): Promise<StepOut> {
   const stop = { done: false, stop: true, rows: 0 };
   const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false, state: true }));
   if (!s || s.liveRun !== ctx.runId) return stop;
@@ -518,7 +536,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
       const r = await apply({ kind: "claim", run: ctx.runId, id: randomUUID(), to: deps.now() });
       return "kind" in r ? stop : { walk: "history", done: false, stop: false, rows: 0 };
     }
-    const walk = walkOf(s, { liveDone: turn.liveDone, last: turn.last, now: deps.now() });
+    const walk = walkOf(s, { liveDone: turn.liveDone, last: turn.last, now: deps.now(), held: turn.held });
     if (!walk) return stop;
     const readCursor = walk === "live" ? s.live : s.history;
     const fetchedAt = deps.now();
