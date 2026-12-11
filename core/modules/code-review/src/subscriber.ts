@@ -3,8 +3,8 @@
 // `code-review` check (runs.ts). One review per head, moment and combo: the run id makes a replay start nothing twice.
 import { createHash } from "node:crypto";
 import { deliverBatch, isMap, readTool, repoNumberArgs, text, z, type HostApi } from "@aidenhq/core-sdk";
-import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
-import { entryOf, label, sameCombo, tierOf, tierStamp, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
+import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, TOO_MANY_RULE, type FileChange } from "../recipe/tiers.ts";
+import { entryOf, gatesAny, label, sameCombo, tierOf, tierStamp, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { need, retryAfterMs } from "./coverage.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
@@ -48,6 +48,9 @@ const prFromRow = (repo: string, number: number, r: Record<string, unknown>): Pr
 
 /** The PR's changed files, every page the GitHub module's reader gives (at most TOO_MANY_FILES); null when the PR has more. */
 async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
+  // The count comes first: a PR past what GitHub lists is never paged (some thirty sequential reads, past the pass's call), only said too big.
+  const facts = await readTool(ctx, "github", "pr_facts", { repo: p.repo, number: p.number });
+  if (isMap(facts) && typeof facts.changed_files === "number" && facts.changed_files > TOO_MANY_FILES) return null;
   const out: FileChange[] = [];
   for (let offset = 0; offset <= TOO_MANY_FILES; ) {
     const page = await readTool(ctx, "github", "github_pr_files", { repo: p.repo, number: p.number, offset });
@@ -214,12 +217,14 @@ async function reconcile(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargeted: 
   // An older head's review an event's skip could not see (queued by a pass that had not committed yet) is skipped here.
   for (const r of (await tx.query("select id from runs where repo = $1 and number = $2 and head <> $3 and kind <> 'oneoff' and status in ('queued', 'running')", [p.repo, p.number, p.head])).rows) await skipRun(tx, text(r.id), "superseded: a newer head is being reviewed");
   if (!(await classifyHead(ctx, tx, entry, p, retargeted))) return null;
-  const found = tierOf(entry, text((await tx.query("select tier from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.tier));
+  const tiered = (await tx.query("select tier, tier_rule from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
+  const found = tierOf(entry, text(tiered?.tier));
   if (!found) return null;
   const auto = autoReviews(entry, p);
   // A head whose own change is the earlier head's (a rebase, a base merge) carries that head's reviews and spends no push round.
   const prev = (await tx.query("select patch_head, patch_id from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
-  if (auto && prev?.patch_head !== p.head && !(await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' limit 1", [p.repo, p.number, p.head])).rowCount) {
+  // A change too big to list is never read patch by patch for a carry: a bare rebase of it is reviewed again.
+  if (auto && Number(tiered?.tier_rule) !== TOO_MANY_RULE && prev?.patch_head !== p.head && !(await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' limit 1", [p.repo, p.number, p.head])).rowCount) {
     const print = await patchPrint(ctx, p);
     await tx.query("update prs set patch_head = $3, patch_id = $4 where repo = $1 and number = $2", [p.repo, p.number, p.head, print]);
     if (print && prev?.patch_id === print && typeof prev.patch_head === "string") await carry(tx, p, prev.patch_head);
@@ -702,6 +707,18 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
     if (effects.length) await storeTail(tx, position, effects);
     return effects;
   };
+  // A PR whose pass kept failing is not tried again: its head's status says the review could not run, and why, until something changes it.
+  const giveUp = (key: readonly (string | number)[], why: string): Promise<(Effect | CallEffect)[]> => ctx.db.tx(async (tx) => {
+    const [repo, number] = [text(key[0]), Number(key[1])];
+    await tx.query("delete from due where repo = $1 and number = $2", [repo, number]);
+    const head = (await tx.query("select head from prs where repo = $1 and number = $2 and open", [repo, number])).rows[0]?.head;
+    const entry = entryOf(cfg, repo);
+    console.error(`code-review: ${repo}#${number} could not be reviewed after ${DUE_ATTEMPTS} attempts: ${why}`);
+    if (typeof head !== "string" || !(entry && gatesAny(entry))) return [];
+    const description = `the review could not run: ${why}`.replace(/\s+/g, " ").slice(0, 140);
+    await tx.query("insert into status_set (repo, number, head, state) values ($1, $2, $3, 'error') on conflict (repo, number) do update set head = excluded.head, state = excluded.state", [repo, number, head]);
+    return kept(tx, [{ position, kind: "call", connection: "github", tool: "github_commit_status", ref: `status:${repo}#${number}`, args: { repo, sha: head, context: CONTEXT, state: "error", description } }]);
+  });
   // A retry whose earlier attempt kept calls has not handed them to the consumer yet: return them before any PR read, and ask
   // for another pass for the rest.
   if (out.some((x) => x.kind === "call")) return [...out, ...(await wake(ctx, position))];
@@ -745,7 +762,7 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
   // and ask for the pass that does the reads.
   if (wroteStatus) return [...out, ...(await wake(ctx, position))];
   // Each claim locks the due row and its PR row, so an event of the same PR waits for the pass's commit and then marks it due again.
-  await drain(ctx, out, "due", async (tx) => {
+  await drain(ctx, out, "due", giveUp, async (tx) => {
     // The claim takes the due row and its PR's row together, skipping a PR an event batch holds (which locks the PR row, then
     // the due row); a due PR with no row yet (a snapshot's drift) is claimed alone.
     const d = (await tx.query(
@@ -792,7 +809,7 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
       return finish(await statusCall(tx, entry, p, position), p.head);
     } };
   }, roomy);
-  await drain(ctx, out, "inbox", async (tx) => {
+  await drain(ctx, out, "inbox", undefined, async (tx) => {
     const c = (await tx.query("select position, kind, body from inbox where ready_at <= now() order by position::bigint limit 1 for update skip locked")).rows[0];
     if (!c) return undefined;
     const key: [string] = [text(c.position)];
@@ -818,8 +835,11 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
   return out;
 }
 
+/** How many times a PR's work may fail before it is given up with an error status. */
+const DUE_ATTEMPTS = 6;
+
 /** Takes the next ready item of `table` (claimed in its own transaction) while there is room; an item whose work throws is rolled back and waits a minute. */
-async function drain(ctx: HostApi, out: WorkEffect[], table: "due" | "inbox", claim: (tx: Tx) => Promise<{ key: readonly (string | number)[]; run: () => Promise<(Effect | CallEffect)[]> } | undefined>, roomy: () => boolean): Promise<void> {
+async function drain(ctx: HostApi, out: WorkEffect[], table: "due" | "inbox", giveUp: ((key: readonly (string | number)[], why: string) => Promise<(Effect | CallEffect)[]>) | undefined, claim: (tx: Tx) => Promise<{ key: readonly (string | number)[]; run: () => Promise<(Effect | CallEffect)[]> } | undefined>, roomy: () => boolean): Promise<void> {
   while (roomy()) {
     let key: readonly (string | number)[] | undefined;
     try {
@@ -833,10 +853,16 @@ async function drain(ctx: HostApi, out: WorkEffect[], table: "due" | "inbox", cl
       out.push(...got);
     } catch (err) {
       if (!key) throw err;
-      console.warn(`code-review: ${table} ${key.join("#")} failed and waits a minute: ${err instanceof Error ? err.message : String(err)}`);
-      const where = table === "due" ? "repo = $1 and number = $2" : "position = $1";
-      // The claim rolled back, so the row is as it was (or an event marked it since): it waits a minute unless marked sooner.
-      await ctx.db.query(`update ${table} set ready_at = greatest(ready_at, now() + interval '1 minute') where ${where}`, [...key]);
+      const why = err instanceof Error ? err.message : String(err);
+      if (table === "due") {
+        // The claim rolled back, so the row is as it was (or an event marked it since). Each failure doubles its wait; the last one gives the PR up, said on its status.
+        const n = Number((await ctx.db.query("update due set failures = failures + 1, ready_at = greatest(ready_at, now() + make_interval(mins => least(2 ^ failures, 30)::int)) where repo = $1 and number = $2 returning failures", [...key])).rows[0]?.failures ?? 0);
+        console.warn(`code-review: due ${key.join("#")} failed (${n} of ${DUE_ATTEMPTS}): ${why}`);
+        if (n >= DUE_ATTEMPTS && giveUp) out.push(...(await giveUp(key, why)));
+      } else {
+        console.warn(`code-review: ${table} ${key.join("#")} failed and waits a minute: ${why}`);
+        await ctx.db.query("update inbox set ready_at = greatest(ready_at, now() + interval '1 minute') where position = $1", [...key]);
+      }
     }
   }
 }
