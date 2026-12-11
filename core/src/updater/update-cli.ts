@@ -3,7 +3,7 @@
 // follows the unit's log and exits with the update's result. The worker queues behind any running update, does nothing when the
 // host already runs the target, runs `runUpgrade`, and prints the phase timings.
 import { createHash } from "node:crypto";
-import { statfsSync } from "node:fs";
+import { existsSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import { CORE_NAME, type CoreManifest, type UpdaterState, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
 import { DEV_IMAGES, buildDev, devOnto, forward, skippedStop } from "./dev-build.ts";
@@ -88,10 +88,11 @@ export function workerDeps(w: ReturnType<typeof wire>): WorkerDeps {
         selfDigest: () => w.host.selfDigest(),
         arch: archKey(),
         // The room where Docker keeps images and build cache, which may be another filesystem than the install's data.
+        // The containerd image store keeps images and snapshots in its own root: the fuller of the two decides.
         disk: async () => {
           const root = (await exec(["docker", "info", "--format", "{{.DockerRootDir}}"])).out.trim() || "/var/lib/docker";
-          const f = statfsSync(root);
-          return { free: f.bavail * f.bsize, total: f.blocks * f.bsize };
+          const all = [root, "/var/lib/containerd", w.paths.data].filter((p) => existsSync(p)).map((p) => statfsSync(p)).map((f) => ({ free: f.bavail * f.bsize, total: f.blocks * f.bsize }));
+          return all.sort((a, b) => a.free - b.free)[0] ?? { free: 0, total: 0 };
         },
         say: (l) => console.log(l),
         images: DEV_IMAGES,
@@ -173,14 +174,16 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
       const what = decide(s, req);
       if (what && "noop" in what) return what.noop;
       const running = s ? runningOf(s) : null;
-      const picked = what ? what.rerun : req.build ? built?.manifest : (await d.verified(req.release)).manifest;
+      const published = what || req.build ? null : await d.verified(req.release);
+      const picked = what ? what.rerun : req.build ? built?.manifest : published?.manifest;
       if (!picked || !running) throw new Refused("what runs here changed while this update was built: run the command again");
       // A dev manifest takes what runs now (another update may have run while this one waited or built): its base and updater.
       const manifest = isDev(picked.release) ? devOnto(picked, running, await d.host.selfDigest(), archKey()) : picked;
       target = manifest.release;
       if (!what && (isDev(running.release) || isDev(target))) await d.forward(running, manifest);
       if (!what && isDev(target)) await noSkippedStop(d, running);
-      const next = { manifest, sha256: createHash("sha256").update(JSON.stringify(manifest)).digest("hex") };
+      // A published release keeps the digest of the bytes it was verified from; a local manifest is hashed as built.
+      const next = { manifest, sha256: published?.sha256 ?? createHash("sha256").update(JSON.stringify(manifest)).digest("hex") };
       // `--force` on a release re-runs the running one (after `restore-dump` stopped it, it has no newer version to update to).
       return runUpgrade(d.host, d.store, next.manifest, { origin: "cli", manifestSha256: next.sha256, force: what !== null || (!req.build && req.force) });
     });
