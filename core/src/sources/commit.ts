@@ -70,6 +70,7 @@ const ScopeRow = z.object({
   last_error: z.string().nullable(),
   auth: z.object({ cause: z.enum(["expired", "forbidden", "sso", "restricted", "app_not_installed"]), message: z.string(), url: z.string().optional(), fails: z.number(), walk: z.enum(["live", "history"]) }).nullable().default(null),
   retired_at: z.date().nullable(),
+  wakes: z.coerce.number(),
 });
 const SCOPE_COLS = Object.keys(ScopeRow.shape).join(", ");
 const ModuleState = z.object({ module_state: z.record(z.string(), z.unknown()) });
@@ -88,7 +89,7 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: b
   const s: ScopeState = {
     state: r.state, retire: r.retire, liveSince: r.live_since, live: r.live, history: r.history, highCommitted: r.high_committed, coveredTo: r.covered_to,
     owedFrom: r.owed_from, historyDays: r.history_days, baselineFrom: r.baseline_from, baselineCursor: r.baseline_cursor, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
-    fails: r.fails, lastError: r.last_error, auth: r.auth, retiredAt: r.retired_at,
+    fails: r.fails, lastError: r.last_error, auth: r.auth, retiredAt: r.retired_at, wakes: r.wakes,
   };
   return o.state ? { ...s, moduleState: ModuleState.parse(rows[0]).module_state } : s;
 }

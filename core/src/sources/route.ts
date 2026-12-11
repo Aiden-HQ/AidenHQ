@@ -139,6 +139,9 @@ export async function summonReplyTo(tx: Tx, ws: WorkspaceId, task: TaskId, agent
 
 // The settle run of a pending claim (phase 8's importer spawns it for imported claims too).
 export const spawnSettle = (engine: Engine, tx: Tx, ws: WorkspaceId, claim: string) => engine.spawn(tx, { kind: "summon", key: `summon:${claim}`, input: { ws, claim }, contract: 1 });
+// The 👀 of a summoning message that opened no claim of its own (its teammates already hold the conversation), on the same handler.
+const spawnAck = (engine: Engine, tx: Tx, ws: WorkspaceId, ack: z.infer<typeof AckInput>) =>
+  engine.spawn(tx, { kind: "summon", key: `summon-ack:${ack.connection}:${ack.account}:${ack.message}`, input: { ws, ack }, contract: 1 });
 
 async function eventDisposition(tx: Tx, ws: WorkspaceId, e: Logged, outcome: string, why: string, detail: Record<string, unknown> = {}) {
   await tx.query("insert into core.dispositions (workspace_id, subject_kind, subject, position, source_id, outcome, why, detail) values ($1, 'event', $2, $3, $4, $5, $6, $7)", [
@@ -304,19 +307,30 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     await eventDisposition(tx, ws, e, "held", `held: ${t}`, { task: t });
     tasks.push(t);
   }
+  // A message naming a teammate who already holds the conversation (a re-sent summons) takes its own 👀 when no claim it opens
+  // reacts for it: the reaction is keyed by the message, so one never doubles another.
+  const ack = async (opened: number) => {
+    if (r.ack && opened === 0 && f.id !== undefined) await spawnAck(d.engine, tx, ws, { connection, conversation: own, message: f.id, account, at: d.now().toISOString() });
+  };
   if (r.route === "pending") {
     for (const id of r.attach) await tx.query("update core.summon_claims set events = array_append(events, $3::bigint) where workspace_id = $1 and id = $2", [ws, id, e.position.toString()]);
+    let opened = 0;
     for (const t of r.open) {
       const { rows } = await tx.query(
         `insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, account, state, events, opened_at) values ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)
          on conflict (workspace_id, connection, conversation, agent_id) where state in ('pending', 'filed') do nothing returning id`,
         [ws, connection, own, f.id, t.id, account, [e.position.toString()], d.now()],
       );
-      if (rows[0]) await spawnSettle(d.engine, tx, ws, z.uuid().parse(rows[0].id));
+      if (rows[0]) {
+        await spawnSettle(d.engine, tx, ws, z.uuid().parse(rows[0].id));
+        opened++;
+      }
     }
+    await ack(opened);
     await setRoute(tx, ws, e.position, "pending");
     return;
   }
+  await ack(0);
   if (tasks[0]) await setRoute(tx, ws, e.position, "held", tasks[0]);
 }
 
@@ -436,7 +450,9 @@ const ClaimRow = z.object({
   opened_at: z.date(),
 });
 type Claim = z.infer<typeof ClaimRow>;
-const SettleInput = z.object({ ws: WorkspaceId, claim: z.uuid() });
+// A pending claim to settle, or (`ack`) a summoning message whose teammates already hold the conversation: it only takes its 👀.
+const AckInput = z.object({ connection: z.string(), conversation: z.string(), message: z.string(), account: z.string(), at: z.iso.datetime({ offset: true }) });
+const SettleInput = z.union([z.object({ ws: WorkspaceId, claim: z.uuid() }), z.object({ ws: WorkspaceId, ack: AckInput })]);
 const Check = z.object({ answer: z.enum(["ok", "excluded"]) }).or(z.object({ timeout: z.literal(true) })).or(z.object({ retryAt: z.string() }));
 
 async function loadClaim(tx: Tx, ws: WorkspaceId, id: string, lock: boolean): Promise<Claim | undefined> {
@@ -451,7 +467,14 @@ export function settleSummon(d: SettleDeps) {
     contract: 1,
     input: SettleInput,
     async run(input, ctx) {
-      const { ws, claim: id } = input;
+      const { ws } = input;
+      if ("ack" in input) {
+        const sum = d.summonOf(input.ack.connection);
+        if (!sum) return { acked: "no summon" };
+        const out = await acknowledge(d, ctx, ws, sum, { ...input.ack, opened_at: new Date(input.ack.at) });
+        return { acked: out.kind === "reacted" ? (out.ok ? "delivered" : (out.result ?? "unknown")) : out.kind };
+      }
+      const id = input.claim;
       const loaded = await d.store.tx((tx) => loadClaim(tx, ws, id, false));
       if (!loaded || loaded.state !== "pending") return { settled: loaded?.state ?? "missing" };
       // A claim the cutover imported waits for its source from the later of its opening and the core's reopening, so the
@@ -462,45 +485,57 @@ export function settleSummon(d: SettleDeps) {
       const c = { ...loaded, opened_at: new Date(Math.max(loaded.opened_at.getTime(), floor)) };
       const sum = d.summonOf(c.connection);
       if (!sum) return settle(d, ctx, ws, id, { release: "no summon is declared for this connection" });
+      const out = await acknowledge(d, ctx, ws, sum, c);
       // A source with no reaction to give (mail) has nothing to ask or to send: the claim is filed at once, under the same
       // identity and attestation the router already applied, once per claim (a replayed event never reaches the router twice).
-      // The conversation key ends in the entry point the message came through, when it has one.
-      const react = sum.src.summon ? reactFor(sum.src.summon, c.conversation.split("|")[4]) : sum.react;
-      if (react === undefined) return settle(d, ctx, ws, id, { file: true, reacted: false });
-      // A source that stores no excluded chat (`check: false`) has nothing to ask: its reaction goes out at once.
-      const checks = sum.src.summon?.check !== false;
-      let answer: "ok" | "excluded" | "timeout" | undefined = checks ? undefined : "ok";
-      for (let k = 0; !answer; k++) {
-        const out = Check.parse(await ctx.step(`check:${k}`, () => check(d, ctx, sum.src, c, k)));
-        if ("answer" in out) answer = out.answer;
-        else if ("timeout" in out) answer = "timeout";
-        else await ctx.sleepUntil(`check:${k}`, new Date(out.retryAt));
-      }
-      if (answer === "excluded") return settle(d, ctx, ws, id, { release: "excluded" });
-      if (answer === "timeout") return settle(d, ctx, ws, id, { release: "no answer" });
-      // Claims of one message share the reaction's key: while another settle run is sending it, wait for its result.
-      let reacted: { ok: boolean; result: string | null; inFlight?: boolean; failed?: boolean } = { ok: false, result: null, inFlight: true };
-      for (let k = 0; reacted.inFlight; k++) {
-        reacted = await ctx.step(`react:${k}`, async () => {
-          const target = reactTarget(c.connection, react);
-          const r = await d.systemWrite(ws, { connection: target.connection, tool: target.tool, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.account}:${c.message}` });
-          if (r.kind === "refused" && r.code === "in_flight" && c.opened_at.getTime() + REACT_WAIT_MS > d.now().getTime()) return { ok: false, result: null, inFlight: true };
-          return { ok: r.kind === "ok", result: r.kind === "ok" ? null : r.kind === "refused" ? `${r.code}: ${r.why}` : r.kind === "failed" ? r.error : "unknown", ...(r.kind === "failed" ? { failed: true } : {}) };
-        });
-        if (reacted.inFlight) await ctx.sleepUntil(`react:${k}`, new Date(Date.now() + 1000));
-      }
+      if (out.kind === "none") return settle(d, ctx, ws, id, { file: true, reacted: false });
+      if (out.kind === "excluded") return settle(d, ctx, ws, id, { release: "excluded" });
+      if (out.kind === "timeout") return settle(d, ctx, ws, id, { release: "no answer" });
       // The vendor definitively refusing the acknowledgement (a sign-in without the scope to react) is no reason to drop a
       // summons it let the kernel read: it is filed, unreacted. A reaction that was never sent or whose outcome is unknown
       // (not connected, a plan that failed, no answer) still sends the lines back to triage.
       // A source that does not check settled the chat's eligibility at ingest, so only the acknowledgement is missing: it is filed.
-      if (!reacted.ok && !reacted.failed && checks) return settle(d, ctx, ws, id, { release: `the reaction was not delivered (${reacted.result ?? "unknown"})` });
-      return settle(d, ctx, ws, id, { file: true, reacted: reacted.ok });
+      if (!out.ok && !out.failed && out.checks) return settle(d, ctx, ws, id, { release: `the reaction was not delivered (${out.result ?? "unknown"})` });
+      return settle(d, ctx, ws, id, { file: true, reacted: out.ok });
     },
   });
 }
 
+type Acked = Pick<Claim, "connection" | "conversation" | "message" | "account" | "opened_at">;
+type AckOut = { kind: "none" } | { kind: "excluded" } | { kind: "timeout" } | { kind: "reacted"; ok: boolean; result: string | null; failed?: boolean; checks: boolean };
+
+// A summoning message's acknowledgement: the source says whether the chat is excluded (when it `check`s), then the kernel reacts 👀
+// as a system write keyed by the message, so every claim and ack of one message shares one reaction.
+async function acknowledge(d: SettleDeps, ctx: StepCtx, ws: WorkspaceId, sum: NonNullable<ReturnType<SettleDeps["summonOf"]>>, c: Acked): Promise<AckOut> {
+  // The conversation key ends in the entry point the message came through, when it has one.
+  const react = sum.src.summon ? reactFor(sum.src.summon, c.conversation.split("|")[4]) : sum.react;
+  if (react === undefined) return { kind: "none" };
+  // A source that stores no excluded chat (`check: false`) has nothing to ask: its reaction goes out at once.
+  const checks = sum.src.summon?.check !== false;
+  let answer: "ok" | "excluded" | "timeout" | undefined = checks ? undefined : "ok";
+  for (let k = 0; !answer; k++) {
+    const out = Check.parse(await ctx.step(`check:${k}`, () => check(d, ctx, sum.src, c, k)));
+    if ("answer" in out) answer = out.answer;
+    else if ("timeout" in out) answer = "timeout";
+    else await ctx.sleepUntil(`check:${k}`, new Date(out.retryAt));
+  }
+  if (answer !== "ok") return { kind: answer };
+  // Claims of one message share the reaction's key: while another run is sending it, wait for its result.
+  let reacted: { ok: boolean; result: string | null; inFlight?: boolean; failed?: boolean } = { ok: false, result: null, inFlight: true };
+  for (let k = 0; reacted.inFlight; k++) {
+    reacted = await ctx.step(`react:${k}`, async () => {
+      const target = reactTarget(c.connection, react);
+      const r = await d.systemWrite(ws, { connection: target.connection, tool: target.tool, args: { account: c.account, conversation: c.conversation, message: c.message, emoji: "eyes" }, run: "summon", name: `summon-react:${c.connection}:${c.account}:${c.message}` });
+      if (r.kind === "refused" && r.code === "in_flight" && c.opened_at.getTime() + REACT_WAIT_MS > d.now().getTime()) return { ok: false, result: null, inFlight: true };
+      return { ok: r.kind === "ok", result: r.kind === "ok" ? null : r.kind === "refused" ? `${r.code}: ${r.why}` : r.kind === "failed" ? r.error : "unknown", ...(r.kind === "failed" ? { failed: true } : {}) };
+    });
+    if (reacted.inFlight) await ctx.sleepUntil(`react:${k}`, new Date(Date.now() + 1000));
+  }
+  return { kind: "reacted", ok: reacted.ok, result: reacted.result, ...(reacted.failed ? { failed: true } : {}), checks };
+}
+
 // One `summon_check` call; an unreachable source is retried with backoff until the wait runs out, and is never a yes.
-async function check(d: SettleDeps, ctx: StepCtx, src: LoadedSource, c: Claim, k: number) {
+async function check(d: SettleDeps, ctx: StepCtx, src: LoadedSource, c: Acked, k: number) {
   const left = c.opened_at.getTime() + REACT_WAIT_MS - d.now().getTime();
   if (left <= 0) return { timeout: true as const };
   try {

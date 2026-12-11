@@ -61,7 +61,7 @@ agents:
   meetings:
     name: Nora
     title: Meeting notes and your action items from them.
-    description: "Meeting notes from Google Meet transcripts and Gemini notes documents: matches them to the calendar, publishes the notes; code files the owner's own action items and other people's commitments as tasks."
+    description: "Meeting notes from Google Meet transcripts and Gemini notes documents: matches them to the calendar, publishes the notes; code files the owner's own action items, actions the owner gave a teammate, and other people's commitments owed to the owner or made in meetings the owner ran as tasks."
     reports_to: chief-of-staff
     web_search: disabled # reads untrusted transcripts, like Intake: no web out
     teammate:

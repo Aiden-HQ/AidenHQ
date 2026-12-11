@@ -10,6 +10,7 @@ export type CalendarEvent = {
   timezone?: string;
   all_day?: boolean;
   status?: string;
+  organizer?: { email?: string; self?: boolean };
   attendees: { name?: string; email?: string; self?: boolean; response_status?: string }[];
   location?: string;
   meet_link?: string;

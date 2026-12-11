@@ -135,6 +135,8 @@ export type ScopeState = {
   lastError: string | null;
   auth: AuthState | null;
   retiredAt: Date | null;
+  // The doorbell's count (`sources.wake`), read only: the wake itself writes it, never a transition.
+  wakes?: number;
 };
 
 type SourceShape = { cursor: "time" | "token"; overlapMs: number };
@@ -217,7 +219,8 @@ export type ScopeEvent =
   // scope's activation, coverage and debt for its return.
   | { kind: "retired"; purge: boolean; why?: string; bulk?: boolean; gap?: Date | null }
   // S9: the pass ended; `unfinished` when a walk stopped before `done`.
-  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number }
+  // `wakes`: the doorbell count the pass saw before its last live read.
+  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number; wakes?: number }
   // S10: the run died without ending the pass.
   | { kind: "lost"; run: string }
   // A run that found its account paused before reading anything gives the scope back: no pass happened, so none is recorded,
@@ -431,7 +434,9 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // and debt that came meanwhile waits for it (the walk's end claims it).
       const owed = s.owedFrom !== null && s.resync === null && s.state !== "needs_authorization" ? now : null;
       const walk = s.resync?.retryAt !== undefined ? new Date(s.resync.retryAt) : null;
-      const next = minDate(cadence, owed, walk);
+      // The doorbell rang after the pass last read the live feed: what it announced is read by the next pass, now.
+      const woken = e.wakes !== undefined && (s.wakes ?? 0) > e.wakes ? now : null;
+      const next = minDate(cadence, owed, walk, woken);
       // A vendor that asked for a pause on a good page, or a rate limit this scope met, is not called again before it.
       const held = s.nextAt && s.nextAt > now ? s.nextAt.getTime() : 0;
       const nextAt = next ? new Date(Math.max(next.getTime(), held, e.delayMs ? now.getTime() + e.delayMs : 0)) : next;
@@ -483,8 +488,9 @@ export type Route =
   // `declined`: summons are off and this message would have opened a claim.
   | { route: "deliver"; strip: boolean; close: string[]; declined?: true }
   | { route: "echo"; strip: boolean }
-  | { route: "pending"; strip: boolean; attach: string[]; open: Teammate[]; filed: string[]; close: string[]; declined?: true }
-  | { route: "held"; strip: boolean; filed: string[]; close: string[]; declined?: true };
+  // `ack`: the message names a teammate who already holds the conversation; its line goes to that claim, and it still takes its own 👀.
+  | { route: "pending"; strip: boolean; attach: string[]; open: Teammate[]; filed: string[]; close: string[]; declined?: true; ack?: true }
+  | { route: "held"; strip: boolean; filed: string[]; close: string[]; declined?: true; ack?: true };
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -524,7 +530,8 @@ export function route(i: RouteInput): Route {
   const pending = open.filter((c) => c.state === "pending").map((c) => c.id);
   const filed = open.filter((c) => c.state === "filed").map((c) => c.id);
   const declined = wanted.length && !i.on ? { declined: true as const } : {};
-  if (opens.length || pending.length) return { route: "pending", strip, attach: pending, open: opens, filed, close, ...declined };
-  if (filed.length) return { route: "held", strip, filed, close, ...declined };
+  const ack = i.on && i.roster.some((t) => keys.includes(t.key) && busy.has(t.id)) ? { ack: true as const } : {};
+  if (opens.length || pending.length) return { route: "pending", strip, attach: pending, open: opens, filed, close, ...declined, ...ack };
+  if (filed.length) return { route: "held", strip, filed, close, ...declined, ...ack };
   return { route: "deliver", strip, close, ...declined };
 }
