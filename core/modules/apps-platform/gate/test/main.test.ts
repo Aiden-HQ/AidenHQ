@@ -13,7 +13,7 @@ test("the gate exits 0 on SIGTERM once it listens", async () => {
   dir = mkdtempSync(join(tmpdir(), "gate-main-"));
   writeFileSync(join(dir, "secret"), "gate-secret\n");
   writeFileSync(join(dir, "key"), generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString());
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts")], {
+  const child = Bun.spawn([process.execPath, "--preload", join(import.meta.dir, "fixtures/any-port.ts"), join(import.meta.dir, "../src/main.ts")], {
     env: { ...process.env, GATE_KERNEL_URL: "http://127.0.0.1:9", GATE_SECRET_FILE: join(dir, "secret"), GATE_KEY_FILE: join(dir, "key") },
     stdout: "pipe",
     stderr: "inherit",
