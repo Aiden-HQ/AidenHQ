@@ -540,9 +540,9 @@ async function resolve(input: unknown, ctx: HostApi): Promise<Dict> {
       const note = inline(a.note ?? "");
       if (!note) refuse("say who it was with and what it was about in note: the owner's own words name the meeting");
       // Without a date in the document's title the start is only a guess from its edit time, so the meeting files no tasks.
-      const start = s.hints.start_hint ?? new Date(Date.parse(s.modified_at) - 30 * MINUTE).toISOString();
+      const start = s.hints.start_hint ?? (s.hints.date_hint ? `${s.hints.date_hint}T00:00:00Z` : new Date(Date.parse(s.modified_at) - 30 * MINUTE).toISOString());
       const id = `${UNSCHEDULED}${s.id}`;
-      await upsertMeeting(q, { id, title: "", start, end: start, attendees: [], attachments: [] }, cfg.self.emails, { id, title: note.slice(0, 120), start, end: new Date(Date.parse(start) + 30 * MINUTE).toISOString(), timezone: cfg.timezone, dated: s.hints.start_hint !== undefined });
+      await upsertMeeting(q, { id, title: "", start, end: start, attendees: [], attachments: [] }, cfg.self.emails, { id, title: note.slice(0, 120), start, end: new Date(Date.parse(start) + 30 * MINUTE).toISOString(), timezone: cfg.timezone, dated: s.hints.start_hint !== undefined || s.hints.date_hint !== undefined });
       await link(q, s.id, id);
       await q("update sources set user_note = $2 where id = $1", [s.id, note]);
       await saveDecision(q, { source_id: s.id, status: "matched", score: null, event_id: id, candidates: d?.candidates ?? [], explanation: "Not on the calendar, as the owner said.", decided_by: "owner" });

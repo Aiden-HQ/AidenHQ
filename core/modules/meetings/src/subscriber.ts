@@ -46,10 +46,15 @@ function ownerMatches(actionOwner: string | null, ownerName: string | undefined)
 }
 
 type Attendee = { name?: string; email?: string };
-/** The one attendee a commitment's owner text names (every word of it in the attendee's name); none or several: undefined, the commitment's person is not verified. */
-function counterpartyOf(who: string, attendees: Attendee[]): { name: string; address?: string } | undefined {
+/** The attendees a commitment's owner text names (every word of it in the attendee's name). */
+function attendeesNamed(who: string, attendees: Attendee[]): Attendee[] {
   const want = who.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1);
-  const hit = want.length ? attendees.filter((p) => p.name && want.every((w) => (p.name ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).includes(w))) : [];
+  return want.length ? attendees.filter((p) => p.name && want.every((w) => (p.name ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).includes(w))) : [];
+}
+
+/** The one attendee a commitment's owner text names; none or several: undefined, the commitment's person is not verified. */
+function counterpartyOf(who: string, attendees: Attendee[]): { name: string; address?: string } | undefined {
+  const hit = attendeesNamed(who, attendees);
   const [one] = hit;
   return hit.length === 1 && one?.name ? { name: one.name, ...(one.email ? { address: one.email.toLowerCase() } : {}) } : undefined;
 }
@@ -107,8 +112,8 @@ export function taskFor(a: Action, m: { id: string; title: string; start_at: str
   // Publications made before `mine` existed file only the owner's own actions: others' commitments start from the switch.
   if (!mine && (legacy || !a.owner)) return undefined;
   const teammate = mine ? undefined : teammateOf(a.owner, roster);
-  // An explicit `asked_by_owner: false` stands, and a name that is also an attendee's is no verified teammate.
-  const given = teammate !== undefined && a.asked_by_owner !== false && (m.organized_by_owner === true || a.asked_by_owner === true) && !counterpartyOf(a.owner ?? "", m.attendees);
+  // An explicit `asked_by_owner: false` stands, and a name that is also one or several attendees' is no verified teammate.
+  const given = teammate !== undefined && a.asked_by_owner !== false && (m.organized_by_owner === true || a.asked_by_owner === true) && attendeesNamed(a.owner ?? "", m.attendees).length === 0;
   const who = mine || given ? undefined : counterpartyOf(a.owner ?? "", m.attendees);
   // Another person's commitment needs a verified person, and a reason for the owner to follow it: they ran the meeting or are owed it.
   if (!mine && !given && (!who || (a.mine === undefined && ownerMatches(a.owner, owner.name)) || !(m.organized_by_owner === true || a.owed_to_owner === true))) return undefined;

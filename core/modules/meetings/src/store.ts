@@ -203,7 +203,7 @@ export async function orphan(q: Query, meetingId: string): Promise<void> {
 }
 
 /** Whether the owner organised the event: the calendar says so, or the organizer is one of the owner's own addresses; unknown when it names no organizer. */
-export function organizedByOwner(e: CalendarEvent, selfEmails: string[]): boolean | null {
+function organizedByOwner(e: CalendarEvent, selfEmails: string[]): boolean | null {
   if (!e.organizer) return null;
   return e.organizer.self === true || (e.organizer.email !== undefined && selfEmails.includes(e.organizer.email.toLowerCase()));
 }
