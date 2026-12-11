@@ -548,17 +548,19 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       if (r.kind === "refused") return refuse(r.code, r.why);
       if (r.kind === "failed") return refuse("tool_failed", r.error.slice(0, 300));
       if (r.kind === "unknown") return refuse("delivery_unknown", "the instance repository may or may not hold the proposal: look at its main before proposing again");
+      const tip = await p.instanceBase?.().catch(() => null);
       const landed = Landed.safeParse(r.result);
-      if (!landed.success) return refuse("tool_failed", "the proposal landed but the write named no commit");
+      // A delivery the owner or a proof settled names no commit: the instance's main holding exactly this proposal is where it landed.
+      const commit = landed.success ? landed.data.commit : tip && (await landedAlready(a)) ? tip : undefined;
+      if (!commit) return refuse("tool_failed", "the proposal landed but the write named no commit, and the instance's main does not hold it");
       // The module runs once pinned at the commit that landed (the owner's own save of the module's source), and only while the
       // instance's main still holds this module as proposed (another module's commit after it changes nothing here): a retry of an older proposal must not put the module back.
-      const tip = await p.instanceBase?.().catch(() => null);
       const notActivated = !p.pin
         ? "this install pins no local modules"
-        : tip !== landed.data.commit && !(await landedAlready(a))
+        : tip !== commit && !(await landedAlready(a))
           ? "the instance repository's main no longer holds this proposal's module (it moved on, or could not be read): propose again on its new base"
-          : await p.pin(a.name, landed.data.commit).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed"));
-      return { commit: landed.data.commit, ...(notActivated ? { notActivated } : {}), ...(app ? { app } : {}) };
+          : await p.pin(a.name, commit).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed"));
+      return { commit, ...(notActivated ? { notActivated } : {}), ...(app ? { app } : {}) };
     },
     stillOwner: async (ws, user) => (await store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ws, user])).rowCount === 1,
   });
