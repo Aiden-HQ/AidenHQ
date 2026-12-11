@@ -42,6 +42,8 @@ describe("manifest", () => {
     expect(errorsOf(signin({}))).toEqual([]);
     for (const callback_path of ["/auth/oidc/callback", "/api/session", "/c/demo/auth/start", "/oauth2/token", "/mcp"]) expect(errorsOf(signin({ callback_path })).length).toBeGreaterThan(0);
     expect(errorsOf(signin({ id: "api" })).length).toBeGreaterThan(0);
+    for (const callback_path of ["/live", "/ready"]) expect(errorsOf(signin({ callback_path })).join()).toContain("health probe");
+    expect(errorsOf(signin({ id: "ready" }))).toEqual([]);
   });
 
   test("a source's webhook path stays out of the kernel's own route namespaces", () => {

@@ -483,6 +483,8 @@ const Signin = z.strictObject({
 }).superRefine((s, ctx) => {
   const first = (s.callback_path ?? `/${s.id}/callback`).split("/")[1] ?? "";
   if (RESERVED_SEGMENTS.has(first)) ctx.addIssue({ code: "custom", path: [s.callback_path ? "callback_path" : "id"], message: `a callback under /${first}/ would shadow the kernel's own routes: pick another path` });
+  // The health probes are whole paths (`/live`, `/ready`): `/ready/callback` is free, `/ready` itself is the kernel's GET route.
+  if (s.callback_path === "/live" || s.callback_path === "/ready") ctx.addIssue({ code: "custom", path: ["callback_path"], message: `${s.callback_path} is the kernel's own health probe: pick another path` });
 });
 
 const SetupFlow = z.strictObject({
