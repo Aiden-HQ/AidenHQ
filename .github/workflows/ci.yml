@@ -629,9 +629,10 @@ jobs:
             (.["core-pg"].outputs // {} | to_entries) as $o
             | ($o | map(select(.key | startswith("ran_")).value | split(" ")) | add // [] | map(select(. != ""))) as $ran
             | ($o | map(select(.key == "all").value | split(" ")) | add // [] | map(select(. != "") | ltrimstr("./"))) as $plan
-            | (($o | map(select(.key | startswith("plan_")).value) | unique | length) > 1) as $split
+            | ($o | map(select(.key | startswith("plan_")).value | select(. != "")) | unique) as $hashes
+            | (($hashes | length) > 1) as $split
             | (if $split then ["the legs dealt from different file lists"] else [] end)
-              + (if ($ran | length) > 0 and ($plan | length) == 0 then ["no leg reported the planned file list"] else [] end)
+              + (if ($hashes | length) > 0 and ($plan | length) == 0 then ["no leg reported the planned file list"] else [] end)
               + ($plan - $ran | map("no leg ran " + .)) | .[]')
           if [ -n "$gaps" ]; then echo "$gaps"; exit 1; fi
           echo "$RESULTS" | jq -e '(.images.result == "success") and (.policy.result == "success") and (.["helm-core"].result == "success") and ([.suites, .["core-pg"], .tiers, .["core-tier"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null

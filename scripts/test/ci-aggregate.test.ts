@@ -47,4 +47,5 @@ test("ci-required fails a test file that no core-pg leg ran", () => {
   assert.match(missing.out, /no leg ran test\/c\.test\.ts/);
   assert.equal(gate({ ...legs, plan_2: "y" }).status, 1, "legs dealt from different lists");
   assert.equal(gate({ ran_1: "test/a.test.ts", plan_1: "x" }).status, 1, "no planned list reported");
+  assert.equal(gate({ plan_2: "x" }).status, 1, "a leg dealt a list but nothing ran and no list arrived");
 });
