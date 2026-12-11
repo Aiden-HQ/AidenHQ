@@ -815,7 +815,11 @@ test("a published input schema lists every union variant's properties", async ()
 });
 
 test("a safeguard is a module that provides a write check, not any provided role", () => {
-  const safeguard = (name: string) => manifestFacts(parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, `../../modules/${name}/manifest.yaml`), "utf8")), "official")).safeguard;
+  const safeguard = (name: string) => {
+    const p = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, `../../modules/${name}/manifest.yaml`), "utf8")), "official");
+    if (!p.ok) throw new Error(p.errors.join("; "));
+    return manifestFacts(p.manifest).safeguard;
+  };
   expect(["code-review", "github", "ship"].map(safeguard)).toEqual([true, true, true]);
   expect(["ci", "fleet-steward"].map(safeguard)).toEqual([false, false]);
 });
