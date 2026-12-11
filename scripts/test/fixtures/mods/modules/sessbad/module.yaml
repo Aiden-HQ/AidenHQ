@@ -1,6 +1,0 @@
-name: sessbad
-description: a crew agent holding the session role
-roles:
-  requests: [ kernel.session ]
-agents:
-  s: { name: S, title: T, description: A fixture agent., roles: [ kernel.session ] }

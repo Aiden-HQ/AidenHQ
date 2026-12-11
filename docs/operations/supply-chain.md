@@ -31,3 +31,10 @@ The AI reviewer reads that file from the base branch, and a change to the file i
 it bundled with other files), so no PR can record or edit its own approval. The reviewer
 treats a record that names the diff's package and its new source as satisfying its new-source rule; without one, a new
 source is still rejected. The record approves that one package and source, nothing else.
+
+**Weekly report.** `node scripts/lint/deps-advisory.ts` (advisory, never fails) lists known vulnerabilities (OSV) in every
+Bun lockfile and each pin whose newest release at least 7 days old differs, for Dockerfiles, shell scripts, PyPI `==` pins and
+Go modules: the list a weekly Security Watch task works from. `bun run lint` fails when two files name different Bun versions
+(`ops/lib/bun.sh` is the one source; the app CI template carries a synced copy), when a Bun lockfile has no Dependabot entry, or when
+`setup-node`, `create-github-app-token` or `node-version` differ between workflows. A security exception that no other file
+uses, or an expired owner approval, fails `scripts/test/supply-chain.test.ts`: delete it.

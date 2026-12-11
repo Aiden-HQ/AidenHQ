@@ -12,5 +12,5 @@ Every agent here uses these words with one meaning:
 - **Card**: an approval record on the board for a write, decided once.
 - **Autonomy**: the setting that decides who decides a write: it runs at once, the AI reviewer decides it, or the owner does.
 - **Rule**: a bullet in `docs/conventions-*.md` with a stable id such as `[R:code.no-any]`. Other files cite the id and never
-  copy the text; `bun run lint` fails on an unknown id or a restated rule.
+  copy the text; `bun run lint` fails on an unknown id.
 - **ADR**: a numbered decision record in `docs/adr/`, written once as the decision was made; the live docs say how things work now.

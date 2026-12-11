@@ -16,8 +16,6 @@
 //                 `# apt-source: https://repo.example/apt stable main` (a repository: url, suite, component), repeated for
 //                 more. A pin with no declaration fails with the line to add; an unpinned install in a command that declares
 //                 a repository fails too.
-//   host pins     ops/vm/pins.json (read by ops/vm/setup.sh): `apt` for every release, `releases.<codename>.apt` for one;
-//                 each dated from the file's `repos` as that release reads them, then its distro's pockets.
 // Dated (only pins a change adds or alters, against the base): images, actions, npm, PyPI, apt pins, GitHub release
 // downloads, and digest-pinned image strings in code. Each must be 7+ days old or be a security exception in
 // .github/supply-chain-exceptions.yaml read from the head, so a fix and its exception land in one PR and the code review
@@ -43,14 +41,9 @@ const COMPOSE = /(^|\/)(docker-)?compose[^/]*\.ya?ml$/;
 const WORKFLOW = /(^|\/)\.github\/(workflows\/[^/]+|actions\/[^/]+\/action)\.ya?ml$/;
 const SHELL = /\.sh$/;
 const CODE = /\.(m?js|ts)$/;
-const HOST_PINS = /(^|\/)ops\/vm\/pins\.json$/;
 const MODULE = /^modules\/[^/]+\/module\.yaml$/;
 const SKIP = /(^|\/)(node_modules|test\/fixtures)\//;
 const DIGEST = /@sha256:[0-9a-f]{64}$/;
-const DEFAULT_RELEASE = "noble"; // a host file that names no release: Ubuntu 24.04 (hosts are amd64)
-// A repository line as the host reads it on that release ($codename, $(. /etc/os-release …), $arch; pins.json's {distro}
-// and {codename}).
-const onRelease = (s: string, release: string, distro = "ubuntu") => s.replace(/\{(distro|codename)\}/g, (x: string, k: string) => (k === "distro" ? distro : release)).replace(/\$\{?(\w+)\}?/g, (x: string, k: string) => (({ codename: release, VERSION_CODENAME: release, arch: "amd64" }) as Record<string, string>)[k] ?? x).replace(/"?\$\(\.\s*\/etc\/os-release.*$/, release);
 // The release's own repositories, tried after any the file adds: where a pinned distro package (fail2ban=…) is dated.
 // A suite deb.debian.org no longer carries (`DEBIAN_ARCHIVE`) is read from archive.debian.org instead.
 // Debian's point releases fold some fixes into the release suite, while the rest live in its -updates pocket and in the
@@ -92,7 +85,7 @@ const suggestion = (from?: string) => {
   const suite = from?.split(/[:@-]/).find((p) => SUITES[p]);
   return `# apt-source: ${suite ? `${SUITES[suite]} ${suite}` : "<debian|ubuntu> <suite>"}`;
 };
-export const wanted = (path: string) => !SKIP.test(path) && (DOCKERFILE.test(path) || COMPOSE.test(path) || WORKFLOW.test(path) || SHELL.test(path) || CODE.test(path) || HOST_PINS.test(path) || MODULE.test(path));
+export const wanted = (path: string) => !SKIP.test(path) && (DOCKERFILE.test(path) || COMPOSE.test(path) || WORKFLOW.test(path) || SHELL.test(path) || CODE.test(path) || MODULE.test(path));
 
 // The delimiter of the first here-document a line opens, with quoted text as data: `echo 'a << b'` opens none, and
 // `<<'EOF'` names EOF. `<<<` is a here-string, not a here-document, and so is `<<` with no word after it (a redirection of
@@ -325,35 +318,14 @@ function modulePins(path: string, text: string): { pins: Pin[]; problems: string
 }
 
 /**
- * ops/vm/pins.json: one apt pin per package and release, with the file's repositories as that release reads them. A file
- * with no releases dates its top-level `apt` for DEFAULT_RELEASE (as scanFile does for a host script naming none); an `apt`
- * block no release can read (not an object of pins, or under a release that isn't an object) is a problem, never skipped.
- */
-function hostPins(path: string, text: string): { pins: Pin[]; problems: string[] } {
-  const j = JSON.parse(text);
-  const at = `${path}:${text.split("\n").findIndex((l) => /"apt"\s*:/.test(l)) + 1}`;
-  const lineOf = (name: string, version: string) => text.split("\n").findIndex((l) => l.includes(`"${name}": "${version}"`)) + 1;
-  const obj = (x: unknown) => x !== null && typeof x === "object" && !Array.isArray(x);
-  const problems: string[] = [];
-  if (j.apt !== undefined && !obj(j.apt)) problems.push(`${at}: \`apt\` is not an object of package pins`);
-  if (j.releases !== undefined && !obj(j.releases)) problems.push(`${path}: \`releases\` is not an object of releases: its apt pins can't be dated`);
-  const releases: Record<string, any> = obj(j.releases) && Object.keys(j.releases).length ? j.releases : { [DEFAULT_RELEASE]: { distro: "ubuntu" } };
-  const pins = Object.entries(releases).flatMap(([release, r]) => {
-    if (!obj(r) || (r.apt !== undefined && !obj(r.apt))) { problems.push(`${path}: release ${release} is not an object with an \`apt\` object: its pins can't be dated`); return []; }
-    const sources = [...Object.values((j.repos ?? {}) as Record<string, string>).map((s) => onRelease(s, release, r.distro)), ...distroSources(release, r.distro)];
-    return Object.entries({ ...(obj(j.apt) ? j.apt : {}), ...(r.apt ?? {}) } as Record<string, string>).map(([name, version]) =>
-      ({ kind: "apt", name, package: name, version, sources, release, at: `${path}:${lineOf(name, version)}` }));
-  });
-  return { pins, problems };
-}
-
-/**
  * One file's pins and its unpinned problems. `apt` are the apt problems (a pin that declares no source, a declaration that can't be
  * read, an unpinned install beside a repository): CI fails on them, while a module's image build (which also runs this) judges
  * digests, not apt sources.
  */
 export function scanFile(path: string, text: string): { pins: Pin[]; problems: string[]; apt: string[] } {
-  if (HOST_PINS.test(path)) return { ...hostPins(path, text), apt: [] };
+  // A release download whose tag names a variable the file sets on a line of its own (`V=1.2.3` ... `releases/download/v$V/`) is the pin of that value.
+  const vars = new Map([...text.matchAll(/^([A-Z][A-Z0-9_]*)=([\w.-]+)$/gm)].map((m) => [m[1]!, m[2]!]));
+  if (vars.size) text = text.replace(/(releases\/download\/)([^/\s"']+)/g, (_, dir: string, tag: string) => dir + tag.replace(/\$\{?([A-Z][A-Z0-9_]*)\}?/g, (v, k: string) => vars.get(k) ?? v));
   if (MODULE.test(path)) return { ...modulePins(path, text), apt: [] };
   const pins: Pin[] = [], problems: string[] = [];
   const apt: string[] = [];

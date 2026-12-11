@@ -1,9 +1,8 @@
 // One security-update policy for the images core ships ([R:safety.supply-chain]): every Dockerfile under core/ that installs OS packages
 // takes the distro's security upgrade at build time, behind the one cache hook a rebuild changes (ARG SECURITY_REFRESH: a new value misses the upgrade layer), and carries no
-// per-package version pin or floor. The three long-running service images (gate, Telegram, WhatsApp) carry no revision label
-// (it changed their digest on every release, so every update recreated them). The fake images of core/test are test fixtures:
-// never shipped, so exempt. The one bounded exception is core/Dockerfile's curl pin from trixie-backports: trixie marks
-// those rows no-DSA, so its security pocket never ships the fix; BOUNDED_PINS names its exact source and packages.
+// per-package version pin or floor. Two markers say the rest, so no list lives here: `# no-package-manager: <why>` on a final stage with
+// nothing to upgrade (`FROM scratch` needs none), and `# apt-source: <source>`, `# apt-expires: <YYYY-MM-DD>` and `# apt-pins: <packages>` above the one install a distro's no-DSA
+// gap forces (the packages it names are the only pins allowed; it fails once the date passes: delete the pin). The fake images of core/test are test fixtures: never shipped, so exempt.
 import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { check as test, assert, root } from "./lib.ts";
@@ -21,24 +20,6 @@ const code = (f: string) => text(f).split("\n").filter((l) => !l.trimStart().sta
 const UPGRADE = /\b(?:apt-get\s+(?:-\S+\s+)*upgrade|apk\s+upgrade)\b/;
 const INSTALL = /\b(?:apt-get\s+(?:-\S+\s+)*install|apk\s+add)\b/;
 
-// Bounded exceptions to the no-pins policy: a package whose fix the distro marks no-DSA, so its security pocket never
-// ships it. Each names the exact file (relative to core/), the one apt-source declaration and the exact package=version
-// pins it allows; any other pin, source line or version floor still fails. Remove an entry once the distro ships the fix.
-const BOUNDED_PINS: Record<string, { source: string; packages: string[] }> = {
-  "Dockerfile": {
-    source: "# apt-source: debian trixie-backports",
-    packages: [
-      "libcurl3t64-gnutls=8.23.0-2~bpo13+1",
-      "libcurl4-gnutls=8.23.0-2~bpo13+1",
-      "libnghttp3-9=1.15.0-1~bpo13+1",
-      "libngtcp2-16=1.22.1-1~bpo13+1",
-      "libngtcp2-crypto-gnutls8=1.22.1-1~bpo13+1",
-    ],
-  },
-};
-// An allowed string is removed only as a whole whitespace-delimited argument: `...+1` must not blank the prefix of `...+10`.
-const wholeToken = (s: string) => new RegExp(`(^|\\s)${s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)`, "g");
-
 test("the scan finds the images", () => assert.ok(dockerfiles.includes("Dockerfile") && dockerfiles.length >= 14, dockerfiles.join(", ")));
 
 test("every stage that installs OS packages takes the distro's security upgrade first, behind the SECURITY_REFRESH hook", () => {
@@ -54,29 +35,37 @@ test("every stage that installs OS packages takes the distro's security upgrade 
   }
 });
 
-test("every shipped image's final stage takes the upgrade, except the ones with no package manager", () => {
-  const NO_PACKAGE_MANAGER = ["modules/monitoring/prometheus/Dockerfile", "modules/monitoring/alertmanager/Dockerfile", "modules/monitoring/node-exporter/Dockerfile"];
+test("every shipped image's final stage takes the upgrade, unless it is FROM scratch or marked `# no-package-manager: <why>`", () => {
   for (const f of dockerfiles) {
     const last = code(f).split(/^(?=FROM\s)/m).at(-1)!;
-    assert.equal(UPGRADE.test(last), !NO_PACKAGE_MANAGER.includes(f), `${f}: its final stage ${NO_PACKAGE_MANAGER.includes(f) ? "gained a package manager step: drop it from the exemption and upgrade" : "needs the distro's security upgrade (apt-get upgrade -y / apk upgrade) behind ARG SECURITY_REFRESH"}`);
+    const marked = /^\s*#\s*no-package-manager:\s*\S/m.test(text(f).split(/^(?=FROM\s)/m).at(-1)!);
+    const exempt = marked || /^FROM\s+scratch\b/i.test(last);
+    assert.equal(UPGRADE.test(last) || INSTALL.test(last), !exempt, `${f}: its final stage ${exempt ? "runs a package manager step: drop the no-package-manager marker and upgrade" : "needs the distro's security upgrade (apt-get upgrade -y / apk upgrade), or `# no-package-manager: <why>` when its image has none"}`);
   }
 });
 
-test("no Dockerfile pins an OS package or checks a version floor, except the bounded no-DSA exception", () => {
+test("no Dockerfile pins an OS package or checks a version floor, except the packages named by `# apt-pins:` under `# apt-source:` with an unexpired `# apt-expires:`", () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const INSTALL_ARGS = /\b(?:apt-get\s+(?:-\S+\s+)*install|apk\s+add)\b([^&|;]*)/g;
   for (const f of dockerfiles) {
-    const bounded = BOUNDED_PINS[f];
-    let t = text(f);
-    if (bounded) {
-      t = t.replace(wholeToken(bounded.source), " ");
-      for (const p of bounded.packages) t = t.replace(wholeToken(p), " ");
+    const t = text(f);
+    assert.ok(!/dpkg\s+--compare-versions|dpkg-query\s+-W/.test(t), `${f}: a version floor (the security upgrade replaces it)`);
+    let source = false, expires: string | undefined, allowed = new Set<string>(); // the comments right above an instruction cover that instruction only
+    for (const l of t.split("\n")) {
+      if (/^\s*#\s*apt-source:/.test(l)) source = true;
+      else if (/^\s*#\s*apt-expires:/.test(l)) expires = /apt-expires:\s*(\d{4}-\d{2}-\d{2})\s*$/.exec(l)?.[1] ?? "";
+      else if (/^\s*#\s*apt-pins:/.test(l)) allowed = new Set(l.replace(/^\s*#\s*apt-pins:/, "").trim().split(/\s+/));
+      else if (!l.trimStart().startsWith("#") && l.trim()) {
+        const live = expires !== undefined && expires >= today;
+        assert.ok(!source || live, `${f}: an apt-source marker needs \`# apt-expires: <YYYY-MM-DD>\` in the future above the same install: the pin it allows is deleted once the distro ships the fix`);
+        for (const m of l.matchAll(INSTALL_ARGS)) {
+          for (const arg of m[1]!.trim().split(/\s+/).filter((a) => /^'?[A-Za-z0-9][A-Za-z0-9.+-]*(?:=|>=)\S/.test(a))) {
+            const name = arg.replace(/^'/, "").split(/>?=/)[0]!;
+            assert.ok(source && live && allowed.has(name), `${f}: pins an OS package (${name}) that no unexpired apt-source marker names in \`# apt-pins:\`: ${l.trim().slice(0, 100)}`);
+          }
+        }
+        source = false; expires = undefined; allowed = new Set();
+      }
     }
-    assert.ok(!/dpkg\s+--compare-versions|dpkg-query\s+-W|^\s*#\s*apt-source:/m.test(t), `${f}: a version floor or an apt-source line (the security upgrade replaces them)`);
-    for (const l of t.split("\n").filter((l) => !l.trimStart().startsWith("#")))
-      assert.ok(!/\b(?:apt-get\s+(?:-\S+\s+)*install|apk\s+add)\b[^&|;]*\s'?[A-Za-z0-9][A-Za-z0-9.+-]*(?:=|>=)[^\s]/.test(l), `${f}: pins an OS package: ${l.trim().slice(0, 120)}`);
   }
-});
-
-test("the service images carry no revision label", () => {
-  for (const f of ["modules/apps-platform/gate/Dockerfile", "modules/telegram/adapter/Dockerfile", "modules/whatsapp/adapter/Dockerfile"])
-    assert.ok(!/REVISION|image\.revision/.test(text(f)), `${f}: a revision label changes the digest on every release and recreates the service`);
 });

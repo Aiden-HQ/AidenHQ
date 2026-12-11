@@ -7,7 +7,7 @@
       "Bash(git fetch *)",
       "Bash(bunx tsc -p tsconfig.build.json --noEmit)",
       "Bash(bunx tsc --noEmit -p .)",
-      "Bash(bun run typecheck)",
+      "Bash(bun run aidenhq:fast-check)",
       "Bash(bun run lint)"
     ]
   }
