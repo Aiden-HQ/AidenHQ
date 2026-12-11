@@ -1,61 +1,58 @@
-// Time-zone arithmetic on Intl alone (no date library): wall clock, UTC offset and instants in an IANA zone.
+// Time-zone arithmetic on Intl alone (no date library): the wall clock, the UTC offset and the instants of an IANA zone.
 
-const zoneFormatters = new Map<string, Intl.DateTimeFormat>();
+const readers = new Map<string, Intl.DateTimeFormat>();
 
-function zoneFormatter(zone: string): Intl.DateTimeFormat {
-  let f = zoneFormatters.get(zone);
+function reader(zone: string): Intl.DateTimeFormat {
+  let f = readers.get(zone);
   if (!f) {
-    f = new Intl.DateTimeFormat("en-US", {
-      timeZone: zone,
-      hourCycle: "h23",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      timeZoneName: "longOffset",
-    });
-    zoneFormatters.set(zone, f);
+    f = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    readers.set(zone, f);
   }
   return f;
 }
 
-/** `zone` if the runtime knows it, else UTC, so the label and the offset still agree. */
+/** `zone` if the runtime knows it, else UTC, so a label and its offset still agree. */
 export function zoneOrUtc(zone: string | undefined): string {
   try {
-    zoneFormatter(zone ?? "UTC");
+    reader(zone ?? "UTC");
     return zone ?? "UTC";
   } catch {
     return "UTC";
   }
 }
 
-/** `iso` in `zone` with the offset `zone` has at that instant ("2026-11-16T18:30:00+04:00"): Google returns `dateTime` in the calendar's zone, not the event's, so the offset is recomputed. Unknown or missing zone falls back to UTC. */
-export function renderInZone(iso: string, zone: string | undefined): string {
-  const epochMs = Date.parse(iso);
-  if (Number.isNaN(epochMs)) return iso;
-  const parts = Object.fromEntries(zoneFormatter(zoneOrUtc(zone)).formatToParts(new Date(epochMs)).map((p) => [p.type, p.value]));
-  // UTC comes out as plain "GMT"; every other zone carries its offset.
-  const offset = (parts.timeZoneName ?? "").replace("GMT", "") || "+00:00";
-  const millis = epochMs % 1000;
-  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}${millis ? `.${String(millis).padStart(3, "0")}` : ""}${offset}`;
-}
-
-
 export const validZone = (zone: string | undefined): zone is string => {
   if (!zone) return false;
   try {
-    zoneFormatter(zone);
+    reader(zone);
     return true;
   } catch {
     return false;
   }
 };
 
-export function offsetMs(at: number, zone: string): number {
-  const m = renderInZone(new Date(at).toISOString(), zone).match(/([+-])(\d\d):(\d\d)$/);
-  return m ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) * 60_000 : 0;
+/** The one Intl read: what `zone`'s wall clock shows at the instant `at` (epoch ms), and the offset from UTC that gives. */
+function wallAt(at: number, zone: string): { date: string; time: string; offset: number } {
+  const p = Object.fromEntries(reader(zoneOrUtc(zone)).formatToParts(new Date(at)).map((x) => [x.type, x.value]));
+  const second = Math.floor(at / 1000) * 1000;
+  const date = `${String(p.year).padStart(4, "0")}-${p.month}-${p.day}`;
+  return { date, time: `${p.hour}:${p.minute}:${p.second}`, offset: Date.parse(`${date}T${p.hour}:${p.minute}:${p.second}Z`) - second };
+}
+
+/** `zone`'s offset from UTC at the instant `at` (epoch ms), in milliseconds. */
+export const offsetMs = (at: number, zone: string): number => wallAt(at, zone).offset;
+
+/** `iso` in `zone` with the offset `zone` has at that instant ("2026-11-16T18:30:00+04:00"): a vendor can return `dateTime` in the calendar's zone, not the event's, so the offset is recomputed. Unknown or missing zone falls back to UTC. */
+export function renderInZone(iso: string, zone: string | undefined): string {
+  const epochMs = Date.parse(iso);
+  if (Number.isNaN(epochMs)) return iso;
+  const { date, time, offset } = wallAt(epochMs, zoneOrUtc(zone));
+  // A historical offset with seconds has no ISO form that parses back: the same instant in UTC.
+  if (offset % 60_000 !== 0) return new Date(epochMs).toISOString();
+  const mins = Math.abs(offset) / 60_000;
+  const [h, m] = [Math.floor(mins / 60), mins % 60].map((n) => String(n).padStart(2, "0"));
+  const millis = epochMs % 1000;
+  return `${date}T${time}${millis ? `.${String(millis).padStart(3, "0")}` : ""}${offset < 0 ? "-" : "+"}${h}:${m}`;
 }
 
 /**
@@ -79,13 +76,14 @@ export function wallInstant(dateTime: string, zone: string): number {
   return t + Number(m![4] ?? 0) * 1000 + Math.round(Number(m![5] ?? 0) * 1000);
 }
 
-export const dateIn = (at: number, zone: string) => renderInZone(new Date(at).toISOString(), zone).slice(0, 10);
+/** The calendar date (YYYY-MM-DD) the instant `at` falls on in `zone`. */
+export const dateIn = (at: number, zone: string): string => wallAt(at, zone).date;
 
 export const nextDate = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
 
 /**
  * An ISO date-time as an instant: one carrying `Z` or an offset is taken as written; one without is read on `zone`'s
- * wall clock. Google omits the offset when it sends the event's `timeZone`, and `Date.parse` would then read the string
+ * wall clock. A vendor omits the offset when it sends the event's `timeZone`, and `Date.parse` would then read the string
  * in the server's zone, shifting the instant. A wall time the zone skips (clocks going forward) is left as written.
  */
 export function instantIn(iso: string, zone: string | undefined): string {
@@ -122,6 +120,6 @@ export function dayBounds(date: string, zone: string): [string, string] {
   const next = nextDate(date);
   const start = dayStart(date, zone);
   const end = dayStart(next, zone);
-  if (start === undefined) return [new Date(end ?? Date.parse(`${next}T00:00:00Z`)).toISOString(), new Date(end ?? Date.parse(`${next}T00:00:00Z`)).toISOString()];
-  return [new Date(start).toISOString(), new Date(end ?? Date.parse(`${next}T00:00:00Z`)).toISOString()];
+  const endMs = end ?? Date.parse(`${next}T00:00:00Z`);
+  return [new Date(start ?? endMs).toISOString(), new Date(endMs).toISOString()];
 }

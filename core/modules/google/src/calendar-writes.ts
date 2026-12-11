@@ -1,9 +1,9 @@
-import { z, type PlanResult } from "@aidenhq/core-sdk";
+import { z, type PlanResult, renderInZone } from "@aidenhq/core-sdk";
 import { GoogleApiError, request, Refused } from "./client.ts";
 import { conflictRange, eventIdFor, eventsUrl, GEvent, ownerCanModify, rawEvents, RECURRENCE_LINE, RECURRENCE_LINE_CHARS, RECURRENCE_LINES } from "./events.ts";
 import { blocksOf, conflictWith } from "./find-times.ts";
 import { account, type Ctx, type Write } from "./tool.ts";
-import { renderInZone } from "./zones.ts";
+
 
 // Calendar changes as plans: each tool decides here, at intent time, what the kernel will send; no module code runs at send time.
 

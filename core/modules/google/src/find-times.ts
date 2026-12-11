@@ -1,8 +1,8 @@
 // calendar_find_times: meeting times that fit the owner's calendar, working hours and preferences. Pure: the events and the
 // attendees' busy time come in (calendar.ts fetches them), a ranked list goes out.
 import { type GEvent } from "./events.ts";
-import { dateIn, nextDate, renderInZone, validZone, wallOn } from "./zones.ts";
-import { DAY_MS } from "@aidenhq/core-sdk";
+
+import { DAY_MS, dateIn, nextDate, renderInZone, validZone, wallOn } from "@aidenhq/core-sdk";
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 type Day = (typeof DAYS)[number];
