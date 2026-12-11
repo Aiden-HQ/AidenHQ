@@ -336,6 +336,110 @@ test("a running notes document keeping last week's title never overwrites last w
   expect(p2).toMatchObject({ meeting_id: "evt-1", actions: 2 });
 }, 60_000);
 
+test("a Gemini notes document holding only generated-notes boilerplate publishes the no-content stub, while a real summary still needs an extraction", async () => {
+  h = await fresh();
+  const [real] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-summary-notes" } }]);
+  const rid = String(real?.source_id);
+  const [realMatch, refused] = await run(h, [
+    { tool: "meeting_match", args: { source_id: rid, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: rid } },
+  ]);
+  expect(realMatch).toMatchObject({ status: "matched", event_id: "evt-1" });
+  expect(refused).toEqual({ refused: "an extraction is required for the first publish" });
+
+  // A notice followed by real content is content, never the boilerplate-only stub.
+  const [action] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-none-but-action" } }]);
+  const aid = String(action?.source_id);
+  const [, actionRefused] = await run(h, [
+    { tool: "meeting_match", args: { source_id: aid, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: aid } },
+  ]);
+  expect(actionRefused).toEqual({ refused: "an extraction is required for the first publish" });
+
+  const [boilerplate] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-boilerplate-notes" } }]);
+  const id = String(boilerplate?.source_id);
+  const [match, pub, note] = await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id } },
+    { tool: "meeting_note_read", args: { meeting_id: "evt-1" } },
+  ]);
+  expect(match).toMatchObject({ status: "matched", event_id: "evt-1" });
+  expect(pub).toMatchObject({ meeting_id: "evt-1", actions: 0, state: "published" });
+  expect(String(note?.content)).toContain("No content captured in this recording");
+  expect(await store(h, "select published_at is not null as published, extraction->>'summary' as summary from mod_meetings.meetings where id = 'evt-1'")).toEqual([
+    { published: true, summary: "No content captured in this recording; the source document was empty or contained no usable transcript." },
+  ]);
+}, 60_000);
+
+test("the backfill re-queues only the newest boilerplate revision linked to an unpublished meeting, never an owner's or agent's drop", async () => {
+  h = await fresh();
+  const boilerplate = [
+    "Summary",
+    "No summary, details, or next steps were generated because there was not enough conversation in a supported language.",
+    "",
+    "Details",
+    "No details were generated because there was not enough conversation in a supported language.",
+    "",
+    "Next steps",
+    "No next steps were generated because there was not enough conversation in a supported language.",
+  ].join("\n");
+  const meeting = (id: string, title: string, hour: string) => `('${id}','${title}','2026-11-26T${hour}:00:00Z','2026-11-26T${hour}:30:00Z')`;
+  await store(h, `
+    insert into mod_meetings.meetings (id, title, start_at, end_at) values
+      ${meeting("evt-bf-new", "Liquidity", "09")},
+      ${meeting("evt-bf-old", "Older revision", "10")},
+      ${meeting("evt-bf-owner", "Owner ignored", "11")},
+      ${meeting("evt-bf-agent", "Agent set aside", "12")},
+      ${meeting("evt-bf-real", "Real summary", "13")},
+      ${meeting("evt-bf-pub", "Already published", "14")},
+      ${meeting("evt-bf-empty", "Whitespace empty", "15")};
+    insert into mod_meetings.sources (id, file_id, version, title, modified_at, content, content_hash, status, detail, fails, next_at) values
+      ('bf-older','drive-bf','r1','Liquidity - Notes by Gemini','2026-11-26T08:00:00Z','${boilerplate}','h-older','ignored','no usable content',2,null),
+      ('bf-newest','drive-bf','r2','Liquidity - Notes by Gemini','2026-11-26T08:00:00Z','${boilerplate}','h-newest','ignored','no usable content',3,null),
+      ('bf-owner','drive-owner','r1','Owner ignored - Notes by Gemini','2026-11-26T10:00:00Z','${boilerplate}','h-owner','ignored','owner ignored it',0,null),
+      ('bf-agent','drive-agent','r1','Agent set aside - Notes by Gemini','2026-11-26T11:00:00Z','${boilerplate}','h-agent','ignored','agent set it aside',0,null),
+      ('bf-real','drive-real','r1','Real summary - Notes by Gemini','2026-11-26T12:00:00Z','Summary: The team agreed to ship the beta.','h-real','ignored','not matched',0,null),
+      ('bf-published','drive-pub','r1','Already published - Notes by Gemini','2026-11-26T13:00:00Z','${boilerplate}','h-pub','processed','published',0,null),
+      ('bf-empty','drive-empty','r1','Whitespace empty - Notes by Gemini','2026-11-26T14:00:00Z',E' \\n\\t ','h-empty','processed',null,0,null);
+    insert into mod_meetings.decisions (source_id, status, decided_by) values
+      ('bf-older','matched','matcher'),
+      ('bf-newest','matched','matcher'),
+      ('bf-owner','ignored','owner'),
+      ('bf-agent','ignored','agent'),
+      ('bf-real','ignored','matcher'),
+      ('bf-published','matched','matcher'),
+      ('bf-empty','matched','matcher');
+    insert into mod_meetings.meeting_sources (meeting_id, source_id) values
+      ('evt-bf-new','bf-newest'),
+      ('evt-bf-old','bf-older'),
+      ('evt-bf-owner','bf-owner'),
+      ('evt-bf-agent','bf-agent'),
+      ('evt-bf-real','bf-real'),
+      ('evt-bf-pub','bf-published'),
+      ('evt-bf-empty','bf-empty');
+    insert into mod_meetings.publications (meeting_id, rev, actions) values ('evt-bf-pub', 1, '[]');
+  `);
+
+  const migration = readFileSync(new URL("../migrations/0010_backfill_boilerplate_sources.sql", import.meta.url), "utf8");
+  await store(h, `set local search_path = mod_meetings;\n${migration}`);
+
+  const rows = await store(h, `
+    select id, status, detail, fails, claim, claim_until, coalesce(next_at = '-infinity'::timestamptz, false) as due, next_at is null as off
+    from mod_meetings.sources order by id
+  `);
+  expect(rows).toEqual([
+    { id: "bf-agent", status: "ignored", detail: "agent set it aside", fails: 0, claim: null, claim_until: null, due: false, off: true },
+    { id: "bf-empty", status: "unmatched", detail: null, fails: 0, claim: null, claim_until: null, due: true, off: false },
+    { id: "bf-newest", status: "unmatched", detail: null, fails: 0, claim: null, claim_until: null, due: true, off: false },
+    { id: "bf-older", status: "ignored", detail: "no usable content", fails: 2, claim: null, claim_until: null, due: false, off: true },
+    { id: "bf-owner", status: "ignored", detail: "owner ignored it", fails: 0, claim: null, claim_until: null, due: false, off: true },
+    { id: "bf-published", status: "processed", detail: "published", fails: 0, claim: null, claim_until: null, due: false, off: true },
+    { id: "bf-real", status: "ignored", detail: "not matched", fails: 0, claim: null, claim_until: null, due: false, off: true },
+  ]);
+  const [scan] = await run(h, [{ tool: "meetings_scan", args: {} }]);
+  expect(((scan?.work ?? []) as Dict[]).map((w) => w.source_id)).toEqual(["bf-newest", "bf-empty"]);
+}, 60_000);
+
 test("each publication's actions stay readable by the revision its event named, and ignoring the last revision retires the note", async () => {
   h = await fresh();
   const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
