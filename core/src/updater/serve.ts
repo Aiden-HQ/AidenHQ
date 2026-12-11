@@ -110,7 +110,7 @@ export async function serve(): Promise<void> {
       if (line) console.error(`updater: ${line}`);
     }),
     every("updater: checking the route", 15 * MIN, () => w.route(Date.now())),
-    every("updater: the dead-man ping", 5 * MIN, w.health.deadman),
+    every("updater: the dead-man ping", MIN, w.health.deadman),
     every("updater: writing the host metrics", HOST_METRICS_MS, w.hostMetrics),
   ];
   const stop = () => {

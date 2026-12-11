@@ -619,7 +619,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   // The ladder's routine (every four hours) and tight (the disk alert's condition) rungs. Under the lock as the reserve prune is: an
   // upgrade's freshly pulled image is not yet in a container, so a busy lock skips the round rather than race the upgrade's pulls.
   const record = join(dir, "legacy-reclaim.json");
-  let leftovers: Promise<void> | undefined;
   const reclaimRung = async (level: "routine" | "tight") => {
     await settledJob(async () => {
       // Read under the lock an upgrade swaps the manifests under. Unreadable, the keep set is unknown: every image stays rather
@@ -636,9 +635,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     }).catch((e: unknown) => {
       if (!(e instanceof Busy)) throw e;
     });
-    // Outside the lock: removing tens of GB takes minutes, and a settled `good` cutover never changes again. One run at a time:
-    // the routine and tight rungs both ask, and each run rewrites its record.
-    leftovers ??= reclaimLegacy({
+    // Legacy's leftovers on the routine rung only: the tight one runs on the low-disk alert's path, which a cleanup that measures
+    // and removes tens of GB must not hold. Outside the lock: a settled `good` cutover never changes again.
+    if (level !== "routine") return;
+    await reclaimLegacy({
       run: exec,
       cutover: () => cutoverStore(dir).read(),
       read: () => (existsSync(record) ? readFileSync(record, "utf8") : null),
@@ -649,10 +649,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       // cutover.ts `finish`: a local module whose archive failed is told as `cutover:<attempt>:archive:<module>`.
       unarchived: async (attempt) => (await store.alerts()).flatMap((a) => (a.id.startsWith(`cutover:${attempt}:archive:`) ? [a.id.slice(`cutover:${attempt}:archive:`.length)] : [])),
       now: () => new Date(),
-    })
-      .catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)))
-      .finally(() => (leftovers = undefined));
-    await leftovers;
+    }).catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)));
   };
 
   const health = createHealth({

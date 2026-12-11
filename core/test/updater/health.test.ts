@@ -27,7 +27,7 @@ function setup(o: { freeNow?: () => number; total?: number; usage?: () => Promis
   const health = createHealth(deps);
   const alerts = async () => (await store.alerts()).map((a) => a.id.split(":")[0]);
   // `job` after `minutes` more, as serve's job list runs it.
-  const at = async (minutes: number, job: "disk" | "live" | "services" | "deadman") => {
+  const at = async (minutes: number, job: "disk" | "live" | "services") => {
     clock.t += minutes * 60_000;
     await health[job]();
   };
@@ -111,13 +111,17 @@ test("the dead-man ping resolves the name first: an internal address is refused,
   expect(got).toEqual(["https://ping.example.test/x manual"]);
 });
 
-test("the dead-man ping goes only while the kernel is ready", async () => {
-  const ready = setup({ deadman: "https://ping.example.test/x" });
-  await ready.health.deadman();
-  expect(ready.calls).toEqual(["ping https://ping.example.test/x"]);
-  const down = setup({ deadman: "https://ping.example.test/x", ready: false });
-  await down.health.deadman();
-  expect(down.calls).toEqual([]);
+test("the dead-man ping goes every 5 minutes while the kernel is ready, and as soon as it is ready again", async () => {
+  let t = 0;
+  let ready = false;
+  const pinged: number[] = [];
+  const health = createHealth({ store: fileStore("/var/lib/aidenhq/updater", memFs([])), now: () => t, disk: async () => ({ free: 100e9, reserve: 15e9 }), prune: async () => undefined, live: async () => true, ready: async () => ready, deadman: async () => "https://ping.example.test/x", ping: async () => void pinged.push(t / 60_000) });
+  // Asked each minute, as serve's job list runs it: not ready at first, then ready a minute later.
+  for (let minute = 0; minute <= 11; minute++, t += 60_000) {
+    ready = minute >= 1;
+    await health.deadman();
+  }
+  expect(pinged).toEqual([1, 6, 11]);
 });
 
 test("a service stopped for 5 minutes is one incident per outage, resolved only when the listing shows it running, also across an updater restart", async () => {

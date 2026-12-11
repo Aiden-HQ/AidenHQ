@@ -22,6 +22,7 @@ const DISK_MS = 15 * 60_000;
 const USAGE_MS = 2 * 60_000;
 const LIVE_DOWN_MS = 5 * 60_000;
 const SERVICE_DOWN_MS = 5 * 60_000;
+const DEADMAN_MS = 5 * 60_000;
 
 export type HealthDeps = {
   store: StateStore;
@@ -84,6 +85,7 @@ export function createHealth(d: HealthDeps) {
   const told = new Set<string>();
   // The last breakdown of a crowded disk (null while the disk is not crowded or it could not be read).
   let usedBy: string | null = null;
+  let pingedAt = Number.NEGATIVE_INFINITY;
   // One alert per episode: the id carries the episode's start, so a long outage tells once and a later one tells again.
   const once = async (id: string, text: string) => {
     if (told.has(id)) return;
@@ -201,10 +203,14 @@ export function createHealth(d: HealthDeps) {
         if (t - since >= SERVICE_DOWN_MS) await raise(cause, String(since), `The ${x.name} service has been stopped for over 5 minutes. Docker restarts it unless it was stopped on purpose; check \`docker compose logs ${x.name}\`.`, x.core ? "critical" : undefined);
       }
     },
+    // Every 5 minutes while the kernel is ready; asked each minute, so a kernel briefly not ready is pinged once it is again.
     async deadman(): Promise<void> {
+      const t = d.now();
       const url = await d.deadman();
+      if (!url || t - pingedAt < DEADMAN_MS || !(await d.ready())) return;
+      pingedAt = t;
       // ignore: a dead-man ping that fails is itself the signal, noticed by the service that expects it
-      if (url && (await d.ready())) await d.ping(url).catch(() => undefined);
+      await d.ping(url).catch(() => undefined);
     },
   };
 }
