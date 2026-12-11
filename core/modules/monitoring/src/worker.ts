@@ -31,7 +31,8 @@ const DECL = {
   everyMs: EVERY_MS,
 };
 
-async function active(ctx: HostApi): Promise<ReturnType<typeof parseAlerts>> {
+type ParsedAlerts = ReturnType<typeof parseAlerts>;
+async function active(ctx: HostApi): Promise<ParsedAlerts> {
   return parseAlerts(await prometheus(ctx, "/api/v1/alerts"));
 }
 
@@ -82,26 +83,28 @@ const resolve = (ctx: HostApi, r: { cause: string; episode: string; evidence: st
 
 /**
  * Each firing alert is one incident (cause its fingerprint, episode the moment this poll first saw it), for the fleet's settler; a
- * critical one also pages the owner. An open one resolves only when Prometheus, answering a whole list (nothing malformed), no
- * longer holds it (firing or pending) and vouches for its silence; while it cannot, nothing resolves and the pipeline is its own
- * incident until it can.
+ * critical one also pages the owner. An open one resolves only when Prometheus vouches for its silence (and, read again after it
+ * does, a whole list no longer holds the alert, firing or pending); while it cannot, nothing resolves and the pipeline is its own
+ * incident until it can. `read` is the first look at the list; failing, it is why Prometheus cannot be vouched for.
  */
-async function settle(ctx: HostApi, { firing, held, skipped }: ReturnType<typeof parseAlerts>): Promise<void> {
+async function settle(ctx: HostApi, read: ParsedAlerts | Error): Promise<void> {
   const now = Date.now();
   const open: Open[] = z.object({ open: z.array(z.object({ cause: z.string(), episode: z.string(), facts: z.record(z.string(), z.string()) })) }).parse(await ctx.host("incident.open", {})).open;
   const isOpen = new Set(open.map((o) => o.cause));
-  for (const a of firing) {
+  for (const a of read instanceof Error ? [] : read.firing) {
     if (isOpen.has(cause(a.fingerprint))) continue;
     const t = taskFor(a);
     await raise(ctx, { cause: cause(a.fingerprint), episode: String(now), title: t.title, body: t.body, ...(a.severity === "critical" ? { severity: "critical" } : {}), facts: { alertname: a.alertname.slice(0, 500) } });
   }
-  const why = await unvouched(ctx, now).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+  const why = read instanceof Error ? read.message : await unvouched(ctx, now).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
   const pipeline = open.find((o) => o.cause === PIPELINE);
   if (why) {
     if (!pipeline) await raise(ctx, { cause: PIPELINE, episode: String(now), title: "Monitoring cannot vouch for the host's alerts", body: `Prometheus cannot tell whether an alert that went away has cleared: ${why}. No alert is closed until it can. Find why (the monitoring services, their scrape targets, node-exporter's textfiles) and fix it.` });
     return;
   }
   if (pipeline) await resolve(ctx, { cause: PIPELINE, episode: pipeline.episode, evidence: "every scrape target is up, every rule group evaluates, and the host textfiles are fresh" });
+  // After the health checks: a list read before Prometheus first evaluated its rules says nothing about what is firing.
+  const { held, skipped } = await active(ctx);
   if (skipped > 0) return;
   for (const o of open) {
     if (!o.cause.startsWith("alert:") || held.has(o.cause.slice("alert:".length))) continue;
@@ -110,11 +113,13 @@ async function settle(ctx: HostApi, { firing, held, skipped }: ReturnType<typeof
 }
 
 // A complete list each pass: every alert still firing (a `replace` retires the rows of alerts that cleared), and the incidents settled on it.
+// A list that cannot be read files the pipeline incident and fails the poll, so no stored row is replaced.
 async function fetchAlerts(ctx: HostApi) {
   const now = new Date().toISOString();
-  const parsed = await active(ctx);
-  const alerts = parsed.firing;
-  await settle(ctx, parsed);
+  const read = await active(ctx).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+  await settle(ctx, read);
+  if (read instanceof Error) throw read;
+  const alerts = read.firing;
   const items: Record<string, unknown>[] = alerts.map((a) => ({ at: now, table: "alert", row: row(a) }));
   return {
     page: {

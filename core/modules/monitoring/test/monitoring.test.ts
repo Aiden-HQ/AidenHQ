@@ -68,6 +68,16 @@ test("an alert that went away while Prometheus cannot vouch for it stays open; o
   expect((await tasks(h, causeOf("G1"))).map((t) => t.status)).toEqual(["done", "open"]);
 });
 
+test("an alerts list that cannot be read files the pipeline incident, closes nothing and keeps the stored rows", async () => {
+  h = await monitoringWorld();
+  h.fakes.alerts = [pAlert("D1", "warning")];
+  await poll(h);
+  h.fakes.alertsDown = true;
+  await expect(poll(h)).rejects.toThrow(/prometheus answered 500/);
+  expect(await tasks(h, "monitoring:pipeline")).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+  expect(await tasks(h, causeOf("D1"))).toEqual([{ status: "open", agent: "chief-of-staff" }]);
+});
+
 test("an alert that dropped back to pending stays open; a list with a malformed entry closes nothing", async () => {
   h = await monitoringWorld();
   h.fakes.alerts = [pAlert("Q1", "warning"), pAlert("Q2", "warning")];
