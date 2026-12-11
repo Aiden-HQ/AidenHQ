@@ -298,7 +298,8 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
     // A PR closed unmerged keeps its head, so a moved head is not the only way an owed post has nowhere to go.
     const closed = r.open === false && r.merged === false;
     const skipClosed = async (tx: Tx) => {
-      await tx.query("update runs set status = 'skipped', posted = null, why = 'the PR was closed before the review was posted', post_position = null, post_claimed_at = null where id = $1 and status = 'done' and posted = 'pending'", [run.id]);
+      // The update re-reads the PR: a reopen that won the race must send its post, not lose it to the state read above.
+      await tx.query("update runs set status = 'skipped', posted = null, why = 'the PR was closed before the review was posted', post_position = null, post_claimed_at = null where id = $1 and status = 'done' and posted = 'pending' and exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open and not p.merged)", [run.id]);
       await markDue(tx, run);
     };
     // deepsec's setup PR is an audit's only post.
