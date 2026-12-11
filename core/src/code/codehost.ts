@@ -29,6 +29,21 @@ const ShipFacts = z.strictObject({
 const FiledAsk = z.strictObject({ repo: z.string().min(3).max(201), number: z.number().int(), branch: z.string().min(1).max(255) });
 const FactsAnswer = z.strictObject({ adopted: z.boolean().optional(), handoff: z.boolean().optional(), ship: ShipFacts.optional() });
 
+/** A task's markers the push gate asks Ship about: only fix and Dependabot markers of a task Ship's own subscriber filed. */
+export function shipMarkersFor(store: Store, ws: WorkspaceId): (task: TaskId) => Promise<string[]> {
+  return async (task) => {
+    const { rows } = await store.pool.query(
+      `select m.marker from core.task_markers m
+       join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
+       where m.workspace_id = $1 and m.task_id = $2 and t.filed_by = 'ship'
+         and (m.marker like 'ship:fix:%' or m.marker like 'ship:dependabot:%')
+       order by m.marker`,
+      [ws, task],
+    );
+    return rows.map((r) => String(r.marker));
+  };
+}
+
 /**
  * Phase 6's `PublishFacts` bound to the op `codehost:facts` of every loaded module that declares `provides:
  * [publish_facts]` (the code host's own PRs, Ship's adoptions). An adoption a module reports wins (its generation and
@@ -36,18 +51,20 @@ const FactsAnswer = z.strictObject({ adopted: z.boolean().optional(), handoff: z
  * or handed off; anything else falls to phase 6's floor, which refuses a push onto any open PR nobody can verify. A module that errors,
  * times out or answers out of shape throws: the push is refused, never read as "no open PR".
  */
-export function moduleFacts(host: ModuleHost, codeHost: CodeHost): PublishFacts {
+export function moduleFacts(host: ModuleHost, codeHost: CodeHost, markers: (task: TaskId) => Promise<string[]>): PublishFacts {
   return {
     async facts(repo, branch, task) {
       // The open PRs on the branch, read by the kernel: a module vouches for every one of them or for none.
       const open = await codeHost.openPulls(repo, branch);
       // A full page may hide more: no module can vouch for PRs nobody read.
       if (open.length >= 100) throw new Error(`${repo} ${branch} has too many open pull requests to verify`);
+      // Ship links a fix it filed from the task's own marker, before the task's `task.created` event may have landed.
+      const taskMarkers = await markers(task);
       const answers = await Promise.all(
         [...host.registry.modules.values()]
           .filter((x) => x.manifest.provides?.includes("publish_facts"))
           .map(async (m) => {
-            const r = await host.workers.invoke(m.name, "codehost:facts", { repo, branch, task, open }, FACTS_MS);
+            const r = await host.workers.invoke(m.name, "codehost:facts", { repo, branch, task, open, markers: taskMarkers }, FACTS_MS);
             if (!("ok" in r)) throw new Error(`${m.name} could not say who owns ${repo} ${branch}: ${r.why}`);
             const a = FactsAnswer.safeParse(r.value);
             if (!a.success) throw new Error(`${m.name} answered who owns ${repo} ${branch} out of shape`);
@@ -132,10 +149,11 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
       const a = FiledAsk.parse(args);
       const task = call.ref?.task;
       if (!task) return { filed: false };
+      const markers = await shipMarkersFor(store, ws)(TaskId.parse(task));
       const open = [{ number: a.number, repo: a.repo }];
       for (const m of host.registry.modules.values()) {
         if (!m.manifest.provides?.includes("publish_facts")) continue;
-        const r = await host.workers.invoke(m.name, "codehost:facts", { repo: a.repo, branch: a.branch, task, open }, FACTS_MS);
+        const r = await host.workers.invoke(m.name, "codehost:facts", { repo: a.repo, branch: a.branch, task, open, markers }, FACTS_MS);
         if (!("ok" in r)) throw new HostRefused(`${m.name} could not say who owns ${a.repo} ${a.branch}: ${r.why}`);
         const f = FactsAnswer.safeParse(r.value);
         if (f.success && f.data.ship?.number === a.number && f.data.ship.filedOn?.includes(task)) return { filed: true };
