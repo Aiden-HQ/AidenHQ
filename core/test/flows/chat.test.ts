@@ -128,6 +128,21 @@ test("a slow run woken only by the fleet posts no acknowledgement, even with the
   expect((await l.comments(chat)).filter((c) => c.body === ACK)).toHaveLength(1);
 });
 
+test("a post from the owner's operator files no owner task, the owner's own message can", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w);
+  const file = (id: string, args: object) => call(id, "core__task_create", { title: id, body: "x", ...args });
+  w.replyAs(agent, { events: calls(file("omitted", {}), file("named", { assignee: "owner" })) }, { events: answer("Noted.") }, { events: calls(file("direct", {})) }, { events: answer("Filed.") });
+  await w.tx((x) => comment(x, chat, { body: "Hold fleet work on X.", by: w!.owner, operator: true }));
+  await w.settled(chat, 2);
+  const out = w.calls(agent).map((c) => c.text);
+  expect(out.filter((o) => o.startsWith("error: operator_post:"))).toHaveLength(2);
+  expect((await w.q("select title from core.tasks where parent_id = $1 and title not like 'check task%' order by title", [chat])).map((r) => r["title"])).toEqual([]);
+  await say(w, chat, "File that for me.");
+  await w.settled(chat, 3);
+  expect((await w.q("select title from core.tasks where parent_id = $1 and assignee_user_id = $2", [chat, w.ownerId])).map((r) => r["title"])).toEqual(["direct"]);
+});
+
 test("deferred promise continues the same attempt", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w);
