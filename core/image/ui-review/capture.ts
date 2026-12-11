@@ -6,7 +6,8 @@ import { parseArgs } from "node:util";
 import type { BrowserContext, Page as PwPage, Route } from "playwright-core";
 import { heightOf, launch, ready, workerContext } from "./browser.ts";
 import { modeOf, pageOf as pageLabel } from "./guard.ts";
-import { pathOfUrl, readSession, relogin, signedOut } from "./login.ts";
+import { readSession, relogin } from "./login.ts";
+import { pathOfUrl, signedOut } from "./signin.ts";
 import { measurePage } from "./measure.ts";
 import { measureMotion } from "./motion.ts";
 import { pageList } from "./pages.ts";
@@ -214,11 +215,11 @@ export async function captureCommand(argv: string[]): Promise<number> {
   const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     out: { type: "string", default: "ui-review" }, "pages-file": { type: "string" }, map: { type: "string" }, paths: { type: "string" },
     widths: { type: "string" }, themes: { type: "string" }, states: { type: "string" }, resume: { type: "boolean" }, baseline: { type: "string" },
-    commit: { type: "string" }, workers: { type: "string" }, palettes: { type: "string" },
+    commit: { type: "string" }, workers: { type: "string" },
     mode: { type: "string" }, session: { type: "string" },
   } });
   const base = positionals.find((a) => /^https?:\/\//.test(a));
-  if (!base) { console.error("usage: ui-review capture <url> --out <dir> [--map f | --pages-file f | --paths /,/x] [--widths ..] [--themes ..] [--states ..] [--resume] [--baseline <dir>] [--commit sha] [--workers 4] [--palettes a,b] [--mode read|test-write|any] [--session state.json]"); return 2; }
+  if (!base) { console.error("usage: ui-review capture <url> --out <dir> [--map f | --pages-file f | --paths /,/x] [--widths ..] [--themes ..] [--states ..] [--resume] [--baseline <dir>] [--commit sha] [--workers 4] [--mode read|test-write|any] [--session state.json]"); return 2; }
   const mode = modeOf(v.mode, base);
   if (!mode) { console.error("ui-review capture: --mode is read, test-write or any"); return 2; }
   let session: ReturnType<typeof readSession> | null = null;
@@ -238,8 +239,6 @@ export async function captureCommand(argv: string[]): Promise<number> {
     try {
       pages = v.paths ? v.paths.split(",").map((path): Page => ({ path, source: "feature-map" })) : await pageList(base, { featureMap: v.map, pagesFile: v["pages-file"], crawl: true, session: session?.state, mode });
     } catch (e) { console.error(`ui-review: ${(e as Error).message}`); return 2; }
-    const palettes = list(v.palettes, [] as string[], String);
-    if (palettes.length) pages = pages.flatMap((p) => palettes.map((pal) => { const u = new URL(p.path === "/" ? base : p.path, base); u.searchParams.set("palette", pal); return { ...p, path: u.pathname + u.search + u.hash }; }));
   }
   const frozenAt = (baseline && readReport(baseline)?.frozenAt) || prior?.frozenAt || new Date().toISOString();
   writeFileSync(runFile, JSON.stringify({ base, commit, frozenAt, pages, widths, themes, states, baseline }, null, 2));

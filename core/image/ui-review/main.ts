@@ -2,7 +2,7 @@
 // ui-review: the UI review engine. Captures, measures and asks the model with the prompts it ships; decides nothing about taste. Contract: types.ts.
 
 const COMMANDS: Record<string, string> = {
-  capture: "capture <url> --out <dir> [--map f | --pages-file f | --paths /,/x] [--widths ..] [--themes ..] [--states ..] [--resume] [--baseline <dir>] [--commit sha] [--workers 4] [--palettes a,b] [--mode read|test-write|any] [--session state.json]",
+  capture: "capture <url> --out <dir> [--map f | --pages-file f | --paths /,/x] [--widths ..] [--themes ..] [--states ..] [--resume] [--baseline <dir>] [--commit sha] [--workers 4] [--mode read|test-write|any] [--session state.json]",
   pages: "pages <url> --out <dir> [--map feature-map.json] [--pages-file f]",
   routes: "routes <url> --out <dir> [--map f | --pages-file f | --paths /,/x] [--baseline <dir>] [--mode read|test-write|any] [--session state.json]",
   refs: "refs <refs.json> --out <dir>",

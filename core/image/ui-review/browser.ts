@@ -33,7 +33,7 @@ export async function launch(o: { mode: Mode; out?: string; politeness?: { origi
   const port = await freePort();
   const browser = await chromium.launch({
     executablePath: CHROME, headless: true,
-    args: [`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", `--host-resolver-rules=MAP *.${APP_SESSION_HOST} ${new URL(gatewayUrl()).hostname}`, "--disable-dev-shm-usage", "--disable-gpu", "--hide-scrollbars", "--force-color-profile=srgb", "--font-render-hinting=none"],
+    args: [`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", ...(process.env.AIDENHQ_GATEWAY_URL ? [`--host-resolver-rules=MAP *.${APP_SESSION_HOST} ${new URL(gatewayUrl()).hostname}`] : []), "--disable-dev-shm-usage", "--disable-gpu", "--hide-scrollbars", "--force-color-profile=srgb", "--font-render-hinting=none"],
   });
   let cdp = "";
   for (let i = 0; i < 50 && !cdp; i++) {

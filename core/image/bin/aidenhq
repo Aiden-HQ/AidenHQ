@@ -42,69 +42,18 @@ header = "authorization: Bearer $AIDENHQ_SANDBOX_TOKEN"
 EOF
 }
 
-# The clone at /workspace/<name> (or <org>--<name>) whose origin is this repo, as the runner brought it: `dir`, empty when none.
-find_clone() {
-  dir=
-  for d in "$ws/${1#*/}" "$ws/${1%%/*}--${1#*/}"; do
-    [ -d "$d/.git" ] || continue
-    url=$(lower "$(git -C "$d" config --get remote.origin.url || true)"); url=${url%/}; url=${url%.git}
-    for p in aidenhq:// https://github.com/ git@github.com: ssh://git@github.com/; do [ "$url" = "$p$(lower "$1")" ] && dir=$d; done
-    [ -n "$dir" ] && break
-  done
-  return 0
-}
-
-# The kernel's copy of the repository's default branch (GET /git/<org>/<name>/bundle: how a run's repos come), into origin/<branch> of its
-# clone, or a clone made beside it. Never touches the agent's own branches or files.
-clone() {
-  repo=$1 keep=$2
-  valid_repo "$repo"
-  org=${repo%%/*} name=${repo#*/}
-  find_clone "$repo"
-  if [ -n "$dir" ] && [ -n "$keep" ]; then printf '%s: kept as it is in %s\n' "$repo" "$dir"; return 0; fi
-  # A folder of that name taken (another repository's clone, or a file): the clone goes to <org>--<name>, as the run's start does.
-  dest=$dir
-  if [ -z "$dir" ]; then
-    for d in "$ws/$name" "$ws/$org--$name"; do [ -e "$d" ] || { dest=$d; break; }; done
-    [ -n "$dest" ] || { say "$ws/$name and $ws/$org--$name are taken by other repositories or files"; exit 2; }
-  fi
-  ctmp=$(mktemp -d)
-  # What origin already holds, never the agent's HEAD: a local commit is one the kernel doesn't have.
-  have=
-  [ -z "$dir" ] || have=$(git -C "$dir" for-each-ref --count=1 --format='%(objectname)' refs/remotes/origin/ 2>/dev/null || true)
-  url="$AIDENHQ_GATEWAY_URL/git/$org/$name/bundle"
-  [ -z "$have" ] || url="$url?have=$have"
-  # Exit 75: the kernel or the code host can't answer now, so the call may be made again.
-  status=$(curl -q -sS --max-time 600 --config - -o "$ctmp/repo.bundle" -w '%{http_code}' "$url" <<EOF
-header = "authorization: Bearer $AIDENHQ_SANDBOX_TOKEN"
-EOF
-  ) || { rm -rf "$ctmp"; say "the kernel didn't answer"; exit 75; }
-  if [ "$status" != 200 ]; then
-    say "the bundle of $repo was refused ($status): $(head -c 300 "$ctmp/repo.bundle")"
-    rm -rf "$ctmp"
-    [ "$status" -ge 500 ] && exit 75
-    exit 1
-  fi
-  if [ -n "$dir" ]; then
-    git -C "$dir" fetch --quiet --no-tags "$ctmp/repo.bundle" '+refs/heads/*:refs/remotes/origin/*' || { rm -rf "$ctmp"; say "fetching the bundle of $repo failed"; exit 1; }
-    git -C "$dir" bundle list-heads "$ctmp/repo.bundle" | grep ' refs/heads/' | while read -r sha ref; do
-      printf '%s: origin/%s is at %s in %s\n' "$repo" "${ref#refs/heads/}" "$(printf '%s' "$sha" | cut -c1-12)" "$dir"
-    done
-  else
-    # origin has no transport (publish goes through aidenhq): set before the clone is moved into place, so a half-stopped box never leaves a wrong origin.
-    part=$(mktemp -d "$ws/.$name.cloning-XXXXXX")
-    git clone --quiet "$ctmp/repo.bundle" "$part" && git -C "$part" remote set-url origin "aidenhq://$repo" && mv "$part" "$dest" || { rm -rf "$part" "$ctmp"; say "the clone of $repo failed"; exit 1; }
-    printf '%s: cloned into %s\n' "$repo" "$dest"
-  fi
-  rm -rf "$ctmp"
-}
+# clone.ts is the one owner of a clone: finding it, refreshing it, making it (the runner brings an agent run's repos with the same code).
+CLONE=${AIDENHQ_CLONE:-/opt/aidenhq/image/runner/clone.ts}
+[ -f "$CLONE" ] || CLONE=$(dirname "$0")/../runner/clone.ts
+# The clone at /workspace/<name> (or <org>--<name>) whose origin is this repo: `dir`, empty when none.
+find_clone() { dir=$(AIDENHQ_WORKSPACE=$ws bun "$CLONE" find "$1" 2>/dev/null || true); }
 
 if [ "$cmd" = clone ]; then
   keep=
-  [ "${1:-}" = --keep ] && { keep=1; shift; }
+  [ "${1:-}" = --keep ] && { keep=--keep; shift; }
   [ $# -eq 1 ] || { say "usage: aidenhq clone [--keep] <org/repo>"; exit 2; }
-  clone "$1" "$keep"
-  exit 0
+  valid_repo "$1"
+  exec env AIDENHQ_WORKSPACE="$ws" bun "$CLONE" clone $keep "$repo"
 fi
 
 if [ "$cmd" = ship ]; then
@@ -119,7 +68,7 @@ if [ "$cmd" = ship ]; then
   [ -n "$parts" ] || { say "$link isn't a GitHub pull request link (https://github.com/<org>/<repo>/pull/<n>)"; exit 2; }
   repo=${parts% *} n=${parts#* }
   valid_repo "$repo"
-  clone "$repo" ""
+  AIDENHQ_WORKSPACE=$ws bun "$CLONE" clone "$repo" || exit $?
   find_clone "$repo"
   [ -n "$dir" ] || { say "no clone of $repo in $ws"; exit 2; }
   dirty=$(git -C "$dir" status --porcelain) || { say "could not read the state of $dir"; exit 1; }

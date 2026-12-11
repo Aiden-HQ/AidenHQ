@@ -20,6 +20,10 @@ export const SHARED: Record<string, string[]> = {
   // A stored login's bounded vocabulary (spellings, unwrapping): the kernel's session check reads it by path, and the sign-in
   // job's request guard ships in the computer image (its own build context, so it holds a copy).
   "core/src/text/hidden.ts": ["core/image/ui-review/hidden.ts"],
+  // What design_evidence_put takes: the design module's store and the box's `ui-review put` read one copy.
+  "core/modules/design/src/evidence-limits.ts": ["core/image/ui-review/evidence-limits.ts"],
+  // The live-app write rule: the apps gate's test door and the ui-review guard (its own build context) read one copy.
+  "core/src/text/live-mode.ts": ["core/image/ui-review/live-mode.ts", "core/modules/apps-platform/gate/src/live-mode.ts"],
   // The app CI template installs Bun the way the product does: the same checksummed download (no copy of the pin or the sums elsewhere).
   "ops/lib/bun.sh": ["core/modules/ci/template/.github/supply-chain/bun.sh"],
 };

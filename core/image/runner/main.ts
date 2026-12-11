@@ -6,13 +6,15 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { type AgentSessionSpec, type CodeSessionSpec, type ProgressFact, SessionResult, SessionSpec, setupDecl } from "../../launcher/protocol.ts";
-import { BundleUnavailable, kernelInbox, kernelStream, runAgent } from "./agent.ts";
+import { runAgent } from "./agent.ts";
 import { checkpointer, restore } from "./checkpoint.ts";
+import { BundleUnavailable } from "./clone.ts";
 import { gatherEvidence } from "./evidence.ts";
 import { CONTINUE, installSkills, isHarness, lineSink, loadSession, redact, runHarness, type Harness, type HarnessResult } from "./harness.ts";
 import { claude } from "./harness-claude.ts";
 import { codex } from "./harness-codex.ts";
 import { ensureIdentity, seedHome } from "./home.ts";
+import { kernelInbox, kernelStream } from "./kernel.ts";
 import { git, killGroup, run } from "./proc.ts";
 import { startSampler } from "./sampler.ts";
 
@@ -45,11 +47,12 @@ async function loadHarness(spec: SessionSpec, module: string | undefined): Promi
   throw new Failed(`${module} does not default-export a harness`);
 }
 
-const progress = (line: string) => appendFileSync(join(OUT, "progress.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), line: redact(line) })}\n`);
-// A harness step, marked so the kernel's progress judge reads it and not the runner's own words.
-const step = (text: string) => appendFileSync(join(OUT, "progress.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), line: redact(text), step: true })}\n`);
-// A liveness fact (finished work, or output from work still running), as the judge reads it.
-const fact = (f: ProgressFact) => appendFileSync(join(OUT, "progress.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), ...f, line: redact(f.line) })}\n`);
+// One line of progress.jsonl, which the kernel's judge reads: the runner's own words, a harness `step` (marked so the judge reads it and
+// not the runner's words), or a liveness fact (finished work, or output from work still running).
+const emit = (line: string, extra: Partial<ProgressFact> = {}) => appendFileSync(join(OUT, "progress.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), ...extra, line: redact(line) })}\n`);
+const progress = (line: string) => emit(line);
+const step = (text: string) => emit(text, { step: true });
+const fact = (f: ProgressFact) => emit(f.line, f);
 const bash = async (cmd: string, o: { cwd: string; log: string; timeoutMs?: number }) => {
   const sink = lineSink((s) => appendFileSync(join(OUT, o.log), s));
   try {
@@ -234,7 +237,7 @@ async function main() {
     const logFile = join(OUT, "harness.log");
     const sink = lineSink((s) => appendFileSync(logFile, s));
     harness = await runHarness(await loadHarness(spec, env.AIDENHQ_HARNESS_MODULE), spec, {
-      workdir: REPO, stateDir: STATE, resume, prompt, deadline: new Date(deadline.getTime() - margin), token, abort: abort.signal, progress,
+      workdir: REPO, stateDir: STATE, resume, prompt, deadline: new Date(deadline.getTime() - margin), token, abort: abort.signal, progress, step, fact,
       log: (chunk) => sink.write(chunk),
     }).finally(() => sink.end());
   } catch (e) {

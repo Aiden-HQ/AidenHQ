@@ -52,7 +52,7 @@ Apps are **shadcn/ui + Tailwind** (Vite + React) from the app starter, themed by
 - **`ui-review capture <url> --paths /,/x --out <dir> [--widths 390,1280] [--themes light,dark] [--baseline <dir>]`** takes
   screenshots (by default at 390, 768, 1024, 1280, 1512, 1920 and 2560 in light and dark), runs axe (WCAG 2.2 AA), measures
   web vitals, collects page errors and checks layout. Read `<dir>/report.md` first, then **open every screenshot**.
-  `--palettes neutral,warm` loops themes on pages that read `?palette=`. **`ui-review routes <url> --paths /,/x --out <dir>`**
+  A page that reads `?palette=` takes one path per palette (`--paths /,/x?palette=neutral,/x?palette=warm`). **`ui-review routes <url> --paths /,/x --out <dir>`**
   clicks the pages' links and checks each renders on click, Back/Forward and reload (a local build only; skip it for a
   mockup whose links lead nowhere yet).
 - **agent-browser** for states and interactions:
