@@ -52,164 +52,172 @@ The owner's decision (OD4b, 2026-12-11) is fixed:
 
 - **Data key.** The 32 bytes in `master.key` today, unchanged: nothing is migrated and no secret is re-sealed, so every
   `core.secrets` box stays byte-identical. The data key never changes.
-- **Server copy.** The data key stays where it is: `master.key` on a self-hosted install, the platform Secret on a hosted one.
-  This is OD4b's "random data key stays on the server for unattended boot". The plan calls it "wrapped by the server key".
-  Here that wrap is the host's file protection (or the platform's Secret), as today, and no second key file is added. A
-  separate server key-encryption key on the same disk would protect nothing more: whoever reads one file reads the other.
-  Boot is unchanged.
-- **Password wrap.** The data key encrypted with a key derived from the owner's password.
-- **Recovery wrap.** The data key encrypted with a key derived from a recovery code.
+- **Server copy.** The data key stays where it is, file-protected on a self-hosted install (`master.key`, 0640
+  root:kernel) and Secret Manager-protected on a hosted one. This is OD4b's "random data key stays on the server for
+  unattended boot", and boot is unchanged. The plan calls it "wrapped by the server key". No separate key-encryption key is
+  added: on the same disk, with the same readers, it would protect nothing more.
+- **Password wrap.** The data key sealed with a key derived from the owner's password.
+- **Recovery wrap.** The data key sealed with a key derived from a recovery code.
+
+"Wrap" below always means that AEAD ciphertext.
 
 ### Wrap format
 
-One small module, `core/src/modhost/keywrap.ts`, is used by the kernel (to wrap) and the updater (to unwrap at restore):
+One small module, `core/src/modhost/keywrap.ts`, is used by the kernel (to wrap) and by the updater (to unwrap at restore):
 
 ```
 Wrap = { v: 1, kind: "password" | "recovery", kdf: { alg: "scrypt", N: 131072, r: 8, p: 1, salt: <16 bytes b64> },
-         nonce: <12 bytes b64>, box: <AES-256-GCM(data key) + tag, b64> }
+         nonce: <12 bytes b64>, box: <48 bytes b64: AES-256-GCM(data key) with its 16-byte tag> }
 ```
 
 - **KDF.** scrypt from `node:crypto`, so no new dependency. N=2^17, r=8, p=1, 32-byte output, `maxmem` 256 MiB. That is
-  OWASP's scrypt floor; it takes about 0.2 s under Bun 1.4. One derivation runs at a time per process. A new salt is drawn on
-  every wrap.
-- **AEAD.** AES-256-GCM. The AAD is `aidenhq-key-wrap\n1\n<kind>`, so a recovery wrap can never pass as a password wrap.
-- **Unwrap check.** A wrap opens only if the GCM tag verifies, and the result's sha256 must equal the record's `key`
-  fingerprint (`keyFingerprint`). A wrong password or code fails before anything else happens.
-- **Recovery code.** 20 random bytes in base32, shown in groups of four. It goes through the same scrypt, so there is one code
-  path.
+  OWASP's scrypt floor; it takes about 0.2 s under Bun 1.4. Each wrap draws a new salt and nonce. One derivation runs at a
+  time per process.
+- **KDF input.**
+  - A password is NFKC-normalised and UTF-8 encoded, exactly as Better Auth's verifier normalises it, so any spelling the
+    sign-in accepts also restores. Whitespace is kept.
+  - A recovery code is 20 random bytes in RFC 4648 base32, shown in groups of four. It decodes with case ignored and
+    spaces and hyphens removed. It goes through the same scrypt, so there is one code path.
+- **AEAD.** AES-256-GCM, with the AAD `aidenhq-key-wrap\n1\n<kind>`, so a recovery wrap never passes as a password wrap.
+- **Parser.** It runs before any derivation.
+  - It refuses a record over 64 KiB.
+  - It accepts at most one wrap of each kind, with exactly the v1 parameters above.
+  - Base64 must be canonical, the salt 16 bytes, the nonce 12 bytes and the box 48 bytes.
+- **Unwrap check.** A wrap opens only if the GCM tag verifies, and the sha256 of the result must equal the record's `key`
+  fingerprint (`keyFingerprint`).
 
 ### Where wraps live
 
-A table `core.key_wraps`, one row per wrap:
+A table `core.key_wraps`. Its primary key is `(kind, state)`. There is one data key and one owner per install, so it has no
+workspace column.
 
 | column | meaning |
 | --- | --- |
-| `user_id` | the owner, with `on delete cascade` |
+| `user_id` | the owner, with `on delete cascade` (a first-run owner that `issueSetupLink` removes takes its wraps along) |
 | `kind` | `password` or `recovery` |
-| `state` | `current` or `staged` |
+| `state` | `current`; or `pending`, for a recovery code shown but not yet confirmed |
 | `wrap` | the Wrap JSON |
-| `bound_to` | for `password`: sha256 of the `auth.account` credential hash the wrap was made for; null for `recovery` |
-| `replaces` | for a `staged` row: sha256 of the credential hash it replaces |
+| `bound_to` | for a password wrap: sha256 of the `auth.account` credential hash it was made for; null for recovery |
 | `made_at` | when the row was written |
 
-- **One row per state.** Primary key `(kind, state)`: there is at most one current and one staged wrap of each kind. There is
-  one data key and one owner per install, so no workspace column is needed.
 - **Grants.** Only the kernel's own roles (`lifecycle` and `owner`) are granted the table. A module or app role gets nothing.
 - **The binding.** A password wrap is valid when its `bound_to` equals the sha256 of the owner's current credential hash.
-  This is checked from stored state only, with no password. Every stale state is visible this way:
-  - a password changed with no wrap written after it;
-  - a legacy argon2id hash replaced at sign-in;
-  - an owner who never enrolled.
+  This is checked from stored state, with no password. A password write that bypassed this design, or an owner who never
+  enrolled, therefore shows up as no valid wrap. It is never mistaken for a good one.
 
-### Paths that write a wrap
+### Writing a password wrap: one rule
 
-Each path below holds the owner's plaintext password. Each calls one function,
-`ensurePasswordWrap(user, password, credentialHash)`. If the current password wrap is valid, it does nothing. Otherwise it
-derives a new wrap and replaces the current row, in one transaction.
+A password wrap is written only in the same transaction that holds the credential row it is bound to. That transaction
+either writes the hash or locks the row (`select password from auth.account ... for update`) and checks that it is still
+the hash just verified. Nothing is staged. No restart repair is needed. Two writers of different moments cannot leave a
+wrap that claims a binding it lacks.
 
-| path | when it wraps |
+The kernel holds the data key in memory (the vault was opened with it), so it wraps from that copy. The data key never
+changes, so a re-wrap never needs the old password.
+
+| path | what commits together |
 | --- | --- |
-| first run (`signUp`, owner role) | in `signUp`'s own transaction, with `bound_to` set to the hash it inserts |
-| owner password sign-in (`signInOnce`, after the session is admitted) | `ensurePasswordWrap`, after any legacy rehash |
-| setup-link completion (`firstrun.ts` `finish`, after `aidenhq reset` or a fresh link) | always re-wraps with a fresh salt |
-| `changePassword` (owner) | stage, then settle (below) |
-| `backup` on an owner with no valid password wrap | asks for the password (below) |
+| first run (`signUp`, owner role) | the user, the credential hash and the password wrap, in `signUp`'s one transaction |
+| owner password sign-in (`signInOnce`, after admission) | if the wrap is not valid: the legacy argon2id rehash (when there is one) and the new wrap in one transaction; otherwise nothing |
+| setup-link completion (`firstrun.ts` `finish`, which includes the completion after `aidenhq reset`) | always a fresh wrap against the hash `signIn` verified, in the transaction that consumes the token |
+| `changePassword` (owner) | the new hash, K5's revocation and the new wrap, in one transaction (below) |
+| `backup` on an owner with no valid wrap | the wrap against the hash just verified (see Backup) |
 
-- `checkPassword` writes nothing. It never admits a session.
-- The member reset (`acceptReset`) and member sign-ins never touch `core.key_wraps`. The function returns at once for any user
-  whose role is not `owner`.
-- `aidenhq reset` itself writes nothing, because it holds no password. Its devices and tokens are ended by K5. The setup-link
-  completion that follows re-wraps (table above).
-- **Why a re-wrap never needs the old password.** The kernel holds the data key in memory (the vault was opened with it), so
-  it wraps from that copy. The data key never changes, so the result is always correct.
+- **`changePassword`.** For the owner, it stops calling Better Auth's `changePassword` endpoint. It writes the hash itself,
+  as `signUp` and `acceptReset` already do: Better Auth's own hasher, through `(await auth.$context).password`.
+  1. The current password is checked with Better Auth's verifier. A wrong one changes and derives nothing.
+  2. The new wrap is derived before the transaction opens.
+  3. One transaction then does K5's revocation (the other sessions, devices, pairing codes and MCP tokens), writes the new
+     hash and replaces the password wrap.
+  4. After the commit, the caller's replacement session is issued, as `oidcSession` issues one
+     (`auth.api.oidcSession`), and returned with its cookie. That keeps K5's contract.
 
-### Password change: crash order
-
-`changePassword` keeps K5's order: the current password is checked, revocation commits, then Better Auth writes the new hash
-in its own call. Around that:
-
-1. **Check.** The current password is checked first, so a wrong one derives nothing.
-2. **Stage.** Derive the new wrap. Insert it as `staged`, with `replaces` set to the sha256 of the credential hash read now.
-3. **Commit.** Better Auth commits the new password hash.
-4. **Settle.** One transaction locks the owner's `core.key_wraps` rows (`for update`) and reads the credential hash H:
-   - If a staged row exists and `replaces` ≠ sha256(H), the change committed. The staged row becomes current, with
-     `bound_to` = sha256(H), and the old current row is deleted.
-   - If a staged row exists and `replaces` = sha256(H), the change did not commit. The staged row is deleted.
-   - If no staged row survives and the current wrap is not bound to H (an export settled between steps 2 and 3), the
-     password in hand makes a fresh current wrap. This is `ensurePasswordWrap`.
-
-Settle reads stored state only, so it also runs where no password is in hand: at kernel start, and at the start of every
-backup export.
-
-- **A kill after step 3 and before step 4.** The restart settles and promotes the staged wrap. No sign-in is needed. The old
-  password no longer unwraps the stored wrap.
-- **A kill before step 3.** The password is unchanged. Settle drops the staged wrap and the old wrap stays current.
-- **A kill between steps 1 and 2.** Nothing was written.
-
-This replaces the plan's wording ("the wrap that opens with the committed password is kept"). That test needs the plaintext
-password, which a restart does not have, so it cannot run there. The hash comparison reaches the same outcome from stored
-state.
+  A kill before the commit keeps the old password, old wrap and everything unrevoked. A kill after it leaves the new
+  password and new wrap with everything revoked, and the owner signs in again.
+- **Not wrapped.**
+  - `checkPassword` never admits a session.
+  - The member reset (`acceptReset`) and member sign-ins return at once, as they do for any user whose role is not `owner`.
+  - `aidenhq reset` holds no password: K5 ends its devices and tokens, and the setup-link completion after it re-wraps.
 
 ### Identity-provider owners and the recovery code
 
-- **Who is one.** An owner who cannot type a password into the board. Either the `login` setting has `oidc` on (password
-  sign-in refused), or the owner has no `credential` account row.
-- **When the code is made.**
-  - When the owner turns `oidc` on in Settings. The response shows the code once, and the wrap is written in the same
-    transaction as the setting.
-  - From Settings, "New recovery code". It derives a new wrap and replaces the current recovery row in one transaction, so
-    the old code stops working at once. It needs an owner session, as every Settings write does.
-  - At `backup`, for an identity-provider owner with no recovery wrap (below).
-- **The code itself is never stored.** Only its wrap is kept. The board shows the code once and tells the owner to keep it
-  with their password manager entries.
-- **When the policy flips back to passwords.** The recovery wrap stays and still opens the key. The owner's password wrap
-  becomes current again at their next password sign-in.
+- **Who is one.** The owner of an install whose committed `login` setting has `oidc` on, which refuses password sign-in.
+- **An owner who cannot sign in.** If `login` is accounts and the owner has no `credential` account row, the owner can sign
+  in neither way. `backup` refuses and names the repair (`aidenhq reset` and its setup link). It is not treated as an
+  identity-provider owner.
+- **Making a code.** A new code is made in three places:
+  - At the first admitted OIDC session of an owner with no current recovery wrap. This covers installs that start with
+    `oidc` on, hosted ones included, and existing owners who never change the setting.
+  - When the owner turns `oidc` on in Settings.
+  - From Settings, "New recovery code". It needs an owner session, as every Settings write does.
+- **Confirming a code.** Each of the three runs the same flow:
+  1. The board shows the code once and writes its wrap as `pending`.
+  2. The owner types the code back.
+  3. In one transaction, the pending row becomes current and the old current row is deleted.
+
+  Until the owner confirms, the old code still works. A lost or closed page loses nothing: the next session offers a new
+  candidate, which replaces the pending row.
+- **The code itself is never stored.** Only its wrap is kept.
+- **Old backups keep their code.** A new code changes what future backups carry. An older backup still opens with the code
+  that was current when it was made.
+- **When the policy flips back to passwords.** The recovery wrap stays and still opens the key. The password wrap is
+  checked, and re-made if stale, at the owner's next password sign-in.
 
 ### Backup
 
-The portable backup is the output of `aidenhq-updater backup`. Its record carries the wraps inline:
+The portable backup is the output of `aidenhq-updater backup`. Its record carries the wraps inline, written once with the
+rest of the record:
 
 ```
 pre-upgrade.dump.release = { from, sha256, roles, key, wraps?: Wrap[] }
 ```
 
-An update's automatic pre-upgrade dump writes a fresh record without `wraps`. It is meant for a rollback on the same host,
-which opens with the host's own key, as today. A record with `wraps` was therefore always written by `backup` for the dump
-beside it, and is never left over from an older one.
+An update's automatic pre-upgrade dump writes its record without `wraps`. It is meant for a rollback on the same host, which
+opens with the host's own key, as today. A record with `wraps` was therefore written by `backup` for the dump beside it, and
+is never left over from an older one.
 
-`backup` keeps today's checks (settled, not failed, `master.key` present, the vault opens), writes the dump, then:
+`backup` runs in this order:
 
-1. **Export.** It runs the kernel image's new one-shot entry, `aidenhq key-wraps`. That entry settles, then exports every
-   valid wrap: the current password wrap if its binding matches, and the current recovery wrap.
-2. **Not enrolled.** The entry exits with `enrol_password` when the owner signs in with a password and has no valid password
-   wrap. It exits with `enrol_recovery` when the owner signs in through a provider and has no recovery wrap.
-   - **`enrol_password`.** The updater reads the password from the terminal with echo off, or from stdin with
-     `--password-stdin`. It is never taken from argv. The updater passes it on the entry's stdin. The entry checks it
-     against the owner's credential hash with Better Auth's own verifier, counted toward the account's lockout as a sign-in
-     is. It writes the wrap and exports. A wrong password writes nothing and the backup fails. No backup is ever written
-     that a clean host cannot unlock.
-   - **`enrol_recovery`.** The entry mints a recovery code, writes its wrap and exports. The updater prints the code once on
-     the terminal. Whoever runs this is root on the host and can already read `master.key`, so printing the code there
-     exposes nothing new.
-3. **Write the record.** The updater writes the record again, whole, with `wraps`. `master.key` is never copied into the
-   dumps folder, and its value is never printed, logged or returned. The message names the three files and says the backup
-   opens with the owner's password, or with the recovery code.
+1. **Today's checks.** The release is settled and not failed, `master.key` is present, and the vault opens.
+2. **Export or enrol, before anything on disk changes.** The updater runs a new one-shot entry of the kernel image,
+   `aidenhq key-wraps --out <file>`. It uses the private channel that `aidenhq secret get` already uses (`wire.ts`): the
+   answer goes to a root-only file on a folder the kernel mounts, never to stdout, because every container logs to the
+   journal, and never in argv. The entry exports every valid wrap: the password wrap if its binding matches, and the
+   current recovery wrap. If the owner has none of the kind it needs, the entry asks for enrolment.
+   - **A password owner with no valid password wrap.** The updater needs a controlling terminal. It reads the password
+     with echo off, or one line from stdin with `--password-stdin`, removing only the final newline. It passes the password
+     to the entry through a second root-only file, which it deletes afterwards. The entry checks the password against the
+     owner's credential hash with Better Auth's verifier. It writes the wrap under the one rule above and exports. One
+     attempt per run: a wrong password writes nothing, and `backup` stops with no dump made. A one-shot process cannot
+     reach the running board's lockout counter, and the verb is root-only, so one attempt per run is the limit.
+   - **An identity-provider owner with no recovery wrap.** Same terminal rule. The entry mints a code and writes its wrap
+     as current, because whoever runs the command is root and is reading it now. It returns the code in the private file,
+     and the updater prints it once on the terminal. Root can already read `master.key`, so this exposes nothing new.
+3. **Dump.** `host.dump` is given the wraps and writes the record with them in its one whole write (`wire.ts`).
 
-`backup` refuses while no owner exists (first run not finished). There is nothing to wrap for yet.
+The wraps are taken just before the dump. The data key never changes, so a wrap from any moment opens the dump. The backup
+opens with the password, or code, that was current when it was made.
+
+`master.key` is never copied into the dumps folder, and its value is never printed, logged or returned. The message names
+the three files and says the backup opens with the owner's password, or with the recovery code. `backup` refuses while no
+owner exists (first run not finished): there is nothing to wrap for yet.
 
 ### Restore
 
-`restore <folder>` finds the data key first, before anything changes on the host. It tries, in this order:
+`restore <folder>` must hold the data key before it stops a service or writes anything: the restored kernel needs it to open
+the vault. It looks for the key in this order:
 
 1. `master.key` in the folder. This covers pre-N19 backups, and anyone who kept the key. It is checked against the record's
    fingerprint, as today.
 2. This host's own `master.key`, if its fingerprint equals the record's. This is the same install restoring its own backup,
    and it covers an owner who forgot the password but still has the host.
-3. Otherwise `wraps` must be present. The updater asks for the password or the recovery code, on the terminal or with
-   `--password-stdin`. It tries each wrap with it, using the shared module. It needs no database and no kernel. If no wrap
-   opens to the fingerprinted key, it refuses with nothing written: no key, no dump and no roles.
+3. Otherwise the record's `wraps`, parsed as above. The updater asks once for the password or the recovery code, on the
+   terminal or with `--password-stdin`. It tries each wrap with the shared module, and needs no database and no kernel.
 
-The rest is today's restore, unchanged:
+If none of the three yields the fingerprinted key, `restore` refuses and changes nothing: no service is stopped, and no key,
+roles, dump or files are written.
+
+From there it is today's restore, unchanged:
 
 - the same-release rule (the running release must equal the dump's);
 - stop the services, restore the roles and the dump, write the data key whole to `master.key` (0640 root:kernel), clear the
@@ -221,8 +229,7 @@ The restored database brings its own `core.key_wraps`, which match the restored 
 
 - On the same host: route 2.
 - On a new host: the recovery code, if the owner has one, or a kept `master.key` (route 1).
-- With none of these, the secrets are lost. The rest of the database restores, and every connection is made again. The
-  restore says so.
+- With none of these, the backup cannot be restored.
 
 ### Hosted installs
 
@@ -230,6 +237,8 @@ The restored database brings its own `core.key_wraps`, which match the restored 
   stays outside the platform's backup plan. Boot is unchanged.
 - **Wraps.** They live in `core.key_wraps`, in Postgres, so the platform's backup of the `pg` claim carries them.
 - **Platform restore.** It uses the Secret Manager key, as today.
+- **Recovery code.** Hosted installs typically start with `oidc` on, so the owner is offered the code at the first OIDC
+  session (above).
 - **No `backup` verb on hosted.** The owner verbs (`verbs.ts` `ownerVerb`) run on a self-hosted server only. If a hosted
   export is added later, it uses the same `aidenhq key-wraps` entry and the same record, so it restores on a self-hosted
   install with the password.
@@ -238,13 +247,16 @@ The restored database brings its own `core.key_wraps`, which match the restored 
 
 N19c edits these files. This lane does not:
 
-- **The installer's key display** (`install.ts` `masterKeyLines`). Install no longer shows or names the key.
-- **The cutover alert** (`host.ts` `masterKeyNote`). It is dropped: there is nothing for the owner to save.
+- **The raw key the seed step returns.** It goes from `seedMasterKey`, `seedFiles` and the installer's dependency
+  (`wire.ts`), and from the installer's display (`install.ts` `masterKeyLines`). Install no longer shows or names the key.
+- **The key alert.** `host.ts` `masterKeyNote` and both of its call sites (`host.ts`, and `cutover.ts` `seedFiles`) are
+  dropped: there is nothing for the owner to save.
 - **`backup`'s message and `restore`'s usage text** (`verbs.ts`).
 - **The restore guide** (`docs/operations/restore.md`). The backup becomes three files; restore asks for the password.
 - **ADR 0029.** Its "show the key once / the key is all there is to keep safe" consequence is superseded by a short new ADR.
 
-No Home card, no `show-key` verb and no download button (OD4b drops P73's master-key part).
+No Home card, no `show-key` verb and no download button (OD4b drops P73's master-key part). The recovery code's one-time
+display is a step of the OIDC sign-in, not a Home card.
 
 ## Residual risks (accepted)
 
@@ -256,8 +268,8 @@ No Home card, no `show-key` verb and no download button (OD4b drops P73's master
   is out of scope.
 - **A database read now carries the wraps.** Anyone who can read `core.key_wraps` can guess the owner's password offline
   against it. They can already do that against `auth.account`. Grants keep the table to the kernel's roles.
-- **Lost password, lost host, no recovery code: the secrets are lost.** This is the owner's accepted trade ("nothing to
-  save"). Root on a live host can still copy `master.key` by hand.
+- **Lost password, lost host, no recovery code: the backup cannot be restored.** This is the owner's accepted trade
+  ("nothing to save"). Root on a live host can still copy `master.key` by hand.
 - **A password-only owner gets no recovery code.** The decision gives codes to identity-provider owners only.
 
 ## Pins for N19c
@@ -267,15 +279,22 @@ These are the plan's N19c pins, with this design's names:
 1. The host reboots and opens the vault with no password.
 2. A backup restores on a clean install with the password alone. An identity-provider owner's restores with the recovery
    code.
-3. A wrong password or code is refused before anything changes on the host.
+3. A wrong password or code is refused before anything changes on the host. Test this on a clean host whose own key has a
+   different fingerprint.
 4. Every `core.secrets` box is byte-identical before and after a password change, and the old password opens no stored wrap.
-5. The archive holds neither the key bytes nor `master.key` (search it for both).
-6. Crash cases: a kill between Commit and Settle, then a restart with no sign-in, then a backup that restores with the new
-   password; a kill before Commit keeps the old password and wrap.
+5. Neither the key bytes nor their base64 appear in the decoded dump contents, the record, captured logs (journal included)
+   or any response. Search the decoded dump, not the compressed archive, for both forms and for `master.key`.
+6. Crash cases:
+   - a kill before `changePassword`'s commit keeps the old password and old wrap;
+   - a kill after it leaves the new password and the new wrap, and a backup made then restores with the new password;
+   - a password change, or a recovery-code confirmation, during `backup` still yields a backup that opens with the
+     credential that was current at export.
 7. Enrolment cases:
    - an unenrolled owner's first `backup` asks for the password, enrols, and restores on a clean host;
+   - a wrong password there leaves the previous dump untouched;
    - an existing install enrols at the owner's next sign-in;
    - the setup-link completion after `aidenhq reset` re-wraps;
+   - an existing OIDC owner is offered a code at the next OIDC session;
    - a pre-N19 backup still restores with its `master.key`.
 8. A member reset leaves `core.key_wraps` unchanged.
 
