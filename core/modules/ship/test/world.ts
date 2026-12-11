@@ -4,7 +4,7 @@ import { z } from "@aidenhq/core-sdk";
 import { holdModule, type HostWorld } from "../../../test/modhost-world.ts";
 import { CHIEF_OF_STAFF, moduleWorld, saveSetting, type Stub } from "../../../test/module-world.ts";
 
-const STUBS: Record<string, Stub> = {
+export const STUBS: Record<string, Stub> = {
   github: {
     manifest: `connections:
   github:
@@ -117,7 +117,7 @@ type Checks = { runs: Record<string, unknown>[]; view: { state: string; result: 
 type Carry = { verify?: { pass: boolean; why: string }; status?: { reason: string }; delayMs?: number };
 export type ShipWorld = HostWorld & { carry(c: Carry): Promise<void>; carried(): Promise<{ verifies: Record<string, unknown>[]; dismissals: Record<string, unknown>[] }>; resolved(): Promise<Record<string, unknown>[]>; facts(f: Partial<WorldFacts>): Promise<void>; asked(): Promise<Record<string, unknown>[]>; setting(key: string, value: unknown): Promise<void>; checks: Checks };
 
-const CARRY_STUB: Stub = {
+export const CARRY_STUB: Stub = {
   manifest: `connections:
   approval_carry:
     transport: { kind: worker }

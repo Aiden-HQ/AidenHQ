@@ -3,7 +3,7 @@
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { CHIEF_OF_STAFF, moduleWorld, type Stub } from "../../../test/module-world.ts";
 
-const STUBS: Record<string, Stub> = {
+export const STUBS: Record<string, Stub> = {
   // A Slack stand-in with a pushed source: its message table is Intake's (kept with bulk ingest off), its reaction
   // table nobody's (not written with bulk off); every item announces its event either way.
   slack: {

@@ -10,7 +10,7 @@ const SIGNER = "receipt-signer-for-tests";
 export const REPO = "acme/api";
 export const sha = (c: string) => c.repeat(40).slice(0, 40);
 
-const STUBS: Record<string, Stub> = {
+export const STUBS: Record<string, Stub> = {
   "chief-of-staff": CHIEF_OF_STAFF,
   github: {
     manifest: `sources:

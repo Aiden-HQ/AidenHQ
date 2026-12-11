@@ -6,7 +6,7 @@ import { drainModule, holdModule, type HostWorld } from "../../../test/modhost-w
 import { CHIEF_OF_STAFF, moduleWorld, saveSetting, type Stub } from "../../../test/module-world.ts";
 import { append } from "../../../src/events/index.ts";
 
-const STUBS: Record<string, Stub> = {
+export const STUBS: Record<string, Stub> = {
   "chief-of-staff": CHIEF_OF_STAFF,
   tasks: { manifest: "", skills: ["delegate-work"] },
   apps: { manifest: "connections:\n  apps:\n    transport: { kind: worker }\n    tools: { read: [app_view] }\nworker: { entry: src/main.ts }" },

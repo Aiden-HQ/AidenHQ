@@ -94,7 +94,7 @@ export default { tools: { google_workspace: {
   },
 } } };`;
 
-const STUBS: Record<string, Stub> = {
+export const STUBS: Record<string, Stub> = {
   google: {
     manifest: `connections:
   google_workspace:

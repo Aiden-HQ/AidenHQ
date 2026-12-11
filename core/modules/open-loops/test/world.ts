@@ -5,7 +5,7 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { CHIEF_OF_STAFF, moduleWorld, type Stub } from "../../../test/module-world.ts";
 
 const SLACK_TOOLS = ["slack_search_public_and_private", "slack_search_public", "slack_read_thread", "slack_read_channel", "slack_read_user_profile", "slack_search_users"];
-const STUBS: Record<string, Stub> = {
+export const STUBS: Record<string, Stub> = {
   slack: {
     manifest: `connections:
   slack:

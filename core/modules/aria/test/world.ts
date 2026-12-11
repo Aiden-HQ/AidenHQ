@@ -22,7 +22,7 @@ export default { tools: { google_workspace: {
   ${WRITES.filter((t) => t !== "calendar_create_event" && t !== "gmail_send").map((t) => `${t}: (a) => ({ ok: a }),`).join(" ")}
 } } };`;
 
-const STUBS: Record<string, Stub> = {
+export const STUBS: Record<string, Stub> = {
   google: {
     manifest: `connections:
   google_workspace:
