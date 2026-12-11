@@ -374,3 +374,27 @@ const VENDOR_TOKENS: RegExp[] = [
 
 /** `text` with every vendor token shape replaced by `mask` (each consumer keeps its own marker). */
 export const maskVendorTokens = (text: string, mask: string): string => VENDOR_TOKENS.reduce((out, p) => out.replace(p, mask), text);
+
+/** Runs `fn` now and then every `ms`, never two at once (a slow run makes the next one wait rather than stack up); a failure is
+ *  logged under `name`, once per cause until a run succeeds. */
+export function every(name: string, ms: number, fn: () => Promise<unknown>): { stop(): void } {
+  let busy = false;
+  let last = "";
+  const run = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      await fn();
+      last = "";
+    } catch (e) {
+      const text = errText(e);
+      if (text !== last) console.error(`${name} failed:`, text);
+      last = text;
+    } finally {
+      busy = false;
+    }
+  };
+  void run();
+  const timer = setInterval(() => void run(), ms);
+  return { stop: () => clearInterval(timer) };
+}

@@ -5,7 +5,6 @@
 import { z } from "zod";
 import { PROJECT } from "./compose.ts";
 import type { Exec } from "./host.ts";
-import { errText } from "../kinds/index.ts";
 
 /** Grafana is published on the host's loopback here (monitoring's module). */
 export const GRAFANA_URL = "http://127.0.0.1:3131";
@@ -94,31 +93,4 @@ export async function ensureGrafanaToken(d: GrafanaTokenDeps): Promise<string | 
   await d.secrets.put(GRAFANA_TOKEN, key);
   held.token = key;
   return "grafana: minted a Viewer service-account token and stored it in the vault";
-}
-
-/** Runs `ensureGrafanaToken` every `ms`, never two at once; what it makes is said, a failure is logged once per cause. */
-/** `guard`: the round runs whole under the updater's lock and only while no update is unfinished (it writes the vault through the
- * kernel image, a database writer an update's quiesce does not see); a busy lock skips the round. */
-export function startGrafanaToken(d: GrafanaTokenDeps & { guard?<T>(fn: () => Promise<T>): Promise<T | undefined> }, ms = GRAFANA_TOKEN_MS): { stop(): void } {
-  const dep = { refused: {}, held: {}, ...d };
-  let busy = false;
-  let last = "";
-  const tick = async () => {
-    if (busy) return;
-    busy = true;
-    try {
-      const line = d.guard ? await d.guard(() => ensureGrafanaToken(dep)) : await ensureGrafanaToken(dep);
-      if (line) console.error(`updater: ${line}`);
-      last = "";
-    } catch (e) {
-      const text = errText(e);
-      if (text !== last) console.error("updater: making Grafana's Viewer token failed:", text);
-      last = text;
-    } finally {
-      busy = false;
-    }
-  };
-  void tick();
-  const timer = setInterval(() => void tick(), ms);
-  return { stop: () => clearInterval(timer) };
 }

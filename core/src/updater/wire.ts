@@ -18,12 +18,12 @@ import type { Secrets } from "./grafana-token.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
 import { createReboot, flagSince, kernelRebootTried, newerKernel, packageLocked } from "./reboot.ts";
 import { routeWatch } from "./overdue.ts";
-import { startDockerDf, textfileDir, writeAtomic, writeHostMetrics, type ContainerExits, type DockerDfState } from "./host-metrics.ts";
-import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, type Exec, readSecretsCutover, rolesOf, secretsCutoverFile, writeWhole } from "./host.ts";
+import { textfileDir, writeAtomic, writeHostMetrics, type ContainerExits } from "./host-metrics.ts";
+import { CommandFailed, dockerHost, exec, type Exec, readSecretsCutover, rolesOf, secretsCutoverFile, writeWhole } from "./host.ts";
 import { launcherPreparing, releaseDigests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource } from "./manifest.ts";
-import { diskUsage, reclaimDocker, readReclaim, type ReclaimState } from "./reclaim.ts";
+import { diskUsage, reclaim } from "./reclaim.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, unfinished, withSettled } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
 import { hostSetup } from "./setup.ts";
@@ -35,15 +35,10 @@ import { keptStore, withKept } from "./kept-addresses.ts";
 import { RestartUnknown, type ApiDeps, type Available, type Config, type ConfigResult } from "./api.ts";
 
 const RESTART_MS = 5 * 60_000;
+/** How long a background job waits for its turn at the updater lock. */
+const TURN_MS = 60_000;
 /** The kernel asks for these restarts (restarting it would kill the caller), and the launcher owns live session computers: neither is restartable. */
 const NOT_RESTARTABLE = new Set(["kernel", "launcher"]);
-/** Where the Docker reclaim records its last run, which `reclaim.prom` reads. */
-const reclaimStateFile = (dir: string) => join(dir, "reclaim.json");
-/** The last success a failed run keeps: a failed run never erases when it last worked. */
-async function reclaimState(dir: string): Promise<ReclaimState | null> {
-  return readReclaim(await Bun.file(reclaimStateFile(dir)).text().catch(() => null));
-}
-
 /** Module networks are the updater's (`joinModuleNetworks`), never the launcher's sweep: a kernel restart rejoins them itself. */
 const MODULE_NETWORK = /^aidenhq-mod-/;
 
@@ -440,6 +435,41 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return "";
     }
   };
+  // The background jobs that take the updater lock take turns in this process: on their own timers they would otherwise find each
+  // other holding it and skip their turn every round. One waits a minute at most (a long sweep never holds back the low-disk alert),
+  // then is Busy; so is any holder outside the jobs (an update, a kernel verb).
+  let busy = false;
+  // Those waiting, first come first served; one that gives up leaves the line.
+  const waiting = new Set<() => void>();
+  const inTurn = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (busy) {
+      const handed = await new Promise<boolean>((resolve) => {
+        const wake = () => {
+          clearTimeout(timer);
+          resolve(true);
+        };
+        const timer = setTimeout(() => {
+          waiting.delete(wake);
+          resolve(false);
+        }, TURN_MS);
+        waiting.add(wake);
+      });
+      if (!handed) throw new Busy("another of the updater's jobs holds the lock");
+    }
+    busy = true;
+    try {
+      return await fn();
+    } finally {
+      // Handed straight to the next in line, so none can slip in between.
+      const next = waiting.values().next().value;
+      if (next) {
+        waiting.delete(next);
+        next();
+      } else busy = false;
+    }
+  };
+  const settledJob = <T>(fn: () => Promise<T>): Promise<T> => inTurn(() => withSettled(dir, store, fn));
+
   const kernelTried = join(dir, "reboot-kernel");
   let triedKernel: { running: string; newest: string } | null = null;
   // A Debian or Ubuntu kernel install leaves no reboot flag: the newest installed kernel newer than the running one is the signal.
@@ -558,7 +588,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     // An update or an apply holds the lock for its whole run: the reboot never starts under one, and nothing starts under it.
     locked: async (fn) => {
       try {
-        await withSettled(dir, store, fn);
+        await settledJob(fn);
         return "ran";
       } catch (e) {
         if (e instanceof Busy) return "busy";
@@ -586,15 +616,45 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     log: (m) => console.error(`updater: ${m}`),
   });
 
+  // The ladder's routine (every four hours) and tight (the disk alert's condition) rungs. Under the lock as the reserve prune is: an
+  // upgrade's freshly pulled image is not yet in a container, so a busy lock skips the round rather than race the upgrade's pulls.
+  const record = join(dir, "legacy-reclaim.json");
+  const reclaimRung = async (level: "routine" | "tight") => {
+    await settledJob(async () => {
+      // Read under the lock an upgrade swaps the manifests under. Unreadable, the keep set is unknown: every image stays rather
+      // than the rollback targets going (reclaim reports it).
+      let keep: string[] | undefined;
+      try {
+        keep = existsSync(join(paths.opt, "manifest.json")) ? releaseDigests(releases()) : undefined;
+      } catch (e) {
+        console.error("updater: reading the release images failed, so the reclaim keeps every image:", errText(e));
+      }
+      const out = await reclaim(level, { run: exec, now: Date.now, preparing: launcherPreparing(paths.data), ...(keep ? { keep } : {}) });
+      for (const p of out.problems) console.error(`updater: reclaiming Docker (${level}) failed:`, p);
+      if (out.removedContainers || out.removedImages) console.error(`updater: reclaiming Docker (${level}) removed ${out.removedContainers} one-off containers and ${out.removedImages} images`);
+    }).catch((e: unknown) => {
+      if (!(e instanceof Busy)) throw e;
+    });
+    // Legacy's leftovers on the routine rung only: the tight one runs on the low-disk alert's path, which a cleanup that measures
+    // and removes tens of GB must not hold. Outside the lock: a settled `good` cutover never changes again.
+    if (level !== "routine") return;
+    await reclaimLegacy({
+      run: exec,
+      cutover: () => cutoverStore(dir).read(),
+      read: () => (existsSync(record) ? readFileSync(record, "utf8") : null),
+      write: (text) => writeWhole(record, text, 0o600),
+      leftovers: (root) => legacyHost({ root, exec }).leftovers(),
+      protect: Object.values(paths),
+      alert: (id, text, kind) => store.alert(id, text, kind),
+      // cutover.ts `finish`: a local module whose archive failed is told as `cutover:<attempt>:archive:<module>`.
+      unarchived: async (attempt) => (await store.alerts()).flatMap((a) => (a.id.startsWith(`cutover:${attempt}:archive:`) ? [a.id.slice(`cutover:${attempt}:archive:`.length)] : [])),
+      now: () => new Date(),
+    }).catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)));
+  };
+
   const health = createHealth({
-    reboot: () => reboot.step(),
     store,
     now: () => Date.now(),
-    // One look with no wait for a certificate (the two-failure rule is the patience): a failing hop never holds the health tick.
-    route: routeWatch(store, async () => {
-      const r = await verifyRoute(expo.read(), probe(), { gate: shipsGate(), waitMs: 0 });
-      return r.ok ? { ok: true } : { ok: false, hop: r.hop };
-    }),
     disk: apiDeps.disk,
     usage: () => {
       const s = statfsSync(paths.data);
@@ -603,65 +663,14 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
     prune: async () => {
       // Never while an upgrade or a settings push holds the lock: a busy lock skips this round.
-      await withSettled(dir, store, () => host.prune(releases())).catch((e: unknown) => {
+      await settledJob(() => host.prune(releases())).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;
       });
     },
-    cache: async (tight?: boolean) => {
-      await withSettled(dir, store, () => host.capBuildCache(tight)).catch((e: unknown) => {
-        if (!(e instanceof Busy)) throw e;
-      });
-    },
-    // The one-off containers and old images legacy's unit reclaimed every four hours, or with no age window while the disk
-    // alert's condition holds; the build cache stays `cache`'s step above. Under the lock as `prune` is: an upgrade's freshly
-    // pulled image is not yet in a container, so a busy lock skips the round rather than race the upgrade's pulls. Written
-    // beside state.json for the reclaim textfile.
-    reclaim: async (tight?: boolean) => {
-      await withSettled(dir, store, async () => {
-        // Read under the lock an upgrade swaps the manifests under. Unreadable, the keep set is unknown: every image stays rather
-        // than the rollback targets going (reclaimDocker reports it).
-        let keep: string[] | undefined;
-        try {
-          keep = existsSync(join(paths.opt, "manifest.json")) ? releaseDigests(releases()) : undefined;
-        } catch (e) {
-          console.error("updater: reading the release images failed, so the reclaim keeps every image:", errText(e));
-        }
-        const out = await reclaimDocker({ run: exec, now: Date.now, preparing: launcherPreparing(paths.data), ...(tight ? { tight: true } : {}), ...(keep ? { keep } : {}) });
-        const next: ReclaimState = { last_run: out.last_run, last_success: out.last_success ?? (await reclaimState(dir))?.last_success ?? null, removed_containers: out.removed_containers, removed_images: out.removed_images, reclaimed_bytes: out.reclaimed_bytes };
-        writeWhole(reclaimStateFile(dir), `${JSON.stringify(next)}\n`);
-      }).catch((e: unknown) => {
-        if (!(e instanceof Busy)) throw e;
-      });
-      // Outside the lock: removing tens of GB takes minutes, and a settled `good` cutover never changes again.
-      const record = join(dir, "legacy-reclaim.json");
-      await reclaimLegacy({
-        run: exec,
-        cutover: () => cutoverStore(dir).read(),
-        read: () => (existsSync(record) ? readFileSync(record, "utf8") : null),
-        write: (text) => writeWhole(record, text, 0o600),
-        leftovers: (root) => legacyHost({ root, exec }).leftovers(),
-        protect: Object.values(paths),
-        alert: (id, text, kind) => store.alert(id, text, kind),
-        // cutover.ts `finish`: a local module whose archive failed is told as `cutover:<attempt>:archive:<module>`.
-        unarchived: async (attempt) => (await store.alerts()).flatMap((a) => (a.id.startsWith(`cutover:${attempt}:archive:`) ? [a.id.slice(`cutover:${attempt}:archive:`.length)] : [])),
-        now: () => new Date(),
-      }).catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)));
-    },
+    tight: () => reclaimRung("tight"),
     live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
     ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
     deadman: async () => cfg.read().deadman_url,
-    // Every minute: services placed without runsc are placed again once the host has it, and a kernel the compose file recreated
-    // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
-    networks: () =>
-      withSettled(dir, store, async () => {
-        // A placement that failed does not keep the kernel from its networks; it is still told.
-        let failed: unknown;
-        await host.reconcilePlacement().catch((e: unknown) => void (failed = e));
-        await host.joinModuleNetworks().catch((e: unknown) => void (failed ??= e));
-        if (failed) throw failed;
-      }).catch((e: unknown) => {
-        if (!(e instanceof Busy)) throw e;
-      }),
     services: async () => {
       const r = await exec([...compose, "ps", "--all", "--format", "json"]);
       if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));
@@ -670,6 +679,23 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return composeServices(r.out, configured.out.split("\n").map((l) => l.trim()).filter(Boolean));
     },
     ping: publicPing({ lookup: async (h) => (await lookup(h, { family: 4, all: true })).map((a) => a.address), get: (url, init) => fetch(url, init) }),
+  });
+  // Every minute: services placed without runsc are placed again once the host has it, and a kernel the compose file recreated
+  // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
+  const networks = () =>
+    settledJob(async () => {
+      // A placement that failed does not keep the kernel from its networks; it is still told.
+      let failed: unknown;
+      await host.reconcilePlacement().catch((e: unknown) => void (failed = e));
+      await host.joinModuleNetworks().catch((e: unknown) => void (failed ??= e));
+      if (failed) throw failed;
+    }).catch((e: unknown) => {
+      if (!(e instanceof Busy)) throw e;
+    });
+  // One look with no wait for a certificate (the two-failure rule is the patience): a failing hop never holds the job.
+  const route = routeWatch(store, async () => {
+    const r = await verifyRoute(expo.read(), probe(), { gate: shipsGate(), waitMs: 0 });
+    return r.ok ? { ok: true } : { ok: false, hop: r.hop };
   });
 
   const kernel = async (args: string[]) => {
@@ -719,21 +745,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
   });
 
-  // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`, and `docker system df` read
-  // on its own slower loop so a large Docker store never holds the round.
-  const dockerDf: DockerDfState = {};
+  // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`.
   const containerExits: ContainerExits = new Map();
-  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, cache: dockerDf, containerExits, prune: () => readBuildCachePrune(buildCachePruneFile(paths)), reclaim: () => reclaimState(dir),
-    cutover: () => readSecretsCutover(secretsCutoverFile(paths)),
-    // The kernel's route timings, behind the probe key like the canary.
-    timings: async () => {
-      const key = envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
-      const r = await probe().get("http://127.0.0.1:3121/v1/http-timings", key ? { "x-aidenhq-probe": key } : undefined);
-      return "status" in r && r.status === 200 ? r.body : null;
-    } });
-  const dockerDfReader = () => startDockerDf({ run: exec, state: dockerDf, enabled: async () => (await textfileDir(exec)()) !== null });
+  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, containerExits, cutover: () => readSecretsCutover(secretsCutoverFile(paths)) });
 
-  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, hostMetrics, dockerDfReader, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose, secrets };
+  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose, secrets };
 }
 
 export { applyExposure, chooseDefault };

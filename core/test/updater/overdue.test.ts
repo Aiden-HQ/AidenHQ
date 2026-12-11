@@ -40,10 +40,11 @@ test("while an update has the kernel and services down, the health loop raises n
     services: async () => [{ name: "caddy", running: false, core: true }],
   };
   const health = createHealth(deps);
-  for (let i = 0; i <= 10; i++, t += 60_000) await health.tick();
+  const minute = async () => (await health.live(), await health.services());
+  for (let i = 0; i <= 10; i++, t += 60_000) await minute();
   expect((await w.store.alerts()).filter((a) => /^(live|service):/.test(a.id))).toEqual([]);
   w.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { settled: true })));
-  for (let i = 0; i <= 6; i++, t += 60_000) await health.tick();
+  for (let i = 0; i <= 6; i++, t += 60_000) await minute();
   expect((await w.store.alerts()).filter((a) => /^(live|service):/.test(a.id)).map((a) => a.id.split(":")[0])).toEqual(["live", "service"]);
 });
 
@@ -58,20 +59,13 @@ test("no settings push, module restart or prune lands while an update is unfinis
   expect(ran).toBe(true);
 });
 
-// The route watch, on the health loop's ticks: `answers` says what each check finds.
+// The route watch, on serve's 15-minute job: `answers` says what each check finds.
 function watching(answers: () => { ok: true } | { ok: false; hop: string }, at: UpdaterState = state("good", { settled: true })) {
   const w = setup(at);
   let asked = 0;
   const watch = routeWatch(w.store, async () => (asked++, answers()));
   return { ...w, watch, asked: () => asked, ids: async () => (await w.store.alerts()).map((a) => a.id) };
 }
-
-test("a healthy route stays silent for an hour of ticks, checked every 15 minutes", async () => {
-  const w = watching(() => ({ ok: true }));
-  for (let min = 0; min <= 60; min++) await w.watch(T0 + min * 60_000);
-  expect(w.asked()).toBe(5);
-  expect(await w.ids()).toEqual([]);
-});
 
 test("two failed checks in a row raise one route incident naming the hop, and the first verified check resolves it", async () => {
   let ok = false;

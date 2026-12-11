@@ -8,7 +8,8 @@ import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
-import { launcherPreparing, pruneUnusedImages, releaseDigests } from "./images.ts";
+import { launcherPreparing, releaseDigests } from "./images.ts";
+import { pruneBuildCache, reclaim } from "./reclaim.ts";
 import { BASELINE_MIGRATION, HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, errText, serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, RESERVED, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { composeServices } from "./health.ts";
@@ -369,20 +370,6 @@ export function writeWhole(path: string, text: string, mode = 0o644) {
   fsyncPath(dirname(path));
 }
 
-const BuildCachePruneState = z.object({ last_run: z.number(), last_success: z.number().nullable() });
-export type BuildCachePrune = z.infer<typeof BuildCachePruneState>;
-
-/** Where `capBuildCache` records its outcome, which `docker.prom` reads (`aidenhq_docker_build_cache_prune_*`). */
-export const buildCachePruneFile = (paths: Pick<Paths, "data">) => join(paths.data, "updater", "build-cache-prune.json");
-
-export function readBuildCachePrune(path: string): BuildCachePrune | null {
-  try {
-    return BuildCachePruneState.parse(JSON.parse(readFileSync(path, "utf8")));
-  } catch {
-    return null;
-  }
-}
-
 /** The old vault's last cutover outcome, which `secrets.prom` publishes: the updater's host-metrics loop reads it, so a live
  *  check needs no host shell. */
 const SecretsCutoverState = z.object({ state: z.enum(["running", "complete", "failed", "none"]), detail: z.string(), at: z.number() });
@@ -407,40 +394,6 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   let published: TrustedWeb[] | undefined;
   const now = o.now ?? (() => Date.now());
   const sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms));
-  // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
-  // build used for 7 days goes, then the cache is cut to its ceiling (daemon.ts buildCacheCeilingGb). `tight` is the disk
-  // alert's condition: every unused build-cache record goes, with no age filter.
-  const capBuildCache = async (tight = false) => {
-    const startedAt = Math.floor(now() / 1000);
-    const file = buildCachePruneFile(paths);
-    const record = (lastSuccess: number | null) => {
-      try {
-        writeWhole(file, `${JSON.stringify({ last_run: startedAt, last_success: lastSuccess })}\n`);
-      } catch (e) {
-        console.error("updater: recording the build-cache prune failed:", errText(e));
-      }
-    };
-    // The attempt is recorded before the prune starts: a restart mid-prune must not hide that it ran.
-    record(readBuildCachePrune(file)?.last_success ?? null);
-    // Bounded as legacy's (`timeout -k`): `timeout` kills its whole process group, the buildx plugin docker hands the prune to
-    // included, so a daemon that stops answering never holds the updater's lock.
-    const prune = (...a: string[]) => run(["timeout", "-k", "30s", "15m", "docker", "builder", "prune", "-af", ...a]);
-    if (tight) {
-      const all = await prune();
-      if (all.code !== 0) throw new Error(`pruning the build cache failed (${all.code}): ${all.err.trim().slice(0, 300)}`);
-      record(Math.floor(now() / 1000));
-      return;
-    }
-    const aged = await prune("--filter", "until=168h");
-    const root = await run(["docker", "info", "-f", "{{.DockerRootDir}}"], { timeoutMs: 15_000 });
-    const gb = buildCacheCeilingGb(root.code === 0 && root.out.trim() ? diskBytesAt(root.out.trim()) : undefined);
-    // `--max-used-space` is the current flag; an older daemon knows only `--keep-storage`.
-    let capped = await prune("--max-used-space", `${gb}GB`);
-    if (capped.code !== 0) capped = await prune("--keep-storage", `${gb}GB`);
-    for (const [what, r] of [["the week's unused build cache", aged], ["the build cache over its ceiling", capped]] as const)
-      if (r.code !== 0) throw new Error(`pruning ${what} failed (${r.code}): ${r.err.trim().slice(0, 300)}`);
-    record(Math.floor(now() / 1000));
-  };
   const composeFile = join(paths.opt, "compose.yaml");
   const CaddyPorts = z.object({ services: z.object({ caddy: z.object({ ports: z.array(z.string()).optional() }).loose().optional() }).loose() }).loose();
   const publishedOnDisk = (): TrustedWeb[] => {
@@ -1612,14 +1565,14 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       return total;
     },
 
-    // Every image named in the current and previous manifests stays, and so does anything labelled `aidenhq.keep` (the
-    // launcher's warmed images); other unused images go, then the build cache over its cap.
+    // The ladder's settle rung (`cache: false`) or its reserve rung: every image the current and previous manifests name stays.
     async prune(keep, x = {}) {
-      const out = await pruneUnusedImages(run, new Set(releaseDigests(keep)), { preparing: launcherPreparing(paths.data) });
-      if (out.listing) throw failure("listing images", out.listing);
-      if (x.cache !== false) await capBuildCache();
+      const out = await reclaim(x.cache === false ? "settle" : "reserve", { run, now, keep: releaseDigests(keep), preparing: launcherPreparing(paths.data) });
       if (out.problems.length) throw new Error(out.problems.join("; "));
     },
-    capBuildCache,
+    async capBuildCache(tight) {
+      const problems = await pruneBuildCache(run, tight ? "all" : "ceiling");
+      if (problems.length) throw new Error(problems.join("; "));
+    },
   };
 }

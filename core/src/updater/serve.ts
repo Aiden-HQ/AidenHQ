@@ -1,22 +1,24 @@
 // `aidenhq-updater serve`: the service systemd runs. At every start it brings the computers network and its firewall rule back (a
 // reboot or a Docker restart lost them), undoes an exposure switch it died in the middle of, carries an unfinished run on from its
-// recorded phase, and then answers the kernel's seven verbs on the Unix socket while the health loop watches the host.
+// recorded phase, and then answers the kernel's seven verbs on the Unix socket while the background jobs (`JOBS` below) watch the host.
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { UID } from "./compose.ts";
 import { createApi, serveSocket } from "./api.ts";
 import { recoverExposure, syncFirewall } from "./exposure.ts";
-import { startHealth } from "./health.ts";
-import { startGrafanaToken } from "./grafana-token.ts";
-import { startHostMetrics } from "./host-metrics.ts";
+import { GRAFANA_TOKEN_MS, ensureGrafanaToken } from "./grafana-token.ts";
+import { HOST_METRICS_MS } from "./host-metrics.ts";
+import { checkPhases } from "./overdue.ts";
 import { EXIT_RESTART, Restart, resume, unfinished, withSettled } from "./run.ts";
 import { Busy, withLock } from "./state.ts";
 import { wire } from "./wire.ts";
-import { errText } from "../kinds/index.ts";
+import { errText, every } from "../kinds/index.ts";
+
+const MIN = 60_000;
 
 /**
  * What a start carries on, from the durable state: an interrupted exposure switch undone, an unfinished run resumed from its
- * recorded phase, then a secrets move a settled update could not finish. One pass at a time; the health loop asks for another
+ * recorded phase, then a secrets move a settled update could not finish. One pass at a time; the resume job asks for another
  * every minute until the startup pass has finished and while a run is unfinished (a database or Docker not up yet after a boot,
  * a lock someone else holds, or a kernel-started run that stopped short), so each retry starts again from state.json.
  */
@@ -46,7 +48,7 @@ function carryOn(w: ReturnType<typeof wire>): () => Promise<void> {
   };
   return async () => {
     if (running || (done && !(await unfinished(w.store)))) return;
-    running = pass()
+    running = w.inTurn(pass)
       .catch((e: unknown) => {
         if (e instanceof Restart) process.exit(EXIT_RESTART);
         // Busy: another updater command holds the lock (a kernel-started run in this process included); the next minute asks again.
@@ -78,30 +80,41 @@ export async function serve(): Promise<void> {
     if (!stopped) console.error("updater: the launcher's containers could not all be stopped", ps.err, rm.err, stop.err);
     await w.store.alert(`firewall:${Date.now()}`, `The firewall rules that keep agent computers off the host and your network could not be loaded (${errText(e)}), so ${stopped ? "the launcher, its agent computers and the CI runners are stopped. Agent computers and self-hosted CI pause" : "the launcher is stopped, but some agent computers or CI runners could not be stopped and may still run without the rules"} until this is fixed: check \`journalctl -u aidenhq-updater\`.`);
   });
-  // The socket and the health loop first: `/status` reads state.json without the lock, so the Updates page, settings readback and
-  // the host's alerts work while an unfinished run resumes (a self-update restarts this process in the middle of most upgrades).
+  // The socket and the jobs first: `/status` reads state.json without the lock, so the Updates page, settings readback and the
+  // host's alerts work while an unfinished run resumes (a self-update restarts this process in the middle of most upgrades).
   const socket = join(dir, "updater.sock");
   rmSync(socket, { force: true });
   const api = createApi(w.api);
   const server = serveSocket(socket, (req) => api.fetch(req), { gid: UID });
   const resumeIfDue = carryOn(w);
-  // Asked for each minute but never awaited by the tick: a resumed phase that hangs must not stop the health loop reading its deadline.
-  const health = startHealth(async () => {
-    void resumeIfDue();
-    await w.health.tick();
-  });
-  const metrics = startHostMetrics(w.hostMetrics);
-  const dockerDf = w.dockerDfReader();
-  const grafana = startGrafanaToken({ secrets: w.secrets, run: w.ops.run, alert: (id, text) => w.store.alert(id, text), guard: (fn) => withSettled(w.dir, w.store, fn).catch((e: unknown) => {
-      if (e instanceof Busy) return undefined;
-      throw e;
-    }) });
-  void resumeIfDue();
+  const grafana = { secrets: w.secrets, run: w.ops.run, alert: (id: string, text: string) => w.store.alert(id, text), refused: {}, held: {} };
+  // Every background job and how often it runs. Each is its own: a slow one (a reboot's hold, a long sweep) delays no other.
+  const jobs = [
+    // Never awaited: a resumed phase that hangs must not stop the phases job reading its deadline.
+    every("updater: resuming the unfinished work", MIN, async () => void resumeIfDue()),
+    every("updater: the disk check", 15 * MIN, w.health.disk),
+    every("updater: reclaiming Docker", 4 * 60 * MIN, () => w.reclaim("routine")),
+    every("updater: joining the kernel to the module networks", MIN, w.networks),
+    // An update in progress: a phase stuck past its deadline is raised (overdue.ts).
+    every("updater: checking the update's phases", MIN, () => checkPhases(w.store, Date.now())),
+    every("updater: watching /live", MIN, w.health.live),
+    every("updater: watching the services", MIN, w.health.services),
+    every("updater: the idle reboot check", MIN, () => w.reboot.step()),
+    every("updater: making Grafana's Viewer token", GRAFANA_TOKEN_MS, async () => {
+      // Whole under the updater's lock and only while no update is unfinished: it writes the vault through the kernel image, a
+      // database writer an update's quiesce does not see. A busy lock skips the round.
+      const line = await w.settledJob(() => ensureGrafanaToken(grafana)).catch((e: unknown) => {
+        if (e instanceof Busy) return null;
+        throw e;
+      });
+      if (line) console.error(`updater: ${line}`);
+    }),
+    every("updater: checking the route", 15 * MIN, () => w.route(Date.now())),
+    every("updater: the dead-man ping", MIN, w.health.deadman),
+    every("updater: writing the host metrics", HOST_METRICS_MS, w.hostMetrics),
+  ];
   const stop = () => {
-    health.stop();
-    metrics.stop();
-    dockerDf.stop();
-    grafana.stop();
+    for (const job of jobs) job.stop();
     server.stop();
     process.exit(0);
   };
