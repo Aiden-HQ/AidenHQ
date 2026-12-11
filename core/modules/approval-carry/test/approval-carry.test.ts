@@ -392,8 +392,9 @@ test("a merge group passes on its commit only when every member holds a current 
   await setRepo(x, "observe");
   // The setting changed under every verdict, so the PRs are judged again too: the group's own check is the one to find.
   const observed = await group([{ number: 7, head: A }, { number: 8, head: A8 }], G4);
-  expect(observed).toContainEqual(check("neutral", G4, { name: OBSERVE }));
-  expect(observed.filter((e) => e.args?.sha === G4 && e.args?.name === CONTEXT)).toEqual([]);
+  const onG4 = observed.filter((e) => e.args?.sha === G4);
+  expect(onG4.at(-1)).toEqual(check("neutral", G4, { name: OBSERVE }));
+  expect(onG4.filter((e) => e.args?.name === CONTEXT)).toEqual([]);
 });
 
 test("an active group is checked again when a member's verdict changes, and a closed group is not", async () => {
