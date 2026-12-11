@@ -42,6 +42,26 @@ describe("runUpgrade", () => {
     expect(await w.alertIds()).toEqual(["good"]);
   });
 
+  test("an upgrade installs the updater's host package pins at preflight, before it pulls or stops anything", async () => {
+    const w = setup();
+    w.host.hostPackages = async () => void w.log.push("hostPackages");
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good" });
+    const at = w.log.indexOf("hostPackages");
+    expect(at).toBeGreaterThan(w.log.indexOf("selfDigest"));
+    expect(at).toBeLessThan(w.log.indexOf("installedSchema"));
+    expect(at).toBeLessThan(w.log.indexOf("pull"));
+  });
+
+  test("a host package install that fails stops the upgrade at preflight, before the old release is touched", async () => {
+    const w = setup();
+    w.host.hostPackages = async () => {
+      w.log.push("hostPackages");
+      throw new Error("apt-get install failed");
+    };
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "failed", last: "preflight", why: "preflight: apt-get install failed" });
+    expect(w.hostCalls()).toEqual(["selfDigest", "hostPackages"]);
+  });
+
   test("no core migration but other module migrations: the dump is made, and a failed start restores it", async () => {
     const same = manifest({ release: TARGET.release, schema: 17 });
     const quiet = setup();

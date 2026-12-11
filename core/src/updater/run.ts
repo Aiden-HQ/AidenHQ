@@ -68,6 +68,8 @@ export interface Host {
   selfDigest(): Promise<string>;
   /** Replace the updater binary with the release's (replaceBinary). */
   selfReplace(release: string, sha256: string): Promise<void>;
+  /** Apply the host package pins this updater carries, before an upgrade proceeds; absent where a platform owns the host's OS (Kubernetes). */
+  hostPackages?(): Promise<void>;
 }
 
 /** The updater replaced its binary: the process exits with EXIT_RESTART and systemd starts the new one, which resumes. */
@@ -166,6 +168,7 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
         return { ok: true, restart: true };
       }
       case "preflight": {
+        await host.hostPackages?.();
         const due = dumpDue(s.to, await host.installedSchema());
         const disk = await host.disk();
         const sizes = { ...disk, missingImages: await host.missingImageBytes(images(s.to)), dbBytes: due ? await host.dbBytes() : 0, dumpDue: due };

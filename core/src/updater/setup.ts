@@ -92,16 +92,23 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     writeFileSync(join(roots.etc, "needrestart", "conf.d", "50-aidenhq-core.conf"), "$nrconf{override_rc}{qr(^user@)} = 0;\n");
   };
 
-  async function codename(): Promise<{ codename: string; arch: string }> {
+  // The release line this host's own distro pins, for a run that does not need the installer's base pins.
+  async function hostRelease(): Promise<{ rel: (typeof releases)[string]; codename: string; arch: string }> {
     const osr = readFileSync("/etc/os-release", "utf8");
     const get = (k: string) => new RegExp(`^${k}="?([^"\\n]*)`, "m").exec(osr)?.[1] ?? "";
-    const name = get("UBUNTU_CODENAME") || get("VERSION_CODENAME");
-    if (name !== "noble") throw new Error(`'${name || "unknown"}' is not supported by this installer: it supports Ubuntu 24.04 (noble)`);
-    if (!(name in pins.releases)) throw new Error(`'${name || "unknown"}' is not supported: AidenHQ's host setup supports ${Object.keys(pins.releases).join(", ")}`);
+    const codename = get("UBUNTU_CODENAME") || get("VERSION_CODENAME");
+    const rel = releases[codename];
+    if (!rel) throw new Error(`'${codename || "unknown"}' is not supported: AidenHQ's host setup supports ${Object.keys(pins.releases).join(", ")}`);
     const dpkg = await ok(["dpkg", "--print-architecture"], "reading the architecture");
     const arch = dpkg.out.trim();
     if (arch !== "amd64" && arch !== "arm64") throw new Error(`'${arch}' is not supported: amd64 and arm64 only`);
-    return { codename: name, arch };
+    return { rel, codename, arch };
+  }
+
+  async function codename(): Promise<{ codename: string; arch: string }> {
+    const { codename, arch } = await hostRelease();
+    if (codename !== "noble") throw new Error(`'${codename}' is not supported by this installer: it supports Ubuntu 24.04 (noble)`);
+    return { codename, arch };
   }
 
   // A vendor key is trusted only when the file holds exactly one primary key, the pinned fingerprint.
@@ -135,7 +142,26 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     writeFileSync("/etc/apt/sources.list.d/tailscale.list", `deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] ${pins.repos.tailscale.replace("{distro}", distro).replace("{codename}", cn)}\n`);
   }
 
+  async function dockerRepo(rel: { distro: string }, cn: string, arch: string) {
+    const repo = pins.repos.docker.replace("{distro}", rel.distro).replace("{codename}", cn);
+    await vendorKey("docker", `https://download.docker.com/linux/${rel.distro}/gpg`, "/etc/apt/keyrings/docker.asc", false);
+    writeFileSync("/etc/apt/sources.list.d/docker.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] ${repo}\n`);
+  }
+
   return {
+    /** Docker and its plugins at the host's pins, on an installed host: an update that carries newer pins applies them before it proceeds. */
+    async docker(): Promise<void> {
+      const { rel, codename: cn, arch } = await hostRelease();
+      mkdirSync(paths.opt, { recursive: true });
+      noRestarts();
+      await aptUpdate(o.run, (line) => o.log(line));
+      await dockerRepo(rel, cn, arch);
+      await aptUpdate(o.run, (line) => o.log(line));
+      await this.dockerCaps();
+      await apt("install", "--allow-downgrades", "--allow-change-held-packages", ...Object.entries(rel.apt).map(([k, v]) => `${k}=${v}`));
+      await ok(["apt-mark", "hold", ...Object.keys(rel.apt)], "holding the pinned packages");
+    },
+
     /** Tailscale alone, at its pin from its pinned repository: a host installed without it that later switches to the tailnet. */
     async tailscale(): Promise<void> {
       const { codename: cn } = await codename();
@@ -159,8 +185,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       // The base tools at the exact versions the archive offered when they were pinned (host-pins.json), like Docker and runsc below.
       if (!rel.base) throw new Error(`no base package pins for ${cn}`);
       await apt("install", "--allow-downgrades", ...Object.entries(rel.base).map(([k, v]) => `${k}=${v}`));
-      await vendorKey("docker", `https://download.docker.com/linux/${rel.distro}/gpg`, "/etc/apt/keyrings/docker.asc", false);
-      writeFileSync("/etc/apt/sources.list.d/docker.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] ${repo("docker")}\n`);
+      await dockerRepo(rel, cn, arch);
       await vendorKey("gvisor", "https://gvisor.dev/archive.key", "/usr/share/keyrings/gvisor-archive-keyring.gpg", true);
       writeFileSync("/etc/apt/sources.list.d/gvisor.list", `deb [arch=${arch} signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] ${repo("gvisor")}\n`);
       if (o.tailscale !== false) await tailscaleRepo(rel.distro, cn);

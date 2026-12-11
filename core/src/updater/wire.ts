@@ -538,6 +538,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   };
 
   const setup = hostSetup({ run: exec, paths, log: say });
+  host.hostPackages = () => setup.docker();
   // A host that is not on a tailnet joins it with the install's auth key (read from a root-only file, never argv). A failure is told, and
   // the install carries on with the mode that works (`tailscale` is then refused by resolve, naming the sign-in step, unless the
   // vault's `tailscale_authkey` joins it).

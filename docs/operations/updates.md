@@ -18,6 +18,11 @@ An update runs in its own systemd unit (`aidenhq-update-<time>`), so it carries 
 follows its log and exits with its result (`--detach` returns at once). A second update queues behind a running one. The end
 of each run prints its phase timings.
 
+Before a release's images are pulled, the update installs the host package pins that release's updater carries (Docker,
+containerd and the Compose/Buildx plugins) from Docker's apt repository, so a security bump reaches an existing host and not
+only a fresh one. Docker keeps running containers through the restart with live-restore; a package install that fails stops
+the update before anything is stopped.
+
 A dev build ([design](../design/dev-deploy.md)) needs Docker's containerd image store and a host on a release with this
 command. Only an update forward along product main is taken. While a dev build runs, nothing automatic updates the server:
 the next `update <release>` (a manual release: `install --release <release>`), for a release cut at or after that commit,
