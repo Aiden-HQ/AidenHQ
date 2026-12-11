@@ -31,7 +31,7 @@ export type CredentialStore = Credentials & {
   unbound(connection: string): Promise<boolean>;
   // After the saved sign-in answers, every row that sends it reads connected again, when an account is still saved.
   // False when nothing changed (already connected, or the sign-in was removed meanwhile).
-  resume(connection: string): Promise<boolean>;
+  resume(connection: string, observedAt?: number): Promise<boolean>;
   // Whether the default account was granted to another sign-in app than the one configured now (a `client_bound` connection after the owner pasted another client id).
   appChanged(connection: string): Promise<boolean>;
   // Deletes the account and returns the token it held, so the caller can revoke it at the vendor.
@@ -53,7 +53,7 @@ export type CredentialStore = Credentials & {
   bindingMatches(connection: string, saved: string): boolean;
   /** The connection's own destination, without what the connections borrowing its sign-in add to the binding. */
   destination(connection: string): Binding;
-  setStatus(connection: string, status: "connected" | "needs_connect", tx?: Tx): Promise<void>;
+  setStatus(connection: string, status: "connected" | "needs_connect", tx?: Tx, o?: { observedAt?: number; forget?: true; selfOnly?: true }): Promise<void>;
 };
 
 type Binding = Pick<StoredToken, "endpoint" | "resource" | "tenant" | "auth" | "borrowers">;
@@ -205,25 +205,28 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
 
   // Every connection that signs with this one's credentials reports the same status. All their rows are locked first,
   // in `reportModuleStatus`'s order, so no report holds one row while waiting on the event head for another.
-  const setStatusChanged = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { forget?: true } = {}): Promise<boolean> => {
-    const report = async (t: Tx) => {
-      const { rows } = await t.query(`select name from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [d.ws, borrowers(lender(connection))]);
+  // `selfOnly` writes this row alone: a recheck of one row's problem proves nothing about the rows that borrow its sign-in.
+  const setStatusChanged = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { forget?: true; observedAt?: number; selfOnly?: true } = {}): Promise<boolean> => {
+    const { selfOnly, ...report } = o;
+    const names = selfOnly ? [connection] : borrowers(lender(connection));
+    const reportTx = async (t: Tx) => {
+      const { rows } = await t.query(`select name from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [d.ws, names]);
       let changed = false;
       for (const r of rows) {
-        const x = await reportStatus(t, d.ws, z.string().parse(r.name), { status, ...o });
+        const x = await reportStatus(t, d.ws, z.string().parse(r.name), { status, ...report });
         if (!("kind" in x) && x.changed) changed = true;
       }
       return changed;
     };
-    return tx ? report(tx) : d.store.tx(report);
+    return tx ? reportTx(tx) : d.store.tx(reportTx);
   };
-  const setStatus = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { forget?: true } = {}) => void (await setStatusChanged(connection, status, tx, o));
+  const setStatus = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { observedAt?: number; forget?: true; selfOnly?: true } = {}) => void (await setStatusChanged(connection, status, tx, o));
 
   // A lapsed sign-in: the connection needs connecting when calls naming no account lose their credential; a lapsed
   // second account fails only the calls that name it, so the healthy default keeps serving.
-  const lapsed = async (connection: string, account: string, tx: Tx, why: string) => {
+  const lapsed = async (connection: string, account: string, tx: Tx, why: string, observedAt: number) => {
     const { rows } = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3 and is_default", [d.ws, connection, account]);
-    const changed = rows[0] ? await setStatusChanged(connection, "needs_connect", tx) : await syncAccounts(connection, tx, { account, expired: true });
+    const changed = rows[0] ? await setStatusChanged(connection, "needs_connect", tx, { observedAt }) : await syncAccounts(connection, tx, { account, expired: true });
     // The status event fires only on a change, so log the transition too (a lapse is otherwise indistinguishable from a token
     // that no longer fits). Not every retry: successive checks keep reading the retained token. Never the vendor's own words:
     // an error text could echo what was sent.
@@ -247,7 +250,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       });
       // The rest of the row stays as it is, `last_ok_at` too: an account lapsing is no sign that the connection answered.
       if (JSON.stringify(next) !== JSON.stringify(row.accounts)) {
-        const x = await reportStatus(tx, d.ws, row.name, { status: row.status, accounts: next, ...(row.problem ? { problem: row.problem } : {}), ...(row.unbound ? { unbound: true as const } : {}), ...(row.last_ok_at ? { at: row.last_ok_at } : {}) });
+        const x = await reportStatus(tx, d.ws, row.name, { status: row.status, accounts: next, ...(row.problem ? { problem: row.problem } : {}), ...(row.unbound ? { unbound: true as const } : {}), keepSuccess: true, ...(row.last_ok_at ? { at: row.last_ok_at } : {}) });
         if (!("kind" in x) && x.changed) changed = true;
       }
     }
@@ -269,6 +272,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const key = lockKey(d.ws, connection, account);
     const running = flights.get(key);
     if (running) return running;
+    // The observation is the whole refresh: a refusal that lands after a newer sign-in or check changes nothing.
+    const observedAt = Date.now();
     const p = d.store
       .tx(async (tx) => {
         await lock(tx, key);
@@ -281,7 +286,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         // No refresh token: the access token serves until it runs out, then the owner connects again.
         if (!t.refresh_token) {
           if (t.expires_at > Date.now()) return t;
-          await lapsed(connection, account, tx, "its token ran out and it has no refresh token");
+          await lapsed(connection, account, tx, "its token ran out and it has no refresh token", observedAt);
           return undefined;
         }
         let next;
@@ -304,7 +309,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           // `refresh` refuses locally too (a saved endpoint that isn't https, no refresh grant): name the vendor only when
           // it answered. Its own words are never logged; a local refusal's are AidenHQ's and safe.
           const local = next.refused === "the saved token endpoint isn't https" || next.refused === "the sign-in has no refresh token";
-          await lapsed(connection, account, tx, local ? `its saved sign-in can't be renewed (${next.refused})` : `${vendorOf(connection)} refused to renew it`);
+          await lapsed(connection, account, tx, local ? `its saved sign-in can't be renewed (${next.refused})` : `${vendorOf(connection)} refused to renew it`, observedAt);
           return undefined;
         }
         // The answer replaces the expiry too: one it omits is no longer the old token's.
@@ -433,7 +438,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       const t = account ? read(connection, account) : undefined;
       return !t || bindingState(connection, t) === "miss";
     },
-    async resume(borrower) {
+    async resume(borrower, observedAt) {
       const connection = lender(borrower);
       return d.store.tx(async (tx) => {
         // Every row that sends the sign-in, locked in the order a status report takes them.
@@ -451,7 +456,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           const row = ResumedRow.parse(r);
           // Only a row the lapsed sign-in signed out is restored: a legacy sign-out or a moved destination keeps its reason.
           if (row.status !== "needs_connect" || row.problem !== null || row.unbound) continue;
-          await reportStatus(tx, d.ws, row.name, { status: "connected" });
+          await reportStatus(tx, d.ws, row.name, { status: "connected", ...(observedAt === undefined ? {} : { observedAt }) });
           changed = true;
         }
         return changed;

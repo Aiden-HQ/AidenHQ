@@ -225,6 +225,7 @@ test("a payload altered after intent is never sent", async () => {
 test("upstream drift disables the tool visibly", async () => {
   const { w, v, agent } = await setup();
   // The signed field renamed, and a read tool's read-only hint withdrawn.
+  const successBefore = (await w.q("select last_ok_at from core.connections where name = 'exmail'"))[0].last_ok_at;
   v.state.tools = v.state.tools.map((t) => (t.name === "send_message" ? { ...t, inputSchema: obj({ chat: str, text: str }) } : t.name === "search" ? { name: t.name, inputSchema: t.inputSchema } : t));
   await w.host.refresh();
   const held = await w.q("select tool, drift from core.tools where workspace_id = $1 and connection = 'exmail' and drift is not null order by tool", [w.ws]);
@@ -232,15 +233,15 @@ test("upstream drift disables the tool visibly", async () => {
   // The loop offers only tools with no drift; the connection keeps its sign-in state and names the problem.
   const offered = await w.q("select t.tool from core.grants g join core.tools t using (workspace_id, connection, tool) where g.agent_id = $1 and t.connection = 'exmail' and t.drift is null", [agent]);
   expect(offered.map((r) => r.tool)).not.toContain("send_message");
-  const [conn] = await w.q("select status, problem from core.connections where name = 'exmail'");
-  expect(conn).toMatchObject({ status: "connected", problem: expect.stringContaining("send_message signs message") });
+  const [conn] = await w.q("select status, problem, lines, last_ok_at from core.connections where name = 'exmail'");
+  expect(conn).toMatchObject({ status: "connected", problem: null, last_ok_at: successBefore, lines: [expect.objectContaining({ key: expect.stringMatching(/^drift-/), state: "warn", value: expect.stringContaining("send_message signs message") })] });
   const { result } = await call(w, agent, { connection: "exmail", tool: "send_message", args: { chat: "c1", message: "hi" } });
   expect(result).toMatchObject({ kind: "refused", code: "tool_refuses", why: expect.stringContaining("send_message signs message") });
   expect(v.calls).toEqual([]);
   // The vendor restoring them brings the tools back.
   v.state.tools = structuredClone(TOOLS);
   await w.host.refresh();
-  expect(await w.q("select status, problem from core.connections where name = 'exmail'")).toEqual([{ status: "connected", problem: null }]);
+  expect(await w.q("select status, problem, lines from core.connections where name = 'exmail'")).toEqual([{ status: "connected", problem: null, lines: null }]);
   expect((await w.q("select description, drift from core.tools where workspace_id = $1 and tool = 'send_message'", [w.ws]))[0]).toEqual({ description: "Send a message to a chat.", drift: null });
 }, 30_000);
 
@@ -251,9 +252,10 @@ test("writes missing beside listed reads read as a read-only sign-in, not a vend
   const held = await w.q("select tool, drift from core.tools where workspace_id = $1 and connection = 'exmail' and drift is not null order by tool", [w.ws]);
   expect(held.map((r) => r.drift)).toEqual(expect.arrayContaining(["tool send_message is not offered to this sign-in"]));
   expect(held.some((r) => String(r.drift).includes("gone upstream"))).toBe(false);
-  const [conn] = await w.q("select problem from core.connections where name = 'exmail'");
-  expect(conn.problem).toContain("it was probably granted read access only");
-  expect(conn.problem).toContain("Reconnect exmail and allow write access");
+  const [conn] = await w.q("select problem, lines from core.connections where name = 'exmail'");
+  expect(conn.problem).toBeNull();
+  expect(conn.lines).toEqual([expect.objectContaining({ key: expect.stringMatching(/^drift-/), state: "warn", value: expect.stringContaining("it was probably granted read access only") })]);
+  expect(conn.lines[0].value).toContain("Reconnect exmail and allow write access");
   // One write the vendor drops while the others stay is the vendor's removal.
   v.state.tools = structuredClone(TOOLS).filter((t) => t.name !== "send_message");
   await w.host.refresh();
