@@ -1,4 +1,4 @@
-import type { SourceCalls } from "../../../src/sources/index.ts";
+import { sourceReader, validateDecl, type SourceCalls } from "../../../src/sources/index.ts";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { world } from "../../../test/fixture.ts";
@@ -20,7 +20,9 @@ async function setup(o: Opts = {}) {
   const gh = fakeGithub();
   const ref: { offsetMs: number } = { offsetMs: 0 };
   const now = () => Date.now() + ref.offsetMs;
-  const source = githubSource({ http: gh.http, now, config: config({ orgs: o.orgs ?? [], coverage: o.coverage ?? [], repos: o.repos ?? [], ...(o.fleet ? { fleet: o.fleet } : {}) }) }, { page: o.page ?? 25, window: o.window ?? 1000, searchPage: o.searchPage ?? 100, searchPages: o.searchPages ?? 10 });
+  // The declared reads run on the source's own schema login, as `sources.read` runs them (bound once the world is up).
+  const reads: { jobs?: (repo: string, ids: string[]) => Promise<{ run_id: string; jobs_attempt: number }[]> } = {};
+  const source = githubSource({ http: gh.http, now, config: { ...config({ orgs: o.orgs ?? [], coverage: o.coverage ?? [], repos: o.repos ?? [], ...(o.fleet ? { fleet: o.fleet } : {}) }), jobsRead: (repo, ids) => (reads.jobs ? reads.jobs(repo, ids) : Promise.resolve([])) } }, { page: o.page ?? 25, window: o.window ?? 1000, searchPage: o.searchPage ?? 100, searchPages: o.searchPages ?? 10 });
   const calls: SourceCalls = {
     scopes: (_s, account) => source.scopes(account),
     start: (_s, _a, scope, since) => source.start(scope, since),
@@ -34,8 +36,9 @@ async function setup(o: Opts = {}) {
     },
   };
   const needs = { bulk: o.bulk ?? true, features: o.features ?? [] };
+  const vault = memVault();
   const w = await world({
-    sources: { loaded: [{ module: "github", connection: "github", decl: source.decl }], calls, vault: memVault() },
+    sources: { loaded: [{ module: "github", connection: "github", decl: source.decl }], calls, vault },
     sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: needs.features, appSources: [] }) },
     ...(o.origin ? { parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
   });
@@ -46,6 +49,12 @@ async function setup(o: Opts = {}) {
   // The clock reads the fixtures' day, so what they hold is history or news as it was.
   w.clock.offsetMs = T - Date.now();
   ref.offsetMs = w.clock.offsetMs;
+  const reader = sourceReader({ databaseUrl: w.db.url, store: w.db.store, vault });
+  reads.jobs = async (repo, ids) => {
+    const r = await reader.read(w.ws, { module: "github" }, validateDecl(source.decl), "jobs_read", [repo, ids], 30_000);
+    if ("refused" in r) throw new Error(r.refused);
+    return r.rows.map((x) => ({ run_id: String(x["run_id"]), jobs_attempt: Number(x["jobs_attempt"]) }));
+  };
   const api = w.core.sources;
   if (!api) throw new Error("the sources runner is not wired");
   const scope = async (name: string) => (await w.q("select * from core.source_scopes where scope = $1", [name]))[0];
@@ -72,7 +81,7 @@ async function setup(o: Opts = {}) {
     }
     return out;
   };
-  return { w, gh, source, api, scope, idle, nextPass, dump, ref, needs, connect: () => api.connect(w.ws, "github", "acct") };
+  return { w, gh, source, api, scope, idle, nextPass, dump, ref, needs, reads, close: () => reader.close(), connect: () => api.connect(w.ws, "github", "acct") };
 }
 type S = Awaited<ReturnType<typeof setup>>;
 async function run(o: Opts, fn: (s: S) => Promise<void>) {
@@ -80,6 +89,7 @@ async function run(o: Opts, fn: (s: S) => Promise<void>) {
   try {
     await fn(s);
   } finally {
+    await s.close();
     await s.w.close();
   }
 }
@@ -260,6 +270,8 @@ test("workflow runs and jobs: the same rows as legacy, jobs only for completed d
     expect(jobs.every((q) => q.includes("status=completed") && lowerOf(q) >= iso(T - 30 * 86_400_000))).toBe(true);
     // The jobs view joins on the attempt the jobs were read for.
     expect((await s.w.db.owner.pool.query("select job_id from src_github.workflow_jobs order by job_id")).rows.map((r) => r.job_id)).toEqual(["9001", "9002"]);
+    // The declared read a later walk asks before listing jobs names the attempt whose jobs were read, never a run left unread.
+    expect(await s.reads.jobs?.("o/r", ["1001", "1002", "1003", "1004"])).toEqual([{ run_id: "1001", jobs_attempt: 2 }]);
   }));
 
 test("a renamed org's failed lookup does not block the watched repo's feed scope", () =>
