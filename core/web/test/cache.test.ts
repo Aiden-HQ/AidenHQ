@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { clearCache, useCached } from "../src/cache";
+import { clearCache, clearSession, setAccount, useCached } from "../src/cache";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -47,11 +47,17 @@ describe("device cache", () => {
     expect(calls).toBe(1);
   });
 
-  it("drops chat drafts with the cache on sign-out", () => {
+  it("keeps chat drafts when a session expires, drops them on sign-out or another account", () => {
+    setAccount("acme");
     localStorage.setItem("draft:t1", "half a message");
-    localStorage.setItem("other", "kept");
     clearCache();
+    expect(localStorage.getItem("draft:t1")).toBe("half a message");
+    setAccount("acme");
+    expect(localStorage.getItem("draft:t1")).toBe("half a message");
+    setAccount("other");
     expect(localStorage.getItem("draft:t1")).toBeNull();
-    expect(localStorage.getItem("other")).toBe("kept");
+    localStorage.setItem("draft:t2", "next");
+    clearSession();
+    expect(localStorage.getItem("draft:t2")).toBeNull();
   });
 });

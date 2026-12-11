@@ -2,7 +2,7 @@
 // backup codes, the browsers and agent sessions that hold a session, and the Claude apps the owner allowed. Roles and invite
 // links come with the team version, and app admins with the apps platform.
 import { useCallback, useEffect, useState } from "react";
-import { clearCache } from "./cache";
+import { clearSession } from "./cache";
 import { HttpStatusError, SignInRequired, type C, type Of } from "./kernel";
 import { accountApi, type McpClient, type Person, type SessionRow } from "./kernel-account";
 import { Page, Group } from "./settings-ui";
@@ -53,7 +53,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
   const signOut = () =>
     // The session ends only once the kernel confirmed it: a failed sign-out says so here, and the button retries.
     void accountApi.signOut().then(
-      () => (clearCache(), location.reload()),
+      () => (clearSession(), location.reload()),
       (e: Error) => setError(`Sign-out didn't finish: ${e.message}. Try again.`),
     );
   const makeCodes = async () => {
