@@ -19,6 +19,7 @@ import type { LoadedModule, Registry } from "./registry.ts";
 import { hostMatches } from "./host-api.ts";
 import { redirectOf, resolveRoute, type Route } from "./route.ts";
 import { legacySignedOut, reportStatus } from "./status.ts";
+import { readModuleSecret } from "./module-secrets.ts";
 
 // Sign-ins for a module's connections, held by the kernel: the browser flow (PKCE state single use, 10 minutes, bound
 // to its callback path and redirect), the device flow, and the live check. The owner's routes call these; the
@@ -106,10 +107,10 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   const preregistered = (t: Target): Client | undefined => {
     const spec = t.oauth.client;
     // A pasted id overrides the module's public one; a public id still waiting on its setting is no client yet.
-    const pasted = spec?.id_secret ? d.vault.get(`secrets/${t.m.name}/${spec.id_secret}`) : undefined;
+    const pasted = spec?.id_secret ? readModuleSecret(d.vault, t.m.name, spec.id_secret) : undefined;
     const id = pasted || (spec?.id && !hasSettingRef(spec.id) ? spec.id : undefined);
     if (!spec || !id) return undefined;
-    const secret = spec.secret_secret ? d.vault.get(`secrets/${t.m.name}/${spec.secret_secret}`) : undefined;
+    const secret = spec.secret_secret ? readModuleSecret(d.vault, t.m.name, spec.secret_secret) : undefined;
     return { id, ...(secret ? { secret } : {}) };
   };
   // A registered client per redirect and issuer, so a sign-in in flight keeps its own client's secret.

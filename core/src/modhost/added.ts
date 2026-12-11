@@ -15,6 +15,7 @@ import { tooShort } from "./redact.ts";
 import { reportStatus } from "./status.ts";
 import { listAll } from "./tools.ts";
 import { KERNEL_DIGEST, type LoadedModule } from "./registry.ts";
+import { moduleSecretName } from "./module-secrets.ts";
 
 // Connections the owner adds from the Board (an MCP server or an HTTP API): rows in `core.added_connections`, served as
 // one kernel-owned module whose manifest is built from them and checked by the same schema as any module's. Publishing
@@ -189,7 +190,7 @@ export function addedConnections(d: Deps): Added {
     );
     return got[0] ? String(got[0].owner) : undefined;
   };
-  const vaultSecret = (secret: string) => `secrets/${ADDED_MODULE}/${secret}`;
+  const vaultSecret = (secret: string) => moduleSecretName(ADDED_MODULE, secret);
 
   // Everything the kernel holds for a connection besides its row: accounts and tokens, the clients it registered, the
   // owner's client values and its key, and any sign-in still open.

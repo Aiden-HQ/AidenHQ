@@ -11,7 +11,7 @@ import { appNeed, appOf, type AppMints } from "./app-account.ts";
 import { reportNeed } from "./status.ts";
 import type { ModDb, Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { entryField } from "./secret-maps.ts";
+import { entryField, readModuleSecret } from "./module-secrets.ts";
 import type { ResolvedConnection } from "./connection.ts";
 import { TIER } from "./module.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
@@ -219,7 +219,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: 
     const name = a.secret.replace(/^secret:/, "");
     const decl = (m.secrets && Object.hasOwn(m.secrets, name) ? m.secrets[name] : undefined) ?? refuse(`secret ${name} is not declared by this module`);
     if (!secureAt(decl.hosts)) refuse(`secret ${name} goes only to its declared hosts, over https`);
-    const raw = d.vault.get(`secrets/${call.module.name}/${name}`) ?? refuse(`secret ${name} is not set`);
+    const raw = readModuleSecret(d.vault, call.module.name, name) ?? refuse(`secret ${name} is not set`);
     const value = decl.shape?.fields === undefined ? plainSecret(a, name, raw) : mapSecret(a, name, raw, decl.shape.fields.map((f) => f.name));
     if (Object.keys(headers).some((h) => h.toLowerCase() === decl.header.toLowerCase())) refuse(`header ${decl.header} is the kernel's to set`);
     headers[decl.header] = `${decl.prefix ?? ""}${value}`;
@@ -554,7 +554,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     const declared = call.module.manifest.secrets;
     if (!declared || !Object.hasOwn(declared, a.name)) refuse(`secret ${a.name} is not declared by this module`);
     const decl = declared?.[a.name];
-    const raw = d.vault.get(`secrets/${call.module.name}/${a.name}`);
+    const raw = readModuleSecret(d.vault, call.module.name, a.name);
     const fields = decl?.shape?.fields;
     if (!fields) refuse(`secret ${a.name} is not a map`);
     const value = (fields ?? []).map((f) => entryField(raw, a.key, f.name) ?? "").join("\n");
@@ -566,7 +566,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   });
   add("secret.sign", z.strictObject({ name: z.string(), alg: z.enum(["hs256", "es256"]), payload: z.string() }), (m) => Boolean(m.manifest.secrets), async (call, a) => {
     if (!call.module.manifest.secrets || !Object.hasOwn(call.module.manifest.secrets, a.name)) refuse(`secret ${a.name} is not declared by this module`);
-    const key = d.vault.get(`secrets/${call.module.name}/${a.name}`) ?? refuse(`secret ${a.name} is not set`);
+    const key = readModuleSecret(d.vault, call.module.name, a.name) ?? refuse(`secret ${a.name} is not set`);
     if (a.alg === "hs256") return createHmac("sha256", key).update(a.payload).digest("hex");
     const b64 = (s: string) => Buffer.from(s).toString("base64url");
     const input = `${b64(JSON.stringify({ alg: "ES256", typ: "JWT" }))}.${b64(a.payload)}`;

@@ -2,15 +2,19 @@ import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { echoOf, wholeId } from "../writes/index.ts";
+import { pointEntries } from "./declarations.ts";
+import type { Registry } from "./registry.ts";
 import { HostRefused, type HostFn } from "./workers.ts";
 
-// Lookups a module needs: which task made the thing its source's news is about (Primer's comment on a document an agent
-// published), and the tasks a marker or filing names. Never an argument or a vendor's answer.
+// Lookups a module needs: the entries of its own points, the team directory, which task made the thing its source's news
+// is about (Primer's comment on a document an agent published), and the tasks a marker or filing names. Never an
+// argument or a vendor's answer.
 
 const Found = z.strictObject({ tools: z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,79}$/)).min(1).max(10), contains: z.string().regex(/^[\w:.-]{1,200}$/) });
 const Echo = z.strictObject({ target: z.string().regex(/^[\w:.-]{1,200}$/), text: z.string().min(1).max(262_144) });
 type Hit = { task: string; agent: string; open: boolean } | null;
 const PAGE = 100;
+const Directory = z.object({ connections: z.array(z.string().min(1)).max(50).default([]) });
 const Strs = z.array(z.string().min(1).max(500)).min(1).max(100);
 const Find = z
   .strictObject({ keys: Strs.optional(), markers: Strs.optional(), task: z.uuid().optional(), label: z.string().min(1).max(60).optional(), counterparty: z.string().min(1).max(500).optional(), after: z.string().regex(/^\d+$/).optional() })
@@ -18,9 +22,53 @@ const Find = z
 const FilingsOut = z.array(z.object({ key: z.string(), filer: z.string(), role: z.enum(["owner", "evidence"]), evidence: z.record(z.string(), z.unknown()).nullable().optional() }));
 type FoundTask = { task: string; number: number; title: string; status: string; assignee: string | null; labels: string[]; filings: z.infer<typeof FilingsOut>; created_at: string };
 
-export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, HostFn> {
+export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Registry, "modules"> }): Record<string, HostFn> {
   const declared = (m: { manifest: { connections?: Record<string, unknown> | undefined } }) => Object.keys(m.manifest.connections ?? {}).length > 0;
   return {
+    // The entries other modules contribute to one of the calling module's own points.
+    "points.read": {
+      db: true,
+      args: z.object({ point: z.string() }),
+      declared: (m) => m.manifest.points !== undefined,
+      run: async (call, a) => {
+        const { point } = z.object({ point: z.string() }).parse(a);
+        if (!call.module.manifest.points || !Object.hasOwn(call.module.manifest.points, point)) throw new HostRefused(`point ${point} is not declared by module ${call.module.name}`);
+        return d.store.tx((tx) => pointEntries(tx, d.ws, call.module, point));
+      },
+    },
+    // The workspace's team directory, for module code that routes work: each agent's key, name, description and whether
+    // it is enabled, with the asked connections whose events it may read. A connection with a declared source is read
+    // through that source's designated read tools; one without, through any of its read tools.
+    "agents.directory": {
+      db: true,
+      args: Directory,
+      declared: (m) => m.manifest.agents !== undefined || m.manifest.calls !== undefined,
+      run: async (_call, a) => {
+        const { connections } = Directory.parse(a);
+        const designated = (c: string): string[] | null => {
+          const owner = [...d.registry.modules.values()].find((x) => x.manifest.connections?.[c]);
+          const entries = Object.values(owner?.manifest.sources ?? {}).filter((e) => e.connection === c);
+          return entries.length ? entries.flatMap((e) => e.reads) : null;
+        };
+        const { rows } = await d.store.pool.query(
+          `select a.key, a.name, a.description, a.enabled, coalesce(array_agg(distinct g.connection || '.' || g.tool) filter (where g.tool is not null and t.access = 'read' and t.drift is null), '{}') as reads
+           from core.agents a left join core.grants g on g.workspace_id = a.workspace_id and g.agent_id = a.id and g.connection = any($2)
+           left join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+           where a.workspace_id = $1 group by a.workspace_id, a.id order by a.key`,
+          [d.ws, connections],
+        );
+        const Agent = z.object({ key: z.string(), name: z.string(), description: z.string(), enabled: z.boolean(), reads: z.array(z.string()) });
+        return rows.map((r) => {
+          const x = Agent.parse(r);
+          const may = connections.filter((c) => {
+            const held = x.reads.filter((t) => t.startsWith(`${c}.`)).map((t) => t.slice(c.length + 1));
+            const des = designated(c);
+            return des === null ? held.length > 0 : held.some((t) => des.includes(t));
+          });
+          return { key: x.key, name: x.name, description: x.description, enabled: x.enabled, reads: may };
+        });
+      },
+    },
     // The task of the earliest delivered write of the module's own connections, by one of `tools`, whose vendor answer holds `contains` as a whole id
     // (an id the vendor made for it, not a part of a longer one): who published the document, who made the thread.
     "writes.found": {

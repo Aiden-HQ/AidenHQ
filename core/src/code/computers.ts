@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs
 import { join } from "node:path";
 import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope, type SessionHarness } from "../sandbox/index.ts";
 import { isRepo, secretValues, type WorkspaceId } from "../kinds/index.ts";
-import type { AppMint, AppMints, Vault } from "../modhost/index.ts";
+import { moduleSecretName, type AppMint, type AppMints, type Vault } from "../modhost/index.ts";
 import type { Models } from "../models/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 
@@ -62,7 +62,7 @@ export type SandboxOpts = {
 // wired whether or not computers run, so writes go as them too. `api`: where GitHub lives (a test points it at its fake).
 export const installApps = (install: AppMint, vault: Vault, o: { api?: string } = {}): AppMints => ({
   install,
-  checker: githubCodeHost((name) => vault.get(name), { ...o, names: { id: "secrets/github/github_checker_app_id", key: "secrets/github/github_checker_app_key", label: "GitHub checker App" } }).app,
+  checker: githubCodeHost((name) => vault.get(name), { ...o, names: { id: moduleSecretName("github", "github_checker_app_id"), key: moduleSecretName("github", "github_checker_app_key"), label: "GitHub checker App" } }).app,
 });
 
 /**

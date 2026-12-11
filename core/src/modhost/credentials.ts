@@ -6,7 +6,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Credentials } from "./outbound.ts";
 import type { Vault } from "./moddb.ts";
-import { entryField, entryKeys } from "./secret-maps.ts";
+import { entryField, entryKeys, readModuleSecret } from "./module-secrets.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { refresh, SignInUnavailable, StoredToken } from "./oauth.ts";
 import { tooShort } from "./redact.ts";
@@ -198,7 +198,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   const appChanged = (connection: string, t: StoredToken) => {
     const auth = authOf(connection);
     const spec = auth.kind === "oauth" && auth.oauth.client_bound ? auth.oauth.client : undefined;
-    const now = spec?.id_secret ? d.vault.get(`secrets/${connOf(connection)?.module.name ?? ""}/${spec.id_secret}`) : undefined;
+    const now = spec?.id_secret ? readModuleSecret(d.vault, connOf(connection)?.module.name ?? "", spec.id_secret) : undefined;
     return Boolean(now && t.client_id && now !== t.client_id);
   };
 
@@ -328,7 +328,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   const mapFile = (connection: string): { raw: string | undefined; field: string } | undefined => {
     const auth = authOf(connection);
     if (auth.kind !== "secret_map") return undefined;
-    return { raw: d.vault.get(`secrets/${connOf(connection)?.module.name ?? ""}/${auth.secret_map}`), field: auth.field };
+    return { raw: readModuleSecret(d.vault, connOf(connection)?.module.name ?? "", auth.secret_map), field: auth.field };
   };
   const mapValue = (connection: string, account: string): string | undefined => {
     const f = mapFile(connection);
