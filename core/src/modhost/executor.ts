@@ -1,4 +1,4 @@
-import { endsSigned, fieldAt, writeDigest, type Connection } from "@aidenhq/core-sdk";
+import { endsSigned, fieldAt, signedFieldsIn, writeDigest, type Connection } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, type Refusal, TaskId, type WorkspaceId } from "../kinds/index.ts";
@@ -120,10 +120,11 @@ function unsound(r: Row): string | undefined {
   if (writeDigest(r) !== r.digest) return "the stored request no longer matches what was authorized";
   const field = r.origin?.kind === "owner" ? null : (r.signs ?? r.signed?.field ?? null);
   if (field === null) return undefined;
-  // Left out, the field is not sent, so it carries no signature; set, it must end with the one recorded at intent.
-  if (fieldAt(r.args, field) === undefined && !r.signed) return undefined;
-  const text = fieldAt(r.args, field);
-  if (!r.signed || r.signed.field !== field || typeof text !== "string" || !endsSigned(r.signed.signature, text)) return `${field} does not end with the signature it was signed with`;
+  // Left out, the field is not sent, so it carries no signature; set, each text in it must end with the one recorded at intent.
+  const at = signedFieldsIn(r.args, field);
+  if (!at.length && !r.signed) return undefined;
+  const bad = at.find((p) => { const text = fieldAt(r.args, p); return typeof text !== "string" || !r.signed || !endsSigned(r.signed.signature, text); });
+  if (!r.signed || r.signed.field !== field || !at.length || bad !== undefined) return `${bad ?? field} does not end with the signature it was signed with`;
   return undefined;
 }
 

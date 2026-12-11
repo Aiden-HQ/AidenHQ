@@ -91,7 +91,17 @@ test("a review is a comment, signed and pinned to the head commit read before re
   expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "One nit.", comments: [{ path: "a.ts", line: 3, body: "rename" }] })).toMatchObject({ kind: "ok" });
   const [review] = writes(g);
   expect(path(review!)).toBe("/repos/acme/api/pulls/7/reviews");
-  expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `One nit.\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: "rename" }] });
+  expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `One nit.\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: `rename\n\n${SIGNATURE}` }] });
+}, 60_000);
+
+test("every line comment in a review carries the signature, not only the review body", async () => {
+  g = await pool("bare");
+  g.vendor.state.answer = (r) => (r.method === "GET" ? { status: 200, body: { state: "open", head: { sha: SHA } } } : { status: 200, body: { id: 1, html_url: "u", state: "COMMENTED" } });
+  const comments = [{ path: "a.ts", line: 3, body: "rename" }, { path: "b.ts", line: 9, end_line: 12, body: "extract this" }];
+  expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "Two nits.", comments, commit_id: SHA })).toMatchObject({ kind: "ok" });
+  const [review] = writes(g);
+  const sent = json(review) as { body: string; comments: { body: string }[] };
+  expect([sent.body, ...sent.comments.map((c) => c.body)]).toEqual([`Two nits.\n\n${SIGNATURE}`, `rename\n\n${SIGNATURE}`, `extract this\n\n${SIGNATURE}`]);
 }, 60_000);
 
 test("a review posts on a merged pull request (a backtest) and is refused on one closed unmerged; a merged PR's read gives its base", async () => {
@@ -126,7 +136,7 @@ test("instance details are taken out of a review's text, its line comments and a
   expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "Seen on box1.tail1234.ts.net at 203.0.113.9.", comments: [{ path: "a.ts", line: 3, body: "see /home/ann/app/x.ts" }] })).toMatchObject({ kind: "ok" });
   expect(await g.call("github_pr_thread_reply", { url: "acme/api#7", comment: 5, body: "fixed; config is in /Users/ann/.config/app" })).toMatchObject({ kind: "ok" });
   const [review, reply] = writes(g);
-  expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `Seen on [x] at [x].\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: "see [x]" }] });
+  expect(json(review)).toEqual({ event: "COMMENT", commit_id: SHA, body: `Seen on [x] at [x].\n\n${SIGNATURE}`, comments: [{ path: "a.ts", line: 3, side: "RIGHT", body: `see [x]\n\n${SIGNATURE}` }] });
   expect(json(reply)).toEqual({ body: `fixed; config is in [x]\n\n${SIGNATURE}` });
   for (const w of writes(g)) expect(w.body.toString("utf8")).not.toMatch(/ts\.net|95\.216|\/home\/|\/Users\//);
 }, 60_000);

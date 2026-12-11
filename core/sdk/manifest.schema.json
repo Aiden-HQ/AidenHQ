@@ -1004,7 +1004,6 @@
             "additionalProperties": false
           },
           "sends": {
-            "default": {},
             "type": "object",
             "propertyNames": {
               "type": "string"
@@ -1013,8 +1012,20 @@
               "type": "object",
               "properties": {
                 "signs": {
-                  "type": "string",
-                  "minLength": 1
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "minItems": 1,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  ]
                 },
                 "none": {
                   "type": "string"
@@ -3992,5 +4003,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 2.7.0)"
+  "title": "AidenHQ module manifest (module API 2.8.0)"
 }

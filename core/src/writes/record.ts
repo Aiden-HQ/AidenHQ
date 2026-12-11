@@ -6,7 +6,7 @@ import { append, recordNotice } from "../events/index.ts";
 import { Actor, AgentId, AttemptId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { holds, PolicyRefused, type Authorized, type Verdict } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { fieldAt, withField } from "@aidenhq/core-sdk";
+import { signedFieldsIn, signedPaths, withField, fieldAt } from "@aidenhq/core-sdk";
 import { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
 import { agentSignature, signText, SYSTEM_SIGNER } from "./signature.ts";
 import { defaultPorts, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WriteRecord } from "./types.ts";
@@ -275,10 +275,16 @@ function signed(args: unknown, field: string | null, template: string, agent: st
   if (!field) return { kind: "signed", args, signed: null };
   if (args === null || typeof args !== "object" || Array.isArray(args)) return refuse("bad_args", `the tool signs ${field}: pass an object`);
   // A write that leaves the signed field out sends nothing in it, so there is nothing to sign; one that sets it signs it.
-  if (fieldAt(args, field) === undefined) return { kind: "signed", args, signed: null };
-  const text = fieldAt(args, field);
-  if (typeof text !== "string" || !text.trim()) return refuse("bad_args", `${field} is empty: write the message`);
-  return { kind: "signed", args: withField({ ...args }, field, signText(template, agent, text)), signed: { field, signature: agentSignature(template, agent) } };
+  // `field` may name several paths (a review's body and each line comment's body): every text found is signed.
+  const found = signedFieldsIn(args, field);
+  if (!found.length) return { kind: "signed", args, signed: null };
+  let out: Record<string, unknown> = { ...args };
+  for (const at of found) {
+    const text = fieldAt(args, at);
+    if (typeof text !== "string" || !text.trim()) return refuse("bad_args", `${at} is empty: write the message`);
+    out = withField(out, at, signText(template, agent, text));
+  }
+  return { kind: "signed", args: out, signed: { field, signature: agentSignature(template, agent) } };
 }
 
 function actorOf(o: Owner): Actor {

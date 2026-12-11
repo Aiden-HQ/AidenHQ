@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { toolsOf, type Connection } from "@aidenhq/core-sdk";
+import { signedPaths, toolsOf, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { type AttemptRef, errText, GOAL_ARG, inputValidator, isMap, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -111,9 +111,14 @@ function schemaAt(schema: unknown, field: string): unknown {
     return at;
   };
   let at = schema;
-  for (const key of field.split(".")) {
+  for (const seg of field.split(".")) {
+    const each = seg.endsWith("[]");
     const obj = deref(at);
-    at = isMap(obj) && isMap(obj.properties) ? obj.properties[key] : undefined;
+    at = isMap(obj) && isMap(obj.properties) ? obj.properties[each ? seg.slice(0, -2) : seg] : undefined;
+    if (each) {
+      const list = deref(at);
+      at = isMap(list) ? list.items : undefined;
+    }
   }
   return at;
 }
@@ -149,7 +154,8 @@ function drift(c: Connection, t: { tool: string; access: string; signs: string |
   if (!up && hidden && t.access !== "read") return `tool ${t.tool} ${HIDDEN}`;
   if (!up) return sticky ? `tool ${t.tool} is gone upstream, and must say again that it ${READS}` : `tool ${t.tool} is gone upstream`;
   if (t.signs) {
-    if (!takesText(schemaAt(up.inputSchema, t.signs), up.inputSchema)) return `tool ${t.tool} signs ${t.signs}, which upstream no longer takes as text`;
+    const lost = signedPaths(t.signs).find((p) => !takesText(schemaAt(up.inputSchema, p), up.inputSchema));
+    if (lost !== undefined) return `tool ${t.tool} signs ${lost}, which upstream no longer takes as text`;
   }
   if (t.access === "read" && c.read_hint === "trust") {
     const hint = up.annotations?.readOnlyHint;
