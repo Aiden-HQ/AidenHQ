@@ -16,6 +16,7 @@ import { Face, Kbd } from "./ui";
 import { Icon, isIcon, type IconName } from "./ui/icons";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
 import { Ticker } from "./ui/Ticker";
+import { useGlobalKey } from "./ui/keys";
 import { usd } from "./format";
 
 type PageRow = Of<typeof C.PageRow>;
@@ -351,13 +352,14 @@ export function Palette({ open, onClose, go, roster, onNewTask, tasks = [] }: { 
   }, [entries, q]);
   useEffect(() => setAt(0), [q]);
   useEffect(() => list.current?.querySelector<HTMLElement>(`[data-i="${at}"]`)?.scrollIntoView({ block: "nearest" }), [at]);
+  // Escape closes the palette wherever focus is in it, before the layers under it hear the press.
+  useGlobalKey((e) => e.key === "Escape" && (e.preventDefault(), onClose()), open, { on: "document", capture: true });
 
   if (!open) return null;
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") return e.preventDefault(), setAt((i) => Math.min(shown.length - 1, i + 1));
     if (e.key === "ArrowUp") return e.preventDefault(), setAt((i) => Math.max(0, i - 1));
     if (e.key === "Enter") return e.preventDefault(), shown[at]?.run();
-    if (e.key === "Escape") return e.preventDefault(), onClose();
   };
   return (
     <div className="palette-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>

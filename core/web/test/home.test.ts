@@ -71,6 +71,21 @@ describe("Home", () => {
     expect(el.textContent).not.toContain("Today");
   });
 
+  for (const [what, html] of [["a dialog", "<dialog open><button>OK</button></dialog>"], ["the palette", '<div class="palette-backdrop"><div class="palette"></div></div>']] as const)
+    it(`J, K and E do nothing on Needs you while ${what} is up`, async () => {
+      const { sent } = await mount();
+      const layer = document.createElement("div");
+      layer.innerHTML = html;
+      document.body.append(layer);
+      for (const k of ["j", "k", "e"]) await key(k);
+      expect(post(sent, "/api/tasks/t1/close")).toEqual([]);
+      expect(document.querySelector('[role="option"][aria-selected="true"]')).toBeNull();
+      layer.remove();
+      await key("j");
+      await key("e");
+      expect(post(sent, "/api/tasks/t1/close")[0]?.body).toEqual({ as: "done" });
+    });
+
   it("closes an open task as done on J, E", async () => {
     const { el, sent } = await mount();
     await key("j");
