@@ -8,17 +8,16 @@ description: "Picks and pins a dependency, package, Docker image, GitHub Action 
 Add a dependency only when the change needs it. Every version you adopt was published at least 7 days ago, unless it is a
 security fix (step 4).
 
-1. Pick with `best-version.ts` (Node 22+): the repository's copy when it has one (`core/modules/ci/template/.github/supply-chain/best-version.ts` in
-   the product, `.github/supply-chain/best-version.ts` in an app repo), else the copy next to this file (`$BV`):
+1. Pick with `/opt/aidenhq/supply-chain/best-version.ts` (Node 22+), the copy the image carries (outside the image, the repository's copy: `core/modules/ci/template/.github/supply-chain/best-version.ts` in the product, `.github/supply-chain/best-version.ts` in an app repo):
 
    ```sh
-   node "$BV" npm <package>
-   node "$BV" pypi <package>
-   node "$BV" docker <image[:tag]>        # prints the digest
-   node "$BV" github-action <owner/repo>  # prints the commit SHA
-   node "$BV" github-release <owner/repo>
-   node "$BV" apt <package> --source "<url> <dist> <component>"
-   node "$BV" apt-gvisor runsc
+   node /opt/aidenhq/supply-chain/best-version.ts npm <package>
+   node /opt/aidenhq/supply-chain/best-version.ts pypi <package>
+   node /opt/aidenhq/supply-chain/best-version.ts docker <image[:tag]>        # prints the digest
+   node /opt/aidenhq/supply-chain/best-version.ts github-action <owner/repo>  # prints the commit SHA
+   node /opt/aidenhq/supply-chain/best-version.ts github-release <owner/repo>
+   node /opt/aidenhq/supply-chain/best-version.ts apt <package> --source "<url> <dist> <component>"
+   node /opt/aidenhq/supply-chain/best-version.ts apt-gvisor runsc
    ```
 
    Elsewhere, read the publish date from the registry.
