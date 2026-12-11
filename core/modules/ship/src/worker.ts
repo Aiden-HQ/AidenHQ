@@ -53,7 +53,7 @@ export default defineModule({
       // task has no end Ship can know, so it counts only at the hand-off its row names; otherwise a task finished before the
       // import would take the opener's push away for good. With no fix at work the opener's task pushes, and a row without a task
       // names no task that could push, so it never takes the opener's push away.
-      const filedRows = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and (filed or generation = $3) and task is not null and not ended", [q.repo.toLowerCase(), r.number, r.generation])).rows;
+      const filedRows = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and (filed or generation = $3) and task is not null and run <> 'ended'", [q.repo.toLowerCase(), r.number, r.generation])).rows;
       const fixes = [...new Set(filedRows.map((x) => String(x.task)))];
       const filed = typeof r.task === "string" && !fixes.length ? [r.task] : fixes;
       return { ship: { ...(q.task ? { task: q.task } : {}), filedOn: filed, number: Number(r.number), generation: Number(r.generation), expected: String(r.head), head: String(r.head), headRef: String(r.head_ref), ...(r.fork === true ? { headRepo: typeof r.head_repo === "string" ? r.head_repo : null, canModify: r.can_modify === true } : {}), branch: q.branch, current: Number(r.generation), ...(hold ? { hold } : {}) } };

@@ -89,11 +89,11 @@ export default legacyImport("ship", async (run) => {
         const kind = FIX.find(([prefix]) => act === prefix || act.startsWith(`${prefix}:`))?.[1];
         if (!kind || !head || asked.has(kind)) continue;
         asked.add(kind);
-        await q.query("insert into fixes (marker, repo, number, head, generation, task) values ($1, $2, $3, $4, $5, $6) on conflict do nothing", [`ship:fix:${repo}#${r.number}:${head}:g${r.generation}:${kind}`, repo, r.number, head, r.generation, fixTask]);
+        await q.query("insert into fixes (marker, repo, number, head, generation, task, kinds) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing", [`ship:fix:${repo}#${r.number}:${head}:g${r.generation}:${kind}`, repo, r.number, head, r.generation, fixTask, [kind]]);
       }
       // The CI-round cap counts this generation's `:ci` fixes: the legacy count of rounds is kept as that many fixes.
       for (let i = asked.has("ci") ? 1 : 0; i < (r.counters?.ci ?? 0); i++)
-        await q.query("insert into fixes (marker, repo, number, head, generation) values ($1, $2, $3, $4, $5) on conflict do nothing", [`ship:fix:${repo}#${r.number}:imported-${i + 1}:g${r.generation}:ci`, repo, r.number, `imported-${i + 1}`, r.generation]);
+        await q.query("insert into fixes (marker, repo, number, head, generation, kinds) values ($1, $2, $3, $4, $5, $6) on conflict do nothing", [`ship:fix:${repo}#${r.number}:imported-${i + 1}:g${r.generation}:ci`, repo, r.number, `imported-${i + 1}`, r.generation, ["ci"]]);
     }
   });
   const dropped: NonNullable<LegacyResult["dropped"]> = [
