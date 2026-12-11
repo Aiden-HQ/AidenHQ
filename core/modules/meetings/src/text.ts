@@ -70,4 +70,4 @@ export function containsWord(haystackLower: string, word: string): boolean {
 }
 
 /** Words `containsWord` can find: its boundaries are ASCII, so a name in another script would match inside a longer one. */
-export const latinWords = (text: string): string[] => words(text).filter((w) => /^[a-z0-9À-ɏ]+$/.test(w));
+export const latinWords = (text: string): string[] => words(text).filter((w) => /^[\p{Script=Latin}0-9]+$/u.test(w));
