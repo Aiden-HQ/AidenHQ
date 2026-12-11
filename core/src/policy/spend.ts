@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { refuse, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
 import { afterCommit, type Store, type Tx } from "../store/index.ts";
-import { held, holds } from "./held.ts";
+import { held, holds, runOf, staleWhy } from "./held.ts";
 import { parseTotals, type MeterLimits, type SpendMeter, type Totals } from "./meter.ts";
 import type { PolicyInput } from "./decide.ts";
 
@@ -386,7 +386,7 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
   const ws = "check" in owner ? owner.ws : owner.attempt.ws;
   if (!("check" in owner)) {
     const h = await held(tx, owner.attempt);
-    if (!h || !(await holds(tx, owner.attempt)) || h.work_item !== owner.workItem) return refuse("stale_authority", "this attempt no longer holds the task");
+    if (!h || staleWhy(runOf(h, owner.attempt)) || h.work_item !== owner.workItem) return refuse("stale_authority", "this attempt no longer holds the task");
   }
   const key = "check" in owner ? `envelope:check:${owner.check}:${step}` : `envelope:${owner.workItem}:${step}`;
   await lockKey(tx, ws, key);

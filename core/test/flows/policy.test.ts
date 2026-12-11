@@ -38,11 +38,11 @@ test("delegation carries the delegator's authority", () => {
   expect(authorityOf(agent("delegated-owner"), ctx)).toBe("owner");
   expect(authorityOf(agent("delegated-external"), ctx)).toBe("external");
   const a = AgentId.parse(randomUUID());
-  expect(admit({ assignee: a, agent: a, taskStatus: "open", enabled: true })).toEqual({ kind: "admit" });
-  for (const bad of [{ assignee: AgentId.parse(randomUUID()) }, { taskStatus: "done" }])
-    expect(admit({ assignee: a, agent: a, taskStatus: "open", enabled: true, ...bad })).toMatchObject({ code: "stale_authority" });
+  expect(admit({ task: { assignee: a, status: "open" }, agent: a, enabled: true })).toEqual({ kind: "admit" });
+  for (const bad of [{ assignee: AgentId.parse(randomUUID()), status: "open" }, { assignee: a, status: "done" }])
+    expect(admit({ task: bad, agent: a, enabled: true })).toMatchObject({ code: "stale_authority" });
   // A turned-off agent's input stays owed for when it is back: its own refusal says so.
-  expect(admit({ assignee: a, agent: a, taskStatus: "open", enabled: false })).toMatchObject({ code: "agent_off" });
+  expect(admit({ task: { assignee: a, status: "open" }, agent: a, enabled: false })).toMatchObject({ code: "agent_off" });
 });
 
 const limits = { dayUsd: 1, monthUsd: 100 };

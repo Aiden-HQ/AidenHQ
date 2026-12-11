@@ -26,10 +26,27 @@ export async function boxHolds(tx: Tx, ref: AttemptRef): Promise<boolean> {
   return Boolean(rowCount);
 }
 
-// AUTH(run) for work that is not a tool call (a model call, a wait): the attempt still runs at this fence and its agent
-// is still the enabled assignee of an open task.
+/** What AUTH(run) decides on; `attempt` and `task` are absent only for a module's own call made outside any attempt (its `calls.as` agent). */
+export type Run = { attempt?: { state: string; fence: number; storedFence: number }; task?: { status: string; assignee: AgentId | null }; agent: AgentId; enabled: boolean };
+
+/**
+ * AUTH(run), the one predicate: why the run may no longer act (its attempt ended or moved past this fence, the task is another's or
+ * closed, its agent is off), else undefined while the attempt still runs at its fence and its agent is the enabled assignee of an open task.
+ */
+export function staleWhy(r: Run): "ended" | "reassigned" | "closed" | "off" | undefined {
+  if (r.attempt && (r.attempt.state !== "running" || r.attempt.fence !== r.attempt.storedFence)) return "ended";
+  if (r.task && r.task.assignee !== r.agent) return "reassigned";
+  if (r.task && (r.task.status === "done" || r.task.status === "cancelled")) return "closed";
+  if (!r.enabled) return "off";
+  return undefined;
+}
+
+/** AUTH(run) over the row `held` read. */
+export const runOf = (r: z.infer<typeof Held>, ref: AttemptRef): Run => ({ attempt: { state: r.state, fence: ref.fence, storedFence: r.fence }, task: { status: r.status, assignee: r.assignee_agent_id }, agent: r.agent_id, enabled: r.enabled });
+
+// AUTH(run) for work that is not a tool call (a model call, a wait, a local step).
 export async function holds(tx: Tx, ref: AttemptRef): Promise<boolean> {
   const r = await held(tx, ref);
-  return Boolean(r && r.state === "running" && r.fence === ref.fence && r.assignee_agent_id === r.agent_id && r.enabled && r.status !== "done" && r.status !== "cancelled");
+  return r !== undefined && staleWhy(runOf(r, ref)) === undefined;
 }
 

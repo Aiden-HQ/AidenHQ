@@ -1,16 +1,16 @@
-import { refuse, type Actor, type AgentId, type AttemptId, type Authority, type Refusal, type UserId } from "../kinds/index.ts";
+import { refuse, type Actor, type AttemptId, type Authority, type Refusal, type UserId } from "../kinds/index.ts";
+import { staleWhy, type Run } from "./held.ts";
 
-type AdmitInput = { assignee: AgentId | null; agent: AgentId; taskStatus: string; enabled: boolean };
 type Principals = {
   userRole(user: UserId): "owner" | "member" | undefined;
   attests(connection: string): boolean;
 };
 
 // Authority is never frozen at admission: this guard runs again at every handler entry, outside the journal.
-export function admit(i: AdmitInput): { kind: "admit" } | Refusal {
-  if (i.assignee !== i.agent) return refuse("stale_authority", "the task is assigned to someone else");
-  if (i.taskStatus === "done" || i.taskStatus === "cancelled") return refuse("stale_authority", "the task is closed");
-  if (!i.enabled) return refuse("agent_off", "the agent is turned off");
+export function admit(r: Omit<Run, "attempt"> & Required<Pick<Run, "task">>): { kind: "admit" } | Refusal {
+  const why = staleWhy(r);
+  if (why === "off") return refuse("agent_off", "the agent is turned off");
+  if (why) return refuse("stale_authority", why === "closed" ? "the task is closed" : "the task is assigned to someone else");
   return { kind: "admit" };
 }
 
@@ -56,12 +56,7 @@ export const lowest = (as: Authority[]): Authority => (as.every((a) => a === "ow
 
 
 export type Access = "read" | "write" | "destructive";
-// `attempt` and `task` are absent only for a module's own call made outside any attempt (its `calls.as` agent).
-export type PolicyInput = {
-  attempt?: { state: string; fence: number; storedFence: number };
-  task?: { status: string; assignee: AgentId | null };
-  agent: AgentId;
-  enabled: boolean;
+export type PolicyInput = Run & {
   granted: boolean;
   // `refuses`: the module's declared reason this write never runs (`sends.<tool>.refuse`); the tool stays listed.
   tool: { access: Access; needsOwner: boolean; signs?: string; refuses?: string };
@@ -72,16 +67,13 @@ export type Verdict =
   | { kind: "allow"; review: "none" | "destructive" }
   | { kind: "refused"; code: "stale_authority" | "not_granted" | "tool_refuses" | "needs_owner_authority" | "spend_limit"; why: string };
 
+const STALE = { ended: "this attempt was superseded or has ended", reassigned: "the task is no longer this agent's open work", closed: "the task is no longer this agent's open work", off: "the agent is disabled" };
+
 // One check before every tool call, in a fixed order: authority to act at all, then the grant, then the tool's own
 // refusal, then owner authority, then spend.
 export function check(c: PolicyInput): Verdict {
-  if (c.attempt && (c.attempt.state !== "running" || c.attempt.fence !== c.attempt.storedFence)) {
-    return { kind: "refused", code: "stale_authority", why: "this attempt was superseded or has ended" };
-  }
-  if (c.task && (c.task.assignee !== c.agent || c.task.status === "done" || c.task.status === "cancelled")) {
-    return { kind: "refused", code: "stale_authority", why: "the task is no longer this agent's open work" };
-  }
-  if (!c.enabled) return { kind: "refused", code: "stale_authority", why: "the agent is disabled" };
+  const stale = staleWhy(c);
+  if (stale) return { kind: "refused", code: "stale_authority", why: STALE[stale] };
   if (!c.granted) return { kind: "refused", code: "not_granted", why: "this agent has no grant for the tool" };
   if (c.tool.refuses !== undefined) return { kind: "refused", code: "tool_refuses", why: c.tool.refuses };
   if (c.tool.needsOwner && c.authority !== "owner") {

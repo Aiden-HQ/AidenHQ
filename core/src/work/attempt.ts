@@ -160,17 +160,10 @@ const numberOf = async (w: W, task: TaskId): Promise<number> => Number((await w.
 // Every transaction that touches an attempt locks its task first, the order assign and close use, so they never deadlock.
 const lockTask = (tx: Tx, ref: { ws: string; task: string }) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
 
-// AUTH(run): the attempt still runs at this fence and its agent is still the enabled assignee of an open task.
+// AUTH(run) in a local step, after the task's lock.
 async function auth(tx: Tx, ref: AttemptRef): Promise<void> {
   await lockTask(tx, ref);
-  const { rowCount } = await tx.query(
-    `select 1 from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
-     join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id
-     where a.workspace_id = $1 and a.id = $2 and a.state = 'running' and a.fence = $3
-       and t.assignee_agent_id = a.agent_id and t.status not in ('done', 'cancelled') and g.enabled`,
-    [ref.ws, ref.attempt, ref.fence],
-  );
-  if (!rowCount || !(await boxHolds(tx, ref))) throw new PolicyRefused("stale_authority", "this attempt no longer holds its task");
+  if (!(await holds(tx, ref))) throw new PolicyRefused("stale_authority", "this attempt no longer holds its task");
 }
 
 /** A refusal the owner must act on (their own limit); every other refusal is an authority decision the owner is never paged for. */
@@ -307,7 +300,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
            where t.workspace_id = $1 and t.id = $2 and g.workspace_id = $1 and g.id = $3`,
           [w.ws, i.task, i.agent],
         );
-        const verdict = admit({ assignee: rows[0]?.assignee_agent_id ?? null, agent: i.agent, taskStatus: String(rows[0]?.status), enabled: rows[0]?.enabled === true });
+        const verdict = admit({ task: { assignee: rows[0]?.assignee_agent_id ?? null, status: String(rows[0]?.status) }, agent: i.agent, enabled: rows[0]?.enabled === true });
         if (verdict.kind === "refused") return { done: await end(w, ref, { state: "refused", why: verdict.code, actor }) };
         const gen = z.number().parse((await w.tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [w.ws, i.item])).rows[0]?.exec_gen);
         if (up.rows[0]?.inserted) {
