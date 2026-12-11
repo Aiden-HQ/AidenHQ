@@ -92,7 +92,7 @@ export type ReviewWorld = HostWorld;
 type FileStat = { filename: string; previous_filename?: string; additions: number; deletions: number; patch?: string };
 
 /** `files`: what the github stand-in answers for every PR (the module reads them to classify the head), or a JSON file's path read at each call, keyed `<repo>#<number>`; `pr`: its github_issue_read answer. */
-export async function reviewWorld(settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }, threads: unknown = {}): Promise<ReviewWorld> {
+async function reviewWorld(settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }, threads: unknown = {}): Promise<ReviewWorld> {
   const h = await bootReviewWorld();
   await resetReviewWorld(h, settings, files, pr, pending, threads);
   return h;

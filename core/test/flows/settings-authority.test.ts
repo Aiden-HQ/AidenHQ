@@ -823,3 +823,43 @@ test("a safeguard is a module that provides a write check, not any provided role
   expect(["code-review", "github", "ship", "fleet-steward"].map(safeguard)).toEqual([true, true, true, true]);
   expect(safeguard("ci")).toBe(false);
 });
+
+test("change_settings refuses a teammate name another agent holds, or a key, or a bad shape; a save that keeps the name is not re-checked", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  const intake = await x.agent("intake");
+  await x.q("update core.agents set name = 'Intake Desk' where id = $1", [intake]);
+  await x.q("update core.agents set name = 'intake-desk' where id = $1", [agent]);
+  const rename = async (to: string) => {
+    const r = await call(x, agent, "change_settings", { changes: [{ subject: { kind: "agent", agent: "aiden", field: "name" }, value: to, base: 0 }] });
+    await x.settled(r.task);
+    return r.results[0];
+  };
+  // "Intake Desk" is another agent's name; its handle is "intakedesk", and "INTAKE" is the key.
+  expect(await rename("intakedesk")).not.toMatchObject({ kind: "ok" });
+  expect(await rename("INTAKE")).not.toMatchObject({ kind: "ok" });
+  expect(await rename("a".repeat(25))).not.toMatchObject({ kind: "ok" });
+  expect(await rename("one two three four five")).not.toMatchObject({ kind: "ok" });
+  expect(await x.q("select name from core.agents where id = $1", [agent])).toEqual([{ name: "intake-desk" }]);
+  expect(JSON.stringify(await rename("Intake Desk"))).toContain("already an agent");
+  expect(await rename("Chief")).toMatchObject({ kind: "ok" });
+});
+
+test("a revision's renames are judged together: two to one name are refused, a swap is not; a name tasks read as the owner is refused", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  const a = await x.agent("scout");
+  const b = await x.agent("writer");
+  await x.q("update core.agents set name = 'Alpha' where id = $1", [a]);
+  await x.q("update core.agents set name = 'Beta' where id = $1", [b]);
+  const rename = (pairs: [string, string][]) => async () => {
+    const r = await call(x, agent, "change_settings", { changes: pairs.map(([k, v]) => ({ subject: { kind: "agent", agent: k, field: "name" }, value: v, base: 0 })) });
+    await x.settled(r.task);
+    return r.results[0];
+  };
+  expect(await rename([["scout", "Pair"], ["writer", "pair"]])()).not.toMatchObject({ kind: "ok" });
+  expect(await x.q("select key, name from core.agents where key in ('scout','writer') order by key")).toEqual([{ key: "scout", name: "Alpha" }, { key: "writer", name: "Beta" }]);
+  expect(await rename([["scout", "Owner"]])()).not.toMatchObject({ kind: "ok" });
+  expect(await rename([["scout", "Beta"], ["writer", "Alpha"]])()).toMatchObject({ kind: "ok" });
+  expect(await x.q("select key, name from core.agents where key in ('scout','writer') order by key")).toEqual([{ key: "scout", name: "Beta" }, { key: "writer", name: "Alpha" }]);
+});

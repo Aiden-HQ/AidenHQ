@@ -19,10 +19,10 @@ import { codexEval } from "./codex.ts";
 
 // The recorded-task eval: `bun run eval --workload aiden|<agent key> --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
 // [--limit n]`. It runs only on the owner's Mac, from the private fixture store, on OpenRouter with ZDR and the capped eval
-// key, and prints counts only. `runEval` is the entry phase 8's parity run calls with its manifest's files.
+// key, and prints counts only.
 
 export const STORE_DIR = join(homedir(), "Development/Aiden/.private/core-rebuild-fixtures");
-export const ADMIN_URL = process.env["DATABASE_URL"] ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
+const ADMIN_URL = process.env["DATABASE_URL"] ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
 const PAIRWISE = readFileSync(join(import.meta.dirname, "prompts/pairwise.md"), "utf8");
 const PAIRWISE_REV = createHash("sha256").update(PAIRWISE).digest("hex").slice(0, 12);
 // The modules as they ship: their agents' handbooks, skills, prompts and grants are what the replay runs.
@@ -349,7 +349,7 @@ async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "f
   };
 }
 
-export async function runEval(o: EvalOptions): Promise<Report[]> {
+async function runEval(o: EvalOptions): Promise<Report[]> {
   const log = o.log ?? (() => undefined);
   const files = o.files ?? defaultFiles(STORE_DIR, o.from, o.to);
   const store = await readStore(files);
@@ -391,7 +391,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
     wrote: store.wrote,
     tasks: store.tasks,
     // The 30 days of calls before each case rank its direct tools (`core.tool_use`), as live (from the given files when the run names
-    // its own, as parity does); and its manifest's named tools.
+    // its own); and the tools the grants name.
     usage: o.workload === "intake" ? [] : await readUsage(o.files ? o.files.filter((f) => f.day < o.to) : usageFiles(STORE_DIR, o.from, o.to)),
     named: new Set([...(grants ?? [])].flatMap(([c, g]) => (Array.isArray(g) ? g.map((t) => `${c}.${String(t)}`) : []))),
     ...(shipped && o.prompt !== "legacy" ? { shipped, prompts: shippedPrompts(modulesDir), modules: moduleNames(modulesDir) } : {}),

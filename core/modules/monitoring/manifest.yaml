@@ -1,4 +1,4 @@
-# Ported from modules/monitoring/module.yaml (phase 3b Task 8). Every container is an official foreign-runtime service the
+# Every container is an official foreign-runtime service the
 # release places (`foreign_enabled`): the images below are the published ones, and the release rebuilds `prometheus` and
 # `alertmanager` from this module's folder (their config changed: no board scrape, no Fleet Steward webhook) and re-pins
 # them. What the release defines and this manifest cannot say: mcp-grafana's Viewer service-account token file, node-exporter and cAdvisor's read-only host mounts (`/`, `/sys`,

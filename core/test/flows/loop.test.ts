@@ -369,6 +369,8 @@ test("a kernel with no agent computers holds each run with its work owed, and te
   const agent = await w.agent("worker");
   const tasks = [await w.task(agent, { title: "do it" }), await w.task(agent, { title: "and this" })];
   for (const task of tasks) await until("the run waits", async () => (await w?.q("select 1 from core.attempts where task_id = $1 and state = 'running' and waiting->>'kind' = 'timer'", [task]))?.length || undefined);
+  // One durable sleep an hour, not a step and a sleep every five minutes.
+  for (const task of tasks) expect((await w.q("select (waiting->>'expires_at')::timestamptz > now() + interval '50 minutes' as hourly from core.attempts where task_id = $1 and state = 'running'", [task]))[0]).toEqual({ hourly: true });
   // The work is still owed: nothing was acked, and nothing failed.
   for (const task of tasks) expect((await w.q("select fails, acked < revision as owed from core.pending where task_id = $1", [task]))[0]).toEqual({ fails: 0, owed: true });
   const told = await w.q("select t.title, t.status, t.labels, t.assignee_user_id from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'core:no-computers'");

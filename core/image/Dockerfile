@@ -138,7 +138,7 @@ RUN codex debug models -c 'model_catalog_json="/opt/aidenhq/codex-model-catalog.
  && jq -e --arg slug '~deepseek/deepseek-flash-latest' '.models[] | select(.slug == $slug)' /tmp/catalog.json >/dev/null
 # deepsec 2.3.16 (2026-11-19, the `latest` tag; the code review module's deepsec engine, core/modules/code-review/recipe/deepsec.ts): npm's tarball, install scripts off. It pins pi-coding-agent 1.5.0, which pins
 # cross-spawn 7.0.6 (critical GHSA-ghv9-86vm-4v8m, highs GHSA-m6qr-m48x-3xhh/GHSA-w3gc-668g-rf8f) and minimatch 11.0.3 (high
-# GHSA-cf2h-pxjq-68xw), so checked-in lockfiles replace those copies: deepsec-deps/ (cross-spawn 7.1.1, minimatch 11.0.9
+# GHSA-cf2h-pxjq-68xw), so checked-in lockfiles replace those copies: deepsec-deps/ (cross-spawn 7.1.2, minimatch 11.0.10
 # with its locked brace-expansion 5.1.0 and dependencies), copied over the installed ones and asserted. It also brings two nested zod copies below the fix for GHSA-mrhx-c7xc-m3w5:
 # @vercel/sandbox 1.10.2 pins zod 3.24.4 and @vercel/cli-config 0.3.1 pins 4.1.11, and deepsec accepts no @vercel/sandbox that
 # pins a fixed zod. zod 4.6.7 replaces both copies from a checked-in lockfile (deepsec-zod/); each copy is replaced and asserted.
@@ -160,8 +160,8 @@ RUN npm i -g --ignore-scripts deepsec@2.3.16 && npm cache clean --force \
     && for d in brace-expansion balanced-match @isaacs/nonrecursive-glob-match; do \
          mkdir -p "$M/node_modules/$(dirname "$d")" && cp -a "/opt/deepsec-deps/node_modules/$d" "$M/node_modules/$d"; \
        done \
-    && jq -r .version "$R/cross-spawn/package.json" | grep -qx 7.1.1 \
-    && jq -r .version "$M/package.json" | grep -qx 11.0.9 \
+    && jq -r .version "$R/cross-spawn/package.json" | grep -qx 7.1.2 \
+    && jq -r .version "$M/package.json" | grep -qx 11.0.10 \
     && jq -r .version "$M/node_modules/brace-expansion/package.json" | grep -qx 5.1.0 \
     && jq -r .version "$M/node_modules/balanced-match/package.json" | grep -qx 4.0.4 \
     && jq -r .version "$M/node_modules/@isaacs/nonrecursive-glob-match/package.json" | grep -qx 1.1.0 \

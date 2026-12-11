@@ -10,7 +10,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   owner_email: {
     title: "Board sign-in email",
-    doc: "The owner's board account (the only one setup creates, ops/setup.sh).",
+    doc: "The owner's board account (the only one install creates).",
     // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
     required: true,
@@ -47,14 +47,14 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   autonomy: {
     title: "Autonomy",
-    doc: "Tiered approvals: \"off\" = every write is the owner's card, the AI reviewer reading Tier 1 first (its reject is final; also the pause switch); \"tier0\" = Tier 0 runs at once and the AI reviewer only comments on Tier 1; \"full\" = the reviewer decides Tier 1. A new install starts at full (ops/setup.sh writes it).",
+    doc: "Tiered approvals: \"off\" = every write is the owner's card, the AI reviewer reading Tier 1 first (its reject is final; also the pause switch); \"tier0\" = Tier 0 runs at once and the AI reviewer only comments on Tier 1; \"full\" = the reviewer decides Tier 1. A new install starts at full.",
     default: "full",
     values: ["off", "tier0", "full"],
     writers: ["owner"],
   },
   exposure: {
     title: "Board access",
-    doc: "How the board is reached, and so what the host firewall opens on the public interface: public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); cloudflare = a Cloudflare tunnel on the owner's domain (tcp 22), local = loopback through an SSH tunnel (tcp 22 only); gateway = a hosted instance behind its platform's ingress (the gate is its one target). Unset = tailscale. The updater applies a change to the firewall.",
+    doc: "How the board is reached, and so what the host firewall opens on the public interface: public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); cloudflare = a Cloudflare tunnel on the owner's domain (tcp 22), local = loopback through an SSH tunnel (tcp 22 only); gateway = a hosted instance behind its platform's ingress (the gate is its one target). Unset: an install keeps its current route; a first install takes the updater's choice (tailnet if the host is on one, else its public IPv4, else local). The updater applies a change to the firewall.",
     values: ["public", "tailscale", "cloudflare", "local", "gateway"],
     writers: ["owner"],
     apply: "host",
@@ -110,7 +110,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   domain: {
     title: "Domain",
-    doc: "Exposure cloudflare only: the zone on the owner's Cloudflare account everything is served under, one label deep (ops/setup.sh --exposure cloudflare --domain writes it, with the board at board.<domain>, sign-in at signin.<domain>, app_login password and the tunnel in edge). scripts/edge.ts adds the module door at door.<domain> and every app's door at <app>.<domain> through one *.<domain> rule to the gate.",
+    doc: "Exposure cloudflare only: the zone on the owner's Cloudflare account everything is served under, one label deep (the board at board.<domain>, sign-in at signin.<domain>, app_login password and the tunnel in edge). scripts/edge.ts adds the module door at door.<domain> and every app's door at <app>.<domain> through one *.<domain> rule to the gate.",
     writers: ["owner"],
     install: true,
     apply: "host",
