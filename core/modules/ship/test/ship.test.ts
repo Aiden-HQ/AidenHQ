@@ -189,7 +189,7 @@ test("a PR the kernel opened for the owner's app code is adopted when it opens, 
   // Published, no task, authored by a person (the owner's own sign-in made it where the App was not installed): adopted at once, silently.
   await h.facts({ published: true, checks: { state: "pending", failing: 0 } });
   expect(await feed(h, event("pull_request.opened", { number: 45, head: "h1" }, { author: "mudit" }))).toEqual([]);
-  expect(await rows(h, "select number, state, via, handed_by, task from mod_ship.adoptions where number = 45")).toEqual([{ number: 45, state: "active", via: "task", handed_by: null, task: null }]);
+  expect(await rows(h, "select number, state, via, task from mod_ship.adoptions where number = 45")).toEqual([{ number: 45, state: "active", via: "task", task: null }]);
   expect(await rows(h, "select number from mod_ship.watched where number = 45")).toEqual([]);
   // The code host's word that it opened (the feed may only baseline a repository first read after the PR opened) adopts it, once: the feed's own opening then adds nothing.
   await h.facts({ published: true, checks: { state: "pending", failing: 0 } });
