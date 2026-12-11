@@ -204,9 +204,10 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   // may hold no `auth_secret`, so its file is written again for this attempt to take in.
   if (!running) await d.seed({ firstRun: true });
   // The same release only re-verifies, once its services answer; a host whose containers are gone (an uninstall kept the record) is
-  // brought up again by the same run, forced.
+  // brought up again by the same run, forced. A release left in `failed_forward` is run again even when it answers: only a run
+  // that ends `good` clears that phase.
   const same = running?.release === manifest.release;
-  const up = same ? await host.ready(10_000).then(() => true, () => false) : false;
+  const up = same && now?.phase !== "failed_forward" ? await host.ready(10_000).then(() => true, () => false) : false;
   if (!same || !up) {
     await host.bootstrap(manifest);
     let end: UpdaterState;

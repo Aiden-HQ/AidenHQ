@@ -38,9 +38,8 @@ says so.
   cause, then:
   - A release that is not installed by hand: `sudo aidenhq-updater update <release> --force` re-runs its steps, whether or
     not it answers now.
-  - A release installed by hand: `sudo aidenhq-updater install --release <release>` re-runs its steps only while it does not
-    answer. Once it answers again, the installer only re-verifies it and the phase stays `failed_forward`. Then do not restore
-    the dump; tell the owner, because no runbook step moves this state on.
+  - A release installed by hand: `sudo aidenhq-updater install --release <release>` re-runs its steps, whether or not it
+    answers now, and ends `good` when they pass.
 - `failed_hard`: the rollback itself did not finish. Follow the alert's text.
 
 Before any restore, read the dump's record: `sudo cat /var/lib/aidenhq/dumps/pre-upgrade.dump.release`. Its `from.release`
