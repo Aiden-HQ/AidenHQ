@@ -498,6 +498,8 @@ export const SessionResult = z
     harnessError: z.string().max(4000).optional(),
     // An agent run's work in its box (commands run, files changed, web searches), for the Engineer's no-work check.
     steps: z.number().int().nonnegative().optional(),
+    // The slowest shell commands of that run (clipped command, start, milliseconds, exit), kept past the box's purge for fleet_status.
+    commands: z.array(z.object({ cmd: z.string().max(200), at: z.iso.datetime(), ms: z.number().int().nonnegative(), exit: z.number().int().nullable() })).max(20).optional(),
     // When the plan's limit Claude Code met resets (its rate-limit event), for the run to wait it out.
     resetAt: z.iso.datetime().optional(),
     // An agent run's turn went on its thread (false: it began a new one, its harness had no record of the old): what Claude Code

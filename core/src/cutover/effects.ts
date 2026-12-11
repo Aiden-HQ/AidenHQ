@@ -374,14 +374,13 @@ async function wakeAuthority(tx: Tx, ws: WorkspaceId, db: Sqlite, key: string): 
   return account && (await mapped(tx, ws, KIND.user, account)) ? "owner" : "external";
 }
 
-/** The agent's chat task, made (waiting on the owner, as a chat is) when the cutover is the first to need it. */
+/** The agent's chat task, made quiet when the cutover is the first to need it: it holds no question, so it waits on no one. */
 async function chatOf(tx: Tx, ws: WorkspaceId, work: WorkDeps, agent: AgentId): Promise<TaskId> {
   const { rows } = await tx.query("select chat_task from core.agents where workspace_id = $1 and id = $2", [ws, agent]);
   const have = rows[0]?.chat_task;
   if (have) return TaskId.parse(have);
   const chat = await createTask({ ...work, tx, ws }, {
-    title: "Chat", assignee: { agent }, by: SYSTEM, authority: "owner", chat: agent, effect: { key: `import:chat:${agent}`, item: `import:chat:${agent}` },
-    waiting: { kind: "reply", wait: "import:chat", requester: { kind: "owner" } },
+    title: "Chat", assignee: { agent }, by: SYSTEM, authority: "owner", chat: agent, quiet: true, effect: { key: `import:chat:${agent}`, item: `import:chat:${agent}` },
   });
   await tx.query("update core.agents set chat_task = $3 where workspace_id = $1 and id = $2", [ws, agent, chat]);
   return chat;

@@ -16,6 +16,7 @@ const Entry = z.looseObject({
   name: z.unknown().optional(),
   created: z.unknown().optional(),
   supported_parameters: z.unknown().optional(),
+  reasoning: z.unknown().optional(),
   context_length: z.unknown().optional(),
   pricing: z.looseObject({ overrides: z.array(Tier).optional() }).optional(),
   top_provider: z.looseObject({ max_completion_tokens: z.unknown().optional() }).nullish(),
@@ -42,6 +43,8 @@ export function openRouterModel(raw: unknown): CatalogModel | undefined {
   const reads = tiers.map((t) => perM(t["input_cache_read"])).filter((n): n is number => n !== undefined);
   const ceiling = Number(e.top_provider?.max_completion_tokens) || Number(e.context_length) || MAX_OUTPUT;
   const supports = Array.isArray(e.supported_parameters) ? e.supported_parameters : undefined;
+  const reasoning = z.looseObject({ mandatory: z.unknown().optional(), supported_efforts: z.unknown().optional() }).safeParse(e.reasoning);
+  const efforts = reasoning.success && Array.isArray(reasoning.data.supported_efforts) ? reasoning.data.supported_efforts.filter((v): v is string => typeof v === "string") : undefined;
   const context = Number(e.context_length);
   const created = Number(e.created);
   return {
@@ -54,10 +57,12 @@ export function openRouterModel(raw: unknown): CatalogModel | undefined {
     ...(Number.isFinite(context) && context > 0 ? { context } : {}),
     ...(Number.isFinite(created) && created > 0 && created < 8.64e12 / 1000 ? { created } : {}),
     ...(supports ? { tools: supports.includes("tools"), reasoning: supports.includes("reasoning") } : {}),
+    ...(reasoning.success && reasoning.data.mandatory === true ? { reasoningMandatory: true } : {}),
+    ...(efforts?.length ? { reasoningEfforts: efforts } : {}),
   };
 }
 
-const StoredModel = z.object({ id: z.string().min(1), in: z.number().nonnegative(), cachedIn: z.number().nonnegative(), out: z.number().nonnegative(), output: z.number().positive(), name: z.string().optional(), context: z.number().optional(), created: z.number().optional(), tools: z.boolean().optional(), reasoning: z.boolean().optional() });
+const StoredModel = z.object({ id: z.string().min(1), in: z.number().nonnegative(), cachedIn: z.number().nonnegative(), out: z.number().nonnegative(), output: z.number().positive(), name: z.string().optional(), context: z.number().optional(), created: z.number().optional(), tools: z.boolean().optional(), reasoning: z.boolean().optional(), reasoningMandatory: z.boolean().optional(), reasoningEfforts: z.array(z.string()).optional() });
 const catalogModel = (m: z.infer<typeof StoredModel>): CatalogModel => ({
   id: m.id,
   in: m.in,
@@ -69,6 +74,8 @@ const catalogModel = (m: z.infer<typeof StoredModel>): CatalogModel => ({
   ...(m.created !== undefined ? { created: m.created } : {}),
   ...(m.tools !== undefined ? { tools: m.tools } : {}),
   ...(m.reasoning !== undefined ? { reasoning: m.reasoning } : {}),
+  ...(m.reasoningMandatory !== undefined ? { reasoningMandatory: m.reasoningMandatory } : {}),
+  ...(m.reasoningEfforts !== undefined ? { reasoningEfforts: m.reasoningEfforts } : {}),
 });
 const StoredCatalog = z.array(StoredModel).min(1);
 

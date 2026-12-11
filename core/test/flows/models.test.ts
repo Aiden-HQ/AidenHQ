@@ -81,6 +81,14 @@ describe("models: the OpenRouter provider", () => {
     expect(or.requests.at(-1)?.body["reasoning"]).toEqual({ effort: "medium" });
   });
 
+  test("the catalog carries whether a model refuses a disabled reasoning and the efforts it takes", async () => {
+    const gemini = { ...listed("google/gemini-4-neon"), supported_parameters: ["tools", "reasoning"], reasoning: { mandatory: true, supported_efforts: ["low", "medium", "high"] } };
+    const { models } = setup({ models: { data: [gemini] } });
+    await models.refresh();
+    const c = models.catalog("openrouter");
+    expect(c === "cold" ? c : c.models[0]).toMatchObject({ id: "google/gemini-4-neon", reasoning: true, reasoningMandatory: true, reasoningEfforts: ["low", "medium", "high"] });
+  });
+
   test("the vision role keeps Sol for the UI Reviewer, independent of the advisor pick", async () => {
     const { or, models } = setup();
     const pick = models.resolve("role:vision");

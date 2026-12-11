@@ -10,7 +10,7 @@ import type { RunLogPage, RunLogView } from "../sandbox/index.ts";
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import { setBySql, type Store, type Tx } from "../store/index.ts";
-import { agentReview, annotateClosedTasks, assign, comment, fleetStatus, fleetWork, OWNER_CALL_DOC, OwnerCall, ownerGate, PRIORITIES, questionRoute, reopen, startsWork, subjectOf, unblock, type AttemptCtx } from "../work/index.ts";
+import { agentReview, annotateClosedTasks, assign, checkOwnerCall, comment, fleetStatus, fleetWork, OWNER_CALL_DOC, OwnerCall, ownerGate, PRIORITIES, questionRoute, reopen, startsWork, subjectOf, unblock, type AttemptCtx } from "../work/index.ts";
 import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
@@ -167,6 +167,15 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
       if (!("found" in held)) return error(held.code, held.error);
       const assignee = held.found;
+      // A heads-up the owner's operator posted into the chat is no ask of the owner: filing it back to them is noise on their board.
+      // A typed `owner` call is a different thing, a need only the owner can act on, so it still files when live state backs it
+      // (`checkOwnerCall`, which `ownerGate` runs for fleet work but a chat run skips): never on the agent's say-so.
+      if (e.chat && "user" in assignee && operatorOnly(await a.inputsNow())) {
+        const call = p.owner;
+        if (!call) return error("operator_post", "this run was woken only by a post from the owner's operator, so it files nothing for the owner: answer in the chat, or file the work for an agent (name `assignee`)");
+        const bad = await store.tx((tx) => checkOwnerCall(tx, ws, call));
+        if (bad) return error(bad.code, bad.why);
+      }
       // The owner-decision marker is the Steward's, for its own manager: a release authorization or another call the owner's
       // standing decisions reserve, where none of the four `owner` classes fits.
       if (p.owner_decision === true) {
@@ -983,3 +992,9 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
 }
 const checkBody = (n: number) =>
   `A check you set when task #${n} was filed from your chat. Look at task #${n} with core__task_get. If it is still open, report one line on its status with core__report. Either way, close this task with core__task_close and end with exactly NO_REPLY.`;
+
+/** Woken by the owner's operator alone: its comments, plus the chat's first `assigned` input; any other input is an independent wake. */
+function operatorOnly(inputs: AttemptCtx["inputs"]): boolean {
+  const kinds = inputs.map((n) => z.object({ kind: z.string(), operator: z.literal(true).optional() }).safeParse(n.body).data);
+  return kinds.some((k) => k?.kind === "comment" && k.operator) && kinds.every((k) => k?.kind === "assigned" || (k?.kind === "comment" && k.operator));
+}

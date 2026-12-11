@@ -33,6 +33,8 @@ const Step = z.discriminatedUnion("do", [
   z.object({ do: z.literal("connect"), targets: z.array(z.string()) }),
   // A push to the repo's origin, its exit code written to `push.json`.
   z.object({ do: z.literal("push") }),
+  // A timed shell command the run's result carries, as the Codex harness reports one.
+  z.object({ do: z.literal("timings"), cmd: z.string().default("git status"), ms: z.number().default(1200) }),
 ]);
 
 const OUT = process.env.AIDENHQ_OUT ?? "/aidenhq-out";
@@ -135,6 +137,7 @@ const harness: Harness = {
     if (!o.resume) saveSession(o.stateDir, session);
     const steps = z.array(Step).parse(JSON.parse(o.prompt.slice(o.prompt.lastIndexOf("SCRIPT:") + "SCRIPT:".length)));
     let final = "";
+    const commands: { cmd: string; at: string; ms: number; exit: number | null }[] = [];
     for (const s of steps) {
       if (s.do === "commit") {
         writeFileSync(join(o.workdir, s.file), s.content);
@@ -159,6 +162,7 @@ const harness: Harness = {
         writeFileSync(join(OUT, "ready"), "1");
       }
       else if (s.do === "say") final = s.text;
+      else if (s.do === "timings") commands.push({ cmd: s.cmd, at: new Date().toISOString(), ms: s.ms, exit: 0 });
       else if (s.do === "hang") await new Promise(() => undefined);
       else if (s.do === "wait") {
         // Stopped while waiting, it ends as a harness the runner killed does.
@@ -184,7 +188,7 @@ const harness: Harness = {
         if (Date.now() >= o.deadline.getTime()) return { exit: "timeout", final, session };
       }
     }
-    return { exit: "done", final, session };
+    return { exit: "done", final, session, ...(commands.length ? { commands } : {}) };
   },
 };
 export default harness;

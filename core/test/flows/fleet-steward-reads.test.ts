@@ -1,3 +1,4 @@
+import { commandTimes } from "../../image/runner/harness-codex.ts";
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -502,6 +503,19 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   await w.q("insert into core.model_outputs (workspace_id, work_item, step, output) values ($1, $2, 'm1', $3), ($1, $2, 'm2', $4), ($1, $5, 'm1', $6)", [
     w.ws, failed!.work_item, JSON.stringify({ text: "Trying the export." }), JSON.stringify({ tool_calls: [{ name: "x" }] }), done!.work_item, JSON.stringify({ text: "Exported 12 rows." }),
   ]);
+  // The runner timed the failed run's shell commands (one still running when it timed out); its result outlives the box.
+  let clock = Date.UTC(2026, 11, 10, 9, 0, 0);
+  const timed = commandTimes(() => clock);
+  const item = (id: string, command: string, extra: object = {}) => ({ id, type: "commandExecution", command, ...extra });
+  timed.read({ method: "item/started", params: { item: item("c1", "bun test core") } });
+  clock += 300_000;
+  timed.read({ method: "item/completed", params: { item: item("c1", "bun test core", { exitCode: 1 }) } });
+  timed.read({ method: "item/started", params: { item: item("c2", "git status") } });
+  clock += 2_000;
+  timed.read({ method: "item/completed", params: { item: item("c2", "git status", { exitCode: 0, durationMs: 2000 }) } });
+  timed.read({ method: "item/started", params: { item: item("c3", "bun run ci-local") } });
+  clock += 900_000;
+  await w.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec, result) values ($1, 'sbx-t', 'session', $2, $6, $3, $4, 'collected', '{}', $5)", [w.ws, failed!.work_item, b, t, JSON.stringify({ exit: "timeout", commands: timed.slowest() }), failed!.id]);
   await w.q("insert into core.writes (workspace_id, attempt_id, task_id, agent_id, connection, tool, state, args, digest, effect_key, authority) values ($1, $2, $3, $4, 'sheets', 'append', 'refused', '{}', 'd', 'k1', 'owner')", [w.ws, failed!.id, t, b]);
   await w.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, tokens) values ($1, $2, 'e1', 'model:1', 'settled', 0.25, 'm', $3), ($1, $4, 'e2', 'model:1', 'settled', 0.5, 'm', $3)", [w.ws, failed!.id, JSON.stringify({ input: 100, output: 10 }), done!.id]);
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'm', 'official', 'sha256:t', 'loaded', true)", [w.ws]);
@@ -511,6 +525,8 @@ test("fleet_status {agent} carries the agent's run traces, week of spend and own
   expect(r?.traces.slice(0, 2).map((x) => x.state)).toEqual(["done", "failed"]);
   expect(r?.traces[0]).toMatchObject({ last_words: ["Exported 12 rows."], steps: 1, usd: 0.5 });
   expect(r?.traces[1]).toMatchObject({ why: "the tool refused", failed_writes: ["sheets.append: refused"], last_words: ["Trying the export."], steps: 2, usd: 0.25 });
+  expect(r?.traces[1]?.slowest_commands?.map((c) => c.replace(/ at \S+:/, ":"))).toEqual(["900.0s exit none: bun run ci-local", "300.0s exit 1: bun test core", "2.0s exit 0: git status"]);
+  expect(r?.traces[0]).not.toHaveProperty("slowest_commands");
   expect(r?.spend.total_usd).toBe(0.75);
   expect(r?.spend.days[0]).toMatchObject({ calls: 2, usd: 0.75 });
   expect(r?.apps).toEqual([{ name: "dash", enabled: true, repo: "acme/dash", sources: ["github"] }]);
