@@ -132,27 +132,6 @@ async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]>
   return out;
 }
 
-/**
- * `preview:check`: the identity gate on a preview's new generation, before the kernel routes it (legacy apps-mcp deploy.ts
- * preview()): the kernel's own plain-HTTP gate, so it runs on every install. `fault`: the platform couldn't run it, so the kernel
- * tries the same head again.
- */
-export async function previewCheck(input: unknown, ctx: HostApi): Promise<{ ok: boolean; why?: string; fault?: true }> {
-  const { name: preview, gen } = z.object({ name: z.string(), gen: z.number().int().positive() }).parse(input);
-  let v: unknown;
-  try {
-    v = await ctx.host("apps.identity", { name: preview, gen });
-  } catch (e) {
-    return { ok: false, fault: true, why: `not checked: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}` };
-  }
-  const r = z.object({ ok: z.boolean(), findings: z.array(z.object({ what: z.string(), verdict: z.string().optional() }).loose()) }).loose().parse(v);
-  if (r.ok) return { ok: true };
-  const f = r.findings[0];
-  // A request that got no answer proves nothing either way: the head is checked again, never failed for it.
-  if (f?.verdict === "unconfirmed") return { ok: false, fault: true, why: `not checked: ${f.what}` };
-  return { ok: false, why: f?.what ?? "couldn't confirm the app refuses requests without the platform's sign-in" };
-}
-
 /** Each event once, by its position, with the effects its first delivery owed; `fn` runs for the batch's new ones. */
 async function once(ctx: HostApi, input: unknown, fn: (q: Query, events: z.infer<typeof Delivered>[]) => Promise<Effect[]>, event = false): Promise<Effect[]> {
   const events = z.object({ events: z.array(z.unknown()) }).catch({ events: [] }).parse(input).events.flatMap((v) => {

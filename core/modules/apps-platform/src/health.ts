@@ -2,7 +2,7 @@ import { z } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 import type { Effect } from "./previews.ts";
 import { CLAIM_STALE_S } from "./incidents.ts";
-import { incidentHost, ownerOf } from "./deploy.ts";
+import { ownerOf } from "./deploy.ts";
 
 // The periodic health tick (ported from apps-mcp loops.ts healthTick): every deployed app is looked at once a minute, an outage opens
 // one incident (coalesced) and a healthy look closes it. The probe is the launcher's own status read; one that cannot be made at all
@@ -176,14 +176,14 @@ const MEMORY_HOW =
   "Get it under its limit: read the app's current memory (app_status) first (finish this task if it is well under 90% again), then have the app builder find the cause (a leak, a cache, a load) or raise the app's memory limit in its declaration. Tell the owner only if their authority is needed (money, a credential, a security trade-off).";
 
 async function escalate(ctx: HostApi, looks: z.infer<typeof Look>, now: number): Promise<void> {
-  const listed = await incidentHost(ctx, "incident.open", {});
+  const listed = await ctx.host("incident.open", {});
   const open = new Map((isOpenList(listed) ? listed.open : []).map((o) => [o.cause, o.episode]));
   const held = new Set(looks.filter((l) => l.held === true).map((l) => l.name));
   const since = (cause: string) => open.get(cause) ?? new Date(now).toISOString();
-  const raise = (cause: string, episode: string, title: string, body: string, to?: string) => incidentHost(ctx, "incident.raise", { cause, episode, title, body, ...(to ? { to } : {}) });
+  const raise = (cause: string, episode: string, title: string, body: string, to?: string) => ctx.host("incident.raise", { cause, episode, title, body, ...(to ? { to } : {}) });
   const resolve = async (cause: string, evidence: string) => {
     const episode = open.get(cause);
-    if (episode) await incidentHost(ctx, "incident.resolve", { cause, episode, evidence });
+    if (episode) await ctx.host("incident.resolve", { cause, episode, evidence });
   };
   const { rows } = await ctx.db.query(
     `select i.id, i.app, i.kind, i.detail, extract(epoch from i.opened_at) * 1000 as opened,
@@ -202,7 +202,7 @@ async function escalate(ctx: HostApi, looks: z.infer<typeof Look>, now: number):
   for (const [cause, episode] of open) {
     if (!/^app:[^:]+:incident$/.test(cause) || live.has(cause)) continue;
     const closed = (await ctx.db.query("select 1 from incidents where id = $1 and closed_at is not null", [Number(episode)])).rows.length > 0;
-    if (closed) await incidentHost(ctx, "incident.resolve", { cause, episode, evidence: "the app's incident closed: a later look or deploy found it healthy" });
+    if (closed) await ctx.host("incident.resolve", { cause, episode, evidence: "the app's incident closed: a later look or deploy found it healthy" });
   }
   // A first deploy that has not landed: no deploy record yet, so no incident can open (look() skips the app), and nobody would hear of it.
   const stalled = await ctx.db.query(

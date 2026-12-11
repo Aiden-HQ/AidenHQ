@@ -6,7 +6,7 @@ import { AppRequestRefused, type AppPort } from "../../launcher/protocol.ts";
 // route waits on it, and app_check reads it.
 
 /** One request of the gate. `label`: what findings call the request when its path must not be quoted (a health url's path can carry a token). */
-type IdentityProbe = { method: "GET" | "HEAD"; path: string; forged: boolean; label?: string };
+export type IdentityProbe = { method: "GET" | "HEAD"; path: string; forged: boolean; label?: string };
 type IdentityFinding = { hard: boolean; what: string; verdict?: "open" | "errored" | "unconfirmed" };
 /** `open`: it served a request without a valid identity, so its image is never routed again. */
 type IdentityResult = { ok: boolean; path: string; findings: IdentityFinding[]; open: boolean };

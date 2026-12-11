@@ -7,8 +7,8 @@ import { appsPart } from "../../src/apps/index.ts";
 import { appsImages, appsOfficial, appsPort } from "../apps-world.ts";
 
 // A deploy the kernel's restart cut off between its start and its verdict: no live claim holds it and it stays `starting`, while the
-// launcher keeps the generation it replaced. The health look files one resume, which settles it as its own call would have: routed
-// once it proves itself, else the replaced generation restored. Nothing is deployed again.
+// launcher keeps the generation it replaced. The health look files one resume, which the kernel settles as its own rollout would have:
+// routed once it proves itself, else the replaced generation restored. Nothing is deployed again.
 
 let h: HostWorld | undefined;
 afterEach(async () => {
@@ -43,11 +43,13 @@ test("a deploy cut off before its verdict is settled by one resume: routed once 
   };
   const resumes = () => a.q("select args, state from core.writes where workspace_id = $1 and connection = 'apps' and tool = 'app_deploy' and args->>'resume' = 'true' order by created_at", [a.ws]);
   const states = async () => (await mod("select gen, state from <m>.deploys order by gen")).map((d) => `${String(d.gen)} ${String(d.state)}`);
-  // As a restart leaves one: started (the launcher keeps the generation it replaced), its grace over, its claim no longer renewed.
+  // As a restart leaves one: started ten minutes ago (the launcher keeps the generation it replaced), its grace over, its claim no
+  // longer renewed.
   const cutOff = async (gen: number) => {
     const image = `example.test/dash@sha256:${String(gen + 6).repeat(64)}`;
     await port.start("dash", gen, { ...spec, image });
-    await mod("insert into <m>.deploys (app, gen, image, sha, kind, state, prev_gen, baseline, judge_by, at) values ('dash', $1, $2, $3, 'deploy', 'starting', $4, 0, now() - interval '1 minute', now() - interval '10 minutes')", [gen, image, "b".repeat(40), gen - 1]);
+    now.set("dash", { ...(now.get("dash") as AppStatus), startedAt: new Date(Date.now() - 10 * 60_000).toISOString() });
+    await mod("insert into <m>.deploys (app, gen, image, sha, kind, state, at) values ('dash', $1, $2, $3, 'deploy', 'starting', now() - interval '10 minutes')", [gen, image, "b".repeat(40)]);
     await mod("insert into <m>.ops (app, since) values ('dash', now() - interval '10 minutes') on conflict (app) do update set since = excluded.since");
   };
 
@@ -74,7 +76,7 @@ test("a deploy cut off before its verdict is settled by one resume: routed once 
   expect(starts).toHaveLength(3);
 
   // Generation 4 was cut off after the launcher stopped generation 2 for it, before its own container existed: 2 comes back.
-  await mod("insert into <m>.deploys (app, gen, image, sha, kind, state, prev_gen, at) values ('dash', 4, $1, $2, 'deploy', 'starting', 2, now() - interval '10 minutes')", [`example.test/dash@sha256:${"4".repeat(64)}`, "b".repeat(40)]);
+  await mod("insert into <m>.deploys (app, gen, image, sha, kind, state, at) values ('dash', 4, $1, $2, 'deploy', 'starting', now() - interval '10 minutes')", [`example.test/dash@sha256:${"4".repeat(64)}`, "b".repeat(40)]);
   await mod("insert into <m>.ops (app, since) values ('dash', now() - interval '10 minutes') on conflict (app) do update set since = excluded.since");
   (port as unknown as { kept: Map<string, AppStatus> }).kept.set("dash", { ...(now.get("dash") as AppStatus), state: "exited", healthy: false });
   now.set("dash", { ...(now.get("dash") as AppStatus), state: "exited", healthy: false });
