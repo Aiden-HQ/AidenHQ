@@ -1125,7 +1125,8 @@ async function wake(q: Query, position: string | undefined, cfg: Cfg): Promise<E
 }
 export const DUE = "ship.due";
 
-type PassFn = (ctx: HostApi, raw: unknown, cfg: Cfg) => Promise<Effect[]>;
+/** One work pass; `reservedMs` is the filing time the effects of earlier events in this delivery already hold. */
+type PassFn = (ctx: HostApi, raw: unknown, cfg: Cfg, reservedMs?: number) => Promise<Effect[]>;
 
 export async function handle(handler: string, input: unknown, ctx: HostApi, onPass?: PassFn): Promise<Effect[]> {
   const raw = z.object({ events: z.array(z.unknown()) }).safeParse(input);
@@ -1188,7 +1189,7 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, onPa
     } else if (onPass) {
       const prior = (await ctx.db.query("select effects from deliveries where position = $1", [e.position])).rows[0];
       Object.assign(pass, { more: false, failed: false });
-      const mine = prior ? stored(prior.effects) : await onPass(ctx, e.raw, cfg);
+      const mine = prior ? stored(prior.effects) : await onPass(ctx, e.raw, cfg, effectsCost(out));
       // A full page asks for the next pass directly.
       if (!prior && pass.more && !pass.failed && !dueAsked) {
         mine.push({ position: e.position, kind: "emit", event: DUE, body: {} });

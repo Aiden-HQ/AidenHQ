@@ -5,8 +5,8 @@ import { EVENT_BUDGET_MS, readTool, type HostApi } from "@aidenhq/core-sdk";
 /** Room a pass keeps after its reads: the calls it returns are filed inline before the handler answers, inside the same deadline. */
 export const PASS_RESERVE_MS = 5_000;
 
-/** What filing a returned call costs before the handler's answer counts, by tool: a merge, close or branch write is a slow vendor write, a note or thread a cheap one. */
-export const CALL_COST_MS: Record<string, number> = { pr_merge: 5_000, pr_close: 5_000, pr_update_branch: 5_000, pr_rerun: 5_000, pr_apply_repair: 5_000, pr_retarget: 5_000, code_review_run: 5_000 };
+/** What filing a returned call costs before the handler's answer counts, by tool: a merge, close, branch or repair write is a slow vendor write, a note or thread a cheap one. */
+export const CALL_COST_MS: Record<string, number> = { pr_merge: 5_000, pr_close: 5_000, branch_delete: 5_000, pr_update_branch: 5_000, pr_rerun: 5_000, pr_apply_repair: 5_000, pr_retarget: 5_000, code_review_run: 5_000 };
 export const DEFAULT_CALL_COST_MS = 1_000;
 /** One call effect's filing cost, and a set of effects' total: the real per-tool cost, never a flat second per call. */
 const effectCost = (e: { kind: string; tool?: string | undefined }) => (e.kind === "call" ? (CALL_COST_MS[e.tool ?? ""] ?? DEFAULT_CALL_COST_MS) : 0);

@@ -81,7 +81,8 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
   const repo = pr.repo.toLowerCase();
   const key = [repo, pr.number, pr.head, pr.generation];
   const read = (connection: string, tool: string, args: unknown) => (cutoff === undefined ? readTool(ctx, connection, tool, args) : readWithin(ctx, cutoff, connection, tool, args));
-  // A host read inside the pass: a cut is a deferral, the round left due. `checks.run` is a write, checked for room but never cut.
+  // A host read inside the pass: a cut is a deferral, the round left due. `checks.run` is a write, so it is never retried blindly:
+  // it is bounded by the pass too, and its stable key makes a launch the pass cut find the check it started instead of a second one.
   const hostRead = async (fn: string, args: unknown): Promise<unknown> => {
     if (cutoff !== undefined && !roomIn(cutoff)) throw new PassCut(`the ${fn} read did not start inside the pass`);
     const answer = cutoff === undefined ? await ctx.host(fn, args) : await within(cutoff, ctx.host(fn, args));
@@ -119,7 +120,11 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
     let started: unknown;
     if (cutoff !== undefined && !roomIn(cutoff)) throw new PassCut("the repair check did not start inside the pass");
     try {
-      started = await ctx.host("checks.run", { check: REPAIR_CHECK, repo: pr.repo, sha: pr.head, spec });
+      // A stable key per head, generation and attempt: a launch whose row was lost (the call ended first) finds its own check
+      // on the replay instead of starting a second one.
+      const launch = ctx.host("checks.run", { check: REPAIR_CHECK, repo: pr.repo, sha: pr.head, spec, key: `ship-repair:${createHash("sha256").update(`${key.join("|")}|${attempt}`).digest("hex").slice(0, 48)}` });
+      started = cutoff === undefined ? await launch : await within(cutoff, launch);
+      if (started === undefined) throw new PassCut("the repair check did not finish launching inside the pass");
     } catch (e) {
       const words = e instanceof Error ? e.message : String(e);
       if (!/the check can't start/.test(words)) throw e;

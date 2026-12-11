@@ -42,6 +42,9 @@ type Halt = { at?: number; spent: number; stopped?: boolean; left?: number | und
 
 /** The filing time the pass can still spend before its deadline. */
 const roomLeft = (halt: Halt) => halt.cut - performance.now() - halt.spent;
+/** Where a read stops: the pass deadline less the filing time already reserved, so a later read never spends the room the calls
+ *  the pass keeps still need to file. */
+const readCut = (halt: Halt) => halt.cut - Math.max(0, halt.spent);
 /** Whether any call effect still fits before the pass deadline. */
 const roomForCalls = (halt: Halt) => roomLeft(halt) > 0;
 /** Whether one item's calls fit the pass and this duty's share of it. */
@@ -151,7 +154,7 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
     const close = w.nudged_ms !== null && w.overdue_ms !== null && w.overdue_ms >= 0;
     if (!remind && !close) return out;
     if (full) return out;
-    const f = await readFacts(ctx, w.repo, w.number, undefined, halt.cut);
+    const f = await readFacts(ctx, w.repo, w.number, undefined, readCut(halt));
     // A closed PR, or a fleet task's or an app publication's (a watch the feed's baseline snapshot started), is not watched.
     if (f.state !== "open" || f.task !== null || f.published) {
       await q("delete from watched where repo = $1 and number = $2", where);
@@ -224,7 +227,7 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
       const before = after;
       let page: Awaited<ReturnType<typeof sweepPage>>;
       try {
-        page = await sweepPage(ctx, repo, after, halt.cut);
+        page = await sweepPage(ctx, repo, after, readCut(halt));
       } catch (err) {
         // The page did not come back inside the pass: the cursor stays before it, so the next pass reads it whole.
         if (!isPassCut(err)) throw err;
@@ -277,7 +280,7 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
   const prior = (await ctx.db.query("select position, effects from deliveries where position like $1 order by position", [`${position}|%#%`])).rows;
   const done = new Set(prior.map((r) => String(r.position)));
   for (const r of prior) out.push(...storedEffects(r.effects));
-  halt.spent = effectsCost(out);
+  halt.spent += effectsCost(out);
   const { rows } = await ctx.db.query(
     `select repo, number from (
        select repo, number, ready_at as due from pending p where ready_at <= now()
@@ -313,7 +316,7 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
       const fate: { now: "running" | "committing" | "left" } = { now: "running" };
       const round = ctx.db.tx(async ({ query: q }) => {
         const got = await deliverOnce(q, key, storedEffects, async () => {
-          const effects = await workPr(q, ctx, position, pr, cfg, halt.cut, () => roomLeft(halt), ctx.db.query);
+          const effects = await workPr(q, ctx, position, pr, cfg, readCut(halt), () => roomLeft(halt), ctx.db.query);
           // The PR's calls are admitted whole: one that does not fit the pass reserve leaves the PR (and its transaction) for the next pass.
           if (!fitsEffect(halt, effectsCost(effects))) throw new PassCut(`the calls of ${passKey(pr)} do not fit the pass`);
           return effects;
@@ -386,13 +389,15 @@ async function within<T>(p: Promise<T>, deadline: number): Promise<T | undefined
 }
 
 /** The tick's handler, and `ship.due`'s (`asked`: the event handlers' ask, which runs no daily duty); nothing runs while Ship
- *  is paused. Its effects stay within a subscriber reply's 500 (a daily duty pages: what it leaves is due on the next tick). */
-export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false): Promise<Effect[]> {
+ *  is paused. Its effects stay within a subscriber reply's 500 (a daily duty pages: what it leaves is due on the next tick).
+ *  `reserved` is the filing time the effects of earlier events in the same delivery already hold: this pass treats it as spent,
+ *  so a batch never returns more calls than its one call can file. */
+export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false, reserved = 0): Promise<Effect[]> {
   const position = z.object({ position: z.string() }).loose().parse(raw).position;
   // Paused, nothing runs and the intents wait (an opening or a hand-off adopts once Ship resumes, as it would have).
   if (cfg.paused) return [];
   // One deadline for the whole pass, on the monotonic clock: every phase below checks the same instant.
-  const halt: Halt = { spent: 0, cut: passDeadline(ctx) };
+  const halt: Halt = { spent: Math.max(0, reserved), cut: passDeadline(ctx) };
   const out = await duePrs(ctx, position, cfg, halt);
   if (asked) return out;
   const duties = [["quiet", quiet], ["sweep", sweep]] as const;
