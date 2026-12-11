@@ -1,8 +1,9 @@
 # Fast updates: less downtime on a self-hosted install
 
-This is how a core update replaces the running kernel with the shortest possible break for the Board and the agents. A core
-update is a release, or a dev build (`aidenhq-updater update --build <sha>`, which the dev-deploy lane proposes). It applies
-to every Docker Compose install, in every exposure mode, with or without a launcher. The updater's phase machine is `core/src/updater/run.ts` and `decide.ts`. The host steps are in
+This is how a core update replaces the running kernel with the shortest possible break for the Board and the agents.
+Today the updater takes `update <release> [--force]`. The dev-deploy lane proposes `update --build <sha>`, which runs a dev
+build through the same steps, so this design covers both. It applies to every Docker Compose install, in every exposure
+mode, with or without a launcher. The updater's phase machine is `core/src/updater/run.ts` and `decide.ts`. The host steps are in
 `core/src/updater/host.ts`.
 
 Out of scope: the `migrated`-phase resume (`resumeAction`'s `migrated` case stays as it is) and the distro's graduation
@@ -75,18 +76,25 @@ own and is measured on the EX44 before the next starts, so the lead can stop aft
 
 ### Tier 0: drain while the Board still serves
 
-- After `pulled`, a new `draining` phase asks the kernel to stop taking work (`POST /v1/drain`, the pause the idle-reboot
-  path already uses). The Board keeps answering.
-- The updater then waits until `GET /v1/busy` reads 0 or `DRAIN_MS` (20 s) has passed, and moves on to `stopped`. What
-  still runs at the deadline resumes after its lease expires, as it does today.
-- The phase is persisted. A killed updater resumes forward: it sends the drain again, which is idempotent, and goes on to
-  the stop. A kernel is never left paused with no update to finish. A rollback after the stop starts a fresh kernel, which
-  is not paused.
-- The kernel logs each `close()` stage that takes longer than 1 s. Today it logs nothing during its 20 s. If the stop is
-  still slow after the pre-drain, that log names the stage.
+- After `pulled`, a new `draining` phase starts. It applies only when a release is already running, so a fresh install
+  skips it.
+  - The phase first persists one deadline (`DRAIN_MS`, 20 s from now), then asks the kernel to stop taking work
+    (`POST /v1/drain`, the pause the idle-reboot path already uses). The Board keeps answering.
+  - The updater waits until `GET /v1/busy` reads 0 or the deadline passes, then moves to `stopped`.
+  - If the probe is not there, does not answer, or its reply is lost, the update goes on to the normal stop. The phase
+    never fails the update.
+- A resumed updater reuses the persisted deadline and sends the drain again, which is idempotent. It always goes forward
+  to the stop, so a kernel is never left paused with no update to finish. A rollback after the stop starts a fresh kernel,
+  which is not paused.
+- **A kernel that took the pre-drain gives SIGTERM only the grace that is left.** `/v1/drain` records when the pause
+  began, and the SIGTERM drain waits `max(0, DRAIN_MS - elapsed)`. Today SIGTERM starts a fresh 20 s timer. `/v1/busy`
+  reading 0 counts attempts and sandboxes only, so it does not prove `close()` will be quick.
+- The kernel logs each `close()` stage that takes longer than 1 s. Today it logs nothing during its 20 s, and that log
+  names the stage if the stop is still slow.
 
-Seconds saved: up to 20 s of Board dark time on every update. On the no-dump run, dark time goes from 42 s to about 22 s.
-Agents stop claiming when the drain starts, so their gap stays about what it is today (drain plus dark).
+Seconds saved, a hypothesis until measured: up to 20 s of Board dark time on every update. On the no-dump run that is
+42 s down to about 22 s. Agents stop claiming when the drain starts, so their gap should stay about what it is today (drain
+plus dark).
 
 Cost: a new phase in `run.ts`/`decide.ts`, and `Host.drain`/`Host.busy` calls (`wire.ts` has both for the reboot). It
 applies to every host. Kubernetes reaches the same endpoints.
@@ -96,48 +104,67 @@ applies to every host. Kubernetes reaches the same endpoints.
 The dump stays where it is: taken with every database writer stopped, so a rollback that restores it loses nothing. An
 online dump was weighed and rejected (see Not taken). Two changes make it cheaper:
 
-- **Quiesce stops only what can write the database.** A service is stopped if it can reach the install's Postgres. That
-  is decided from the rendered compose networks (on `internal`), plus the launcher's app boxes. Caddy, cloudflared, the
-  front door, monitoring and module services on their own networks keep running.
-  - Caddy keeps answering, with 502, so the Board can show that it is updating (tier 3) instead of the browser's
+- **Quiesce keeps the known non-writers up.** The kernel stops first, then the launcher, the app boxes, and every service
+  that could write the database. Only the release's own front services keep running: Caddy, cloudflared and the front
+  door. They are reserved services with no database login. Anything not known to be a non-writer is stopped, as today.
+  - Caddy keeps answering (with 502), so the Board can show that it is updating (tier 3). Today the browser gets a
     connection-refused page.
-  - A module service that is not stopped is not restarted in `settle`. That removes the messaging adapter's 10 s kill and
-    the 10-22 s restart tail after `good`.
+  - The restore before a rollback keeps its full quiesce (`all`).
+  - App boxes stay down through `good`. Settle reconciles the services that changed, as today.
   - Compose-only. Kubernetes stops what its own host stops.
+- **The adapter that ignores SIGTERM exits on it.** One messaging adapter (Telegram or WhatsApp) is killed at 10 s on every
+  stop. The lane first names which one, then makes it exit when it gets SIGTERM. This saves up to 10 s of the quiesce, once
+  measured.
 - **Parallel dump and restore.** `pg_dump -Fd -j <min(8, cores)>` writes a directory, compressed per table, and
-  `pg_restore -j` reads it back. Every reader of `pre-upgrade.dump` moves to the directory: `restoreDump`, `backup`,
-  `restore`, `tidySecrets` and the docs. The swap stays atomic: the dump is written to `.partial/`, checked, then renamed.
+  `pg_restore -j` reads it back.
+  - Each dump is a new generation: the directory, the roles file and the release record. It is fully decoded and checked,
+    with its contents, roles and key fingerprint bound to the record, then a pointer is switched atomically to it.
+  - A restore verifies the generation the pointer names before it drops the database.
+  - `pg_restore` reads both formats, so an existing `-Fc` dump on a host stays restorable until the first new dump replaces
+    it.
+  - Every reader of `pre-upgrade.dump` follows the pointer: `restoreDump`, `backup`, `restore`, `tidySecrets` and the docs.
+    Today they hash, copy and stream one file.
 
-Seconds saved on a dump run: quiesce goes from about 11 s to about 1 s. The dump goes from 31-45 s to an estimated 6-12 s,
-which the lane measures on the EX44 before it merges. Together that is about 30-45 s. Module services and apps are no longer
-down for the whole update.
+Seconds saved on a dump run (an estimate the lane measures on the EX44 before it merges): the dump goes from 31-45 s to
+about 6-12 s, and the adapter fix takes up to 10 s off the quiesce.
 
 Cost: one change to the dump format, which every reader follows. Rollback semantics do not change.
 
 ### Tier 2: a faster restart
 
-The remaining dark time is stop, migrate, `up`, the 14 s held boot, and open. Three cuts:
+The remaining dark time is stop, migrate, `up`, the 14 s held boot, and open. The migrator stays on every run, a no-op one
+included: it refuses missing or edited migration files and makes sure the workspace row exists. Two cuts:
 
-- **No migrator when nothing is due.** When `coreDue` is false, the step checks `installedSchema()` and skips the one-off
-  container. Saves about 1 s.
-- **Boot stages logged, then the biggest one cut.** About 7 s of the boot is per-module schema setup (roles, grants,
-  ledger checks) in `modhost/moddb.ts`, repeated for every module on every start. A module whose files and roles have not
-  changed since the last start skips it, keyed by the sha256 of its migration files and grants, recorded in its ledger. The
-  lane logs every boot stage first and cuts what the log shows.
+- **Boot stages logged, then the biggest one cut.** About 7 s of the boot is per-module schema setup in `modhost/moddb.ts`,
+  repeated for every module on every start.
+  - The first cut is batching: one ledger read and one write for all modules, where today each module does its own.
+  - Every boot still runs workspace ownership, credential and grant reconciliation, worklist and retention validation, and
+    runtime pool creation. A file hash cannot prove live privileges or credentials, so none of those is skipped.
+  - The lane logs every boot stage first and cuts what the log shows.
 - **Polls at 250 ms.** The `prepared` and `ready` waits poll at 250 ms (0.5 s today).
 
-Seconds saved: an estimated 6-9 s per update.
+Seconds saved: an estimate of 3-6 s per update, set by the boot log.
 
 ### Tier 3: the Board says it is updating
 
-- `core/web/src/kernel.ts` throws on a 502, a 503 or a dropped connection, and the query cache does not retry. The proposal:
-  - Those three results show one quiet line, "Updating AidenHQ, back in a moment", where the page would show an error.
-  - Reads (GET) are retried every 2 s for up to 90 s.
-  - Writes are never retried automatically. A write that failed this way says so and leaves the draft in place.
-- The event stream reconnects as it does today.
-- After tier 1, Caddy stays up in every update, so the line shows for every update and for a Postgres or Caddy restart.
+- **A Board that is already open.** `core/web/src/kernel.ts` throws on a 502, a 503 or a dropped connection, and the query
+  cache does not retry. The proposal:
+  - Those three results show one quiet line, "Reconnecting…", where the page would show an error.
+  - Safe reads (GET) are retried every 2 s for up to 90 s.
+  - A write whose answer never came is never retried automatically, because it may have committed. It shows "Couldn't
+    confirm. Check before sending again." and keeps the draft.
+  - The event stream reconnects as it does today.
+- **A fresh page load.** Caddy also serves the Board's assets from the kernel, so a page loaded mid-update would get a
+  bare error.
+  - Caddy's `handle_errors` for its own 502 serves a small static page: "AidenHQ is updating. This page reloads itself."
+    It retries every 3 s.
+  - The held kernel's 503 (`core/src/http/index.ts`) serves the same page to a navigation (`Accept: text/html`), and JSON
+    to API calls.
+  - Caddy itself can still be recreated when its image or file changes, which is rare, and then the browser shows its own
+    error.
+- Test an open tab and a fresh navigation separately.
 
-Seconds saved: none. Board errors during the window become a calm, self-clearing state.
+Seconds saved: none. Board errors during the window become a calm state that clears itself.
 
 ## Not taken
 
@@ -150,7 +177,7 @@ Seconds saved: none. Board errors during the window become a calm, self-clearing
     stays held on a same-release repair.
   - Caddy's internal listener would also collide with port 3000, which an install may publish.
 
-  It becomes worth designing only if the 15-25 s left after these tiers is still too much. Its precondition is a held boot
+  It becomes worth designing only if the 17-30 s left after these tiers is still too much. Its precondition is a held boot
   that writes nothing until `open`.
 - **An online dump** (taken before the stop while the old release serves, with rollback no longer restoring):
   - A restore would erase writes acknowledged after the snapshot.
@@ -161,13 +188,13 @@ Seconds saved: none. Board errors during the window become a calm, self-clearing
 
 ## Expected downtime
 
-Estimates use the EX44's measured phases. Each tier's lane replaces its estimate with a measured update.
+Every figure after "today" is a hypothesis built from the EX44's measured phases. Each tier's lane replaces its estimate with a measured update.
 
 | | today | tier 0 | + tier 1 | + tier 2 |
 | --- | --- | --- | --- | --- |
-| Board dark, no-dump run | 40-42 s | ~22 s | ~22 s | ~14 s |
-| Board dark, dump run | 65-87 s | ~50-65 s | ~22-30 s | ~15-22 s |
-| What the Board shows | error, or connection refused during a dump | the same | 502, so "Updating…" after tier 3 | the same |
+| Board dark, no-dump run | 40-42 s | ~22 s | ~22 s | ~17-19 s |
+| Board dark, dump run | 65-87 s | ~50-65 s | ~25-35 s | ~22-30 s |
+| What the Board shows | error, or connection refused during a dump | the same | 502, so "updating" after tier 3 | the same |
 | Agents claiming nothing | 41-74 s | drain (≤20 s) + dark | the same | the same |
 | Module services and apps, dump run | ~95 s | the same | only what is recreated | the same |
 
