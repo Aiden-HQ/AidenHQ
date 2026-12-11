@@ -19,8 +19,8 @@ function billingPorts(store: Store, ws: WorkspaceId) {
     }
   };
   return {
-    stamp: (id: string, gen: string) => guard(() => store.tx((tx) => stampGeneration(tx, ws, id, gen))),
-    release: (id: string, call?: CallRecord) => guard(() => store.tx((tx) => releaseUnstarted(tx, ws, id, call))),
+    stamp: (id: string, gen: string) => guard(() => store.tx((tx) => stampGeneration(tx, { ws, id }, gen))),
+    release: (id: string, call?: CallRecord) => guard(() => store.tx((tx) => releaseUnstarted(tx, { ws, id }, call))),
     note: (id: string, call: CallRecord) => guard(() => store.tx((tx) => noteCall(tx, ws, id, call))),
     rethrow() {
       if (failed !== undefined) throw failed;

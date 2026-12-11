@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey } from "../../src/engine/index.ts";
 import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
-import { billedCall, PolicyRefused, releaseUnstarted, reserveKeyed, settleKeyed, stampGeneration, type BillingDeps, type Limits } from "../../src/policy/index.ts";
+import { billedCall, PolicyRefused, releaseUnstarted, reserveKeyed, settle, stampGeneration, type BillingDeps, type Limits } from "../../src/policy/index.ts";
 import { openStore, type Store } from "../../src/store/index.ts";
 import { assign, close, comment, createTask, retry, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolResult } from "../../src/writes/index.ts";
@@ -142,8 +142,9 @@ test("keyed reservation bills once", async () => {
   const [first, second] = await Promise.all([go.promise.then(() => embed("embed:q:1")), go.promise.then(() => embed("embed:q:1")), go.resolve()]);
   expect(provider).toBe(1);
   expect(second && "id" in second && first && "id" in first && second.id === first.id).toBe(true);
-  await db.store.tx((tx) => settleKeyed(tx, f.ws, "embed:q:1", { model: "e", costUsd: 0.05, tokens: {} }));
-  await db.store.tx((tx) => settleKeyed(tx, f.ws, "embed:q:1", { model: "e", costUsd: 0.07, tokens: {} }));
+  if (!first || !("id" in first)) throw new Error("no reservation");
+  await db.store.tx((tx) => settle(tx, { ws: f.ws, id: first.id }, { model: "e", costUsd: 0.05, tokens: {} }));
+  await db.store.tx((tx) => settle(tx, { ws: f.ws, id: first.id }, { model: "e", costUsd: 0.07, tokens: {} }));
   expect(await settledRows(db.store, f.ws)).toEqual([{ status: "settled", usd: 0.05, attempt_id: null }]);
   expect(await embed("embed:q:1")).toMatchObject({ fresh: false, status: "settled" });
   expect(provider).toBe(1);
@@ -193,14 +194,14 @@ test("an unstarted call costs nothing; a stamp names only its own try", async ()
   // A refused call before any generation: its reservation settles at 0, and the retry still fits the whole limit.
   const refusedCall = async (_s: AbortSignal, _k: string, id: string): Promise<never> => {
     first = id;
-    await db.store.tx((tx) => releaseUnstarted(tx, f.ws, id));
+    await db.store.tx((tx) => releaseUnstarted(tx, { ws: f.ws, id }));
     throw new Error("402 payment required");
   };
   await expect(billedCall(ref, "model#1", { schema: Out, estimateUsd: 0.9, call: refusedCall }, d)).rejects.toThrow("402");
   const ok = async (_s: AbortSignal, _k: string, id: string) => {
     // A late callback from the abandoned try stamps nothing on this try's row.
-    await db.store.tx((tx) => stampGeneration(tx, f.ws, first, "gen-old"));
-    await db.store.tx((tx) => stampGeneration(tx, f.ws, id, "gen-new"));
+    await db.store.tx((tx) => stampGeneration(tx, { ws: f.ws, id: first }, "gen-old"));
+    await db.store.tx((tx) => stampGeneration(tx, { ws: f.ws, id }, "gen-new"));
     return { value: { say: "hi" }, receipt: { model: "m", costUsd: 0.9, generationId: "gen-new", tokens: {} } };
   };
   expect(await billedCall(ref, "model#1", { schema: Out, estimateUsd: 0.9, call: ok }, d)).toEqual({ say: "hi" });

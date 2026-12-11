@@ -5,6 +5,7 @@ import { z } from "zod";
 import { cap, fence, MALICE_CODES } from "../loop/index.ts";
 import type { UpdateReviewer, UpdateTarget } from "./review.ts";
 import { errText } from "../kinds/index.ts";
+import { unfenced } from "../models/index.ts";
 
 const DIFF_MAX = 150_000;
 const Verdict = z.object({
@@ -99,7 +100,7 @@ async function judge(d: UpdateReviewerDeps, input: string, quotable: string, bou
       failure = e instanceof Error ? e.message.slice(0, 300) : String(e);
       continue;
     }
-    const bare = text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, "$1");
+    const bare = unfenced(text);
     let v: z.infer<typeof Verdict> | undefined;
     try {
       const p = Verdict.safeParse(JSON.parse(bare));

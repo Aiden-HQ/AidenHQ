@@ -7,14 +7,12 @@ import { clip } from "@aidenhq/core-sdk";
 import { append, fileDeploySettled, fileHostReboot, recordNotice } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { modelCall, type Models } from "../models/index.ts";
-import { releaseUnstarted, stampGeneration, TASK_USD } from "../policy/index.ts";
+import { keyedTurn, type Models } from "../models/index.ts";
+import { TASK_USD, type KeyedBilling } from "../policy/index.ts";
 import { compareCore, NIGHT_WINDOW } from "../updater/index.ts";
 import { raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
-import type { Billing } from "../runtime/index.ts";
 import type { Settings, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
-import { Turn } from "../models/index.ts";
 import { type OwnerNotice, type Refusals, type UpdateTarget } from "./review.ts";
 import { checkNextRelease, type AddedModule, type NextRelease } from "./module-compat.ts";
 import { upgradeProblems } from "./problems.ts";
@@ -93,7 +91,7 @@ export function updateRefusals(store: Store, ws: WorkspaceId): Refusals {
 }
 
 /** `added`: the loaded modules the install added (local and third-party), each with its declared module API range. */
-type Deps = { store: Store; ws: WorkspaceId; incidents: IncidentPort; models: Models; billing: Pick<Billing, "reserveKeyed" | "settleKeyed">; view: SettingsView; client: FullClient; settings?: Pick<Settings, "catalog">; added?(): AddedModule[]; now?(): Date };
+type Deps = { store: Store; ws: WorkspaceId; incidents: IncidentPort; models: Models; billing: KeyedBilling; view: SettingsView; client: FullClient; settings?: Pick<Settings, "catalog">; added?(): AddedModule[]; now?(): Date };
 
 /** The loop's deps: the reviewer (a billed checker call), the owner notices and the durable refusals. */
 function loopDeps(d: Deps) {
@@ -103,19 +101,14 @@ function loopDeps(d: Deps) {
   const boot = crypto.randomUUID();
   const ask = async (instructions: string, input: string, attempt: number) => {
     const pick = d.models.resolve("role:checker");
-    const req = { model: pick.model, effort: pick.effort, instructions, input: [{ role: "user" as const, content: input }], tools: [], affinity: "update-review", maxOutput: VERDICT_TOKENS };
-    const est = d.models.estimateUsd(req, TASK_USD);
+    const request = { model: pick.model, effort: pick.effort, instructions, input: [{ role: "user" as const, content: input }], tools: [], affinity: "update-review", maxOutput: VERDICT_TOKENS };
     // Keyed by the input, the attempt and this process: each bounded try is its own billed call.
     const key = `update-review:${createHash("sha256").update(`${boot}:${attempt}:${input}`).digest("hex")}`;
-    const held = await d.store.tx((tx) => d.billing.reserveKeyed(tx, d.ws, { key, component: "update-review", estimateUsd: est.usd }));
-    if ("kind" in held) throw new Error(held.why);
-    if (!held.fresh) throw new Error("this review call was already bought");
-    // The billing's own stamp and release, so a call the provider refused before it started settles at zero.
-    const out = await modelCall(d.models, { ...req, maxOutput: est.maxOutput }, { stamp: (id, gen) => d.store.tx((tx) => stampGeneration(tx, d.ws, id, gen)), release: (id) => d.store.tx((tx) => releaseUnstarted(tx, d.ws, id)) })(AbortSignal.timeout(120_000), key, held.id);
-    await d.store.tx((tx) => d.billing.settleKeyed(tx, d.ws, key, out.receipt));
-    const turn = Turn.parse(out.value);
-    if (turn.kind !== "final") throw new Error("the reviewer's answer was not plain text");
-    return turn.text;
+    const out = await keyedTurn(d, d.ws, { key, component: "update-review", request, roomUsd: TASK_USD, timeoutMs: 120_000 });
+    if ("kind" in out) throw new Error(out.why);
+    if ("held" in out) throw new Error("this review call was already bought");
+    if (out.turn.kind !== "final") throw new Error("the reviewer's answer was not plain text");
+    return out.turn.text;
   };
   const review = createUpdateReviewer({ instructions: prompts.reviewer.text, ask, diff: (t: UpdateTarget) => githubDiff(t) });
   return {

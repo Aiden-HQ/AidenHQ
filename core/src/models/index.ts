@@ -1,4 +1,7 @@
 import { z } from "zod";
+import type { Refusal, WorkspaceId } from "../kinds/index.ts";
+import { releaseUnstarted, stampGeneration, type KeyedBilling, type KeyedStatus } from "../policy/index.ts";
+import type { Store } from "../store/index.ts";
 import { MIN_OUTPUT, createPriceCache, type CatalogStore, type PriceCache } from "./prices.ts";
 import { deadlines, judged, ranNothing, retryAfterMs } from "./outcome.ts";
 import { buildRequest } from "./request.ts";
@@ -125,6 +128,40 @@ export function modelCall(
       ...(o.note ? { note: (call: CallRecord) => o.note?.(reservationId, call) ?? Promise.resolve() } : {}),
       ...(o.onText ? { onText: o.onText } : {}),
     });
+}
+
+/** A receipt for a call that cost nothing: refused or never sent. */
+export const zeroReceipt = (model: string): Receipt => ({ model, tokens: { input: 0, cached: 0, output: 0 }, costUsd: 0 });
+/** A JSON answer without the code fence a model may wrap it in. */
+export const unfenced = (text: string): string => text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, "$1");
+
+/**
+ * One model call outside an attempt, billed under its own key: reserved under the install's limits (`roomUsd` as
+ * `estimateUsd` takes it), called with its row's stamp and release, and settled at its receipt. A key already held buys
+ * nothing and answers with its row's status. A call proven never to have left settles at zero and throws; any other
+ * failure throws and keeps its reservation for the reconciler.
+ */
+export async function keyedTurn(
+  d: { store: Store; models: Models; billing: KeyedBilling },
+  ws: WorkspaceId,
+  o: { key: string; component: string; request: TurnRequest; roomUsd: number; timeoutMs: number },
+): Promise<Refusal | { held: KeyedStatus } | { turn: Turn; receipt: Receipt }> {
+  const est = d.models.estimateUsd(o.request, o.roomUsd);
+  const held = await d.store.tx((tx) => d.billing.reserveKeyed(tx, ws, { key: o.key, component: o.component, estimateUsd: est.usd }));
+  if ("kind" in held) return held;
+  if (!held.fresh) return { held: held.status };
+  const row = { ws, id: held.id };
+  try {
+    const out = await modelCall(d.models, { ...o.request, maxOutput: est.maxOutput }, {
+      stamp: (id, gen) => d.store.tx((tx) => stampGeneration(tx, { ws, id }, gen)),
+      release: (id, call) => d.store.tx((tx) => releaseUnstarted(tx, { ws, id }, call)),
+    })(AbortSignal.timeout(o.timeoutMs), o.key, held.id);
+    await d.store.tx((tx) => d.billing.settle(tx, row, out.receipt));
+    return { turn: out.value, receipt: out.receipt };
+  } catch (e) {
+    if (e instanceof ModelError && e.unsent) await d.store.tx((tx) => d.billing.settle(tx, row, zeroReceipt(o.request.model)));
+    throw e;
+  }
 }
 
 type ModelsOptions = {

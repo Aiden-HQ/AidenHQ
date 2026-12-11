@@ -3,7 +3,6 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { createIdentity } from "../../src/identity/index.ts";
 import { AttemptId, SandboxId, WorkspaceId } from "../../src/kinds/index.ts";
-import { inviteTokens } from "../../src/identity/tokens.ts";
 import { verifySandboxToken } from "../../src/sandbox/index.ts";
 import { withDb } from "../harness.ts";
 
@@ -198,17 +197,19 @@ test("a token minted before the change opens after it, in every family", async (
     expect(id.mintSandboxToken(sbx, 1)).toBe(boxToken);
     expect(id.readSandboxToken(boxToken)).toEqual({ id: sbx, gen: 1 });
 
-    const invites = inviteTokens(vault("agent_token_key"));
-    const claim = { workspace: WorkspaceId.parse("00000000-0000-4000-8000-000000000001"), email: "a@example.com", until: 2000000000000, issued: 1700000000000, reset: true as const };
+    // An invitation is read only when it is accepted, so the pre-change one is accepted for its own workspace and address.
+    const invited = WorkspaceId.parse("00000000-0000-4000-8000-000000000001");
     const invite =
-      "ahqi_eyJ3b3Jrc3BhY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJlbWFpbCI6ImFAZXhhbXBsZS5jb20iLCJ1bnRpbCI6MjAwMDAwMDAwMDAwMCwiaXNzdWVkIjoxNzAwMDAwMDAwMDAwLCJyZXNldCI6dHJ1ZX0.tVddGr0Tf7Tubkhfnlp0y-Ckz2McmRQLxEoay22sLoM";
-    expect(invites.mint(claim)).toBe(invite);
-    expect(invites.read(invite)).toEqual(claim);
-
+      "ahqi_eyJ3b3Jrc3BhY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJlbWFpbCI6Im5ld0BleGFtcGxlLmNvbSIsInVudGlsIjoyMDAwMDAwMDAwMDAwLCJpc3N1ZWQiOjE3MDAwMDAwMDAwMDB9.veIljJIYO0pqqev08CfOK65dC2el1pd8GOMjZgbxxqI";
+    await db.owner.tx(async (tx) => {
+      await tx.query("insert into core.workspaces (id) values ($1)", [invited]);
+      await tx.query("insert into core.invites (workspace_id, email, issued) values ($1, 'new@example.com', 1700000000000)", [invited]);
+    });
     // A body re-framed under another family's prefix never opens: each family's MAC covers its own domain.
     expect(id.verifyCapToken(`ahqm_${boxToken.slice(5)}`)).toBeUndefined();
     expect(id.readSandboxToken(`ahqs_${capToken.slice(5)}`)).toBeUndefined();
-    expect(invites.read(`ahqi_${capToken.slice(5)}`)).toBeUndefined();
+    expect(await id.acceptInvite(invited, `ahqi_${invite.slice(5, invite.lastIndexOf("."))}${capToken.slice(capToken.lastIndexOf("."))}`, { name: "New", password: owner.password })).toMatchObject({ code: "invalid_invite" });
+    expect(await id.acceptInvite(invited, invite, { name: "New", password: owner.password }, 1_800_000_000_000)).toEqual(expect.any(String));
   } finally {
     await db.drop();
   }
