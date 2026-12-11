@@ -132,7 +132,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         if (keyFingerprint(key) !== rec.key) throw new Error(`${files.key} is not the master key this dump was made with`);
         const dumped = rec.from;
         // An archive from another dump would put repositories missing commits the restored database names.
-        if (existsSync(join(from, LOCAL_REPOS_FILE)) && localReposFor(from) !== `${rec.sha256} ${await sha256File(join(from, LOCAL_REPOS_FILE))}`) throw new Error(`${LOCAL_REPOS_FILE} was not made with this dump, or was not copied whole: run \`aidenhq-updater backup\` again, or remove it to restore without the repositories`);
+        if ((existsSync(join(from, LOCAL_REPOS_FILE)) || existsSync(join(from, LOCAL_REPOS_FOR))) && localReposFor(from) !== `${rec.sha256} ${existsSync(join(from, LOCAL_REPOS_FILE)) ? await sha256File(join(from, LOCAL_REPOS_FILE)) : "missing"}`) throw new Error(`${LOCAL_REPOS_FILE} is missing, was not made with this dump, or was not copied whole: run \`aidenhq-updater backup\` again, or remove it to restore without the repositories`);
         // The old encrypted vault, still mounted there, is the running release's own: its files are never cleared for a restore.
         if ((await exec(["mountpoint", "-q", w.paths.secrets])).code === 0) throw new Error(`${w.paths.secrets} is still the old encrypted vault: finish an update first, then restore`);
         await withLock(w.dir, async () => {
@@ -144,15 +144,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           const notStarted = await w.host.withAppsStopped(async (restored) => {
             // Restored straight from the backup's folder: this server's dump, roles and record stay in place until the database is in,
             // so a restore that fails leaves its own release's files (and the key they belong to) untouched and a rerun possible.
-            await w.host.restoreDump({ dump: join(from, files.dump), rolesFile: join(from, files.roles) });
-            // From here the database is whole again: a start below this line writes to the restored one.
-            restored();
-            // The key as soon as the database it seals is restored, written whole while every container is stopped, before anything
-            // else can fail.
-            writeWhole(masterKeyFile(w.paths), `${key}\n`, { mode: 0o640 });
-            if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
-            // The local code host's repositories, before the kernel starts: it would otherwise provision an empty instance repository
-            // over them. A backup from before they were kept has none.
+            // The local code host's repositories, before the database: a failure here leaves it untouched and the app boxes stopped, and a rerun starts over. The kernel
+            // would otherwise provision an empty instance repository over them. A backup from before they were kept has none.
             const repos = resolve(from, LOCAL_REPOS_FILE);
             if (existsSync(repos)) {
               const image = running.images.aidenhq;
@@ -161,6 +154,13 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
               mkdirSync(into, { recursive: true });
               await restoreLocalRepos(exec, image, { tar: repos, repos: into });
             }
+            await w.host.restoreDump({ dump: join(from, files.dump), rolesFile: join(from, files.roles) });
+            // From here the database is whole again: a start below this line writes to the restored one.
+            restored();
+            // The key as soon as the database it seals is restored, written whole while every container is stopped, before anything
+            // else can fail.
+            writeWhole(masterKeyFile(w.paths), `${key}\n`, { mode: 0o640 });
+            if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
             // Then the pair this server keeps for its own rollback.
             for (const f of ["dump", "roles", "record"] as const) copyFileSync(join(from, files[f]), f === "roles" ? rolesOf(w.paths) : join(w.paths.dumps, files[f]));
             // This server's own container files go; the release's start writes each one again from the restored vault.
