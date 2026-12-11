@@ -95,26 +95,36 @@ export function parseRules(raw: unknown): Rule[] | { error: string } {
     if (!r || typeof r !== "object" || Array.isArray(r)) return { error: `${at} is { when?, tier }` };
     const extra = Object.keys(r).filter((k) => k !== "when" && k !== "tier");
     if (extra.length) return { error: `${at}: unknown field ${extra.join(", ")}` };
+    // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
     const { when, tier } = r as { when?: unknown | undefined; tier?: unknown | undefined };
+    // as: narrowed by the includes check on this line or above
     if (!TIERS.includes(tier as Tier)) return { error: `${at}.tier is one of ${TIERS.join(", ")}` };
     const last = i === raw.length - 1;
     if (last && when !== undefined) return { error: `${at}: the last rule has no when (it is everything else)` };
     if (!last && when === undefined) return { error: `${at}: only the last rule has no when` };
+    // as: narrowed by the includes check on this line or above
     if (last) { out.push({ tier: tier as Tier }); continue; }
     if (!when || typeof when !== "object" || Array.isArray(when) || !Object.keys(when).length) return { error: `${at}.when names at least one condition` };
     const w: When = {};
     for (const [k, v] of Object.entries(when)) {
+      // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
       if ((COUNTS as readonly string[]).includes(k)) {
+        // as: an integer, checked on this line
         if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > 10_000_000) return { error: `${at}.when.${k} is a whole number` };
+      // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
       } else if ((GLOBS as readonly string[]).includes(k)) {
         if (!Array.isArray(v) || !v.length || v.length > 300 || !v.every((g) => typeof g === "string" && g.length > 0 && g.length <= 200)) return { error: `${at}.when.${k} is a list of globs` };
       } else if (k === "author") {
+        // as: narrowed by the includes check on this line or above
         if (!AUTHORS.includes(v as AuthorKind)) return { error: `${at}.when.author is one of ${AUTHORS.join(", ")}` };
       } else if (k === "repo_class") {
+        // as: narrowed by the includes check on this line or above
         if (!REPO_CLASSES.includes(v as RepoClass)) return { error: `${at}.when.repo_class is one of ${REPO_CLASSES.join(", ")}` };
       } else return { error: `${at}.when: unknown condition ${k} (one of ${CONDITIONS.join(", ")})` };
+      // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
       (w as Record<string, unknown>)[k] = Array.isArray(v) ? [...v] : v;
     }
+    // as: narrowed by the includes check on this line or above
     out.push({ when: w, tier: tier as Tier });
   }
   return out;
@@ -138,6 +148,7 @@ export function classify(f: Facts, rules: Rule[]): { tier: Tier; rule: number; w
 /** A PR whose files list GitHub can't give whole: sensitive, unread. */
 /** The `rule` of a head whose files could not all be read. */
 export const TOO_MANY_RULE = -1;
+// as: narrowed by the includes check on this line or above
 export const tooMany = (n: number) => ({ tier: "sensitive" as Tier, rule: TOO_MANY_RULE, why: `too many files to read (${n} changed; GitHub lists at most ${TOO_MANY_FILES})` });
 
 const by = (author: AuthorKind) => `by ${author === "outsider" ? "an" : "a"} ${author}`;

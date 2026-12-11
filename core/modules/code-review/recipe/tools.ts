@@ -21,6 +21,7 @@ import { adapt, MAX_PER_OPTION } from "./sarif.ts";
 import { bound } from "./review.ts";
 import { place } from "./scope.ts";
 import { clean, scrub } from "./brief.ts";
+import { errText } from "./proc.ts";
 
 interface ToolsSpec { repo?: string | undefined; head: string; base: string; options: string }
 export type Failed = { id: string; why: string };
@@ -75,6 +76,7 @@ function exec(cmd: string, cwd: string, env: Record<string, string>, tmp: string
 interface RunInput { spec: ToolsSpec; ws: string; out: string; env?: NodeJS.ProcessEnv; minutes?: number | undefined; totalMinutes?: number | undefined }
 export async function runTools({ spec, ws, out, env = process.env, minutes = TOOL_MINUTES, totalMinutes = TOTAL_MINUTES }: RunInput) {
   const deadline = Date.now() + totalMinutes * 60_000;
+  // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
   const options = JSON.parse(spec.options) as ToolSpec;
   for (const [id, o] of Object.entries(options)) {
     if (!LENSES.includes(o?.lens) || !OUTPUTS.includes(o?.output) || String(o.output) === "findings" || typeof o.cmd !== "string" || !o.cmd) throw new Error(`bad option ${id} in the spec`);
@@ -98,7 +100,7 @@ export async function runTools({ spec, ws, out, env = process.env, minutes = TOO
     // ignore: already closed or gone
     const drop = () => { try { rmSync(work, { recursive: true, force: true }); } catch {} };
     try { cpSync(ws, work, { recursive: true, filter: (src) => { const st = lstatSync(src); return st.isFile() || st.isDirectory(); } }); }
-    catch (e) { drop(); fail(`not run: its copy of the checkout failed: ${String((e as Error).message).slice(0, 200)}`); continue; }
+    catch (e) { drop(); fail(`not run: its copy of the checkout failed: ${errText(e).slice(0, 200)}`); continue; }
     const left = timeLeft(); // the copy took time too
     if (left < 1000) { drop(); usedUp(); continue; }
     const r = await exec(o.cmd, work, toolEnvVars, tmp, left).finally(drop);
@@ -106,7 +108,7 @@ export async function runTools({ spec, ws, out, env = process.env, minutes = TOO
     if (r.error) { fail(r.error, r.stderr); continue; }
     if (!(o.exits ?? [0]).includes(r.exit!)) { fail(`exit ${r.exit}${r.stdout.trim() ? "" : " with no output"}`, r.stderr); continue; }
     let raw;
-    try { raw = adapt(o, redact(r.stdout), work); } catch (e) { fail(`its output isn't ${o.output}: ${String((e as Error).message).slice(0, 150)}`, r.stderr); continue; }
+    try { raw = adapt(o, redact(r.stdout), work); } catch (e) { fail(`its output isn't ${o.output}: ${errText(e).slice(0, 150)}`, r.stderr); continue; }
     if (r.exit !== 0 && !raw.length) { fail(`exit ${r.exit} with no finding`, r.stderr); continue; }
     const cleaned = clean(raw.map((f) => ({ ...f, evidence: redact(f.evidence), why: redact(f.why) })), work);
     const placed = place(cleaned, ws, new Set(cleaned.map((f) => f.path)));
@@ -120,7 +122,9 @@ export async function runTools({ spec, ws, out, env = process.env, minutes = TOO
 
   const result = {
     version: 1, repo: spec.repo, target: "tree", base: spec.base, head: spec.head, engine: "tools", model: "", effort: "", incremental_from: null, full: true, addressed: false,
+    // as: an empty or null literal given the element type it will hold
     coverage: { reviewed: [] as string[], excluded: [] as string[], incomplete: null as string | null, options: Object.keys(options).filter((id) => !failed.some((f) => f.id === id)), failed, dropped, counts },
+    // as: an empty or null literal given the element type it will hold
     findings, fixed: [] as string[], withheld: { important: 0, nit: 0, pre_existing: 0 }, cost_usd: 0, stale_guidance: [] as string[], guidance: [] as string[],
   };
   const gaps = [
@@ -129,7 +133,7 @@ export async function runTools({ spec, ws, out, env = process.env, minutes = TOO
   ];
   result.coverage.incomplete = gaps.length ? gaps.join("; ") : null;
   // bound() says so itself when importants had to go; the others it leaves out are a gap of this run too.
-  const fit = bound(result as any) as unknown as typeof result;
+  const fit = bound(result as never) as unknown as typeof result; // as: bound reads only the fields every result shares; this result keeps its own shape
   const trimmed = fit.withheld.nit + fit.withheld.pre_existing;
   if (trimmed) fit.coverage.incomplete = [fit.coverage.incomplete, `${trimmed} other findings left out to fit the result`].filter(Boolean).join("; ").slice(0, 500);
   return fit;
@@ -143,7 +147,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     writeFileSync(resultFile!, JSON.stringify(r));
     console.error(`code-review-tools: ${r.findings.length} findings from ${r.coverage.options.length} tools${r.coverage.failed.length ? `, ${r.coverage.failed.length} failed` : ""}`);
   } catch (e) {
-    console.error(`code-review-tools: no result: ${String((e as Error).message ?? e).split("\n")[0]!.slice(0, 300)}`);
+    console.error(`code-review-tools: no result: ${errText(e).split("\n")[0]!.slice(0, 300)}`);
     process.exit(1);
   }
 }

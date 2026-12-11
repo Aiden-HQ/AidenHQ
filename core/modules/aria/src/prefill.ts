@@ -1,4 +1,5 @@
 // What Aria proposes for a new owner's settings from their last weeks of meetings: working hours per weekday and the calendars that block time. Pure code: the model hands the meetings here and never does this arithmetic.
+import { renderInZone } from "@aidenhq/core-sdk";
 import { DAYS } from "./settings.ts";
 
 export interface Meeting { start: string; end: string; all_day?: boolean }
@@ -9,14 +10,12 @@ export interface Suggestion {
 }
 
 const WEEKDAY = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
-const SHORT: readonly string[] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const two = (n: number) => String(n).padStart(2, "0");
 const hm = (m: number) => `${two(Math.floor(m / 60))}:${two(m % 60)}`;
 function local(at: number, timeZone: string) {
-  const p = new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short" }).formatToParts(new Date(at));
-  const get = (t: string) => p.find((x) => x.type === t)?.value ?? "";
-  const day = SHORT.indexOf(get("weekday"));
-  return { date: `${get("year")}-${get("month")}-${get("day")}`, day: WEEKDAY[day < 0 ? 0 : day]!, minute: Number(get("hour")) * 60 + Number(get("minute")) };
+  const wall = renderInZone(new Date(at).toISOString(), timeZone);
+  const date = wall.slice(0, 10);
+  return { date, day: WEEKDAY[new Date(`${date}T00:00:00Z`).getUTCDay()]!, minute: Number(wall.slice(11, 13)) * 60 + Number(wall.slice(14, 16)) };
 }
 
 const domain = (email: string) => email.toLowerCase().split("@")[1] ?? "";

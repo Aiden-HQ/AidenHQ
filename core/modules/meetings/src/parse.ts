@@ -1,5 +1,6 @@
 // Google Meet document title hints.
-import { localParts, zonedToEpoch } from "./time.ts";
+import { offsetMs, wallOn } from "@aidenhq/core-sdk";
+import { localParts } from "./time.ts";
 
 type TitleHints = { title?: string | undefined; startMs?: number; date?: string };
 
@@ -43,7 +44,9 @@ export function parseMeetDocTitle(title: string, tz: string): TitleHints {
   } else if (abbrOffset !== undefined) {
     startMs = Date.UTC(y, mo - 1, d, h, mi) - abbrOffset * 60_000;
   } else {
-    startMs = zonedToEpoch({ year: y, month: mo, day: d, hour: h, minute: mi, second: 0 }, tz);
+    // A wall time the zone skips (clocks going forward) reads with the offset in force before the jump.
+    const asUtc = Date.UTC(y, mo - 1, d, h, mi);
+    startMs = wallOn(date, h * 60 + mi, tz) ?? asUtc - offsetMs(asUtc, tz);
   }
   return { title: (m.groups.title ?? "").trim() || undefined, date: localParts(startMs, tz).date, startMs };
 }

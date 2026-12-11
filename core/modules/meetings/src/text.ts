@@ -1,11 +1,10 @@
+/** Lowercased letter and digit runs, accents stripped: the one way meeting text is split into words. */
+export function words(text: string): string[] {
+  return text.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
 export function normalizeTokens(text: string, stopwords: Set<string>): string[] {
-  const tokens = text
-    .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((t) => t.length > 1 && !stopwords.has(t) && !/^\d+$/.test(t));
-  return [...new Set(tokens)];
+  return [...new Set(words(text).filter((t) => t.length > 1 && !stopwords.has(t) && !/^\d+$/.test(t)))];
 }
 
 function editDistanceAtMostOne(a: string, b: string): boolean {

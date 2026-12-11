@@ -18,7 +18,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { readSmall, run, stopped } from "./proc.ts";
+import { readSmall, run, stopped, errText } from "./proc.ts";
 import { toolEnv } from "./tools.ts";
 import { pack, type UiReport } from "./ui-review.ts";
 
@@ -64,7 +64,9 @@ function shotsFor(caps: Capture[]): string[] {
 
 /** The bundle of the capture folder `ui`: its report (less the pages that don't fit), run.json, queue.json, the route check's report and the shots the review reads, pages in the run's order until BUNDLE_MAX. `pages`: bundled; `dropped`: left out. */
 export function bundle(ui: string, max = BUNDLE_MAX) {
+  // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
   const report = JSON.parse(readFileSync(join(ui, "report.json"), "utf8")) as UiReport;
+  // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
   const order = (JSON.parse(readFileSync(join(ui, "run.json"), "utf8")) as { pages?: { path: string }[] }).pages?.map((p) => p.path) ?? [];
   const byPage = new Map<string, Capture[]>();
   for (const c of report.captures) byPage.set(c.page, [...(byPage.get(c.page) ?? []), c]);
@@ -95,12 +97,14 @@ function captureReport(o: { model: string; repo?: string | undefined; head?: str
   return {
     version: 1, ...(o.repo !== undefined ? { repo: o.repo } : {}), ...(o.head !== undefined ? { head: o.head, base: o.head } : {}), target: "tree", engine: "ui-review", model: o.model, effort: "low", pr: 0, incremental_from: null, full: true, addressed: false,
     coverage: { reviewed: o.pages.slice(0, 500), excluded: excluded.slice(0, 500), incomplete: gaps.join("; ").slice(0, 500) || null, counts: { eligible: listed.length, reviewed: o.pages.length } },
+    // as: an empty or null literal given the element type it will hold
     findings: [] as never[], fixed: [] as string[], withheld: { important: 0, nit: 0, pre_existing: 0 }, cost_usd: 0, stale_guidance: [] as string[], guidance: [] as string[],
   };
 }
 
 export async function capture({ spec, ws, out, env = process.env }: { spec: UiSpec; ws: string; out: string; env?: NodeJS.ProcessEnv }) {
   let scripts: Record<string, unknown> | undefined, packageManager: unknown;
+  // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
   try { ({ scripts, packageManager } = JSON.parse(readSmall(join(ws, "package.json"), 1_000_000) ?? "{}") as { scripts?: Record<string, unknown>; packageManager?: unknown | undefined }); } catch { /* ignore: no start script */ }
   if (typeof scripts?.start !== "string" || !scripts.start.trim()) throw new Error('no start command: add a "start" script to package.json');
   // Yarn and pnpm through corepack, which takes the version package.json names (`packageManager`); a pnpm lockfile older than
@@ -131,6 +135,7 @@ export async function capture({ spec, ws, out, env = process.env }: { spec: UiSp
   if (unsigned) { const f = join(ui, "report.json"); writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), signed_out: unsigned.slice(0, 300) })); }
   const b = bundle(ui);
   writeFileSync(join(out, "keep"), b.gz);
+  // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
   const queue = JSON.parse(readFileSync(join(ui, "queue.json"), "utf8")) as { page: string }[];
   return captureReport({ model: spec.model, repo: spec.repo, head: spec.head, listed: queue.map((i) => i.page), pages: b.pages, dropped: b.dropped });
 }
@@ -141,6 +146,7 @@ async function signInFor(ws: string, url: string, tmp: string, env: Record<strin
   const seed = readSmall(join(ws, ".aidenhq-ui", "login.json"), 10_000);
   if (seed) {
     try {
+      // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
       const u = JSON.parse(seed) as { url?: unknown | undefined; user?: unknown | undefined; password?: unknown | undefined };
       if (typeof u.url !== "string" || typeof u.user !== "string" || typeof u.password !== "string") throw new Error();
       if (new URL(u.url, url).origin !== new URL(url).origin) throw new Error();
@@ -162,6 +168,7 @@ async function signInFor(ws: string, url: string, tmp: string, env: Record<strin
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const specFile = process.env.AIDENHQ_SPEC, resultFile = process.env.AIDENHQ_RESULT;
   try {
+    // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
     const spec = JSON.parse(readFileSync(specFile!, "utf8")) as UiSpec;
     const out = dirname(specFile!);
     mkdirSync(join(out, "ui"), { recursive: true });
@@ -169,7 +176,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     writeFileSync(resultFile!, JSON.stringify(r));
     console.error(`code-review-ui: ${r.coverage.counts.reviewed} of ${r.coverage.counts.eligible} pages bundled for the review${r.coverage.incomplete ? `; incomplete: ${r.coverage.incomplete}` : ""}`);
   } catch (e) {
-    console.error(`code-review-ui: no result: ${String((e as Error).message ?? e).split("\n")[0]!.slice(0, 300)}`);
+    console.error(`code-review-ui: no result: ${errText(e).split("\n")[0]!.slice(0, 300)}`);
     process.exit(1);
   }
   process.exit(0);
