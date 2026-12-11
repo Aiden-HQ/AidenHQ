@@ -344,6 +344,7 @@ test("the app deploys the branch the repository publishes to, and a repository o
   expect(await r.publish.execute(b.args)).toMatchObject({ outcome: "delivered" });
   // Another organization's repository is never read for the owner's Claude, whatever the App can reach.
   await r.create("elsewhere");
+  r.deps.codeHost.reachable = async () => true;
   expect(await r.code.start("other-org/elsewhere")).toMatchObject({ kind: "refused", code: "app_out_of_scope" });
 });
 

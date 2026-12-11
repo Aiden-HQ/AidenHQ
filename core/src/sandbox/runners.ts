@@ -93,6 +93,8 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
   const raised = new Map<string, string>();
   // The orgs whose outage is filed as an incident and its start, read at the top of each pass. An outage not filed yet starts at its slot's `backoff.since`.
   let filed = new Map<string, number>();
+  // The orgs whose alert write failed: asked again each pass until it lands or the org's runners are healthy.
+  const owed = new Set<string>();
 
   const raise = async (org: string, need: RunnerNeed, since?: number) => {
     const key = org.toLowerCase();
@@ -112,9 +114,11 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
   const alertOrg = async (org: string, since: number, detail: string) => {
     const key = org.toLowerCase();
     if (filed.has(key)) return;
+    owed.add(key);
     try {
       await d.alert(org, since, `CI runners for ${org} are down or cannot register: ${detail}.`);
       filed.set(key, since);
+      owed.delete(key);
     } catch (e) {
       console.error("runners: filing the alert failed", errText(e));
     }
@@ -134,7 +138,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     console.error(`runners: ${slot}: ${why}; the next attempt waits ${delay / 1000}s`);
     // An outage already filed (by an earlier kernel too) continues as the same episode rather than opening a new one.
     const episode = filed.get(org.toLowerCase()) ?? b.since;
-    if (kind === "scope" || filed.has(org.toLowerCase()) || now - b.since >= TELL_AFTER_MS) await alertOrg(org, episode, kind === "scope" ? `the owner's GitHub sign-in cannot manage ${org}'s runners (admin:org)` : why.slice(0, 150));
+    if (kind === "scope" || filed.has(org.toLowerCase()) || owed.has(org.toLowerCase()) || now - b.since >= TELL_AFTER_MS) await alertOrg(org, episode, kind === "scope" ? `the owner's GitHub sign-in cannot manage ${org}'s runners (admin:org)` : why.slice(0, 150));
     // Only a missing permission is the owner's to act on (their GitHub card's line); any other outage is the fleet's incident alone.
     if (kind === "scope") {
       b.told = true;
@@ -214,9 +218,11 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     // one runner up says nothing about a sibling that is missing.
     for (const org of new Set(want.map((w) => w.org))) {
       const key = org.toLowerCase();
-      const since = filed.get(key);
       const slots = want.filter((w) => w.org === org);
-      if (since === undefined || !slots.every((w) => current.has(w.id) && !started.has(w.id) && !backoff.has(w.id))) continue;
+      if (!slots.every((w) => current.has(w.id) && !started.has(w.id) && !backoff.has(w.id))) continue;
+      owed.delete(key);
+      const since = filed.get(key);
+      if (since === undefined) continue;
       try {
         if (!(await d.recovered(org, since))) continue;
         filed.delete(key);
@@ -237,6 +243,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       }
       filed.delete(key);
     }
+    for (const key of [...owed]) if (!asked.has(key)) owed.delete(key);
     // A slot no longer in the plan keeps no failure state: the org coming back starts clean.
     for (const id of [...backoff.keys(), ...started.keys()]) if (!byId.has(id)) (backoff.delete(id), started.delete(id));
     for (const org of [...raised.keys()]) if (!asked.has(org) && !refused.some((r) => r.org.toLowerCase() === org)) await raise(org, null);

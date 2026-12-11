@@ -39,7 +39,7 @@ function fakeLauncher(now: () => number = () => 0) {
   };
 }
 
-function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<Mint>; raised?: string[]; outages?: { org: string; since: number }[] } = {}) {
+function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<Mint>; alertFails?: () => boolean; raised?: string[]; outages?: { org: string; since: number }[] } = {}) {
   let clock = 1_000_000;
   const l = fakeLauncher(() => clock);
   const needs: { org: string; need: unknown; since?: number }[] = [];
@@ -57,7 +57,11 @@ function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<M
       orgs: async () => ORGS,
       mint: o.mint ?? (async () => ({ token: `TOKEN${++tokens}abcdefgh` })),
       need: async (org, need, since) => void needs.push({ org, need, ...(since === undefined ? {} : { since }) }),
-      alert: async (org, since, text) => void (alerts.push({ id: `ci-runners-${org.toLowerCase()}-${since}`, text }), open.set(org.toLowerCase(), since)),
+      alert: async (org, since, text) => {
+        if (o.alertFails?.()) throw new Error("the incident write failed");
+        alerts.push({ id: `ci-runners-${org.toLowerCase()}-${since}`, text });
+        open.set(org.toLowerCase(), since);
+      },
       recovered: async (org, since) => (recovered.push(`ci-runners-${org.toLowerCase()}-${since}`), open.delete(org.toLowerCase()), true),
       outages: async () => [...open].map(([org, since]) => ({ org, since })),
       raisedOrgs: async () => o.raised ?? [],
@@ -186,6 +190,21 @@ test("a kernel restarted mid-outage continues the filed incident's episode and f
   expect(w.alerts).toEqual([]);
   // An outage the owner cannot act on raises no line of theirs again: it is the fleet's incident alone.
   expect(w.needs).toEqual([]);
+  await w.r.close();
+});
+
+test("an alert whose incident write failed is filed again on the next refusal, not only after ten minutes", async () => {
+  let refuse: Mint = { refused: "scope", why: "403: Must have admin rights" };
+  let fail = true;
+  const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), mint: async () => refuse, alertFails: () => fail });
+  await w.r.pass();
+  expect(w.alerts).toEqual([]);
+  // A later refusal that is not a missing permission: the owed alert is retried at once.
+  refuse = { refused: "other", why: "502: bad gateway" };
+  fail = false;
+  w.advance(1_000);
+  await w.r.pass();
+  expect(w.alerts).toEqual([{ id: "ci-runners-aidenhq-alpha-1000000", text: expect.stringContaining("502: bad gateway") }]);
   await w.r.close();
 });
 
