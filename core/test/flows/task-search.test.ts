@@ -163,7 +163,7 @@ test("a not-yet-embedded task is found by keyword, marked keyword-only", async (
   expect((await w.q("select effect_key from core.spend where effect_key like '%:1'")).length).toBe(1);
 });
 
-test("the embedder bills the ledger", async () => {
+test("the embedder bills the ledger, and an unchanged text keeps its vector through a status change", async () => {
   const s = await setup();
   const t = await s.task("Invoice reconciliation");
   await s.indexer.pass();
@@ -172,6 +172,11 @@ test("the embedder bills the ledger", async () => {
   const hash = (await w.q("select content_hash from core.task_search"))[0].content_hash;
   expect(spend[0]).toEqual({ effect_key: `embed:${t}:${hash}`, component: "search", status: "settled", cost: 0.00001, attempt_id: null, model: EMBEDDING_MODEL });
   expect((await w.q("select embedding is not null as has, model from core.task_search"))[0]).toEqual({ has: true, model: EMBEDDING_MODEL });
+  // "an unchanged text keeps its vector, and a status change asks for no new one" (same setup): a close asks for nothing more.
+  await w.tx((x) => close(x, t, "done", w.owner));
+  await s.indexer.pass();
+  expect(s.fake.requests).toHaveLength(1);
+  expect((await s.find("done")).rows.map((x) => x.id)).toEqual([t]);
 });
 
 test("the embedder stops at the spend limit and the row stays keyword-only", async () => {
@@ -201,16 +206,6 @@ test("a retried embed key bills once", async () => {
   expect(await queryVector(w.core.store, s.ports, w.ws, "billing", "req-1")).toBeNull();
   expect(s.fake.requests).toHaveLength(2);
   expect((await w.q("select effect_key from core.spend where effect_key like 'embed:q:%'")).map((r) => r.effect_key)).toEqual(["embed:q:req-1"]);
-});
-
-test("an unchanged text keeps its vector, and a status change asks for no new one", async () => {
-  const s = await setup();
-  const t = await s.task("Invoice reconciliation");
-  await s.indexer.pass();
-  await w.tx((x) => close(x, t, "done", w.owner));
-  await s.indexer.pass();
-  expect(s.fake.requests).toHaveLength(1);
-  expect((await s.find("done")).rows.map((x) => x.id)).toEqual([t]);
 });
 
 test("an embedding whose cost is unknown keeps its estimate; one never sent costs nothing", async () => {
