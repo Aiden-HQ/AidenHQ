@@ -54,7 +54,7 @@ const docker = (image: string, mounts: string[], script: string, args: string[])
 /** Where the kernel keeps org `local` under the install's data folder. */
 export const localReposDir = (data: string) => join(data, "kernel", "codehost-local");
 
-export async function backupLocalRepos(run: Exec, image: string, o: { repos: string; out: string; exists: boolean }): Promise<boolean> {
+async function backupLocalRepos(run: Exec, image: string, o: { repos: string; out: string; exists: boolean }): Promise<boolean> {
   if (!o.exists) return false;
   const r = await run(docker(image, [`${o.repos}:/repos:ro`, `${o.out}:/out`], SNAPSHOT_SH, ["/repos", "/out"]), { timeoutMs: 1_800_000 });
   if (r.code !== 0) throw failure("archiving the local code host's repositories", r);
