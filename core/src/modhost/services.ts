@@ -1,4 +1,4 @@
-import { CONNECTED_KEY, SERVICE_OWNER_SETTINGS } from "@aidenhq/core-sdk";
+import { CONNECTED_KEY, Service, SERVICE_OWNER_SETTINGS } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { errText, ModuleServiceSpec, serviceName, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -8,8 +8,7 @@ import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 // A module's own foreign-runtime containers (phase 3b Task 10; decisions.md 2026-12-06). The kernel only derives what
 // to place and forwards a module's calls to its own service; the updater places them (phase 7).
 
-const Declared = z.record(z.string(), z.object({ image: z.string(), port: z.number(), command: z.array(z.string()).optional(), env: z.record(z.string(), z.string()).optional(), when: z.record(z.string(), z.string()).optional(), volume: z.boolean().optional(), share: z.boolean().optional(), limits: z.object({ memory: z.string(), cpus: z.number(), pids: z.number().optional() }) }));
-const Row = z.object({ name: z.string(), tier: z.enum(["local", "third-party"]), services: Declared });
+const Row = z.object({ name: z.string(), tier: z.enum(["local", "third-party"]), services: z.record(z.string(), Service) });
 const DEFAULT_PIDS = 512;
 
 // A `${settings.<key>}` reference in a service's environment.
@@ -19,11 +18,9 @@ const settingRefs = () => /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
 export const SERVICE_CORE_SETTINGS = SERVICE_OWNER_SETTINGS;
 
 /** The settings a module's declared services read (in their environment, and the keys of a `when`): a change to one is pushed to the updater. */
-export function serviceSettings(services: unknown): string[] {
-  const parsed = Declared.safeParse(services);
-  if (!parsed.success) return [];
+export function serviceSettings(services: Record<string, Service> | undefined): string[] {
   const keys = new Set<string>();
-  for (const s of Object.values(parsed.data)) {
+  for (const s of Object.values(services ?? {})) {
     for (const v of Object.values(s.env ?? {})) for (const [, key = ""] of v.matchAll(settingRefs())) keys.add(key);
     for (const key of Object.keys(s.when ?? {})) keys.add(key);
   }

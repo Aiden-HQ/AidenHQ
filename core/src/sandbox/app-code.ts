@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { z } from "zod";
+import { parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { refuse, secretIn, type Refusal } from "../kinds/index.ts";
@@ -50,17 +50,19 @@ export const digestOf = (files: AppFiles): string => createHash("sha256").update
 
 const list = (m: AppFiles) => [...m].map(([path, text]) => ({ path, text })).sort((a, b) => (a.path < b.path ? -1 : 1));
 
-const Manifest = z.looseObject({ apps: z.array(z.looseObject({ own_repo: z.unknown().optional(), branch: z.unknown().optional() })).optional() }).nullable();
-/** The first app of a module's manifest that names its own repository: that repository and the branch its entry names (none: the platform's `main`). */
+/** The first app of a module's manifest, read as the loader reads a local module, that names its own repository: that repository and the branch its entry names (none: the platform's `main`). */
 export function ownApp(manifest: string | undefined): { repo: string; branch?: string } | undefined {
   if (manifest === undefined) return undefined;
+  let raw: unknown;
   try {
-    const parsed = Manifest.safeParse(Bun.YAML.parse(manifest));
-    for (const a of parsed.success ? (parsed.data?.apps ?? []) : []) if (typeof a.own_repo === "string") return { repo: a.own_repo, ...(typeof a.branch === "string" ? { branch: a.branch } : {}) };
+    raw = Bun.YAML.parse(manifest);
   } catch {
     // A manifest that does not parse names no repository; the proposal's own check says so.
+    return undefined;
   }
-  return undefined;
+  const parsed = parseManifest(withLegacyLocalHeader(raw), "local");
+  const app = parsed.ok ? parsed.manifest.apps?.find((a) => a.own_repo !== undefined) : undefined;
+  return app?.own_repo === undefined ? undefined : { repo: app.own_repo, ...(app.branch ? { branch: app.branch } : {}) };
 }
 /** The app's repository named by a module's manifest. */
 export const ownRepo = (manifest: string | undefined): string | undefined => ownApp(manifest)?.repo;

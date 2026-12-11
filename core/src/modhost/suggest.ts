@@ -1,27 +1,16 @@
-// Which official modules fit what the owner has connected: the Library's suggestions, read from manifests alone (nothing is
-// loaded or run: an off module is not in the registry). "Official" is the catalogue the product ships (`ModuleDirs.official`),
+// Which official modules fit what the owner has connected: the Library's suggestions, read from the manifests as the loader
+// parses them (nothing is loaded or run: an off module is not in the registry). "Official" is the catalogue the product ships (`ModuleDirs.official`),
 // never a marketplace listing, so a local or third-party module is never suggested however its manifest reads.
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { z } from "zod";
+import { parseManifest } from "@aidenhq/core-sdk";
 
 /** What a suggestion reads from a manifest. */
 export type Facts = { requires: string[]; agents: { key: string; name: string; teammate: unknown }[]; name: string; title: string; description: string; needs: string[]; connections: string[]; /** Some routine of it is not shipped paused: turning it on starts something. */ runs: boolean };
 /** One suggested module: what it does, and the connected modules that make it fit. */
 export type Suggestion = { name: string; title: string; description: string; because: string[] };
 
-const Raw = z.object({
-  name: z.string(),
-  title: z.string().catch(""),
-  description: z.string().catch(""),
-  needs: z.array(z.string()).catch([]),
-  connections: z.record(z.string(), z.unknown()).catch({}),
-  requires: z.array(z.string()).catch([]),
-  agents: z.record(z.string(), z.object({ name: z.string(), teammate: z.unknown().optional() })).catch({}),
-  routines: z.record(z.string(), z.object({ status: z.string().optional() })).catch({}),
-});
-
-/** The facts of every module folder in a catalogue directory; a folder with no readable manifest is left out. */
+/** The facts of every module folder in a catalogue directory; a folder whose manifest would not load is left out. */
 export function catalogue(dir: string): Facts[] {
   if (!existsSync(dir)) return [];
   const out: Facts[] = [];
@@ -29,8 +18,19 @@ export function catalogue(dir: string): Facts[] {
     const file = join(dir, e.name, "manifest.yaml");
     try {
       if (!lstatSync(file).isFile()) continue;
-      const m = Raw.safeParse(Bun.YAML.parse(readFileSync(file, "utf8")));
-      if (m.success && m.data.name === e.name) out.push({ requires: m.data.requires, agents: Object.entries(m.data.agents).map(([key, a]) => ({ key, name: a.name, teammate: a.teammate })), name: m.data.name, title: m.data.title || m.data.name, description: m.data.description, needs: m.data.needs, connections: Object.keys(m.data.connections), runs: Object.values(m.data.routines).some((r) => r.status !== "paused") });
+      const r = parseManifest(Bun.YAML.parse(readFileSync(file, "utf8")), "official");
+      if (!r.ok || r.manifest.name !== e.name) continue;
+      const m = r.manifest;
+      out.push({
+        requires: m.requires ?? [],
+        agents: Object.entries(m.agents ?? {}).map(([key, a]) => ({ key, name: a.name, teammate: a.teammate })),
+        name: m.name,
+        title: m.title,
+        description: m.description,
+        needs: m.needs ?? [],
+        connections: Object.keys(m.connections ?? {}),
+        runs: Object.values(m.routines ?? {}).some((x) => x.status !== "paused"),
+      });
     } catch {
       // ignore: a folder with no readable manifest is the loader's to report; here it is simply not offered
       continue;

@@ -720,7 +720,8 @@ const SERVICE_DOOR_SETTING = "door_url";
 export const CONNECTED_KEY = /^connected_([a-z][a-z0-9_]{0,40})$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SECRET_NAME = /(^|_)(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIALS?)(_|$)/i;
-const Service = z.strictObject({
+/** One of a module's own foreign-runtime containers (`services:`): the kernel reads the stored declarations with it too. */
+export const Service = z.strictObject({
   image: z.string().regex(/^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/, "pin the image by digest: <repository>@sha256:<64 hex digits>"),
   port: z.number().int().min(1).max(65535),
   command: z.array(z.string()).optional(),
@@ -750,6 +751,7 @@ const Service = z.strictObject({
     { error: "give the service its limits: { memory: <like 512m>, cpus: <number> }" },
   ),
 });
+export type Service = z.infer<typeof Service>;
 
 // An app the module declares (the apps platform runs it), open to every tier. Ported from the legacy registry entry
 // (apps-mcp registry.ts) less what the compiler or the owner set: its name is also its database schema `app_<name>`.

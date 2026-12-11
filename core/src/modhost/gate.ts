@@ -1,4 +1,5 @@
 import { createHash, generateKeyPairSync, randomBytes, timingSafeEqual, createPrivateKey, createPublicKey } from "node:crypto";
+import { Service } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { readJson, type Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
@@ -185,7 +186,7 @@ export async function doorService(db: { query(sql: string, params: unknown[]): P
   const { rows } = await db.query("select name, services from core.modules where workspace_id = $1 and tier = 'official' and enabled and state = 'loaded' order by name", [ws]);
   for (const r of rows) {
     if (only && !only.includes(String(r.name))) continue;
-    const services = z.record(z.string(), z.object({ port: z.number(), share: z.boolean().optional(), when: z.record(z.string(), z.string()).optional() })).catch({}).parse(r.services);
+    const services = z.record(z.string(), Service).catch({}).parse(r.services);
     for (const [service, s] of Object.entries(services).sort(([a], [b]) => a.localeCompare(b))) {
       // `when` is the module's own settings, as the host runs the service by them.
       if (!s.share || !Object.entries(s.when ?? {}).every(([k, v]) => get(k) === v)) continue;
