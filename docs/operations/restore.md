@@ -50,4 +50,4 @@ and runners stay stopped, so an app needs no redeploy after a restore.
 
 ## Upgrading Postgres to a new major version
 
-See [postgres-major-upgrade.md](postgres-major-upgrade.md).
+Postgres major-version upgrades are not built yet: see [issue #4384](https://github.com/Aiden-HQ/AidenHQ/issues/4384).
