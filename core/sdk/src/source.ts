@@ -47,6 +47,9 @@ export const Table = z.strictObject({
   // Readers (agents' warehouse_query, an app's reads) select the table itself, as they do a view: a people table that other
   // tables' rows join (`USERS`).
   open: z.boolean().optional(),
+  // The table's plain projection as a view: its columns (less `hide`), then the kernel's own (`baseline`, `first_seen_at`,
+  // `ingested_at`, `seq`, and `tsv` when searched), so a column added to `cols` is in the view. Joins and aggregates stay a `ViewDecl`.
+  view: z.strictObject({ name: Ident, comment: z.string().min(1), hide: z.array(Ident).optional() }).optional(),
 });
 export type Table = z.infer<typeof Table>;
 
@@ -61,6 +64,9 @@ export const SourceDecl = z.strictObject({
   name: Ident,
   tables: z.array(Table),
   views: z.array(ViewDecl).default([]),
+  // The `changes` view over the source's change log (`<schema>.change`): `seq, entity, entity_id, scope, field, old_value, new_value, url,
+  // observed_at, baseline`; `scope` names the column `scope` is read as, `url: false` leaves that column out.
+  changes: z.strictObject({ comment: z.string().min(1), scope: Ident.optional(), url: z.boolean().optional() }).optional(),
   // Named read-only SQL over the source's own schema, run by `sources.read`.
   reads: z.record(Ident, z.string().min(1)).default({}),
   cursor: z.enum(["time", "token"]),

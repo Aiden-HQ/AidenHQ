@@ -492,6 +492,40 @@ describe("the task drawer", () => {
     expect(box.style.height).toBe("");
   });
 
+  it("clamps long activity items to five lines with Show more, leaves short ones alone, and folds back on Show less", async () => {
+    const observers: { el: Element; run: () => void }[] = [];
+    stubGlobal("ResizeObserver", class {
+      constructor(private readonly run: () => void) {}
+      observe(el: Element) { observers.push({ el, run: this.run }); }
+      disconnect() {}
+    });
+    const long = { id: "c-long", body: "one\ntwo\nthree\nfour\nfive\nsix\nseven", kind: "comment", author: { kind: "agent", name: "Iris" }, untrusted: false, createdAt: "2026-12-06T02:00:00Z" };
+    const short = { id: "c-short", body: "one\ntwo", kind: "notice", author: { kind: "system", name: "Board" }, untrusted: false, createdAt: "2026-12-06T03:00:00Z" };
+    await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ comments: [long, short] })) : undefined));
+    const [longText, shortText] = [...document.querySelectorAll<HTMLElement>(".tk-etext")];
+    const control = (el: HTMLElement) => el.parentElement!.querySelector<HTMLButtonElement>(".tk-expand");
+    const watches = observers.filter((o) => o.el.classList.contains("tk-etext"));
+    expect(watches.length).toBe(2);
+    expect(control(longText!)).toBeNull();
+    expect(control(shortText!)).toBeNull();
+    // Five lines of the long comment against all two of the short one: only the first is cut off.
+    Object.defineProperty(longText!, "scrollHeight", { get: () => 200, configurable: true });
+    Object.defineProperty(longText!, "clientHeight", { get: () => 100, configurable: true });
+    Object.defineProperty(shortText!, "scrollHeight", { get: () => 100, configurable: true });
+    Object.defineProperty(shortText!, "clientHeight", { get: () => 100, configurable: true });
+    await act(async () => watches.forEach(({ run }) => run()));
+    await settle(2);
+    expect(control(longText!)?.textContent).toBe("Show more");
+    expect(control(shortText!)).toBeNull();
+    await click(control(longText!));
+    expect(longText!.className).toContain("open");
+    expect(control(longText!)?.getAttribute("aria-expanded")).toBe("true");
+    expect(control(longText!)?.textContent).toBe("Show less");
+    await click(control(longText!));
+    expect(longText!.className).not.toContain("open");
+    expect(control(longText!)?.textContent).toBe("Show more");
+  });
+
   // The side chat on the task page: `onAside` answers a post to the aside route; once `state.aside` is set the task reports its chat.
   const chatId = uuid(50);
   const state = { aside: null as object | null };

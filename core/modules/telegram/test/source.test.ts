@@ -133,6 +133,24 @@ for (const row of pages) {
   test(row.name, async () => row.check(await telegram().fetch(scope, row.from as never, row.mode, {}, answered(row.result, row.rows))));
 }
 
+// The gap marker is the live feed's word for what it could not prove; a history page says the same through `lost`.
+const gapCalls = async (mode: "live" | "history", result: unknown, from: Record<string, unknown>) => {
+  const calls: { fn: string; args: unknown }[] = [];
+  const ctx = answered(result);
+  const page = await telegram().fetch(scope, from as never, mode, {}, { ...ctx, host: async (fn: string, args: unknown) => (calls.push({ fn, args }), ctx.host(fn, args as never)) } as unknown as HostApi);
+  return { page, gaps: calls.filter((c) => c.fn === "sources.gap").map((c) => c.args) };
+};
+test("a history page reads `lost`, never a gap marker", async () => {
+  const r = await gapCalls("history", { updates: [{ kind: "gap", from: window.since }], lost }, window);
+  expect(r.page).toMatchObject({ done: true, lost });
+  expect(r.gaps).toEqual([]);
+});
+test("a live page's gap markers owe the earliest `from` named, or the account's own coverage when none names one", async () => {
+  const later = new Date(T0.getTime() - 1000).toISOString();
+  expect((await gapCalls("live", { updates: [{ seq: 1, kind: "gap", from: later }, { seq: 2, kind: "gap", from: window.since }], next: "2" }, { token: "0" })).gaps).toEqual([{ from: window.since }]);
+  expect((await gapCalls("live", { updates: [{ seq: 1, kind: "gap", from: null }], next: "1" }, { token: "0" })).gaps).toEqual([{}]);
+});
+
 
 // A malformed record and a corrupt stored body each become a payload-free invalid_item disposition; the good items commit and the cursor passes both.
 test("a malformed record and a corrupt body are visible invalid_item dispositions with no payload, and the cursor moves past them", () =>

@@ -221,16 +221,18 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
   // that same transaction; the kernel copies the ledger into core.module_migrations and refuses a file edited after it
   // was applied.
   async function migrate(m: LoadedModule, pool: pg.Pool, schema: string): Promise<{ ok: true } | { refused: string }> {
+    // One read of the module's ledger and one insert of its rows into the kernel's copy.
     const record = async () => {
       const { rows } = await pool.query(`select file, sha256 from ${ident(schema)}.${LEDGER}`);
-      for (const r of rows) {
-        await o.store.pool.query("insert into core.module_migrations (workspace_id, module, file, sha256) values ($1, $2, $3, $4) on conflict do nothing", [o.ws, m.name, String(r.file), String(r.sha256)]);
+      if (rows.length) {
+        await o.store.pool.query("insert into core.module_migrations (workspace_id, module, file, sha256) select $1, $2, * from unnest($3::text[], $4::text[]) on conflict do nothing", [o.ws, m.name, rows.map((r) => String(r.file)), rows.map((r) => String(r.sha256))]);
       }
       return new Map(rows.map((r) => [String(r.file), String(r.sha256)]));
     };
     const done = await record();
     const dir = join(m.dir, "migrations");
     if (!existsSync(dir)) return { ok: true };
+    let applied = false;
     for (const file of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
       const sql = readFileSync(join(dir, file), "utf8");
       const sha = createHash("sha256").update(sql).digest("hex");
@@ -254,6 +256,7 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
         await c.query(`do ${outer} begin execute ${inner}${sql}${inner}; end ${outer}`);
         await c.query(`insert into ${ident(schema)}.${LEDGER} (file, sha256) values ($1, $2)`, [file, sha]);
         await c.query("commit");
+        applied = true;
       } catch (err) {
         await c.query("rollback").catch(() => undefined);
         return { refused: `migration ${file} failed: ${errText(err)}` };
@@ -261,7 +264,7 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
         c.release();
       }
     }
-    await record();
+    if (applied) await record();
     return { ok: true };
   }
 }

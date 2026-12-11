@@ -14,14 +14,14 @@ cite them) for any change under `core/` that touches them; the other areas are `
   capability token and names a live invoke on that worker, before its deadline and not cancelled; it then acts with
   the kernel's record of that invoke (module, attempt, bound connection and account), never values the worker names,
   and only through a function the module declares. Enforced by: `core/test/flows/modhost.test.ts`,
-  `core/test/flows/host-api.test.ts`.
+  `core/test/flows/module-api.test.ts`.
 - **[R:core.module-sandbox]** Every module worker, official or third-party, and every third-party build runs only in
   the `bwrap` sandbox, with no network and no vault, kernel data directory or kernel `/proc` in its view; where the
   sandbox can't start on Linux, module code is refused, never run unsandboxed. Enforced by:
   `core/test/flows/modhost.test.ts` (the sandbox tests, which fail on Linux without `bwrap`). See ADR 0014.
 - **[R:core.writes-through-executor]** Module code never sends a mutating vendor request with a credential: a
   credentialed host request may use GET or HEAD, a declared read POST or a named GraphQL query document, and every
-  mutation is planned and sent by the kernel's write executor. Enforced by: `core/test/flows/host-api.test.ts`.
+  mutation is planned and sent by the kernel's write executor. Enforced by: `core/test/flows/module-api.test.ts`.
 - **[R:core.module-powers]** Every module power is a declaration the core loads generically: agents, grants, routines,
   recipes, skills, prompts, labels and points become rows in the module revision's own transaction, and no module's
   name appears in kernel code. A local module has exactly an official module's powers apart from `PRODUCT_ONLY`; a
