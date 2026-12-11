@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { drain, forgetDrain, markDrain } from "../../src/lifecycle/index.ts";
+import { serialLane } from "../../src/work/loop.ts";
 import { world, type World } from "../fixture.ts";
 
 let w: World | undefined;
@@ -46,4 +47,22 @@ test("the SIGTERM drain takes the grace left since /v1/drain began", async () =>
   expect(delays[0]).toBeLessThanOrEqual(300);
   expect(delays[1]).toBeCloseTo(400, 0);
   expect(delays[2]).toBe(0);
+});
+
+// A close starts nothing: a pass queued behind the running one never begins, though the running one finishes.
+test("a closed serial lane never starts its queued pass", async () => {
+  let release = () => {};
+  const first = new Promise<void>((r) => (release = r));
+  let passes = 0;
+  const lane = serialLane("test", async () => {
+    if (passes++ === 0) await first;
+    return false;
+  });
+  lane.kick();
+  await Promise.resolve();
+  lane.kick();
+  const closed = lane.close();
+  release();
+  await closed;
+  expect(passes).toBe(1);
 });
