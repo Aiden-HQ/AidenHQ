@@ -8,7 +8,7 @@ import { block, close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import type { SetupGuidePort } from "../../src/loop/index.ts";
-import { PDFTOTEXT_ARGS } from "../../src/loop/pdf.ts";
+import { PDFTOTEXT_ARGS } from "../../src/loop/index.ts";
 import { tinyPdf } from "../tiny-pdf.ts";
 import { until } from "../until.ts";
 

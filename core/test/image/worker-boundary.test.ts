@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { PDFTOTEXT_ARGS } from "../../src/loop/pdf.ts";
+import { PDFTOTEXT_ARGS } from "../../src/loop/index.ts";
 import { dockerHost, exec, renderCompose, type Exposure } from "../../src/updater/index.ts";
 import { tinyPdf } from "../tiny-pdf.ts";
 import { manifest } from "../updater/world.ts";
