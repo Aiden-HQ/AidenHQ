@@ -360,9 +360,12 @@ test("a listen that ends gives its lease back and the next pass restarts it", ()
     s.pusher.ends = true;
     await s.api.keep();
     await until("the lease is given back", async () => (await s.w.q("select lease_holder from core.source_accounts where source = 'test'"))[0]?.lease_holder === null);
+    // The keeper's own first pass at start may have run a listen too: count from here.
+    const ended = s.pusher.listens.length;
+    expect(ended).toBeGreaterThanOrEqual(1);
     s.pusher.ends = false;
     await s.api.keep();
-    expect(s.pusher.listens.length).toBe(2);
+    expect(s.pusher.listens.length).toBe(ended + 1);
     expect((await s.w.q("select lease_holder from core.source_accounts where source = 'test'"))[0]?.lease_holder).toBe(s.api.holder);
   }));
 
