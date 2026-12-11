@@ -1,5 +1,5 @@
 import pg from "pg";
-import type { ModuleHost } from "./index.ts";
+import type { Registry } from "./registry.ts";
 
 const DAY = 86_400_000;
 const BATCH = 2_000;
@@ -8,7 +8,10 @@ const BATCHES = 50;
 
 // Deletes each loaded module's declared `retention` rows (a table's rows older than `days` by its time column), in short
 // batches on the module's own login. One table failing is logged and leaves the others to run.
-export async function moduleRetention(host: Pick<ModuleHost, "registry" | "ownRows">, now: Date): Promise<void> {
+export async function moduleRetention(
+  host: { registry: Pick<Registry, "modules">; ownRows(module: string, sql: string, params: unknown[]): Promise<Record<string, unknown>[]> },
+  now: Date,
+): Promise<void> {
   for (const m of host.registry.modules.values()) {
     for (const r of m.manifest.retention ?? []) {
       const [table, col] = [pg.escapeIdentifier(r.table), pg.escapeIdentifier(r.time_column)];
