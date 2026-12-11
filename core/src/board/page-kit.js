@@ -241,7 +241,7 @@ const modelPicker = (k) => {
     if (li) { input.setAttribute("aria-activedescendant", li.id); if (scroll) reveal(li); } else input.removeAttribute("aria-activedescendant");
   };
   const build = () => {
-    const q = query.trim().toLowerCase(), typed = query.trim(), fits = (id) => !k.usable || k.usable(id), hit = rows.filter((r) => fits(r.id) && (!q || `${r.name} ${r.id} ${r.provider}`.toLowerCase().replace(/[-_/]/g, " ").includes(q)));
+    const q = query.trim().toLowerCase(), typed = query.trim(), fits = (id) => !k.usable || k.usable(id), hit = rows.filter((r) => fits(r.id) && (!q || [`${r.name} ${r.id} ${r.provider}`.toLowerCase()].some((t) => t.includes(q) || t.replace(/[-_/]/g, " ").includes(q))));
     const groups = [{ title: "Recommended", rs: hit.filter((r) => rec.has(r.id)) }], by = new Map();
     // Catalog models by provider, newest first, the "~…-latest" aliases in a group of their own; older versions of a family wait for a search.
     const byNew = (a, b) => b.created.localeCompare(a.created) || a.id.localeCompare(b.id), left = hit.filter((x) => !rec.has(x.id)), rest = [...left.filter((x) => !x.cat), ...left.filter((x) => x.cat).sort(byNew)], newest = new Map();
