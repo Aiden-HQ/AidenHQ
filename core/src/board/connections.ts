@@ -56,9 +56,9 @@ export type SetupPort = {
   /** `origin`: the board address the owner pressed on, where a redirect step's vendor sends the browser back. */
   run(ws: WorkspaceId, module: string, flow: string, step: string, input: Record<string, unknown>, press: { user: UserId; request: string; origin?: string }): Promise<{ ok: true; value: unknown; unsaved?: { secret: string; why: string }[] } | Refusal>;
   /** A redirect step's destination, for the owner who pressed it (not spent). */
-  go?(ws: WorkspaceId, module: string, state: string, user: UserId): { url: string; form?: Record<string, string> | undefined } | Refusal;
+  go(ws: WorkspaceId, module: string, state: string, user: UserId): { url: string; form?: Record<string, string> | undefined } | Refusal;
   /** The vendor's answer to a redirect step, for the owner who pressed it: spent, then read by the step's `finish`. */
-  back?(ws: WorkspaceId, module: string, state: string, user: UserId, query: Record<string, string>): Promise<{ flow: string; step: string } | Refusal>;
+  back(ws: WorkspaceId, module: string, state: string, user: UserId, query: Record<string, string>): Promise<{ flow: string; step: string } | Refusal>;
 };
 export type ProviderSignin = {
   connect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<z.infer<typeof ConnectStarted> | Refusal>;
@@ -198,23 +198,23 @@ export async function setupGuide(
 export type ConnectionDeps = {
   store: Store;
   settings: Pick<Settings, "read" | "ownerSave">;
-  /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */
-  signin?: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "primary" | "pairStatus" | "submit" | "cancel" | "access">;
+  /** 3a's sign-in for the module host's workspace. */
+  signin: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "primary" | "pairStatus" | "submit" | "cancel" | "access">;
   /** Code pairing for an attesting connection (the module host's). */
-  pairing?: Pairing;
+  pairing: Pairing;
   connections: ConnectionsPort;
   /** The AI-model providers' labels and terms (phase 2's `Provider.terms`), in the order shown. */
   providers: ProviderInfo[];
   /** ChatGPT and Claude plan sign-in, and the OpenRouter key check. */
-  provider?: ProviderSignin;
-  setup?: SetupPort;
-  secrets?: Pick<SecretsPort, "save">;
-  /** The owner's own connections (3a's module host); absent, adding one refuses `not_wired`. */
-  added?: Added;
+  provider: ProviderSignin;
+  setup: SetupPort;
+  secrets: Pick<SecretsPort, "save">;
+  /** The owner's own connections (3a's module host). */
+  added: Added;
   /** Which of a source's scopes have lost their own rows (the question Resync asks); absent, the whole source is asked. */
   scopesEmpty?: (tx: Tx, ws: WorkspaceId, source: string, scopes: readonly string[]) => Promise<Map<string, boolean>>;
   /** The code part's reading of the GitHub App (its vault and the github row), run before the door's tiles are read. */
-  appState?: (ws: WorkspaceId) => Promise<void>;
+  appState: (ws: WorkspaceId) => Promise<void>;
 };
 
 /** What happens after Allow, for the setup steps' `{callback_note}`: the tab returns by itself, or the person pastes its address back. */
@@ -225,7 +225,6 @@ const SIGNIN_LOOPBACK_PAGE = "the tab ends on a page that can't load (`127.0.0.1
 const SigninAnswer = z.object({ signin: z.object({ via: z.string().optional(), redirect: z.string().optional(), why: z.string().optional() }).optional() });
 
 const ORGANISATION = { kind: "setting" as const, key: "organisation" };
-const notWired = (what: string) => refuse("not_wired", `${what} isn't available on this install`);
 
 /** `returnTo` is a path on this origin: never a full address, never protocol-relative. */
 const localPath = (p: string) => p.startsWith("/") && !p.startsWith("//") && !p.includes("\\");
@@ -312,16 +311,16 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     async handle(ctx) {
       const ds = decls(ctx.ws);
       // Now that GitHub is signed in, its tile says the App is still missing before a box has to fail for it.
-      await d.appState?.(ctx.ws).catch((err: unknown) => console.error("connections: the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
+      await d.appState(ctx.ws).catch((err: unknown) => console.error("connections: the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
       const users = await usedBy(ctx.ws);
       const counts = await toolCounts(ctx.ws);
       const paired = new Set((await store.pool.query("select connection from core.connection_owners where workspace_id = $1", [ctx.ws])).rows.map((r) => String(r.connection)));
-      const defs = new Map((await (d.added?.list() ?? Promise.resolve([]))).map((r) => [r.name, r]));
+      const defs = new Map((await d.added.list()).map((r) => [r.name, r]));
       const mine = rows.filter((j) => !isProvider(j.name) && listed(j.decl, j.row.status));
       const active = await activeProvider(d.settings, ctx.ws);
       // What Connect may ask each connection that has scope groups: whether an organisation's read-only app refuses them, and which its grant holds.
-      const access = new Map(await Promise.all(mine.filter((j) => j.decl?.signin?.groups?.length || j.decl?.many).map(async (j) => [j.name, (await d.signin?.access(j.name)) ?? { readOnly: false }] as const)));
+      const access = new Map(await Promise.all(mine.filter((j) => j.decl?.signin?.groups?.length || j.decl?.many).map(async (j) => [j.name, await d.signin.access(j.name)] as const)));
       const [chosen, email] = await d.settings.read(ctx.ws, [ORGANISATION, { kind: "setting", key: "owner_email" }]);
       const orgs = d.connections.organisations?.(ctx.ws) ?? [];
       const picked = z.string().catch("").parse(chosen?.value);
@@ -374,13 +373,12 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const id = ctx.params.id ?? "";
       if (!localPath(ctx.input.returnTo)) return refuse("invalid", "return to a page on this board");
       if (id === "chatgpt" || id === "claude") {
-        const r = d.provider ? await d.provider.connect(ctx.ws, id) : notWired("plan sign-in");
+        const r = await d.provider.connect(ctx.ws, id);
         if ("kind" in r) return r;
         await audit(ctx.ws, ctx.user, { kind: "connection.connect_started", target: id, detail: "Connect started" });
         return r;
       }
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      if (!d.signin) return notWired("sign-in");
       const { account, groups, paste, phone } = ctx.input;
       const r = await d.signin.start(id, { host: new URL(ctx.req.url).host, returnTo: ctx.input.returnTo, ...(account ? { account } : {}), ...(groups ? { groups } : {}), ...(paste ? { paste: true } : {}), ...(phone ? { phone } : {}) });
       if ("kind" in r) return r;
@@ -404,13 +402,13 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const id = ctx.params.id ?? "";
       const said = ctx.input.account ? `Disconnected ${ctx.input.account}` : "Disconnected";
       if (id === "chatgpt" || id === "claude") {
-        const r = d.provider ? await d.provider.disconnect(ctx.ws, id) : notWired("plan sign-in");
+        const r = await d.provider.disconnect(ctx.ws, id);
         if ("kind" in r) return r;
         await audit(ctx.ws, ctx.user, { kind: "connection.disconnected", target: id, detail: said });
         return r;
       }
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      const r = d.signin ? await d.signin.disconnect(id, ctx.input.account) : notWired("sign-in");
+      const r = await d.signin.disconnect(id, ctx.input.account);
       if ("kind" in r) return r;
       await audit(ctx.ws, ctx.user, { kind: "connection.disconnected", target: id, detail: said });
       return r;
@@ -489,7 +487,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     async handle(ctx) {
       const id = ctx.params.id ?? "";
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      return d.signin ? d.signin.primary(id, ctx.input.account) : notWired("sign-in");
+      return d.signin.primary(id, ctx.input.account);
     },
   });
 
@@ -504,9 +502,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     output: ConnectionTested,
     async handle(ctx) {
       const id = ctx.params.id ?? "";
-      if (isProvider(id)) return d.provider ? d.provider.test(ctx.ws, id, ctx.input.code) : notWired("model sign-in");
+      if (isProvider(id)) return d.provider.test(ctx.ws, id, ctx.input.code);
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
-      if (!d.signin) return notWired("sign-in");
       // The paste way: the address a loopback sign-in ended on redeems its single-use state, for this connection only.
       if (ctx.input.url) {
         if (!URL.canParse(ctx.input.url)) return refuse("invalid", "paste the whole address the sign-in ended on");
@@ -541,7 +538,6 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: NoInput,
     output: PairState,
     async handle(ctx) {
-      if (!d.signin) return notWired("sign-in");
       return d.signin.pairStatus(ctx.params.id ?? "");
     },
   });
@@ -554,7 +550,6 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: PairSubmit,
     output: Ok,
     async handle(ctx) {
-      if (!d.signin) return notWired("sign-in");
       return d.signin.submit(ctx.params.id ?? "", ctx.input.value);
     },
   });
@@ -567,7 +562,6 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: NoInput,
     output: Ok,
     async handle(ctx) {
-      if (!d.signin) return notWired("sign-in");
       return d.signin.cancel(ctx.params.id ?? "");
     },
   });
@@ -601,9 +595,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: NoInput,
     output: ConnectionSetupFlows,
     async handle(ctx) {
-      if (!d.setup) return notWired("setup");
       const module = ctx.params.module ?? "";
-      const g = await setupGuide({ flows: (m) => d.setup?.flows(ctx.ws, m), connection: (m) => decls(ctx.ws).find((c) => c.module === m && c.signin)?.name, ...(d.signin ? { status: d.signin.status } : {}) }, module, new URL(ctx.req.url).host);
+      const g = await setupGuide({ flows: (m) => d.setup.flows(ctx.ws, m), connection: (m) => decls(ctx.ws).find((c) => c.module === m && c.signin)?.name, status: d.signin.status }, module, new URL(ctx.req.url).host);
       return g ?? refuse("unknown_module", `no module ${module} with a setup`);
     },
   });
@@ -617,7 +610,6 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     output: ConnectionSetupDone,
     async handle(ctx) {
       const user = ctx.user;
-      if (!d.setup) return notWired("setup");
       const module = ctx.params.module ?? "";
       if (!d.setup.flows(ctx.ws, module)) return refuse("unknown_module", `no module ${module} with a setup`);
       const r = await d.setup.run(ctx.ws, module, ctx.input.flow, ctx.input.step, ctx.input.input, { user, request: ctx.input.request ?? randomUUID(), origin: ctx.req.headers.get("origin") ?? new URL(ctx.req.url).origin });
@@ -634,7 +626,6 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: SecretSave,
     output: Ok,
     async handle(ctx) {
-      if (!d.secrets) return notWired("secret storage");
       const { module, secret: name, value } = ctx.input;
       return d.secrets.save(ctx.ws, module, name, value);
     },
@@ -650,7 +641,6 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: AddedTry,
     output: AddedTried,
     async handle(ctx) {
-      if (!d.added) return notWired("adding connections");
       const { kind, url, auth, value, testPath } = ctx.input;
       return d.added.test({ kind, url, auth, ...(value ? { value } : {}), ...(testPath ? { testPath } : {}) });
     },
@@ -663,7 +653,6 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: AddedSave,
     output: AddedSaved,
     async handle(ctx) {
-      if (!d.added) return notWired("adding connections");
       const { name, revision, value, clientId, clientSecret, guide, reviewAll, testPath, ...rest } = ctx.input;
       const def = { ...rest, ...(guide ? { guide } : {}), ...(reviewAll ? { reviewAll } : {}), ...(testPath ? { testPath } : {}) };
       const r = await d.added.save(name, def, { ...(value ? { value } : {}), ...(clientId ? { clientId } : {}), ...(clientSecret ? { clientSecret } : {}) }, revision);
@@ -680,7 +669,6 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: AddedRemove,
     output: Ok,
     async handle(ctx) {
-      if (!d.added) return notWired("adding connections");
       const name = ctx.params.name ?? "";
       const r = await d.added.remove(name, ctx.input.revision);
       if ("kind" in r) return r;
@@ -696,7 +684,6 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: NoInput,
     output: AddedRefreshed,
     async handle(ctx) {
-      if (!d.added) return notWired("adding connections");
       const r = await d.added.refresh(ctx.params.name ?? "");
       return "kind" in r ? r : { tools: r.tools, revision: r.revision };
     },
@@ -735,7 +722,6 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     async handle(ctx) {
       const p = d.providers.find((x) => x.id === ctx.params.id);
       if (!p?.key) return refuse("no_key", `${ctx.params.id ?? ""} takes no pasted key`);
-      if (!d.provider) return notWired("model sign-in");
       return d.provider.setKey(ctx.ws, p.id, ctx.input.key);
     },
   });
@@ -762,7 +748,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: NoInput,
     output: PairCode,
     async handle(ctx) {
-      return d.pairing ? d.pairing.mint(ctx.params.id ?? "") : notWired("pairing");
+      return d.pairing.mint(ctx.params.id ?? "");
     },
   });
 
@@ -775,7 +761,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: NoInput,
     output: OwnerPaired,
     async handle(ctx) {
-      return d.pairing ? d.pairing.status(ctx.params.id ?? "") : notWired("pairing");
+      return d.pairing.status(ctx.params.id ?? "");
     },
   });
 
@@ -827,7 +813,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
  * sends it back, and `finish` reads the answer. The vendor answers cross-site, where the board's SameSite=Strict cookie isn't sent:
  * `return` only hops once on this site, to `finish`, which needs the owner's session and the state they pressed.
  */
-export function setupTripRoutes(d: { store: Store; setup?: SetupPort }): RawRoute[] {
+export function setupTripRoutes(d: { setup: SetupPort }): RawRoute[] {
   const html = (body: string, extra: Record<string, string> = {}) => new Response(`<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">${body}`, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...extra } });
   const setupBack = (module: string, why: string) => new Response(null, { status: 303, headers: { location: `/#/connections/setup/${encodeURIComponent(module)}?error=${encodeURIComponent(why.slice(0, 400))}`, "cache-control": "no-store" } });
   const setupGo = rawRoute({
@@ -836,7 +822,6 @@ export function setupTripRoutes(d: { store: Store; setup?: SetupPort }): RawRout
     auth: "session",
     async raw(_req, ctx) {
       const module = ctx.params.module ?? "";
-      if (!d.setup?.go) return setupBack(module, "only the owner sets this up");
       const to = d.setup.go(ctx.ws, module, ctx.params.state ?? "", ctx.user);
       if ("kind" in to) return setupBack(module, to.why);
       const target = new URL(to.url);
@@ -865,7 +850,6 @@ export function setupTripRoutes(d: { store: Store; setup?: SetupPort }): RawRout
     auth: "session",
     async raw(req, ctx) {
       const module = ctx.params.module ?? "";
-      if (!d.setup?.back) return setupBack(module, "only the owner sets this up");
       const r = await d.setup.back(ctx.ws, module, ctx.params.state ?? "", ctx.user, Object.fromEntries(new URL(req.url).searchParams));
       if ("kind" in r) return setupBack(module, r.why);
       return new Response(null, { status: 303, headers: { location: `/#/connections/setup/${encodeURIComponent(module)}?flow=${encodeURIComponent(r.flow)}&done=${encodeURIComponent(r.step)}`, "cache-control": "no-store" } });

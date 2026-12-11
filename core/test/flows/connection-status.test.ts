@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { connectionParts, stub } from "../board-world.ts";
 import { afterEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -55,7 +56,7 @@ const glean: ConnectionDecl = {
 };
 const jira: ConnectionDecl = { name: "jira", module: "jira", title: "Jira", kind: "connection", signin: { id: "jira", label: "Jira", callbackPath: "/jira/callback", mode: "redirect", route: { via: "loopback", origin: "http://localhost:3121", why: "an ssh tunnel" } } };
 
-async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w: Awaited<ReturnType<typeof world>>) => ProviderSignin; setup?: SetupPort; access?: Record<string, Awaited<ReturnType<Signin["access"]>>> } = {}) {
+async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w: Awaited<ReturnType<typeof world>>) => ProviderSignin; setup?: Partial<SetupPort>; access?: Record<string, Awaited<ReturnType<Signin["access"]>>> } = {}) {
   const shared: { set: { module: string; secret: string; value: string }[]; unset: { module: string; secret: string }[] }[] = [];
   const w = await world({
     settings: {
@@ -74,6 +75,7 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
     for (const p of ["openrouter", "chatgpt", "claude"]) await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, 'models', '{\"kind\":\"http\"}', 'needs_connect')", [w.ws, p]);
   });
   const routes = connectionRoutes({
+    ...connectionParts(),
     store: w.core.store,
     settings: { read: (ws, s) => w.core.settings.read(ws, s), ownerSave: (...a) => w.core.settings.ownerSave(...a) },
     signin: signin.port,
@@ -84,7 +86,7 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
       { id: "claude", label: "Claude", terms: "Runs under your own plan's terms." },
     ],
     secrets: { save: async (_ws, module, secret, value) => (value === "refused" ? { kind: "refused", code: "invalid", why: `${secret} is not a client id` } : (saved.push({ module, secret, value }), { ok: true })) },
-    setup: o.setup ?? { flows: (_ws, module) => (module === "glean" ? [{ id: "app", label: "App", steps: [{ id: "id", kind: "paste", secret: "client_id" }] }] : undefined), run: async () => ({ ok: true, value: { done: true } }) },
+    setup: stub<SetupPort>("setup", o.setup ?? { flows: (_ws, module) => (module === "glean" ? [{ id: "app", label: "App", steps: [{ id: "id", kind: "paste", secret: "client_id" }] }] : undefined), run: async () => ({ ok: true, value: { done: true } }) }),
     ...(o.provider ? { provider: o.provider(w) } : {}),
   });
   const find = (method: string, path: string): Route => {

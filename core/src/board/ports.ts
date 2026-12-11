@@ -9,8 +9,7 @@ import type { Today, TodayRead, UpdateStatus, WhyHit } from "./contract.ts";
 import type { SearchPorts } from "./search.ts";
 import type { SummaryDeps } from "./reads/summary.ts";
 
-// Interfaces of phases that have not merged, typed here with their plan's names and faked in tests. Absent, the feature
-// they serve is left out (or refuses `not_wired`), never guessed.
+// What the Board's routes ask of the rest of the core; production wires every one (board/start.ts).
 
 /** The owner's calendar for today as the board last read it (never a vendor call on a request): the day's events, and when the read landed or why the last one failed. Undefined when no module declares one. */
 export type TodayPort = { today(ws: WorkspaceId, user: UserId): Promise<{ today?: Today; read: TodayRead } | undefined> };
@@ -21,12 +20,12 @@ export type StatusPort = { facts(ws: WorkspaceId): Promise<StatusFacts> };
 
 /** Phase 4's source functions. `resync` is the runner's own (S7 for a scope; it calls the vendor, so never inside a
  * transaction), as is `replay` (Q6: the consumer delivers the event in its own transactions). `whyNot` (Dispositions) and a
- * subscription's resync (Q5) run in the route's transaction. A function a build lacks refuses `not_wired`. */
+ * subscription's resync (Q5) run in the route's transaction. */
 export type SourcesPort = {
   resync(ws: WorkspaceId, source: string, account: string, scope: string): Promise<void | Refusal>;
-  whyNot?(tx: Tx, ws: WorkspaceId, q: string, o: { since?: Date; limit: number }): Promise<WhyHit[]>;
-  resyncSubscription?(tx: Tx, ws: WorkspaceId, subscription: string, by: Actor): Promise<undefined | Refusal>;
-  replay?(ws: WorkspaceId, subscription: string, position: bigint, by: Actor): Promise<void | Refusal>;
+  whyNot(tx: Tx, ws: WorkspaceId, q: string, o: { since?: Date; limit: number }): Promise<WhyHit[]>;
+  resyncSubscription(tx: Tx, ws: WorkspaceId, subscription: string, by: Actor): Promise<undefined | Refusal>;
+  replay(ws: WorkspaceId, subscription: string, position: bigint, by: Actor): Promise<void | Refusal>;
 };
 
 /** A module page's own setting keys (its `board.pages` `settings`), which a page-limited save may touch. */
@@ -36,7 +35,7 @@ export type PageKeysPort = { keysOf(ws: WorkspaceId, page: string): string[] | u
 export type AfterSetupPort = { runAfterSetup(tx: Tx, ws: WorkspaceId, by: Actor): Promise<void> };
 
 /** The module host's loaded modules (the same `registry` as the Library's port): teammates, routines' modules and READMEs. */
-export type RegistryPort = { registry(ws: WorkspaceId): Registry | undefined; /** The shipped modules' manifest facts, loaded or not: an off module's teammate is previewed from them. */ catalogue?(): Facts[] };
+export type RegistryPort = { registry(ws: WorkspaceId): Registry | undefined; /** The shipped modules' manifest facts, loaded or not: an off module's teammate is previewed from them. */ catalogue(): Facts[] };
 
 /** The models' catalog (`Models.catalog`): the active provider's models with their prices, `cold` until loaded. */
 export type ModelsPort = { catalog(): { provider: string; models: CatalogModel[] } | "cold" };
@@ -65,10 +64,10 @@ export type BoxProofPort = {
   results(): Promise<BoxProofRow[]>;
 };
 export type BoxProofRow = { cause: string; task: string; number: number; verdict?: "pass" | "failed" | "inconclusive" | undefined; detail?: string | undefined };
-export type BoardPorts = { boxProof?: BoxProofPort; skills?: SkillsPort; today?: TodayPort; taskLines?: TaskLinesPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort; updates?: UpdatesPort };
+export type BoardPorts = { boxProof: BoxProofPort; skills: SkillsPort; today: TodayPort; taskLines: TaskLinesPort; status: StatusPort; sources: SourcesPort; pages: PageKeysPort; search: SearchPorts; afterSetup: AfterSetupPort; modules: RegistryPort; models: ModelsPort; updates?: UpdatesPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */
-export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports?: BoardPorts; summary?: SummaryDeps };
+export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports: BoardPorts; summary?: SummaryDeps };
 
 /** A module's declared secrets in the module host's store: each save is checked there first (a clear may be refused: the
  *  secret is in use), and a stored value is never read back. */

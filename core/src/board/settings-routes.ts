@@ -49,7 +49,7 @@ export function settingsRoutes(d: BoardDeps): Route[] {
         const all = await settings.read(ctx.ws);
         const values = new Map(all.map((r) => [r.key, r.value]));
         // A page's own list: the keys it may propose, which can name another module's setting (the Maintainer's repos are the github module's).
-        const pageKeys = ctx.input.page ? d.ports?.pages?.keysOf(ctx.ws, ctx.input.page) : undefined;
+        const pageKeys = ctx.input.page ? d.ports.pages.keysOf(ctx.ws, ctx.input.page) : undefined;
         if (ctx.input.page && !pageKeys) return refuse("unknown_page", "no module page by that name");
         const mine = new Set((pageKeys ?? catalog.all().filter(([, v]) => v.module === ctx.input.scope).map(([k]) => k)).map((k) => `setting:${k}`));
         const revs = await settings.revisions(ctx.ws, { subjects: [...mine], limit: 30 });
@@ -92,7 +92,7 @@ export function settingsRoutes(d: BoardDeps): Route[] {
           changes.push({ subject: subject.data, value: c.value, base: c.base });
         }
         const page = ctx.input.page;
-        const keys = page ? d.ports?.pages?.keysOf(ctx.ws, page) : undefined;
+        const keys = page ? d.ports.pages.keysOf(ctx.ws, page) : undefined;
         if (page && !keys) return refuse("unknown_page", "no module page by that name");
         // The refusal goes back whole, so a stale base reaches the web with its subject, value and revision.
         return settings.ownerSave(ctx.ws, ctx.user, changes, page ? "page" : ctx.via, keys);
@@ -150,8 +150,7 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       input: NoInput,
       output: RefusedUpdate,
       async handle(ctx) {
-        const port = d.ports?.updates;
-        const r = port ? await port.refused() : undefined;
+        const r = await d.ports.updates?.refused();
         return r ? { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at } : null;
       },
     }),
@@ -163,7 +162,7 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       input: NoInput,
       output: SkillList,
       async handle(ctx) {
-        return { skills: d.ports?.skills?.list(ctx.ws) ?? [] };
+        return { skills: d.ports.skills.list(ctx.ws) };
       },
     }),
     // Settings › Updates' Version row: what runs and what is available (the updater's own state; the hourly check keeps it fresh).
@@ -174,8 +173,7 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       input: NoInput,
       output: UpdateStatus,
       async handle(ctx) {
-        const port = d.ports?.updates;
-        return port ? await port.status() : null;
+        return d.ports.updates ? d.ports.updates.status() : null;
       },
     }),
     // Update now: the loop checks at once and takes the newest approved release whatever the hour or the auto_update setting.
@@ -186,7 +184,7 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       input: NoInput,
       output: UpdateRetried,
       async handle(ctx) {
-        const port = d.ports?.updates;
+        const port = d.ports.updates;
         if (!port) return refuse("not_wired", "the updater is not installed");
         return { said: await port.updateNow() };
       },
@@ -199,7 +197,7 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       input: UpdateRetry,
       output: UpdateRetried,
       async handle(ctx) {
-        const port = d.ports?.updates;
+        const port = d.ports.updates;
         if (!port) return refuse("not_wired", "the updater is not installed");
         return { said: await port.retry(ctx.input.manifestSha256) };
       },

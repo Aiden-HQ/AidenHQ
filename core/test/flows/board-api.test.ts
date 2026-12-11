@@ -9,7 +9,7 @@ import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/ind
 import { close, comment, createTask, drainUnarmed, type AttemptCtx } from "../../src/work/index.ts";
 import type { Models } from "../../src/models/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
-import { boardWorld, type BoardWorld } from "../board-world.ts";
+import { boardWorld, connectionParts, type BoardWorld } from "../board-world.ts";
 import { until } from "../until.ts";
 
 let w: BoardWorld | undefined;
@@ -227,7 +227,7 @@ test("a module's declared journey reads as subjects in progress and finished, ov
   const manifest = { journeys: Journeys.parse({ pull_request: { label: "Pull request", start: "pull_request.opened", end: "pull_request.closed" } }), connections: { github: {} } };
   const mods = new Map([["ghfeed", { name: "ghfeed", tier: "official", dir: "/nonexistent", digest: "d", manifest, graphql: new Map() }], ["gitlab", { name: "gitlab", tier: "official", dir: "/nonexistent", digest: "d", manifest: { journeys: Journeys.parse({ pull_request: { label: "Merge request", start: "merge_request.opened", end: "merge_request.closed" } }), connections: { gitlab: {} } }, graphql: new Map() }]]);
   let reg: Registry | undefined;
-  const x = await open({ ports: { modules: { registry: () => reg } } });
+  const x = await open({ ports: { modules: { registry: () => reg, catalogue: () => [] } } });
   reg = { ws: x.ws, modules: mods as unknown as Registry["modules"], refused: new Map(), attests: () => false, connection: () => undefined, resolve: () => undefined };
   const now = Date.now();
   const at = (minutes: number) => new Date(now - minutes * 60_000);
@@ -633,7 +633,7 @@ test("a source reads Empty only when a pass reported rows over no data table, an
   // A scope still starting: it reads no tables yet, so it is not Empty and its Resync would refuse.
   await x.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'fresh', 'acct', 'prs', 'starting', 'keep', null, now(), 7, 60000, now())", [x.ws]);
   // The connections routes are wired by the module host, which this fixture omits: compose them over the same store.
-  const routes = connectionRoutes({ store: x.core.store, settings: x.core.settings, connections: { decls: () => [], organisations: () => [] }, providers: [] });
+  const routes = connectionRoutes({ ...connectionParts(), store: x.core.store, settings: x.core.settings, connections: { decls: () => [], organisations: () => [] }, providers: [] });
   const sourcesRoute = routes.find((r): r is Route => !isRaw(r) && r.method === "GET" && r.path === "/api/connections/sources");
   if (!sourcesRoute) throw new Error("no /api/connections/sources route");
   const read = async () => {
@@ -657,11 +657,6 @@ test("a source reads Empty only when a pass reported rows over no data table, an
   await x.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'feed', 'acct', 'mail', 'live', 'keep', '{}', now(), 0, 60000, now())", [x.ws]);
   await x.q("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, finished) values ($1, 'feed', 'acct/mail', now(), now(), 4, true)", [x.ws]);
   expect((await read()).find((r) => r.source === "feed")).toMatchObject({ empty: false, resync: false });
-});
-
-test("without the sources port the routes refuse rather than guess", async () => {
-  const x = await open();
-  expect((await x.call("GET", "/api/why", { input: { q: "x" } })).body).toMatchObject({ code: "not_wired" });
 });
 
 test("the owner decides a card and resolves an unknown delivery from the Board", async () => {
@@ -896,15 +891,15 @@ test("every route's output parses with its contract", async () => {
     ["/api/refs", { input: { ids: "T-1" } }],
     ["/api/home/needs", { input: {} }],
     ["/api/models", {}],
-    ["/api/box-proof", { input: { release: "r" } }],
+    ["/api/box-proof", { input: { release: "test" } }],
     ["/api/marketplaces", {}],
   ];
   const gets = x.json.filter((r) => r.method === "GET").map((r) => r.path);
   expect(new Set(table.map(([p]) => p))).toEqual(new Set(gets));
   for (const [path, c] of table) {
     const r = await x.call("GET", path, c);
-    // `/api/why`, `/api/models` and `/api/box-proof` are not wired in this world: each answers its refusal, which is still the route's shape; no teammate is declared here.
-    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/models" || path === "/api/box-proof" ? 422 : path === "/api/teammates/:ref/trial" ? 404 : 200]);
+    // The model catalog isn't loaded in this world: its refusal is still the route's shape; no teammate is declared here.
+    expect([path, r.status]).toEqual([path, path === "/api/models" ? 422 : path === "/api/teammates/:ref/trial" ? 404 : 200]);
   }
   const costs = await x.call("GET", "/api/costs");
   expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });

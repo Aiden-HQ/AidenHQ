@@ -15,18 +15,16 @@ import { NoInput, route, type AnyRoute } from "./route.ts";
 export type PushDeps = {
   store: Store;
   devices: Pick<Identity, "session" | "holdSession" | "issueDevice">;
-  // The vault's `vapid.json`; absent where no module host runs.
-  vault?: { get(name: string): string | undefined; put(name: string, value: string): void };
+  // The vault's `vapid.json`.
+  vault: { get(name: string): string | undefined; put(name: string, value: string): void };
   // One test message through one channel alone (the notice queue's `test`).
-  notices?: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }>; ready(): Promise<{ module: string; up: boolean }[]> };
+  notices: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }>; ready(): Promise<{ module: string; up: boolean }[]> };
 };
 
 const Vapid = z.object({ subject: z.string().min(1), publicKey: z.string().min(1), privateKey: z.string().min(1) });
 export function pushRoutes(d: PushDeps): AnyRoute[] {
-  const off = () => refuse("not_wired", "Push notifications aren't set up on this server.");
   // The key pair, made once from the owner's email as its contact.
-  async function vapid(ws: WorkspaceId, email: string): Promise<z.infer<typeof Vapid> | undefined> {
-    if (!d.vault) return undefined;
+  async function vapid(email: string): Promise<z.infer<typeof Vapid>> {
     const have = (() => {
       try {
         return Vapid.safeParse(JSON.parse(d.vault.get("vapid.json") ?? ""));
@@ -53,8 +51,8 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       input: NoInput,
       output: PushList,
       async handle({ ws, user }) {
-        const key = await vapid(ws, await emailOf(user));
-        return key ? { key: key.publicKey, devices: await devices(ws) } : off();
+        const key = await vapid(await emailOf(user));
+        return { key: key.publicKey, devices: await devices(ws) };
       },
     }),
     route({
@@ -64,7 +62,6 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       input: PushAdd,
       output: PushAdded,
       async handle({ ws, user, input, req }) {
-        if (!d.vault) return off();
         const s = await d.devices.session(req.headers.get("cookie") ?? "");
         if (!s) return refuse("not_owner", "sign in as the owner");
         // One row per browser subscription: enrolling again keeps its id and takes the new name, keys and device key.
@@ -117,7 +114,7 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       input: NoInput,
       output: NotifyChannels,
       async handle() {
-        return { channels: d.notices ? await d.notices.ready() : [] };
+        return { channels: await d.notices.ready() };
       },
     }),
     route({
@@ -127,7 +124,7 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       input: NotifyTestInput,
       output: NotifyTestResult,
       async handle({ input }) {
-        return d.notices ? d.notices.test(input.transport) : { sent: false, off: true as const, reason: "no notices run in this build" };
+        return d.notices.test(input.transport);
       },
     }),
   ];

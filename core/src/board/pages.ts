@@ -68,7 +68,7 @@ export type PagesDeps = {
   modules: SettingsPorts["modules"];
   writes: Pick<Writes, "ownerWrite">;
   // Absent: no module host runs, so no page keeps a secret.
-  secrets?: Pick<SecretsPort, "keys" | "putEntry">;
+  secrets: Pick<SecretsPort, "keys" | "putEntry">;
   // How long a page's view may take; a read tool keeps its connection's own timeout.
   frameMs?: number;
 };
@@ -218,7 +218,7 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
       if (!page) return refuse("not_found", "no such page");
       const maps = [];
       for (const sm of page.secret_maps ?? []) {
-        const stored = (await d.secrets?.keys(ctx.ws, page.module, sm.secret)) ?? [];
+        const stored = await d.secrets.keys(ctx.ws, page.module, sm.secret);
         const wanted = mapKeys(sm.keys_from, await secretValue(ctx.ws, sm.keys_from));
         // Every key the setting names, then any stored key it no longer names: that one can only be cleared.
         const keys = [...wanted.map((key) => ({ key, set: stored.includes(key), listed: true })), ...stored.filter((k) => !wanted.includes(k)).map((key) => ({ key, set: true, listed: false }))];
@@ -258,7 +258,7 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
         // A new entry only for a key the setting names; a clear works for any stored key.
         if (!mapKeys(sm.keys_from, await secretValue(ctx.ws, sm.keys_from)).includes(key)) return refuse("invalid", "that isn't one of the keys this page lists");
       }
-      return d.secrets ? d.secrets.putEntry(ctx.ws, page.module, sm.secret, key, entry) : refuse("not_wired", "no module host runs in this build");
+      return d.secrets.putEntry(ctx.ws, page.module, sm.secret, key, entry);
     },
   });
 

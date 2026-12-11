@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -16,6 +16,7 @@ import type { Executor, ReviewHook, SendGate, ToolPorts } from "../src/writes/in
 import { createAgent, createTask, type AttemptBody, type W } from "../src/work/index.ts";
 import { dropModuleRoles, withDb } from "./harness.ts";
 import { until } from "./until.ts";
+import { fileVault } from "./file-vault.ts";
 
 // Module bundles are keyed by content, so every world of this test process shares one private cache: a module is bundled once
 // per file, not once per world.
@@ -52,7 +53,8 @@ export type WorldOpts = {
   http?: { port: number };
   probeKey?: string;
   consumer?: Parameters<typeof startCore>[1]["consumer"];
-  board?: Omit<BoardOpts, "ws">;
+  // The Board, with stand-ins for what the kernel always gives it (the model catalog, the release proof, plan sign-in) unless the test sets them.
+  board?: Omit<BoardOpts, "ws" | "models" | "boxProof" | "provider"> & Partial<Pick<BoardOpts, "models" | "boxProof" | "provider">>;
   apps?: Parameters<typeof startCore>[1]["apps"];
   // A held core: nothing claims, schedules or delivers until `whenOpen` resolves (the cutover's pre-reopen state).
   reopen?: { whenOpen(): Promise<void>; isOpen(): boolean };
@@ -64,6 +66,19 @@ export type WorldOpts = {
   // A restart: the core starts again on an earlier world's database and workspace (after that world's `stop()`).
   restart?: { db: Awaited<ReturnType<typeof withDb>>; ws: WorkspaceId; ownerId: UserId };
 };
+const refusedProvider = async () => ({ kind: "refused" as const, code: "not_set_up", why: "this test world signs in to no model provider" });
+const BOARD_PARTS: Pick<BoardOpts, "models" | "boxProof" | "provider"> = {
+  models: { catalog: () => "cold" },
+  boxProof: { release: "test", ask: async () => ({ notConfigured: true, proofs: [] }), results: async () => [] },
+  provider: () => ({ connect: refusedProvider, test: refusedProvider, disconnect: refusedProvider, setKey: refusedProvider }),
+};
+// A module host for a Board world: over `official` (a folder of fixture modules), else over an empty folder.
+export function boardHost(official?: string): Omit<ModuleHostOpts, "ws" | "checkSecret"> {
+  const dir = mkdtempSync(join(BUNDLES, "host-"));
+  for (const d of ["official", "run", "vault"]) mkdirSync(join(dir, d));
+  return { bundleDir: BUNDLES, dirs: { official: official ?? join(dir, "official") }, runDir: join(dir, "run"), vault: fileVault(join(dir, "vault")) };
+}
+
 export async function world(o: WorldOpts = {}) {
   const db = o.restart?.db ?? (await withDb());
   const ws = o.restart?.ws ?? WorkspaceId.parse(randomUUID());
@@ -123,13 +138,14 @@ export async function world(o: WorldOpts = {}) {
     ...(o.review ? { review: o.review } : {}),
     ...(o.tools ? { tools: o.tools } : {}),
     ...(o.systemTools ? { systemTools: o.systemTools } : {}),
-    ...(o.modules ? { modules: { bundleDir: BUNDLES, ...o.modules, ws } } : {}),
+    // The Board runs beside a module host: a world with a Board and no modules gets one over an empty official folder.
+    ...(o.modules ? { modules: { bundleDir: BUNDLES, ...o.modules, ws } } : o.board ? { modules: { ...boardHost(), ws } } : {}),
     ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
     ...(o.sourceNeeds ? { sourceNeeds: o.sourceNeeds } : {}),
     ...(o.http ? { http: o.http } : {}),
     ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     ...(o.consumer ? { consumer: o.consumer } : {}),
-    ...(o.board ? { board: { ...o.board, ws } } : {}),
+    ...(o.board ? { board: { ...BOARD_PARTS, ...o.board, ws } } : {}),
     ...(o.apps ? { apps: o.apps } : {}),
     ...(o.reopen ? { reopen: o.reopen } : {}),
     ...(o.sandbox ? { sandbox: o.sandbox } : {}),

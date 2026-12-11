@@ -14,7 +14,7 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-async function setup(o: { vault?: boolean } = {}) {
+async function setup() {
   const x = await settingsWorld({});
   cleanups.push(() => x.close());
   await x.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [x.ownerId]));
@@ -35,7 +35,7 @@ async function setup(o: { vault?: boolean } = {}) {
     routes: pushRoutes({
       store: x.core.store,
       devices: x.core.identity,
-      ...(o.vault === false ? {} : { vault: { get: (n) => files.get(n), put: (n, v) => void files.set(n, v) } }),
+      vault: { get: (n) => files.get(n), put: (n, v) => void files.set(n, v) },
       notices: { ready: async () => [{ module: "slack", up: true }, { module: "channel-push", up: false }], test: async (m) => (tested.push(m), m === "slack" ? { sent: true } : { sent: false, off: true, reason: "it isn't connected yet" }) },
     }),
     listen: { port: 0, hostname: "127.0.0.1" },
@@ -80,12 +80,9 @@ test("a phone enrolls, is renamed, and is removed", async () => {
   expect(((await (await b.send("GET", "/api/push")).json()) as { devices: unknown[] }).devices).toEqual([]);
 });
 
-test("only an https endpoint enrolls, and nothing enrolls without a vault", async () => {
+test("only an https endpoint enrolls", async () => {
   const b = await setup();
   expect((await b.send("POST", "/api/push", { subscription: { ...sub(2), endpoint: "http://push.example/2" }, label: "x" })).status).toBe(400);
-  const none = await setup({ vault: false });
-  expect((await none.send("GET", "/api/push")).status).toBe(422);
-  expect((await none.send("POST", "/api/push", { subscription: sub(3), label: "x" })).status).toBe(422);
 });
 
 test("a test goes through one channel and says what it answered", async () => {

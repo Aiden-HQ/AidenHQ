@@ -11,6 +11,7 @@ import { comment } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { until } from "../until.ts";
+import { connectionParts } from "../board-world.ts";
 
 // The audit log reads the one event log: every person's board action appears once, the operator's as Operator, and
 // agents' or connectors' events never appear. Filters and the position cursor page it newest first.
@@ -80,7 +81,7 @@ async function open() {
   const routes: AnyRoute[] = [
     ...auth.routes,
     ...appAccessRoutes({ store: w.core.store, origin: () => ORIGIN }),
-    ...connectionRoutes({ store: w.core.store, settings: w.core.settings, signin, connections: { decls: () => [] }, providers: [], added }),
+    ...connectionRoutes({ ...connectionParts(), store: w.core.store, settings: w.core.settings, signin, connections: { decls: () => [] }, providers: [], added }),
     ...auditRoutes({ store: w.core.store }),
   ];
   const read = async (input: Record<string, unknown> = {}): Promise<Audit> => Audit.parse(await call(routes, "GET", "/api/audit", input));

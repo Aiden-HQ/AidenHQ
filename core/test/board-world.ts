@@ -3,7 +3,9 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { hashPassword } from "better-auth/crypto";
 import { allowInsecureRequests } from "openid-client";
-import { boardListen, boardRoutes, isRaw, mountBoard, serveBoard, sseRoutes, startHub, type AnyRoute, type BoardDeps, type BoardMountDeps, type BoardPorts, type RawRoute, type Route } from "../src/board/index.ts";
+import { boardListen, boardRoutes, connectionStatusPort, isRaw, mountBoard, serveBoard, sseRoutes, startHub, type AnyRoute, type BoardDeps, type BoardMountDeps, type ConnectionDeps, type McpPorts, type BoardPorts, type RawRoute, type Route } from "../src/board/index.ts";
+import { EMBEDDING_MODEL } from "../src/models/index.ts";
+import { runAfterSetup } from "../src/work/index.ts";
 import { startHttp, type Http, type HttpOptions } from "../src/http/index.ts";
 import { createIdentity } from "../src/identity/index.ts";
 import { world, type World } from "./fixture.ts";
@@ -11,7 +13,44 @@ import { world, type World } from "./fixture.ts";
 // The Board's test worlds: its routes behind the Board's gate with no listener (`boardWorld`), a listener with only the Board on it
 // (`boardHttp`), and a signed-in owner on such a listener (`signIn`, `setup`).
 
-type Opts = Parameters<typeof world>[0] & { ports?: BoardPorts; summary?: BoardDeps["summary"] };
+type Opts = Parameters<typeof world>[0] & { ports?: Partial<BoardPorts>; summary?: BoardDeps["summary"] };
+
+/** A part production always wires that this test only partly reaches: what `impl` gives answers; anything else throws. */
+export function stub<T extends object>(what: string, impl: Partial<T> = {}): T {
+  return new Proxy(impl, {
+    get: (t, k) => {
+      if (k in t || typeof k === "symbol" || k === "then") return Reflect.get(t, k);
+      throw new Error(`test world: ${what}.${k} isn't part of this test`);
+    },
+  }) as T;
+}
+
+/** The Board's ports as a world with no module host or runners has them: empty reads, nothing loaded; a test hands its own. */
+export function boardPorts(core: Pick<World["core"], "store" | "settings" | "billing">, work: BoardDeps["work"]): BoardPorts {
+  return {
+    search: { model: EMBEDDING_MODEL, billing: core.billing },
+    status: connectionStatusPort(core.store, core.settings),
+    afterSetup: { runAfterSetup: async (tx, ws) => void (await runAfterSetup({ ...work, tx, ws })) },
+    today: { today: async () => undefined },
+    taskLines: { lines: async () => [] },
+    pages: { keysOf: () => undefined },
+    sources: { resync: async () => undefined, whyNot: async () => [], resyncSubscription: async () => undefined, replay: async () => undefined },
+    modules: { registry: () => undefined, catalogue: () => [] },
+    skills: { list: () => [] },
+    models: { catalog: () => "cold" },
+    boxProof: { release: "test", ask: async () => ({ notConfigured: true, proofs: [] }), results: async () => [] },
+  };
+}
+
+/** The owner MCP's ports as a world with no module host has them: no modules, no connections, no pages; the rest throws if reached. */
+export function mcpParts(): McpPorts {
+  return { modules: stub<McpPorts["modules"]>("modules", { list: async () => [] }), connect: { tiles: async () => [] }, pages: stub<McpPorts["pages"]>("pages", { pages: () => [] }), appSessions: stub("appSessions") };
+}
+
+/** Connections' parts as a world with no module host has them: nothing added, the GitHub App unread; the rest throws if reached. */
+export function connectionParts(): Pick<ConnectionDeps, "signin" | "pairing" | "provider" | "setup" | "secrets" | "added" | "appState"> {
+  return { signin: stub("signin"), pairing: stub("pairing"), provider: stub("provider"), setup: stub("setup"), secrets: stub("secrets"), added: stub<ConnectionDeps["added"]>("added", { list: async () => [] }), appState: async () => undefined };
+}
 
 // The origin the Board's own page is served from, in worlds with no listener.
 const BOARD = "http://board.test";
@@ -24,14 +63,8 @@ const BOARD = "http://board.test";
 export async function boardWorld(o: Opts = {}) {
   const w = await world(o);
   const now = () => new Date(Date.now() + w.clock.offsetMs);
-  const all = boardRoutes({
-    store: w.core.store,
-    settings: w.core.settings,
-    writes: w.core.writes,
-    work: { engine: w.core.engine, now, attests: () => false },
-    ...(o.ports ? { ports: o.ports } : {}),
-    ...(o.summary ? { summary: o.summary } : {}),
-  });
+  const work = { engine: w.core.engine, now, attests: () => false };
+  const all = boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work, ports: { ...boardPorts(w.core, work), ...o.ports }, ...(o.summary ? { summary: o.summary } : {}) });
   const json = all.filter((r): r is Route => !isRaw(r));
   const serve = serveBoard({ identity: w.core.identity, ws: w.ws, origin: () => BOARD }, all);
   let session: Promise<string> | undefined;
