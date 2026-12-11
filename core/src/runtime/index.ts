@@ -1087,9 +1087,7 @@ function followApps(store: Store, ws: WorkspaceId, reconcile: () => Promise<unkn
   let seen: string | undefined;
   let at = Date.now();
   let owed = false;
-  const lane = serialLane("apps: reconcile", async () => {
-    const forced = owed;
-    owed = false;
+  const pass = async (forced: boolean) => {
     const { rows } = await store.pool.query(
       `select coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.modules where workspace_id = $1), '')
          || '|' || coalesce((select string_agg(name || ':' || enabled, ',' order by name) from core.apps where workspace_id = $1), '') as f`,
@@ -1098,13 +1096,18 @@ function followApps(store: Store, ws: WorkspaceId, reconcile: () => Promise<unkn
     const now = String(rows[0]?.f);
     if (seen === undefined && !forced) seen = now;
     else if (forced || now !== seen || Date.now() - at >= SOURCES_RECONCILE_MS) {
-      await reconcile().catch((err: unknown) => {
-        owed ||= forced;
-        throw err;
-      });
+      await reconcile();
       seen = now;
       at = Date.now();
     }
+  };
+  const lane = serialLane("apps: reconcile", async () => {
+    const forced = owed;
+    owed = false;
+    await pass(forced).catch((err: unknown) => {
+      owed ||= forced;
+      throw err;
+    });
     return false;
   });
   return {
