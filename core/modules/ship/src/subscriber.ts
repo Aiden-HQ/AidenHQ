@@ -16,7 +16,7 @@
 //              stores what the PR waits on and when it is next due (`next_at`: when the wait says, or at its bound).
 import type { HostApi } from "@aidenhq/core-sdk";
 import { createHash, randomUUID } from "node:crypto";
-import { deliverBatch, deliverOnce, RetryAt, retryAtOf, z } from "@aidenhq/core-sdk";
+import { deliverBatch, deliverOnce, RetryAt, z } from "@aidenhq/core-sdk";
 import { batchYield, CALL_COST_MS, DEFAULT_CALL_COST_MS, effectsCost, isPassCut, PassCut, roomIn } from "./deadline.ts";
 import { repairConflict } from "./repair.ts";
 import { APPROVE, ASSIGN, baseMergedOnly, carryVerify, carryWhy, DISMISS, intentBroken, intentOf, IntentSchema, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, REQUEST_REVIEW, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
@@ -188,12 +188,12 @@ const isDependabot = (e: Ev) => e.bot && e.author.toLowerCase().startsWith("depe
 const AUTHORED = new Set(["pull_request.synchronize", "issue_comment.created", "pull_request_review_comment.created"]);
 
 /** The quiet-PR bookkeeping: a person's open PR (no bot's, no fleet task's), and when its author last did anything. */
-async function watch(q: Query, e: Ev, n: number, fleet: boolean): Promise<Effect[]> {
+async function watch(q: Query, e: Ev, n: number, fleet: boolean): Promise<void> {
   const repo = e.repo.toLowerCase();
-  // Either word of the close (the code host's own, or the feed's) ends the watch; only a close the quiet duty asked for gets the closing words.
+  // Either word of the close (the code host's own, or the feed's) ends the watch. The closing words follow the quiet close's own outcome (`onOutcome`).
   if (e.kind === "pull_request.closed" || (e.kind === "codehost.pr_changed" && e.data.change === "closed")) {
-    const quiet = (await q("delete from watched where repo = $1 and number = $2 returning closing_at", [repo, n])).rows[0]?.closing_at != null;
-    return quiet ? [call(e.position, NOTE, { repo: e.repo, number: n, marker: CLOSED_MARKER, body: "Closing: no activity since the reminder. Reopen it any time." })] : [];
+    await q("delete from watched where repo = $1 and number = $2", [repo, n]);
+    return;
   }
   // A reopened PR starts a fresh quiet period (its row went when it closed).
   if ((e.kind === "pull_request.opened" || e.kind === "pull_request.reopened") && !e.bot && !fleet) {
@@ -203,7 +203,6 @@ async function watch(q: Query, e: Ev, n: number, fleet: boolean): Promise<Effect
   } else if (AUTHORED.has(e.kind)) {
     await q("update watched set activity = now(), nudged_at = null, nudge_head = null, closing_at = null, close_by = null where repo = $1 and number = $2 and author = $3", [repo, n, e.author.toLowerCase()]);
   }
-  return [];
 }
 
 /** A PR's rows become prunable 90 days after its adoption closes (`closed_at`, manifest `retention`), unless it was handed back; an adopted or reopened PR keeps them. */
@@ -271,12 +270,12 @@ async function onPr(q: Query, rd: Reads, e: Ev, n: number, cfg: Cfg, at?: string
   // So is a PR the kernel opened for the owner's own app code (its publication, recorded before the PR opened): the install's own, with no task.
   const opening = e.kind === "pull_request.opened" || e.kind === "pull_request.reopened" || (e.kind === "codehost.pr_changed" && e.data.change === "opened") ? await rd.facts() : undefined;
   const ours = opening !== undefined && (opening.task !== null || opening.published);
-  const said = await watch(q, e, n, ours);
+  await watch(q, e, n, ours);
   // Paused, nothing is adopted and no round runs, but stops, drafts, closes and reopens still land, so a resume starts from the PR as it is.
   const adopting = !cfg.paused;
   const s = effective(cfg.raw, e.repo, cfg.fleet);
   const repo = e.repo.toLowerCase();
-  const out: Effect[] = [...said];
+  const out: Effect[] = [];
   let row = await adoption(q, repo, n);
   // A PR that closed ends its adoption whatever its state, and whatever the repo's settings now (one Ship is off for included).
   const closed = e.kind === "pull_request.closed" || (e.kind === "codehost.pr_changed" && (e.data.change === "merged" || e.data.change === "closed"));
@@ -285,7 +284,7 @@ async function onPr(q: Query, rd: Reads, e: Ev, n: number, cfg: Cfg, at?: string
     return [...out, ...(await closeFixes(q, e, repo, n, e.data.merged === true || e.data.change === "merged" ? "merged" : "closed"))];
   }
   // A repo Ship is off for records nothing else and files nothing (the quiet-PR watch above still runs).
-  if (!s?.enabled) return said;
+  if (!s?.enabled) return out;
   switch (e.kind) {
     case "pull_request.opened":
       if (!adopting) break;
@@ -865,6 +864,9 @@ const MergeRef = /^merge(-stack)?:([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 /** Ship's repair commit at a head, so its outcome finds its repair row. */
 const repairRef = (repo: string, n: number, head: string) => `repair:${repo.toLowerCase()}#${n}@${head}`;
 const RepairRef = /^repair:([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
+/** The quiet duty's close of a PR, so its outcome brings the closing words. */
+export const quietCloseRef = (repo: string, n: number) => `quiet-close:${repo.toLowerCase()}#${n}`;
+const QuietCloseRef = /^quiet-close:([\w.-]+\/[\w.-]+)#(\d+)$/;
 const Outcome = z.object({
   position: z.string(),
   kind: z.literal("call.outcome"),
@@ -944,6 +946,9 @@ export async function onOutcome(q: Query, raw: unknown): Promise<Effect[]> {
     await due(q, repo, n);
     return [];
   }
+  // The quiet duty's close landed: its closing words follow.
+  const qc = QuietCloseRef.exec(ref);
+  if (qc) return outcome === "delivered" ? [call(o.data.position, NOTE, { repo: qc[1]!, number: Number(qc[2]), marker: CLOSED_MARKER, body: "Closing: no activity since the reminder. Reopen it any time." })] : [];
   // A repair commit that wasn't made (refused, or failed) owes no regeneration: its row is done. GitHub's own no is a person's.
   const rp = RepairRef.exec(ref);
   if (rp && (outcome === "failed" || outcome === "refused")) {
@@ -1140,7 +1145,6 @@ export const DUE_PRS = `(
  *  not paused: the event path never waits on it. */
 async function wake(q: Query, position: string | undefined, cfg: Cfg): Promise<Effect[]> {
   if (!position || cfg.paused) return [];
-  if ((await q("select 1 from owed_calls limit 1")).rows.length) return [{ position, kind: "emit", event: DUE, body: {} }];
   // The PRs the work pass would pick: a backing-off PR has nothing for a pass until its wait runs out.
   const { rows } = await q(`select distinct repo from ${DUE_PRS}`);
   return rows.some((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled) ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
@@ -1160,34 +1164,18 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, onPa
   // A replay returns what the first delivery owed, except Ship's own writes once it is paused: the kill switch holds them.
   const stored = (effects: unknown) => Stored.parse(effects).filter((x) => !(cfg.paused && x.kind === "call"));
   const last = events.at(-1)?.position;
+  // The event handlers are database work only, one transaction a batch. A delivery stored before they were (#4242) may hold
+  // calls: an event delivery returns none.
+  const noCalls = (effects: unknown) => Stored.parse(effects).filter((x) => x.kind !== "call");
   if (handler === "on_state") {
-    // State only: DB work in one transaction, nothing owed on a replay but the wake.
-    await ctx.db.tx(async ({ query: q }) => {
-      for (const e of events) {
-        await deliverOnce(q, e.position, stored, async () => {
-          await onState(q, e.raw);
-          return [];
-        });
-      }
+    await deliverBatch(ctx, events, noCalls, async (e, tx) => {
+      await onState(tx.query, e.raw);
+      return [];
     });
     return wake(ctx.db.query, last, cfg);
   }
   if (handler === "on_github" || handler === "on_task") {
-    // The event handlers are database work only: one transaction. A call an event owes (or one a delivery stored before this) is recorded for the work pass, never returned.
-    const out = await ctx.db.tx(async ({ query: q }) => {
-      const mine: Effect[] = [];
-      for (const e of events) {
-        const prior = (await q("select effects from deliveries where position = $1", [e.position])).rows[0];
-        const all = prior ? Stored.parse(prior.effects) : await (handler === "on_github" ? onGithub(q, e.raw, cfg) : onTask(q, e.raw));
-        const rest = all.filter((x) => x.kind !== "call");
-        const calls = all.filter((x) => x.kind === "call");
-        for (const [i, c] of calls.entries()) await q("insert into owed_calls (position, seq, effect) values ($1, $2, $3) on conflict do nothing", [e.position, i, JSON.stringify(c)]);
-        if (!prior) await q("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(rest)]);
-        else if (calls.length) await q("update deliveries set effects = $2 where position = $1", [e.position, JSON.stringify(rest)]);
-        mine.push(...rest);
-      }
-      return mine;
-    });
+    const out = await deliverBatch(ctx, events, noCalls, (e, tx) => (handler === "on_github" ? onGithub(tx.query, e.raw, cfg) : onTask(tx.query, e.raw)));
     return [...out, ...(await wake(ctx.db.query, last, cfg))];
   }
   if (handler !== "on_ship") throw new Error(`ship has no subscriber ${handler}`);
@@ -1217,15 +1205,7 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, onPa
         mine.push({ position: e.position, kind: "emit", event: DUE, body: {} });
         dueAsked = true;
       }
-      // The calls the event path owes go out with the pass and are stored with its effects: their rows go in the transaction that keeps them.
-      const owed = prior || cfg.paused ? [] : (await ctx.db.query("select position, seq, effect from owed_calls order by position::bigint, seq limit 100")).rows;
-      mine.push(...owed.flatMap((r) => Stored.parse([r.effect]).map((c) => ({ ...c, position: e.position, of: [String(r.position)] }))));
-      if (!prior) {
-        await ctx.db.tx(async ({ query: q }) => {
-          await q("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [e.position, JSON.stringify(mine)]);
-          for (const r of owed) await q("delete from owed_calls where position = $1 and seq = $2", [r.position, r.seq]);
-        });
-      }
+      if (!prior) await ctx.db.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [e.position, JSON.stringify(mine)]);
       out.push(...mine);
     }
     handled++;

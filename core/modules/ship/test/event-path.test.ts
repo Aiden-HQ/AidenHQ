@@ -275,28 +275,28 @@ test("a fix task's start makes its PR due; a read that fails backs the PR off, a
   expect((await h.db.owner.pool.query("select a.state, f.ended from mod_ship.adoptions a join mod_ship.fixes f on f.number = a.number where a.number = 760")).rows).toEqual([{ state: "closed", ended: true }]);
 });
 
-test("the closing words of a quiet PR's watch are owed by the event path and sent by the work pass, once", async () => {
+test("the closing words of a quiet PR follow its close's delivered outcome, once; the feed's close only ends the watch", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 } } });
   await h.db.owner.pool.query("insert into mod_ship.watched (repo, number, author, draft, activity, closing_at, close_by) values ($1, 77, 'zed', false, now(), now(), now())", [REPO]);
   const closed = { position: "80000", source: "github", kind: "pull_request.closed", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data: { number: 77, merged: false } } };
   const ev = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [closed] }, 30_000, {});
   if (!("ok" in ev)) throw new Error(ev.why);
-  const kinds = (v: unknown) => (Array.isArray(v) ? v : []).map((e) => (typeof e === "object" && e !== null && "kind" in e ? e.kind : undefined));
-  expect(kinds(ev.value)).not.toContain("call");
-  expect(kinds(ev.value)).toContain("emit");
-  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.owed_calls")).rows[0]?.n).toBe(1);
-  // A redelivery owes nothing more and returns no call either.
-  const again = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [closed] }, 30_000, {});
+  const calls = (v: unknown) => (Array.isArray(v) ? v : []).filter((e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "call");
+  expect(calls(ev.value)).toEqual([]);
+  expect((await h.db.owner.pool.query("select 1 from mod_ship.watched where number = 77")).rows).toEqual([]);
+  const outcome = (position: string, result: string) => h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position, source: "ship", kind: "call.outcome", actor: { kind: "system" }, body: { position: "1", ref: `quiet-close:${REPO}#77`, connection: "github", tool: "pr_close", outcome: result } }] }, 30_000, {});
+  const refused = await outcome("80001", "refused");
+  if (!("ok" in refused)) throw new Error(refused.why);
+  expect(calls(refused.value)).toEqual([]);
+  const landed = await outcome("80002", "delivered");
+  if (!("ok" in landed)) throw new Error(landed.why);
+  expect(calls(landed.value)).toHaveLength(1);
+  expect(JSON.stringify(calls(landed.value)[0])).toContain("Closing: no activity since the reminder");
+  // A redelivery of the same outcome returns the same one note.
+  const again = await outcome("80002", "delivered");
   if (!("ok" in again)) throw new Error(again.why);
-  expect(kinds(again.value)).not.toContain("call");
-  const pass = await due(h, 80_001);
-  if (!("ok" in pass)) throw new Error(pass.why);
-  const calls = (Array.isArray(pass.value) ? pass.value : []).filter((e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "call");
-  expect(calls).toHaveLength(1);
-  expect(JSON.stringify(calls[0])).toContain("Closing: no activity since the reminder");
-  expect(JSON.stringify(calls[0])).toContain('"of":["80000"]');
-  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.owed_calls")).rows[0]?.n).toBe(0);
+  expect(calls(again.value)).toEqual(calls(landed.value));
 });
 
 // The work pass's own deadline: a read that will not finish is cut and its PR (or duty) left due for the next pass, never failed

@@ -2,8 +2,8 @@
 //   quiet    a person's PR waiting on its author (a draft, or red checks, requested changes or a conflict, and no review asked
 //            of anyone), quiet for the repo's quiet_pr_days (a draft twice as long), gets one nudge in fixed words naming the
 //            date it closes; past that date (a later setting never moves it), it is closed, bound to the head the reminder was
-//            given at, the author's last activity and the reminder being on the PR; the closing words follow the confirmed
-//            close (subscriber.ts). Author activity or new commits start the quiet spell over; a close that never landed sends
+//            given at, the author's last activity and the reminder being on the PR; the closing words follow the close's
+//            delivered outcome (subscriber.ts `onOutcome`). Author activity or new commits start the quiet spell over; a close that never landed sends
 //            the reminder again.
 //   sweep    once a day, the merged or closed PRs' head branches of the repos Ship works, each deleted at its tip.
 //   due      the PRs whose next round is due (`adoptions.next_at`, which every round sets from what it waits on) or that have
@@ -14,7 +14,7 @@ import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts"
 import { CALL_COST_MS, DEFAULT_CALL_COST_MS, effectsCost, isPassCut, passDeadline, PassCut, roomIn } from "./deadline.ts";
 import { health, passKey } from "./health.ts";
 import { effective } from "./settings.ts";
-import { call, DUE_PRS, pass, QUIET_MARKER, storedEffects, workPr, type Cfg, type Effect, type Query } from "./subscriber.ts";
+import { call, DUE_PRS, pass, QUIET_MARKER, quietCloseRef, storedEffects, workPr, type Cfg, type Effect, type Query } from "./subscriber.ts";
 
 const DAILY = "20 hours";
 const DUE_PER_PASS = 20;
@@ -184,7 +184,7 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
       // head the reminder was given at, the author's quiet spell, and the reminder itself being on the PR in time.
       await q("update watched set closing_at = now() where repo = $1 and number = $2", where);
       const by = new Date(Date.parse(w.nudged_at ?? "") + REMINDER_LAG_MS).toISOString();
-      out.push(call(position, CLOSE, { ...pr, head: w.nudge_head, quiet_since: new Date(w.activity).toISOString(), reminded: { marker: QUIET_MARKER, by } }));
+      out.push(call(position, CLOSE, { ...pr, head: w.nudge_head, quiet_since: new Date(w.activity).toISOString(), reminded: { marker: QUIET_MARKER, by } }, quietCloseRef(w.repo, w.number)));
     }
     if (out.length && ++count >= QUIET_PER_TICK) full = true;
     return out;
