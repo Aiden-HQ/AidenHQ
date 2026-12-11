@@ -1,4 +1,4 @@
-import type { Json, SourceImpl } from "@aidenhq/core-sdk";
+import type { HttpRequest, HttpResponse, Json, SourceImpl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { sourceWorld, type SourceWorld, type Vendor } from "./source-world.ts";
 import { clean, replayTape, tapesOf } from "./vendor-tapes.ts";
@@ -23,10 +23,14 @@ export type SourceScenario<V extends Answers> = {
   impl: (now: () => Date) => SourceImpl;
   // The vendor of the scenario; `now` is the world's clock, for a vendor whose queries are relative to it.
   vendor: (now: () => Date) => V;
+  // For a source that reads vendor REST through the module's `http.fetch` rather than tool reads: the vendor's answers to it.
+  http?: (v: V) => (req: HttpRequest) => Promise<HttpResponse>;
   at: Date;
   // Connects, lets passes run and changes the vendor between them.
   play(w: SourceWorld, v: V): Promise<void>;
   features?: string[];
+  // Columns a repeat pass advances by design (a read-through watermark), per table: the repeat check leaves them out.
+  moves?: Record<string, string[]>;
   settings?: Record<string, string>;
 };
 export type SourceSuite<V extends Answers> = SourceScenario<V> & { expected: Expected };
@@ -35,7 +39,7 @@ export async function withWorld<V extends Answers>(s: SourceScenario<V>, fn: (w:
   const ref: { w?: SourceWorld } = {};
   const v = s.vendor(() => ref.w?.now() ?? s.at);
   const base: Vendor = (tool, args) => v.answer(tool, args);
-  const w = await sourceWorld({ module: s.module, connection: s.connection, impl: s.impl, vendor: o.wrap ? o.wrap(base) : base, at: s.at, bulk: o.bulk ?? true, ...(s.features ? { features: s.features } : {}), ...(s.settings ? { settings: s.settings } : {}) });
+  const w = await sourceWorld({ module: s.module, connection: s.connection, impl: s.impl, vendor: o.wrap ? o.wrap(base) : base, at: s.at, bulk: o.bulk ?? true, ...(s.http ? { http: s.http(v) } : {}), ...(s.features ? { features: s.features } : {}), ...(s.settings ? { settings: s.settings } : {}) });
   ref.w = w;
   try {
     await fn(w, v);
@@ -89,7 +93,8 @@ export function sourceSuite<V extends Answers>(s: SourceSuite<V>) {
     withWorld(s, async (w, v) => {
       await s.play(w, v);
       await checkExpected(w, s.expected);
-      const snapshot = async () => ({ events: await w.events(), rows: await Promise.all(w.impl.decl.tables.map((t) => w.rows(t.name))) });
+      const withoutMoves = (table: string, rows: Record<string, unknown>[]) => rows.map((r) => Object.fromEntries(Object.entries(r).filter(([c]) => !s.moves?.[table]?.includes(c))));
+      const snapshot = async () => ({ events: await w.events(), rows: await Promise.all(w.impl.decl.tables.map(async (t) => withoutMoves(t.name, await w.rows(t.name)))) });
       const before = await snapshot();
       // Two more passes of every recurring scope: the clock moves just past the latest one due.
       for (let i = 0; i < 2; i++) {
