@@ -57,6 +57,9 @@ worker: { entry: src/main.ts }`,
       await ctx.db.query("update facts set f = jsonb_set(f, '{readFails}', to_jsonb(($1::int) - 1))", [f.readFails]);
       throw new Error("the read failed: a transient outage");
     }
+    // A read the test makes slow: the first facts page by readDelayMs, a check page by pageDelayMs.
+    const delay = a.checks_from === undefined ? f.readDelayMs : f.pageDelayMs;
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
     const names = f.failingNames ?? Array.from({ length: f.checks.failing }, (_, i) => "ci" + i);
     const base = f.checks.state === "red" ? names.map((name) => ({ name, status: "failure" })) : [{ name: "ci", status: f.checks.state === "pending" ? "in_progress" : "success" }];
     // The approval check, as the code host lists it: the required context, or its neutral observe twin.
@@ -79,7 +82,7 @@ worker: { entry: src/main.ts }`,
   github_issue_read: () => ({}),
   repo_permission: (a) => ({ member: a.login === "maya" }),
   workflow_run: async (_a, ctx) => { const r = (await ctx.db.query("select f from facts")).rows[0].f.regenRun; return { run: r && r !== "none" ? { status: r === "running" ? "in_progress" : "completed", conclusion: r === "done" ? "success" : r === "failed" ? "failure" : null } : null }; },
-  branch_sweep: () => ({ branches: [{ branch: "agent/1/done", tip: "d".repeat(40), pr: 1 }] }),
+  branch_sweep: async (_a, ctx) => { const f = (await ctx.db.query("select f from facts")).rows[0].f; if (f.sweepDelayMs) await new Promise((resolve) => setTimeout(resolve, f.sweepDelayMs)); return { branches: [{ branch: "agent/1/done", tip: "d".repeat(40), pr: 1 }] }; },
   pr_repair_plan: async (_a, ctx) => { const f = (await ctx.db.query("select f from facts")).rows[0].f; return { state: f.state, head: f.head, fork: f.fork, base_ref: "main", base: "b".repeat(40), globs: ["gen/**"], commands: [{ dir: ".", cmd: "make generate" }] }; },
   pr_apply_repair: () => ({}),
   pr_resolve_thread: async (a, ctx) => { await ctx.db.query("insert into resolves (args) values ($1)", [JSON.stringify(a)]); return {}; },
@@ -89,7 +92,7 @@ worker: { entry: src/main.ts }`,
 }, github_approve: { pr_approve: () => ({}) } } };`,
   },
   // The one-off review Ship asks of a fork's PR; the test plays the call's outcome.
-  "code-review": { manifest: `connections:\n  code_review:\n    transport: { kind: worker }\n    tools:\n      read: [code_review_runs]\n      write: [code_review_run]\n    sends:\n      code_review_run: { none: "queues a one-off review" }\nmigrations: true\nworker: { entry: src/main.ts }`, main: "export default { tools: { code_review: { code_review_run: () => ({ runs: [] }), code_review_runs: async (_a, ctx) => (await ctx.db.query('select f from answers')).rows[0].f } } };\n" },
+  "code-review": { manifest: `connections:\n  code_review:\n    transport: { kind: worker }\n    tools:\n      read: [code_review_runs]\n      write: [code_review_run]\n    sends:\n      code_review_run: { none: "queues a one-off review" }\nmigrations: true\nworker: { entry: src/main.ts }`, main: "export default { tools: { code_review: { code_review_run: () => ({ runs: [] }), code_review_runs: async (_a, ctx) => { const f = (await ctx.db.query('select f from answers')).rows[0].f; if (f.delayMs) await new Promise((resolve) => setTimeout(resolve, f.delayMs)); return f; } } } };\n" },
   engineering: { manifest: `agents:\n  engineer: { name: Engineer }`, agent: "engineer" },
   board: { manifest: "" },
   apps: { manifest: `connections:\n  apps:\n    transport: { kind: worker }\n    tools: { read: [app_view, web_view] }\nworker: { entry: src/main.ts }`, main: "export default { tools: { apps: { app_view: () => ({}), web_view: () => ({}) } } };" },
@@ -99,7 +102,7 @@ worker: { entry: src/main.ts }`,
 /** The facts a test sets: the reduced shape the stand-in turns into pr_state. `failingNames` names the red checks. */
 type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
-  task: string | null; published?: boolean; authorBot?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; mergeFail?: string; settling?: boolean; base?: string; checksPages?: { name: string; status: string; required?: boolean }[][]; checksCut?: boolean; checksCutAt?: number; checksStuck?: boolean; checksPagesMove?: boolean; readFails?: number;
+  task: string | null; published?: boolean; authorBot?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; mergeFail?: string; settling?: boolean; base?: string; readDelayMs?: number; pageDelayMs?: number; sweepDelayMs?: number; checksPages?: { name: string; status: string; required?: boolean }[][]; checksCut?: boolean; checksCutAt?: number; checksStuck?: boolean; checksPagesMove?: boolean; readFails?: number;
   tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; needsApproval?: boolean; staleApproval?: boolean; appApproved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed"; mergesOnly?: boolean;
   changes?: { base: string; files: { path: string; status: string }[]; base_changed?: string[] };
 };
@@ -108,7 +111,7 @@ const FACTS_OK: WorldFacts = { task: null, headRef: "agent/1/x", state: "open", 
 /** The kernel's checks as the test plays them: the runs Ship started, and what the current one shows and kept. */
 type Checks = { runs: Record<string, unknown>[]; view: { state: string; result: { result: string | null } | null; receipt: unknown }; kept: unknown };
 /** The approval-carry stand-in's answers: what `approval_carry_verify` and `approval_carry_status` say, and what it was asked. */
-type Carry = { verify?: { pass: boolean; why: string }; status?: { reason: string } };
+type Carry = { verify?: { pass: boolean; why: string }; status?: { reason: string }; delayMs?: number };
 export type ShipWorld = HostWorld & { carry(c: Carry): Promise<void>; carried(): Promise<{ verifies: Record<string, unknown>[]; dismissals: Record<string, unknown>[] }>; resolved(): Promise<Record<string, unknown>[]>; facts(f: Partial<WorldFacts>): Promise<void>; asked(): Promise<Record<string, unknown>[]>; setting(key: string, value: unknown): Promise<void>; checks: Checks };
 
 const CARRY_STUB: { manifest: string; main?: string; agent?: string } = {
@@ -123,8 +126,8 @@ const CARRY_STUB: { manifest: string; main?: string; agent?: string } = {
 migrations: true
 worker: { entry: src/main.ts }`,
   main: `export default { tools: { approval_carry: {
-  approval_carry_verify: async (a, ctx) => { await ctx.db.query("insert into verifies (args) values ($1)", [JSON.stringify(a)]); return (await ctx.db.query("select f from answers")).rows[0].f.verify ?? { pass: true, why: "ok" }; },
-  approval_carry_status: async (_a, ctx) => (await ctx.db.query("select f from answers")).rows[0].f.status ?? { none: true },
+  approval_carry_verify: async (a, ctx) => { await ctx.db.query("insert into verifies (args) values ($1)", [JSON.stringify(a)]); const f = (await ctx.db.query("select f from answers")).rows[0].f; if (f.delayMs) await new Promise((resolve) => setTimeout(resolve, f.delayMs)); return f.verify ?? { pass: true, why: "ok" }; },
+  approval_carry_status: async (_a, ctx) => { const f = (await ctx.db.query("select f from answers")).rows[0].f; if (f.delayMs) await new Promise((resolve) => setTimeout(resolve, f.delayMs)); return f.status ?? { none: true }; },
   approval_carry_dismiss: async (a, ctx) => { await ctx.db.query("insert into dismissals (args) values ($1)", [JSON.stringify(a)]); return { requested: [1] }; },
 } } };`,
 };
@@ -204,13 +207,16 @@ export async function resetShipWorld(h: ShipWorld): Promise<void> {
 
 let duePosition = 700_000;
 const isEmit = (e: unknown) => typeof e === "object" && e !== null && "kind" in e && e.kind === "emit";
-/** A subscriber call as the kernel makes it, then the work pass it asks for with its `ship.due` (the live subscription would run it next): the effects of both, the pass's after the call's. */
-export async function handled(h: ShipWorld, name: string, input: unknown, deadlineMs = 20_000): Promise<unknown[]> {
-  const r = await h.host.workers.invoke("ship", name, input, deadlineMs, {});
-  if (!("ok" in r)) throw new Error(`${name}: ${r.why}`);
-  const first = Array.isArray(r.value) ? r.value : [];
-  if (!first.some(isEmit)) return first;
-  const pass = await h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(duePosition++), source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, 20_000, {});
-  if (!("ok" in pass)) throw new Error(`ship.due: ${pass.why}`);
-  return [...first.filter((e) => !isEmit(e)), ...(Array.isArray(pass.value) ? pass.value.filter((e) => !isEmit(e)) : [])];
+/** A subscriber call as the kernel makes it, then every work pass it asks for with `ship.due` (the live subscription would run each next): the effects of all of them, in order. A pass a deadline cuts asks for another, so the journey follows the chain as the live feed would. */
+export async function handled(h: ShipWorld, name: string, input: unknown, deadlineMs = 30_000): Promise<unknown[]> {
+  const out: unknown[] = [];
+  let r = await h.host.workers.invoke("ship", name, input, deadlineMs, {});
+  for (let pass = 0; pass < 6; pass++) {
+    if (!("ok" in r)) throw new Error(`${pass === 0 ? name : "ship.due"}: ${r.why}`);
+    const mine = Array.isArray(r.value) ? r.value : [];
+    out.push(...mine.filter((e) => !isEmit(e)));
+    if (!mine.some(isEmit)) return out;
+    r = await h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(duePosition++), source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, deadlineMs, {});
+  }
+  return out;
 }

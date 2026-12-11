@@ -44,7 +44,7 @@ test("a burst of feed events across many PRs costs milliseconds each, and the wo
   expect([...new Set(read)].sort()).toEqual(numbers);
 });
 
-const due = (h: ShipWorld, position: number) => h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, 30_000, {});
+const due = (h: ShipWorld, position: number, deadlineMs = 30_000) => h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, deadlineMs, {});
 const emits = (v: unknown) => (Array.isArray(v) ? v : []).filter((e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "emit").length;
 /** The repos a pass swept, from its `branch_delete` calls. */
 const swept = (v: unknown) =>
@@ -89,8 +89,8 @@ test("a pass with more quiet work than its call allows returns what it reached, 
   expect(reached.length).toBeGreaterThan(0);
   expect(reached.length).toBeLessThan(numbers.length);
   expect(emits(first.value)).toBe(1);
-  // The duty is released, so the continuation reaches the PRs this pass left.
-  expect((await h.db.owner.pool.query("select 1 from mod_ship.duties where name = 'quiet'")).rows).toHaveLength(0);
+  // The duty is left due (its `wait_until` has passed), so the continuation reaches the PRs this pass left.
+  expect((await h.db.owner.pool.query("select wait_until <= now() as due from mod_ship.duties where name = 'quiet'")).rows).toEqual([{ due: true }]);
   const second = await tick(74_001);
   if (!("ok" in second)) throw new Error(second.why);
   const next = nudged(second.value);
@@ -265,4 +265,102 @@ test("the closing words of a quiet PR's watch are owed by the event path and sen
   expect(JSON.stringify(calls[0])).toContain("Closing: no activity since the reminder");
   expect(JSON.stringify(calls[0])).toContain('"of":["80000"]');
   expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.owed_calls")).rows[0]?.n).toBe(0);
+});
+
+// The work pass's own deadline: a read that will not finish is cut and its PR (or duty) left due for the next pass, never failed
+// and never left to run the whole handler over the kernel's deadline.
+test("a pass whose first facts read is slow answers inside its deadline, keeps the PR's intent and leaves it due with one next pass", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ checks: { state: "pending", failing: 0 }, readDelayMs: 5_000 });
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, handed_by, next_at) values ($1, 810, 'active', 'label', 'h1', 'maya', now())", [REPO]);
+  const event = { position: "81001", kind: "check_run.completed", body: { resource: REPO, data: { prs: [810], head: "h1" } } };
+  await h.db.owner.pool.query("insert into mod_ship.pending (position, repo, number, kind, body) values ('81001', $1, 810, 'event', $2)", [REPO, JSON.stringify(event)]);
+  // A 6 s call gives the pass 1 s of reads: the 5 s stand-in read is cut, and the handler still answers.
+  const first = await due(h, 81_000, 6_000);
+  if (!("ok" in first)) throw new Error(first.why);
+  expect(emits(first.value)).toBe(1);
+  // Nothing of the deferred PR was kept: its transaction rolled back, so the intent is still pending and the PR is still due.
+  expect((await h.db.owner.pool.query("select deferrals, next_at <= now() as due from mod_ship.adoptions where number = 810")).rows).toEqual([{ deferrals: 1, due: true }]);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 810")).rows[0]?.n).toBe(1);
+  // The next pass, with the read fast again, takes the intent and rounds the PR.
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  const next = await due(h, 81_001);
+  if (!("ok" in next)) throw new Error(next.why);
+  expect(emits(next.value)).toBe(0);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 810")).rows[0]?.n).toBe(0);
+  expect((await h.db.owner.pool.query("select deferrals, next_at > now() as later from mod_ship.adoptions where number = 810")).rows).toEqual([{ deferrals: 0, later: true }]);
+});
+
+test("a round whose second read is slow is deferred whole, and the next pass rounds it", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ checks: { state: "green", failing: 0 }, fork: true, canModify: true });
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, head_repo, fork, can_modify, next_at) values ($1, 820, 'active', 'label', 'h1', 'zed/api', true, true, now())", [REPO]);
+  await h.db.owner.pool.query("insert into mod_ship.asks (repo, number, head, kind) values ($1, 820, 'h1', 'fork_review')", [REPO]);
+  await h.db.owner.pool.query(`update "mod_code_review".answers set f = $1`, [JSON.stringify({ runs: [{ head: "h1", status: "running" }], delayMs: 5_000 })]);
+  const first = await due(h, 82_000, 6_000);
+  if (!("ok" in first)) throw new Error(first.why);
+  expect(emits(first.value)).toBe(1);
+  expect((await h.db.owner.pool.query("select a.deferrals, k.landed from mod_ship.adoptions a join mod_ship.asks k on k.number = a.number where a.number = 820")).rows).toEqual([{ deferrals: 1, landed: false }]);
+  // The next pass, with the review read fast again, lands the review and finishes the round.
+  await h.db.owner.pool.query(`update "mod_code_review".answers set f = $1`, [JSON.stringify({ runs: [{ head: "h1", status: "running" }] })]);
+  const next = await due(h, 82_001);
+  if (!("ok" in next)) throw new Error(next.why);
+  expect(emits(next.value)).toBe(0);
+  expect((await h.db.owner.pool.query("select a.deferrals, k.landed from mod_ship.adoptions a join mod_ship.asks k on k.number = a.number where a.number = 820")).rows).toEqual([{ deferrals: 0, landed: true }]);
+});
+
+test("a two-event batch yields between events once the delivery's reserve is gone, even when the first event returned nothing", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  const events = [83_000, 83_001].map((position) => ({ position: String(position), source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }));
+  const first = await h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events }, 4_500, {});
+  // The first event is stored (it owed nothing); the second waits for a call with room, rather than starting with none.
+  expect("ok" in first).toBe(false);
+  expect("retryAt" in first).toBe(true);
+  expect((await h.db.owner.pool.query("select position from mod_ship.deliveries order by position")).rows).toEqual([{ position: "83000" }]);
+  const retry = await h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events }, 30_000, {});
+  if (!("ok" in retry)) throw new Error(retry.why);
+  expect((await h.db.owner.pool.query("select position from mod_ship.deliveries order by position")).rows).toEqual([{ position: "83000" }, { position: "83001" }]);
+});
+
+test("a sweep page the pass cannot finish leaves its cursor at that repository and resumes there", async () => {
+  h = await fresh();
+  const repos = ["acme/one", "acme/two"];
+  await h.setting("ship", { defaults: "cautious", repos: Object.fromEntries(repos.map((r) => [r, "cautious"])) });
+  await h.facts({ checks: { state: "pending", failing: 0 }, sweepDelayMs: 5_000 });
+  const tick = (position: number, deadlineMs: number) =>
+    h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, deadlineMs, {});
+  const first = await tick(84_000, 6_000);
+  if (!("ok" in first)) throw new Error(first.why);
+  expect(emits(first.value)).toBe(1);
+  // The cut page is not passed: the cursor stays at the repository it could not read, its page unadvanced.
+  expect((await h.db.owner.pool.query("select repo, page from mod_ship.sweep_cursor")).rows).toEqual([{ repo: "acme/one", page: null }]);
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  const next = await tick(84_001, 14_000);
+  if (!("ok" in next)) throw new Error(next.why);
+  expect(new Set(swept(next.value))).toEqual(new Set(repos));
+  expect((await h.db.owner.pool.query("select 1 from mod_ship.sweep_cursor")).rows).toHaveLength(0);
+});
+
+test("repeated deferral of a PR waits out next_at instead of asking for an immediate pass forever", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ checks: { state: "pending", failing: 0 }, readDelayMs: 5_000 });
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, handed_by, next_at) values ($1, 840, 'active', 'label', 'h1', 'maya', now())", [REPO]);
+  const one = await due(h, 85_000, 6_000);
+  if (!("ok" in one)) throw new Error(one.why);
+  // The first cut leaves the PR due now, so one more pass tries it.
+  expect((await h.db.owner.pool.query("select deferrals, next_at <= now() as due from mod_ship.adoptions where number = 840")).rows).toEqual([{ deferrals: 1, due: true }]);
+  const two = await due(h, 85_001, 6_000);
+  if (!("ok" in two)) throw new Error(two.why);
+  // The second cut backs the PR off: the next pass a pass asks for finds nothing and asks for nothing more.
+  expect((await h.db.owner.pool.query("select deferrals, next_at > now() as later from mod_ship.adoptions where number = 840")).rows).toEqual([{ deferrals: 2, later: true }]);
+  const asked = (await h.asked()).length;
+  const three = await due(h, 85_002);
+  if (!("ok" in three)) throw new Error(three.why);
+  expect(emits(three.value)).toBe(0);
+  expect((await h.asked()).length).toBe(asked);
 });

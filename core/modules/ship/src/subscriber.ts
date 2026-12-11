@@ -17,6 +17,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { deliverBatch, deliverOnce, RetryAt, retryAtOf, z } from "@aidenhq/core-sdk";
+import { batchYield, isPassCut, PassCut, roomIn } from "./deadline.ts";
 import { repairConflict } from "./repair.ts";
 import { APPROVE, ASSIGN, baseMergedOnly, carryVerify, carryWhy, DISMISS, intentBroken, intentOf, IntentSchema, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, REQUEST_REVIEW, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
@@ -238,14 +239,14 @@ function reads(e: Ev, s: Settings | null): boolean {
 
 /** What a PR's intents read of GitHub, once for all of them: its state as the code host reports it, and who of its actors is a member. */
 type Reads = { facts: () => Promise<Facts>; member: (login: string) => Promise<boolean> };
-function readsOf(ctx: HostApi, repo: string, n: number): Reads {
+function readsOf(ctx: HostApi, repo: string, n: number, cutoff?: number): Reads {
   let facts: Promise<Facts> | undefined;
   const members = new Map<string, Promise<boolean>>();
   return {
-    facts: () => (facts ??= readFacts(ctx, repo, n)),
+    facts: () => (facts ??= readFacts(ctx, repo, n, undefined, cutoff)),
     member: (login) => {
       const k = login.toLowerCase();
-      const known = members.get(k) ?? isMember(ctx, repo, login);
+      const known = members.get(k) ?? isMember(ctx, repo, login, cutoff);
       members.set(k, known);
       return known;
     },
@@ -348,16 +349,11 @@ async function isStopped(q: Query, repo: string, n: number): Promise<boolean> {
   return (await q("select 1 from adoptions where repo = $1 and number = $2 and state = 'stopped'", [repo, n])).rowCount > 0;
 }
 
-/** The part of a subscriber call a round may not start in: one round's reads fit in it, and so does the commit after the last. */
-const ROUND_RESERVE_MS = 15_000;
-/** Whether this call has room to start another round. */
-export const roomFor = (ctx: HostApi) => ctx.call.deadline() - Date.now() > ROUND_RESERVE_MS;
-
 const member = (r: Row) => r.via === "label" || r.via === "comment";
 
 /** The open filed fixes of a PR as the round reads them: ended in code when their job is over (their push landed, they idled, or
  *  their run never started), else what the PR waits on. Returns the close effects and the open fix's kind. */
-async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: number, head: string, headAgeMs: number, dirty: boolean): Promise<{ out: Effect[]; busy: Book["busy"] }> {
+async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: number, head: string, headAgeMs: number, dirty: boolean, cutoff?: number): Promise<{ out: Effect[]; busy: Book["busy"] }> {
   const out: Effect[] = [];
   const close = (markers: string[], body: string, unarmedItem?: string) => {
     for (let i = 0; i < markers.length; i += 20) out.push({ position: e.position, kind: "close_marked", markers: markers.slice(i, i + 20), body, ...(unarmedItem === undefined ? {} : { unarmed_item: unarmedItem }) });
@@ -374,7 +370,7 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
     // A conflict fix keeps the PR's own change: its merge is checked against what the PR added and deleted when it was asked. One
     // that undid any of it is no repair: the fix is asked again at this head with what it undid.
     const was = IntentSchema.nullable().catch(null).parse(r.intent);
-    const undone = was !== null && r.pushed === head ? await intentBroken(ctx, repo, n, was) : [];
+    const undone = was !== null && r.pushed === head ? await intentBroken(ctx, repo, n, was, cutoff) : [];
     if (undone.length) {
       const words = undone.slice(0, 20).join(", ");
       await q("update adoptions set intent_broken = $3, intent_head = $4, intent = $5 where repo = $1 and number = $2", [repo, n, words, head, JSON.stringify(was)]);
@@ -391,7 +387,11 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
     for (const r of others) {
       if (!dirty && new RegExp(ONLY_CONFLICTS).test(String(r.marker))) continue;
       // A read that fails keeps the move unclassified: past the grace the fix ends, as for any other push.
-      const only = await baseMergedOnly(ctx, repo, n, String(r.from), head).catch((err: unknown) => (console.warn(`ship: could not tell how ${repo}#${n} moved to ${head.slice(0, 12)}: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`), false));
+      const only = await baseMergedOnly(ctx, repo, n, String(r.from), head, cutoff).catch((err: unknown) => {
+        if (isPassCut(err)) throw err;
+        console.warn(`ship: could not tell how ${repo}#${n} moved to ${head.slice(0, 12)}: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`);
+        return false;
+      });
       if (only) await q("update fixes set moved_to = $2 where marker = $1", [r.marker, head]);
     }
   }
@@ -437,13 +437,26 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
 }
 
 /** One round of an adopted PR: read its facts, decide, and return what Ship owes for it. */
-export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg: Cfg, row: Row): Promise<Effect[]> {
+export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg: Cfg, row: Row, cutoff?: number): Promise<Effect[]> {
   const repo = e.repo.toLowerCase();
+  // Every read in the round starts inside the pass; a cut is the PR's deferral, never a failed round.
+  const need = () => {
+    if (cutoff !== undefined && !roomIn(cutoff)) throw new PassCut("the round ran out of time");
+  };
+  need();
   // Members' comments count from the hand-off; the PR author's own and the repo's automation accounts never do.
-  const read: Facts = await readFacts(ctx, e.repo, n, { since: new Date(row.handed_at).toISOString(), ...(row.author ? { author: row.author } : {}), ignore: s.ignore_authors });
+  const read: Facts = await readFacts(ctx, e.repo, n, { since: new Date(row.handed_at).toISOString(), ...(row.author ? { author: row.author } : {}), ignore: s.ignore_authors }, cutoff);
   // A failed approval check: whether the module still enforces it (turned off, observing, not installed: it says pass, an old result,
   // not work), and what it says, read together.
-  const [verified, carry] = read.holds === "fail" ? await Promise.all([carryVerify(ctx, e.repo, n, read.head, { absentOk: true }).catch(() => ({ pass: false })), carryWhy(ctx, e.repo, n, read.head).catch(() => null)]) : [{ pass: false }, null];
+  need();
+  const keep = (err: unknown) => {
+    if (isPassCut(err)) throw err;
+    return undefined;
+  };
+  const [verified, carry] = read.holds === "fail" ? await Promise.all([
+    carryVerify(ctx, e.repo, n, read.head, { absentOk: true }, cutoff).catch((err: unknown) => keep(err) ?? { pass: false }),
+    carryWhy(ctx, e.repo, n, read.head, cutoff).catch((err: unknown) => keep(err) ?? null),
+  ]) : [{ pass: false }, null];
   const retired = read.holds === "fail" && verified.pass;
   const f: Facts = retired ? { ...read, holds: "absent", threads: [] } : read;
   let r = row;
@@ -481,7 +494,8 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     r = { ...r, needs_handoff: "its fork no longer lets maintainers push" };
   }
   const at = { head: f.head, generation: r.generation };
-  const settled = f.state === "open" ? await settleFixes(q, ctx, e, repo, n, f.head, r.head_age, f.dirty) : { out: [], busy: null };
+  need();
+  const settled = f.state === "open" ? await settleFixes(q, ctx, e, repo, n, f.head, r.head_age, f.dirty, cutoff) : { out: [], busy: null };
   out.push(...settled.out);
   // A fix that just ended may have found its merge undid the PR's change (stored at this head).
   if (settled.out.length) r = (await adoption(q, repo, n)) ?? r;
@@ -491,7 +505,8 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   let leftover: string | undefined;
   // A stacked PR moves onto the default branch first: its conflicts are repaired against the base it ends on.
   if (!busy && live && !r.fork && !f.retarget && s.fix.includes("conflicts")) {
-    const rep = await repairConflict(q, ctx, { repo: e.repo, number: n, head: f.head, generation: r.generation, dirty: f.dirty }, s);
+    need();
+    const rep = await repairConflict(q, ctx, { repo: e.repo, number: n, head: f.head, generation: r.generation, dirty: f.dirty }, s, cutoff);
     if (rep.kind === "apply") return [...out, { position: e.position, kind: "call", ...rep.call, ref: repairRef(e.repo, n, f.head) }, ...(await finish(q, e, n, r, f, { kind: "wait", code: "repair", why: "ship's repair is writing its merge commit" }))];
     if (rep.kind === "hold") return [...out, ...(await finish(q, e, n, r, f, { kind: "wait", code: "repair_held", why: rep.why }))];
     if (rep.kind === "engineer") leftover = rep.why;
@@ -523,11 +538,13 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   // A fork's review lands once code review began a run at this head (a delivered call whose runs none could start is no review).
   // Read here, in the round, not in the outcome's handler: handlers make no GitHub or module reads.
   const fork = asks.find((a) => a.kind === "fork_review" && a.landed !== true);
-  if (fork && (await forkReviewBegan(ctx, repo, n, f.head))) {
+  need();
+  if (fork && (await forkReviewBegan(ctx, repo, n, f.head, cutoff))) {
     await q("update asks set landed = true where repo = $1 and number = $2 and head = $3 and kind = 'fork_review'", [repo, n, f.head]);
     fork.landed = true;
   }
   const ci = (await q(`select count(*)::int as n from fixes where repo = $1 and number = $2 and generation = $3 and marker ~ '${CI}'`, [repo, n, r.generation])).rows[0];
+  need();
   const book: Book & { stopped: boolean } = {
     stopped: r.state === "stopped",
     head: f.head,
@@ -548,7 +565,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     fork: r.fork,
     needsHandoff: r.needs_handoff,
     headAgeMs: r.head_age,
-    regen: r.regen && s.generated?.ci && f.state === "open" ? { workflow: s.generated.ci, run: await workflowRun(ctx, e.repo, f.head, s.generated.ci), ageMs: r.head_age } : null,
+    regen: r.regen && s.generated?.ci && f.state === "open" ? { workflow: s.generated.ci, run: await workflowRun(ctx, e.repo, f.head, s.generated.ci, cutoff), ageMs: r.head_age } : null,
   };
   const d = decide(s, book, facts, cfg.paused);
   // A refusal lasts only while Ship's merge policy still lets it ask again: the owner leaving the merge to a person ends it,
@@ -577,7 +594,11 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (d.kind === "merge") {
     // The approval check's stored verdict, held to the PR as it stands now, right before the merge or the enqueue is asked: an old
     // green check that no longer matches (a retarget, a dismissal, a changed setting) sends nothing. A repo the module is off for passes.
-    const check = await carryVerify(ctx, e.repo, n, f.head, { absentOk: f.holds === "absent" }).catch((err: unknown) => ({ pass: false, why: `the approval check could not be read: ${err instanceof Error ? err.message : String(err)}` }));
+    need();
+    const check = await carryVerify(ctx, e.repo, n, f.head, { absentOk: f.holds === "absent" }, cutoff).catch((err: unknown) => {
+      if (isPassCut(err)) throw err;
+      return { pass: false, why: `the approval check could not be read: ${err instanceof Error ? err.message : String(err)}` };
+    });
     if (!check.pass) return [...out, ...(await finish(q, e, n, r, f, { kind: "wait", code: "carry_unread", why: check.why }, book))];
     // The code host's merge, bound to this head: its own merge rule (the gate this verdict came from) is checked again at
     // intent and right before sending, so Ship makes it as a module write with no agent and no review (`tools.gated`).
@@ -599,7 +620,8 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     const task = fixTask(e, n, at, d.fixes, d.retry, s, f, d.fixes.includes("conflicts") ? leftover : undefined, r.intent_broken);
     // A conflict fix carries the PR's own change as it stands now (what its merge must keep); a fix of a merge that undid it carries
     // the change from before that merge.
-    const intent = d.fixes.includes("conflicts") ? await intentOf(ctx, e.repo, n) : d.fixes.includes("intent") ? r.intent : null;
+    need();
+    const intent = d.fixes.includes("conflicts") ? await intentOf(ctx, e.repo, n, cutoff) : d.fixes.includes("intent") ? r.intent : null;
     // An imported row at the same marker is superseded: the fix is filed afresh, so its task is created and linked again.
     const first = await q("insert into fixes (marker, repo, number, head, generation, threads, filed, intent) values ($1, $2, $3, $4, $5, $6, true, $7) on conflict (marker) do update set filed = true, task = null, ended = false, ended_at = null, at = now(), threads = excluded.threads, intent = excluded.intent where fixes.filed = false returning marker", [task.markers[0], repo, n, f.head, r.generation, JSON.stringify(d.fixes.includes("review") ? f.threads.map((t) => t.comment) : []), intent === null || intent === undefined ? null : JSON.stringify(intent)]);
     if (first.rowCount) {
@@ -1048,14 +1070,19 @@ async function onState(q: Query, raw: unknown): Promise<void> {
  * One due PR's work in the pass, in its own transaction (`workPass`): its intents in log order with one read of GitHub shared by them,
  * then its round. A row of a repo Ship no longer works is only read for its state, and closed if GitHub says so.
  */
-export async function workPr(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg): Promise<Effect[]> {
+export async function workPr(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg, cutoff?: number): Promise<Effect[]> {
   const out: Effect[] = [];
-  const rd = readsOf(ctx, pr.repo, pr.number);
+  const need = () => {
+    if (cutoff !== undefined && !roomIn(cutoff)) throw new PassCut("the PR's work ran out of time");
+  };
+  need();
+  const rd = readsOf(ctx, pr.repo, pr.number, cutoff);
   // One pass at a time on a PR: a second one waits here, then finds the intents taken and the round not yet due again.
   const held = await q("select next_at <= now() as due from adoptions where repo = $1 and number = $2 for update", [pr.repo, pr.number]);
   const { rows } = await q("select position, body, to_json(at) #>> '{}' as at from pending where repo = $1 and number = $2 order by position::bigint for update", [pr.repo, pr.number]);
   if (!rows.length && held.rows[0]?.due !== true) return [];
   for (const r of rows) {
+    need();
     const e = parseEvent(r.body);
     if (e) out.push(...(await onPr(q, rd, e, pr.number, cfg, String(r.at))));
     await q("delete from pending where position = $1 and repo = $2 and number = $3", [r.position, pr.repo, pr.number]);
@@ -1073,7 +1100,8 @@ export async function workPr(q: Query, ctx: HostApi, position: string, pr: { rep
     } else await q("update adoptions set next_at = null where repo = $1 and number = $2", [pr.repo, pr.number]);
     return out.map((x) => ({ ...x, position }));
   }
-  out.push(...(await round(q, ctx, e, pr.number, s, cfg, row)));
+  need();
+  out.push(...(await round(q, ctx, e, pr.number, s, cfg, row, cutoff)));
   return out.map((x) => ({ ...x, position }));
 }
 
@@ -1135,9 +1163,15 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, onPa
   Object.assign(pass, { more: false, failed: false });
   const out: Effect[] = [];
   let outcome = false;
+  let dueAsked = false;
+  let handled = 0;
+  const batchStarted = performance.now();
   for (const e of events) {
-    // Out of time with work done: what is done is stored, so the retried batch returns it and goes on from here.
-    if (!roomFor(ctx) && out.length) throw new RetryAt(`ship: the batch's time is used up at ${e.position}: the rest runs in the next call`, Date.now());
+    // Between events: the batch's own budget and the delivery's reserve decide, whether or not the last event returned anything. Each
+    // event's delivery row is already stored, so the retry skips it and starts here.
+    if (handled > 0 && batchYield(performance.now() - batchStarted, ctx.call.deadline(), Date.now())) {
+      throw new RetryAt(`ship: the batch's budget is used up at ${e.position}: the rest runs in the next call`, Date.now());
+    }
     if (e.kind === "call.outcome") {
       outcome = true;
       out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, e.position, stored, () => onOutcome(q, e.raw)))));
@@ -1146,7 +1180,10 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, onPa
       Object.assign(pass, { more: false, failed: false });
       const mine = prior ? stored(prior.effects) : await onPass(ctx, e.raw, cfg);
       // A full page asks for the next pass directly.
-      if (!prior && pass.more && !pass.failed) mine.push({ position: e.position, kind: "emit", event: DUE, body: {} });
+      if (!prior && pass.more && !pass.failed && !dueAsked) {
+        mine.push({ position: e.position, kind: "emit", event: DUE, body: {} });
+        dueAsked = true;
+      }
       // The calls the event path owes go out with the pass and are stored with its effects: their rows go in the transaction that keeps them.
       const owed = prior || cfg.paused ? [] : (await ctx.db.query("select position, seq, effect from owed_calls order by position::bigint, seq limit 100")).rows;
       mine.push(...owed.flatMap((r) => Stored.parse([r.effect]).map((c) => ({ ...c, position: e.position, of: [String(r.position)] }))));
@@ -1158,6 +1195,7 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, onPa
       }
       out.push(...mine);
     }
+    handled++;
   }
   // An outcome that made a PR due asks for a pass too.
   return outcome ? [...out, ...(await wake(ctx.db.query, last, cfg))] : out;

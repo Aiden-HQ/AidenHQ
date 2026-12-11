@@ -8,6 +8,7 @@
 //   member   `github.repo_permission({ repo, login })`: whether a login holds write access, for a hand-off.
 //   regen    `github.workflow_run({ repo, head, workflow })`: the newest run of the workflow that makes generated paths again.
 import { readTool, z, type HostApi } from "@aidenhq/core-sdk";
+import { isPassCut, PassCut, readWithin, roomIn, within } from "./deadline.ts";
 
 export const AGENT = "ship";
 const STATE = { connection: "github", tool: "pr_state" } as const;
@@ -31,15 +32,15 @@ export const IntentSchema = z.object({ base: z.string(), files: z.record(z.strin
 type Intent = z.infer<typeof IntentSchema>;
 const Changes = z.object({ base: z.string(), cut: z.boolean(), files: z.array(z.object({ path: z.string(), status: z.string() })), base_changed: z.array(z.string()).optional() });
 
-export async function intentOf(ctx: HostApi, repo: string, number: number): Promise<Intent> {
-  const c = Changes.parse(await readTool(ctx, PR_CHANGES.connection, PR_CHANGES.tool, { repo, number }));
+export async function intentOf(ctx: HostApi, repo: string, number: number, cutoff?: number): Promise<Intent> {
+  const c = Changes.parse(await read(ctx, cutoff, PR_CHANGES.connection, PR_CHANGES.tool, { repo, number }));
   return { base: c.base, files: Object.fromEntries(c.files.flatMap((f) => (f.status === "added" || f.status === "removed" ? [[f.path, f.status]] : []))) };
 }
 
 /** What a merge of the base undid of the PR's own change: a file it deletes brought back, or a file it adds dropped. A path the
  *  base itself changed since is the base's (it may have deleted or added the same file), so it never counts. */
-export async function intentBroken(ctx: HostApi, repo: string, number: number, was: Intent): Promise<string[]> {
-  const c = Changes.parse(await readTool(ctx, PR_CHANGES.connection, PR_CHANGES.tool, { repo, number, since_base: was.base }));
+export async function intentBroken(ctx: HostApi, repo: string, number: number, was: Intent, cutoff?: number): Promise<string[]> {
+  const c = Changes.parse(await read(ctx, cutoff, PR_CHANGES.connection, PR_CHANGES.tool, { repo, number, since_base: was.base }));
   if (c.cut) return [];
   const now = new Map(c.files.map((f) => [f.path, f.status]));
   const theirs = new Set(c.base_changed ?? []);
@@ -49,8 +50,8 @@ export async function intentBroken(ctx: HostApi, repo: string, number: number, w
   });
 }
 /** Whether the PR's head moved from `from` to `to` only by merging its base in (github's `pr_head_moved`): a fix at work goes on. */
-export async function baseMergedOnly(ctx: HostApi, repo: string, number: number, from: string, to: string): Promise<boolean> {
-  return z.object({ merges_only: z.boolean() }).parse(await readTool(ctx, "github", "pr_head_moved", { repo, number, from, to })).merges_only;
+export async function baseMergedOnly(ctx: HostApi, repo: string, number: number, from: string, to: string, cutoff?: number): Promise<boolean> {
+  return z.object({ merges_only: z.boolean() }).parse(await read(ctx, cutoff, "github", "pr_head_moved", { repo, number, from, to })).merges_only;
 }
 /** Resolves a review thread by its root comment: reversible, carries no text. */
 export const RESOLVE_THREAD = githubTool("pr_resolve_thread");
@@ -69,6 +70,10 @@ const SWEEP = githubTool("branch_sweep");
 export const DELETE_BRANCH = githubTool("branch_delete");
 const PERMISSION = githubTool("repo_permission");
 const WORKFLOW_RUN = githubTool("workflow_run");
+
+/** A code-host read inside a pass, or an ordinary one when the caller has no deadline (the event path reads none). */
+const read = (ctx: HostApi, cutoff: number | undefined, connection: string, tool: string, args: unknown): Promise<unknown> =>
+  cutoff === undefined ? readTool(ctx, connection, tool, args) : readWithin(ctx, cutoff, connection, tool, args);
 
 const TIERS = ["skip", "trivial", "standard", "sensitive"] as const;
 const State = z.object({
@@ -218,8 +223,8 @@ const Answer = z.discriminatedUnion("kind", [z.object({ kind: z.literal("ok"), r
 
 
 /** Whether a review of the fork's PR at `head` began: code review's run for it is waiting, running or done (a call that queued runs none could start is not a review). */
-export async function forkReviewBegan(ctx: HostApi, repo: string, number: number, head: string): Promise<boolean> {
-  const r = z.object({ runs: z.array(z.object({ head: z.string(), status: z.string() }).loose()) }).parse(await readTool(ctx, REVIEW_RUNS.connection, REVIEW_RUNS.tool, { repo, number }));
+export async function forkReviewBegan(ctx: HostApi, repo: string, number: number, head: string, cutoff?: number): Promise<boolean> {
+  const r = z.object({ runs: z.array(z.object({ head: z.string(), status: z.string() }).loose()) }).parse(await read(ctx, cutoff, REVIEW_RUNS.connection, REVIEW_RUNS.tool, { repo, number }));
   return r.runs.some((x) => x.head === head && ["queued", "running", "done"].includes(x.status));
 }
 
@@ -229,14 +234,14 @@ export type Comments = { since: string; author?: string; ignore: string[] };
 /** Room a facts walk keeps for the caller's own commit and reply: past it the page walk is cut, and the rounds act only on a whole list. */
 const READ_RESERVE_MS = 5_000;
 
-export async function readFacts(ctx: HostApi, repo: string, number: number, comments?: Comments): Promise<Facts> {
+export async function readFacts(ctx: HostApi, repo: string, number: number, comments?: Comments, cutoff?: number): Promise<Facts> {
   const args = { repo, number, ...(comments ? { comments: { since: comments.since, ...(comments.author ? { author: comments.author } : {}), ...(comments.ignore.length ? { ignore: comments.ignore } : {}) } } : {}) };
   // `pr_state` pages its checks to keep an agent's reply small; the facts judge every check, so each page is read too.
   // The pages must all be the same head: a push between them starts the walk again, and one that keeps moving leaves the
   // checks incomplete, which the rounds never act on.
   let last: z.infer<typeof State> | undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const first = State.parse(await readTool(ctx, STATE.connection, STATE.tool, args));
+    const first = State.parse(await read(ctx, cutoff, STATE.connection, STATE.tool, args));
     last = first;
     let checks = first.checks;
     let after = first.next_checks_from;
@@ -245,15 +250,28 @@ export async function readFacts(ctx: HostApi, repo: string, number: number, comm
     // incomplete: the rounds act only on a list that is whole.
     let cut = first.checks_cut;
     const seen = new Set<string>();
+    // Without a pass deadline (a facts read outside one), the call's own reserve still ends the walk; with one, the pass cut does.
+    const callCut = ctx.call.deadline() - READ_RESERVE_MS;
     while (after !== undefined && !seen.has(after)) {
       // A PR with many check pages is read within the call's deadline: past this reserve the walk stops and the list is cut,
       // so a single PR's pagination can never run the pass over its deadline.
-      if (ctx.call.deadline() - Date.now() < READ_RESERVE_MS) {
+      if (cutoff === undefined ? Date.now() >= callCut : performance.now() >= cutoff) {
         cut = true;
         break;
       }
       seen.add(after);
-      const more = State.parse(await readTool(ctx, STATE.connection, STATE.tool, { repo, number, checks_from: after }));
+      let answer: unknown;
+      try {
+        answer = await read(ctx, cutoff, STATE.connection, STATE.tool, { repo, number, checks_from: after });
+      } catch (err) {
+        // A check page the pass could not finish leaves the list incomplete, never the PR deferred: the rounds act on a cut list.
+        if (cutoff !== undefined && isPassCut(err)) {
+          cut = true;
+          break;
+        }
+        throw err;
+      }
+      const more = State.parse(answer);
       if (more.head !== first.head) {
         moved = true;
         break;
@@ -269,28 +287,28 @@ export async function readFacts(ctx: HostApi, repo: string, number: number, comm
 }
 
 /** A branch-sweep page: the branches the code host says may go, each at the tip to delete it from. */
-export async function sweepPage(ctx: HostApi, repo: string, after?: string): Promise<{ branches: { branch: string; tip: string }[]; next?: string }> {
-  const r = z.object({ branches: z.array(z.object({ branch: z.string(), tip: z.string() }).loose()), next: z.string().optional() }).parse(await readTool(ctx, SWEEP.connection, SWEEP.tool, { repo, ...(after ? { after } : {}) }));
+export async function sweepPage(ctx: HostApi, repo: string, after?: string, cutoff?: number): Promise<{ branches: { branch: string; tip: string }[]; next?: string }> {
+  const r = z.object({ branches: z.array(z.object({ branch: z.string(), tip: z.string() }).loose()), next: z.string().optional() }).parse(await read(ctx, cutoff, SWEEP.connection, SWEEP.tool, { repo, ...(after ? { after } : {}) }));
   return { branches: r.branches.map((b) => ({ branch: b.branch, tip: b.tip })), ...(r.next ? { next: r.next } : {}) };
 }
 
 /** Whether `login` may hand a PR to Ship: write access or more in the repository, never a bot. */
-export async function isMember(ctx: HostApi, repo: string, login: string): Promise<boolean> {
+export async function isMember(ctx: HostApi, repo: string, login: string, cutoff?: number): Promise<boolean> {
   if (!login || login.endsWith("[bot]")) return false;
-  return z.object({ member: z.boolean() }).loose().parse(await readTool(ctx, PERMISSION.connection, PERMISSION.tool, { repo, login })).member;
+  return z.object({ member: z.boolean() }).loose().parse(await read(ctx, cutoff, PERMISSION.connection, PERMISSION.tool, { repo, login })).member;
 }
 
 /** The newest run of one workflow at a head: done (succeeded), failed (ended any other way), running, or none yet. */
-export async function workflowRun(ctx: HostApi, repo: string, head: string, workflow: string): Promise<"done" | "failed" | "running" | "none"> {
-  const r = z.object({ run: z.object({ status: z.string(), conclusion: z.string().nullable().optional() }).loose().nullable() }).loose().parse(await readTool(ctx, WORKFLOW_RUN.connection, WORKFLOW_RUN.tool, { repo, head, workflow }));
+export async function workflowRun(ctx: HostApi, repo: string, head: string, workflow: string, cutoff?: number): Promise<"done" | "failed" | "running" | "none"> {
+  const r = z.object({ run: z.object({ status: z.string(), conclusion: z.string().nullable().optional() }).loose().nullable() }).loose().parse(await read(ctx, cutoff, WORKFLOW_RUN.connection, WORKFLOW_RUN.tool, { repo, head, workflow }));
   if (!r.run) return "none";
   if (r.run.status !== "completed") return "running";
   return r.run.conclusion === "success" ? "done" : "failed";
 }
 
 /** The approval check's verdict reason for a failing head, as Ship reads it. `null`: nothing to act on (judging, or no verdict). */
-export async function carryWhy(ctx: HostApi, repo: string, number: number, head: string): Promise<"outage" | "approval" | "changes" | "substantive" | null> {
-  const r = z.object({ reason: z.string().optional(), head: z.string().optional() }).loose().parse(await readTool(ctx, CARRY_STATUS.connection, CARRY_STATUS.tool, { repo, number }));
+export async function carryWhy(ctx: HostApi, repo: string, number: number, head: string, cutoff?: number): Promise<"outage" | "approval" | "changes" | "substantive" | null> {
+  const r = z.object({ reason: z.string().optional(), head: z.string().optional() }).loose().parse(await read(ctx, cutoff, CARRY_STATUS.connection, CARRY_STATUS.tool, { repo, number }));
   // The newest verdict is for another head: it says nothing of this one yet.
   if (r.head !== undefined && r.head !== head) return null;
   if (r.reason === "substantive") return "substantive";
@@ -304,8 +322,11 @@ export async function carryWhy(ctx: HostApi, repo: string, number: number, head:
  * for a repo it is off or observing for; one that is not installed passes only where no check is on the head (`absentOk`); any other
  * answer that can't be had, a refusal included, does not.
  */
-export async function carryVerify(ctx: HostApi, repo: string, number: number, head: string, o: { absentOk: boolean }): Promise<{ pass: boolean; why: string }> {
-  const a = Answer.parse(await ctx.tools.call(VERIFY.connection, VERIFY.tool, { repo, number, head }));
+export async function carryVerify(ctx: HostApi, repo: string, number: number, head: string, o: { absentOk: boolean }, cutoff?: number): Promise<{ pass: boolean; why: string }> {
+  if (cutoff !== undefined && !roomIn(cutoff)) throw new PassCut("the approval check did not start inside the pass");
+  const raw = cutoff === undefined ? await ctx.tools.call(VERIFY.connection, VERIFY.tool, { repo, number, head }) : await within(cutoff, ctx.tools.call(VERIFY.connection, VERIFY.tool, { repo, number, head }));
+  if (raw === undefined) throw new PassCut("the approval check did not finish inside the pass");
+  const a = Answer.parse(raw);
   // No approval check on this head and no module serving the tool (or none granted to Ship): Ship works without it. Where the check
   // is on the head, a refusal is not a pass.
   if (o.absentOk && a.kind === "refused" && (a.code === "unavailable" || a.code === "not_granted")) return { pass: true, why: "approval carry-forward is not installed" };
