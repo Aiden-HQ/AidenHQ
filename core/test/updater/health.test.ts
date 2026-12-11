@@ -122,6 +122,10 @@ test("the dead-man ping goes every 5 minutes while the kernel is ready, and as s
     await health.deadman();
   }
   expect(pinged).toEqual([1, 6, 11]);
+  // A tick a moment early still pings: the external monitor is never left waiting another minute.
+  t = 16 * 60_000 - 50;
+  await health.deadman();
+  expect(pinged.length).toBe(4);
 });
 
 test("a service stopped for 5 minutes is one incident per outage, resolved only when the listing shows it running, also across an updater restart", async () => {

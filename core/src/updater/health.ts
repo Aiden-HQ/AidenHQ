@@ -22,7 +22,8 @@ const DISK_MS = 15 * 60_000;
 const USAGE_MS = 2 * 60_000;
 const LIVE_DOWN_MS = 5 * 60_000;
 const SERVICE_DOWN_MS = 5 * 60_000;
-const DEADMAN_MS = 5 * 60_000;
+/** The dead-man's 5 minutes, less half the minute it is asked on: a tick that comes a little early still pings. */
+const DEADMAN_MS = 4.5 * 60_000;
 
 export type HealthDeps = {
   store: StateStore;
