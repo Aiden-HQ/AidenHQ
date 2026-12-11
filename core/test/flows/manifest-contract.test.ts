@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseManifest, toolsOf } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import { z } from "zod";
 import { declsOf } from "../../src/board/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -12,7 +11,7 @@ import { hostWorld, type HostWorld } from "../modhost-world.ts";
 // setup text and scope groups say something, every worker tool is declared, and a secret-map connection reports its map.
 const MODULES = join(import.meta.dir, "../../modules");
 const manifestOf = (module: string) => {
-  const r = parseManifest(parse(readFileSync(join(MODULES, module, "manifest.yaml"), "utf8")), "official");
+  const r = parseManifest(Bun.YAML.parse(readFileSync(join(MODULES, module, "manifest.yaml"), "utf8")), "official");
   if (!r.ok) throw new Error(`${module}: ${r.errors.join("; ")}`);
   return r.manifest;
 };
