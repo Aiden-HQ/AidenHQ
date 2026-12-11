@@ -47,6 +47,12 @@ export const vmHostIp = (image: string) => docker("run", "--rm", "--entrypoint",
 /** Starts the launcher with `env` and resolves once its control port answers health. */
 export async function startLauncher(env: Record<string, string | undefined>, controlPort: number, stderr: "inherit" | "pipe" = "inherit") {
   const proc = Bun.spawn(["bun", "launcher/main.ts"], { cwd: core, env, stdout: "ignore", stderr });
-  await until("the launcher's health", async () => (await fetch(`http://127.0.0.1:${controlPort}/health`).catch(() => undefined))?.ok, 30_000);
+  try {
+    await until("the launcher's health", async () => (await fetch(`http://127.0.0.1:${controlPort}/health`).catch(() => undefined))?.ok, 30_000);
+  } catch (e) {
+    proc.kill(9);
+    await proc.exited;
+    throw e;
+  }
   return proc;
 }
