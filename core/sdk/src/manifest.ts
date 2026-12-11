@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ToolName } from "./protocol.ts";
 import { numberProblem } from "./setting-checks.ts";
 
-export { hasBounds, numberProblem } from "./setting-checks.ts";
+export { numberProblem } from "./setting-checks.ts";
 
 // The module manifest (`core/modules/<m>/manifest.yaml`). One schema validates official, local and third-party modules;
 // `parseManifest` adds the tier powers after the schema parse. This package imports nothing from core/src.

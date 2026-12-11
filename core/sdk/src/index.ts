@@ -1,7 +1,6 @@
 export * from "./json.ts";
 export * from "./shape.ts";
 export * from "./manifest.ts";
-export { teammateNameProblem, urlProblem } from "./setting-checks.ts";
 export * from "./module.ts";
 export * from "./protocol.ts";
 export { clipText, endsSigned, fieldAt, withField } from "./signature.ts";
