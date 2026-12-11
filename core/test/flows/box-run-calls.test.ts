@@ -696,4 +696,12 @@ test("a call whose record the database refuses keeps its answer and marks the re
   await ac.call(caller(), "gh__pr_read", { q: "x" }, "r1");
   expect(await state()).toMatchObject({ calls: 2, unrecorded: true });
   expect(await l.q("select count(*)::int as n from core.tool_calls where sandbox = $1", [SBX])).toEqual([{ n: 1 }]);
+
+  // An answer given before dispatch is journaled too: its retry reads it back, one call in the record.
+  await l.q("update core.sandboxes set run_state = run_state - 'unrecorded' where id = $1", [SBX]);
+  const schema = await ac.call(caller(), "gh__pr_read", { q: 5 }, "s1");
+  expect((await ac.call(caller(), "gh__pr_read", { q: 5 }, "s1")).text).toBe(schema.text);
+  expect(await state()).toMatchObject({ calls: 3 });
+  expect((await state()).unrecorded).toBeUndefined();
+  expect(await l.q("select count(*)::int as n from core.tool_calls where sandbox = $1", [SBX])).toEqual([{ n: 2 }]);
 }, 30_000);

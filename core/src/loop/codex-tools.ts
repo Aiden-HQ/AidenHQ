@@ -263,7 +263,8 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // A retried request already applied (one whose answer was not kept, such as an image) is counted once, and its new answer
       // is not the one recorded.
       if (out.counted === "applied" || (!out.counted && journaled?.applied)) await unrecorded(caller);
-      else if (!out.counted) await tally(caller, call, out, rec);
+      // An answer given before dispatch (an unknown tool, a schema error, a failure) is journaled too, so a retry is one call.
+      else if (!out.counted) await tally(caller, call, out, { ...rec, ...(id !== undefined ? { step } : {}) });
       return { text: out.text, isError: out.isError, ...(out.images ? { images: out.images } : {}), ...as };
     },
   };
@@ -271,15 +272,17 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
   // Counts the call on the run: how many it made, the failing ones in a row, and the same call answered the same way in a row.
   // `out` undefined: the call was refused as a repeat, and the run is marked looped (its finish fails it).
   // `rec`: what the call is recorded as (`core.tool_calls`), its row written in the same transaction and numbered by the count.
-  // `rec.step`: a call answered without dispatch (a tail tool's own answer), kept with its answer like a dispatched one, so its retry reads it back.
+  // `rec.step`: a call answered without dispatch (a tail tool's own answer, an unknown tool, a schema error), journaled with its answer like a
+  // dispatched one, so its retry is the same call.
   async function tally(caller: Box, call: string, out: Said | undefined, rec: Rec) {
     const { step } = rec;
     await store.tx(async (tx) => {
       const { rows } = await tx.query("select run_state from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 for update", [caller.ws, caller.sandbox, caller.gen]);
       if (!rows[0]) return;
       const s = RunState.parse(rows[0]?.run_state ?? {});
-      if (step && out && !(await journal(tx, caller, s, step, out))) return;
-      await counts(tx, caller, s, { call, out, rec });
+      // A step already journaled is a retried request answered anew: counted once, and its new answer is not the one recorded.
+      if (step && out && !(await journal(tx, caller, s, step, out))) s.unrecorded = true;
+      else await counts(tx, caller, s, { call, out, rec });
       await tx.query("update core.sandboxes set run_state = $3 where workspace_id = $1 and id = $2", [caller.ws, caller.sandbox, JSON.stringify(s)]);
     });
   }
