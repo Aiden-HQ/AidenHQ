@@ -220,6 +220,25 @@ describe("apps on Kubernetes", () => {
     expect(k.objects.has("deployments/app--app-ghost-g1")).toBe(false);
   });
 
+  test("a user lookup that ends after its start window never cuts over the serving generation", async () => {
+    const k = fakeApi();
+    k.podPhase = (pod) => (pod.metadata.name.startsWith("aidenhq-uid-") ? { phase: "Succeeded" } : { phase: "Running" });
+    const logs = k.logs.bind(k);
+    k.logs = (pod, o) => (pod.startsWith("aidenhq-uid-") ? (async function* () { yield "ids=1000:1000\n"; })() : logs(pod, o));
+    const get = k.get.bind(k);
+    // A cold lookup: reading the lookup pod's phase takes a moment, so the start outlives the window it was given.
+    k.get = async (kind, name) => {
+      if (kind === "pods" && name.startsWith("aidenhq-uid-")) await Bun.sleep(30);
+      return get(kind, name);
+    };
+    const a = kubeApps(k, { placement, registry: "", dataRoot: root, waitMs: 1000, pollMs: 1 });
+    await a.start("app-late", 1, spec, { ...inputs(1), name: "app-late" });
+    await expect(a.start("app-late", 2, { ...spec, user: "node", startBy: Date.now() + 10 }, { ...inputs(2), name: "app-late" })).rejects.toThrow("start window passed");
+    expect(k.must("deployments", "app--app-late-g1").spec.replicas).toBe(1);
+    expect(k.objects.has("deployments/app--app-late-g2")).toBe(false);
+    expect(k.objects.has("services/app--app-late-g2")).toBe(false);
+  });
+
   test("a pause stops every app; the start after it (or a node move) brings back only the generations that ran, on the new node", async () => {
     const w = world();
     try {

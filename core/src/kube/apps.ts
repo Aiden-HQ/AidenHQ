@@ -167,6 +167,8 @@ export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: 
       if (spec.services?.length || spec.healthService || spec.needs?.length) throw new Problem(400, "refused", "a multi-service app (compose services beside the main one) does not run on this host yet: deploy its main service alone");
       if (await o.held?.()) throw new Problem(503, "busy", "the instance is held (paused, upgrading or offboarded): no app starts until it resumes");
       if (spec.user && !NUMERIC.test(spec.user)) i = { ...i, user: await userIds(i.image, spec.user) };
+      // The lookup can be cold (its image pulled): a start whose window passed while it ran never cuts over the serving generation.
+      if (spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
       const name = appObject(id, gen);
       const all = await of(id);
       if (all.some((d) => genOf(d) > gen)) throw new Problem(409, "stale_gen", `run ${id} is at a higher generation`);
