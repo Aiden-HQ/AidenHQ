@@ -2,7 +2,7 @@
 # subscriber returns keyed effects applied with its checkpoint, and the agent's judgment runs are keyed work its dispatcher asks for.
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^2.2.0
 name: intake
 title: Intake
 description: Turns what needs you in your inbox, Slack, Telegram, WhatsApp and Primer comments into tasks, without duplicates.

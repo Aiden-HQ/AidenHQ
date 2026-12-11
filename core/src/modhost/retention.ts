@@ -15,7 +15,7 @@ export async function moduleRetention(host: Pick<ModuleHost, "registry" | "ownRo
       const before = new Date(now.getTime() - r.days * DAY);
       try {
         for (let i = 0; i < BATCHES; i++) {
-          const gone = await host.ownRows(m.name, `delete from ${table} where ctid = any(array(select ctid from ${table} where ${col} < $1 limit ${BATCH})) returning 1 as gone`, [before]);
+          const gone = await host.ownRows(m.name, `delete from ${table} where ${col} < $1 and ctid = any(array(select ctid from ${table} where ${col} < $1 limit ${BATCH})) returning 1 as gone`, [before]);
           if (gone.length < BATCH) break;
         }
       } catch (err) {

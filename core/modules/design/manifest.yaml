@@ -3,7 +3,7 @@
 # which asks the job tools `login` and `app-session` (src/box.ts). One pass runs per app at a time (a unique slot).
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^2.2.0
 name: design
 title: Design
 description: "A designer for your agents' work: mockups the Engineer builds from, design advice, and a reviewer who checks pull requests and apps against the design system."
