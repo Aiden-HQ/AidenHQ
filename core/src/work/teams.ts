@@ -10,83 +10,59 @@ import { agentTextProblem } from "../text/index.ts";
 /** Score weights (teams.<t>.routing.weights): repo match, continuity and load. */
 type Weights = { repo: number; continuity: number; load: number };
 const DEFAULT_WEIGHTS: Weights = { repo: 3, continuity: 1, load: 1 };
-/** Fields a member, or the team's `defaults`, may set over its template. */
-const MEMBER_FIELDS = ["name", "repos", "model", "reasoning_effort", "max_parallel", "handbook", "title", "description"] as const;
-const TEAM_FIELDS = ["template", "members", "defaults", "routing"];
-const KEY = /^[a-z][a-z0-9-]{0,39}$/;
-const NAME = /^\p{L}[\p{L} .'-]{0,29}$/u;
-/** A repo pattern: `owner/name`, where either part may be `*` (any). */
-const PATTERN = /^([\w.-]+|\*)\/([\w.-]+|\*)$/;
-const REPOS_MAX = 20;
-const WEIGHT_MAX = 10;
-const LOAD_MIN = 1;
 /** Continuity: a member that worked on the task's parent, or finished a task naming one of its repos, within this window. */
 const CONTINUITY_DAYS = 7;
+const KEY = /^[a-z][a-z0-9-]{0,39}$/;
 
-
-function memberProblems(where: string, m: unknown, named: boolean): string[] {
-  if (!isMap(m)) return [`${where}: a map of ${MEMBER_FIELDS.join(", ")}`];
-  const out: string[] = [];
-  for (const f of Object.keys(m)) if (!MEMBER_FIELDS.some((x) => x === f)) out.push(`${where}: unknown field ${f}`);
-  if (!named && m.name != null) out.push(`${where}: unknown field name`);
-  if (named && (typeof m.name !== "string" || !NAME.test(m.name))) out.push(`${where}.name: a short name (letters, spaces, . ' -; at most 30)`);
-  if (m.repos != null && (!Array.isArray(m.repos) || m.repos.length > REPOS_MAX || m.repos.some((r) => typeof r !== "string" || !PATTERN.test(r)))) out.push(`${where}.repos: a list of at most ${REPOS_MAX} owner/name patterns (either part may be *)`);
-  if (m.model != null && (typeof m.model !== "string" || !m.model.replace(/^openrouter\//, "").trim())) out.push(`${where}.model: a model id`);
-  if (m.reasoning_effort != null && (typeof m.reasoning_effort !== "string" || !/^[a-z]{1,20}$/.test(m.reasoning_effort))) out.push(`${where}.reasoning_effort: an effort level`);
-  if (m.max_parallel != null && !(typeof m.max_parallel === "number" && Number.isInteger(m.max_parallel) && m.max_parallel >= 1 && m.max_parallel <= 10)) out.push(`${where}.max_parallel: 1 to 10`);
-  if (m.handbook != null && (typeof m.handbook !== "string" || !m.handbook.trim() || m.handbook.length > 300 || /[\r\n]/.test(m.handbook))) out.push(`${where}.handbook: one line, at most 300 characters`);
-  for (const f of ["title", "description"] as const) {
-    const why = m[f] == null ? null : agentTextProblem(f, m[f]);
-    if (why) out.push(`${where}.${f}: ${why}`);
-  }
-  return out;
-}
-
-/** What is wrong with one `teams.<name>` entry (empty: nothing). */
-function teamProblems(name: string, t: unknown): string[] {
-  const at = `teams.${name}`;
-  if (!KEY.test(name)) return [`${at}: a team's name is lowercase letters, digits and -`];
-  if (!isMap(t)) return [`${at}: a map of ${TEAM_FIELDS.join(", ")}`];
-  const out: string[] = [];
-  for (const f of Object.keys(t)) if (!TEAM_FIELDS.includes(f)) out.push(`${at}: unknown field ${f} (known: ${TEAM_FIELDS.join(", ")})`);
-  if (typeof t.template !== "string" || !/^[a-z0-9-]+\.[a-z0-9-]+$/.test(t.template)) out.push(`${at}.template: <module>.<agent>`);
-  if (!isMap(t.members) || !Object.keys(t.members).length) out.push(`${at}.members: at least one member`);
-  else
-    for (const [k, m] of Object.entries(t.members)) {
-      if (!KEY.test(k)) out.push(`${at}.members.${k}: a member's key is lowercase letters, digits and - (it is permanent)`);
-      out.push(...memberProblems(`${at}.members.${k}`, m, true));
-    }
-  if (t.defaults != null) out.push(...memberProblems(`${at}.defaults`, t.defaults, false));
-  if (t.routing != null) {
-    const w = isMap(t.routing) ? t.routing.weights : undefined;
-    const known = (k: string) => k === "repo" || k === "continuity" || k === "load";
-    if (!isMap(t.routing) || Object.keys(t.routing).some((k) => k !== "weights") || !isMap(w) || Object.entries(w).some(([k, v]) => !known(k) || typeof v !== "number" || !Number.isFinite(v) || v < (k === "load" ? LOAD_MIN : 0) || v > WEIGHT_MAX))
-      out.push(`${at}.routing: { weights: { repo, continuity, load } } (each 0 to ${WEIGHT_MAX}; load at least ${LOAD_MIN})`);
-  }
-  return out;
-}
-
-// A null field reads as one left out, as legacy read it.
-const Member = z.strictObject({ name: z.string().nullish(), repos: z.array(z.string()).nullish(), model: z.string().nullish(), reasoning_effort: z.string().nullish(), max_parallel: z.number().nullish(), handbook: z.string().nullish(), title: z.string().nullish(), description: z.string().nullish() });
-const Team = z.strictObject({
-  template: z.string(),
-  members: z.record(z.string(), Member),
-  defaults: Member.nullish(),
-  routing: z.strictObject({ weights: z.strictObject({ repo: z.number().nullish(), continuity: z.number().nullish(), load: z.number().nullish() }).nullish() }).nullish(),
+// The `teams` setting's one schema: the setting's check reports its issues as `<path>: <message>`, and the router reads what
+// it parsed. A null field reads as one left out, as legacy read it.
+/** `s` with one message for whatever is wrong at its node. */
+const rule = <T extends z.ZodType>(s: T, error: string) => z.custom<z.output<T>>((v) => s.safeParse(v).success, { error });
+const agentText = (f: "title" | "description") => z.custom<string>((v) => agentTextProblem(f, v) === null, { error: (i) => agentTextProblem(f, i.input) ?? undefined }).nullish();
+const map = (fields: string, known = "") => ({
+  error: (i: z.core.$ZodRawIssue) => (i.code === "unrecognized_keys" ? `unknown field ${i.keys.join(", ")}${known}` : i.code === "invalid_type" ? `a map of ${fields}` : undefined),
 });
+const MEMBER = {
+  name: rule(z.string().regex(/^\p{L}[\p{L} .'-]{0,29}$/u), "a short name (letters, spaces, . ' -; at most 30)"),
+  repos: rule(z.array(z.string().regex(/^([\w.-]+|\*)\/([\w.-]+|\*)$/)).max(20), "a list of at most 20 owner/name patterns (either part may be *)").nullish(),
+  model: rule(z.string().refine((m) => m.replace(/^openrouter\//, "").trim()), "a model id").nullish(),
+  reasoning_effort: rule(z.string().regex(/^[a-z]{1,20}$/), "an effort level").nullish(),
+  max_parallel: rule(z.int().min(1).max(10), "1 to 10").nullish(),
+  handbook: rule(z.string().max(300).refine((h) => h.trim() && !/[\r\n]/.test(h)), "one line, at most 300 characters").nullish(),
+  title: agentText("title"),
+  description: agentText("description"),
+};
+const Member = z.strictObject(MEMBER, map(Object.keys(MEMBER).join(", ")));
+const Defaults = Member.omit({ name: true });
+const weight = (min: number) => z.number().min(min).max(10).optional();
+const TEAM = {
+  template: rule(z.string().regex(/^[a-z0-9-]+\.[a-z0-9-]+$/), "<module>.<agent>"),
+  members: z.record(z.string(), Member, { error: "at least one member" }).refine((m) => Object.keys(m).length, "at least one member"),
+  defaults: Defaults.nullish(),
+  routing: rule(z.strictObject({ weights: z.strictObject({ repo: weight(0), continuity: weight(0), load: weight(1) }) }), "{ weights: { repo, continuity, load } } (each 0 to 10; load at least 1)").nullish(),
+};
+const Team = z.strictObject(TEAM, map(Object.keys(TEAM).join(", "), ` (known: ${Object.keys(TEAM).join(", ")})`));
 type Team = z.infer<typeof Team>;
-export type TeamMember = z.infer<typeof Member>;
+/** A member as its template copy reads it: the team's defaults under its own fields. */
+export type TeamMember = Partial<z.infer<typeof Member>>;
 
-/** Every problem of a whole `teams` value: each team's, then the one shape the router reads (no nulls), then member keys used twice. */
+/** Every problem of a whole `teams` value: each team's (a member's key with its member's), then member keys used twice. */
 export function teamsProblems(v: unknown): string[] {
   if (!isMap(v)) return ["teams: a map of team names"];
-  const out = Object.entries(v).flatMap(([name, t]) => teamProblems(name, t));
+  const out = Object.entries(v).flatMap(([name, t]) => {
+    const at = `teams.${name}`;
+    if (!KEY.test(name)) return [`${at}: a team's name is lowercase letters, digits and -`];
+    const keys = isMap(t) && isMap(t.members) ? Object.keys(t.members).filter((k) => !KEY.test(k)) : [];
+    const parsed = Team.safeParse(t);
+    return [
+      ...keys.map((k) => `${at}.members.${k}: a member's key is lowercase letters, digits and - (it is permanent)`),
+      ...(parsed.error?.issues.map((i) => `${[at, ...i.path].join(".")}: ${i.message}`) ?? []),
+    ];
+  });
   if (out.length) return out;
-  const parsed = z.record(z.string(), Team).safeParse(v);
-  if (!parsed.success) return [`teams: ${parsed.error.issues[0]?.path.join(".") ?? ""} is malformed`];
   const seen = new Set<string>();
-  for (const [name, t] of Object.entries(parsed.data))
-    for (const k of Object.keys(t.members)) {
+  for (const [name, t] of Object.entries(v))
+    for (const k of Object.keys(Team.parse(t).members)) {
       if (seen.has(k)) out.push(`teams.${name}.members.${k}: another team already has a member ${k}`);
       seen.add(k);
     }

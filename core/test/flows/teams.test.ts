@@ -124,18 +124,18 @@ test("a malformed teams value is refused with every problem named at its path", 
     [eng({ routing: {} }), "teams.eng.routing: { weights: { repo, continuity, load } } (each 0 to 10; load at least 1)"],
     [eng({ routing: { weights: { repo: 11 }, other: 1 } }), "teams.eng.routing: { weights: { repo, continuity, load } } (each 0 to 10; load at least 1)"],
     [{ ...eng({}), research: { template: "chief-of-staff.assistant", members: { kenji } } }, "teams.research.members.kenji: another team already has a member kenji"],
-    // Every problem, in order: the team's own fields, then each member's, then its defaults and routing.
+    // Every problem: a member's bad key, then each node's in schema order, each object's unknown fields after its own.
     [
       { eng: { template: "x", colour: 1, members: { Kenji: { age: 3, max_parallel: 0 } }, defaults: { name: "A" }, routing: { weights: { load: 0 } } } },
       [
-        "teams.eng: unknown field colour (known: template, members, defaults, routing)",
-        "teams.eng.template: <module>.<agent>",
         "teams.eng.members.Kenji: a member's key is lowercase letters, digits and - (it is permanent)",
-        "teams.eng.members.Kenji: unknown field age",
+        "teams.eng.template: <module>.<agent>",
         "teams.eng.members.Kenji.name: a short name (letters, spaces, . ' -; at most 30)",
         "teams.eng.members.Kenji.max_parallel: 1 to 10",
+        "teams.eng.members.Kenji: unknown field age",
         "teams.eng.defaults: unknown field name",
         "teams.eng.routing: { weights: { repo, continuity, load } } (each 0 to 10; load at least 1)",
+        "teams.eng: unknown field colour (known: template, members, defaults, routing)",
       ].join("; "),
     ],
   ];
