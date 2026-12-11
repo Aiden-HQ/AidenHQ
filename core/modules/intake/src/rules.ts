@@ -168,10 +168,6 @@ export const fromOwner = (ev: Ev) => ev.from_owner === true || ev.data?.from_own
 function act(r: Rule, ev: Ev, ctx: Ctx, c: string): Settled | undefined {
   const why = `${r.origin} rule`;
   if (r.action === "drop" || r.action === "leave") return { action: r.action, rule: r.source, why };
-  if (r.action === "note") {
-    const m = ctx.marker(c);
-    return m?.open ? { action: "judge", rule: r.source, why: `${why} (its conversation's task is open)` } : { action: "leave", rule: r.source, why: `${why} (no open task to note on)` };
-  }
   if (r.action === "route:owner") return { action: "route", target: "owner", rule: r.source, why, source: c };
   if (r.action.startsWith("route:")) {
     const agent = r.action.slice(6);

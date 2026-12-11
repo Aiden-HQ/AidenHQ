@@ -1008,6 +1008,7 @@ export const Manifest = z.strictObject({
     for (const k of ["agents", "connections", "worker"] as const) if (m[k] !== undefined) fail([k], `a recipe has no ${k} of its own: it runs one routine as an existing agent`);
     if (Object.keys(m.routines ?? {}).length !== 1) fail(["routines"], "a recipe has exactly one routine");
     if (!m.uses || !Object.keys(m.uses).length) fail(["uses"], "a recipe lists the tools its run calls under uses");
+    for (const [r, x] of Object.entries(m.routines ?? {})) if (x.uses !== undefined) fail(["routines", r, "uses"], "a recipe's run is held to its top-level uses: its routine names none of its own");
   } else {
     for (const k of ["needs", "uses", "web_search", "group", "sample"] as const) if (m[k] !== undefined) fail([k], `${k} is a recipe's (kind: recipe)`);
   }

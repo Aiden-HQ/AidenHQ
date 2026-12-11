@@ -448,7 +448,9 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   const readFrom = first ? tsAt(now) : (held("readFrom")[0] ?? tsAt(now));
   const context = memoized(env.read);
   const known = lazy(() => knownThreads(env, team.team, channel, owner, paired));
-  const add = async (m: Obj, inThread: boolean) => {
+  // `ownerBefore`: the thread's own read shows the owner wrote in it before this message (that reply may still be in this
+  // uncommitted page, so the warehouse would not know it yet).
+  const add = async (m: Obj, inThread: boolean, ownerBefore = false) => {
     const w = messageWrite(team, channel, m, type, direct);
     const ts = String(m.ts);
     seen.add(ts);
@@ -457,7 +459,9 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     // A pairing code in the instance's own DM is never an event.
     const keep = !w.tombstone && !(direct && carriesCode(m));
     if (keep) await route.observe?.(str(m.text) ?? "");
-    const mapped = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, known: inThread }), channel, ts, owner) : null;
+    const read = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, known: inThread }), channel, ts, owner) : null;
+    const facts = read?.event.addressing;
+    const mapped = read && facts && ownerBefore && facts.owner_in_thread === false ? { ...read, event: { ...read.event, addressing: { ...facts, owner_in_thread: true } } } : read;
     // An edited message is news at its edit's time, not at the original post's (a poll past `live_since` must announce the edit).
     const edited = isObj(m.edited) ? tsDate(m.edited.ts) : null;
     const needed = mapped?.needed ?? (type === "im" || type === "mpim" || (owner !== undefined && m.user === owner));
@@ -478,7 +482,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       for await (const m of pages(call, "conversations.replies", { channel, ts, ...(week ? {} : { oldest: fromTs }), ...(latest ? { latest } : {}) }, "messages")) all.push(m);
       const mine = week ? false : await participates(all.find((m) => m.ts === ts), all, ts);
       // The parent comes back with every page.
-      for (const m of all) if (m.ts !== ts) await add(m, mine);
+      for (const m of all) if (m.ts !== ts) await add(m, mine, owner !== undefined && all.some((x) => x.user === owner && !x.bot_id && Number(x.ts) < Number(m.ts)));
       threads.add(ts);
     } catch (err) {
       if (!(err instanceof SlackError && GONE_THREAD.test(err.code))) throw err;

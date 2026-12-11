@@ -125,7 +125,7 @@ export function addressedTo(text: string, type: string | undefined, channel: str
 }
 
 const GROUP_MENTION = /<!(?:here|channel|everyone)(?:\|[^>]*)?>|<!subteam\^/;
-const KIND_OF = new Map([["im", "direct"], ["mpim", "group"], ["channel", "channel"], ["group", "channel"], ["public", "channel"], ["private", "channel"]] as const);
+const KIND_OF = new Map<string, Addressing["conversation"]>([["im", "direct"], ["mpim", "group"], ["channel", "channel"], ["group", "channel"], ["public", "channel"], ["private", "channel"]]);
 
 /**
  * Who a message is addressed to, from its own fields and what the warehouse says of its thread and conversation (`earlier`:
@@ -134,7 +134,7 @@ const KIND_OF = new Map([["im", "direct"], ["mpim", "group"], ["channel", "chann
  * Facts about the owner are null while the owner is not verified; a member count only when Slack listed the members.
  */
 export function addressingOf(m: { type: string | undefined; text: string; owner: string | undefined; reply: boolean; parentUser: string | undefined; members: number | undefined; earlier?: boolean | undefined; recent?: boolean | undefined; userTeam?: string | undefined; team?: string | undefined }): Addressing {
-  const conversation = m.type ? (KIND_OF.get(m.type as "im") ?? null) : null;
+  const conversation = m.type ? (KIND_OF.get(m.type) ?? null) : null;
   const named = mentionedUsers(m.text);
   const owner = m.owner;
   const others = owner ? named.some((u) => u !== owner) : named.length ? null : false;

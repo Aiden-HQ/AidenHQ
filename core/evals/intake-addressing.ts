@@ -241,28 +241,29 @@ async function main() {
     const a = values["skill-a"] ?? "";
     const b = values["skill-b"] ?? join(import.meta.dirname, "../modules/intake/skills/triage");
     const [pa, pb] = [skillPrompt(a), skillPrompt(b)];
-    const armsFile = join(dir, "arms.json");
+    const model = values.model ?? "role:default";
+    // The model's answers per configuration (model and both prompts): another skill or model is judged afresh.
+    const armsFile = join(dir, `arms-${createHash("sha256").update(JSON.stringify([model, pa, pb])).digest("hex").slice(0, 12)}.json`);
     const prior: Record<string, Record<string, boolean>> = existsSync(armsFile) ? JSON.parse(readFileSync(armsFile, "utf8")) : {};
     await pool(picked, conc, async (i) => {
       if (prior[i.id]) {
         decided[i.id] = prior[i.id] ?? {};
         return;
       }
-      const model = values.model ?? "role:default";
       const [da, db] = await Promise.all([
         ask(models, model, pa, describe(i, owner, { facts: false, reply: false }), `arm-a:${i.id}`, Decision),
         ask(models, model, pb, describe(i, owner, { facts: true, reply: false }), `arm-b:${i.id}`, Decision),
       ]);
       if (!da || !db) return;
       const owned = (d: z.infer<typeof Decision>) => d.outcome === "owner" && d.kind !== "todo";
-      decided[i.id] = { model_today: owned(da), model_facts: owned(db), model_facts_gate: owned(db) && !i.gated };
+      decided[i.id] = { model_today: owned(da), model_facts: owned(db) };
     });
     writeFileSync(armsFile, JSON.stringify({ ...prior, ...decided }), { mode: 0o600 });
   }
   const rows: Row[] = picked.flatMap((i) => {
     const l = labels[i.id];
     if (!l) return [];
-    return [{ kind: i.kind, asked: l.asked, weight: weight.get(i.stratum) ?? 1, heldOut: i.heldOut, arms: { today: i.today, today_gate: i.today && !i.gated, ...(decided[i.id] ?? {}) } }];
+    return [{ kind: i.kind, asked: l.asked, weight: weight.get(i.stratum) ?? 1, heldOut: i.heldOut, arms: { today: i.today, today_gate: i.today && !i.gated, ...(decided[i.id] ? { ...decided[i.id], model_facts_gate: decided[i.id]?.model_facts === true && !i.gated } : {}) } }];
   });
   const arms = ["today", "today_gate", ...(values.arms ? ["model_today", "model_facts", "model_facts_gate"] : [])];
   const table = (rs: Row[]) => Object.fromEntries(["all", "direct", "group≤5", "group6+", "group?", "channel"].map((k) => {
@@ -272,17 +273,20 @@ async function main() {
   // The gate's own cost, where it could cost an ask: wide, unaddressed messages the owner answered, labelled asked.
   const gatedAsked = picked.filter((i) => i.gated && labels[i.id]?.asked).map((i) => ({ kind: i.kind, today: i.today, replied: i.replied }));
   const report = { group_gate: GROUP_GATE, strata, labelled: rows.length, held_out: table(rows.filter((r) => r.heldOut)), dev: table(rows.filter((r) => !r.heldOut)), gated_but_asked: { n: gatedAsked.length, filed_today: gatedAsked.filter((g) => g.today).length, by_kind: Object.fromEntries(["channel", "group6+"].map((k) => [k, gatedAsked.filter((g) => g.kind === k).length])) } };
-  if (values.sweep) {
-    (report as Record<string, unknown>).sweep = Object.fromEntries([4, 5, 6, 7, 8, 10].map((g) => {
-      const again = new Map(build(dir, owner, notHuman, g).map((i) => [i.id, i.gated]));
-      const rs = rows.map((r, n) => ({ ...r, arms: { ...r.arms, today_gate: r.arms.today === true && !(again.get(picked.filter((i) => labels[i.id])[n]?.id ?? "") ?? false) } }));
-      return [String(g), { dev: metrics(rs.filter((r) => !r.heldOut), "today_gate"), dev_today: metrics(rs.filter((r) => !r.heldOut), "today") }];
-    }));
-  }
-  if (!textFree(report)) throw new Error("the report carries text");
+  // The gate's group-size boundary swept over the dev half: what the filed tasks keep at each size.
+  const sweep = values.sweep
+    ? Object.fromEntries([4, 5, 6, 7, 8, 10].map((g) => {
+        const again = new Map(build(dir, owner, notHuman, g).map((i) => [i.id, i.gated]));
+        const labelled = picked.filter((i) => labels[i.id]);
+        const rs = rows.map((r, n) => ({ ...r, arms: { ...r.arms, today_gate: r.arms.today === true && !(again.get(labelled[n]?.id ?? "") ?? false) } }));
+        return [String(g), { dev: metrics(rs.filter((r) => !r.heldOut), "today_gate"), dev_today: metrics(rs.filter((r) => !r.heldOut), "today") }];
+      }))
+    : undefined;
+  const full = { ...report, ...(sweep ? { sweep } : {}) };
+  if (!textFree(full)) throw new Error("the report carries text");
   const out = join(STORE_DIR, "reports", `intake-addressing-${new Date().toISOString().slice(0, 10)}${values.limit ? "-partial" : ""}.json`);
-  writeFileSync(out, JSON.stringify(report, null, 2));
-  console.log(JSON.stringify(report, null, 2));
+  writeFileSync(out, JSON.stringify(full, null, 2));
+  console.log(JSON.stringify(full, null, 2));
   models.close();
 }
 
