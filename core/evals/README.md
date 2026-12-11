@@ -84,7 +84,7 @@ bun run eval --workload aiden --from 2026-12-05 --to 2026-12-07 --concurrency 2
 | Engineers (coding) | `coding/` (a throwaway VM) | `coding/README.md` |
 | Code review findings, Ship | not replayed: findings need the reviewer engines in a computer box; Ship's rounds read live PR state (mergeability, the merge verdict) that no capture records | |
 
-The replays need only `bun run db` (`DATABASE_URL`) and print counts; `--dump` writes the per-case pairs (ids, no text). The private baselines for later reworks (the day files' sha256, the setting used, each report and a
+The replays need only `bun run db` (`DATABASE_URL`) and print counts. A `--dump` file holds private text (the final replies and what the judge read), so it must sit outside any git worktree. The private baselines for later reworks (the day files' sha256, the setting used, each report and a
 short summary) are in `~/Development/Aiden/.private/core-rebuild-fixtures/evals/<agent>/`, never in the repository.
 
 Every recorded day is run (and counts in coverage), scored against the recorded outcome unless the owner's correction
