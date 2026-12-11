@@ -322,3 +322,25 @@ These are the plan's N19c pins, with this design's names:
 8. A member reset leaves `core.key_wraps` unchanged.
 
 **Safety fact:** the raw data key never appears in a backup, a log or a response.
+
+## Review outcome
+
+Codex Astra (high) reviewed this note in four rounds (`master-key-review.md`). The final round found no open important item.
+What the review changed:
+
+- **Password change.** The first draft staged the new wrap and settled it later by comparing hashes. That could lose the
+  wrap for a committed password, and it misread a legacy rehash as a password change. It now commits in one transaction:
+  the hash, the wrap, K5's revocation and the replacement session together. Nothing is staged.
+- **Backup.** Enrolment runs before the dump. The wraps are exported again after the dump, and any change aborts the
+  backup. Each backup is published as its own folder with an atomic rename, so a failed run keeps the previous backup.
+- **Recovery code.** The board offers it at the first OIDC session. A shown code is kept only as a digest until the owner
+  types it back, and the old code works until then. The CLI never mints one.
+- **Exact formats.** The KDF input is NFKC like Better Auth's verifier, the code's decoding is fixed, and the record parser
+  is bounded.
+- **Restore.** A restore with no usable key refuses before any change. The draft's "partial restore without secrets" is
+  gone.
+- **Grants.** `aidenhq_app` holds the table.
+- **N19c's removals.** They include the raw key the seed step returns, and both call sites of the key alert.
+
+The review agreed that `master.key` stays the server copy and that a separate key-encryption key on the same disk would
+protect nothing more. It challenged no owner decision.
