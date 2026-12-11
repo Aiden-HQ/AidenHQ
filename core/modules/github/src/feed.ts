@@ -45,8 +45,9 @@ const RepoState = z.object({
   k: z.record(z.string(), z.number()), branch: z.string().optional(), tip: z.string().optional(), heads: z.record(z.string(), Head),
   okAt: z.number().optional(), metaAt: z.number().optional(), self: z.string().optional(), deferred: z.string().optional(), writers: z.record(z.string(), z.object({ write: z.boolean(), at: z.number(), sure: z.boolean().optional(), slow: z.boolean().optional() })),
   snap: z.object({ fp: z.string(), at: z.number() }).optional(), lossOpen: z.boolean().optional(),
-  // The signature template the PRs' `signed` was read under (absent: read before it was kept).
-  sig: z.string().optional(),
+  // Every workspace signature template the feed has read under, kept so text signed before a change still reads as signed
+  // (absent: read before it was kept).
+  sigs: z.array(z.string()).optional(),
 });
 type RepoState = z.infer<typeof RepoState>;
 
@@ -105,7 +106,10 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   // A working copy: nothing is kept unless the whole pass succeeds.
   const rs: RepoState = saved ? structuredClone(saved) : emptyState(t);
   const out: FeedEvent[] = [];
-  const signed = signer(template, "anywhere");
+  // A template not read under before (or none kept yet) reads every open PR's full body again: the cached pages hold only clips.
+  const resign = rs.sigs === undefined || (template !== undefined && !rs.sigs.includes(template));
+  rs.sigs = [...new Set([...(rs.sigs ?? []), ...(template ? [template] : [])])];
+  const signed = signer(rs.sigs, "anywhere");
   const emit = (ev: Omit<FeedEvent, "resource">) => {
     if (!first) out.push({ ...ev, resource: repo });
   };
@@ -268,11 +272,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   const tipBranch = (sha: string) => (sha === rs.tip && rs.branch ? { branch: short(rs.branch) } : {});
   const prsAt = (sha: string) => Object.values(rs.prs).filter((p) => p.head === sha).map((p) => p.n);
 
-  // 1. Open PRs: new, moved, flipped, retitled, closed, reopened. Under another signature template (or none kept yet) every PR's
-  // `signed` is read again from its full body: the cached pages hold only clips.
-  const resign = rs.sig !== (template ?? "");
+  // 1. Open PRs: new, moved, flipped, retitled, closed, reopened.
   if (resign) for (const url of Object.keys(rs.pages)) if (url.startsWith(`/repos/${repo}/pulls?state=open&`)) delete rs.pages[url];
-  rs.sig = template ?? "";
   const open = await snapshot(rs.pages, `/repos/${repo}/pulls?state=open`, { map: prOf, schema: Pr });
   const was = rs.prs;
   const now_: Record<string, Pr> = {};
@@ -290,7 +291,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const before = was[String(p.n)];
     // A bot is judged again each pass: the install's App may have been unknown when it was first read, or replaced since. So
     // is a person whose judgement rests on a failed permission read (or was made before that was recorded), and a body whose
-    // signature came or went (or was read under another template).
+    // signature came or went (or was read under a new template).
     if (before?.author_kind && !bot(p.author) && before.kind_sure === true && !resign && before.signed === p.signed) {
       p.author_kind = before.author_kind;
       p.kind_sure = true;

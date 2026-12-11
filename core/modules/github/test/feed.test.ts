@@ -589,8 +589,8 @@ test("authorship: a verdict stored before the rule (signed owner text judged own
   await s.scope.pass();
   // The state as the old rule left it: judged owner for sure, and nothing kept of the signature (the cached page included,
   // which GitHub answers 304).
-  const feed = s.scope.state()["feed"] as { sig?: string; prs: Record<string, Record<string, unknown>>; pages: Record<string, { items: Record<string, unknown>[] }> };
-  delete feed.sig;
+  const feed = s.scope.state()["feed"] as { sigs?: string[]; prs: Record<string, Record<string, unknown>>; pages: Record<string, { items: Record<string, unknown>[] }> };
+  delete feed.sigs;
   Object.assign(feed.prs["1"]!, { author_kind: "owner", kind_sure: true });
   delete feed.prs["1"]!["signed"];
   for (const [url, page] of Object.entries(feed.pages)) if (url.startsWith("/repos/o/r/pulls?state=open")) for (const item of page.items) delete item["signed"];
@@ -616,7 +616,17 @@ test("authorship: a new signature template judges cached PRs again, quoted or ov
   s.settings.signature = "— {agent}, for the owner";
   s.clock.now += 60_000;
   const edits = events(await s.scope.pass()).filter((e) => e.kind === "pull_request.edited");
-  expect(edits.map((e) => [e.data?.number, e.data?.author_kind, e.data?.author_kind_before])).toEqual([[1, "outside", "owner"], [2, "owner", "outside"]]);
+  // PR 2's text, signed under the earlier template, stays signed.
+  expect(edits.map((e) => [e.data?.number, e.data?.author_kind, e.data?.author_kind_before])).toEqual([[1, "outside", "owner"]]);
+});
+
+test("authorship: a template that is only the agent's name leaves no text the owner's", async () => {
+  const s = authorship("{agent}");
+  const mine = { ...pr(1, { user: "owner" }), author_association: "OWNER", body: "Adds the export.\n\nEngineer" };
+  s.gh.quietRepo("o/r", { pulls: [mine] });
+  s.gh.head("o/r", mine.head.sha, 1);
+  s.gh.head("o/r", "a".repeat(40), 0);
+  expect((levels(await s.scope.pass())[0]?.data?.prs as { author_kind: string }[])[0]?.author_kind).toBe("outside");
 });
 
 test("authorship: a template opening with the name skips quoted copies; CRLF bodies match a template over several lines", async () => {

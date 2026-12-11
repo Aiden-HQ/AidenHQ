@@ -23,7 +23,8 @@ const COMMAND = /^\s*(\/|aiden\s+(review|recheck)\b)/i;
 
 /** Whether a text ends with the workspace's agent signature (any agent), the kernel's default, or legacy's footer. */
 async function signer(ctx: HostApi): Promise<(text: string) => boolean> {
-  return signerOf(await signatureOf(ctx), "end");
+  const template = await signatureOf(ctx);
+  return signerOf(template ? [template] : [], "end");
 }
 const instant = (t: string | undefined) => Date.parse(t ?? "") || 0;
 

@@ -8,10 +8,9 @@ const Setting = z.record(z.string(), z.object({ value: z.unknown() }));
 
 const lf = (t: string) => t.replace(/\r\n?/g, "\n");
 const escape = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-/** A signature template as a pattern starting a line: `{agent}` stands for a name; a template that is only placeholders matches nothing. */
-function patternOf(template: string): string | undefined {
+/** A signature template as a pattern starting a line: `{agent}` stands for a name. */
+function patternOf(template: string): string {
   const parts = lf(template).split("{agent}");
-  if (!parts.join("").trim()) return undefined;
   // A quoted line is a copy, unless the template itself is quoted.
   const unquoted = template.trimStart().startsWith(">") ? "" : "(?![ \\t]*>)";
   return `(^|\\n)${unquoted}[ \\t]*${parts.map(escape).join("[^\\n]{1,100}")}`;
@@ -23,11 +22,14 @@ export async function signatureOf(ctx: HostApi): Promise<string | undefined> {
   return typeof v === "string" && v.trim() ? v.trim() : undefined;
 }
 
-/** Whether text carries an AidenHQ signature (legacy's footer, the kernel's default, or `template`): as its closing lines with
+/** Whether text carries an AidenHQ signature (legacy's footer, the kernel's default, or one of `templates`): as its closing lines with
  *  `at: "end"`, else anywhere, so text added after it or a copy mid-text still counts. A quoted copy (`> Sent by …`) of a
  *  signature that is not itself quoted does not. */
-export function signer(template: string | undefined, at: "end" | "anywhere"): (text: string) => boolean {
-  const patterns = [...new Set([GENERATED_FOOTER, DEFAULT_SIGNATURE, ...(template ? [template] : [])])].flatMap((t) => patternOf(t) ?? []);
+export function signer(templates: string[], at: "end" | "anywhere"): (text: string) => boolean {
+  // A template that is only the name matches any short line: anywhere, that leaves no text the owner's (the safe side for
+  // authorship); at the end, it would read every comment as answered, so it is not matched there.
+  const kept = at === "end" ? templates.filter((t) => t.replaceAll("{agent}", "").trim()) : templates;
+  const patterns = [...new Set([GENERATED_FOOTER, DEFAULT_SIGNATURE, ...kept])].map(patternOf);
   const re = patterns.map((p) => new RegExp(at === "end" ? `${p}\\s*$` : `${p}[ \\t]*(\\n|$)`));
   return (text) => re.some((r) => r.test(lf(text)));
 }
