@@ -249,7 +249,8 @@ async function reconcile(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargeted: 
   if (moment && auto && (owed.length || !n.slots.length)) {
     const advisory = (moment === "open" ? found.cfg.on_open : found.cfg.on_push).filter((c) => !c.mandatory).map((combo) => ({ combo, moment }));
     const fresh = [];
-    for (const a of advisory) if (!runs.some((r) => r.mandatory === false && r.head === p.head && r.moment === a.moment && sameCombo(r, a.combo))) fresh.push(a);
+    // A skipped advisory run never stands for the head's advice: a reopen, or a tier that names the combo again, owes one.
+    for (const a of advisory) if (!runs.some((r) => r.status !== "skipped" && r.mandatory === false && r.head === p.head && r.moment === a.moment && sameCombo(r, a.combo))) fresh.push(a);
     owed.push(...fresh);
   }
   // The base branch is part of an automatic review's identity: a retarget at the same head owes a review of its own.

@@ -320,10 +320,8 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
       if (!marks.has(key)) marks.set(key, await markers(ctx, run).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))));
       const got = marks.get(key);
       if (got instanceof Error) {
-        if (closed) {
-          await ctx.db.tx(skipClosed);
-          continue;
-        }
+        // The post may have landed even though its markers cannot be read now: settle nothing, so a later read can still
+        // confirm it posted (and its findings gate) or show it never landed.
         console.warn(`code-review: the posts on ${key} could not be read, tried again in 5 minutes: ${got.message.slice(0, 200)}`);
         await ctx.db.tx(async (tx) => {
           // Claimed again (by this pass) with its bound five minutes off, so an unclaimed re-send waits too.

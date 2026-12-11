@@ -1257,6 +1257,45 @@ test("a PR closed merged still posts its finished review", async () => {
   expect(await rows(h, `select status, posted from ${T}.runs where id = '${open}'`)).toEqual([{ status: "done", posted: "pending" }]);
 });
 
+test("a sent post on a closed PR whose markers fail stays owed, so a landed review still gates after reopen", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
+  await finishCheck(h, open!, { findings: [imp("f1")] });
+  // Its post was sent and its outcome lost; the PR closes while the marker read is failing.
+  await postOutcome(h, open!, "unknown");
+  await setMarkers(h, { fail: true });
+  const closed = (await deliverAll(h, event("pull_request.closed", A, { merged: false }))) as Effects;
+  expect(closed.filter((e) => e.tool === "github_pr_review")).toEqual([]);
+  // The post may have landed, so the run is not settled: it keeps the finding eligible to gate.
+  expect(await rows(h, `select status, posted from ${T}.runs where id = '${open}'`)).toEqual([{ status: "done", posted: "pending" }]);
+  // Reopened with the markers readable and the review on the PR at its head: it settles posted and gates.
+  await setMarkers(h, { reviews: [{ run: open!, commit: A }] });
+  await deliverAll(h, event("pull_request.reopened", A));
+  // The failed read scheduled its retry five minutes on; age the claim to the pass that makes it.
+  await ageClaim(h, open!);
+  await tick(h);
+  expect(await rows(h, `select status, posted from ${T}.runs where id = '${open}'`)).toEqual([{ status: "done", posted: "posted" }]);
+  expect((await gate(h, A)).ok.reasons.map((r) => r.code)).toEqual(["findings"]);
+});
+
+test("a skipped advisory review is queued again when its PR reopens at the same head", async () => {
+  const advice = { engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", mandatory: false };
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { on_open: [advice], on_push: [], push_rounds: 0 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [t] = await deliver(h, event("pull_request.opened", A));
+  const run = t!.markers[0]!.replace("review:", "");
+  await finishCheck(h, run, { findings: [] });
+  await postOutcome(h, run, "unknown");
+  await setMarkers(h, { reviews: [] });
+  await deliverAll(h, event("pull_request.closed", A, { merged: false }));
+  expect(await rows(h, `select status, why from ${T}.runs where id = '${run}'`)).toEqual([{ status: "skipped", why: "the PR was closed before the review was posted" }]);
+  const before = String((await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]?.check_id);
+  // Reopened at the same head, the advisory review runs again instead of staying skipped.
+  await deliverAll(h, event("pull_request.reopened", A));
+  const after = (await rows(h, `select status, check_id from ${T}.runs where id = '${run}'`))[0];
+  expect(after?.status).toBe("running");
+  expect(after?.check_id).not.toBe(before);
+});
+
 const oldCall = (position: string, description: string) => JSON.stringify([{ position, kind: "call", connection: "github", tool: "github_commit_status", ref: `status:${REPO}#7`, args: { repo: REPO, sha: A, context: "aidenhq/review", state: "pending", description } }]);
 
 test("a retarget's pending status is filed by the work pass, never by the event delivery", async () => {
