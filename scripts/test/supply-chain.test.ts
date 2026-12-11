@@ -87,7 +87,8 @@ test("every supply-chain exception is still used and unexpired", () => {
   const others = execFileSync("git", ["ls-files", "-z"], { cwd: repo, encoding: "utf8" }).split("\0")
     .filter((f) => f && !/(^|\/)supply-chain-(source-)?exceptions\.yaml$/.test(f))
     .map((f) => { try { return readFileSync(join(repo, f), "utf8"); } catch { return ""; } }); // ignore: a tracked path deleted from the working tree holds nothing
-  const used = (name: string, version: string, digest?: string) => others.some((t) => t.split("\n").some((l) => l.includes(name) && l.includes(version) && (!digest || l.includes(digest))));
+  // A file holds the pin when it names the package and the version (a script may set the version on one line and use it on another).
+  const used = (name: string, version: string, digest?: string) => others.some((t) => t.includes(name) && t.includes(version) && (!digest || t.includes(digest)));
   const today = new Date().toISOString().slice(0, 10);
   const bad = readExceptions(readFileSync(join(repo, ".github/supply-chain-exceptions.yaml"), "utf8")).flatMap((e) =>
     e.package && e.version && !used(e.package, e.version, e.digest) ? [`${e.package}@${e.version} appears in no other tracked file: delete the exception`]

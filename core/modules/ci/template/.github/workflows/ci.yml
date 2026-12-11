@@ -31,12 +31,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.x
-      # The product's checksummed Bun download (supply-chain/bun.sh), from the base commit like the other checks.
+      # The product's checksummed Bun download (supply-chain/bun.sh). Not a check: the PR's own copy, so a PR that bumps Bun tests with it
+      # (the PR's code runs in this job anyway, and the Supply chain step dates the new version).
       - name: Bun
         run: |
-          mkdir -p "$RUNNER_TEMP/supply-chain"
-          git show "$BASE_SHA:.github/supply-chain/bun.sh" > "$RUNNER_TEMP/supply-chain/bun.sh" 2>/dev/null || cp .github/supply-chain/bun.sh "$RUNNER_TEMP/supply-chain/bun.sh"
-          . "$RUNNER_TEMP/supply-chain/bun.sh" && ensureBun
+          . .github/supply-chain/bun.sh && ensureBun
           bin=$(dirname "$(command -v bun)")
           [ -e "$bin/bunx" ] || ln -s bun "$bin/bunx"
           echo "$bin" >> "$GITHUB_PATH"

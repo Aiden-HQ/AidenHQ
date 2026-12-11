@@ -123,10 +123,12 @@ test("the image policy: a final stage with no upgrade, a stray pin and an expire
   fails(policy("FROM debian:13\n# no-package-manager: planted\nRUN apt-get install -y curl\n"), /runs a package manager step/);
   const pinned = (marker: string) => `FROM debian:13\nARG SECURITY_REFRESH=unset\n${marker}RUN apt-get update && apt-get upgrade -y && apt-get install -y curl=1.0\n`;
   fails(policy(pinned("")), /pins an OS package/);
-  fails(policy(pinned("# apt-source: debian trixie-backports\n# apt-expires: 2020-01-01\n")), /expires/);
+  fails(policy(pinned("# apt-source: debian trixie-backports\n# apt-expires: 2020-01-01\n# apt-pins: curl\n")), /expires/);
   // The marker covers the install right below it, not another one.
-  fails(policy(`${pinned("# apt-source: debian trixie-backports\n# apt-expires: 2999-01-01\n")}RUN apt-get install -y wget=2.0\n`), /pins an OS package/);
-  const marked = policy(pinned("# apt-source: debian trixie-backports\n# apt-expires: 2999-01-01\n"));
+  fails(policy(`${pinned("# apt-source: debian trixie-backports\n# apt-expires: 2999-01-01\n# apt-pins: curl\n")}RUN apt-get install -y wget=2.0\n`), /pins an OS package/);
+  // Only the packages the marker names: another pin in the same install fails.
+  fails(policy(pinned("# apt-source: debian trixie-backports\n# apt-expires: 2999-01-01\n# apt-pins: wget\n")), /\(curl\)/);
+  const marked = policy(pinned("# apt-source: debian trixie-backports\n# apt-expires: 2999-01-01\n# apt-pins: curl\n"));
   assert.ok(marked.ok, marked.out);
   reset();
 });

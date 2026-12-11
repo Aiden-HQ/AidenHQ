@@ -36,6 +36,7 @@ RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && apt-g
 # there and pulls libcurl4-gnutls, which needs the newer nghttp3/ngtcp2 runtime builds; all six are pinned.
 # apt-source: debian trixie-backports
 # apt-expires: 2027-02-28
+# apt-pins: libcurl3t64-gnutls libcurl4-gnutls libnghttp3-9 libngtcp2-16 libngtcp2-crypto-gnutls8
 RUN printf 'deb http://deb.debian.org/debian trixie-backports main\n' > /etc/apt/sources.list.d/trixie-backports.list \
  && apt-get update --error-on=any && apt-get install -y --no-install-recommends \
       libcurl3t64-gnutls=8.23.0-2~bpo13+1 libcurl4-gnutls=8.23.0-2~bpo13+1 \
