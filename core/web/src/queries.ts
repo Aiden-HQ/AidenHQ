@@ -89,7 +89,7 @@ export const taskQuery = (ref: string, find?: string) =>
 // A view that may have no task reads this: it never lands.
 const NO_TASK: ReturnType<typeof taskQuery> = { key: "task.none", fetch: () => new Promise(() => {}), persist: false };
 /** `taskQuery(ref)`, or a read that never lands while there is no task to read (a hook cannot be skipped). */
-export const maybeTaskQuery = (ref: string | undefined) => (ref ? taskQuery(ref) : NO_TASK);
+export const maybeTaskQuery = (ref: string | undefined, find?: string) => (ref ? taskQuery(ref, find) : NO_TASK);
 /** One agent's page (a teammate's too): its runs, settings, handbook and memory. */
 export const agentPageQuery = (key: string) => q(`agents.page.${key}`, () => agentsApi.page(key), { on: ["fleet", "tasks", "settings"] });
 /** One agent's week: its scorecard. */

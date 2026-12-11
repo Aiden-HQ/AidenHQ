@@ -21,7 +21,7 @@ export function HireStudio({ name, ...thread }: { name: string } & ThreadProps) 
   const real = all.find((b) => b.name === name) ?? byTask;
   const asRequest = !real && /^[a-z]+-\d+$/.test(name);
   // Whether the request is still open: a settled one with no record will never build.
-  const request = useQuery(maybeTaskQuery(asRequest && data ? name.toUpperCase() : undefined)).data;
+  const request = useQuery(maybeTaskQuery(asRequest && data ? name.toUpperCase() : undefined, "")).data;
   const open = request ? request.status === "open" || request.status === "waiting_owner" : undefined;
   // Once the hire is live it is on the roster when the apply that adds it lands. A teammate missing from it counts as removed only some
   // minutes after the record went live (that apply may not have landed yet).

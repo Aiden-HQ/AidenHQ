@@ -374,7 +374,9 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
   }, []);
   // The chat the words made when an attachment after it failed: the composer keeps the file and the error, and this offers
   // a way into the chat instead of leaving the owner on a composer whose chat already exists.
-  const [unattached, setUnattached] = useState<string | null>(null);
+  const [unattached, setUnattachedState] = useState<string | null>(null);
+  const unattachedTask = useRef<string | null>(null);
+  const setUnattached = (t: string | null) => (unattachedTask.current = t, setUnattachedState(t));
   // The message on its way, shown before the kernel answers: a failure keeps it here as "Not sent" with Retry.
   const [pending, setPending] = useState<Pending | null>(null);
   // A retry has no composer send to carry its note, so it says here when the answer can't be confirmed.
@@ -388,6 +390,7 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
     const p: Pending = { id: Date.now() + Math.random(), text, files, attached, landed: !!resume, task: resume, state: "sending" };
     let task: string | null = resume ?? null;
     let landed = !!resume;
+    const existing = resume ? null : unattachedTask.current;
     try {
       if (!resume && intercept && (await intercept(text, files))) return;
       const body = text.trim() || filesOnly(files.length);
@@ -395,7 +398,14 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
       setNotice("");
       onOpening?.(true);
       setUnattached(null);
-      if (!resume) {
+      // The chat the words already made when a file after them failed: what is sent now goes into it, never into a second chat.
+      if (existing) {
+        task = existing;
+        landed = true;
+        if (text.trim()) await tasksApi.comment(task, text.trim(), { request: requests.current.idFor(body) });
+        dropDraft(draftKey, text);
+        setAccepted({ text, n: ++acceptedN.current });
+      } else if (!resume) {
         const request = requests.current.idFor(body);
         const r = fresh ? await chatApi.start(agent.key, body, request) : await chatApi.send(agent.key, body, request);
         // The kernel has the words: they are not an unsent draft any more, even if a file after them fails. Otherwise the chat
