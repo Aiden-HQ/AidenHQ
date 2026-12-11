@@ -27,7 +27,7 @@ const okStream = (gen = "gen-ok") => new Response(new ReadableStream({ start: (c
 const runState = async (w: World) => (await w.db.store.pool.query("select run_state from core.sandboxes where id = $1", [w.sbx])).rows[0]?.run_state;
 
 // One box call: the fake OpenRouter's next answer when it names one, its body (a streamed Responses call by default) and what the box must see. A function step acts between calls.
-type Ask = { reply?: Reply; path?: string; body?: Record<string, unknown>; status?: number; error?: Record<string, unknown>; has?: string; lacks?: string; abortMs?: number; withinMs?: number; atLeastMs?: number };
+type Ask = { reply?: Reply; path?: string; body?: Record<string, unknown>; status?: number; error?: Record<string, unknown>; has?: string; lacks?: string; abortMs?: number; withinMs?: number; atLeastMs?: number; /** The gateway cuts this stream: its read may fail. */ cut?: true };
 type Spend = { now?: true; want: Record<string, unknown>[] };
 type Row = {
   title: string;
@@ -58,7 +58,7 @@ async function ask(w: World, a: Ask) {
   if (a.status !== undefined) expect(r.status).toBe(a.status);
   if (a.error) expect(((await r.json()) as { error: unknown }).error).toMatchObject(a.error);
   else {
-    const text = await r.text().catch(() => "");
+    const text = a.cut ? await r.text().catch(() => "") : await r.text();
     if (a.has !== undefined) expect(text).toContain(a.has);
     if (a.lacks !== undefined) expect(text).not.toContain(a.lacks);
   }
@@ -230,7 +230,7 @@ const rows: Row[] = [
     title: "keep-alive comments never defeat the idle deadline",
     world: { gw: { firstTokenMs: 400, idleMs: 400 } },
     serve: () => new Response(new ReadableStream({ start: (c) => { c.enqueue(frame({ type: "response.created", response: { id: "gen-q" } })); c.enqueue(frame({ type: "response.output_text.delta", delta: "hi" })); setInterval(() => { try { c.enqueue(enc.encode(": ping\n\n")); } catch { /* closed */ } }, 30); } }), { headers: { "content-type": "text/event-stream" } }),
-    asks: [{ withinMs: 5_000 }],
+    asks: [{ withinMs: 5_000, cut: true }],
     then: async (w) => expect(await until("the cut call is closed", async () => (await w.records()).find((c) => c.status !== "reserved"))).toMatchObject({ outcome: "ambiguous", first_token_ms: expect.any(Number) }),
   },
   {
