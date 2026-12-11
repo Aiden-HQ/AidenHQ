@@ -408,7 +408,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     }
     if (req.signal.aborted) return replay(first, held);
     const avoid = [...new Set([...(AVOIDED.get(avoidKey) ?? []), upstream])];
-    const second = await attempt(avoid, true);
+    const second = await attempt(avoid, true, d.holdMs ?? HOLD_MS);
     // No other upstream would take it (or the retry failed): the first answer goes on, and the run keeps its routing.
     if (!("res" in second) || !second.res.ok || !second.res.body) {
       if ("res" in second) await second.res.body?.cancel().catch(() => undefined);
@@ -428,7 +428,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   }
 
   // One upstream call, billed as its own child of the envelope.
-  async function attempt(avoid: readonly string[] = [], quiet = false): Promise<Out> {
+  async function attempt(avoid: readonly string[] = [], quiet = false, firstMs = d.firstTokenMs ?? FIRST_TOKEN_MS): Promise<Out> {
     const child = await chargeChild(d.store, env, usd, model, d.limits);
     if ("kind" in child) return { res: error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why) };
     const c: SpendRow = { ws: env.ws, id: child.id, child: true };
@@ -465,7 +465,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     }
     // The upstream call has its own abort, never the box's: a box that hangs up leaves the answer read to its end and billed.
     const cut = new AbortController();
-    const limit = deadlines({ firstMs: d.firstTokenMs ?? FIRST_TOKEN_MS, idleMs: d.idleMs ?? STREAM_IDLE_MS, cut: () => cut.abort(new Error("the model's stream went quiet")) });
+    const limit = deadlines({ firstMs, idleMs: d.idleMs ?? STREAM_IDLE_MS, cut: () => cut.abort(new Error("the model's stream went quiet")) });
     let generation: string | undefined;
     const stamp = async (id: string) => {
       if (generation) return;
@@ -506,7 +506,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       // proves nothing ran; any other is over but unpriced, left for the reconciler.
       if (whole && status >= 400 && ranNothing(status, generation !== undefined)) await d.store.tx((tx) => releaseUnstarted(tx, c, rec(kind, status)));
       else await leaveUnpriced(d.store, c, rec(kind, status));
-      const why = res.ok ? undefined : await pausedBy(status, text);
+      const why = res.ok || quiet ? undefined : await pausedBy(status, text);
       if (why) return { res: error(400, why.kind === "quota" ? "provider_paused" : "provider_signed_out", `model calls are paused: ${why.message}`) };
       // A shape our own request carried, corrected once and remembered: not a failure.
       if (res.status === 403 && body["deferred_tools"] !== undefined && DEFERRAL_REFUSED.test(text)) {
@@ -520,7 +520,8 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
         return { reask: true };
       }
       if (kind === "transient") return { retry: { afterMs: retryAfterMs(res.headers.get("retry-after")) } };
-      if (kind === "model_unavailable" && !quiet) memory.set(scope("unavailable"), model, r.message);
+      // Our own exclusion may be the only reason a route is gone: that is not the model's account-wide availability.
+      if (kind === "model_unavailable" && !quiet && !ignored.length) memory.set(scope("unavailable"), model, r.message);
       return { res: await terminal(kind, r.message, { upstream_status: status }) };
     }
 
@@ -533,7 +534,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       stamp,
       async (data) => {
         failure = data;
-        await pausedBy(200, data);
+        if (!quiet) await pausedBy(200, data);
       },
       needs,
     );
@@ -620,7 +621,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
           }
           // Quota, a lost sign-in or a refusal: its failure event goes on to the box, which ends the turn.
           if (!(r.kind === "quota" || r.kind === "auth")) {
-            if (r.kind === "model_unavailable" && !quiet) memory.set(scope("unavailable"), model, r.message);
+            if (r.kind === "model_unavailable" && !quiet && !ignored.length) memory.set(scope("unavailable"), model, r.message);
             await d.store.tx((tx) => releaseUnstarted(tx, c, rec(r.kind, res.status)));
             return { res: await terminal(r.kind, r.message) };
           }
