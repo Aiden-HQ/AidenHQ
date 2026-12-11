@@ -39,10 +39,24 @@ beforeAll(() => {
       // C4 has three people writing, C5 seven: unaddressed messages there are gated only where the channel is wide.
       ...["U5", "U6", "U7"].map((u, n) => msg("C4", "private", at("2026-11-24", n), u, { text: "quiet" })),
       ...["U5", "U6", "U7", "U8", "U9", "U10", "U11"].map((u, n) => msg("C5", "public", at("2026-11-24", n), u, { text: "quiet" })),
+      // D2: a DM task filed from U4's message covers U4's later top-level message, not U9's.
+      msg("D2", "im", at("2026-11-25"), "U4", { text: "ask one" }),
+      msg("D2", "im", at("2026-11-25", 60), "U9", { text: "other sender" }),
+      msg("D2", "im", at("2026-11-25", 120), "U4", { text: "ask two" }),
+      // D3: the owner writing in an unrelated thread of the DM does not answer a top-level ask; a top-level reply does.
+      msg("D3", "im", at("2026-11-26", -60), "U4", { text: "an older thread" }),
+      msg("D3", "im", at("2026-11-26"), "U4", { text: "ask three" }),
+      msg("D3", "im", at("2026-11-26", 5), OWNER, { thread: at("2026-11-26", -60) }),
+      msg("D3", "im", at("2026-11-26", 120), "U4", { text: "ask four" }),
+      msg("D3", "im", at("2026-11-26", 125), OWNER, { text: "on it" }),
+      // C5's wide channel: a task filed from its gated first message is no cover once the gate would have refused it.
+      msg("C5", "public", at("2026-11-24", 90), "U6", { thread: at("2026-11-24"), text: "reply" }),
     ]
       .concat([
         task(1, { created: D + 60, closed: D + 7200, markers: [`source:slack:C2:${ts(D)}`] }),
         task(2, { labels: ["waiting-on"], created: at("2026-11-23", 5), closed: null, markers: [`source:slack:D1:${ts(at("2026-11-23"))}`, "source:gmail:thread-x"] }),
+        task(3, { created: at("2026-11-25", 5), closed: null, markers: [`source:slack:D2:${ts(at("2026-11-25"))}`] }),
+        task(4, { created: at("2026-11-24", 30), closed: null, markers: [`source:slack:C5:${ts(at("2026-11-24"))}`] }),
       ])
       .join("\n"),
   );
@@ -82,17 +96,34 @@ test("a channel's size is the people seen writing: a small channel's quiet messa
   expect([wide?.addressing.conversation_size, wide?.gated, wide?.gatedUnsized]).toEqual([7, true, true]);
 });
 
-const P = (owner: boolean, waiting = false, any_filing = owner || waiting): Pred => ({ owner, waiting, any_filing });
+test("a DM's open task covers a later message from the same sender only, and the gate's cover needs a task the gate lets be filed", () => {
+  const all = items();
+  expect(all.get(`D2:${ts(at("2026-11-25", 60))}`)?.covered).toBe(false);
+  expect(all.get(`D2:${ts(at("2026-11-25", 120))}`)?.covered).toBe(true);
+  const reply = all.get(`C5:${ts(at("2026-11-24", 90))}`);
+  expect([reply?.covered, reply?.coveredGate, reply?.coveredGateUnsized]).toEqual([true, false, false]);
+  expect(all.get(`C2:${ts(D + 3600)}`)?.coveredGate).toBe(true);
+});
+
+test("an ask is answered fast only by the owner in its own conversation", () => {
+  const all = items();
+  expect(all.get(`D3:${ts(at("2026-11-26"))}`)?.answeredFast).toBe(false);
+  expect(all.get(`D3:${ts(at("2026-11-26", 120))}`)?.answeredFast).toBe(true);
+});
+
+const P = (owner: boolean, waiting = false, any_filing = owner || waiting, covered = false): Pred => ({ owner, waiting, any_filing, covered });
 const row = (o: Partial<Row> & { arm?: Pred | undefined }): Row => ({ id: o.id ?? "x", kind: "channel", stratum: "s", heldOut: true, weight: 1, asked: false, promised: false, fast: false, covered: false, ...o, arms: { a: "arm" in o ? o.arm : P(false) } });
 const out = (r: Row, mode: Mode) => outcomeOf(r, "a", mode)?.o;
 
 test("needs-a-task: an ask answered fast is dropped from the arm, an open task catches a miss", () => {
   expect(out(row({ asked: true, fast: true, arm: P(false) }), "needs_task")).toBeUndefined();
   expect(out(row({ asked: true, fast: true, arm: P(true) }), "needs_task")).toBeUndefined();
-  expect(out(row({ asked: true, covered: true, arm: P(false) }), "needs_task")).toBe("tp");
-  expect(outcomeOf(row({ asked: true, covered: true, arm: P(false) }), "a", "needs_task")?.credit).toBe(true);
+  expect(out(row({ asked: true, covered: true, arm: P(false, false, false, true) }), "needs_task")).toBe("tp");
+  expect(outcomeOf(row({ asked: true, covered: true, arm: P(false, false, false, true) }), "a", "needs_task")?.credit).toBe(true);
+  // cover the arm would not have had (its own gate refused the task) is no credit
+  expect(out(row({ asked: true, covered: true, arm: P(false) }), "needs_task")).toBe("fn");
   expect(out(row({ asked: true, arm: P(false) }), "needs_task")).toBe("fn");
-  expect(out(row({ asked: false, covered: true, arm: P(true) }), "needs_task")).toBe("fp");
+  expect(out(row({ asked: false, covered: true, arm: P(true, false, true, true) }), "needs_task")).toBe("fp");
   // a not-ask answered fast stays: a filing there is still wrong
   expect(out(row({ asked: false, fast: true, arm: P(true) }), "needs_task")).toBe("fp");
   expect(out(row({ asked: true, arm: undefined }), "needs_task")).toBeUndefined();
@@ -104,7 +135,7 @@ test("promises score against the waiting outcome, and the old scoring keeps the 
   expect(out(row({ asked: true, arm: P(false, true) }), "waiting")).toBe("fp");
   // any_filing: asked or promised is the positive, nothing dropped, no credit
   expect(out(row({ promised: true, arm: P(false, true, true) }), "before_fix")).toBe("tp");
-  expect(out(row({ asked: true, fast: true, covered: true, arm: P(false) }), "before_fix")).toBe("fn");
+  expect(out(row({ asked: true, fast: true, covered: true, arm: P(false, false, false, true) }), "before_fix")).toBe("fn");
 });
 
 test("rates come weighted and unweighted, and a heavy item is listed with its bootstrap interval fixed per run", () => {
@@ -119,6 +150,9 @@ test("rates come weighted and unweighted, and a heavy item is listed with its bo
   expect(m.recall_unweighted).toBe(0.667);
   expect(m.precision).toBe(0.667);
   expect([m.tp, m.fp, m.fn]).toEqual([2, 1, 1]);
+  // a task an arm only relied on is credit, not a filing
+  const credit = metrics([row({ id: "c", asked: true, covered: true, arm: P(false, false, false, true) }), row({ id: "d", asked: true, arm: P(true) })], "a", "needs_task", false);
+  expect([credit.tp, credit.covered_credit, credit.filed_weighted]).toEqual([2, 1, 1]);
   const moved = influential(rows, ["a"], "needs_task");
   expect(moved.filter((x) => x.metric === "recall").map((x) => [x.stratum, x.outcome, x.weight])).toEqual([["heavy", "fn", 200]]);
   expect(moved.some((x) => x.metric === "precision")).toBe(true);
@@ -130,10 +164,11 @@ test("rates come weighted and unweighted, and a heavy item is listed with its bo
 });
 
 test("a policy's predictions: the gate takes only owner tasks, never waiting", () => {
-  const i = { today: true, todayOwner: true, todayWaiting: true, gated: true, gatedUnsized: true } as Item;
+  const i = { today: true, todayOwner: true, todayWaiting: true, gated: true, gatedUnsized: true, covered: true, coveredGate: false, coveredGateUnsized: true } as Item;
   const p = predsOf(i, { today: { owner: true, waiting: true }, facts: { owner: true, waiting: false } });
-  expect(p["today_gate"]).toEqual({ owner: false, waiting: true, any_filing: false });
-  expect(p["model_facts_gate"]).toEqual({ owner: false, waiting: false, any_filing: false });
-  expect(p["model_today"]).toEqual({ owner: true, waiting: true, any_filing: true });
+  expect(p["today_gate"]).toEqual({ owner: false, waiting: true, any_filing: false, covered: false });
+  expect(p["model_facts_gate"]).toEqual({ owner: false, waiting: false, any_filing: false, covered: false });
+  expect(p["model_today"]).toEqual({ owner: true, waiting: true, any_filing: true, covered: true });
+  expect(p["today_gate_unsized"]?.covered).toBe(true);
   expect(predsOf(i)["model_today"]).toBeUndefined();
 });

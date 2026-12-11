@@ -17,13 +17,13 @@
 //   [--second-labeler <role|id>] [--adjudicate]   (a second labeler reads the two heavy strata; `--adjudicate` prints the
 //   disagreements' context to the terminal, and the hand-made verdicts go in `<dir>/label-overrides.json`, id → {asked, promised_to_owner})
 //
-// The store's `raw.ndjson` holds Slack messages and, one line per owner task that carries a `source:slack:` marker, the task's
+// The store's `raw.ndjson` holds Slack messages and, one line per task assigned to the owner that carries a `source:slack:` marker, the task's
 // number, status, labels, `created` and `closed` (epoch seconds, `closed` null while open) and all its `source:` markers. The task
 // lines come from the warehouse (read-only):
 //   select json_build_object('number', t.number, 'status', t.status, 'labels', to_json(t.labels),
 //     'created', extract(epoch from t.created_at), 'closed', extract(epoch from t.closed_at),
 //     'markers', (select json_agg(m.marker order by m.marker) from core.task_markers m where m.task_id = t.id and m.marker like 'source:%'))
-//   from core.tasks t where exists (select 1 from core.task_markers m where m.task_id = t.id and m.marker like 'source:slack:%')
+//   from core.tasks t where t.assignee_user_id is not null and exists (select 1 from core.task_markers m where m.task_id = t.id and m.marker like 'source:slack:%')
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -57,7 +57,7 @@ const hash = (s: string) => createHash("sha256").update(s).digest();
 const share = (s: string) => (hash(s).readUInt32BE(0) % 10_000) / 10_000;
 
 /** Every item: the message, its addressing as the product computes it, what was recorded, and its stratum. */
-export type Item = { id: string; channel: string; kind: Bucket; addressing: Addressing; /** The shipped gate refuses a needs-response task for it. */ gated: boolean; /** The same with every channel's size unknown. */ gatedUnsized: boolean; replied: boolean; /** The owner answered within `ANSWERED_WITHIN`. */ answeredFast: boolean; /** An owner task was open in the message's conversation when it arrived. */ covered: boolean; today: boolean; /** A recorded filing that is an owner task / one that is a `waiting-on` task. */ todayOwner: boolean; todayWaiting: boolean; stratum: string; heldOut: boolean; m: M; context: { owner: boolean; text: string }[]; reply?: string };
+export type Item = { id: string; channel: string; kind: Bucket; addressing: Addressing; /** The shipped gate refuses a needs-response task for it. */ gated: boolean; /** The same with every channel's size unknown. */ gatedUnsized: boolean; replied: boolean; /** The owner answered within `ANSWERED_WITHIN`. */ answeredFast: boolean; /** An owner task was open in the message's conversation when it arrived; and one the shipped gate (the unsized gate) would have let be filed. */ covered: boolean; coveredGate: boolean; coveredGateUnsized: boolean; today: boolean; /** A recorded filing that is an owner task / one that is a `waiting-on` task. */ todayOwner: boolean; todayWaiting: boolean; stratum: string; heldOut: boolean; m: M; context: { owner: boolean; text: string }[]; reply?: string };
 type Bucket = "direct" | "group≤5" | "group6+" | "group?" | "channel";
 
 function load(dir: string) {
@@ -102,23 +102,25 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
   // with an open owner task is tracked there (the product offers a DM's open task to a later top-level message, so a DM's task
   // covers the whole DM).
   const filed = new Map<string, T[]>();
-  const open = new Map<string, { root: string; from: number; to: number }[]>();
+  const open = new Map<string, { root: string; from: number; to: number; author: string | null; origin: string | null }[]>();
   for (const t of tasks) {
     for (const marker of t.markers) {
       const parts = marker.split(":");
       if (parts[0] !== "source" || parts[1] !== "slack") continue;
       const pin = parts[2] === "pin";
       const [ch = "", root = ""] = pin ? [parts[3], parts[4]] : [parts[2], parts[3]];
-      open.set(ch, [...(open.get(ch) ?? []), { root, from: t.created, to: t.closed ?? Infinity }]);
-      if (pin) continue;
       const l = byChannel.get(ch) ?? [];
       const last = [...l].reverse().find((m) => m.root === root && human(m) && m.t <= t.created);
-      if (!last) continue;
+      // The message the task was filed from: its author (a DM's task is offered to that sender's later messages) and its id
+      // (a task the gate would have refused to file is no cover under the gate).
+      open.set(ch, [...(open.get(ch) ?? []), { root, from: t.created, to: t.closed ?? Infinity, author: last?.user ?? null, origin: last ? `${ch}:${last.ts}` : null }]);
+      if (pin || !last) continue;
       const k = `${ch}:${last.ts}`;
       if (!(filed.get(k) ?? []).some((x) => x.number === t.number)) filed.set(k, [...(filed.get(k) ?? []), t]);
     }
   }
   const out: Item[] = [];
+  const origins = new Map<string, (string | null)[]>();
   for (const [channel, l] of byChannel) {
     for (const [i, m] of l.entries()) {
       if (!human(m) || m.t < WINDOW_FROM || m.t > Date.now() / 1000 - DAY) continue;
@@ -142,7 +144,10 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
       const ev: Ev = { connection: "slack", resource: channel, id: `${channel}:${m.ts}`, kind: "message", author: m.user ?? "", addressing };
       const tk = filed.get(`${channel}:${m.ts}`) ?? [];
       const topDm = dm && m.thread === null;
-      const covered = (open.get(channel) ?? []).some((x) => x.from <= m.t && m.t < x.to && (x.root === m.root || topDm));
+      const covers = (open.get(channel) ?? []).filter((x) => x.from <= m.t && m.t < x.to && (x.root === m.root || (topDm && (x.author === null || x.author === m.user))));
+      origins.set(`${channel}:${m.ts}`, covers.map((x) => x.origin));
+      // The owner's answer in the ask's own conversation: a thread's, or a DM's top level and its replies.
+      const answered = after.find((x) => x.root === m.root || (topDm && x.thread === null));
       const ctx = (m.thread === null && dm ? before : thread.filter((x) => x.t < m.t)).slice(-4).map((x) => ({ owner: isOwner(x), text: x.text.slice(0, 400) }));
       const kind = bucketOf(addressing);
       const gated = gateWith(ev, gate);
@@ -150,13 +155,20 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
       // sample does not move with the channel-size estimate.
       const gatedUnsized = gateWith({ ...ev, addressing: { ...addressing, conversation_size: addressing.conversation === "channel" ? null : addressing.conversation_size } }, gate);
       const item: Item = {
-        id: `${channel}:${m.ts}`, channel, kind, addressing, gated, gatedUnsized, replied: ownerReply !== undefined || thread.some((x) => x.t > m.t && isOwner(x)), answeredFast: ownerReply !== undefined && ownerReply.t - m.t <= ANSWERED_WITHIN, covered,
+        id: `${channel}:${m.ts}`, channel, kind, addressing, gated, gatedUnsized, replied: ownerReply !== undefined || thread.some((x) => x.t > m.t && isOwner(x)), answeredFast: answered !== undefined && answered.t - m.t <= ANSWERED_WITHIN, covered: covers.length > 0, coveredGate: false, coveredGateUnsized: false,
         today: tk.length > 0, todayOwner: tk.some((x) => !x.labels.includes("waiting-on")), todayWaiting: tk.some((x) => x.labels.includes("waiting-on")),
         stratum: "", heldOut: share(`split:${channel}`) < 0.5, m, context: ctx, ...(ownerReply ? { reply: ownerReply.text.slice(0, 600) } : {}),
       };
       item.stratum = stratumOf(item);
       out.push(item);
     }
+  }
+  // A task counts as cover under a gate only if that gate would have let its own message file it.
+  const by = new Map(out.map((i) => [i.id, i]));
+  for (const i of out) {
+    const os = origins.get(i.id) ?? [];
+    i.coveredGate = os.some((o) => o === null || !by.get(o)?.gated);
+    i.coveredGateUnsized = os.some((o) => o === null || !by.get(o)?.gatedUnsized);
   }
   return out;
 }
@@ -263,7 +275,7 @@ function skillPrompt(dir: string): string {
 // ---- scoring: pure over rows, so every rule is testable on invented items ----
 
 /** What one policy did with one item: owner task filed, `waiting` outcome, and (the scoring before this fix) any filing at all. */
-export type Pred = { owner: boolean; waiting: boolean; any_filing: boolean };
+export type Pred = { owner: boolean; waiting: boolean; any_filing: boolean; /** An owner task this policy would have had open in the conversation. */ covered: boolean };
 export type Row = { id: string; kind: Bucket; stratum: string; heldOut: boolean; weight: number; asked: boolean; promised: boolean; fast: boolean; covered: boolean; arms: Record<string, Pred | undefined> };
 /** `needs_task`: asks the owner did not answer fast, against owner tasks, a miss in a conversation with an open task counts as
  *  caught. `waiting`: promises to the owner, against the `waiting` outcome. `before_fix`: the scoring before this fix (asked or
@@ -278,18 +290,20 @@ export function outcomeOf(r: Row, arm: string, mode: Mode): { o: Outcome; credit
   if (mode === "needs_task") {
     if (r.asked && r.fast) return undefined;
     if (!r.asked) return { o: p.owner ? "fp" : "tn", credit: false };
-    return p.owner ? { o: "tp", credit: false } : r.covered ? { o: "tp", credit: true } : { o: "fn", credit: false };
+    return p.owner ? { o: "tp", credit: false } : p.covered ? { o: "tp", credit: true } : { o: "fn", credit: false };
   }
   const [positive, got] = mode === "waiting" ? [r.promised, p.waiting] : [r.asked || r.promised, p.any_filing];
   return { o: positive ? (got ? "tp" : "fn") : got ? "fp" : "tn", credit: false };
 }
 
 const rate = (a: number, b: number) => (a + b ? Number((a / (a + b)).toFixed(3)) : null);
-type Sums = { tp: number; fp: number; fn: number; wtp: number; wfp: number; wfn: number };
+type Sums = { tp: number; fp: number; fn: number; wtp: number; wfp: number; wfn: number; wcredit: number };
 function sums(rows: readonly Row[], arm: string, mode: Mode): Sums {
-  const z: Sums = { tp: 0, fp: 0, fn: 0, wtp: 0, wfp: 0, wfn: 0 };
+  const z: Sums = { tp: 0, fp: 0, fn: 0, wtp: 0, wfp: 0, wfn: 0, wcredit: 0 };
   for (const r of rows) {
-    const o = outcomeOf(r, arm, mode)?.o;
+    const x = outcomeOf(r, arm, mode);
+    const o = x?.o;
+    if (x?.credit) z.wcredit += r.weight;
     if (o === "tp") (z.tp++, (z.wtp += r.weight));
     else if (o === "fp") (z.fp++, (z.wfp += r.weight));
     else if (o === "fn") (z.fn++, (z.wfn += r.weight));
@@ -317,7 +331,7 @@ export function interval(rows: readonly Row[], arm: string, mode: Mode, reps = B
   const ps: number[] = [];
   const rs: number[] = [];
   for (let k = 0; k < reps; k++) {
-    const z: Sums = { tp: 0, fp: 0, fn: 0, wtp: 0, wfp: 0, wfn: 0 };
+    const z: Sums = { tp: 0, fp: 0, fn: 0, wtp: 0, wfp: 0, wfn: 0, wcredit: 0 };
     for (const l of by.values()) {
       for (let j = 0; j < l.length; j++) {
         const r = l[Math.floor(rand() * l.length)];
@@ -369,7 +383,7 @@ export function metrics(rows: readonly Row[], arm: string, mode: Mode, ci = true
     tp: z.tp,
     fp: z.fp,
     fn: z.fn,
-    filed_weighted: Math.round(z.wtp + z.wfp),
+    filed_weighted: Math.round(z.wtp - z.wcredit + z.wfp),
     covered_credit: scored.filter((x) => x.credit).length,
     ...(ci ? { ci95: interval(rows, arm, mode) } : {}),
   };
@@ -388,11 +402,11 @@ export function table(rows: readonly Row[], arms: readonly string[], mode: Mode)
 
 /** What each policy did with an item: today's recorded filings, the gate on them, and the model arms' decisions. */
 export function predsOf(i: Item, d?: Decided): Record<string, Pred | undefined> {
-  const model = (x: { owner: boolean; waiting: boolean } | undefined, gate: boolean): Pred | undefined => (x ? { owner: x.owner && !(gate && i.gated), waiting: x.waiting, any_filing: x.owner && !(gate && i.gated) } : undefined);
+  const model = (x: { owner: boolean; waiting: boolean } | undefined, gate: boolean): Pred | undefined => (x ? { owner: x.owner && !(gate && i.gated), waiting: x.waiting, any_filing: x.owner && !(gate && i.gated), covered: gate ? i.coveredGate : i.covered } : undefined);
   return {
-    today: { owner: i.todayOwner, waiting: i.todayWaiting, any_filing: i.today },
-    today_gate: { owner: i.todayOwner && !i.gated, waiting: i.todayWaiting, any_filing: i.today && !i.gated },
-    today_gate_unsized: { owner: i.todayOwner && !i.gatedUnsized, waiting: i.todayWaiting, any_filing: i.today && !i.gatedUnsized },
+    today: { owner: i.todayOwner, waiting: i.todayWaiting, any_filing: i.today, covered: i.covered },
+    today_gate: { owner: i.todayOwner && !i.gated, waiting: i.todayWaiting, any_filing: i.today && !i.gated, covered: i.coveredGate },
+    today_gate_unsized: { owner: i.todayOwner && !i.gatedUnsized, waiting: i.todayWaiting, any_filing: i.today && !i.gatedUnsized, covered: i.coveredGateUnsized },
     model_today: model(d?.today, false),
     model_facts: model(d?.facts, false),
     model_facts_gate: model(d?.facts, true),
@@ -448,6 +462,7 @@ async function main() {
     return a && b && (a.asked !== b.asked || a.promised_to_owner !== b.promised_to_owner) ? { a, b } : undefined;
   };
   if (values.adjudicate) {
+    if (!process.stdout.isTTY) throw new Error("--adjudicate prints message text: run it in a terminal, not redirected");
     // To the terminal only: the context a person needs to settle a split; never written to the report.
     for (const i of heavy.filter((x) => split(x) && !overrides[x.id])) {
       const s = split(i);
