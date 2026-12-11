@@ -23,6 +23,10 @@ export type CatalogModel = {
   created?: number;
   tools?: boolean;
   reasoning?: boolean;
+  /** OpenRouter's `reasoning.mandatory`: the model refuses a disabled reasoning, so an effort of `none` is refused. */
+  reasoningMandatory?: boolean;
+  /** OpenRouter's `reasoning.supported_efforts`: the efforts the model takes; absent, the list says it takes any. */
+  reasoningEfforts?: string[];
 };
 
 export type Item = Record<string, unknown>;

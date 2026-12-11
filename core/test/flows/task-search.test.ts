@@ -304,9 +304,20 @@ test("a row still waiting to embed takes the new model's hash before it is bille
 });
 
 // A scripted chat model: every task it is asked about gets the same summary, or the call fails.
-function summarizer(state: { on: boolean; fail: boolean }) {
+function summarizer(state: { on: boolean; fail: boolean; mandatory?: boolean }) {
   const asked: string[] = [];
   const efforts: string[] = [];
+  // The summary pick's model as OpenRouter's list describes it: the default takes a disabled reasoning; a mandatory
+  // one refuses it and takes only its own efforts.
+  const model = {
+    id: "cheap/model",
+    in: 0,
+    cachedIn: 0,
+    out: 0,
+    output: 600,
+    reasoning: true,
+    ...(state.mandatory ? { reasoningMandatory: true, reasoningEfforts: ["low", "medium", "high"] } : {}),
+  };
   const nope = () => {
     throw new Error("not used by task search");
   };
@@ -328,11 +339,19 @@ function summarizer(state: { on: boolean; fail: boolean }) {
     hydrate: nope,
     account: () => "",
     memory: { get: () => undefined, set: () => undefined, remove: () => undefined, clear: () => undefined },
-    catalog: nope,
+    catalog: () => ({ provider: "openrouter", models: [model] }),
     close: () => undefined,
   };
   return { asked, efforts, summaries: { on: () => state.on, models } };
 }
+
+test("a summary for a model that requires reasoning asks for its lowest accepted effort, never a disable", async () => {
+  const m = summarizer({ on: true, fail: false, mandatory: true });
+  const s = await setup({ embeddings: false, summaries: m.summaries });
+  await s.task("Invoice reconciliation", "Match the invoices to the bank statement.");
+  await s.indexer.pass();
+  expect(m.efforts).toEqual(["low"]);
+});
 
 test("a summary written for a changed task joins its document, is found by its words, and turning summaries off drops it", async () => {
   const state = { on: true, fail: true };
