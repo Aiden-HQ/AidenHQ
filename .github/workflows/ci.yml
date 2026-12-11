@@ -108,11 +108,11 @@ jobs:
           key: go-${{ runner.os }}-${{ hashFiles('core/modules/whatsapp/adapter/wa/go.sum', 'core/modules/whatsapp/adapter/wa/go.mod') }}
 
   # core's flow tests (package.json's `test` roots) on real Postgres 18 (core/compose.dev.yaml, the one image pin). Every leg
-  # computes the same file list (select.ts core) and runs its share (`--shard=k/N`, balanced by the committed core/test/timings.json,
-  # so every leg deals the same way), four files at a time, each on its own database cloned from the migrated template
-  # (core/test/harness.ts). Postgres and poppler start in the background, so they overlap the install.
-  # Runs PR code with no token or secret, like `suites`. Each leg measures its files (`--update-timings`) and the `timings` job
-  # publishes the merged file as the `core-timings` artifact: copy main's over core/test/timings.json to rebalance the legs.
+  # computes the same file list (select.ts core) and runs its share (`--shard=k/N`, balanced by the timings main cached before today:
+  # .github/actions/timings, so every leg deals the same way), four files at a time, each on its own database cloned from the
+  # migrated template (core/test/harness.ts). Postgres starts in the background, so it overlaps the install.
+  # Runs PR code with no token or secret, like `suites`. Each leg measures its files (`--update-timings`) and main's `timings` job
+  # saves the merged result as the next `core-timings-` cache entry (none yet: the legs deal by file count).
   # Legs: 24 on a pull request (a wide selection spreads thin; a narrow one leaves legs empty, which end in seconds), 16 on main (every file); the count is written in `name`, `matrix` and `LEGS`.
   core-pg:
     name: core-pg (${{ matrix.leg }}/${{ github.event_name == 'pull_request' && 24 || 16 }})
@@ -140,21 +140,8 @@ jobs:
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch -q --no-tags --depth=2 origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
-      # poppler-utils (`pdftotext`, which a flow test runs for real) installs from cached .deb files: no apt index on the hot path
-      # (.github/ci/poppler.sh; bubblewrap and nft are on the runner image). It runs in the background; the test step waits.
-      - id: debs
-        run: |
-          . /etc/os-release
-          echo "key=poppler-debs-$VERSION_CODENAME-$(uname -m)-${{ hashFiles('.github/ci/poppler.sh') }}" >> "$GITHUB_OUTPUT"
-      - id: debs-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/poppler-debs
-          key: ${{ steps.debs.outputs.key }}
-      - run: |
-          { if bash .github/ci/poppler.sh ~/poppler-debs "${{ steps.debs-cache.outputs.cache-hit }}"; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/apt.st"; mv "$RUNNER_TEMP/apt.st" "$RUNNER_TEMP/apt.done"; } > "$RUNNER_TEMP/apt.log" 2>&1 &
       # Postgres pulls and starts in the background from the first second the tree exists, before the scope is known (a leg with
-      # nothing to run ends at once and abandons it); the test step waits for it and for the apt packages.
+      # nothing to run ends at once and abandons it); the test step waits for it.
       - run: |
           { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
       - id: scope
@@ -182,6 +169,14 @@ jobs:
           # picks the leg, so every leg installs the browser when the list has one (a cache restore and a check, not a download).
           if (cd core && xargs grep -l 'playwright-core' < "$RUNNER_TEMP/files") > /dev/null 2>&1; then echo "pw=1" >> "$GITHUB_OUTPUT"; fi
           if grep -qx './test/flows/phase5-gate.test.ts' "$RUNNER_TEMP/files"; then (cd core/web && bun install --frozen-lockfile --ignore-scripts --silent); fi
+      # Hosted Ubuntu restricts unprivileged user namespaces: bubblewrap (on the runner image; the module sandbox tests fail, never skip,
+      # without it) needs its AppArmor profile.
+      - if: steps.files.outputs.run
+        run: |
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+      - if: steps.files.outputs.run
+        uses: ./.github/actions/timings
       - id: pw
         if: steps.files.outputs.pw
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -193,19 +188,15 @@ jobs:
       - name: Test
         if: steps.files.outputs.run
         run: |
-          for w in pg apt; do
-            until [ -f "$RUNNER_TEMP/$w.done" ]; do sleep 0.5; done
-            [ "$(cat "$RUNNER_TEMP/$w.done")" = 0 ] || { cat "$RUNNER_TEMP/$w.log"; exit 1; }
-          done
-          # A cached-package warning or a cold-cache download shows its log; a clean install has none.
-          [ -s "$RUNNER_TEMP/apt.log" ] && cat "$RUNNER_TEMP/apt.log"
+          until [ -f "$RUNNER_TEMP/pg.done" ]; do sleep 0.5; done
+          [ "$(cat "$RUNNER_TEMP/pg.done")" = 0 ] || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
           cd core
-          # Every leg deals from the committed timings and measures its own share into a copy (--update-timings writes the first
-          # --timings file: this shard's files only), for the `timings` job.
-          cp test/timings.json "$RUNNER_TEMP/timings.json"
+          # Every leg deals from the cached timings and measures its own share into a copy (--update-timings writes the first
+          # --timings file: this shard's files only), for the `timings` job. No cache entry: bun starts the copy empty.
+          if [ -f ~/core-timings/timings.json ]; then cp ~/core-timings/timings.json "$RUNNER_TEMP/timings.json"; echo "Dealing by $(jq '.files | length' "$RUNNER_TEMP/timings.json") cached timings"; else echo "No cached timings: dealing by file count"; fi
           bun test --parallel=4 --timeout 30000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/$LEGS" $(cat "$RUNNER_TEMP/files")
           mkdir -p "$RUNNER_TEMP/measured" && cp "$RUNNER_TEMP/timings.json" "$RUNNER_TEMP/measured/" # only a finished run's numbers
-      - if: steps.files.outputs.run && github.event_name != 'pull_request'
+      - if: steps.files.outputs.run && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: core-timings-${{ matrix.leg }}
@@ -216,21 +207,16 @@ jobs:
         with:
           path: ${{ steps.bun.outputs.paths }}
           key: ${{ steps.bun.outputs.key }}
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.files.outputs.run && steps.debs-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/poppler-debs
-          key: ${{ steps.debs.outputs.key }}
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.pw.outcome == 'success' && steps.pw.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('core/bun.lock') }}
 
-  # The legs' measured durations, merged over the committed core/test/timings.json (files the run did not run keep theirs),
-  # published as the `core-timings` artifact (main's run every file). Not part of ci-required.
+  # The legs' measured durations, merged over the newest cache entry (a file a leg did not finish keeps its old number) and saved as
+  # the next `core-timings-` entry; files the tree no longer has are dropped. Main's run only (every file). Not part of ci-required.
   timings:
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.core-pg.result != 'skipped' }}
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.core-pg.result != 'skipped' }}
     needs: core-pg
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -240,23 +226,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: core/test/timings.json
-          sparse-checkout-cone-mode: false
+          sparse-checkout: core
+          sparse-checkout-cone-mode: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/core-timings
+          key: core-timings-none
+          restore-keys: core-timings-
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: core-timings-*
           path: ${{ runner.temp }}/legs
-      - run: |
+      - id: merge
+        run: |
           ls "$RUNNER_TEMP"/legs/*/timings.json > /dev/null 2>&1 || { echo "No leg ran a file."; exit 0; }
-          jq -s '{version: .[0].version, files: (reduce .[] as $t ({}; . + $t.files) | to_entries | sort_by(.key) | from_entries)}' \
-            core/test/timings.json "$RUNNER_TEMP"/legs/*/timings.json > "$RUNNER_TEMP/core-timings.json"
-          echo "$(jq '.files | length' "$RUNNER_TEMP/core-timings.json") files measured" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          [ -f ~/core-timings/timings.json ] || { mkdir -p ~/core-timings; echo '{"version":1,"files":{}}' > ~/core-timings/timings.json; }
+          git ls-files core | sed 's#^core/##' | jq -R . | jq -s . > "$RUNNER_TEMP/tracked.json"
+          jq -s --slurpfile tracked "$RUNNER_TEMP/tracked.json" '{version: .[0].version, files: (reduce .[] as $t ({}; . + $t.files) | with_entries(select(.key as $k | $tracked[0] | index($k))) | to_entries | sort_by(.key) | from_entries)}' \
+            ~/core-timings/timings.json "$RUNNER_TEMP"/legs/*/timings.json > "$RUNNER_TEMP/merged.json"
+          mv "$RUNNER_TEMP/merged.json" ~/core-timings/timings.json
+          echo "$(jq '.files | length' ~/core-timings/timings.json) files measured" >> "$GITHUB_STEP_SUMMARY"
+          echo "saved=1" >> "$GITHUB_OUTPUT"
+          echo "key=core-timings-$(date -u +%F)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - if: steps.merge.outputs.saved
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          if-no-files-found: ignore
-          name: core-timings
-          path: ${{ runner.temp }}/core-timings.json
-          retention-days: 30
+          path: ~/core-timings
+          key: ${{ steps.merge.outputs.key }}
 
   # The release tiers (.github/workflows/tiers.yml: the sandbox on real Docker and the release image), for a change under their
   # paths and in the nightly. The release cut in aidenhq-distro calls the same workflow on the sha it releases.
@@ -366,6 +362,18 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.x
+      # The diff base, resolved once and inline (never by a script from the tested tree: later steps hold tokens): the PR merge
+      # commit's first parent (main now), a merge train's main, a push to main's `before`; empty when there is no usable one.
+      - name: Diff base
+        id: base
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/merge-train/*) base=$(git rev-parse origin/main) ;;
+            refs/heads/main) base="${PUSH_BEFORE:-}" ;;
+            *) base=$(git rev-parse HEAD^1) ;;
+          esac
+          if [ -z "$base" ] || [[ "$base" =~ ^0+$ ]] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then base=; fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
       # Secret scan over the commits a PR or push adds (this job already has the full history). The pinned gitleaks binary
       # (checksummed; release more than 7 days old), no action wrapper, so no licence key and it works on forks. Fake secrets in
       # tests are allowlisted by exact value in .gitleaks.toml. The base is the PR merge commit's first parent (main now), never
@@ -380,16 +388,13 @@ jobs:
           GITLEAKS_VERSION: 8.30.1 # released 2026-03-21
           GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb # gitleaks_8.30.1_linux_x64.tar.gz
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BASE: ${{ steps.base.outputs.base }}
         run: |
           curl -sSfL -o "$RUNNER_TEMP/gl.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gl.tgz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/gl.tgz" -C "$RUNNER_TEMP" gitleaks
-          [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1)
-          base="${PR_BASE:-$PUSH_BEFORE}"
-          # a new branch (all-zero before) or a force push (before no longer exists) scans default branch..head
-          if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            base="origin/${DEFAULT_BRANCH}"
-          fi
+          # a new branch (no usable before) or a force push (before no longer exists) scans default branch..head
+          base="${BASE:-origin/${DEFAULT_BRANCH}}"
           git show "${base}:.gitleaks.toml" > "$RUNNER_TEMP/gl.toml" 2>/dev/null || printf '[extend]\nuseDefault = true\n' > "$RUNNER_TEMP/gl.toml"
           # gitleaks always reads `.gitleaksignore` from the checkout (its --gitleaks-ignore-path is added, never replaced),
           # so replace the checkout's copy with the base's, or an empty file when the base has none.
@@ -408,10 +413,12 @@ jobs:
       - name: promtool image
         id: promtool
         if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ steps.base.outputs.base }}
         run: |
-          # a merge train is a push of main plus the PRs: its base is main, never an earlier train commit
-          [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1)
-          case "$GITHUB_REF" in refs/heads/merge-train/*) PR_BASE=$(git rev-parse origin/main) ;; refs/heads/main) PR_BASE= ;; esac
+          # a merge train is a push of main plus the PRs: its base is main, never an earlier train commit; main's own push checks its own tree
+          PR_BASE=$BASE
+          [ "$GITHUB_REF" = refs/heads/main ] && PR_BASE=
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet "$PR_BASE" HEAD -- core/modules/monitoring/prometheus; then
             echo "the monitoring rules are unchanged: promtool skipped"
             exit 0
@@ -448,14 +455,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           # read:packages, for other orgs' ghcr images (GITHUB_TOKEN can't read them); sent to the Packages API only
           PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
+          BASE: ${{ steps.base.outputs.base }}
         run: |
-          # the diff base, resolved here (never by a script from the tested tree: this step holds tokens), as .github/ci/base.sh does
-          case "$GITHUB_REF" in
-            refs/heads/merge-train/*) base=$(git rev-parse origin/main) ;;
-            refs/heads/main) base="${PUSH_BEFORE:-}" ;;
-            *) base=$(git rev-parse HEAD^1) ;;
-          esac
-          if [ -z "$base" ] || [[ "$base" =~ ^0+$ ]] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then base=; fi
+          base=$BASE
           # a merge train compares with its merge base (main may have moved on since it branched), as does a push with no usable before
           case "$GITHUB_REF" in refs/heads/merge-train/*) base= ;; esac
           [ -n "$base" ] || base=$(git merge-base origin/main "$HEAD_SHA" 2>/dev/null || git rev-parse "$HEAD_SHA~1")
@@ -499,7 +501,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PR_BASE: ${{ github.event.pull_request.base.sha }}
       DOCKERFILES: ${{ needs.images.outputs.dockerfiles }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -509,6 +510,17 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.x
+      # Where the scanner and its exceptions are read from, resolved once and inline: on a pull request the merge commit's first
+      # parent (main now; the payload's base.sha goes stale as main moves), on a merge train main, on a push to main nothing (its own tree).
+      - name: Source commit
+        id: src
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/merge-train/*) src=$(git rev-parse origin/main) ;;
+            refs/heads/main) src= ;;
+            *) src=$(git rev-parse HEAD^1) ;;
+          esac
+          echo "src=$src" >> "$GITHUB_OUTPUT"
       - name: Install grype
         env:
           GRYPE_VERSION: 0.122.1 # released 2026-11-18
@@ -519,13 +531,12 @@ jobs:
           tar xzf "$RUNNER_TEMP/grype.tgz" -C "$RUNNER_TEMP" grype
           sudo install -m 0755 "$RUNNER_TEMP/grype" /usr/local/bin/grype
       - name: Scan (no build)
+        env:
+          src: ${{ steps.src.outputs.src }}
         run: |
           # On a pull request the scanner and its exceptions come from the base commit, on a merge train from main (its tree holds
           # the PRs' own edits), so no PR can run its own code here or loosen its own scan; a base without the scanner fails
           # closed. A push to main runs main's own.
-          [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1) # the payload's base.sha goes stale as main moves; the merge commit's first parent is main now
-          src="$PR_BASE"
-          case "$GITHUB_REF" in refs/heads/merge-train/*) src=$(git rev-parse origin/main) ;; refs/heads/main) src="" ;; esac
           if [ -n "$src" ]; then
             git show "$src:core/modules/ci/template/.github/supply-chain/image-scan.ts" > "$RUNNER_TEMP/image-scan.ts" \
               || { echo "::error::the base commit has no core/modules/ci/template/.github/supply-chain/image-scan.ts: the PR that adds the scanner can't run it"; exit 1; }
@@ -560,14 +571,8 @@ jobs:
           persist-credentials: false
       - name: helm and kubeconform, pinned by checksum
         run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP"
-          curl -fsSLo helm.tgz https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz
-          echo "a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496  helm.tgz" | sha256sum -c -
-          curl -fsSLo kc.tgz https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz
-          echo "c31518ddd122663b3f3aa874cfe8178cb0988de944f29c74a0b9260920d115d3  kc.tgz" | sha256sum -c -
-          tar xzf helm.tgz linux-amd64/helm && tar xzf kc.tgz kubeconform
-          mv linux-amd64/helm kubeconform /usr/local/bin/
+          bash .github/ci/tool.sh https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496 linux-amd64/helm
+          bash .github/ci/tool.sh https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz c31518ddd122663b3f3aa874cfe8178cb0988de944f29c74a0b9260920d115d3 kubeconform
       - run: deploy/helm/core/tests/render.sh
 
   ci-required:
@@ -587,7 +592,8 @@ jobs:
     steps:
       # A newer push cancels this run's jobs, yet this job still runs and would post a red for the old head. When a job was
       # cancelled and the PR's head has moved on (or a newer run of this head replaced it), cancel this run too and post nothing; a cancelled job on the current head (a
-      # timeout, a manual cancel) falls through to the gate and fails it.
+      # timeout, a manual cancel) falls through to the gate and fails it. (GitHub reports a job that hit its timeout as `cancelled`,
+      # not `failure`, so the cancelled jobs cannot simply skip this job: that would post nothing for a timed-out test.)
       - if: ${{ github.event_name == 'pull_request' && contains(needs.*.result, 'cancelled') }}
         env:
           GH_TOKEN: ${{ github.token }}

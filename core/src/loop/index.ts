@@ -1,6 +1,7 @@
 export { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
 export { cap, fence, FENCE_CLOSE, FENCE_OPEN, stripHidden } from "./fence.ts";
 export { loadPrompts, PROMPT_IDS, PROMPTS_DIR } from "./prompts.ts";
+export { PDFTOTEXT_ARGS } from "./pdf.ts";
 export type { PromptId, Prompts } from "./prompts.ts";
 export { contextBlocks, render, ToolView, type Context, type Envelope, type Facts, type Item, type Line } from "./render.ts";
 export { codexPrompt, type CodexPromptOptions } from "./codex-prompt.ts";

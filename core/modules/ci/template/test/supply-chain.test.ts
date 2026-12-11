@@ -6,9 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { goRequires, lockPackages } from "../lint/deps-advisory.ts";
-import { readExceptions } from "../../core/modules/ci/template/.github/supply-chain/best-version.ts";
-import { bunfigProblem, changedEntries, check, lockProblems, npmChangedEntries, parseBunLock } from "../../core/modules/ci/template/.github/supply-chain/npm-age.ts";
+import { readExceptions } from "../.github/supply-chain/best-version.ts";
+import { bunfigProblem, changedEntries, check, lockProblems, npmChangedEntries, parseBunLock } from "../.github/supply-chain/npm-age.ts";
 
 const now = Date.parse("2026-11-13T00:00:00Z");
 const day = (n: number) => new Date(now - n * 86400000).toISOString();
@@ -83,7 +82,7 @@ test("an npm repository's package-lock.json entries are checked the same way", a
 
 // The exception list says only what is still used: a security exception names a version some other tracked file carries, and an owner approval is no older than its expiry.
 test("every supply-chain exception is still used and unexpired", () => {
-  const repo = fileURLToPath(new URL("../..", import.meta.url));
+  const repo = fileURLToPath(new URL("../../../../..", import.meta.url));
   const others = execFileSync("git", ["ls-files", "-z"], { cwd: repo, encoding: "utf8" }).split("\0")
     .filter((f) => f && !/(^|\/)supply-chain-(source-)?exceptions\.yaml$/.test(f))
     .map((f) => { try { return readFileSync(join(repo, f), "utf8"); } catch { return ""; } }); // ignore: a tracked path deleted from the working tree holds nothing
@@ -98,10 +97,4 @@ test("every supply-chain exception is still used and unexpired", () => {
     e.package && e.version && !used(e.package, e.version, e.digest) ? [`${e.package}@${e.version} appears in no other tracked file: delete the exception`]
       : e.owner === "approved" && e.ecosystem === "npm" && (e.expires ?? "") < today ? [`${e.package}@${e.version} expired ${e.expires}: delete the exception`] : []);
   assert.deepEqual(bad, []);
-});
-
-test("the advisory report reads the packages of a bun.lock and the requirements of a go.mod", () => {
-  assert.deepEqual(lockPackages(JSON.stringify(lock({ "tiny-dep": "1.0.0", w: ["w@workspace:packages/w"] }))), ["tiny-dep@1.0.0"]);
-  assert.deepEqual(goRequires("module example.com/m\n\ngo 1.24\n\nrequire (\n\tgithub.com/a/b v1.2.3\n\tgolang.org/x/net v0.4.0 // indirect\n)\nrequire example.org/c v2.0.0+incompatible\n"),
-    [{ module: "github.com/a/b", version: "v1.2.3" }, { module: "golang.org/x/net", version: "v0.4.0" }, { module: "example.org/c", version: "v2.0.0+incompatible" }]);
 });

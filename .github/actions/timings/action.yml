@@ -1,0 +1,19 @@
+# The per-file test timings that balance `bun test --shard`, restored into ~/core-timings/timings.json (absent when none is cached:
+# bun then deals by file count). Main's `timings` job saves one entry per run, named `core-timings-<UTC date>-<run>`. Every leg of a
+# run must deal from the same file, or a file can land in two legs or none. So a leg takes the newest entry dated before the tested
+# commit's UTC day: such an entry can no longer appear, whenever the leg starts, and every leg reads the same commit.
+name: core-timings
+description: Restore the test timings main saved before the tested commit's day.
+runs:
+  using: composite
+  steps:
+    - id: keys
+      shell: bash
+      run: |
+        at=$(git show -s --format=%ct HEAD)
+        { echo "keys<<EOF"; for i in 1 2 3 4 5 6 7; do echo "core-timings-$(date -u -d "@$((at - i * 86400))" +%F)-"; done; echo EOF; } >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/core-timings
+        key: core-timings-none
+        restore-keys: ${{ steps.keys.outputs.keys }}
