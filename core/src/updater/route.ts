@@ -93,8 +93,8 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       for (const port of [3121, 3130]) {
         const on = open.filter((l) => l.port === port).map((l) => l.addr);
         if (on.length === 0) return fail(`local: nothing listens on ${port}`);
-        // Loopback only, except the LAN variant's 3121 on the one LAN address the owner chose (never every interface).
-        const allowed = port === 3121 && e.lan ? [e.ip] : [];
+        // Loopback only, except the LAN variant's board and apps ports on the one LAN address the owner chose (never every interface).
+        const allowed = e.lan ? [e.ip] : [];
         const wide = on.filter((a) => a !== "127.0.0.1" && !allowed.includes(a));
         if (wide.length) return fail(`local: ${port} is bound to ${wide[0]}, expected 127.0.0.1`);
         if (port === 3121 && e.lan && !on.includes(e.ip)) return fail(`local: 3121 is not published on the LAN address ${e.ip}`);
