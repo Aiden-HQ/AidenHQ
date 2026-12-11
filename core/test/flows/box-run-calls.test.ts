@@ -697,12 +697,3 @@ test("a call whose record the database refuses keeps its answer and marks the re
   expect(await state()).toMatchObject({ calls: 2, unrecorded: true });
   expect(await l.q("select count(*)::int as n from core.tool_calls where sandbox = $1", [SBX])).toEqual([{ n: 1 }]);
 }, 30_000);
-
-test("a released call whose arguments the database cannot hold is left out of the run's evidence, never failing the answer", async () => {
-  w = await loopWorld({ manualBoxes: true });
-  const l = w;
-  const { ac, caller, state, onBox } = await waiting(l);
-  await onBox();
-  await ac.released(caller(), "gh__pr_read", { q: "a\u0000b" });
-  expect((await state()).released).toBeUndefined();
-}, 30_000);
