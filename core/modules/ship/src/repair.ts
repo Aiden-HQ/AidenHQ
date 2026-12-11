@@ -77,7 +77,7 @@ const quote = (paths: string[]) => paths.slice(0, 20).map((p) => `\`${p.replace(
 // Words from the box (a generator's output) are data: kept short, on their own lines, with no backticks to break out of.
 const said = (t: string) => t.replace(/`/g, "'").slice(0, 1500);
 
-export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { dirty: boolean }, s: Settings, cutoff?: number): Promise<Repair> {
+export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { dirty: boolean }, s: Settings, cutoff?: number, aside?: Query): Promise<Repair> {
   const repo = pr.repo.toLowerCase();
   const key = [repo, pr.number, pr.head, pr.generation];
   const read = (connection: string, tool: string, args: unknown) => (cutoff === undefined ? readTool(ctx, connection, tool, args) : readWithin(ctx, cutoff, connection, tool, args));
@@ -126,7 +126,9 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
       return { kind: "wait", why: `ship's repair check can't start: ${said(words).slice(0, 300)}`, in: SPEND_WAIT_MS };
     }
     const run = Started.parse(started);
-    await q(
+    // The check is launched (a write that is never cancelled): its row commits outside the round's transaction so a pass cut after it
+    // still finds the running check, instead of launching a second one on the next pass.
+    await (aside ?? q)(
       `insert into repairs (repo, number, head, generation, attempt, check_id, hash, base, base_ref, plan, phase) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'check')
        on conflict (repo, number, head, generation) do update set attempt = excluded.attempt, check_id = excluded.check_id, hash = excluded.hash, base = excluded.base,
          base_ref = excluded.base_ref, plan = excluded.plan, phase = 'check', started_at = now()`,

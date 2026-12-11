@@ -17,7 +17,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { createHash, randomUUID } from "node:crypto";
 import { deliverBatch, deliverOnce, RetryAt, retryAtOf, z } from "@aidenhq/core-sdk";
-import { batchYield, isPassCut, PassCut, roomIn } from "./deadline.ts";
+import { batchYield, CALL_COST_MS, DEFAULT_CALL_COST_MS, effectsCost, isPassCut, PassCut, roomIn } from "./deadline.ts";
 import { repairConflict } from "./repair.ts";
 import { APPROVE, ASSIGN, baseMergedOnly, carryVerify, carryWhy, DISMISS, intentBroken, intentOf, IntentSchema, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, REQUEST_REVIEW, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
@@ -437,7 +437,7 @@ async function settleFixes(q: Query, ctx: HostApi, e: Ev, repo: string, n: numbe
 }
 
 /** One round of an adopted PR: read its facts, decide, and return what Ship owes for it. */
-export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg: Cfg, row: Row, cutoff?: number): Promise<Effect[]> {
+export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg: Cfg, row: Row, cutoff?: number, room?: () => number, aside?: Query): Promise<Effect[]> {
   const repo = e.repo.toLowerCase();
   // Every read in the round starts inside the pass; a cut is the PR's deferral, never a failed round.
   const need = () => {
@@ -506,7 +506,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   // A stacked PR moves onto the default branch first: its conflicts are repaired against the base it ends on.
   if (!busy && live && !r.fork && !f.retarget && s.fix.includes("conflicts")) {
     need();
-    const rep = await repairConflict(q, ctx, { repo: e.repo, number: n, head: f.head, generation: r.generation, dirty: f.dirty }, s, cutoff);
+    const rep = await repairConflict(q, ctx, { repo: e.repo, number: n, head: f.head, generation: r.generation, dirty: f.dirty }, s, cutoff, aside);
     if (rep.kind === "apply") return [...out, { position: e.position, kind: "call", ...rep.call, ref: repairRef(e.repo, n, f.head) }, ...(await finish(q, e, n, r, f, { kind: "wait", code: "repair", why: "ship's repair is writing its merge commit" }))];
     if (rep.kind === "hold") return [...out, ...(await finish(q, e, n, r, f, { kind: "wait", code: "repair_held", why: rep.why }))];
     if (rep.kind === "engineer") leftover = rep.why;
@@ -586,10 +586,16 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     return [...out, ...(await finish(q, e, n, r, f, { kind: "wait", code: "reapprove", why: "the approval check could not carry the earlier approval to this head, so a person's fresh review is asked" }, book))];
   }
   if (d.kind === "resolve") {
+    // Resolutions are returned calls filed after the answer: page them by the filing time the pass has left, keeping one call for the
+    // round's own note. A page of zero leaves the PR due (its transaction rolls back) instead of returning calls past the deadline.
+    const spend = CALL_COST_MS.pr_resolve_thread ?? DEFAULT_CALL_COST_MS;
+    const budget = room === undefined ? Infinity : room() - effectsCost(out) - DEFAULT_CALL_COST_MS;
+    const page = Math.min(30, Math.max(0, Math.floor(budget / spend)));
+    if (page === 0) throw new PassCut("the round has no room for its thread resolutions");
     // Each open thread resolved by its root comment (a thread already resolved is gone from the list), asked again while one stays open.
     await upsertAsk(q, repo, n, f.head, "resolve");
     // A page a round, so one PR's reply stays small: the rest are resolved by the next asking.
-    for (const comment of d.threads.slice(0, 30)) out.push(call(e.position, RESOLVE_THREAD, { repo: e.repo, number: n, comment }));
+    for (const comment of d.threads.slice(0, page)) out.push(call(e.position, RESOLVE_THREAD, { repo: e.repo, number: n, comment }));
   }
   if (d.kind === "merge") {
     // The approval check's stored verdict, held to the PR as it stands now, right before the merge or the enqueue is asked: an old
@@ -1070,7 +1076,7 @@ async function onState(q: Query, raw: unknown): Promise<void> {
  * One due PR's work in the pass, in its own transaction (`workPass`): its intents in log order with one read of GitHub shared by them,
  * then its round. A row of a repo Ship no longer works is only read for its state, and closed if GitHub says so.
  */
-export async function workPr(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg, cutoff?: number): Promise<Effect[]> {
+export async function workPr(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg, cutoff?: number, room?: () => number, aside?: Query): Promise<Effect[]> {
   const out: Effect[] = [];
   const need = () => {
     if (cutoff !== undefined && !roomIn(cutoff)) throw new PassCut("the PR's work ran out of time");
@@ -1101,7 +1107,7 @@ export async function workPr(q: Query, ctx: HostApi, position: string, pr: { rep
     return out.map((x) => ({ ...x, position }));
   }
   need();
-  out.push(...(await round(q, ctx, e, pr.number, s, cfg, row, cutoff)));
+  out.push(...(await round(q, ctx, e, pr.number, s, cfg, row, cutoff, room, aside)));
   return out.map((x) => ({ ...x, position }));
 }
 

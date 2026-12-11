@@ -11,7 +11,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { deliverOnce, retryAtOf, z } from "@aidenhq/core-sdk";
 import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
-import { isPassCut, passDeadline, PassCut, roomIn } from "./deadline.ts";
+import { CALL_COST_MS, DEFAULT_CALL_COST_MS, effectsCost, isPassCut, passDeadline, PassCut, roomIn } from "./deadline.ts";
 import { health, passKey } from "./health.ts";
 import { effective } from "./settings.ts";
 import { call, pass, QUIET_MARKER, storedEffects, workPr, type Cfg, type Effect, type Query } from "./subscriber.ts";
@@ -20,9 +20,6 @@ const DAILY = "20 hours";
 const DUE_PER_PASS = 20;
 /** A pass stops taking PRs past this many effects: with a round's few dozen at most and the daily duties' pages, a reply stays within the kernel's 500. */
 const EFFECTS_PER_PASS = 150;
-/** What filing a returned call costs before the handler's answer counts, by tool: a merge, close or branch write is a slow vendor write, a note or thread a cheap one. */
-const CALL_COST_MS: Record<string, number> = { pr_merge: 5_000, pr_close: 5_000, pr_update_branch: 5_000, pr_rerun: 5_000, pr_apply_repair: 5_000, pr_retarget: 5_000, code_review_run: 5_000 };
-const DEFAULT_CALL_COST_MS = 1_000;
 const BRANCH_COST_MS = CALL_COST_MS.branch_delete ?? DEFAULT_CALL_COST_MS;
 const REMIND_COST_MS = CALL_COST_MS.pr_note ?? DEFAULT_CALL_COST_MS;
 const CLOSE_COST_MS = CALL_COST_MS.pr_close ?? DEFAULT_CALL_COST_MS;
@@ -36,9 +33,6 @@ const nudgeWords = (days: number, closeIn: number, author: string) => `This pull
 /** The pass's own state: `at` when a read met a budget GitHub said is used up (its reset, epoch ms), so the rest of the tick waits for the next one; `spent` the filing time its returned calls have already reserved; `stopped` when a phase ran out of room and left the rest to the next pass; `left` one duty's share of that filing time, so a backlog in one does not starve the next; `cut` the pass's one monotonic deadline. */
 type Halt = { at?: number; spent: number; stopped?: boolean; left?: number | undefined; cut: number };
 
-/** One call effect's filing cost, and a set of effects' total: the real per-tool cost, never a flat second per call. */
-const effectCost = (e: Effect) => (e.kind === "call" ? (CALL_COST_MS[e.tool] ?? DEFAULT_CALL_COST_MS) : 0);
-const effectsCost = (effects: Effect[]) => effects.reduce((n, e) => n + effectCost(e), 0);
 /** The filing time the pass can still spend before its deadline. */
 const roomLeft = (halt: Halt) => halt.cut - performance.now() - halt.spent;
 /** Whether any call effect still fits before the pass deadline. */
@@ -53,7 +47,7 @@ async function each<T>(ctx: HostApi, what: string, items: T[], fn: (item: T, hal
   const out: Effect[] = [];
   for (const [i, item] of items.entries()) {
     // This item's reads and calls must still fit the pass deadline and this duty's share of the filing time.
-    if (halt.stopped || (halt.left !== undefined && halt.left <= 0) || !roomForCalls(halt)) {
+    if (halt.stopped || (halt.left !== undefined && halt.left <= 0) || !roomIn(halt.cut) || !roomForCalls(halt)) {
       halt.stopped = true;
       break;
     }
@@ -281,6 +275,8 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
          -- A PR backing off after a failure waits whole: an intent recorded since does not cut its backoff short.
          and not exists (select 1 from pending o where o.repo = p.repo and o.number = p.number and o.tries > 0 and o.ready_at > now())
          and not exists (select 1 from adoptions a where a.repo = p.repo and a.number = p.number and a.fails > 0 and a.next_at > now())
+         -- A PR a pass deferred waits whole too: an intent recorded since does not cut its backoff short.
+         and not exists (select 1 from adoptions a where a.repo = p.repo and a.number = p.number and a.deferrals > 0 and a.next_at > now())
        union all
        select repo, number, next_at from adoptions a where state <> 'closed' and next_at <= now()
          and not exists (select 1 from pending p where p.repo = a.repo and p.number = a.number and p.ready_at > now())
@@ -299,7 +295,7 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
     try {
       const got = await ctx.db.tx(({ query: q }) =>
         deliverOnce(q, key, storedEffects, async () => {
-          const effects = await workPr(q, ctx, position, pr, cfg, halt.cut);
+          const effects = await workPr(q, ctx, position, pr, cfg, halt.cut, () => roomLeft(halt), ctx.db.query);
           // The PR's calls are admitted whole: one that does not fit the pass reserve leaves the PR (and its transaction) for the next pass.
           if (!fitsEffect(halt, effectsCost(effects))) throw new PassCut(`the calls of ${passKey(pr)} do not fit the pass`);
           return effects;
@@ -357,7 +353,7 @@ export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false
     const share = ran ? undefined : shareOfRoom(halt, duties.length - i);
     halt.stopped = false;
     // A daily duty does not start with GitHub's budget used up, a full reply, or less than one call's room left.
-    if (!ran && (halt.at !== undefined || out.length >= EFFECTS_PER_PASS || !roomForCalls(halt) || share === 0)) {
+    if (!ran && (halt.at !== undefined || out.length >= EFFECTS_PER_PASS || !roomIn(halt.cut) || !roomForCalls(halt) || share === 0)) {
       if (halt.at === undefined) pass.more = true;
       continue;
     }
