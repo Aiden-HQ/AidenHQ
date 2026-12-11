@@ -5,7 +5,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import type { z } from "zod";
 import type { AttemptRef } from "../kinds/index.ts";
-import { SILENT, supervise, type Supervised } from "../proc/index.ts";
+import { SILENT, supervise, within, type Supervised } from "../proc/index.ts";
 import { TIER } from "./module.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
@@ -134,10 +134,17 @@ export function startWorkers(d: WorkersDeps): Workers {
   const tokenId = (w: { key: string }) => `${w.key}#${run}`;
   let spawned = 0;
 
+  // A draining worker's wait for its last live call to end.
+  const drained = new Map<string, () => void>();
   const end = (id: CallId, r: InvokeResult) => {
     const c = live.get(id);
     if (!c) return;
     live.delete(id);
+    const last = drained.get(c.worker);
+    if (last && ![...live.values()].some((x) => x.worker === c.worker)) {
+      drained.delete(c.worker);
+      last();
+    }
     c.ended = true;
     clearTimeout(c.timer);
     clearInterval(c.renewTimer);
@@ -335,7 +342,12 @@ export function startWorkers(d: WorkersDeps): Workers {
       write(w, { jsonrpc: "2.0", method: "cancel", params: { call: id } });
       end(id, { error: "cancelled", why: "its worker was replaced" });
     }
-    while (retiring.has(w) && [...live.values()].some((c) => c.worker === w.key)) await Bun.sleep(200);
+    if ([...live.values()].some((c) => c.worker === w.key)) {
+      await new Promise<void>((resolve) => {
+        const earlier = drained.get(w.key);
+        drained.set(w.key, () => (earlier?.(), resolve()));
+      });
+    }
     if (retiring.has(w)) await retire(w);
   };
   const slotOf = (m: LoadedModule) => (TIER[m.tier].ownWorker ? `tp:${m.name}` : "official");
@@ -344,11 +356,9 @@ export function startWorkers(d: WorkersDeps): Workers {
   const READY_OP = "hook:ready";
   const ready = async (w: Worker, m?: LoadedModule): Promise<string | undefined> => {
     const limit = Math.max(10_000, 5 * d.livenessMs);
-    const ask = async (op: string, input: unknown = null) => {
-      const timer = new Promise<{ late: true }>((r) => setTimeout(() => r({ late: true }), limit));
-      return Promise.race([request(w, "invoke", { call: CallId.parse(randomUUID()), deadline: Date.now() + limit, module: m!.name, op, input }), timer]);
-    };
-    const first = m ? await ask(READY_OP) : await Promise.race([request(w, "ping"), new Promise<{ late: true }>((r) => setTimeout(() => r({ late: true }), limit))]);
+    const late = () => ({ late: true as const });
+    const ask = (op: string, input: unknown = null) => within(request(w, "invoke", { call: CallId.parse(randomUUID()), deadline: Date.now() + limit, module: m!.name, op, input }), limit, late);
+    const first = await (m ? ask(READY_OP) : within(request(w, "ping"), limit, late));
     if ("late" in first) return `its worker did not answer within ${limit / 1000} s`;
     if ("error" in first && first.error.code !== ERR.none) return first.error.message;
     // Every page the manifest declares is served by the module's `page` op, asked as the frame asks it: a page that is missing,

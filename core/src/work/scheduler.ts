@@ -1,13 +1,13 @@
 import { OnlyIf } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { engineUpkeep } from "../engine/index.ts";
-import { append, LOG_DAYS, prune, pruneKeys } from "../events/index.ts";
-import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
+import { append } from "../events/index.ts";
+import { AgentId, AttemptId, Authority, onceEvery, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
-import { workspaces, type Store, type Tx } from "../store/index.ts";
+import type { Store, Tx } from "../store/index.ts";
 import { lastSlot, nextSlot } from "../schedule/index.ts";
 import { end, parkUnclaimed } from "./attempt.ts";
-import { serialPass } from "./loop.ts";
+import { serialPass, singleFlight, steps, within } from "../proc/index.ts";
+import { retain, type InWs } from "./retention.ts";
 import { TICK } from "./subscribe/deliver.ts";
 import { closeRetiredRoutineTasks, handOverRoutine } from "./subscribe/routines.ts";
 import { plan } from "./board.ts";
@@ -26,12 +26,6 @@ const STEP_MS = 60_000;
 /** Server-side bounds for a scheduler transaction, so a query behind a killed run's lock aborts instead of holding the lane. */
 const STATEMENT_MS = 55_000;
 const LOCK_MS = 15_000;
-/** How long spend rows (and the other run records) are kept: the Board's cost windows reach no further. */
-export const RECORD_DAYS = 62;
-/** A finished work item's model outputs (transcripts) are kept this long: the run-history rule, shorter than the record's own window. */
-const OUTPUT_DAYS = 30;
-const OUTPUT_BATCH = 5000;
-const OUTPUT_BATCHES = 50;
 const Key = z.object({ workspace_id: WorkspaceId, agent_id: AgentId, task_id: TaskId });
 const Orphan = Key.extend({ live_run: AttemptId });
 const StaleKey = z.object({ workspace_id: WorkspaceId, id: TaskId });
@@ -231,73 +225,31 @@ export async function retryTrial(w: W, module: string, agents: AgentId[]): Promi
 
 // `due` adds another module's due pass to this one loop (the source runner's spawns), and `retain` its hourly retention.
 export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolean; backstopMs?: number; owner?: Store; reconcile?: () => Promise<void>; due?: () => Promise<void>; retain?: () => Promise<void> } = {}) {
-  const inWs = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) =>
+  const inWs: InWs = (ws, fn) =>
     store.tx(async (tx) => {
       await tx.query(`set local statement_timeout = '${STATEMENT_MS} ms'`);
       await tx.query(`set local lock_timeout = '${LOCK_MS} ms'`);
       return fn({ ...deps, tx, ws });
     });
-  // A step whose work outlived its deadline stays here until it settles: the next pass skips that name rather than stacking
-  // another copy of the same abandoned database work and draining the pool.
-  const inflight = new Map<string, Promise<unknown>>();
-  // One step under its own deadline. Abandoned or failed work is logged with the step's duration and the pass goes on: the
-  // schedule lane must never wait for an earlier step, and a stall must name itself.
-  const step = async <T>(name: string, budgetMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> => {
-    if (inflight.has(name)) {
-      console.warn(JSON.stringify({ msg: "scheduler step", step: name, ms: 0, outcome: "skipped", why: "an earlier run is still in flight" }));
-      return undefined;
-    }
-    const began = performance.now();
-    const ctl = new AbortController();
-    const over = Promise.withResolvers<true>();
-    const timer = setTimeout(() => {
-      over.resolve(true);
-      ctl.abort(new Error(`${name} ran past its ${budgetMs} ms bound`));
-    }, Math.max(1, budgetMs));
-    timer.unref?.();
-    try {
-      const work = run(ctl.signal);
-      work.catch(() => undefined);
-      inflight.set(name, work);
-      const settle = () => {
-        if (inflight.get(name) === work) inflight.delete(name);
-      };
-      work.then(settle, settle);
-      const first = await Promise.race([
-        work.then((value) => ({ done: true as const, value })),
-        over.promise.then(() => ({ done: false as const })),
-      ]);
-      const ms = Math.round(performance.now() - began);
-      if (!first.done) {
-        console.warn(JSON.stringify({ msg: "scheduler step", step: name, ms, outcome: "overran", budget_ms: budgetMs }));
-        return undefined;
-      }
-      console.info(JSON.stringify({ msg: "scheduler step", step: name, ms, outcome: "ok" }));
-      return first.value;
-    } catch (err) {
-      const ms = Math.round(performance.now() - began);
-      console.warn(JSON.stringify({ msg: "scheduler step", step: name, ms, outcome: "failed", error: err instanceof Error ? err.message : String(err) }));
-      return undefined;
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-  let lastRetention = 0;
-  let lastReconcile = 0;
-  let lastStale = 0;
-  let lastRetired = 0;
-  let lastNet = 0;
-  let lastBeat = 0;
-  let reconciling: Promise<void> | undefined;
-  let unarming: Promise<void> | undefined;
+  // The schedule lane must never wait for an earlier step.
+  const step = steps("scheduler");
+  const clock = () => deps.now().getTime();
+  const hourly = { retention: onceEvery(3_600_000, clock), stale: onceEvery(3_600_000, clock), net: onceEvery(3_600_000, clock) };
+  const minutely = { reconcile: onceEvery(60_000, clock), retired: onceEvery(60_000, clock), beat: onceEvery(60_000, clock) };
+  // A module's wait probe can take seconds: the unarmed checks run beside the pass, never overlapping themselves.
+  const unarming = singleFlight(async (net: boolean) => {
+    await drainUnarmed(store, deps);
+    if (net) await sweepUnarmed(store, deps);
+  });
+  // Reconciliation waits on vendors, so it runs beside the pass: a slow vendor never holds up due work or routines.
+  const reconciling = singleFlight(async () => o.reconcile?.());
   // The kernel's own liveness, one row per workspace at most a minute apart: `boot` and `uptime_ms` let a fleet read see a
   // suspend (wall time grew while monotonic time did not) or a restart past the gap it is explaining. The two hours of
   // `events` keep that evidence for a gap the Steward reads late, after a later restart moved `boot` on.
   const boot = new Date(deps.now().getTime() - process.uptime() * 1000);
   const beat = async () => {
+    if (!minutely.beat()) return;
     const now = deps.now();
-    if (now.getTime() - lastBeat < 60_000) return;
-    lastBeat = now.getTime();
     const uptime = Math.round(process.uptime() * 1000);
     await store.pool.query(
       `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events)
@@ -372,15 +324,13 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     if (!only.success || only.data === "open_work") return undefined;
     // Bounded by what is left of the pass's shared window, so a check that starts late cannot wait the whole window again.
     const bound = Math.max(1, Math.min(CHECK_MS, budgetMs));
-    const timer = Promise.withResolvers<undefined>();
-    const late = setTimeout(() => timer.reject(new Error(`no answer in ${bound} ms`)), bound);
     try {
-      return await Promise.race([deps.due(AgentId.parse(rows[0]?.agent_id), only.data), timer.promise]);
+      return await within(deps.due(AgentId.parse(rows[0]?.agent_id), only.data), bound, () => {
+        throw new Error(`no answer in ${bound} ms`);
+      });
     } catch (err) {
       console.error(`scheduler: the check of schedule ${id} failed, its slot runs`, err);
       return undefined;
-    } finally {
-      clearTimeout(late);
     }
   };
 
@@ -474,99 +424,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     }
   };
 
-  // Model outputs (and the tool calls a run recorded) go OUTPUT_DAYS after their work item ends (the rest of its record keeps RECORD_DAYS). Batches keep each delete short;
-  // a pass takes at most OUTPUT_BATCHES of them and the next hour's continues.
-  const prunedOutputs = async (before: Date) => {
-    for (const ws of await workspaces(store)) {
-      for (let i = 0; i < OUTPUT_BATCHES; i++) {
-        const done = await store.pool.query(
-          `delete from core.model_outputs where ctid = any(array(
-             select m.ctid from core.work_items i join core.model_outputs m on m.workspace_id = i.workspace_id and m.work_item = i.id
-              where i.workspace_id = $1 and i.state in ('done', 'abandoned') and i.ended_at < $2 limit $3))`,
-          [ws, before, OUTPUT_BATCH],
-        );
-        if ((done.rowCount ?? 0) < OUTPUT_BATCH) break;
-      }
-      // A run's recorded tool calls go with its outputs.
-      for (let i = 0; i < OUTPUT_BATCHES; i++) {
-        const done = await store.pool.query(
-          `delete from core.tool_calls where ctid = any(array(
-             select c.ctid from core.work_items i join core.tool_calls c on c.workspace_id = i.workspace_id and c.work_item = i.id
-              where i.workspace_id = $1 and i.state in ('done', 'abandoned') and i.ended_at < $2 limit $3))`,
-          [ws, before, OUTPUT_BATCH],
-        );
-        if ((done.rowCount ?? 0) < OUTPUT_BATCH) break;
-      }
-    }
-  };
-
-  // Deduplication metadata follows its work item and goes only once the item is terminal and past the window; domain rows
-  // (tasks, comments, attachments) are never pruned here.
-  const retention = async () => {
-    const now = deps.now().getTime();
-    const events = new Date(now - LOG_DAYS * DAY);
-    const record = new Date(now - RECORD_DAYS * DAY);
-    for (const ws of await workspaces(store)) {
-      await prune(store, ws, events);
-      // Receipts outlive the log: an announcement re-read within 30 days is still known.
-      await pruneKeys(store, ws, new Date(now - 30 * DAY));
-      // Flow's churn keeps the window its read needs (30 days of maturing and 30 of rewrites) and a margin.
-      await store.pool.query("delete from core.flow_churn where workspace_id = $1 and merged_at < $2", [ws, new Date(now - 120 * DAY)]);
-      // The tool ranking reads the 30 days before a run's day (the loop's tail.ts RANK_DAYS); older counts go.
-      await store.pool.query("delete from core.tool_use where workspace_id = $1 and day < $2::date", [ws, new Date(now - 31 * DAY).toISOString().slice(0, 10)]);
-      // A file staged for a message that never landed (its reply refused) goes after a day.
-      await store.pool.query("delete from core.staged_files where workspace_id = $1 and created_at < $2", [ws, new Date(now - DAY)]);
-      await inWs(ws, async (w) => {
-        // A task keeps the total of what is pruned, so its spend cap holds however old its calls are. The delete and the
-        // sum are one statement, so two passes never count the same row twice.
-        await w.tx.query(
-          // An estimate was never a price: it rolls up as nothing, so a row retention reaches before the reconciler does never counts.
-          `with gone as (delete from core.spend where workspace_id = $1 and status <> 'reserved' and at < $2 returning attempt_id, cost_usd, status)
-           insert into core.task_spend_pruned (workspace_id, task_id, usd)
-           select $1, a.task_id, sum(case when g.status = 'estimated' then 0 else coalesce(g.cost_usd, 0) end) from gone g join core.attempts a on a.workspace_id = $1 and a.id = g.attempt_id group by a.task_id
-           on conflict (workspace_id, task_id) do update set usd = core.task_spend_pruned.usd + excluded.usd`,
-          [ws, record],
-        );
-        // Imported spend (E8-4) ages out with the ledger; a task's imported total moves to its pruned total like a call's cost.
-        await w.tx.query(
-          `with gone as (delete from core.spend_imported where workspace_id = $1 and day < $2::date returning task_id, usd)
-           insert into core.task_spend_pruned (workspace_id, task_id, usd)
-           select $1, task_id, sum(usd) from gone where task_id is not null group by task_id
-           on conflict (workspace_id, task_id) do update set usd = core.task_spend_pruned.usd + excluded.usd`,
-          [ws, record],
-        );
-        await w.tx.query(
-          `create temp table gone on commit drop as
-             select id, origin_key from core.work_items where workspace_id = $1 and state in ('done', 'abandoned') and ended_at < $2`,
-          [ws, record],
-        );
-        // An episode's claim (a report made) outlives its record: the task may still be open, and the report is not made again.
-        await w.tx.query("delete from core.effects e using gone g where e.workspace_id = $1 and e.work_item = g.id and e.kind <> 'episode'", [ws]);
-        await w.tx.query("delete from core.wait_results r using gone g where r.workspace_id = $1 and starts_with(r.wait, g.origin_key || ':')", [ws]);
-        await w.tx.query("delete from core.contexts c using gone g where c.workspace_id = $1 and c.work_item = g.id", [ws]);
-        await w.tx.query("delete from core.context_prefixes p where p.workspace_id = $1 and not exists (select 1 from core.contexts c where c.workspace_id = p.workspace_id and c.prefix_rev = p.rev)", [ws]);
-        // A write that has not settled (its delivery unknown, or still in flight) stays with its attempt until the owner
-        // resolves it, however old: resolving it reads both.
-        await w.tx.query(
-          `create temp table gone_writes on commit drop as
-             select x.id, x.attempt_id from core.writes x join core.attempts a on a.workspace_id = x.workspace_id and a.id = x.attempt_id join gone g on g.id = a.work_item
-             where x.workspace_id = $1 and x.state in ('delivered', 'failed', 'refused', 'cancelled')`,
-          [ws],
-        );
-        await w.tx.query("delete from core.decisions d using gone_writes x where d.workspace_id = $1 and d.write_id = x.id", [ws]);
-        await w.tx.query("delete from core.writes x using gone_writes g where x.workspace_id = $1 and x.id = g.id", [ws]);
-        await w.tx.query(
-          `delete from core.attempts a using gone g where a.workspace_id = $1 and a.work_item = g.id
-             and not exists (select 1 from core.writes x where x.workspace_id = a.workspace_id and x.attempt_id = a.id)
-             and not exists (select 1 from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id)`,
-          [ws],
-        );
-      });
-    }
-    await prunedOutputs(new Date(now - OUTPUT_DAYS * DAY));
-    if (o.retain) await o.retain();
-    await engineUpkeep(store, o.owner);
-  };
+  const retention = () => retain(store, deps, inWs, o);
 
   // A loaded module's due ticks: one `<module>.tick` per tick, at its latest due slot (a tick says "now", so missed slots
   // are not caught up), keyed by tick and slot so a pass that runs twice posts it once.
@@ -603,42 +461,14 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     async () => {
       await step("wakes", STEP_MS, () => wakes());
       await step("due", STEP_MS, () => due());
-      // A module's wait probe can take seconds: the unarmed checks run beside the pass, never overlapping themselves.
-      if (!unarming) {
-        const net = Date.now() - lastNet >= 3_600_000;
-        if (net) lastNet = Date.now();
-        unarming = (net ? drainUnarmed(store, deps).then(() => sweepUnarmed(store, deps)) : drainUnarmed(store, deps))
-          .then(() => undefined)
-          .catch((err: unknown) => console.error("scheduler: the unarmed checks failed", err))
-          .finally(() => {
-            unarming = undefined;
-          });
-      }
+      if (!unarming.busy) void unarming.run(hourly.net()).catch((err: unknown) => console.error("scheduler: the unarmed checks failed", err));
       if (o.ticks !== false) await step("ticks", STEP_MS, () => ticks());
       await step("beat", STEP_MS, () => beat());
-      if (Date.now() - lastStale >= 3_600_000) {
-        lastStale = Date.now();
-        await step("stale", STEP_MS, () => stale());
-      }
-      if (Date.now() - lastRetired >= 60_000) {
-        lastRetired = Date.now();
-        await step("retired routines", STEP_MS, () => closeRetiredRoutineTasks(store, deps));
-      }
+      if (hourly.stale()) await step("stale", STEP_MS, () => stale());
+      if (minutely.retired()) await step("retired routines", STEP_MS, () => closeRetiredRoutineTasks(store, deps));
       if (o.due) await step("module due", STEP_MS, o.due);
-      // Reconciliation waits on vendors, so it runs beside the pass: a slow vendor never holds up due work or routines.
-      if (o.reconcile && !reconciling && Date.now() - lastReconcile >= 60_000) {
-        lastReconcile = Date.now();
-        reconciling = o
-          .reconcile()
-          .catch((err: unknown) => console.error("scheduler: reconcile failed", err))
-          .finally(() => {
-            reconciling = undefined;
-          });
-      }
-      if (Date.now() - lastRetention >= 3_600_000) {
-        lastRetention = Date.now();
-        await step("retention", STEP_MS * 2, () => retention());
-      }
+      if (o.reconcile && !reconciling.busy && minutely.reconcile()) void reconciling.run().catch((err: unknown) => console.error("scheduler: reconcile failed", err));
+      if (hourly.retention()) await step("retention", STEP_MS * 2, () => retention());
     },
     o.backstopMs ?? 1000,
   );
@@ -654,8 +484,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     stale,
     async close() {
       await Promise.all([loop.close(), routines.close()]);
-      await reconciling;
-      await unarming;
+      await reconciling.idle();
+      await unarming.idle();
     },
   };
 }

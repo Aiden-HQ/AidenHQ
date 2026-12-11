@@ -3,6 +3,7 @@ import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import { Actor, Authority, HostConfig, HostResult, WorkspaceId } from "../kinds/index.ts";
 import { asEnv, connectedValue, doorService, KERNEL_DIGEST, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
+import { serialLane } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { SettingsPorts } from "./kinds.ts";
 import { ctxOf, HOST_KEYS, hostSubject, lockSubjects, save } from "./revisions.ts";
@@ -28,7 +29,6 @@ type Pending = z.infer<typeof Pending>;
  */
 export function startHostApply(store: Store, ports: SettingsPorts, updater: UpdaterClient | undefined, o: { pollMs?: number; now?: () => Date; startup?: boolean } = {}) {
   const now = o.now ?? (() => new Date());
-  let running: Promise<void> = Promise.resolve();
   let closed = false;
   // The updater has been told the current state once since this kernel started.
   let started = false;
@@ -259,9 +259,15 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   }
 
   // One pass at a time; an unreachable updater leaves revisions pending for the next pass.
+  const lane = serialLane("settings: host apply", () =>
+    pass().then(
+      () => false,
+      (err: unknown) => (console.error("settings: host apply waits for the updater:", err instanceof Error ? err.message : err), false),
+    ),
+  );
   const kick = (): Promise<void> => {
-    running = running.then(pass).catch((err: unknown) => console.error("settings: host apply waits for the updater:", err instanceof Error ? err.message : err));
-    return running;
+    lane.kick();
+    return lane.idle();
   };
   const sub = store.listen("core_settings", { notify: () => void kick(), reconnected: () => void kick() });
   const timer = setInterval(() => void kick(), o.pollMs ?? 60_000);
@@ -272,7 +278,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       closed = true;
       clearInterval(timer);
       await (await sub).close();
-      await running;
+      await lane.close();
     },
   };
 }

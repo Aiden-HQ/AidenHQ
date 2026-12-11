@@ -4,6 +4,7 @@ import type { Http } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import { AgentId, TaskId, UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Settings } from "../settings/index.ts";
+import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { stop, type WorkDeps } from "../work/index.ts";
 import { readAgents } from "./agents.ts";
@@ -113,9 +114,8 @@ export function mountOps(http: Http, d: OpsDeps): void {
   // the connection has no revocation the kernel can call.
   async function revokeOne(connection: string, account: string): Promise<"ok" | "pending" | "operator"> {
     if (!d.signin) return "pending";
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const r = await Promise.race([d.signin.disconnect(connection, account), new Promise<"late">((ok) => (timer = setTimeout(() => ok("late"), d.disconnectMs ?? 20_000)))]);
+      const r = await within(d.signin.disconnect(connection, account), d.disconnectMs ?? 20_000, () => "late" as const);
       if (r === "late") return "pending";
       if ("kind" in r) return r.code === "no_signin" ? "operator" : "pending";
       if (r.revoked === true) return "ok";
@@ -124,8 +124,6 @@ export function mountOps(http: Http, d: OpsDeps): void {
     } catch (err) {
       console.error("ops: a connection's disconnect failed", { connection, account }, err);
       return "pending";
-    } finally {
-      clearTimeout(timer);
     }
   }
 

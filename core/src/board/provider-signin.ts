@@ -19,6 +19,7 @@ import {
   type ProviderId,
   type SaveSecretPort,
 } from "../models/index.ts";
+import { keyedSerial } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { reportStatus, type StatusReport } from "../modhost/index.ts";
 import type { ProviderSignin } from "./connections.ts";
@@ -360,11 +361,9 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
   // A new key is checked on its own before it is saved, so no call ever runs on an unchecked key. A key the provider
   // refuses is never kept, and a working key stays until its replacement works; a key that fails for another reason (no
   // credit) is kept, so the next check needs no paste. Saves of one provider's key run one at a time.
-  const keySaves = new Map<ProviderId, Promise<unknown>>();
+  const keySaves = keyedSerial<ProviderId>();
   function setKey(ws: WorkspaceId, id: ProviderId, key: string): Promise<z.infer<typeof ConnectionTested> | Refusal> {
-    const run = (keySaves.get(id) ?? Promise.resolve()).then(() => saveKey(ws, id, key));
-    keySaves.set(id, run.catch(() => undefined));
-    return run;
+    return keySaves(id, () => saveKey(ws, id, key));
   }
   async function saveKey(ws: WorkspaceId, id: ProviderId, key: string): Promise<z.infer<typeof ConnectionTested> | Refusal> {
     const k = d.keys?.[id];

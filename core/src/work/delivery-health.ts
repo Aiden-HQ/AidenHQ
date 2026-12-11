@@ -2,7 +2,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { deliveryTrouble } from "./fleet-detector.ts";
 import { openIncidents, raiseIncident, resolveIncident } from "./incidents.ts";
-import { serialPass } from "./loop.ts";
+import { serialPass } from "../proc/index.ts";
 import { DELIVERY, type ModuleGate } from "./subscribe/deliver.ts";
 import type { WorkDeps } from "./tasks.ts";
 

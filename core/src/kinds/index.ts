@@ -12,6 +12,17 @@ export function inputSchema(schema: z.ZodType): Record<string, unknown> {
   return rest;
 }
 
+/** A gate that opens once every `ms` by `clock`: the first ask is due, then the first ask `ms` after the one that opened it. */
+export function onceEvery(ms: number, clock: () => number = Date.now): () => boolean {
+  let last: number | undefined;
+  return () => {
+    const now = clock();
+    if (last !== undefined && now - last < ms) return false;
+    last = now;
+    return true;
+  };
+}
+
 // The coding tools' connection, served by the core itself (its sandbox), not a module.
 export const CODE = "code";
 

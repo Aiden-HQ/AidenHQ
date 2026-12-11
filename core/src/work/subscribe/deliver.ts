@@ -6,7 +6,7 @@ import { read, type Logged } from "../../events/index.ts";
 import { Actor, AgentId, Authority, refuse, WorkspaceId, type Refusal } from "../../kinds/index.ts";
 import type { Store, Tx } from "../../store/index.ts";
 import type { ToolResult } from "../../writes/index.ts";
-import { serialLane, serialPass } from "../loop.ts";
+import { serialLane, serialPass } from "../../proc/index.ts";
 import { openIncidents, raiseIncident } from "../incidents.ts";
 import { matches, Selector, type SelectedEvent } from "../selector.ts";
 import { applyPending, authorityFor, enqueue, type W, type WorkDeps } from "../tasks.ts";
