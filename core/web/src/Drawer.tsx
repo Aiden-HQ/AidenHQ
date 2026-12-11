@@ -83,7 +83,7 @@ export function TaskPage({ refId, t, onClose }: { refId: string; t: TasksState; 
         <header className="drawer-head">
           <span className="ident" title="The task's reference">{issue?.identifier ?? refId}</span>
           <span className="spacer" />
-          {issue && open && board && (
+          {issue && open && (
             <TaskActions task={issue} t={t} board={board} running={running} onSettled={() => (void load(), void t.reload())}>
               {mine && !issue.parent && !issue.recurring && <MoveMenu issue={issue} t={t} onMoved={() => void load()} />}
               {/* An edit starts from the fresh read: the edit has no revision check, so a copy from an earlier visit could overwrite a newer one. */}

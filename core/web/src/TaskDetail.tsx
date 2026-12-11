@@ -110,7 +110,8 @@ export function TaskFacts({ task, issue, assignee, omit = [] }: { task: Card | {
 export function TaskActions({ task, t, board, running, onLeave, onSettled, children }: {
   task: Card & { failed?: boolean; lane?: string | null };
   t: TasksState;
-  board: Board;
+  /** Later and Merge need the board's inventory: without it they are left out. */
+  board?: Board | null;
   /** The run Stop names: the one the task shows working, never whichever is current when it is pressed. */
   running?: string;
   onLeave?: () => void;
@@ -132,8 +133,8 @@ export function TaskActions({ task, t, board, running, onLeave, onSettled, child
   return (
     <>
       <Button variant="primary" disabled={busy} onClick={act(() => t.actions.done(task), true)}><Icon name="check" size={14} /> Done</Button>
-      {mine && <LaterButton card={task} t={t} board={board} />}
-      {mine && <MergeButton card={task} targets={BUCKETS.flatMap((b) => board.buckets[b])} onPick={(into) => void act(() => t.actions.merge(task, into), true)()} />}
+      {mine && board && <LaterButton card={task} t={t} board={board} />}
+      {mine && board && <MergeButton card={task} targets={BUCKETS.flatMap((b) => board.buckets[b])} onPick={(into) => void act(() => t.actions.merge(task, into), true)()} />}
       {task.failed && <Button disabled={busy} onClick={act(() => t.actions.retry(task))}>Try again</Button>}
       {task.lane === "working" && <Button variant="danger" disabled={busy || !running} onClick={act(async () => running && (await t.actions.stop(task, running)))}>Stop</Button>}
       {children}

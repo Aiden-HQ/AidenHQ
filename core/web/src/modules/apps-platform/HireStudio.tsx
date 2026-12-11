@@ -32,10 +32,11 @@ export function HireStudio({ name, ...thread }: { name: string } & ThreadProps) 
   const [late, setLate] = useState(false);
   useEffect(() => {
     setLate(false);
-    if (!live || onRoster) return;
+    // Absent only once a roster read has landed to say so.
+    if (!live || onRoster || !roster) return;
     const t = setTimeout(() => setLate(true), Math.max(0, (liveAt ?? 0) + ADDED_WITHIN - Date.now()));
     return () => clearTimeout(t);
-  }, [live, onRoster, liveAt, real?.name]);
+  }, [live, onRoster, !!roster, liveAt, real?.name]);
   const here = onRoster ? true : late ? false : undefined;
   // The address moves to the hire's name only while this Studio is the page (not under a task or run opened over it); the Studio itself is already on the hire's name.
   useEffect(() => void (byTask && byTask.name !== name && location.hash.replace(/^#\/?/, "") === `agents/m/apps/hire/${name}` && location.replace(`#/agents/m/apps/hire/${byTask.name}`)), [byTask, name]);

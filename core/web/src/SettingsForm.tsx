@@ -46,12 +46,19 @@ const words = (v: unknown) => String(v).replace(/[-_]+/g, " ").replace(/^./, (c)
 const textOf = (v: unknown) => (Array.isArray(v) ? v.join(", ") : v === null || v === undefined ? "" : String(v));
 const multi = (r: SettingRow) => Array.isArray(effective(r)) && Boolean(r.decl?.values?.length);
 const isChoice = (r: SettingRow) => Boolean(r.decl?.values?.length) && !multi(r);
-const isEntryList = (r: SettingRow) => Boolean(r.decl?.entry) && Array.isArray(effective(r));
+/** A list of names, or of maps that hold only the entry field and its agent: anything with other fields is edited as JSON. */
+const isEntryList = (r: SettingRow) => {
+  const v = effective(r);
+  const keys = new Set([r.decl?.entry, "agent"]);
+  return Boolean(r.decl?.entry) && Array.isArray(v) && v.every((x) => !x || typeof x !== "object" || Array.isArray(x) || Object.keys(x).every((k) => keys.has(k)));
+};
 const isBoolean = (r: SettingRow) => r.decl?.type === "boolean" || typeof effective(r) === "boolean";
 /** A map or a list of maps: edited as JSON, never as a row of text. */
 const isStructured = (r: SettingRow) => {
   const v = effective(r);
-  return !isEntryList(r) && (r.decl?.type === "object" || (Boolean(v) && typeof v === "object" && (!Array.isArray(v) || v.some((x) => x && typeof x === "object"))));
+  // An array nothing has set yet, or one whose items hold a comma, would not survive the row's comma-separated text.
+  const list = Array.isArray(v) ? v.some((x) => (x && typeof x === "object") || (typeof x === "string" && x.includes(","))) : v == null && r.decl?.type === "array" && !r.decl.values?.length && !r.decl.entry;
+  return !isEntryList(r) && (r.decl?.type === "object" || list || (Boolean(v) && typeof v === "object" && !Array.isArray(v)));
 };
 const isNumber = (r: SettingRow) => r.decl?.type === "number" || typeof effective(r) === "number" || hasBounds(r.decl);
 
@@ -145,7 +152,7 @@ function problemOf(r: SettingRow, o: RowOpts, next: unknown): string | null {
 const jsonText = (v: unknown) => JSON.stringify(v ?? null, null, 2);
 
 /** A map or a list of maps, edited as text; the text is kept only while it parses. */
-function Json({ label, value, set }: { label: string; value: unknown; set: (v: unknown) => void }) {
+function Json({ label, value, set, disabled }: { label: string; value: unknown; set: (v: unknown) => void; disabled?: boolean }) {
   const [draft, setDraft] = useState(() => jsonText(value));
   const [bad, setBad] = useState(false);
   // Discard, Undo or a refresh replaces the value: the text follows unless it already says the same.
@@ -160,7 +167,7 @@ function Json({ label, value, set }: { label: string; value: unknown; set: (v: u
   }, [value]);
   return (
     <>
-      <textarea className="ui-input mset-json" aria-label={label} aria-invalid={bad} rows={Math.min(14, draft.split("\n").length + 1)} spellCheck={false} value={draft}
+      <textarea className="ui-input mset-json" aria-label={label} aria-invalid={bad} disabled={disabled} rows={Math.min(14, draft.split("\n").length + 1)} spellCheck={false} value={draft}
         onChange={(e) => {
           setDraft(e.target.value);
           try {
@@ -189,7 +196,7 @@ function Control({ r, o, value, set, disabled, invalid, agents }: { r: SettingRo
   }
   if (isBoolean(r)) return <Switch on={value === true} onChange={set} label={name} disabled={disabled} />;
   if (isEntryList(r)) return <EntryListEditor r={r} agents={agents} value={value} set={set} disabled={disabled} />;
-  if (isStructured(r)) return <Json label={name} value={value ?? (Array.isArray(effective(r)) ? [] : {})} set={set} />;
+  if (isStructured(r)) return <Json label={name} value={value ?? (r.decl?.type === "array" || Array.isArray(effective(r)) ? [] : {})} set={set} disabled={disabled} />;
   const numeric = isNumber(r);
   return (
     <span className="st-numfield">
