@@ -78,7 +78,8 @@ export async function loopWorld(
     manualBoxes?: true;
     // The install's provider as the loop reads it (OpenRouter's models either way): a test switches it mid-run.
     provider?: () => ProviderId;
-    sandbox?: WorldOpts["sandbox"];
+    // Overrides of the world's sandbox: its stub launcher (every box stays launching), code host and data dir.
+    sandbox?: Partial<NonNullable<WorldOpts["sandbox"]>>;
     // Files the stub launcher serves, keyed `<sandbox>/<name>`; `launcherReads` hears each ranged GET's query.
     launcherFiles?: Map<string, Uint8Array>;
     launcherReads?: string[];

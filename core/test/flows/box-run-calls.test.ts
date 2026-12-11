@@ -1,44 +1,60 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import { AgentId, DIRECT_TOOLS, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { REPEAT_MAX, RunState } from "../../src/loop/index.ts";
 import { PolicyRefused } from "../../src/policy/index.ts";
+import { codeHostFor, gitCache, localCodeHost, stagedRef, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
 import { agentReview, itemOwner } from "../../src/work/index.ts";
-import type { AgentCalls } from "../../src/sandbox/index.ts";
+import { sh } from "../box-world.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
 // An agent box's MCP calls (ADR 0024) act as the attempt that holds its work item while that attempt waits: the loop's own
-// tools, its grants and gates, every write detached, and what a call leaves for the finish kept on the box's row.
+// tools, its grants and gates, every write detached, and what a call leaves for the finish kept on the box's row. An Engineer's
+// `code.publish` is such a call: it pushes a branch its computer uploaded (a bundle the kernel stages per run and branch) through
+// code.push's write record, scope, publish rules, review and executor. No computer here: the world's stub launcher keeps every box
+// launching. Real git, local bare remotes.
 
 let w: LoopWorld | undefined;
+const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
   await w?.close();
   w = undefined;
+  for (const f of cleanup.splice(0).reverse()) await f();
 });
 
-// The agent box the run waits on (set by `waiting`).
+// The agent box the run waits on (set by `onItsBox`).
 let SBX: SandboxId;
 
-// An agent whose attempt on a task waits on its agent box (no computer here: a stub launcher keeps the box launching).
+// The agent box an attempt on `task` waits on, and the caller its MCP calls come from.
+async function onItsBox(l: LoopWorld, task: TaskId) {
+  const row = await until("the run waits on its box", async () => (await l.q("select s.id, s.wait, s.work_item from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]))[0]);
+  SBX = SandboxId.parse(row.id);
+  const item = String(row.work_item);
+  const owner = await l.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l.ws), item));
+  const ac = l.core.agentCalls;
+  const ref = owner.ref;
+  if (!ref || !ac) throw new Error("no attempt or no agent calls");
+  const caller = (untrusted = false) => ({ ws: WorkspaceId.parse(l.ws), sandbox: SBX, gen: 1, kind: "session" as const, ref, item, untrusted, envelope: null });
+  return { wait: String(row.wait), item, ac, caller };
+}
+
+// An agent whose attempt on a task waits on its agent box.
 async function waiting(l: LoopWorld, more?: (agent: AgentId) => Promise<void>) {
   const agent = await l.agent("aiden");
   await l.tool(agent, "gh", "pr_read", { schema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] } });
   await l.tool(agent, "gh", "pr_comment", { access: "write", fenced: false });
   await more?.(agent);
   const task = await l.task(agent, { title: "Look into it" });
-  const row = await until("the run waits on its box", async () => (await l.q("select s.id, s.wait, s.work_item from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]))[0]);
-  SBX = SandboxId.parse(row.id);
-  const item = String(row.work_item);
+  const { wait, item, ac, caller } = await onItsBox(l, task);
   // The attempt lends a box its calls only while it waits on that box: `offBox` moves its wait elsewhere (a reply), `onBox` back.
   const setWait = (name: string) => l.q("update core.attempts set waiting = jsonb_set(waiting, '{name}', to_jsonb($2::text)) where task_id = $1 and state = 'running'", [task, name]);
-  const onBox = () => setWait(String(row.wait));
+  const onBox = () => setWait(wait);
   const offBox = () => setWait("reply");
-  const owner = await l.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l.ws), item));
-  if (!owner.ref) throw new Error("no owner");
-  const ac: AgentCalls | undefined = l.core.agentCalls;
-  if (!ac) throw new Error("the loop serves no agent calls");
-  const caller = (untrusted = false) => ({ ws: WorkspaceId.parse(l.ws), sandbox: SBX, gen: 1, kind: "session" as const, ref: owner.ref!, item, untrusted, envelope: null });
   const state = async () => RunState.parse((await l.q("select run_state from core.sandboxes where id = $1", [SBX]))[0]?.run_state ?? {});
   return { agent, task, item, ac, caller, state, onBox, offBox };
 }
@@ -392,44 +408,40 @@ test("past the direct cap a run lists its most used tools and reaches the rest b
   });
 }, 60_000);
 
-test("a spend limit refused inside a box's write review pages the owner", async () => {
-  w = await loopWorld({
-    manualBoxes: true,
-    executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) },
-    review: async () => {
-      throw new PolicyRefused("spend_limit", "the install's spend limit would be exceeded by this model call");
+// A spend limit refused at a box's call is answered to the call, so the attempt never ends at the limit: the core pages the owner.
+const spendLimits: { title: string; opts: Parameters<typeof loopWorld>[0]; tool: [string, "write" | "destructive"]; over?: (l: LoopWorld) => Promise<void> }[] = [
+  {
+    title: "a spend limit refused inside a box's write review pages the owner",
+    opts: { review: async () => { throw new PolicyRefused("spend_limit", "the install's spend limit would be exceeded by this model call"); } },
+    tool: ["pr_merge", "destructive"],
+  },
+  {
+    // The install is over its day limit: the call itself is refused before it runs, as a return rather than an exception.
+    title: "a spend limit a box's tool call is refused at pages the owner too",
+    opts: {},
+    tool: ["pr_comment", "write"],
+    over: async (l) => {
+      await l.q("insert into core.settings (workspace_id, key, value) values ($1, 'spend_day_usd', '0.5'::jsonb)", [l.ws]);
+      await l.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, 'spent', 'spent', 1, 'settled', 0, 1, 'sandbox')", [l.ws]);
     },
-  });
-  const l = w;
-  const { ac, caller, task } = await waiting(l, async (agent) => {
-    await l.tool(agent, "gh", "pr_merge", { access: "destructive" });
-  });
-  // The refusal is answered to the tool call, so the attempt never ends at the limit: the core pages the owner here.
-  const r = await ac.call(caller(), "gh__pr_merge", {});
-  expect(r.isError).toBe(true);
-  expect(r.text).toContain("spend limit");
-  const told = await l.events("notice.owner");
-  expect(told.length).toBe(1);
-  expect(told[0]?.task_id).toBe(task);
-  expect(z.object({ text: z.string() }).parse(told[0]?.body).text).toContain("the install's spend limit is reached");
-}, 60_000);
-
-test("a spend limit a box's tool call is refused at pages the owner too", async () => {
-  w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
-  const l = w;
-  const { ac, caller, task } = await waiting(l, async (agent) => {
-    await l.tool(agent, "gh", "pr_comment", { access: "write", fenced: false });
-  });
-  // The install is over its day limit: the call itself is refused before it runs, as a return rather than an exception.
-  await l.q("insert into core.settings (workspace_id, key, value) values ($1, 'spend_day_usd', '0.5'::jsonb)", [l.ws]);
-  await l.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, 'spent', 'spent', 1, 'settled', 0, 1, 'sandbox')", [l.ws]);
-  const r = await ac.call(caller(), "gh__pr_comment", { q: "hi" });
-  expect(r.isError).toBe(true);
-  expect(r.text).toContain("spend limit");
-  const told = await l.events("notice.owner");
-  expect(told.length).toBe(1);
-  expect(told[0]?.task_id).toBe(task);
-}, 60_000);
+  },
+];
+for (const row of spendLimits) {
+  test(row.title, async () => {
+    w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) }, ...row.opts });
+    const l = w;
+    const [tool, access] = row.tool;
+    const { ac, caller, task } = await waiting(l, (agent) => l.tool(agent, "gh", tool, { access, fenced: false }));
+    await row.over?.(l);
+    const r = await ac.call(caller(), `gh__${tool}`, tool === "pr_comment" ? { q: "hi" } : {});
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("spend limit");
+    const told = await l.events("notice.owner");
+    expect(told.length).toBe(1);
+    expect(told[0]?.task_id).toBe(task);
+    expect(z.object({ text: z.string() }).parse(told[0]?.body).text).toContain("the install's spend limit is reached");
+  }, 60_000);
+}
 
 test("an unknown tool's error names the real one: the same tool on another connection, a grant gap, or the nearest names", async () => {
   w = await loopWorld({ manualBoxes: true });
@@ -454,3 +466,175 @@ test("an unknown tool's error names the real one: the same tool on another conne
   expect(await untrusted("warehouse_query")).not.toContain("apps");
   expect(await untrusted("code_review_gate")).not.toContain("exists on");
 }, 30_000);
+
+// code.publish and code.apply: `aidenhq publish` from the Engineer's computer, then the call.
+async function rig(o: { facts?: PublishFacts } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "codex-publish-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const remotes = join(dir, "codehost-local");
+  mkdirSync(remotes);
+  // The computer's clone: origin is local/demo, as the runner brings it.
+  const clone = join(dir, "clone");
+  await sh(dir, "git", "init", "-q", "-b", "main", clone);
+  await Bun.write(join(clone, "VERSION"), "v0\n");
+  await sh(clone, "git", "add", "-A");
+  await sh(clone, "git", "commit", "-q", "-m", "base");
+  const base = await sh(clone, "git", "rev-parse", "HEAD");
+  for (const r of ["demo", "other", "instance"]) await sh(dir, "git", "clone", "-q", "--bare", clone, join(remotes, `${r}.git`));
+  await sh(clone, "git", "fetch", "-q", join(remotes, "demo.git"), "+refs/heads/*:refs/remotes/origin/*");
+  const codeHost: CodeHost = codeHostFor({ local: localCodeHost(remotes) });
+  const reviewed: string[] = [];
+  const l = (w = await loopWorld({
+    manualBoxes: true,
+    review: async (r) => (reviewed.push(r.write.tool), { decision: "approve", reason: "test" }),
+    sandbox: {
+      codeHost,
+      dataDir: dir,
+      // local/other is reachable but outside the install's repositories.
+      scope: { listed: (repo) => repo === "local/demo", agentsOrgs: () => ["local"] },
+      publish: { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: () => undefined, holderTools: () => [] },
+      ...(o.facts ? { facts: o.facts } : {}),
+    },
+  }));
+  // The Engineer: granted code.publish; its run is a box its attempt waits on.
+  const agent = await l.agent("eng");
+  for (const t of ["publish", "publish_reviewed", "apply"]) await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', $3)", [l.ws, agent, t]);
+  const task = await l.task(agent, { title: "Fix local/demo" });
+  const { ac, caller } = await onItsBox(l, task);
+  const number = Number((await l.q("select number from core.tasks where id = $1", [task]))[0]?.number);
+  const cache = gitCache(dir, codeHost);
+  // `aidenhq publish`: a commit on `branch` in the clone, bundled as the box command bundles it and staged as the upload route stages it.
+  const uploaded = new Map<string, string>();
+  const upload = async (branch: string, o: { repo?: string; file?: string; from?: string; files?: Record<string, string> } = {}) => {
+    await sh(clone, "git", "checkout", "-q", "-B", branch, o.from ?? base);
+    for (const [f, text] of Object.entries(o.files ?? { [o.file ?? "VERSION"]: `${branch} ${Date.now()}\n` })) {
+      await mkdir(dirname(join(clone, f)), { recursive: true });
+      await Bun.write(join(clone, f), text);
+    }
+    await sh(clone, "git", "add", "-A");
+    await sh(clone, "git", "commit", "-q", "-m", `change on ${branch}`);
+    const sha = await sh(clone, "git", "rev-parse", "HEAD");
+    await sh(clone, "git", "update-ref", `refs/aidenhq/publish/${sha}`, sha);
+    const file = join(dir, `${sha}.bundle`);
+    await sh(clone, "git", "bundle", "create", "-q", file, `refs/aidenhq/publish/${sha}`, "--not", "--remotes=origin");
+    const repo = o.repo ?? "local/demo";
+    await cache.fetch(repo);
+    expect(await cache.stage(repo, file, stagedRef(SBX, branch))).toBe(sha);
+    uploaded.set(`${repo} ${branch}`, sha);
+    return sha;
+  };
+  const publish = (branch: string, o: { repo?: string; tool?: string; untrusted?: boolean; head?: string } = {}) =>
+    ac.call(caller(o.untrusted), `code__${o.tool ?? "publish"}`, { repo: o.repo ?? "local/demo", branch, head: o.head ?? uploaded.get(`${o.repo ?? "local/demo"} ${branch}`) ?? "0".repeat(40) });
+  const tip = async (branch: string, repo = "demo") => {
+    const p = Bun.spawn(["git", "--git-dir", join(remotes, `${repo}.git`), "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { stdout: "pipe" });
+    const out = (await new Response(p.stdout).text()).trim();
+    return (await p.exited) === 0 ? out : null;
+  };
+  return { l, agent, task, number, ac, caller, upload, publish, tip, reviewed, base, cache, dir, remotes };
+}
+
+test("code.publish pushes the branch the run uploaded, through code.push's write record and rules", async () => {
+  const r = await rig();
+  // The box's MCP lists it.
+  expect((await r.ac.tools(r.caller()))?.map((t) => t.name)).toEqual(expect.arrayContaining(["code__publish", "code__publish_reviewed"]));
+
+  const branch = `agent/${r.number}/topic`;
+  const head = await r.upload(branch);
+  // A remote branch named like the commit (the kernel's cache mirrors it) never stands in for the commit pushed.
+  await sh(r.dir, "git", "--git-dir", join(r.remotes, "demo.git"), "update-ref", `refs/heads/${head}`, r.base);
+  const out = await r.publish(branch, { head });
+  expect(out.isError).toBe(false);
+  expect(await r.tip(branch)).toBe(head);
+  // Published: its staged upload is gone.
+  expect(await r.cache.resolve("local/demo", stagedRef(SBX, branch))).toBeUndefined();
+  const [write] = await r.l.q("select tool, state, args from core.writes where connection = 'code'");
+  expect(write).toMatchObject({ tool: "publish", args: { session: SBX, repo: "local/demo", branch, head } });
+  expect(await r.l.q("select body from events.log where kind = 'code.pushed'")).toHaveLength(1);
+  // A later upload of the branch is a later publish; the first write's head was the one it sent.
+  const next = await r.upload(branch, { from: head });
+  // A call naming the commit it uploaded refuses when the branch was uploaded again since.
+  expect((await r.publish(branch, { head })).text).toContain("state_mismatch");
+  expect((await r.publish(branch, { head: next })).isError).toBe(false);
+  expect(await r.tip(branch)).toBe(next);
+}, 60_000);
+
+test("code.publish refuses what code.push refuses: scope, nothing uploaded, an untrusted task, another branch's PR head, and tier", async () => {
+  const headElsewhere: PublishFacts = { facts: async (_repo, branch) => (branch.endsWith("/fork") ? { ship: { number: 7, generation: 1, expected: "", branch, headRepo: "someone/fork", headRef: "patch" } } : {}) };
+  const r = await rig({ facts: headElsewhere });
+  const branch = `agent/${r.number}/topic`;
+  const said = async (b: string, o: { repo?: string; tool?: string; untrusted?: boolean } = {}) => (await r.publish(b, o)).text;
+
+  // Never uploaded from this run.
+  expect(await said(`agent/${r.number}/nothing`)).toContain("nothing_uploaded");
+  // Outside the install's repositories, though the code host reaches it.
+  await r.upload(branch, { repo: "local/other" });
+  expect(await said(branch, { repo: "local/other" })).toContain("repo_out_of_scope");
+  expect(await r.tip(branch, "other")).toBeNull();
+  // A PR whose head lives in a fork.
+  await r.upload(`agent/${r.number}/fork`);
+  expect(await said(`agent/${r.number}/fork`)).toContain("ship_fork");
+  // The default branch of an agents-org repo needs review: code.publish says so, and publish_reviewed is reviewed, then sent.
+  const onMain = await r.upload("main");
+  expect(await said("main")).toContain("needs_review");
+  expect(await said("main", { tool: "publish_reviewed" })).not.toContain("error:");
+  expect(r.reviewed).toEqual(["publish_reviewed"]);
+  expect(await r.tip("main")).toBe(onMain);
+
+  // An untrusted run is offered no code tool at all, and a task marked untrusted publishes nothing either way.
+  await r.upload(branch);
+  expect(await said(branch, { tool: "publish_reviewed" })).toContain("no_review_needed");
+  expect(await said(branch, { untrusted: true })).toContain("unknown_tool");
+  await r.l.q("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [r.l.ws, r.task]);
+  expect(await said(branch)).toContain("untrusted_session");
+  expect(await r.tip(branch)).toBeNull();
+}, 60_000);
+
+test("code.apply lands one local module's folder from a branch on the instance's main, and nothing else", async () => {
+  const r = await rig();
+  const kit = { "modules/kit/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: kit\ntitle: Kit\ndescription: A module.\n", "modules/kit/skills/hello/SKILL.md": "# hello\n" };
+  const instance = "local/instance";
+  const main = async () => (await sh(r.dir, "git", "--git-dir", join(r.remotes, "instance.git"), "rev-parse", "main")).trim();
+  const was = await main();
+  const apply = (branch: string, repo = instance) => r.publish(branch, { repo, tool: "apply" });
+  const refusedWith = async (res: Awaited<ReturnType<typeof apply>>) => JSON.stringify(res);
+
+  // Another repository is published, never applied.
+  await r.upload("a/other", { repo: "local/demo", files: kit });
+  expect(await refusedWith(await apply("a/other", "local/demo"))).toContain("not_instance_repo");
+  // One module's folder at a time: a branch that also changes another file or module lands nothing.
+  await r.upload("a/two", { repo: instance, files: { ...kit, "modules/other/manifest.yaml": "x" } });
+  expect(await refusedWith(await apply("a/two"))).toContain("one_module");
+  await r.upload("a/outside", { repo: instance, files: { ...kit, "instance.yaml": "x" } });
+  expect(await refusedWith(await apply("a/outside"))).toContain("one_module");
+  expect(await main()).toBe(was);
+  // The library module goes through library_change, whose checks apply would bypass.
+  await r.upload("a/lib", { repo: instance, files: { "modules/library/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: library\ntitle: Library\ndescription: x\n" } });
+  expect(await refusedWith(await apply("a/lib"))).toContain("use_library_change");
+  // PLAN.md is apply's own: an edit to it is refused, never silently dropped.
+  await r.upload("a/plan", { repo: instance, files: { ...kit, "modules/kit/PLAN.md": "my plan\n" } });
+  expect(await refusedWith(await apply("a/plan"))).toContain("plan_generated");
+  // The module's own checks still hold: no manifest, no module.
+  await r.upload("a/bare", { repo: instance, files: { "modules/kit/skills/hello/SKILL.md": "# hello\n" } });
+  expect(await refusedWith(await apply("a/bare"))).toContain("bad_proposal");
+
+  // The change lands as one commit on the main, after the AI reviewer read it.
+  const head = await r.upload("a/kit", { repo: instance, files: kit });
+  const out = await apply("a/kit");
+  expect(out.isError).toBe(false);
+  expect(r.reviewed).toContain("apply");
+  const landed = await main();
+  expect(await sh(r.dir, "git", "--git-dir", join(r.remotes, "instance.git"), "rev-parse", `${landed}^`)).toBe(was);
+  expect((await sh(r.dir, "git", "--git-dir", join(r.remotes, "instance.git"), "diff", "--name-only", was, landed)).split("\n").sort()).toEqual(["modules/kit/PLAN.md", "modules/kit/manifest.yaml", "modules/kit/skills/hello/SKILL.md"]);
+  expect(head).not.toBe(landed);
+
+  // A branch behind the main (another apply landed since) is told to merge it in.
+  await r.upload("a/stale", { repo: instance, from: was, files: { ...kit, "modules/kit/skills/hello/SKILL.md": "# changed\n" } });
+  expect(await refusedWith(await apply("a/stale"))).toContain("base_moved");
+  expect(await main()).toBe(landed);
+  // A task that ran code from outside the repository applies nothing.
+  await sh(r.dir, "git", "--git-dir", join(r.dir, "clone", ".git"), "fetch", "-q", join(r.remotes, "instance.git"), "main");
+  await r.upload("a/next", { repo: instance, from: landed, files: { ...kit, "modules/kit/skills/hello/SKILL.md": "# again\n" } });
+  await r.l.q("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'test') on conflict do nothing", [r.l.ws, r.task]);
+  expect(await refusedWith(await apply("a/next"))).toContain("untrusted_session");
+  expect(await main()).toBe(landed);
+}, 60_000);
