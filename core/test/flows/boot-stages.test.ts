@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { bootStages } from "../../src/lifecycle/kernel.ts";
+import { bootStages } from "../../src/lifecycle/index.ts";
 
 test("the boot log names each stage with the time it took, and the total", () => {
   let t = 1000;

@@ -318,6 +318,7 @@ export async function runKernel(env: Env): Promise<void> {
   started = { registry: core.modules?.registry };
   view = core.view;
   await provisionInstanceRepo(join(dataDir, "codehost-local"), repos.instanceRepo()).catch((err: unknown) => console.error("kernel: the local instance repository could not be created", err));
+  boot.lap("instance repository");
   await models.hydrate();
   // A start with a saved list does not wait on the vendor; one with none does, and fails its calls loudly if it cannot load.
   const refreshed = models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
