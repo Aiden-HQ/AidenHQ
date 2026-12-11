@@ -172,6 +172,13 @@ const Transport = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("adapter"), service: text }),
   z.strictObject({ kind: z.literal("worker") }),
 ]);
+type Transport = z.infer<typeof Transport>;
+// A transport's credential, and its OAuth sign-in: an adapter or worker transport has neither.
+const authOf = (t: Transport) => (t.kind === "mcp" || t.kind === "http" ? t.auth : undefined);
+const oauthOf = (t: Transport) => {
+  const a = authOf(t);
+  return typeof a === "object" && "oauth" in a ? a.oauth : undefined;
+};
 
 // `each`: the value at `at` is a list of objects, read as the list of each one's value at `each` (Graph's
 // `toRecipients: [{ emailAddress: { address } }]` against a list of addresses).
@@ -358,7 +365,7 @@ const Connection = z
     for (const [t, send] of Object.entries(c.sends)) {
       if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
       if (send.requires_scope) {
-        const oauth = c.transport.kind === "http" && typeof c.transport.auth === "object" && "oauth" in c.transport.auth ? c.transport.auth.oauth : undefined;
+        const oauth = c.transport.kind === "http" ? oauthOf(c.transport) : undefined;
         if (!oauth) ctx.addIssue({ code: "custom", path: ["sends", t, "requires_scope"], message: "requires_scope is checked against an http connection's sign-in: only an http oauth connection can declare it" });
         else if (!Object.hasOwn(oauth.scopes.optional ?? {}, send.requires_scope.group)) ctx.addIssue({ code: "custom", path: ["sends", t, "requires_scope", "group"], message: `requires_scope names ${send.requires_scope.group}, which is not one of the connection's optional scope groups` });
       }
@@ -393,11 +400,20 @@ const Connection = z
     // A bare name is a read tool of this connection; a `connection.tool` one is checked with the module's other connections.
     for (const k of ["pair_link", "pair_stalled"] as const) {
       const t = c[k];
-      if (t !== undefined && (c.attests !== true || (!t.includes(".") && !read.includes(t)))) fail([k], `${k} ${t} must be a read tool of an attesting connection`);
+      if (t !== undefined && (c.attests !== true || (t.indexOf(".") <= 0 && !read.includes(t)))) fail([k], `${k} ${t} must be a read tool of an attesting connection`);
     }
     if (c.health && !read.includes(c.health.tool)) fail(["health", "tool"], `health.tool ${c.health.tool} must be a read tool: the owner's Check runs it`);
   });
 export type Connection = z.infer<typeof Connection>;
+/**
+ * The tool a reference names: `<connection>.<tool>` a tool of that connection of the module (none when it declares no such
+ * connection), a bare name one of `own`; undefined for a bare name with no `own`. Each declaration checks the access it needs.
+ */
+function toolRef(m: { connections?: Record<string, Connection> | undefined }, ref: string, own?: string): { connection: Connection | undefined; tool: string } | undefined {
+  const dot = ref.indexOf(".");
+  if (dot > 0) return { connection: m.connections?.[ref.slice(0, dot)], tool: ref.slice(dot + 1) };
+  return own === undefined ? undefined : { connection: m.connections?.[own], tool: ref };
+}
 
 const SettingScalar = z.union([z.string(), z.number(), z.boolean()]);
 
@@ -1009,9 +1025,9 @@ export const Manifest = z.strictObject({
   // An entry's own transport is a write tool of another connection of the module: it exists, or the module is refused.
   for (const [c, def] of Object.entries(m.connections ?? {})) {
     for (const [entry, tool] of Object.entries(def.channel?.by_entry ?? {})) {
-      const dot = tool.indexOf(".");
-      if (dot <= 0) fail(["connections", c, "channel", "by_entry", entry], `${tool} names no connection: write <connection>.<tool>`);
-      else if (!m.connections?.[tool.slice(0, dot)]?.tools.write.includes(tool.slice(dot + 1))) fail(["connections", c, "channel", "by_entry", entry], `${tool} is not a write tool of a connection of this module`);
+      const ref = toolRef(m, tool);
+      if (!ref) fail(["connections", c, "channel", "by_entry", entry], `${tool} names no connection: write <connection>.<tool>`);
+      else if (!ref.connection?.tools.write.includes(ref.tool)) fail(["connections", c, "channel", "by_entry", entry], `${tool} is not a write tool of a connection of this module`);
     }
   }
   for (const [id, pg] of Object.entries(m.pages ?? {})) if (!Object.hasOwn(m.connections ?? {}, pg.connection)) fail(["pages", id, "connection"], `page ${id} names ${pg.connection}, which is not one of this module's connections`);
@@ -1045,21 +1061,17 @@ export const Manifest = z.strictObject({
     }
   }
   // Saved values go only into secrets the module declares: host-bound ones or a sign-in client's.
-  const own = new Set([...Object.keys(m.secrets ?? {}), ...Object.values(m.connections ?? {}).flatMap((c) => {
-    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : undefined;
-    return typeof auth === "object" && "oauth" in auth ? [auth.oauth.client?.id_secret, auth.oauth.client?.secret_secret] : [];
-  })]);
+  const own = new Set([...Object.keys(m.secrets ?? {}), ...Object.values(m.connections ?? {}).flatMap((c) => [oauthOf(c.transport)?.client?.id_secret, oauthOf(c.transport)?.client?.secret_secret])]);
   for (const [cn, c] of Object.entries(m.connections ?? {})) {
-    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : undefined;
-    const install = typeof auth === "object" && "oauth" in auth ? auth.oauth.install : undefined;
+    const install = oauthOf(c.transport)?.install;
     if (install && !m.settings?.[install.when]) fail(["connections", cn, "transport", "auth", "oauth", "install", "when"], `${install.when} is not one of this module's settings`);
     const saves = [...Object.values(install?.save ?? {}), ...Object.values(c.sends ?? {}).flatMap((x) => Object.values(x.save ?? {}))];
     for (const k of saves) if (!own.has(k)) fail(["connections", cn], `${k} is saved but is not one of this module's secrets`);
   }
   for (const [name, c] of Object.entries(m.connections ?? {}))
     for (const k of ["pair_link", "pair_stalled"] as const) {
-      const [other, tool] = c[k]?.split(".") ?? [];
-      if (tool !== undefined && !m.connections?.[other ?? ""]?.tools.read.includes(tool)) fail(["connections", name, k], `${k} ${c[k]} must be a read tool of one of this module's connections`);
+      const ref = c[k] === undefined ? undefined : toolRef(m, c[k]);
+      if (ref && !ref.connection?.tools.read.includes(ref.tool)) fail(["connections", name, k], `${k} ${c[k]} must be a read tool of one of this module's connections`);
     }
   const once = (path: string, ids: (string | undefined)[]) => {
     const seen = new Set<string>();
@@ -1088,25 +1100,27 @@ export const Manifest = z.strictObject({
   }
   for (const [c, def] of Object.entries(m.connections ?? {})) {
     const t = def.transport;
-    if ((t.kind === "mcp" || t.kind === "http") && typeof t.auth === "object" && "secret_map" in t.auth) {
-      const field = t.auth.field;
+    const auth = authOf(t);
+    if (typeof auth === "object" && "secret_map" in auth) {
+      const field = auth.field;
       if (t.kind !== "http") fail(["connections", c, "transport", "auth", "secret_map"], "a secret map's entries are sent by an http connection, whose writes are plans the kernel sends");
       // The secret goes only where it was declared to: this connection's destination is one of the secret's own hosts.
-      const hosts = m.secrets?.[t.auth.secret_map]?.hosts ?? [];
+      const hosts = m.secrets?.[auth.secret_map]?.hosts ?? [];
       const to = t.kind === "http" && URL.canParse(t.base) ? new URL(t.base) : undefined;
       // The kernel's own matching of a secret's hosts.
       const matches = (pattern: string) => to !== undefined && hostMatches(pattern, to.hostname, to.port);
       // Every origin the connection may reach is one of the secret's own, not only its base.
-      for (const extra of def.hosts ?? []) if (!hosts.some((h) => h.toLowerCase() === extra.toLowerCase())) fail(["connections", c, "hosts"], `${extra} is not one of the hosts ${t.auth.secret_map} is declared for (${hosts.join(", ")})`);
-      if (!hosts.some(matches)) fail(["connections", c, "transport", "base"], `${t.auth.secret_map} is declared for ${hosts.join(", ")}: this connection's address is none of them`);
-      if (!m.secrets?.[t.auth.secret_map]?.shape?.fields?.some((f) => f.name === field)) fail(["connections", c, "transport", "auth", "secret_map"], `${t.auth.secret_map} is not a map secret of this module with a field ${field}`);
+      for (const extra of def.hosts ?? []) if (!hosts.some((h) => h.toLowerCase() === extra.toLowerCase())) fail(["connections", c, "hosts"], `${extra} is not one of the hosts ${auth.secret_map} is declared for (${hosts.join(", ")})`);
+      if (!hosts.some(matches)) fail(["connections", c, "transport", "base"], `${auth.secret_map} is declared for ${hosts.join(", ")}: this connection's address is none of them`);
+      if (!m.secrets?.[auth.secret_map]?.shape?.fields?.some((f) => f.name === field)) fail(["connections", c, "transport", "auth", "secret_map"], `${auth.secret_map} is not a map secret of this module with a field ${field}`);
       if (def.accounts !== "many") fail(["connections", c, "accounts"], "a connection that sends a secret map's entries has one account per entry: set accounts: many");
     }
-    if ((t.kind !== "mcp" && t.kind !== "http") || typeof t.auth !== "object" || !("credential" in t.auth)) continue;
-    const from = m.connections?.[t.auth.credential]?.transport;
+    if (typeof auth !== "object" || !("credential" in auth)) continue;
+    const from = m.connections?.[auth.credential]?.transport;
     // A bearer or header credential, the kinds a request header carries to the borrower's own destination.
-    const lends = from && (from.kind === "mcp" || from.kind === "http") && typeof from.auth === "object" && ("oauth" in from.auth || ("header" in from.auth && !("secret_map" in from.auth)));
-    if (!lends) fail(["connections", c, "transport", "auth", "credential"], `${t.auth.credential} is not another connection of this module with an OAuth sign-in or header key of its own`);
+    const lent = from && authOf(from);
+    const lends = typeof lent === "object" && ("oauth" in lent || ("header" in lent && !("secret_map" in lent)));
+    if (!lends) fail(["connections", c, "transport", "auth", "credential"], `${auth.credential} is not another connection of this module with an OAuth sign-in or header key of its own`);
   }
   once("apps", (m.apps ?? []).map((a) => a.name));
   once("prompts", (m.prompts ?? []).map((p) => p.id));
@@ -1128,17 +1142,13 @@ export const Manifest = z.strictObject({
     // `<connection>.<tool>`: a reversible write of another connection of this module (the source's own tool needs no prefix).
     // A dotted name is always `<connection>.<tool>`: it names a tool that exists, or the module is refused.
     for (const react of [def.summon.react, ...Object.values(def.summon.by_entry ?? {})]) {
-      const dot = react?.indexOf(".") ?? -1;
-      if (react === undefined || dot <= 0) continue;
-      const other = m.connections?.[react.slice(0, dot)];
-      if (!other?.tools.write.includes(react.slice(dot + 1))) fail(["sources", s, "summon", "react"], `${react} is not a write tool of a connection of this module`);
+      const ref = react === undefined ? undefined : toolRef(m, react);
+      if (ref && !ref.connection?.tools.write.includes(ref.tool)) fail(["sources", s, "summon", "react"], `${react} is not a write tool of a connection of this module`);
     }
     // A reply is a send to people: a write or destructive tool of a connection of this module (the source's own when bare).
     for (const reply of [def.summon.reply, def.summon.reply_first, ...Object.values(def.summon.reply_by_entry ?? {})]) {
       if (reply === undefined) continue;
-      const dot = reply.indexOf(".");
-      const c = dot > 0 ? m.connections?.[reply.slice(0, dot)] : m.connections?.[def.connection];
-      const tool = dot > 0 ? reply.slice(dot + 1) : reply;
+      const { connection: c, tool } = toolRef(m, reply, def.connection) ?? { connection: undefined, tool: reply };
       if (!c?.tools.write.includes(tool) && !c?.tools.destructive.includes(tool)) fail(["sources", s, "summon", "reply"], `${reply} is not a write tool of a connection of this module`);
       // An agent's words to people always carry its signature: the kernel supplies `text`, and the tool must sign it.
       else if (c.sends?.[tool]?.signs !== "text") fail(["sources", s, "summon", "reply"], `${reply} must declare sends.${tool}.signs: text`);
