@@ -1017,6 +1017,8 @@ const ScopeGroupView = z.object({ id: z.string(), label: z.string(), scopes: z.a
 export const ConnectionTile = z.object({
   name: z.string(),
   module: z.string(),
+  /** The module the connection row belongs to, kept when the module is not loaded (`module` is then empty). */
+  holder: z.string(),
   title: z.string(),
   kind: z.enum(["connection", "service"]),
   /** The row's raw status, and whether the module declares it an optional extra (not connected, it asks nothing of the owner). */

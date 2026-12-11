@@ -119,7 +119,7 @@ const dedupe = <T>(rows: T[], by: (r: T) => string) => rows.filter((r, i) => row
 /** An internal connection shows only while it has a problem the owner should hear of; every other row is listed. */
 export const listed = (decl: Pick<ConnectionDecl, "internal"> | undefined, status: string) => !decl?.internal || status === "problem";
 
-type Joined = { name: string; row: z.infer<typeof Row>; decl: ConnectionDecl | undefined };
+type Joined = { name: string; module: string; row: z.infer<typeof Row>; decl: ConnectionDecl | undefined };
 
 /** The banner's rows: connections that worked and stopped and have a way back, one per short name. */
 export function bannerRows(rows: Joined[]): { connection: string; name: string }[] {
@@ -134,8 +134,8 @@ export function bannerRows(rows: Joined[]): { connection: string; name: string }
 }
 
 async function joined(tx: Tx, ws: WorkspaceId, decls: ConnectionDecl[]): Promise<(Joined & { bulk: boolean; dismissed: string[]; skipped: boolean })[]> {
-  const { rows } = await tx.query(`select name, bulk_ingest, dismissed, setup_skipped, ${STATUS_COLS} from core.connections where workspace_id = $1 order by name`, [ws]);
-  return rows.map((r) => ({ name: z.string().parse(r.name), row: Row.parse(r), bulk: z.boolean().parse(r.bulk_ingest), dismissed: z.array(z.string()).parse(r.dismissed), skipped: z.boolean().parse(r.setup_skipped), decl: decls.find((d) => d.name === r.name) }));
+  const { rows } = await tx.query(`select name, module, bulk_ingest, dismissed, setup_skipped, ${STATUS_COLS} from core.connections where workspace_id = $1 order by name`, [ws]);
+  return rows.map((r) => ({ name: z.string().parse(r.name), module: z.string().parse(r.module), row: Row.parse(r), bulk: z.boolean().parse(r.bulk_ingest), dismissed: z.array(z.string()).parse(r.dismissed), skipped: z.boolean().parse(r.setup_skipped), decl: decls.find((d) => d.name === r.name) }));
 }
 
 /**
@@ -281,6 +281,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     return {
       name: j.name,
       module: decl?.module ?? "",
+      holder: j.module,
       title: decl?.title ?? j.name,
       kind: decl?.kind ?? "connection",
       status: j.row.status,
@@ -313,7 +314,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     async handle(ctx) {
       const ds = decls(ctx.ws);
       // Now that GitHub is signed in, its tile says the App is still missing before a box has to fail for it.
-      await d.appState(ctx.ws).catch((err: unknown) => console.error("connections: the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
+      if (ctx.via !== "mcp") await d.appState(ctx.ws).catch((err: unknown) => console.error("connections: the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
       const users = await usedBy(ctx.ws);
       const counts = await toolCounts(ctx.ws);

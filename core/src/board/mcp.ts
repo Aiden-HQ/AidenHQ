@@ -255,7 +255,7 @@ async function agentOf(c: ToolCtx, ref: string): Promise<z.infer<typeof RosterRo
 }
 
 // The Connections door's tiles (the owner's added connections beside the modules'), by name: what `status` and `connect` read.
-const Tile = z.object({ name: z.string(), module: z.string(), title: z.string(), status: z.string(), optional: z.boolean(), lastOkAt: z.string().nullable(), view: z.object({ state: z.string(), label: z.string(), why: z.string().optional() }) });
+const Tile = z.object({ name: z.string(), holder: z.string(), title: z.string(), status: z.string(), optional: z.boolean(), lastOkAt: z.string().nullable(), view: z.object({ state: z.string(), label: z.string(), why: z.string().optional() }) });
 const TilesOut = z.object({ tiles: z.array(Tile), added: z.array(Tile) });
 async function connectionTiles(c: ToolCtx) {
   const r = await c.call("GET", "/api/connections");
@@ -681,7 +681,7 @@ function boardTools(): OwnerTool[] {
         // Each connection's link opens its own Connect on Settings › Connections; the add link opens the Add connection form.
         const tiles = await connectionTiles(c);
         if (fail(tiles)) return tiles;
-        const rows = tiles.filter((t) => !a.module || t.module === a.module).map((t) => ({ module: t.module, connection: t.name, title: t.title, status: t.status, state: t.view.state, label: t.view.label, ...(t.view.why ? { problem: t.view.why } : {}), ...(t.lastOkAt ? { since: t.lastOkAt } : {}), link: `${c.origin}/#/settings/connections?connect=${encodeURIComponent(t.name)}` }));
+        const rows = tiles.filter((t) => !a.module || t.holder === a.module).map((t) => ({ module: t.holder, connection: t.name, title: t.title, status: t.status, state: t.view.state, label: t.view.label, ...(t.view.why ? { problem: t.view.why } : {}), ...(t.lastOkAt ? { since: t.lastOkAt } : {}), link: `${c.origin}/#/settings/connections?connect=${encodeURIComponent(t.name)}` }));
         return { text: rows.length ? `${rows.length} connections.` : "No connection for that.", data: { connections: rows, add_connection: `${c.origin}/#/settings/connections/add` } };
       },
     }),
