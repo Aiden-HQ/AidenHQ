@@ -2,7 +2,7 @@
 // answer stays in force while the next is on its way, so the lists never flash empty; `busy` marks the field meanwhile.
 import { useEffect, useRef, useState } from "react";
 import { useEvents } from "./events";
-import { tasksApi, type SearchResult } from "./kernel-tasks";
+import { tasksApi, type SearchFilter, type SearchResult } from "./kernel-tasks";
 
 export type TaskSearch = {
   /** The hit ids; undefined while there is no answer to apply (no text, or the first is on its way). */
@@ -22,8 +22,10 @@ const INDEX_LAG_MS = 2_000;
 const PAGE = 100;
 const NONE: TaskSearch = { rows: [], busy: false, note: null };
 
-export function useTaskSearch(text: string): TaskSearch {
+/** `filter`: the chips the server applies before it cuts the page, so an older match is never dropped by a chip. */
+export function useTaskSearch(text: string, filter?: SearchFilter): TaskSearch {
   const q = text.trim();
+  const fkey = JSON.stringify(filter ?? null);
   const [a, setA] = useState<TaskSearch>(NONE);
   const seq = useRef(0);
   const held = useRef<TaskSearch["rows"]>([]);
@@ -38,18 +40,18 @@ export function useTaskSearch(text: string): TaskSearch {
     setA((s) => ({ ...s, busy: true }));
     // The next page joins the held rows and the hits (a later hit the board holds shows in its lane).
     const next = () =>
-      void tasksApi.search(q, PAGE, held.current.length).then(
+      void tasksApi.search(q, PAGE, held.current.length, filter).then(
         (r) => n === seq.current && setA((s) => ({ ...s, hits: new Set([...(s.hits ?? []), ...r.rows.map((h) => h.id)]), rows: [...s.rows, ...r.rows.filter((x) => !s.rows.some((h) => h.id === x.id))], ...(r.more ? { more: next } : { more: undefined }) })),
         () => n === seq.current && setA((s) => ({ ...s, note: "unavailable" })),
       );
     const timer = setTimeout(() => {
-      tasksApi.search(q, PAGE).then(
+      tasksApi.search(q, PAGE, 0, filter).then(
         (r) => n === seq.current && setA({ hits: new Set(r.rows.map((h) => h.id)), rows: r.rows, busy: false, note: r.semantic ? null : "keyword", ...(r.more ? { more: next } : {}) }),
         () => n === seq.current && setA({ ...NONE, note: "unavailable" }),
       );
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [q, changed]);
+  }, [q, changed, fkey]);
   return a;
 }
 

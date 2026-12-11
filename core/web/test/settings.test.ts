@@ -132,11 +132,11 @@ describe("Settings", () => {
   it("shows what has been used beside each limit, and refuses a number outside its bounds before Save", async () => {
     const el = await mount(kernel(SPEND), "spend");
     expect(el.textContent).toContain("$3.42 spent today");
-    expect(el.textContent).toContain("$80 spent this month");
+    expect(el.textContent).toContain("$80.00 spent this month");
     // The per-task limit lists the open tasks that spent most toward it, each against the cap.
     expect(el.querySelectorAll("[aria-label='Open tasks by spend'] li")).toHaveLength(2);
     expect(el.textContent).toContain("Rebuild the digest");
-    expect(el.textContent).toContain("$18.50 of $20");
+    expect(el.textContent).toContain("$18.50 of $20.00");
     expect(el.querySelector("a[href='#/t/t-1']")).not.toBeNull();
     expect(el.querySelector("[role=meter][aria-label^='Triage the inbox']")).not.toBeNull();
     const day = el.querySelector<HTMLInputElement>("input[aria-label='Daily spend limit']")!;

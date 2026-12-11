@@ -3,7 +3,7 @@
 // unfinished step (the password is asked again, since it is never kept past this page). The step the owner reached past the
 // authenticator is kept for this tab, so a reload after scanning resumes at the model key, not at the QR code.
 import { useEffect, useState, type FormEvent } from "react";
-import qrcode from "qrcode-generator";
+import { QrCode } from "./qr";
 import { Banner, Button, Field, Input, Stepper } from "./ui";
 
 // The only thing kept across a reload: that this tab got past the authenticator (never the password or the code), under a key of its own link.
@@ -51,13 +51,6 @@ function SetupKey({ uri }: { uri: string }) {
   ) : (
     <Button variant="quiet" size="sm" onClick={() => setShown(true)}>Can't scan? Show the setup key</Button>
   );
-}
-
-function Qr({ uri }: { uri: string }) {
-  const q = qrcode(0, "M");
-  q.addData(uri);
-  q.make();
-  return <div className="firstrun-qr" role="img" aria-label="QR code for your authenticator app" dangerouslySetInnerHTML={{ __html: q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }) }} />;
 }
 
 export function FirstRun({ token }: { token: string }) {
@@ -182,7 +175,7 @@ export function FirstRun({ token }: { token: string }) {
           ) : (
             <>
               <p className="muted">Scan this with an authenticator app (1Password, Google Authenticator, Authy), then enter the 6 digits it shows.</p>
-              <Qr uri={uri} />
+              <QrCode text={uri} label="QR code for your authenticator app" className="firstrun-qr" />
               <SetupKey uri={uri} />
               <Field label="6-digit code">{(id) => <Input id={id} inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" required value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />}</Field>
             </>

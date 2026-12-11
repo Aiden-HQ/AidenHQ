@@ -23,7 +23,7 @@ import type { TasksState, Toast } from "./tasks-state";
 import { Button, Dialog, DigestRow, Kbd, Monogram, RowDrawer, buttonClass } from "./ui";
 import type { DigestItem } from "./ui/DigestList";
 import { Icon, type IconName } from "./ui/icons";
-import { addDays, ago, agoLabel, clockTime, dayDate, todayIn, when } from "./util";
+import { addDays, ago, agoLabel, clockTime, dayDate, isTyping, todayIn, when } from "./util";
 import "./tasks.css";
 
 export type TasksTab = "mine" | "delegated" | "planning" | "all";
@@ -239,7 +239,9 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   // An edit off Delegated carries the hidden state chip through, so coming back finds it.
   const onFilters = (f: Filters) => setFilters(tab === "delegated" ? f : withChip(f, "state", chips.state ?? []));
   const [query, setQuery] = useState("");
-  const found = useTaskSearch(query);
+  // The chips the server can apply (a search hit carries no project, label or agent) go with the query, so older matches are filtered before the page is cut.
+  const searchFilter = useMemo(() => ({ ...(filters.project?.length ? { project: filters.project } : {}), ...(filters.label?.length ? { label: filters.label } : {}), ...(filters.agent?.length ? { agent: filters.agent } : {}) }), [filters]);
+  const found = useTaskSearch(query, searchFilter);
   const [mineMode, setMineMode] = useLayoutMode("aidenhq.tasks.mine", "list");
   const [delegatedMode, setDelegatedMode] = useLayoutMode("aidenhq.tasks.delegated", "board");
   const mode = tab === "mine" ? mineMode : tab === "delegated" ? delegatedMode : "board";
@@ -271,12 +273,12 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   const lanes = useMemo(() => delegatedOf(board.work.filter(keep)), [board, filters, found.hits, query]);
   const done = board.done.filter(keep);
   // Matches no section shows (closed a while ago, or done and its column off): listed by title, each opening its task page.
-  // A search hit carries no project, label or agent, so while a filter is on the older matches can't be filtered and are left out.
+  // Older matches are filtered by the server; a state, priority or updated chip has no meaning for a task off the board, so it hides them.
   // All's Done lane is hidden while Done is off, so its tasks are not held there: search lists them under Older matches instead.
   const allWork = tab === "all" && !showDone ? board.work.filter((c) => c.lane !== "done_today") : board.work;
   const held = new Set([...BUCKETS.flatMap((b) => board.buckets[b]), ...allWork, ...((tab === "planning" || tab === "all") && showDone ? board.done : [])].map((c) => c.id));
-  const olderOn = !!query.trim() && chipCount(filters) === 0;
-  const elsewhere = olderOn ? found.rows.filter((r) => !held.has(r.id)) : []; // TODO(board api G): SearchHit lacks projectId, labels, filedBy and assignee
+  const olderOn = !!query.trim() && !filters.state?.length && !filters.priority?.length && !filters.updated;
+  const elsewhere = olderOn ? found.rows.filter((r) => !held.has(r.id)) : [];
   // What the filter counts are taken over: the cards of the tab on screen. All is the union of the owner's plan and the agents' work,
   // counting their done today only while its column is on.
   const filterable: Card[] = tab === "delegated" ? board.work : tab === "all" ? [...BUCKETS.flatMap((b) => board.buckets[b]), ...allWork, ...(showDone ? board.done : [])] : BUCKETS.flatMap((b) => board.buckets[b]);
@@ -362,7 +364,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || document.querySelector("dialog[open], .popover, .ap-scrim, .drawer-backdrop")) return;
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isTyping(el) || document.querySelector("dialog[open], .popover, .ap-scrim, .drawer-backdrop")) return;
       if (e.key === "/") (e.preventDefault(), searchRef.current?.focus());
       else if (e.key === "c" || e.key === "n") (e.preventDefault(), setCreating(++dialogs.current));
       else if (e.key === "r" && tabRef.current === "planning") (e.preventDefault(), setShowRecurring((x) => !x));

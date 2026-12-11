@@ -2,11 +2,11 @@
 // starts it (`POST /api/connections/:id/connect`) and answers a vendor address (opened in a new tab; the board's own
 // address brings the tab back and the `connections` event closes this dialog), a device code, or a QR link. While one is
 // open the dialog asks the kernel where it stands (`/test`) until the connection says connected.
-import { useEffect, useMemo, useRef, useState } from "react";
-import qrcode from "qrcode-generator";
+import { useEffect, useRef, useState } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { connectionsApi, type ConnectionTile, type ConnectStarted, type PairStep } from "./kernel-connections";
 import { useEvents } from "./events";
+import { QrCode } from "./qr";
 import { Banner, Button, Dialog, Field, Input, OptionCard, type ButtonVariant } from "./ui";
 import "./setup-flow.css";
 
@@ -250,25 +250,6 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
         )}
       </div>
     </Dialog>
-  );
-}
-
-/** A link as a QR code (a phone's camera opens it), drawn as one SVG path from the encoder's modules. */
-export function QrCode({ text, label, className = "setup-qr" }: { text: string; label: string; className?: string }) {
-  const { size, d } = useMemo(() => {
-    const qr = qrcode(0, "M");
-    qr.addData(text);
-    qr.make();
-    const count = qr.getModuleCount();
-    let path = "";
-    for (let r = 0; r < count; r++) for (let c = 0; c < count; c++) if (qr.isDark(r, c)) path += `M${c + 4} ${r + 4}h1v1h-1z`;
-    return { size: count + 8, d: path };
-  }, [text]);
-  return (
-    <svg className={className} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={label} shapeRendering="crispEdges">
-      <rect width={size} height={size} fill="#fff" />
-      <path d={d} fill="#000" />
-    </svg>
   );
 }
 

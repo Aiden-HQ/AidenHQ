@@ -5,6 +5,10 @@ import { SOURCE_NAMES, addDays, ago } from "./util";
 
 type Buckets = Board["buckets"];
 
+/** One word and one StatusDot tone for a task's status, on the agent page and the teammate page alike. */
+export const TASK_WORD: Record<string, string> = { open: "Open", waiting_owner: "Needs you", done: "Done", cancelled: "Stopped" };
+export const TASK_TONE = { open: "working", waiting_owner: "needs", done: "done", cancelled: "idle" } as const;
+
 /** Every task of Mine: the tab's count and Home's. */
 export const mineCount = (mine: Buckets) => BUCKETS.reduce((n, b) => n + mine[b].length, 0);
 

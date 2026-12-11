@@ -1030,6 +1030,9 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
   // Without an embedder, search answers by keyword and says so.
   await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(b), "m"));
   expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist" } })).body).toEqual({ rows: [expect.objectContaining({ id: b, title: "Offsite plan" })], semantic: false, more: false });
+  // The chips ride along as one JSON value; a label no task has finds nothing, and a malformed value is refused.
+  expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist", filter: JSON.stringify({ label: ["no-such-label"] }) } })).body).toMatchObject({ rows: [] });
+  await expect(x.call("GET", "/api/search", { input: { q: "venue shortlist", filter: "{" } })).rejects.toBeInstanceOf(InputError);
   // Paging: a second match rank past a one-row page, read with the offset; the last page says there is no more.
   const c = await made("Venue shortlist for the offsite");
   await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(c), "m"));
