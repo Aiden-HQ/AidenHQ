@@ -75,3 +75,14 @@ it("the boot frame says Reconnecting while the session check waits out a restart
     Object.assign(reconnect, saved);
   }
 });
+
+it("a kernel's own 422 unavailable refusal is an answer, not an outage", async () => {
+  const { kernel } = await import("../src/kernel");
+  const orig = globalThis.fetch;
+  globalThis.fetch = (async () => new Response('{"code":"unavailable","why":"the adapter is down"}', { status: 422 })) as unknown as typeof fetch;
+  try {
+    await expect(kernel.get("/api/x")).rejects.toMatchObject({ status: 422 });
+  } finally {
+    globalThis.fetch = orig;
+  }
+});

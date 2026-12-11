@@ -136,8 +136,8 @@ async function once<T>(method: string, path: string, body?: unknown, timeoutMs?:
     throw new SignInRequired();
   }
   const refusal = isBody(data) ? data : undefined;
-  // The held kernel says so; any other gateway answer without a refusal body is the proxy's, not the kernel's.
-  const updating = refusal?.code === "updating" || refusal?.code === "unavailable" || (GATEWAY.has(res.status) && !refusal);
+  // The held kernel says so; a gateway answer with no refusal body, or Caddy's own "unavailable" one, is the proxy's, not the kernel's.
+  const updating = refusal?.code === "updating" || (GATEWAY.has(res.status) && (!refusal || refusal.code === "unavailable"));
   if (updating && method === "GET") throw new Restarting(new HttpStatusError(res.status, refusal ?? { code: "http_error", why: `the board answered ${res.status}` }));
   // The held kernel refused before running anything, so unlike a dropped answer this write can simply be sent again.
   if (refusal?.code === "updating") throw new HttpStatusError(res.status, { code: "updating", why: "AidenHQ is updating. Nothing was sent; try again in a moment." });
