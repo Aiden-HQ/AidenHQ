@@ -219,8 +219,8 @@ const Summary = z.object({ summary: z.string().trim().min(1), tags: z.array(z.st
 
 const summaryRequest = (models: Models, text: string): TurnRequest => {
   const pick = models.resolve("role:default");
-  // Reasoning would eat the output cap and leave no JSON; a summary needs none.
-  return { model: pick.model, effort: "none", instructions: SUMMARY_INSTRUCTIONS, input: [{ role: "user", content: fence(text, "the task") }], tools: [], affinity: "search-summary", maxOutput: SUMMARY_TOKENS };
+  // Reasoning would eat the output cap and leave no JSON; a summary needs none. A provider whose pick sets no effort is left as it is, so this never raises one.
+  return { model: pick.model, effort: pick.effort ? "none" : "", instructions: SUMMARY_INSTRUCTIONS, input: [{ role: "user", content: fence(text, "the task") }], tools: [], affinity: "search-summary", maxOutput: SUMMARY_TOKENS };
 };
 
 /** The model's raw answer for one task's summary, with its receipt (settled whatever the answer turns out to be). */
