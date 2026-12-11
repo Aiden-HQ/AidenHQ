@@ -4,10 +4,9 @@ import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId } from "../kinds/ind
 import type { Tx } from "../store/index.ts";
 
 // One frame for every token family: `<prefix><base64url body>.<HMAC(domain + body)>`; the domain keeps one family's
-// token from verifying as another's. The agent family's domain is "" so live agent tokens stay valid. That leaves one
-// gap, not exploitable: a capability MAC over body B is also the agent MAC over body "ahqm_" + B, but that text decodes
-// to shifted bytes that never name a running attempt and fence. A new family takes its own non-empty domain that no
-// base64url text can spell (one with ":").
+// token from verifying as another's. The agent family's domain is "" so live agent tokens stay valid. That leaves a gap
+// that is not exploitable: another family's MAC over body B is also the agent MAC over the text `<domain>B`, but that
+// text decodes to shifted bytes that never name a running attempt at its fence. A new family takes its own domain.
 function sealed(key: string, prefix: string, domain: string) {
   if (key.length < 32) throw new Error("agent_token_key must be at least 32 characters");
   const sign = (body: string) => createHmac("sha256", key).update(`${domain}${body}`).digest("base64url");
