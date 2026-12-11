@@ -1,8 +1,8 @@
 // iTIP replies in Gmail: the `text/calendar` part of a message (inline or an attachment such as invite.ics) whose METHOD is REPLY (an attendee's answer) or COUNTER (a proposed time).
 // Read in code, never by a model: UID, RECURRENCE-ID, attendee, answer and times are exactly what the message says. Times are UTC instants.
 
-import { validZone, wallInstant } from "./zones.ts";
-import { isoZ } from "@aidenhq/core-sdk";
+
+import { isoZ, validZone, wallInstant } from "@aidenhq/core-sdk";
 
 type Itip = {
   method: "REPLY" | "COUNTER";
