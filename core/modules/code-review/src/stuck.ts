@@ -8,7 +8,7 @@
 import { text, type HostApi } from "@aidenhq/core-sdk";
 import { entryOf, rowAuthorKind, sameCombo, tierOf, tierStamp, type Entry } from "./config.ts";
 import { need } from "./coverage.ts";
-import { tickRoom } from "./runs.ts";
+import { tickRoom } from "./room.ts";
 import { loadConfig } from "./settings.ts";
 import { POST_CONFIRM_MS, prRuns } from "./state.ts";
 

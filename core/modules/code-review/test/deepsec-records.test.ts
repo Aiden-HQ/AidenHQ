@@ -8,7 +8,7 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { layCarried, leave } from "../recipe/deepsec.ts";
 import { INPUT_MAX, mergeRecords, mergeText } from "../src/deepsec-store.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { drain, finishCheck, keptFiles, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { drain, finishCheck, keptFiles, keptSlow, settle, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // deepsec's records between runs (legacy deepsec-store.ts and the engine's `deepsecData`/`absorbDeepsec`): handed in as a check input
 // (base64 text of the gzip), the changed ones laid over the held ones when the check ends.
@@ -138,3 +138,24 @@ test("records that grow past the cap are dropped, so the next run starts afresh 
   await finishCheck(h, first, { findings: [] });
   expect(await stored(h)).toBeUndefined();
 });
+
+test("no room for a finished run's kept records settles nothing, so the continuation merges them", async () => {
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }] }] } });
+  const run = await deepsecAudit(h, A);
+  const check = await checkOf(h, run);
+  keptFiles.set(check, text({ records: { "src/a.ts": rec("src/a.ts", t1) }, removed: [] }));
+  // The read takes 16 s against a 30 s pass's 15 s of room: it stops the settle instead of dropping the records.
+  keptSlow.set(check, 16_000);
+  await finishCheck(h, run, { findings: [] }, { settle: false });
+  expect((await h.db.owner.pool.query(`select 1 from ${T}.finished where check_id = $1`, [check])).rowCount).toBe(1);
+  await workPass(h, 30_000);
+  expect(await stored(h)).toBeUndefined();
+  expect((await h.db.owner.pool.query(`select status from ${T}.runs where id = $1`, [run])).rows[0]?.status).toBe("running");
+  expect((await h.db.owner.pool.query(`select 1 from ${T}.finished where check_id = $1`, [check])).rowCount).toBe(1);
+  // Room again: the records are merged and the run settles.
+  keptSlow.delete(check);
+  await settle(h);
+  expect(held(Buffer.from((await stored(h))!, "base64")).records["src/a.ts"].lastScannedAt).toBe(t1);
+  expect((await h.db.owner.pool.query(`select status from ${T}.runs where id = $1`, [run])).rows[0]?.status).toBe("done");
+  expect((await h.db.owner.pool.query(`select 1 from ${T}.finished where check_id = $1`, [check])).rowCount).toBe(0);
+}, 60_000);

@@ -14,12 +14,25 @@ import { cover, failRun, markDue, recordReview, type Tx } from "./state.ts";
 import { CATALOG } from "./catalog.ts";
 import { pendingFiles, setupCall } from "./setup.ts";
 import { absorbDeepsec, deepsecInput } from "./deepsec.ts";
+import { hasRoom, NoRoom, readWithin } from "./room.ts";
 
 const CHECK = "code-review";
 // A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
 const STRANDED = "15 minutes";
 
 type RunRow = { id: string; created_at: string; repo: string; number: number; head: string; kind: string; engine: string; model: string; effort: string; mandatory: boolean; why: string | null; base_sha: string | null; base_ref: string; intent: string; focus: string };
+
+/**
+ * One piece of a queued run's spec: a piece an earlier pass read is kept for the continuation, so a slow read is never
+ * repeated from the beginning.
+ */
+async function specPiece<T>(ctx: HostApi, run: string, piece: string, read: () => Promise<T>): Promise<T> {
+  const hit = (await ctx.db.query("select value from spec_cache where run = $1 and piece = $2 and at > now() - interval '15 minutes'", [run, piece])).rows[0];
+  if (hit) return hit.value as T; // as: the run's own jsonb piece, written by this function
+  const value = await read();
+  await ctx.db.query("insert into spec_cache (run, piece, value) values ($1, $2, $3::jsonb) on conflict (run, piece) do update set value = excluded.value, at = now()", [run, piece, JSON.stringify(value)]);
+  return value;
+}
 
 /** The check's spec (every declared field, each a string of its kind): a PR's change against its base, or a whole tree for an audit. */
 async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, string>> {
@@ -30,18 +43,18 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
   // commit's first parent), whose merge base with the head is what the PR changed.
   const base = tree ? r.head : r.base_ref && r.base_ref.length < 200 ? r.base_ref : r.base_sha;
   if (!base) throw new Error("the pull request's base is not known yet: its next event records it");
-  const entry = entryOf(await loadConfig(ctx), r.repo);
+  const entry = entryOf(await specPiece(ctx, r.id, "config", () => readWithin(ctx, "reading its settings", () => loadConfig(ctx))), r.repo);
   const target = tree && r.why?.startsWith("audit:") ? r.why.slice("audit:".length) : "";
   const lens = LENSES.find((l) => l === target) ?? "";
   // deepsec's own spend cap (its catalog option's) and, while a setup PR it opened waits for its merge, that branch's small files.
   const cap = r.engine === "deepsec" ? CATALOG.find((o) => o.id === target)?.run.max_cost_usd : undefined;
-  const setup = r.engine === "deepsec" ? await pendingFiles(ctx, r.repo) : "{}";
-  const previous = tree ? "" : await previousInput(tx, ctx, r);
+  const setup = r.engine === "deepsec" ? await specPiece(ctx, r.id, "setup", () => pendingFiles(ctx, r.repo)) : "{}";
+  const previous = tree ? "" : await specPiece(ctx, r.id, "previous", () => previousInput(tx, ctx, r));
   const since = tree || r.kind === "oneoff" ? undefined : await baseline(tx, r);
   return {
     base, run: r.id, incremental_from: since?.head ?? base, since: since?.head ?? "", since_base: since?.base ?? "", pr: tree ? "" : String(r.number), target: tree ? "tree" : "pr", option: lens ? "" : target, lens,
     combo: JSON.stringify({ engine: r.engine, model: r.model, effort: r.effort, ignore: entry?.ignore ?? [], max_nits: entry?.max_nits ?? 5, mandatory: r.mandatory, ...(cap ? { max_cost_usd: cap } : {}) }), setup_files: setup,
-    deepsec_data: r.engine === "deepsec" ? await deepsecInput(ctx, tx, r.repo) : "",
+    deepsec_data: r.engine === "deepsec" ? await specPiece(ctx, r.id, "deepsec", () => deepsecInput(ctx, tx, r.repo)) : "",
     focus: tree ? "" : r.focus.slice(0, 300), intent: tree ? "" : r.intent.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 2000), threads: "", area: "{}", area_map: "{}", unseen: "{}", previous,
   };
 }
@@ -102,7 +115,8 @@ async function previousInput(tx: Tx, ctx: HostApi, r: RunRow): Promise<string> {
     bytes += n;
   }
   const content = JSON.stringify({ findings: kept, cut: order.length - kept.length });
-  const up = await ctx.host("checks.input", { content });
+  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room handing over the earlier findings");
+  const up = await readWithin(ctx, "handing over the earlier findings", () => ctx.host("checks.input", { content }));
   const sha = isMap(up) ? up.sha256 : undefined;
   if (typeof sha !== "string" || sha !== createHash("sha256").update(content, "utf8").digest("hex")) throw new Error("the earlier findings could not be handed to the review");
   return sha;
@@ -144,10 +158,6 @@ export async function wake(ctx: HostApi, position: string | undefined): Promise<
 export async function askPass(ctx: HostApi, key: string): Promise<void> {
   await ctx.events.append({ kind: DUE, sourceId: `ask:${key}:${randomUUID()}`, body: {} });
 }
-/** The tick's room: it starts reviews while this much of its call is left. */
-export const tickRoom = (ctx: HostApi) => () => ctx.call.deadline() - Date.now() > TICK_RESERVE_MS;
-const TICK_RESERVE_MS = 15_000;
-
 /** Claims the oldest queued run (or one stranded mid-start); none when nothing waits. */
 async function claimOne(ctx: HostApi): Promise<RunRow | undefined> {
   return ctx.db.tx(async (tx) => (
@@ -173,11 +183,22 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
   // A review of a PR closed or merged since it was queued never starts (a one-off may name a merged PR, so it is left).
   await ctx.db.query("update runs set status = 'skipped', why = 'the PR was closed', ended_at = now() where check_id is null and status in ('queued', 'running') and kind <> 'oneoff' and exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open)");
   const heads: Head[] = [];
+  // A claim taken with no room to lay its check goes back to the queue, so the next pass starts it.
+  const unclaim = (r: RunRow) => ctx.db.query("update runs set status = 'queued', started_at = null where id = $1 and status = 'running' and check_id is null", [r.id]);
   for (let r = room() ? await claimOne(ctx) : undefined; r; r = room() ? await claimOne(ctx) : undefined) {
     let check: { id: string; hash: string };
+    if (!hasRoom(ctx)) {
+      await unclaim(r);
+      break;
+    }
     try {
       const spec = await ctx.db.tx((tx) => specOf(tx, ctx, r));
-      const started = await ctx.host("checks.run", { check: CHECK, repo: r.repo, sha: r.head, spec, key: `${r.id}:${r.created_at}` });
+      // The spec's own host reads may have used the room a start needs: the claim is released rather than left to strand.
+      if (!hasRoom(ctx)) {
+        await unclaim(r);
+        break;
+      }
+      const started = await readWithin(ctx, "laying its check", () => ctx.host("checks.run", { check: CHECK, repo: r.repo, sha: r.head, spec, key: `${r.id}:${r.created_at}` }));
       if (!isMap(started) || typeof started.id !== "string" || typeof started.hash !== "string") throw new Error("the kernel did not start the check");
       check = { id: started.id, hash: started.hash };
       // The link names the attempt it claimed: a run skipped or re-queued while its box was being laid is not this one's any more.
@@ -192,7 +213,13 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
         await ctx.host("checks.stop", { id: check.id });
         continue;
       }
+      await ctx.db.query("delete from spec_cache where run = $1", [r.id]);
     } catch (e) {
+      // The room ran out inside the spec: nothing was laid, so the claim goes back to the queue for the continuation pass.
+      if (e instanceof NoRoom) {
+        await unclaim(r);
+        break;
+      }
       // Only the attempt this starter claimed fails: a tier change may have skipped and re-queued the run while its box was being
       // laid, and if a newer starter already has that attempt, its own result is the one read.
       await ctx.db.tx((tx) => failRun(tx, r.id, `the review could not start: ${e instanceof Error ? e.message : String(e)}`, r.created_at));
@@ -204,7 +231,7 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
     const view = await ctx.host("checks.result", { id: check.id });
     if (isMap(view) && view.state === "exited") await ctx.db.query("insert into finished (check_id) values ($1) on conflict do nothing", [check.id]);
   }
-  await reportHealth(ctx);
+  if (hasRoom(ctx)) await reportHealth(ctx);
   return heads;
 }
 
@@ -216,32 +243,54 @@ export async function settleFinished(ctx: HostApi, room: () => boolean): Promise
     const r = (await ctx.db.query("select id, repo, number, head, check_hash, status from runs where check_id = $1", [id])).rows[0];
     // A check with no run yet (its start hasn't linked it) is recorded again by that start.
     // One check whose record can't be settled fails its own run (retried like any failure), never the pass for every PR.
-    if (r?.status === "running") await settle(ctx, { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check: id, hash: text(r.check_hash) }).catch((e: unknown) => ctx.db.tx(async (tx) => {
-      const why = `the review's result could not be recorded: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500);
-      console.warn(`code-review: ${text(r.id)}: ${why}`);
-      if ((await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [r.id, why, id])).rowCount) await markDue(tx, { repo: text(r.repo), number: Number(r.number) });
-    }));
+    if (r?.status === "running") {
+      const settled = await settle(ctx, { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check: id, hash: text(r.check_hash) }).catch((e: unknown) => ctx.db.tx(async (tx) => {
+        const why = `the review's result could not be recorded: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500);
+        console.warn(`code-review: ${text(r.id)}: ${why}`);
+        if ((await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [r.id, why, id])).rowCount) await markDue(tx, { repo: text(r.repo), number: Number(r.number) });
+      }).then(() => true));
+      // No room: the check stays in `finished` for the continuation pass to settle.
+      if (!settled) break;
+    }
     await ctx.db.query("delete from finished where check_id = $1", [id]);
   }
 }
 
 /** One finished check: the run's verified result is recorded (or the run fails with why); a deepsec audit's setup files are filed. */
-async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }): Promise<void> {
-  const view = await ctx.host("checks.result", { id: run.check });
+async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }): Promise<boolean> {
+  try {
+    return await settleRun(ctx, run);
+  } catch (e) {
+    // No room: the check stays in `finished` for the continuation pass to settle, never failed for it.
+    if (e instanceof NoRoom) return false;
+    throw e;
+  }
+}
+
+async function settleRun(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }): Promise<boolean> {
+  if (!hasRoom(ctx)) return false;
+  const view = await readWithin(ctx, "reading a review check's result", () => ctx.host("checks.result", { id: run.check }));
   const receipt = isMap(view) ? view.receipt : undefined;
   const result = isMap(view) && isMap(view.result) && typeof view.result.result === "string" ? view.result.result : undefined;
   // Only a run still waiting on its check fails: one the other path settled stays.
-  const fail = (why: string) => ctx.db.tx(async (tx) => {
+  const fail = (why: string): Promise<boolean> => ctx.db.tx(async (tx) => {
     const r = await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [run.id, why, run.check]);
     if (r.rowCount) await markDue(tx, run);
-  });
+  }).then(() => true);
   if (!isMap(receipt)) return fail("the review check ended with no receipt");
   // deepsec's records are kept whatever the review came to (a failed or capped run still analysed files).
   const engine = (await ctx.db.query("select engine from runs where id = $1", [run.id])).rows[0]?.engine;
-  if (engine === "deepsec") await absorbDeepsec(ctx, run);
-  if (receipt.verdict !== "pass" || result === undefined) return fail(`the review check failed: ${failureText(result) ?? text(receipt.summary)}`);
+  if (engine === "deepsec") {
+    if (!hasRoom(ctx)) return false;
+    await absorbDeepsec(ctx, run);
+  }
+  if (receipt.verdict !== "pass" || result === undefined) {
+    await fail(`the review check failed: ${failureText(result) ?? text(receipt.summary)}`);
+    return true;
+  }
   const binding = { repo: run.repo, head: run.head, run: CHECK, hash: run.hash, result: createHash("sha256").update(result).digest("hex") };
-  const v = await ctx.host("checks.verify", { receipt, binding, id: run.check });
+  if (!hasRoom(ctx)) return false;
+  const v = await readWithin(ctx, "verifying a review's receipt", () => ctx.host("checks.verify", { receipt, binding, id: run.check }));
   if (!isMap(v) || v.ok !== true) return fail(`the review's receipt is refused: ${isMap(v) ? text(v.why) : "no answer"}`);
   let review: unknown;
   try {
@@ -256,6 +305,7 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
     await recordReview(tx, run.id, review, { closes: current, check: run.check });
     await tx.query("update runs set receipt = $2 where id = $1 and check_id = $3", [run.id, JSON.stringify(receipt), run.check]);
   });
+  return true;
 }
 
 /** How long a sent post waits for its outcome before the marker on the PR decides it. */
@@ -304,12 +354,20 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
     };
     // deepsec's setup PR is an audit's only post.
     if (run.number === 0) {
-      out.push(...(await ctx.db.tx(async (tx) => {
-        const claim = (await tx.query("update runs set posted = 'posted', post_position = $2 where id = $1 and posted = 'pending' returning review->'setup' as setup", [run.id, position])).rows[0];
-        const calls = r.engine === "deepsec" && claim ? await setupCall(ctx, run.repo, claim.setup, position) : [];
-        await storeTail(tx, position, calls);
-        return calls;
-      })));
+      if (!hasRoom(ctx)) break;
+      try {
+        const calls = await ctx.db.tx(async (tx) => {
+          const claim = (await tx.query("update runs set posted = 'posted', post_position = $2 where id = $1 and posted = 'pending' returning review->'setup' as setup", [run.id, position])).rows[0];
+          const calls = r.engine === "deepsec" && claim ? await setupCall(ctx, run.repo, claim.setup, position) : [];
+          await storeTail(tx, position, calls);
+          return calls;
+        });
+        out.push(...calls);
+      } catch (e) {
+        // The setup PR's read ran out of room: the claim rolled back, so the continuation asks again.
+        if (e instanceof NoRoom) break;
+        throw e;
+      }
       continue;
     }
     const moved = r.kind !== "oneoff" && text(r.current) !== run.head;
@@ -317,8 +375,13 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
     // A post sent before (its outcome lost, or refused while some of its line comments landed) is checked on the PR first.
     if (r.sent === true) {
       const key = `${run.repo}#${run.number}`;
-      if (!marks.has(key)) marks.set(key, await markers(ctx, run).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))));
+      if (!marks.has(key)) {
+        // The markers are a network read per item: its post stays owed, unclaimed, for the continuation pass.
+        if (!hasRoom(ctx)) break;
+        marks.set(key, await markers(ctx, run).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))));
+      }
       const got = marks.get(key);
+      if (got instanceof NoRoom) break;
       if (got instanceof Error) {
         // The post may have landed even though its markers cannot be read now: settle nothing, so a later read can still
         // confirm it posted (and its findings gate) or show it never landed.
@@ -396,13 +459,15 @@ export async function resolveThreads(ctx: HostApi, position: string, room: () =>
   const out: CallEffect[] = [];
   const prs = (await ctx.db.query("select distinct repo, number from thread_due where ready_at <= now() order by repo, number limit 20")).rows;
   for (const p of prs) {
-    if (!room()) break;
+    if (!room() || !hasRoom(ctx)) break;
     const at = { repo: text(p.repo), number: Number(p.number) };
     let roots: { finding: string; comment: number }[];
     try {
-      const got = await readTool(ctx, "github", "pr_review_runs", at);
+      const got = await readWithin(ctx, "reading a PR's review threads", () => readTool(ctx, "github", "pr_review_runs", at));
       roots = (isMap(got) && Array.isArray(got.comments) ? got.comments.filter(isMap) : []).flatMap((c) => (typeof c.comment === "number" ? [{ finding: text(c.finding), comment: c.comment }] : []));
     } catch (err) {
+      // No room: the thread stays due, for the continuation pass to resolve.
+      if (err instanceof NoRoom) break;
       console.warn(`code-review: the threads of ${at.repo}#${at.number} could not be read, tried again in 5 minutes: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`);
       await ctx.db.query("update thread_due set ready_at = now() + interval '5 minutes' where repo = $1 and number = $2", [at.repo, at.number]);
       continue;
@@ -450,7 +515,7 @@ export async function resolveThreads(ctx: HostApi, position: string, room: () =>
 
 /** The review and line-comment markers this install posted on the PR (github's `pr_review_runs`): reviews as `run@commit`, line comments as their call refs. */
 async function markers(ctx: HostApi, at: { repo: string; number: number }): Promise<{ reviews: Set<string>; comments: Set<string> }> {
-  const got = await readTool(ctx, "github", "pr_review_runs", { repo: at.repo, number: at.number });
+  const got = await readWithin(ctx, "reading a PR's posted reviews", () => readTool(ctx, "github", "pr_review_runs", { repo: at.repo, number: at.number }));
   const list = (k: string) => (isMap(got) && Array.isArray(got[k]) ? got[k].filter(isMap) : []);
   return { reviews: new Set(list("reviews").map((x) => `${text(x.run)}@${text(x.commit)}`)), comments: new Set(list("comments").map((x) => `${text(x.run)}${LINE}${text(x.finding)}`)) };
 }
