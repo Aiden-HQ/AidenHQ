@@ -49,35 +49,35 @@ RUN case "$(dpkg --print-architecture)" in \
  && chmod -R a+rX /opt/chrome && /opt/chrome/chrome --version
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/opt/chrome/chrome
 RUN echo 'export AGENT_BROWSER_EXECUTABLE_PATH=/opt/chrome/chrome' > /etc/profile.d/agent-browser.sh
-# uv 0.13.8 (checksummed) for Python tools and venvs a session installs under its own HOME.
+# uv 0.13.13 (checksummed) for Python tools and venvs a session installs under its own HOME.
 RUN case "$(dpkg --print-architecture)" in \
-      amd64) triple=x86_64-unknown-linux-gnu sum=5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91 ;; \
-      arm64) triple=aarch64-unknown-linux-gnu sum=74f2f5c6024d397481db228db8fc25eed420db192243f88438c118e7e013e585 ;; \
+      amd64) triple=x86_64-unknown-linux-gnu sum=f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9 ;; \
+      arm64) triple=aarch64-unknown-linux-gnu sum=0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e ;; \
     esac \
- && curl -fsSLo /tmp/uv.tgz "https://github.com/astral-sh/uv/releases/download/0.13.8/uv-$triple.tar.gz" \
+ && curl -fsSLo /tmp/uv.tgz "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-$triple.tar.gz" \
  && echo "$sum  /tmp/uv.tgz" | sha256sum -c - \
  && tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1 && rm /tmp/uv.tgz \
- && chmod 755 /usr/local/bin/uv /usr/local/bin/uvx && uv --version | grep -q '^uv 0\.13\.8'
-# Mailpit v1.34.0 (MIT, licence beside it): the local mail server `ui-review login signup` reads a confirmation mail from.
+ && chmod 755 /usr/local/bin/uv /usr/local/bin/uvx && uv --version | grep -q '^uv 0\.13\.13'
+# Mailpit v1.34.1 (MIT, licence beside it): the local mail server `ui-review login signup` reads a confirmation mail from.
 RUN case "$(dpkg --print-architecture)" in \
-      amd64) sum=af236b42f171b1c74f0ac5ff444f44d36f2f2ecc0134f5a2f1d4e307e56a0d2c ;; \
-      arm64) sum=179f3fe9642edb3a123edc613003e45641869c5b2728c2076c7bef1c3e09dd01 ;; \
+      amd64) sum=018fb5d931f8d3725ea46839622fcb89ab2440a104186c7f410a74ada04895cc ;; \
+      arm64) sum=0561a0dd94fa42836854c10eaadce02d176e8ff0cbfb556243d92ccc5dbf473b ;; \
     esac \
- && curl -fsSLo /tmp/mailpit.tgz "https://github.com/axllent/mailpit/releases/download/v1.34.0/mailpit-linux-$(dpkg --print-architecture).tar.gz" \
+ && curl -fsSLo /tmp/mailpit.tgz "https://github.com/axllent/mailpit/releases/download/v1.34.1/mailpit-linux-$(dpkg --print-architecture).tar.gz" \
  && echo "$sum  /tmp/mailpit.tgz" | sha256sum -c - \
  && mkdir -p /usr/share/licenses/mailpit && tar -xzf /tmp/mailpit.tgz -C /tmp mailpit LICENSE \
  && mv /tmp/mailpit /usr/local/bin/mailpit && mv /tmp/LICENSE /usr/share/licenses/mailpit/LICENSE && rm /tmp/mailpit.tgz \
- && chmod 755 /usr/local/bin/mailpit && mailpit version | grep -q 'v1\.34\.0'
-# gh 2.105.0 (the checksummed release .deb), for reading: bin/gh (/usr/local/bin/gh) hands it a read token per call (/usr/local/bin/gh comes before /usr/bin/gh on every PATH). No login, config or token is stored.
+ && chmod 755 /usr/local/bin/mailpit && mailpit version | grep -q 'v1\.34\.1'
+# gh 2.106.1 (the checksummed release .deb), for reading: bin/gh (/usr/local/bin/gh) hands it a read token per call (/usr/local/bin/gh comes before /usr/bin/gh on every PATH). No login, config or token is stored.
 RUN case "$(dpkg --print-architecture)" in \
-      amd64) sum=1dac939af3e84fb3861927c984b357531341be9403b889e4aa86e8822145a09d ;; \
-      arm64) sum=d17e9b089ce0356679c9fa1898f3a7d38dccf943d529acaa94c24e8a4584e0ae ;; \
+      amd64) sum=a59bff59fb9652db1047e4574d0cdfb8be907fbc46921edea60555b3a43abcf8 ;; \
+      arm64) sum=082b4873a77da76115128a6e5ee1682bfdf18514068ab9023fd45cd1452e839a ;; \
     esac \
- && curl -fsSLo /tmp/gh.deb "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_$(dpkg --print-architecture).deb" \
+ && curl -fsSLo /tmp/gh.deb "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_$(dpkg --print-architecture).deb" \
  && echo "$sum  /tmp/gh.deb" | sha256sum -c - \
  && apt-get update --error-on=any && apt-get install -y --no-install-recommends /tmp/gh.deb && rm -f /tmp/gh.deb && rm -rf /var/lib/apt/lists/* \
- && /usr/bin/gh --version | grep -q 2.105.0
-# rustup-init 1.29.3 (checksummed) installs the pinned toolchain into /opt/rust; CARGO_HOME stays under the user's HOME.
+ && /usr/bin/gh --version | grep -q 2.106.1
+# rustup-init 1.29.3 (checksummed) installs the toolchain into /opt/rust, always the latest stable minus one (1.99.0 while 1.100 is stable: a crate's newest MSRV is rarely the newest release); CARGO_HOME stays under the user's HOME.
 ENV RUSTUP_HOME=/opt/rust/rustup
 RUN case "$(dpkg --print-architecture)" in \
       amd64) triple=x86_64-unknown-linux-gnu sum=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;; \
@@ -85,8 +85,8 @@ RUN case "$(dpkg --print-architecture)" in \
     esac \
  && curl -fsSLo /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/1.29.3/$triple/rustup-init" \
  && echo "$sum  /tmp/rustup-init" | sha256sum -c - \
- && chmod +x /tmp/rustup-init && CARGO_HOME=/opt/rust/cargo /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.91.0 && rm /tmp/rustup-init \
- && chmod -R a+rX /opt/rust && /opt/rust/cargo/bin/rustc --version
+ && chmod +x /tmp/rustup-init && CARGO_HOME=/opt/rust/cargo /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.99.0 && rm /tmp/rustup-init \
+ && chmod -R a+rX /opt/rust && /opt/rust/cargo/bin/rustc --version | grep -q '^rustc 1\.99\.0 '
 ENV PATH=/opt/rust/cargo/bin:$PATH
 COPY --from=syft /syft /usr/local/bin/syft
 COPY --from=grype /grype /usr/local/bin/grype
@@ -121,26 +121,26 @@ RUN set -eu; mkdir -p /opt/review/skills /opt/review/plugins; \
     chmod -R a+rX /opt/review; \
     test -f /opt/review/plugins/pr-review-toolkit/.claude-plugin/plugin.json && test -f /opt/review/plugins/compound-engineering/.claude-plugin/plugin.json
 # ---- Global npm installs (in /usr/local, readable by all) ----
-RUN npm i -g --allow-scripts=agent-browser agent-browser@0.41.2 && npm cache clean --force
-# pnpm 12.25.0 (its vendored tar is 8.0.2) and typescript 7.1.0-beta (its tsc embeds go1.27.2): the assertions fail the build on anything else.
-RUN npm i -g --allow-scripts=pnpm pnpm@12.25.0 typescript@7.1.0-beta \
- && pnpm --version | grep -qx 12.25.0 && jq -r .version "$(npm root -g)/pnpm/dist/node_modules/tar/package.json" | grep -qx 8.0.2 \
+RUN npm i -g --allow-scripts=agent-browser agent-browser@0.45.0 && npm cache clean --force
+# pnpm 12.27.0 (its vendored tar is 8.1.0) and typescript 7.1.0-beta (its tsc embeds go1.27.2): the assertions fail the build on anything else.
+RUN npm i -g --allow-scripts=pnpm pnpm@12.27.0 typescript@7.1.0-beta \
+ && pnpm --version | grep -qx 12.27.0 && jq -r .version "$(npm root -g)/pnpm/dist/node_modules/tar/package.json" | grep -qx 8.1.0 \
  && tsc --version | grep -qx 'Version 7.1.0-beta' && npm cache clean --force
-# Codex 0.166.0: `codex app-server` is an experimental protocol that changes between releases; a bump regenerates its schema
+# Codex 0.174.0: `codex app-server` is an experimental protocol that changes between releases; a bump regenerates its schema
 # (`codex app-server generate-json-schema`) and checks core/image/runner/harness-codex.ts against it. `apply_patch` is the same
 # binary by arg0: Codex takes `apply_patch <<EOF` as its patch tool only when it is the whole command.
-RUN npm i -g @openai/codex@0.166.0 && npm cache clean --force \
+RUN npm i -g @openai/codex@0.174.0 && npm cache clean --force \
  && ln -s "$(find "$(npm root -g)/@openai/codex" -path '*/vendor/*/bin/codex' -type f | head -n1)" /usr/local/bin/apply_patch \
  && cd /tmp && printf 'a\n' > p.txt && printf '*** Begin Patch\n*** Update File: p.txt\n@@\n-a\n+b\n*** End Patch\n' | apply_patch >/dev/null && grep -qx b p.txt && rm p.txt
 # The OpenRouter default alias's metadata, so Codex does not fall back for it; the same binary parses it at build time.
 COPY core/image/codex-model-catalog.json /opt/aidenhq/codex-model-catalog.json
 RUN codex debug models -c 'model_catalog_json="/opt/aidenhq/codex-model-catalog.json"' >/tmp/catalog.json \
  && jq -e --arg slug '~deepseek/deepseek-flash-latest' '.models[] | select(.slug == $slug)' /tmp/catalog.json >/dev/null
-# Claude Code 2.1.330 (published 2026-11-20, dependencies as of 2026-11-21): the Claude harness and the claude box, where it runs
+# Claude Code 2.1.337 (published 2026-12-04, dependencies as of 2026-12-05): the Claude harness and the claude box, where it runs
 # signed in with the owner's plan. The claude box needs no entry of its own: the launcher runs `claude` from this image.
 ENV DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-RUN npm i -g --before=2026-11-21 @anthropic-ai/claude-code@2.1.330 && npm cache clean --force \
- && (cd "$(npm root -g)/@anthropic-ai/claude-code" && node install.cjs) && claude --version | grep -q '^2\.1\.330 '
+RUN npm i -g --before=2026-12-05 @anthropic-ai/claude-code@2.1.337 && npm cache clean --force \
+ && (cd "$(npm root -g)/@anthropic-ai/claude-code" && node install.cjs) && claude --version | grep -q '^2\.1\.337 '
 # The flags that keep an @path's file out of a model call still work on this version (claude-check.ts).
 COPY core/image/claude-check.ts /tmp/claude-check.ts
 RUN bun /tmp/claude-check.ts && rm /tmp/claude-check.ts
