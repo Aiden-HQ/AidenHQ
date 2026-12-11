@@ -72,10 +72,11 @@ const BOARD_PARTS: Pick<BoardOpts, "models" | "boxProof" | "provider"> = {
   boxProof: { release: "test", ask: async () => ({ notConfigured: true, proofs: [] }), results: async () => [] },
   provider: () => ({ connect: refusedProvider, test: refusedProvider, disconnect: refusedProvider, setKey: refusedProvider }),
 };
-function emptyHost(ws: WorkspaceId): Omit<ModuleHostOpts, "checkSecret"> {
+// A module host for a Board world: over `official` (a folder of fixture modules), else over an empty folder.
+export function boardHost(official?: string): Omit<ModuleHostOpts, "ws" | "checkSecret"> {
   const dir = mkdtempSync(join(BUNDLES, "host-"));
   for (const d of ["official", "run", "vault"]) mkdirSync(join(dir, d));
-  return { ws, bundleDir: BUNDLES, dirs: { official: join(dir, "official") }, runDir: join(dir, "run"), vault: fileVault(join(dir, "vault")) };
+  return { bundleDir: BUNDLES, dirs: { official: official ?? join(dir, "official") }, runDir: join(dir, "run"), vault: fileVault(join(dir, "vault")) };
 }
 
 export async function world(o: WorldOpts = {}) {
@@ -138,7 +139,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.tools ? { tools: o.tools } : {}),
     ...(o.systemTools ? { systemTools: o.systemTools } : {}),
     // The Board runs beside a module host: a world with a Board and no modules gets one over an empty official folder.
-    ...(o.modules ? { modules: { bundleDir: BUNDLES, ...o.modules, ws } } : o.board ? { modules: emptyHost(ws) } : {}),
+    ...(o.modules ? { modules: { bundleDir: BUNDLES, ...o.modules, ws } } : o.board ? { modules: { ...boardHost(), ws } } : {}),
     ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
     ...(o.sourceNeeds ? { sourceNeeds: o.sourceNeeds } : {}),
     ...(o.http ? { http: o.http } : {}),

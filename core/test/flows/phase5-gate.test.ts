@@ -15,7 +15,7 @@ import { z } from "zod";
 import type { TaskId, UserId } from "../../src/kinds/index.ts";
 import type { AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
-import { owner, world, type World } from "../fixture.ts";
+import { boardHost, owner, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { boardPart } from "../../src/board/index.ts";
 import { withBrowser } from "../gates.ts";
@@ -39,7 +39,7 @@ beforeAll(async () => {
   if (built.status !== 0) throw new Error(`the web build failed: ${built.stderr}`);
   const executor: Executor = { execute: async (c) => (delivered.push(c.args), { outcome: "delivered", result: { ok: true } }) };
   const review: ReviewHook = async () => ({ decision: "approve", reason: "a note to a teammate" });
-  w = await world({ parts: { board: boardPart }, executor, review, board: { listen: { port: 0, hostname: "127.0.0.1", webDir: dist } } });
+  w = await world({ parts: { board: boardPart }, modules: boardHost(fileURLToPath(new URL("../fixtures/modules/chat-send/", import.meta.url))), executor, review, board: { listen: { port: 0, hostname: "127.0.0.1", webDir: dist } } });
   ctx = await browser.newContext({ viewport: { width: 1512, height: 982 } });
 });
 
@@ -73,7 +73,6 @@ browserTest(
     const url = x.core.http!.url;
     const { user, code } = await signUp(x);
     const agent = await x.agent("mailer");
-    await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write')", [x.ws]);
     await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [x.ws, agent]);
     const task = (title: string) => x.task(agent, { title, by: owner(user) });
     const dayLimit = async () => (await x.core.settings.read(x.ws, [{ kind: "setting", key: "spend_day_usd" }]))[0]?.value;
