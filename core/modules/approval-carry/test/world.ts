@@ -37,10 +37,12 @@ connections:
       checker_dismiss_review: { none: "a stand-in with no effect" }
 migrations: true
 worker: { entry: src/main.ts }`,
-    migration: "create table answers (k text primary key, v jsonb not null);",
+    migration: "create table answers (k text primary key, v jsonb not null); create table reads (k text not null);",
     main: `const answer = async (ctx, k) => { const r = (await ctx.db.query("select v from answers where k = $1", [k])).rows[0]; if (!r) throw new Error("the stand-in has no answer for " + k); return r.v; };
+const seen = async (ctx, k) => { await ctx.db.query("insert into reads (k) values ($1)", [k]); };
+const pause = async (ctx) => { const r = (await ctx.db.query("select v from answers where k = 'slow'")).rows[0]; if (r && Number(r.v) > 0) await new Promise((done) => setTimeout(done, Number(r.v))); };
 export default { tools: { github: { github_issue_read: () => ({}) }, github_checker: {
-  checker_pr: async (a, ctx) => { const v = await answer(ctx, "pr:" + a.number); if (v === "app_required") throw new Error("app_required: the checker App is not installed on " + a.repo + ", or is not set up"); return v; },
+  checker_pr: async (a, ctx) => { await seen(ctx, "checker_pr"); await pause(ctx); const v = await answer(ctx, "pr:" + a.number); if (v === "app_required") throw new Error("app_required: the checker App is not installed on " + a.repo + ", or is not set up"); return v; },
   checker_reviews: async (a, ctx) => ({ reviews: await answer(ctx, "reviews:" + a.number) }),
   checker_commits: async (a, ctx) => ({ commits: await answer(ctx, "commits:" + a.number).catch(() => []) }),
   checker_threads: async (a, ctx) => ({ comments: await answer(ctx, "threads:" + a.number).catch(() => []) }),
@@ -65,16 +67,22 @@ export type ApprovalCarryWorld = HostWorld & {
   baseAt(ref: string): Promise<void>;
   openPrs(list: { number: number; head: string }[] | "app_required"): Promise<void>;
   setting(key: string, value: unknown): Promise<void>;
+  /** The checker PR read takes `ms`, as a slow vendor does. */
+  slow(ms: number): Promise<void>;
+  /** How many GitHub checker reads the stand-in answered for `tool`. */
+  reads(tool: string): Promise<number>;
   /** Delivers a feed event to the subscriber and returns the effects it owes. */
   github(kind: string, data: Record<string, unknown>, extra?: { author?: string; position?: string }): Promise<Effect[]>;
   /** Delivers a kernel or module event. */
   deliver(handler: "on_core" | "on_own" | "on_due", kind: string, body: Record<string, unknown>, position?: string): Promise<Effect[]>;
+  /** Delivers one work-pass batch under a call deadline, as the kernel does. */
+  duePass(events: { kind: string; body?: Record<string, unknown>; position?: string }[], deadlineMs?: number): Promise<Effect[]>;
   /** The call effects the subscriber returned so far (the module's writes). */
   posts(): Effect[];
   /** The judge checks started so far, as the check's own spec. */
   runs(): Promise<{ state: string; spec: Record<string, string> }[]>;
-  /** Calls one of the module's tools as the board or an agent would (bound to its connection). */
-  tool(name: string, args: Record<string, unknown>): Promise<unknown>;
+  /** Calls one of the module's tools as the board or an agent would (bound to its connection), under a call deadline. */
+  tool(name: string, args: Record<string, unknown>, deadlineMs?: number): Promise<unknown>;
   /** Puts the world back to how it booted (no PR facts, ratings, effects or saved settings): one world serves a file of journeys. */
   reset(): Promise<void>;
   /** Ends the newest judge check still running with a result, as the kernel's reconciler does, and delivers `check.finished`. */
@@ -122,8 +130,8 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
   const answer = (k: string, v: unknown) => h.db.owner.pool.query("insert into mod_github.answers (k, v) values ($1, $2) on conflict (k) do update set v = excluded.v", [k, JSON.stringify(v)]);
   const sent: Effect[] = [];
   let pos = 1_000;
-  const invoke = async (op: string, events: unknown[]): Promise<Effect[]> => {
-    const r = await h.host.workers.invoke("approval-carry", op, { events }, 30_000, {});
+  const invoke = async (op: string, events: unknown[], deadlineMs = 30_000): Promise<Effect[]> => {
+    const r = await h.host.workers.invoke("approval-carry", op, { events }, deadlineMs, {});
     if (!("ok" in r)) throw new Error(`${op}: ${r.why}`);
     const out = Array.isArray(r.value) ? r.value : [];
     sent.push(...out);
@@ -141,6 +149,8 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
     compare: async (map: Record<string, Compare>) => void (await Promise.all(Object.entries(map).map(([k, v]) => answer(`compare:${k}`, v)))),
     baseAt: (ref: string) => answer("base_at", ref).then(() => undefined),
     openPrs: (list: { number: number; head: string }[] | "app_required") => answer("open_prs", list).then(() => undefined),
+    slow: (ms: number) => answer("slow", ms).then(() => undefined),
+    reads: async (tool: string) => Number((await h.db.owner.pool.query("select count(*)::int as n from mod_github.reads where k = $1", [tool])).rows[0]?.n ?? 0),
     async setting(key: string, value: unknown) {
       const subject = { kind: "setting" as const, key };
       const rev = (await h.core.settings.read(h.ws, [subject]))[0]?.rev ?? 0;
@@ -152,10 +162,14 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
       await h.core.pass();
       return invoke(`subscriber:approval-carry.${handler}`, [{ position: position ?? String(pos++), source: "core", kind, actor: { kind: "system" }, body }]);
     },
+    duePass: async (events, deadlineMs = 30_000) => {
+      await h.core.pass();
+      return invoke("subscriber:approval-carry.on_due", events.map((e) => ({ position: e.position ?? String(pos++), source: "core", kind: e.kind, actor: { kind: "system" }, body: e.body ?? {} })), deadlineMs);
+    },
     posts: () => sent.filter((e) => e.kind === "call"),
     runs: async () => (await h.core.store.pool.query("select state, spec->'spec' as spec from core.sandboxes where kind = 'check' order by deadline_at, id")).rows.map((r) => ({ state: String(r.state), spec: r.spec })),
-    async tool(name, args) {
-      const r = await h.host.workers.invoke("approval-carry", `tool:approval_carry.${name}`, args, 30_000, { bound: { connection: "approval_carry", account: "default" } });
+    async tool(name, args, deadlineMs = 30_000) {
+      const r = await h.host.workers.invoke("approval-carry", `tool:approval_carry.${name}`, args, deadlineMs, { bound: { connection: "approval_carry", account: "default" } });
       if (!("ok" in r)) throw new Error(r.why);
       return r.value;
     },
