@@ -227,3 +227,33 @@ test("a stop loads the AppArmor profile into the running kernel before any servi
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a package step that restarts Docker brings back the app boxes live-restore did not keep", async () => {
+  const data = mkdtempSync(join(tmpdir(), "aidenhq-host-packages-"));
+  const calls: string[][] = [];
+  let restarted = false;
+  const exec: Exec = async (argv) => {
+    calls.push(argv);
+    if (argv[0] === "docker" && argv[1] === "ps" && argv.includes("label=aidenhq.kind=app")) return { code: 0, out: restarted ? "" : "app1|1|app-one\napp2|0|app-two\n", err: "" };
+    return { code: 0, out: "", err: "" };
+  };
+  try {
+    const h = dockerHost({
+      packages: async () => {
+        restarted = true;
+      },
+      paths: { ...Paths, data },
+      compose: ["docker", "compose", "-p", "test", "-f", "test.yaml"],
+      exec,
+      apparmorDir: null,
+      state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
+      verifyRoute: async () => ({ ok: true }),
+      selfReplace: async () => undefined,
+    });
+    await h.packages();
+    // In the launcher's start order, not Docker's newest-first listing.
+    expect(calls.filter((c) => c[0] === "docker" && c[1] === "start").map((c) => c[2])).toEqual(["app2", "app1"]);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});

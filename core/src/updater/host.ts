@@ -585,14 +585,9 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   // database is back (sessions, jobs and runners stay stopped).
   // `apps`: only the app boxes among the launcher's (an update's quiesce: checks, builds and sessions reach the database only through
   // the kernel, which is stopped, so they keep running and their results stand).
-  async function stopServices(o: { apps?: boolean } = {}): Promise<string[]> {
-    await stopCompose();
-    // The launcher's boxes outlive it (Docker's live restore keeps them): an app or a session may hold a database writer or a
-    // login the restore replaces, so every one of them stops with the services. The apps come back afterwards; the rest do not.
-    // They come back in the launcher's own start order (`aidenhq.order`, an older box has none): a service whose restart policy is
-    // `no` can depend on an earlier one and exit for good when it is started first.
+  async function runningAppBoxes() {
     const apps = await ok(["docker", "ps", "--no-trunc", "--filter", "label=aidenhq.kind=app", "--format", '{{.ID}}|{{.Label "aidenhq.order"}}|{{.Label "aidenhq.sandbox"}}'], "listing the running app boxes");
-    const boxes = apps.out
+    return apps.out
       .split("\n")
       .map((l) => l.trim())
       .filter(Boolean)
@@ -601,6 +596,15 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         return { id, order: Number(order || Number.POSITIVE_INFINITY), name: sandbox.startsWith("app-") ? sandbox.slice(4) : "" };
       })
       .filter((a) => a.id);
+  }
+
+  async function stopServices(o: { apps?: boolean } = {}): Promise<string[]> {
+    await stopCompose();
+    // The launcher's boxes outlive it (Docker's live restore keeps them): an app or a session may hold a database writer or a
+    // login the restore replaces, so every one of them stops with the services. The apps come back afterwards; the rest do not.
+    // They come back in the launcher's own start order (`aidenhq.order`, an older box has none): a service whose restart policy is
+    // `no` can depend on an earlier one and exit for good when it is started first.
+    const boxes = await runningAppBoxes();
     const running = boxes
       .slice()
       .sort((a, b) => a.order - b.order)
@@ -878,7 +882,21 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     },
     verifyRoute: o.verifyRoute,
     selfReplace: o.selfReplace,
-    packages: o.packages,
+    // A package install restarts Docker. With an operator's own live-restore=false, app boxes with restart policy `no` stay down
+    // and the later quiesce no longer sees them; start the ones this step stopped, in their start order.
+    async packages() {
+      const before = (await runningAppBoxes()).sort((a, b) => a.order - b.order).map((a) => a.id);
+      try {
+        await o.packages();
+      } catch (e) {
+        const running = new Set((await runningAppBoxes().catch(() => [])).map((a) => a.id));
+        await startApps(before.filter((id) => !running.has(id)));
+        throw e;
+      }
+      const running = new Set((await runningAppBoxes()).map((a) => a.id));
+      const failed = await startApps(before.filter((id) => !running.has(id)));
+      if (failed.length) throw new Error(`the package step left ${failed.length} app box${failed.length === 1 ? "" : "es"} stopped: ${failed.join("; ")}`);
+    },
 
     async selfDigest() {
       return `sha256:${createHash("sha256").update(readFileSync(process.execPath)).digest("hex")}`;
