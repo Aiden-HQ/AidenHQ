@@ -265,7 +265,7 @@ async function onTask(q: Query, host: HostApi["host"], b: Base, e: Delivered): P
     const body = isMap(e.body) ? e.body : {};
     const [t] = body.module === "intake" ? await find(host, { task: e.taskId }) : [];
     if (!t || !isOpen(t)) return [];
-    return [{ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: { kind: "intake.owner_replied", task: t.number, ...(typeof body.comment === "string" ? { comment: body.comment } : {}), text: `The owner wrote on task #${String(t.number)}, which Intake filed for them. Read it (task_get) and its source; when the source shows it handled, close it as skill owner-triage says; otherwise answer with one task_comment on it saying what changed.` } }];
+    return [{ kind: "enqueue", agent: AGENT, routine: ROUTINE, body: { kind: "intake.owner_replied", task: t.number, ...(typeof body.comment === "string" ? { comment: body.comment } : {}), text: `The owner wrote on task #${String(t.number)}, which Intake filed for them. Read it (task_get) and its source; when the source shows it handled, close it as skill triage says (Closing); otherwise answer with one task_comment on it saying what changed.` } }];
   }
   if (e.kind === "task.assigned") {
     // When that teammate can take the sender's items the rule applies at once (undoable on the page); otherwise the refusal
