@@ -1,9 +1,9 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { controlServer, RUN_MS, sweepJobs } from "./api.ts";
+import { controlServer, sweepJobs } from "./api.ts";
 import { loadConfig, type Config } from "./config.ts";
-import { daemonGone, docker, dockerRuntime } from "./docker.ts";
+import { daemonGone, docker, dockerRuntime, RUN_MS } from "./docker.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrubPreparing } from "./preparing.ts";
 import { boxServer } from "./forward.ts";

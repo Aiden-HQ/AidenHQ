@@ -239,6 +239,14 @@ describe("apps on Kubernetes", () => {
     expect(k.objects.has("services/app--app-late-g2")).toBe(false);
   });
 
+  test("a start whose window already passed makes no lookup pod and no workload", async () => {
+    const k = fakeApi();
+    const a = kubeApps(k, { placement, registry: "", dataRoot: root, waitMs: 1000, pollMs: 1 });
+    await expect(a.start("app-old", 1, { ...spec, user: "node", startBy: Date.now() - 1 }, { ...inputs(1), name: "app-old", user: "node" })).rejects.toThrow("start window passed");
+    expect(k.writes.some((w) => w.includes("aidenhq-uid-"))).toBe(false);
+    expect(k.objects.has("deployments/app--app-old-g1")).toBe(false);
+  });
+
   test("a pause stops every app; the start after it (or a node move) brings back only the generations that ran, on the new node", async () => {
     const w = world();
     try {

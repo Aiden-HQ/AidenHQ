@@ -1,0 +1,224 @@
+import { afterEach, expect, test } from "bun:test";
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkNextRelease, checkRefusedModules, type AddedModule, type NextRelease } from "../../src/lifecycle/index.ts";
+import { createAgent, type IncidentPort } from "../../src/work/index.ts";
+import { world } from "../fixture.ts";
+import { fixtures, hostWorld, probe, type HostWorld } from "../modhost-world.ts";
+import { sharedWorld } from "../shared-world.ts";
+import { until } from "../until.ts";
+
+let h: HostWorld | undefined;
+const extra: { close(): Promise<void> }[] = [];
+afterEach(async () => {
+  for (const c of extra.splice(0)) await c.close();
+  await h?.close();
+  h = undefined;
+});
+
+// The probe module (a worker and its tools) alone in its own official folder, with optional extra manifest text.
+function probeDir(manifestExtra = ""): string {
+  const root = mkdtempSync(join(tmpdir(), "ahq-probe-"));
+  cpSync(join(fixtures, "official", "probe"), join(root, "probe"), { recursive: true });
+  if (manifestExtra) appendFileSync(join(root, "probe", "manifest.yaml"), manifestExtra);
+  return root;
+}
+
+// The owner turns the probe module on or off in settings, as the board does.
+async function save(w: HostWorld, on: boolean) {
+  const subject = { kind: "module" as const, module: "probe" };
+  const cur = (await w.core.settings.read(w.ws, [subject]))[0];
+  const r = await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject, value: { on }, base: cur?.rev ?? 0 }], "board");
+  if ("code" in r) throw new Error(`${r.code}: ${r.why}`);
+}
+
+// A module revision whose code went live but whose follow-up steps (apps, bindings, tools) failed is finished by the next
+// converge pass: its digest already runs, so it is not published a second time.
+test("a revision whose follow-up step failed once is finished by the next converge", async () => {
+  h = await hostWorld({ dirs: { official: probeDir() } });
+  const w = h;
+  await save(w, false);
+  await until("the module stops", async () => (w.host.registry.modules.has("probe") ? undefined : true));
+
+  // The bindings step reads the saved accounts: with that table away, the revision's code goes live and the step throws.
+  await w.db.owner.pool.query("alter table core.connection_accounts rename to connection_accounts_away");
+  let back = false;
+  const restore = async () => {
+    if (!back) await w.db.owner.pool.query("alter table core.connection_accounts_away rename to connection_accounts");
+    back = true;
+  };
+  try {
+    await save(w, true);
+    await until("the revision's code is live", async () => (w.host.registry.modules.has("probe") ? true : undefined));
+    // sleep: past the failed pass, which retries only after its delay, so no state shows it has run
+    await new Promise((r) => setTimeout(r, 500));
+  } finally {
+    await restore();
+  }
+
+  // The same digest already runs; the next pass finishes the steps and reports the module.
+  expect(await w.host.converge()).toEqual({ changed: ["probe"], retry: false });
+  expect(await w.host.converge()).toEqual({ changed: [], retry: false });
+}, 60_000);
+
+// A module that declares a board page: when its code is staged (turned on, or a new revision), the module host refuses it unless it
+// serves `page:<id>`, so a page can't go live that 502s in its frame.
+test("a module declaring a page nothing serves is refused when its code is staged; one that serves it stages", async () => {
+  const root = probeDir(`pages:\n  probe: { title: Probe, icon: list, order: 10, connection: probe, tools: [peek] }\n`);
+  h = await hostWorld({ dirs: { official: root }, livenessMs: 30_000 });
+  const w = h;
+  const m = w.host.registry.modules.get("probe");
+  if (!m) throw new Error("the probe module did not load");
+  // Turned off, then on again: its code staged as a publish stages it.
+  const { bundle: _code, ...bare } = m;
+  const off = await w.host.workers.stage(bare);
+  if ("refused" in off) throw new Error(off.refused);
+  off.commit();
+  const staged = await w.host.workers.stage(m);
+  expect(staged).toMatchObject({ refused: expect.stringContaining("serves no page:probe") });
+
+  const main = join(root, "probe", "src", "main.ts");
+  writeFileSync(main, readFileSync(main, "utf8").replace("ops: { source:", 'ops: { page: () => ({ contents: [{ uri: "ui://probe/page", mimeType: "text/html;profile=mcp-app", text: "<p>probe</p>" }] }), source:'));
+  const fixed = await w.restart();
+  extra.push(fixed);
+  const host = fixed.modules;
+  const fm = host?.registry.modules.get("probe");
+  if (!host || !fm) throw new Error("the probe module did not load");
+  const { bundle: _c, ...fixedBare } = fm;
+  const down = await host.workers.stage(fixedBare);
+  if ("refused" in down) throw new Error(down.refused);
+  down.commit();
+  const up = await host.workers.stage(fm);
+  expect(up).not.toHaveProperty("refused");
+  if ("abort" in up) await up.abort();
+}, 90_000);
+
+test("the owner turns a running module off and on again, its code, tools and subscriptions following without a restart, and a module off at start starts when the owner turns it on", async () => {
+  h = await hostWorld({ dirs: { official: probeDir(`subscribes:\n  probe: { handler: on_note, filter: { resource: "*", kind: [note] } }\n`) }, livenessMs: 30_000 });
+  const w = h;
+  const state = async () => ({
+    loaded: w.host.registry.modules.has("probe"),
+    worker: w.host.workers.workerOf("probe") ?? null,
+    tools: (await w.q("select count(*)::int as n from core.tools where workspace_id = $1 and connection = 'probe'", [w.ws]))[0]?.n,
+    subs: (await w.q("select handler from core.subscriptions where workspace_id = $1 and module = 'probe'", [w.ws])).map((r) => r.handler),
+  });
+  const on = { loaded: true, worker: "official", subs: ["on_note"] };
+  expect(await state()).toMatchObject(on);
+  expect((await state()).tools).toBeGreaterThan(0);
+
+  await save(w, false);
+  await until("the module stops", async () => {
+    const s = await state();
+    return !s.loaded && s.worker === null && s.tools === 0 && s.subs.length === 0;
+  });
+  expect(await probe(w, [])).toMatchObject({ error: "refused" });
+
+  await save(w, true);
+  await until("the module starts again", async () => {
+    const s = await state();
+    return s.loaded && s.worker === "official" && s.tools > 0 && s.subs.length === 1;
+  });
+  expect(await probe(w, [])).toMatchObject({ ok: true });
+
+  // A module off at start starts when the owner turns it on: the first kernel's off is what the next start finds.
+  const subject = { kind: "module" as const, module: "probe" };
+  await save(w, false);
+  await until("the module stops", async () => !w.host.registry.modules.has("probe"));
+  // The next start finds it off: its code is never read into the registry.
+  const second = await w.restart();
+  extra.push(second);
+  const host = second.modules;
+  if (!host) throw new Error("the module host did not start");
+  expect(host.registry.modules.has("probe")).toBe(false);
+  const now = (await second.settings.read(w.ws, [subject]))[0];
+  await second.settings.ownerSave(w.ws, w.ownerId, [{ subject, value: { on: true }, base: now?.rev ?? 0 }], "board");
+  const subs = async () => (await w.q("select handler from core.subscriptions where workspace_id = $1 and module = 'probe'", [w.ws])).map((x) => x.handler);
+  await until("the module starts", async () => host.workers.workerOf("probe") === "official" && host.registry.modules.has("probe") && (await subs()).length === 1);
+  const r = await host.workers.invoke("probe", "tool:probe.run", { steps: [] }, 10_000, { bound: { connection: "probe", account: "default" } });
+  expect(r).toMatchObject({ ok: true });
+  expect(await subs()).toEqual(["on_note"]);
+}, 90_000);
+
+// 2026-12-10: core-2026.12.10.22 moved the module API to 2 and refused the instance's `library` module (its manifest said
+// `core: ^1.0.0`), which only reached the owner's digest as an fyi. A local module the core refuses, or that the release waiting
+// to install would refuse, is now the fleet's incident with its fix, closed once it loads and fits.
+const fresh = sharedWorld(() => world());
+
+test("a refused local module, and one the waiting release would refuse, are the settler's incidents until fixed", async () => {
+  const w = await fresh();
+  const steward = await w.tx((x) => createAgent(x, { key: "fleet-steward", name: "Steward", model: "m", settler: true }));
+  const run: IncidentPort = (_ws, fn) => w.tx(fn);
+  const owner = (sql: string, p: unknown[] = []) => w.db.owner.pool.query(sql, [w.ws, ...p]);
+  const stale = "core: this module works with module API ^1.0.0, and this AidenHQ provides 2.3.0: once the module works with module API 2, set `core: ^2.0.0` in its manifest.yaml";
+  await owner(
+    `insert into core.modules (workspace_id, name, tier, digest, state, why) values
+       ($1, 'library', 'local', 'd', 'refused', $2),
+       ($1, 'vendor-kit', 'third-party', 'd', 'refused', 'build failed: cannot find splitFeed'),
+       ($1, 'kit', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has'),
+       ($1, 'probe', 'official', 'd', 'refused', 'probe is an official module''s name, and the local module at /srv/probe uses it too: official names are reserved, so rename that module'),
+       ($1, 'velocity', 'local', 'd', 'loaded', null),
+       ($1, 'fresh', 'local', 'd', 'refused', 'pinned: loading')`,
+    [stale],
+  );
+  const next: NextRelease = { release: "core-2026.12.11", api: "3.0.0" };
+  const refusals = () => checkRefusedModules({ store: w.core.store, ws: w.ws, run });
+  const waiting = (added: AddedModule[], n: NextRelease | undefined = next) => checkNextRelease({ ws: w.ws, run, added, ...(n ? { next: n } : {}) });
+  const velocity: AddedModule = { name: "velocity", tier: "local", core: "^2.0.0" };
+  const tasks = async () =>
+    (await w.db.owner.pool.query(
+      `select m.marker, t.status, t.assignee_agent_id, t.title, t.body from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
+        where t.workspace_id = $1 and m.marker like 'incident:core:modules|%' order by m.marker, t.number`,
+      [w.ws],
+    )).rows;
+
+  await refusals();
+  await waiting([velocity]);
+  // One per local module (the official kit is the product's bug, filed elsewhere; a pin still loading is no problem).
+  let all = await tasks();
+  expect(all.map((t) => t.marker)).toEqual(["incident:core:modules|next-api:velocity", "incident:core:modules|refused:library"]);
+  for (const t of all) expect(t).toMatchObject({ status: "open", assignee_agent_id: steward });
+  const library = all.find((t) => t.marker.endsWith("refused:library"));
+  expect(library?.title).toBe("The local module library is refused at load");
+  // The exact fix: the loader's own reason, and the one way a local module's files change (a reviewed change that pins it).
+  expect(library?.body).toContain("set `core: ^2.0.0` in its manifest.yaml");
+  expect(library?.body).toContain("library_change");
+  expect(library?.body).toContain("runs only once a reviewed write pins it (`code.pin_module`");
+  const ahead = all.find((t) => t.marker.endsWith("next-api:velocity"));
+  expect(ahead?.title).toBe("The local module velocity will be refused after the update to core-2026.12.11");
+  expect(ahead?.body).toContain("provides module API 3.0.0");
+  // A range the running kernel still loads: it can be pinned before the update.
+  expect(ahead?.body).toContain("set `core: ^2.0.0 || ^3.0.0`");
+  // A third-party module, and a folder using an official name, only the owner can replace or rename: news, once a day.
+  const news = async () => (await w.db.owner.pool.query("select body->>'text' as text from events.log where workspace_id = $1 and kind = 'notice.owner' and body->>'kind' = 'info' order by position", [w.ws])).rows.map((r) => String(r.text));
+  expect(await news()).toEqual([
+    "The local module using the official name probe is refused at load: official names are reserved, so rename that module. Its reason is on the probe page in Modules.",
+    "The third-party module vendor-kit is refused at load, so its agents, skills and tools are off. A version of it made for this AidenHQ fixes it (Library), or turn it off there. Its reason is on the vendor-kit page in Modules.",
+  ]);
+  // Repeat passes are nothing new, and one pass never closes the other's incidents.
+  await refusals();
+  await waiting([velocity]);
+  expect((await tasks()).length).toBe(2);
+  expect((await news()).length).toBe(2);
+  expect((await w.db.owner.pool.query("select count(*)::int as n from core.comments where workspace_id = $1 and kind = 'notice'", [w.ws])).rows[0]?.n).toBe(0);
+
+  // The library is fixed (a reviewed change pinned it and it loads); velocity's range now covers the next API. Each incident
+  // closes on the next pass.
+  await owner("update core.modules set state = 'loaded', why = null where workspace_id = $1 and name = 'library'");
+  await refusals();
+  await waiting([{ ...velocity, core: "^2.0.0 || ^3.0.0" }]);
+  all = await tasks();
+  expect(all.map((t) => t.status)).toEqual(["done", "done"]);
+  // The same refusal, word for word, coming back after the fix is a new task, not a replay of the closed one.
+  await owner("update core.modules set state = 'refused', why = $2 where workspace_id = $1 and name = 'library'", [stale]);
+  await refusals();
+  expect((await tasks()).filter((t) => t.marker.endsWith("refused:library")).map((t) => t.status)).toEqual(["done", "open"]);
+  // A range that names the new major at a later minor still misses it: the fix keeps the running major's terms.
+  await waiting([{ name: "later", tier: "local", core: "^2.0.0 || ^3.1.0" }]);
+  expect((await tasks()).find((t) => t.marker.endsWith("next-api:later") && t.status === "open")?.body).toContain("set `core: ^2.0.0 || ^3.0.0`");
+  // A release within the running major never refuses a module that loads now.
+  await waiting([{ name: "minor", tier: "local", core: "^2.1.0" }], { release: "core-2026.12.12", api: "2.0.0" });
+  expect((await tasks()).filter((t) => t.marker.includes("next-api:") && t.status === "open")).toEqual([]);
+  // The local modules never reached the owner.
+  expect((await news()).length).toBe(2);
+});

@@ -120,6 +120,8 @@
 .tk-events > li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 10px; align-items: start; }
 .tk-events > li:not(:has(.ui-mono)) { grid-template-columns: minmax(0, 1fr); }
 .tk-etext { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; max-height: calc(5 * 1.45em); overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; }
+.tk-etext.open { display: block; max-height: none; overflow: visible; -webkit-line-clamp: unset; }
+.tk-expand { display: block; margin-top: 2px; }
 /* A comment's Markdown flows inside the same five-line clamp, its author on the first line as plain text had them. */
 .tk-etext .tk-emd { display: contents; white-space: normal; }
 .tk-etext .tk-emd > p:first-child { display: inline; margin: 0; }

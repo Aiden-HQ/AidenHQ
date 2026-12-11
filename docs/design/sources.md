@@ -10,7 +10,8 @@ look like recent changes.
 
 Each source has exactly one writer, contributed by its module: the module declares its `sources:` (tables and views, validated
 before any SQL), and the kernel's source runner (`core/src/sources`, ADR 0017) owns the cursors, repair, history and store. A
-module holds no database credentials. Each `src_<x>` schema is owned by its own login, which runs all of the module's DDL and view
+module holds no database credentials. A table's plain projection (`Table.view`) and the source's `changes` view (`SourceDecl.changes`) are
+derived from the declaration, so a column added to `cols` is in its view; `views` stays for joins and aggregates. Each `src_<x>` schema is owned by its own login, which runs all of the module's DDL and view
 SQL, and the views are read by `agents_open` (and by app logins granted per source). A source that leaves the list keeps its
 role and data. A fresh install sees an empty warehouse until each source module is connected.
 
@@ -66,7 +67,8 @@ behind or has a gap.
   creation, as news, whichever history mode it declares; a scope only newly kept starts silent at now. An account pause owes
   from coverage. A connector says what its own feed could not prove with `sources.gap({scopes?, from?})`. A reconnect keeps
   activation and bumps the account's listing `epoch`: a scope listing taken before it retires nothing.
-- **Doorbell.** A pulled source whose vendor pushes to a local queue (an adapter's `updateFeed`: Telegram, WhatsApp) also
+- **Doorbell.** A pulled source whose vendor pushes to a local queue (an adapter's `updateFeed`: Telegram, WhatsApp), written
+  with the SDK's `feedSource` (the live walk, gap markers, history paging; the module keeps its update shapes and `map`), also
   declares a `listen` that only rings: `feedDoorbell` parks on the adapter's `<service>_wait` (the queue's head, never a
   read or an ack) and calls `sources.wake` each time the head moves. The ring, fenced by the account's listen lease, counts
   on each scope (`wakes`), makes an idle healthy scope due now and runs the due pass at once, so a new message is read in

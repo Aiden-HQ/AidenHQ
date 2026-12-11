@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { LABEL } from "../../launcher/protocol.ts";
 import type { AppRun, AppSpec, AppStatus } from "../../launcher/protocol.ts";
-import { podName, Problem, RuntimeFailed, type Box, type HostedApps, type LaunchInputs, type Placement } from "../../launcher/runtime.ts";
+import { podName, Problem, RuntimeFailed, type Box, type Apps, type LaunchInputs, type Placement } from "../../launcher/runtime.ts";
 import type { KubeClient, Obj } from "./client.ts";
 import { COMPONENT_LABEL, APP_LABEL, APP_PREFIX, APP_ROLE, DATA_CLAIM, DATA_ROOT, NAME_LABEL, OWNER, OWNER_LABEL, PART_LABEL, ROLE_LABEL, RUN_ANNOTATION, WANT_ANNOTATION, dnsLabel } from "./names.ts";
 import { boxImage, containerOf, keptLabels, owned, placed } from "./pods.ts";
@@ -44,7 +44,7 @@ export const appFolder = (id: string) => `apps/${dnsLabel(id)}`;
 
 const httpProbe = (url: string) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(2000) }).then((r) => (void r.body?.cancel(), r.ok), () => false);
 
-export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: string): Promise<Box[]>; deployment(name: string): Promise<Obj | undefined>; stop(name: string): Promise<void>; remove(name: string): Promise<void>; podOf(name: string): Promise<string | undefined> } {
+export function kubeApps(k: KubeClient, o: AppsOpts): Apps & { boxes(id?: string): Promise<Box[]>; deployment(name: string): Promise<Obj | undefined>; stop(name: string): Promise<void>; remove(name: string): Promise<void>; podOf(name: string): Promise<string | undefined> } {
   const root = o.dataRoot ?? DATA_ROOT;
   const probe = o.probe ?? httpProbe;
   const known = new Map<string, string>();
@@ -166,6 +166,8 @@ export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: 
     async start(id: string, gen: number, spec: AppSpec, i: LaunchInputs) {
       if (spec.services?.length || spec.healthService || spec.needs?.length) throw new Problem(400, "refused", "a multi-service app (compose services beside the main one) does not run on this host yet: deploy its main service alone");
       if (await o.held?.()) throw new Problem(503, "busy", "the instance is held (paused, upgrading or offboarded): no app starts until it resumes");
+      // A start whose window passed (it waited its turn) never cuts over, and never makes a lookup pod.
+      if (spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
       if (spec.user && !NUMERIC.test(spec.user)) i = { ...i, user: await userIds(i.image, spec.user) };
       // The lookup can be cold (its image pulled): a start whose window passed while it ran never cuts over the serving generation.
       if (spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
