@@ -65,9 +65,8 @@ test("reading a host: a check names what each mode would install and the pending
     assert.deepEqual([r.body.row.state, r.body.row.pending, r.body.row.security, r.body.row.reboot_needed], ["ok", 3, 3, true]);
     assert.deepEqual(r.body.row, { name: "vm-one", distro: "Ubuntu 24.04.3", state: "ok", pending: 3, security: 3, security_known: true, reboot_needed: true, disk: { root_free_gb: 17.58, boot_free_gb: 0.41 }, updated_at: r.body.row.updated_at }, "the row is counts, disk and the time: no address, user, key or package");
     assert.deepEqual(r.body.readout.services, ["cron.service", "nginx.service", "ssh.service", "systemd-journald.service"]);
-    // The run reports the fingerprint it pinned (and that it was the first pin), so the owner can compare it.
+    // The run reports the fingerprint it pinned, so the owner can compare it.
     assert.equal(r.body.fingerprint, PIN);
-    assert.equal(r.body.first_pinned, true);
     assert.match(r.body.readout.security_note, /backported/);
     assert.equal(r.body.plan.security.count, 3);
     assert.equal(r.body.plan.security.hash, listHash(["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4", "tzdata=2024b-1ubuntu1.1"]));

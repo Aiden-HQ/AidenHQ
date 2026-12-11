@@ -123,13 +123,17 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const tenant = h && Object.keys(h).length ? createHash("sha256").update(canonicalJson(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v]).sort())).digest("hex") : undefined;
     return { endpoint: c.transport.url, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}), ...(kind ? { auth: kind } : {}) };
   };
+  // Each borrower's name, address, tenant and declared hosts; undefined when the lender has none.
+  const borrowerTuples = (connection: string) => {
+    const others = borrowers(connection).slice(1);
+    return others.length ? others.map((n) => [n, destination(n).endpoint ?? "", destination(n).tenant ?? "", ...[...(connOf(n)?.hosts ?? [])].sort()]).sort() : undefined;
+  };
   // What the borrowing connections add to the lender's destination: their names, addresses, tenant headers and declared
   // hosts. A credentialed read may go to any declared host, so a borrower that moved or widened needs a new sign-in.
   const borrowerFingerprint = (connection: string): string | undefined => {
     const own = destination(connection);
-    const others = borrowers(connection).slice(1);
-    if (!others.length || !own.endpoint) return undefined;
-    const where = others.map((n) => [n, destination(n).endpoint ?? "", destination(n).tenant ?? "", ...[...(connOf(n)?.hosts ?? [])].sort()]).sort();
+    const where = borrowerTuples(connection);
+    if (!where || !own.endpoint) return undefined;
     return createHash("sha256").update(JSON.stringify(where)).digest("hex");
   };
   // What a saved token must match: the lender's own destination and the connection set that sends it.
@@ -148,9 +152,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // A saved token with the borrower fingerprint folded into the lender's tenant fits only while that hash still matches.
   const folded = (connection: string): Binding | undefined => {
     const own = destination(connection);
-    const others = borrowers(connection).slice(1);
-    if (!others.length || !own.endpoint) return undefined;
-    const where = others.map((n) => [n, destination(n).endpoint ?? "", destination(n).tenant ?? "", ...[...(connOf(n)?.hosts ?? [])].sort()]).sort();
+    const where = borrowerTuples(connection);
+    if (!where || !own.endpoint) return undefined;
     return { ...own, tenant: createHash("sha256").update(JSON.stringify([own.tenant ?? "", where])).digest("hex") };
   };
   // A token saved for another destination or auth kind reads as signed out: it never reaches an endpoint it wasn't

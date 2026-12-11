@@ -1,5 +1,4 @@
-// Slack's payloads as rows and events. The mapping is the legacy slack-live's (`map.ts`, `sources.ts`): the same ids,
-// the same text rules, the same classification; only the types differ (nothing here touches a store or a socket).
+// Slack's payloads as rows and events (nothing here touches a store or a socket).
 import { capText, GROUP_GATE, type Addressing, type Json, type Row, type SourceEvent } from "@aidenhq/core-sdk";
 
 export type Obj = Record<string, unknown>;

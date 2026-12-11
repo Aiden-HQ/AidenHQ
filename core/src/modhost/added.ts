@@ -19,7 +19,6 @@ import { KERNEL_DIGEST, type LoadedModule } from "./registry.ts";
 // one kernel-owned module whose manifest is built from them and checked by the same schema as any module's. Publishing
 // it is the loader's own publish, so tools, drift, grants, sign-in and status work as they do for a shipped connection.
 
-export { ADDED_MODULE } from "./raw-http.ts";
 /** The one path every owner-added sign-in returns to: the single-use state names the connection. */
 export const ADDED_CALLBACK = "/connection/callback";
 const ADDED_NAME = /^[a-z][a-z0-9_]{1,30}$/;

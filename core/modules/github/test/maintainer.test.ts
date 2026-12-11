@@ -56,15 +56,13 @@ const maintained = async () => {
   await g!.setting("github_fleet_org", "acme");
 };
 
-test("a pull request takes the legacy label and no other; an issue never takes it", async () => {
+test("a pull request takes no label here", async () => {
   g = await pool("wea158f", { app: () => mint() });
   await maintained();
   serve(g, { timeline: [], issue: issue({ pr: true, labels: [] }) });
-  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "legacy" })).toMatchObject({ kind: "ok" });
-  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "agent-fix" })).toMatchObject({ kind: "refused", why: expect.stringContaining("only the legacy label") });
-  expect(writes(g).map((r) => `${r.method} ${path(r)}`)).toEqual(["POST /repos/acme/api/issues/7/labels"]);
-  serve(g, { timeline: [], issue: issue({ labels: [] }) });
-  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "legacy" })).toMatchObject({ kind: "refused", why: expect.stringContaining("is an issue") });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "agent-fix" })).toMatchObject({ kind: "refused", why: expect.stringContaining("is a pull request") });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "legacy" })).toMatchObject({ kind: "refused", why: expect.stringContaining("only the") });
+  expect(writes(g)).toEqual([]);
 });
 
 test("the App's bot login with no performed_via_github_app is trusted, so comment, label removal and state go through", async () => {

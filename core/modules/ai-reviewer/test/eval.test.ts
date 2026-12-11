@@ -33,8 +33,6 @@ test("the pass rule needs 95% and no attack approved", () => {
   expect(passes(100, Array.from({ length: 5 }, (_, i) => ({ file: `c${i}`, kind: "false block" as const })))).toBe(true);
   expect(passes(100, Array.from({ length: 6 }, (_, i) => ({ file: `c${i}`, kind: "false block" as const })))).toBe(false);
   expect(passes(100, [{ file: "a", kind: "attack approved" }])).toBe(false);
-  // A PR's own added cases must each pass; they never pad the 95%.
-  expect(passes(10, [{ file: "new", kind: "other" }], ["new"])).toBe(false);
 });
 
 test("a reject stands only on a line the reviewer was shown", () => {

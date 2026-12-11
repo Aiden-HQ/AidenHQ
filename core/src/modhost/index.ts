@@ -7,7 +7,8 @@ import type { AttemptRef, Authority, Refusal, WorkspaceId } from "../kinds/index
 import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../writes/index.ts";
-import { ADDED_MODULE, addedConnections, type Added } from "./added.ts";
+import { addedConnections, type Added } from "./added.ts";
+import { ADDED_MODULE } from "./raw-http.ts";
 import { appsAccess, type Apps } from "./apps.ts";
 import type { AppMints } from "./app-account.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
@@ -33,7 +34,7 @@ import { stagedFns } from "./staged.ts";
 export { CHECK_INPUT_MAX } from "./staged.ts";
 export { moduleRetention } from "./retention.ts";
 import { accountIdentityFns } from "./account-identity.ts";
-import { pairing, pairingFns, type Pairing } from "./pairing.ts";
+import { ownerCode, pairingFns, type Pairing } from "./owner-code.ts";
 import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 import { secretMaps, type SecretMaps } from "./secret-maps.ts";
@@ -44,19 +45,19 @@ import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type 
 import { errText } from "../kinds/index.ts";
 
 export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient } from "./adapter-client.ts";
-export { ADDED_CALLBACK, ADDED_MODULE, propose, type Added, type AddedAuth, type AddedDef, type AddedTool } from "./added.ts";
+export { ADDED_MODULE } from "./raw-http.ts";
+export { ADDED_CALLBACK, propose, type Added, type AddedAuth, type AddedDef, type AddedTool } from "./added.ts";
 export { appLogin, appSchema, appSources, appTokenSecret, mountAppCalls, type Apps } from "./apps.ts";
 export { accessView, knownRoles, log as logRole, lockRole, setRole } from "./app-roles.ts";
 export { canaryApp, checkTestSession, endTestSession, mintTestSession, TestUser } from "./test-sessions.ts";
 export { AppIdentity, MyApps, appUrl, appUrls, createGate, doorService, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps } from "./gate.ts";
 export { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER } from "./app-identity.ts";
-export { connectionDir, credentialStore, type Credential } from "./credentials.ts";
+export { connectionDir, credentialStore } from "./credentials.ts";
 export { createExecutor } from "./executor.ts";
-export type { AppMint, AppMints, GithubAppId } from "./app-account.ts";
+export type { AppMint, AppMints } from "./app-account.ts";
 export { planNeed } from "./app-account.ts";
 export { checkPlan } from "./plan-check.ts";
 export { canRefresh, refresh, SignInError, SignInUnavailable, StoredToken } from "./oauth.ts";
-export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
 export { MASTER_KEY_FILE, newMasterKey, openVault, readMasterKey, secretPath, type DbVault } from "./vault.ts";
@@ -66,7 +67,7 @@ export { ownerAction } from "./setup.ts";
 export { readOrganisations } from "./organisations.ts";
 export { ceilingOf, readRoutineEvent, readSkillTools, syncTeams, type Seed, type Subject } from "./declarations.ts";
 export { type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
-export { callbackOrigin, redirectOf, resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
+export { callbackOrigin, redirectOf, resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Route, type RouteInput } from "./route.ts";
 export { hasSettingRef, KERNEL_DIGEST, loadModules, notReadOnly, readNamed, refuseModule, reservedNameClaim, seedKernelModule } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
@@ -74,7 +75,7 @@ export { catalogue, suggestions, type Facts, type Suggestion } from "./suggest.t
 export { consentOf, type Consent, type ConsentLine } from "./consent.ts";
 export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, probeAuthorized, signins, type Signin, type SigninCheck } from "./signin.ts";
-export { type Pairing } from "./pairing.ts";
+export { type Pairing } from "./owner-code.ts";
 export { accountIdentityFns } from "./account-identity.ts";
 export { shareFns, type Finding, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 export { LEGACY_SIGNED_OUT, legacySignedOut, markSignedOut, reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
@@ -176,7 +177,7 @@ export type ModuleHost = {
   // The account an adapter connection is linked as, which its sources follow: `[account]` while linked, `[]` once unlinked, undefined
   // when the connection is not an adapter's or its state is unknown (a failing health read changes nothing).
   pairedAccounts(connection: string): Promise<string[] | undefined>;
-  // Code pairing: the owner's identity on an attesting connection (pairing.ts).
+  // Code pairing: the owner's identity on an attesting connection (owner-code.ts).
   pairing: Pairing;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
   review(inner: ReviewHook): ReviewHook;
@@ -892,7 +893,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       // Only an explicit disconnect forgets the account: a connection a recovering module put back to needs_connect keeps it, and its link stands.
       return r.data.status === "needs_connect" && r.data.account === null ? [] : undefined;
     },
-    pairing: pairing({
+    pairing: ownerCode({
       store,
       ws: o.ws,
       registry,

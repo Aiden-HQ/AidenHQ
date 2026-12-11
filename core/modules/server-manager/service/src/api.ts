@@ -144,7 +144,7 @@ export function createApi(d: ApiDeps): (method: string, path: string, body: stri
         return { count: list.length, hash: listHash(list.map(word)) };
       };
       return {
-        ok: true, row, readout: r, fingerprint: out.checked.fingerprint ?? null, first_pinned: out.checked.first_pinned === true,
+        ok: true, row, readout: r, fingerprint: out.checked.fingerprint ?? null,
         plan: { security: plan("security"), full: plan("full") }, reboot: { needed: r.reboot_needed, pending_id: out.pending },
       };
     } catch (e) {

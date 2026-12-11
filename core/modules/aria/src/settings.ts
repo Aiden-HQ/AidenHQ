@@ -1,6 +1,5 @@
 import { isMap } from "@aidenhq/core-sdk";
-// Aria's five settings, checked whole, one shape each (copied from modules/aria/service/src/settings.ts; both copies take
-// any fix until phase 9). A bad value is refused with a sentence the owner can act on, on every path: the page's Save and an
+// Aria's five settings, checked whole, one shape each. A bad value is refused with a sentence the owner can act on, on every path: the page's Save and an
 // agent's change go through aria_configure, and any other save through the module's hook:validate.
 type Dict = Record<string, unknown>;
 

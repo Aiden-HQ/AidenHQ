@@ -1,6 +1,6 @@
-// A tool's input schema in a form every model provider converts. Copied from kernel/src/tool-schema.ts
 import { isMap } from "../kinds/index.ts";
-// (`normaliseToolSchema`), written without casts.
+
+// A tool's input schema in a form every model provider converts, written without casts.
 
 const MAPS = ["properties", "patternProperties", "definitions", "$defs", "dependentSchemas", "dependencies"];
 const LISTS = ["allOf", "anyOf", "oneOf", "prefixItems"];

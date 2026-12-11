@@ -424,8 +424,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         [d.ws, row.connection, row.client_id, new URL(row.redirect_uri).origin],
       );
       // What the install added (Slack's bot token) belongs to the default account only: a second workspace never replaces it.
-      const isDefault = (await d.creds.accounts(row.connection)).some((a) => a.account === row.account && a.isDefault);
-      const installed = isDefault && !replaced() && installs(t, row.redirect_uri, await sharedOf(t));
+      const installed = (await isDefaultAccount(row.connection, row.account)) && !replaced() && installs(t, row.redirect_uri, await sharedOf(t));
       for (const [at, secret] of installed ? Object.entries(t.oauth.install?.save ?? {}) : []) {
         const value = pointerGet(answer, at);
         if (typeof value !== "string" || !value) continue;

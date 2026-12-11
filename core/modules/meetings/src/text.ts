@@ -1,5 +1,3 @@
-// Copied from modules/meetings/connections/ops-mcp/src/matching/text.ts (both copies take any fix until phase 9).
-
 export function normalizeTokens(text: string, stopwords: Set<string>): string[] {
   const tokens = text
     .normalize("NFKD")

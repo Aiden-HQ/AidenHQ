@@ -72,14 +72,13 @@ agents:
     effort: high
     max_parallel: 2
     connections:
-      meetings: [meetings_scan, source_read, meeting_notes_search, meeting_note_read, meeting_actions, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, source_set_aside]
+      meetings: write
       google_workspace: [calendar_list_events, calendar_get_event, drive_read_file]
 routines:
   # What Meetings' dispatcher hands Nora: Drive documents and source revisions that are due (subscriber `work`, on `meetings.due` and the tick).
   meeting-work:
     title: Meeting notes from Google Meet documents
     agent: meetings
-    wake: live
     concurrency: coalesce_if_active
     description: |
       Meet documents or source revisions are due. Follow your meeting-notes skill with the claim your input names: register each

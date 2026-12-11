@@ -401,13 +401,9 @@ const LabelArgs = z.object({
 });
 const StateArgs = z.object({ repo, number: issueNo, state: z.enum(["open", "closed"]), reason: z.enum(["completed", "not_planned"]).optional(), note: z.string().min(1).max(60_000).optional() });
 
-/** The one label a pull request may carry or lose here: the one the repo's `legacy-tree` check reads (.github/ci/legacy-tree.ts). */
-const PR_LABEL = "legacy";
-
-/** The one label a call may change: the repo's fix label, needs-decision or a verdict label (`agent-build` is the owner's own), or `legacy` on a pull request. */
+/** The one label a call may change: the repo's fix label, needs-decision or a verdict label (`agent-build` is the owner's own). */
 function labelFor(r: MaintainedRepo, label: string | undefined): string {
   if (label !== undefined && same(label, BUILD_LABEL)) throw new Refused(`${BUILD_LABEL} is the owner's label`);
-  if (label !== undefined && same(label, PR_LABEL)) return PR_LABEL;
   if (label === undefined || same(label, r.fix_label)) return r.fix_label;
   const which = [DECISION_LABEL, ...Object.values(VERDICT_LABELS)].find((l) => same(label, l));
   if (!which) throw new Refused(`only the ${[r.fix_label, DECISION_LABEL, ...Object.values(VERDICT_LABELS)].join(", ")} labels may be changed on ${r.repo}`);
@@ -613,20 +609,17 @@ async function verdictPlan(gh: GitHub, ctx: HostApi, r: MaintainedRepo, a: Verdi
 
 export const maintainerWrites: Record<string, Write> = {
   github_issue_label: write(
-    "Add or remove the repo's fix label, needs-decision, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's and is refused). Adding needs-decision is refused without `authority` (money, credential, security_tradeoff or user_visible) and one sentence of `evidence`, on a repo outside this install's own orgs, on an issue already decided, and for user_visible without the `decision_ref` of the recorded owner decision it reverses; the issue then waits on the owner's answer on GitHub. Refused when the issue's current fix label is untrusted. A pull request takes only the `legacy` label (a deliberate patch of a legacy release, which the `legacy-tree` check reads), and an issue never does.",
+    "Add or remove the repo's fix label, needs-decision, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's and is refused). Adding needs-decision is refused without `authority` (money, credential, security_tradeoff or user_visible) and one sentence of `evidence`, on a repo outside this install's own orgs, on an issue already decided, and for user_visible without the `decision_ref` of the recorded owner decision it reverses; the issue then waits on the owner's answer on GitHub. Refused when the issue's current fix label is untrusted. A pull request takes no label here.",
     LabelArgs,
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
       const which = labelFor(r, a.label);
       decisionNeedsAuthority(r, which, a);
-      // A pull request's labels are no trust signal (the label watcher reads issues only), so only the issue path checks the fix label's author.
       const found = await gh.get<GhIssue>(`/repos/${r.owner}/${r.name}/issues/${a.number}`);
-      const pr = Boolean(found.pull_request);
-      // An ordinary issue needs only `issues`; narrowing the route keeps an issues-only App as the actor.
-      const permissions = pr ? ["issues", "pull_requests"] : ["issues"];
-      if (pr && which !== PR_LABEL) throw new Refused(`#${a.number} is a pull request; it takes only the ${PR_LABEL} label (github_issue_comment answers pull requests)`);
-      if (!pr && which === PR_LABEL) throw new Refused(`#${a.number} is an issue; the ${PR_LABEL} label is for pull requests`);
-      const cur = pr ? { labels: labelNames(found) } : await assertTrusted(gh, r, a.number);
+      if (found.pull_request) throw new Refused(`#${a.number} is a pull request; it takes no label here (github_issue_comment answers pull requests)`);
+      // An issue needs only `issues`; narrowing the route keeps an issues-only App as the actor.
+      const permissions = ["issues"];
+      const cur = await assertTrusted(gh, r, a.number);
       const present = cur.labels.some((l) => named(l, which));
       const base = `/repos/${r.owner}/${r.name}/issues/${a.number}`;
       if (a.action === "add") {

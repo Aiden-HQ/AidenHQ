@@ -104,7 +104,6 @@ routines:
   calendar-replies:
     title: Aria calendar replies
     agent: aria
-    wake: live
     concurrency: skip_if_active
     description: |
       Today is {{date}}. Calendar replies arrived in the owner's mail. For each, follow "Declines, double bookings, time away, holds" in

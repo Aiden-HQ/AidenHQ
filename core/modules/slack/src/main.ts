@@ -355,8 +355,6 @@ const TOOLS = {
   },
 };
 
-const LIVE_BOT = "slack_live_bot_token";
-
 export default defineModule({
   hooks: { tools: () => TOOLS, args: appArgs, answer: answerReactionSearch },
   ops: {

@@ -247,7 +247,6 @@ routines:
     concurrency: skip_if_active
     needs:
       - apps
-    wake: live
     event:
       connection: security
       resource: "*"
