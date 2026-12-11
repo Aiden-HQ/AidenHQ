@@ -301,6 +301,8 @@ export type AppPort = {
   // Stops every generation up to `gen`, keeping its data; `remove` also deletes the container, network, secrets and data.
   stop(name: string, gen: number, o?: { remove?: boolean }): Promise<void>;
   status(name: string): Promise<AppStatus | null>;
+  // `ref` pinned by its registry digest and on the deployer's host, so a start never waits on a download: the pinned reference.
+  pull(ref: string): Promise<string>;
   // The newest `tail` lines (default 400) of `service`, or of every service of the generation when none is named; `since`: only
   // lines written in the last that many seconds.
   logs(name: string, o?: { service?: string; tail?: number; since?: number }): Promise<string>;

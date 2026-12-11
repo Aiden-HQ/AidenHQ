@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { Config } from "./config.ts";
-import { type Box, docker, ensureImage, EXTRA, RUN_MS } from "./docker.ts";
+import { type Box, docker, EXTRA } from "./docker.ts";
 import { type Apps, type LaunchInputs, Problem, type Runtime, RuntimeFailed } from "./runtime.ts";
 import { beginPreparing } from "./preparing.ts";
 import { listConfined, readConfinedJson } from "./confined.ts";
@@ -168,7 +168,8 @@ export function dockerApps({ cfg, rt, ctx, freshOut, stopBox, rmBox, latest, log
 
 
   async function prepareApp(id: string, gen: number, spec: AppSpec) {
-    // Every service's image: pulled when missing (a sidecar's pinned by digest, as the kernel resolved it). A container
+    // Every service's image, already on this host: the kernel pins and pulls each before the start (`/app-pulls`), so a start never
+    // waits on a download. A container
     // inherits its image's labels. The launcher finds its boxes by its own labels, so an image carrying one is refused before
     // anything is replaced; Docker Compose's (a base image built by compose has them) are blanked at run, so the app never
     // passes for a release service (compose matches a project by its value).
@@ -177,7 +178,7 @@ export function dockerApps({ cfg, rt, ctx, freshOut, stopBox, rmBox, latest, log
     try {
       const blank = new Map<string, string[]>(), volumes = new Map<string, string[]>();
       for (const image of new Set([spec.image, ...(spec.services ?? []).map((x) => x.image)])) {
-        await ensureImage(image, RUN_MS, (e) => new Problem(500, "docker_pull_failed", e));
+        if ((await docker(["image", "inspect", image])).exitCode !== 0) throw new Problem(409, "no_image", `image ${image} is not on this host: it is pulled before the app starts; deploy again`);
         hold.touch();
         const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", image]);
         const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
