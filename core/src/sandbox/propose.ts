@@ -44,9 +44,9 @@ export async function runningPin(store: Store, ws: WorkspaceId, name: string): P
   return typeof source?.sha === "string" && SHA.test(source.sha) ? source.sha : null;
 }
 
-// The files a local pin installs at `sha` (modhost/fetch.ts fetchLocal): the module's folder and the instance rules
-// (`agents/<key>.md`) of each agent its manifest declares; and the secret names that manifest declares.
-async function pinned(git: GitCache, repo: string, name: string, sha: string): Promise<{ paths: string[]; declared: Set<string> }> {
+// What a local pin installs at `sha` (modhost/fetch.ts fetchLocal) besides the module's folder: the instance rules
+// (`agents/<key>.md`) of each agent its manifest declares, by key; and the secret names that manifest declares.
+async function pinned(git: GitCache, repo: string, name: string, sha: string): Promise<{ rules: Map<string, string>; declared: Set<string> }> {
   const text = await git.blob(repo, sha, `modules/${name}/manifest.yaml`, 400_000).catch(() => "absent" as const);
   let raw: unknown;
   try {
@@ -55,23 +55,35 @@ async function pinned(git: GitCache, repo: string, name: string, sha: string): P
     raw = undefined;
   }
   const agents = isMap(raw) ? raw.agents : undefined;
-  const keys = isMap(agents) ? Object.keys(agents).filter((k) => AGENT_KEY.test(k)) : [];
-  return { paths: [`modules/${name}`, ...keys.map((k) => `agents/${k}.md`)], declared: walkManifest(raw).declared };
+  const rules = new Map<string, string>();
+  for (const key of isMap(agents) ? Object.keys(agents).filter((k) => AGENT_KEY.test(k)) : []) {
+    const body = await git.blob(repo, sha, `agents/${key}.md`, 400_000);
+    if (body !== "absent") rules.set(`agents/${key}.md`, body.toString("utf8"));
+  }
+  return { rules, declared: walkManifest(raw).declared };
 }
 
+// A rule file's change as the pin sees it, whole (rules are short): what ran, then what will run.
+const linesOf = (t: string | undefined) => (t === undefined ? [] : t.replace(/\n$/, "").split("\n"));
+const ruleDiff = (path: string, was: string | undefined, now: string | undefined) =>
+  [`--- ${was === undefined ? "/dev/null" : `a/${path}`}`, `+++ ${now === undefined ? "/dev/null" : `b/${path}`}`, ...linesOf(was).map((l) => `-${l}`), ...linesOf(now).map((l) => `+${l}`), ""].join("\n");
+
 /**
- * What pinning the local module `name` at `to` changes in what runs: the files its pin installs, from the running pin (null: it
- * never ran, so the empty tree) to `to`. The one measure of a pin: every pinning write binds it for the reviewer, and the drift
- * check reads it against the instance's main. `cut`: past `max` characters; `declared`: the secret names `to`'s manifest declares.
+ * What pinning the local module `name` at `to` changes in what runs: everything its pin installs, from the running pin (null: it
+ * never ran, so nothing) to `to`: its folder, and each instance rule it installs on either side, compared as installed. The one
+ * measure of a pin: every pinning write binds it for the reviewer, and the drift check reads it against the instance's main.
+ * `rules`: the rules part alone; `cut`: past `max` characters; `declared`: the secret names `to`'s manifest declares.
  */
-export async function pinChange(d: { store: Store; git: GitCache }, { ws, repo, name, to, max = CHANGE_MAX }: { ws: WorkspaceId; repo: string; name: string; to: string; max?: number }): Promise<{ from: string | null; files: string[]; diff: string; cut: boolean; declared: Set<string> }> {
+export async function pinChange(d: { store: Store; git: GitCache }, { ws, repo, name, to, max = CHANGE_MAX }: { ws: WorkspaceId; repo: string; name: string; to: string; max?: number }): Promise<{ from: string | null; files: string[]; diff: string; rules: string; cut: boolean; declared: Set<string> }> {
   const from = await runningPin(d.store, ws, name);
   // A pin the cache lacks (main was rewritten since) is fetched by its sha.
   if (from && !(await d.git.has(repo, from))) await d.git.fetch(repo, from);
   const now = await pinned(d.git, repo, name, to);
-  const paths = new Set([...(from ? (await pinned(d.git, repo, name, from)).paths : []), ...now.paths]);
-  const { files, diff, cut } = await d.git.publishes(repo, to, [from], max, [...paths]);
-  return { from, files, diff, cut, declared: now.declared };
+  const was = from ? (await pinned(d.git, repo, name, from)).rules : new Map<string, string>();
+  const ruled = [...new Set([...was.keys(), ...now.rules.keys()])].sort().filter((p) => was.get(p) !== now.rules.get(p));
+  const rules = ruled.map((p) => ruleDiff(p, was.get(p), now.rules.get(p))).join("");
+  const folder = await d.git.publishes(repo, to, [from], Math.max(0, max - rules.length), [`modules/${name}`]);
+  return { from, files: [...folder.files, ...ruled], diff: folder.diff + rules, rules, cut: folder.cut || rules.length > max, declared: now.declared };
 }
 /** A pin change the review can't read whole, or whose added lines hold what looks like a credential (a commit made straight to
  * main passed no proposal check), is refused, never reviewed in part or sent on. Removed lines already ran in the pinned module. */
@@ -175,12 +187,12 @@ export function proposeModule(d: ProposeDeps) {
     const stray = files.find((f) => !f.startsWith(`${dir(p.name)}/`));
     if (stray) return refuse("outside_module", `${stray.slice(0, 120)} is outside ${dir(p.name)}/`);
     // The module runs what it ran before plus everything main holds for it beyond that: the change is measured from the running
-    // pin. A module that never ran has no diff to show: its files are the whole change.
+    // pin. A module that never ran shows its folder as the files; what else it installs (its agents' instance rules) is the change.
     const change = await pinChange(d, { ws, repo, name: p.name, to: expected });
-    if (change.from === null) return { repo, branch, expected, from: null, change: "" };
-    const bad = changeRefusal(change);
+    const shown = change.from === null ? { ...change, diff: change.rules } : change;
+    const bad = changeRefusal(shown);
     if (bad) return bad;
-    return { repo, branch, expected, from: change.from, change: change.diff };
+    return { repo, branch, expected, from: change.from, change: shown.diff };
   }
 
   return {

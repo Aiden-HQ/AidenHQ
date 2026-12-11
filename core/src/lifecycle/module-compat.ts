@@ -88,13 +88,13 @@ export async function checkRefusedModules(d: { store: Store; ws: WorkspaceId; ru
  */
 export async function checkPinDrift(d: { store: Store; ws: WorkspaceId; run: IncidentPort; drift: PinDrift }): Promise<void> {
   const { rows } = await d.store.pool.query(
-    `select name from core.modules m where workspace_id = $1 and tier = 'local' and enabled and state <> 'refused' and source->>'sha' is not null
-       and not exists (select 1 from core.writes w where w.workspace_id = m.workspace_id and w.connection = 'code' and w.args->>'name' = m.name
-                        and (w.state = 'sending' or (w.state = 'delivered' and w.updated_at > now() - interval '2 minutes')))
-     order by name`,
+    `select name, exists (select 1 from core.writes w where w.workspace_id = m.workspace_id and w.connection = 'code' and w.args->>'name' = m.name
+                           and (w.state = 'sending' or (w.state = 'delivered' and w.updated_at > now() - interval '2 minutes'))) as landing
+       from core.modules m where workspace_id = $1 and tier = 'local' and enabled and state <> 'refused' and source->>'sha' is not null order by name`,
     [d.ws],
   );
-  const names = rows.map((r) => String(r.name));
+  const all = rows.map((r) => String(r.name));
+  const names = rows.filter((r) => r.landing !== true).map((r) => String(r.name));
   const got = names.length ? await d.drift(names) : new Map<string, { from: string | null; files: string[]; removed: boolean }>();
   if (!got) return;
   const wanted = new Map<string, Omit<IncidentRaise, "episode"> & { key: string }>();
@@ -103,7 +103,7 @@ export async function checkPinDrift(d: { store: Store; ws: WorkspaceId; run: Inc
     const listed = c.files.slice(0, 10).join(", ") + (c.files.length > 10 ? `, and ${c.files.length - 10} more` : "");
     const from = (c.from ?? "none").slice(0, 12);
     wanted.set(`drift:${name}`, {
-      key: hash(c.from ?? "none"),
+      key: hash(`${c.from ?? "none"}${c.removed ? " removed" : ""}`),
       cause: `drift:${name}`,
       title: c.removed ? `The local module ${name} is gone from the instance's main but still runs` : `The local module ${name} does not run what the instance's main holds for it`,
       body: c.removed
@@ -114,7 +114,8 @@ export async function checkPinDrift(d: { store: Store; ws: WorkspaceId; run: Inc
           ].join("\n\n"),
     });
   }
-  const keep = new Set(names.filter((n) => !got.has(n)).map((n) => `drift:${n}`));
+  // A module being pinned now, or whose pin can't be compared, keeps the task it has.
+  const keep = new Set(all.filter((n) => !got.has(n)).map((n) => `drift:${n}`));
   await reconcile(d.run, d.ws, { prefix: "drift:", keep }, wanted, "the module runs what the instance's main holds for it now, or it was removed, refused or turned off");
 }
 

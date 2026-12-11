@@ -30,7 +30,7 @@ const git = async (cwd: string, ...args: string[]) => {
   return out.trim();
 };
 
-const MANIFEST = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: notes\ntitle: Notes\ndescription: The agents' notes.\n";
+const MANIFEST = "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: notes\ntitle: Notes\ndescription: The agents' notes.\nagents:\n  scribe: { name: Scribe, description: Keeps the notes. }\n";
 const SKILL = (body: string) => `---\nname: tidy\ndescription: How notes are kept.\n---\n${body}\n`;
 
 test("a direct commit to a loaded local module is a fleet task until the Steward's reviewed pin, whose review reads that commit's diff, catches up", async () => {
@@ -77,7 +77,11 @@ test("a direct commit to a loaded local module is a fleet task until the Steward
   const clone = join(dir, "clone");
   await git(dir, "clone", "-q", inst, clone);
   await Bun.write(join(clone, "modules/notes/skills/tidy/SKILL.md"), SKILL("Keep notes short. Date every entry."));
-  await git(clone, "commit", "-qam", "fix: date notes");
+  // The instance rules of an agent the module declares run with its pin too.
+  mkdirSync(join(clone, "agents"), { recursive: true });
+  await Bun.write(join(clone, "agents/scribe.md"), "Write in the past tense.\n");
+  await git(clone, "add", "-A");
+  await git(clone, "commit", "-qm", "fix: date notes");
   await git(clone, "push", "-q", "origin", "HEAD:main");
   const tip = await git(dir, "--git-dir", inst, "rev-parse", "main");
 
@@ -94,6 +98,7 @@ test("a direct commit to a loaded local module is a fleet task until the Steward
   expect(more).toEqual([]);
   expect(task).toMatchObject({ status: "open", assignee_agent_id: steward, title: "The local module notes does not run what the instance's main holds for it" });
   expect(task?.body).toContain("modules/notes/skills/tidy/SKILL.md");
+  expect(task?.body).toContain("agents/scribe.md");
   expect(task?.body).toContain('`code.pin_module` { "name": "notes" }');
 
   filed.resolve(String(task?.id));
@@ -104,6 +109,7 @@ test("a direct commit to a loaded local module is a fleet task until the Steward
   const read = reviewed.find((r) => r.tool === "pin_module");
   expect(read?.args).toMatchObject({ name: "notes", sha: tip, from: base });
   expect(JSON.stringify(read?.args)).toContain("+Keep notes short. Date every entry.");
+  expect(JSON.stringify(read?.args)).toContain("+Write in the past tense.");
 
   // This rig's runtime pins nothing, so the stored write is sent again with a pin that moves the module's source.
   const [row] = (await owner("select id, tool, args, effect_key from core.writes where workspace_id = $1 and connection = 'code' and tool = 'pin_module'")).rows;
