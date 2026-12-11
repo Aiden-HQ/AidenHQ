@@ -198,7 +198,7 @@ function mergeMethod(s: MergeState): "squash" | "merge" | "rebase" | undefined {
 export type Path = { queue: boolean; parent?: { kind: "open" | "merged"; number: number } | { kind: "none" } };
 export type Decision =
   | { do: "merge"; method: "squash" | "merge" | "rebase"; via: "direct" | "queue" }
-  | { do: "wait"; why: string; retarget?: string; approval?: true; settling?: true }
+  | { do: "wait"; why: string; retarget?: string; approval?: true; appApprove?: false; settling?: true }
   | { do: "done" | "fail"; why: string };
 
 /** The one readiness rule for a merge at `head`. */
@@ -257,9 +257,17 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
     // App's approval (Ship's `pr_approve`, where the repo's settings allow it) or a person's. On a merge-queue branch a direct merge
     // always reads BLOCKED: entering the queue is the path, and GitHub's refusal of it is its own answer.
     default:
-      // A code-owner request alone is not a branch requirement: GitHub's BLOCKED state with no review decision says one is required, outside the queue path.
-      const codeOwnerReview = !path.queue && pr.mergeStateStatus === "BLOCKED" && pr.reviewDecision === null && (pr.reviewRequests?.nodes ?? []).some((r) => r?.asCodeOwner === true);
-      if ((pr.reviewDecision === "REVIEW_REQUIRED" || codeOwnerReview) && review !== "unchecked") return { do: "wait", why: codeOwnerReview && pr.reviewDecision !== "REVIEW_REQUIRED" ? "its branch rules need a code owner's approving review on its head" : "its branch rules need an approving review on its head", approval: true };
+      // Outside the queue path, a code-owner request with no review decision says one is required, whether GitHub reads BLOCKED or has not worked its state out (UNKNOWN).
+      const codeOwnerReview = !path.queue && (pr.mergeStateStatus === "BLOCKED" || pr.mergeStateStatus === "UNKNOWN") && pr.reviewDecision === null && (pr.reviewRequests?.nodes ?? []).some((r) => r?.asCodeOwner === true);
+      if ((pr.reviewDecision === "REVIEW_REQUIRED" || codeOwnerReview) && review !== "unchecked") {
+        // An UNKNOWN read has not confirmed the code-owner request is the branch rule, so it waits on a person but must not authorize
+        // the App's approval (`appApprove: false`): a review posted on a head GitHub later calls DIRTY would still stand on it.
+        if (codeOwnerReview && pr.mergeStateStatus === "UNKNOWN") {
+          return { do: "wait", why: "a code owner's approving review is requested on its head, and GitHub has not worked out its merge state yet", approval: true, appApprove: false };
+        }
+        const codeOwnerOnly = codeOwnerReview && pr.reviewDecision !== "REVIEW_REQUIRED";
+        return { do: "wait", why: codeOwnerOnly ? "its branch rules need a code owner's approving review on its head" : "its branch rules need an approving review on its head", approval: true };
+      }
       if (path.queue) return merge;
       // Otherwise GitHub computes its merge state lazily and reads it stale for a while after the base moved: a wait that clears by
       // itself (`settling`, read again on a short backoff), never a failure. Not a merge either: a merge sent as an identity that

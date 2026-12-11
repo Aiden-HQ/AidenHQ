@@ -1933,6 +1933,19 @@ test("approve is per tier: observe and off leave the approval to a person, and t
   expect(without(await feed(h, event("status", { head: "h3", prs: [41] })), "pr_note")).toEqual([]);
 });
 
+test("a code-owner request on a merge state GitHub has not worked out waits for a person, never posting the App's approval", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // UNKNOWN + a code-owner request: the review rule is not confirmed, so a tier with `approve: on` must not send the App's approval.
+  await h.facts({ needsApproval: true, appMayApprove: false, tier: "trivial", reviewRequested: true });
+  const first = await feed(h, event("pull_request.labeled", { number: 52, label: "ship", actor: "maya" }));
+  expect(calls(first, "pr_approve")).toEqual([]);
+  expect(await waitRow(h, 52)).toMatchObject({ state: "active", wait_code: "approval" });
+  // GitHub confirmed the rule (BLOCKED): the App's approval goes at the same head.
+  await h.facts({ needsApproval: true, tier: "trivial", head: "h1", reviewRequested: true });
+  expect(without(await feed(h, event("status", { head: "h1", prs: [52] })), "pr_note")).toEqual([approval(52, "h1")]);
+});
+
 test("an approval is asked again with a wait that doubles, never held; the App that can't approve leaves it to a person at once, said once", async () => {
   h = await fresh();
   await h.setting("ship", ship);
