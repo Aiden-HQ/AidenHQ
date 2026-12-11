@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { z } from "zod";
 import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor, type AttemptRef, type Authority } from "../../src/kinds/index.ts";
-import { admit, authorityOf, authorize, check, isOwnerPrincipal, lowest, modelStep, PolicyRefused, type ModelAttempt, type PolicyInput } from "../../src/policy/index.ts";
-import { openStore, type Store } from "../../src/store/index.ts";
+import { admit, authorityOf, authorize, check, isOwnerPrincipal, lowest, type PolicyInput } from "../../src/policy/index.ts";
+import type { Store } from "../../src/store/index.ts";
 import { withDb } from "../harness.ts";
 
 const ownerId = UserId.parse(randomUUID());
@@ -123,138 +122,6 @@ test("authority to act is read fresh: fence, assignee, grant and unknown tools",
     await db.store.tx((tx) => tx.query("update core.tasks set assignee_agent_id = $2 where workspace_id = $1", [f.ws, f.other]));
     expect(await authorized(f.ref)).toMatchObject({ code: "stale_authority" });
   } finally {
-    await db.drop();
-  }
-});
-
-// A journal like the engine's: a completed step returns its stored result, a thrown one is retried.
-function journal() {
-  const done = new Map<string, unknown>();
-  const step = async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
-    if (done.has(name)) return z.custom<T>().parse(done.get(name));
-    const v = await fn();
-    done.set(name, v);
-    return v;
-  };
-  return step;
-}
-const attemptOf = (f: Awaited<ReturnType<typeof fixture>>, step: ModelAttempt["step"]): ModelAttempt => ({
-  ref: f.ref,
-  item: f.item,
-  step,
-  effectKey: (name) => `${f.item}:${name}`,
-});
-const Out = z.object({ say: z.string() });
-const ledger = async (store: Store, ws: WorkspaceId) => {
-  const { rows } = await store.tx((tx) => tx.query("select status, usd::float8 as usd from core.ledger where workspace_id = $1 order by try", [ws]));
-  return rows;
-};
-
-test("interrupted model call never leaves phantom spend", async () => {
-  const db = await withDb();
-  try {
-    const f = await fixture(db.store);
-    const step = journal();
-    let calls = 0;
-    const model = modelStep(db.store, attemptOf(f, step), { limits: () => limits });
-    const call = async () => {
-      calls += 1;
-      if (calls === 1) throw new Error("connection reset");
-      return { value: { say: "hi" }, receipt: { model: "m", costUsd: 0.05, tokens: {} } };
-    };
-    await expect(model("model#1", { schema: Out, estimateUsd: 0.1, call })).rejects.toThrow("connection reset");
-    expect(await model("model#1", { schema: Out, estimateUsd: 0.1, call })).toEqual({ say: "hi" });
-    expect(await ledger(db.store, f.ws)).toEqual([{ status: "estimated", usd: 0 }, { status: "settled", usd: 0.05 }]);
-    expect(await model("model#1", { schema: Out, estimateUsd: 0.1, call })).toEqual({ say: "hi" });
-    // A fresh journal (a retry of the same work item) replays the stored output: no call, no reservation.
-    expect(await modelStep(db.store, attemptOf(f, journal()), { limits: () => limits })("model#1", { schema: Out, estimateUsd: 0.1, call })).toEqual({ say: "hi" });
-    expect(calls).toBe(2);
-    expect(await ledger(db.store, f.ws)).toHaveLength(2);
-  } finally {
-    await db.drop();
-  }
-});
-
-test("only an attempt that holds its task may spend", async () => {
-  const db = await withDb();
-  try {
-    const f = await fixture(db.store);
-    let calls = 0;
-    const call = async () => (calls++, { value: { say: "hi" }, receipt: { model: "m", tokens: {} } });
-    const stale = modelStep(db.store, { ...attemptOf(f, journal()), ref: { ...f.ref, fence: 0 } }, { limits: () => limits });
-    await expect(stale("model#1", { schema: Out, estimateUsd: 0.1, call })).rejects.toMatchObject({ code: "stale_authority" });
-    const fresh = modelStep(db.store, attemptOf(f, journal()), { limits: () => limits });
-    await expect(fresh("model#1", { schema: Out, estimateUsd: -5, call })).rejects.toThrow("estimate");
-    expect(calls).toBe(0);
-  } finally {
-    await db.drop();
-  }
-});
-
-test("the limit is exact to the cent, and an invalid output still pays", async () => {
-  const db = await withDb();
-  try {
-    const f = await fixture(db.store);
-    await db.store.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 0.1)", [f.ws]));
-    const model = modelStep(db.store, attemptOf(f, journal()), { limits: () => ({ dayUsd: 0.3, monthUsd: 100 }) });
-    const call = async () => ({ value: { say: "" }, receipt: { model: "m", costUsd: 0.2, tokens: {} } });
-    await expect(model("model#1", { schema: z.object({ say: z.string().min(1) }), estimateUsd: 0.2, call })).rejects.toThrow();
-    expect((await ledger(db.store, f.ws)).filter((r) => r.status === "settled").map((r) => r.usd)).toEqual([0.1, 0.2]);
-  } finally {
-    await db.drop();
-  }
-});
-
-test("spend limit refuses before the call", async () => {
-  const db = await withDb();
-  try {
-    const f = await fixture(db.store);
-    await db.store.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 0.95)", [f.ws]));
-    let calls = 0;
-    const model = modelStep(db.store, attemptOf(f, journal()), { limits: () => limits });
-    const call = async () => {
-      calls += 1;
-      return { value: { say: "hi" }, receipt: { model: "m", tokens: {} } };
-    };
-    await expect(model("model#1", { schema: Out, estimateUsd: 0.1, call })).rejects.toBeInstanceOf(PolicyRefused);
-    expect(calls).toBe(0);
-    expect(await db.store.tx((tx) => authorize(tx, f.ref, send, { dayUsd: 0.95, monthUsd: 100 }))).toMatchObject({ code: "spend_limit" });
-  } finally {
-    await db.drop();
-  }
-});
-
-test("two reservations racing for the last spend overshoot by at most one call (ADR 0032)", async () => {
-  const db = await withDb();
-  const a = openStore(db.url);
-  const b = openStore(db.url);
-  try {
-    const f = await fixture(db.store);
-    await db.store.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 0.7)", [f.ws]));
-    let calls = 0;
-    let open = () => {};
-    const barrier = new Promise<void>((r) => (open = r));
-    const race = (store: Store, name: string) =>
-      barrier.then(() =>
-        modelStep(store, attemptOf(f, journal()), { limits: () => limits })(name, {
-          schema: Out,
-          estimateUsd: 0.2,
-          call: async () => {
-            calls += 1;
-            return { value: { say: name }, receipt: { model: "m", costUsd: 0.2, tokens: {} } };
-          },
-        }),
-      );
-    const both = Promise.allSettled([race(a, "model#a"), race(b, "model#b")]);
-    open();
-    const out = await both;
-    // No lock orders them: one or both pass, and a refused one is refused by the limit.
-    expect(calls).toBeGreaterThanOrEqual(1);
-    for (const o of out) if (o.status === "rejected") expect(o.reason).toBeInstanceOf(PolicyRefused);
-    const total = (await ledger(db.store, f.ws)).reduce((s, r) => s + z.number().parse(r.usd), 0);
-    expect(total).toBeLessThanOrEqual(1 + 0.2 + 1e-9);
-  } finally {
-    await Promise.all([a.close(), b.close()]);
     await db.drop();
   }
 });

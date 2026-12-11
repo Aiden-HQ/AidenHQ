@@ -1,32 +1,12 @@
 // The Connections door (web/src/Connections.tsx) and the setup flow (web/src/SetupFlow.tsx), against the kernel's shapes.
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { StrictMode, act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { ConnectButton } from "../src/Connect";
 import { ConnectionsView } from "../src/Connections";
 import { SetupFlow } from "../src/SetupFlow";
 import { resetEventsForTest } from "../src/events";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-class FakeEventSource {
-  static readonly CLOSED = 2;
-  static last: FakeEventSource | undefined;
-  readyState = 0;
-  onerror: (() => void) | null = null;
-  private on = new Map<string, ((e: { data: string }) => void)[]>();
-  constructor(readonly url: string) {
-    FakeEventSource.last = this;
-  }
-  addEventListener(name: string, h: (e: { data: string }) => void) {
-    this.on.set(name, [...(this.on.get(name) ?? []), h]);
-  }
-  emit(name: string, data = "{}") {
-    for (const h of this.on.get(name) ?? []) h({ data });
-  }
-  close() {}
-}
+import { stubGlobal } from "./stubs";
+import { fakeEvents, mountNode, settle, typeInto, unmount } from "./render";
 
 const tile = (name: string, view: object, more: object = {}) => ({
   name, module: name, title: name[0]!.toUpperCase() + name.slice(1), kind: "connection", view, account: null, lines: null, accounts: null,
@@ -38,21 +18,10 @@ const linear = tile("linear", { state: "not_connected", label: "Not connected", 
 const list = { tiles: [github, notion, linear], added: [], organisations: [], organisation: { chosen: null, suggested: null }, model: { active: "openrouter", providers: [] } };
 const reply = (status: number, body: unknown) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
 
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-  resetEventsForTest();
-});
-
-const settle = async () => {
-  for (let i = 0; i < 4; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
-};
+let events: ReturnType<typeof fakeEvents>;
 async function mount(node: React.ReactElement, routes: Record<string, (body: unknown) => unknown>) {
   const calls: { path: string; method: string; body: unknown }[] = [];
-  stubGlobal("EventSource", FakeEventSource);
+  events = fakeEvents();
   stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     const body: unknown = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -63,10 +32,7 @@ async function mount(node: React.ReactElement, routes: Record<string, (body: unk
     if (out && typeof out === "object" && "refuse" in out) return reply(...(out.refuse as [number, unknown]));
     return r ? reply(200, out) : reply(404, { code: "not_found", why: path });
   }));
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(node));
+  const el = await mountNode(node);
   await settle();
   return { el, calls };
 }
@@ -252,20 +218,15 @@ describe("Setup flow", () => {
       },
     });
     const input = el.querySelector<HTMLInputElement>('input[type="password"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "xoxb-1");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(input, "xoxb-1");
     await act(async () => button(el, "Save").click());
     await settle();
     expect(calls.some((c) => c.path === "/api/secrets")).toBe(false);
     expect(calls.find((c) => c.path === "/api/connections/setup/slack" && c.method === "POST")?.body).toEqual({ flow: "bot", step: "token", input: { value: "xoxb-1" } });
     expect(el.textContent).toContain("Waiting for the sign-in");
     const event = async () => {
-      await act(async () => {
-        FakeEventSource.last!.emit("connections", JSON.stringify({ connection: "slack", module: "slack" }));
-        await new Promise((r) => setTimeout(r, 300));
-      });
+      await events.emit("connections", { connection: "slack", module: "slack" });
+      await act(async () => void (await new Promise((r) => setTimeout(r, 300))));
       await settle();
     };
     // An event for this module while its connection has a problem is not a sign-in.
@@ -384,10 +345,7 @@ describe("Connect dialog", () => {
     await settle();
     const input = document.querySelector<HTMLInputElement>("details input")!;
     expect(input).not.toBeNull();
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "http://localhost:8123/c/linear/auth/callback?code=x&state=y");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(input, "http://localhost:8123/c/linear/auth/callback?code=x&state=y");
     await act(async () => button(document.body, "Finish connecting").click());
     await settle();
     expect(calls.find((c) => c.path === "/c/linear/auth/finish")?.body).toEqual({ url: "http://localhost:8123/c/linear/auth/callback?code=x&state=y" });
@@ -635,8 +593,7 @@ describe("Connect before the sign-in has an app of its own", () => {
     await settle();
     expect(document.body.textContent).toContain("client isn't set up");
     expect(location.hash).toBe("#/connections");
-    act(() => root?.unmount());
-    document.body.innerHTML = "";
+    unmount();
     location.hash = "#/connections/setup/slack";
     const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
       ...routes(),
@@ -665,7 +622,6 @@ describe("reopening a setup with an unconfirmed step", () => {
     });
     expect(el.querySelector(".setup-step.open h2")?.textContent).toContain("Point Slack at this instance");
   });
-
 
   // An HTTP setup's Events API step has no saved value to prove it ran: a reload before its confirm keeps it open, not the pairing.
   it("opens at the confirmation, not the pairing", async () => {
@@ -704,7 +660,7 @@ describe("a step that waits for the sign-in", () => {
       "GET /api/connections/setup/slack": () => flows,
     });
     const emit = async (info: object) => {
-      await act(async () => FakeEventSource.last!.emit("connections", JSON.stringify(info)));
+      await events.emit("connections", info);
       await act(async () => void (await new Promise((r) => setTimeout(r, 300))));
     };
     await emit({ connection: "slack_bot", module: "slack" });

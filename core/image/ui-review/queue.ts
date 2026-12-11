@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } f
 import { dirname, join } from "node:path";
 import type { Capture, Page, QueueItem, State, Theme } from "./types.ts";
 
-export type Queue = {
+type Queue = {
   items: QueueItem[];
   next(): QueueItem | undefined;
   done(i: QueueItem, c: Capture): void;

@@ -5,10 +5,9 @@ import { appendFileSync } from "node:fs";
 import { hiddenMatcher } from "./hidden.ts";
 import type { Blocked } from "./types.ts";
 
-export type { Blocked };
 
 export type Mode = "read" | "test-write" | "any";
-export const MODES: Mode[] = ["read", "test-write", "any"];
+const MODES: Mode[] = ["read", "test-write", "any"];
 export type StorageState = {
   cookies: { name: string; value: string; domain: string; path: string; expires: number; httpOnly: boolean; secure: boolean; sameSite: "Strict" | "Lax" | "None" }[];
   origins: { origin: string; localStorage: { name: string; value: string }[] }[];
@@ -50,7 +49,7 @@ const NO_CHANNELS = `(() => {
 
 type Msg = { id?: number; method?: string; params?: Record<string, unknown>; sessionId?: string; result?: unknown; error?: { message: string } };
 export type Guard = { mode: Mode; blocked(): Blocked[]; seed(state: StorageState | null): void; close(): void; leaked(): string };
-export type Paused = { url: string; method: string; headers?: Record<string, string>; postData?: string; hasPostData?: boolean };
+type Paused = { url: string; method: string; headers?: Record<string, string>; postData?: string; hasPostData?: boolean };
 
 /**
  * While a stored login is typed and sent (the kernel's sign-in job): a request is stopped before it leaves when it would carry

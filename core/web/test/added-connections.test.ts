@@ -1,38 +1,20 @@
 // Add connection and an added connection's detail (web/src/AddConnection.tsx, ListedConnections.tsx) against the kernel's
 // `/api/connections/added*` shapes: a key goes in a request body once, and who uses it saves as grants on each agent's revision.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { AddConnection } from "../src/AddConnection";
 import { ConnectionsView } from "../src/Connections";
 import { resetEventsForTest } from "../src/events";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
+import { stubGlobal } from "./stubs";
+import { fakeEvents, mountNode, settle, typeInto, unmount } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-class FakeEventSource {
-  addEventListener() {}
-  close() {}
-}
 const reply = (status: number, body: unknown) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
 const KEY = "sk-live-NEVER-IN-A-URL";
 
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-  resetEventsForTest();
-});
-
-const settle = async () => {
-  for (let i = 0; i < 5; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
-};
 type Sent = { path: string; method: string; body: unknown };
 async function mount(node: React.ReactElement, routes: Record<string, (body: unknown) => unknown>) {
   const sent: Sent[] = [];
-  stubGlobal("EventSource", FakeEventSource);
+  fakeEvents();
   stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     const body: unknown = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -47,19 +29,11 @@ async function mount(node: React.ReactElement, routes: Record<string, (body: unk
       return reply(409, { code: "changed_since", why: (e as Error).message });
     }
   }));
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(node));
+  const el = await mountNode(node);
   await settle();
   return { el, sent };
 }
 const button = (el: ParentNode, word: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === word) as HTMLButtonElement;
-const typeInto = async (i: HTMLInputElement | HTMLTextAreaElement, v: string) =>
-  act(async () => {
-    Object.getOwnPropertyDescriptor(i instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, "value")!.set!.call(i, v);
-    i.dispatchEvent(new Event("input", { bubbles: true }));
-  });
 const input = (el: ParentNode, label: string) => {
   const l = [...el.querySelectorAll("label")].find((x) => x.textContent?.startsWith(label));
   return (l?.querySelector("input,textarea") ?? el.querySelector(`#${l?.getAttribute("for")}`)) as HTMLInputElement;
@@ -187,8 +161,7 @@ describe("An added connection's detail", () => {
     expect(state.held.a1).toEqual(["search"]);
     // Another tab changes Iris's grants while this dialog is open; saving an edit of hers is refused, not applied over it.
     const stale = { held: { a1: ["search"] } as Record<string, string[]>, revs: { a1: 2 } as Record<string, number> };
-    act(() => root?.unmount());
-    document.body.innerHTML = "";
+    unmount();
     const again = await open(stale);
     stale.held.a1 = [];
     stale.revs.a1 = 3;

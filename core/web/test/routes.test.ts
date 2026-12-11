@@ -1,12 +1,11 @@
 // Every address this port moved lands on its new door once (App.tsx MOVED), the addresses agents link never move, closing
 // an overlay goes back to the page under it, and the Agents door's sidebar lists the module pages after its own.
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
+import { act } from "react";
 import { MOVED, movedTo, openPendingAsk, parseRoute, type Route } from "../src/App";
 import { resetAskForTest } from "../src/AskAiden";
 import { sidebarOf } from "../src/Shell";
-import { unmountApp } from "./app-fixture";
-
-afterEach(unmountApp);
+import { answer, home, key, mountApp, settle } from "./app-fixture";
 
 // [old address, where it lands, the page it opens]
 const CASES: [string, string, Route["kind"]][] = [
@@ -105,5 +104,30 @@ describe("sidebar", () => {
     expect(groups.flatMap((g) => g.links.map((l) => l.name))).toEqual(["Teammates", "All agents", "Hire", "Modules", "Library", "Costs", "Flow", "Decisions", "Code review", "Ship"]);
     // An icon the kit doesn't draw falls back; the open module page is marked.
     expect(sidebarOf("page", [page("ship", "Ship", 20)], "ship")!.at(-1)!.links[0]).toMatchObject({ href: "#/agents/m/ship", icon: "modules", on: true });
+  });
+});
+
+describe("today's brief", () => {
+  const brief = { task: "b1", identifier: "WOR-77" };
+  const task = { id: "b1", identifier: "WOR-77", title: "Daily brief", description: "# Your brief\n\nThree things need you.", status: "open", priority: "none", labels: [], comments: [], files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null };
+  const withBrief = (path: string, method: string) => {
+    if (path === "/api/home" && method === "GET") return answer({ ...home, brief });
+    if (path === "/api/tasks/b1" && method === "GET") return answer(task);
+    if (path === "/api/tasks/b1/close" && method === "POST") return answer({ ok: true });
+    return undefined;
+  };
+
+  it("opens on b, shows the brief task's words, and Mark read closes the task as done", async () => {
+    const { el, sent } = await mountApp("#/", withBrief);
+    await key("b");
+    expect(location.hash).toBe("#/brief");
+    const drawer = el.querySelector(".drawer.brief")!;
+    expect(drawer.textContent).toContain("WOR-77");
+    expect(drawer.querySelector(".brief-md")?.textContent).toContain("Your brief");
+    await act(async () => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark read")!.click());
+    await settle();
+    expect(sent.filter((s) => s.path === "/api/tasks/b1/close" && s.method === "POST").map((s) => s.body)).toEqual([{ as: "done" }]);
+    expect(el.querySelector(".drawer.brief")).toBeNull();
+    expect(sent.some((s) => s.path.startsWith("/api/issues/"))).toBe(false);
   });
 });

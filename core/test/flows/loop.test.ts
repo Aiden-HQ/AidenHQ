@@ -108,19 +108,23 @@ test("a call missing an argument its tool needs is refused by the tool's schema,
   expect((await w.comments(task)).map((c) => c.body)).toEqual(["now with words", "done"]);
 });
 
-test("a run that closes its task with a note and ends with a reply posts the reply once", async () => {
+// What a run's last words post, with or without a close note: a reply posts once, NO_REPLY posts nothing, and words ending in a
+// NO_REPLY line are the run's note (posted on the task in place of the close note, relayed to no one).
+test.each<[string, boolean, string | undefined, string, string[][]]>([
+  ["a close note and a reply: the reply posts once", true, '{"status":"done","note":"Check-in: nothing to catch up."}', "Check-in done: nothing to catch up.", [["comment", "Check-in done: nothing to catch up."]]],
+  ["a close note and NO_REPLY: the note is the record", true, '{"status":"done","note":"Nothing to catch up."}', "NO_REPLY", [["comment", "Nothing to catch up."]]],
+  ["words ending in a NO_REPLY line", true, '{"status":"done","note":"Closed."}', "Checked the PR: merged.\nNO_REPLY", [["notice", "Checked the PR: merged."]]],
+  ["NO_REPLY alone posts nothing", false, undefined, "NO_REPLY", []],
+])("a run's last words: %s", async (_name, closes, closeArgs, words, posted) => {
   const w = await shared();
   const agent = await w.agent("a");
-  await grant(w, agent, "task_close");
-  w.replyAs(agent, { events: calls(fnCall("x1", "core__task_close", '{"status":"done","note":"Check-in: nothing to catch up."}')) }, { events: answer("Check-in done: nothing to catch up.") });
+  if (closes) await grant(w, agent, "task_close");
+  w.replyAs(agent, ...(closeArgs ? [{ events: calls(fnCall("x1", "core__task_close", closeArgs)) }] : []), { events: answer(words) });
   const t = await w.task(agent, { title: "check in" });
   await w.settled(t);
-  expect((await w.comments(t)).filter((c) => c.author.kind === "agent").map((c) => c.body)).toEqual(["Check-in done: nothing to catch up."]);
-  // With no reply, the note is the record.
-  w.replyAs(agent, { events: calls(fnCall("x2", "core__task_close", '{"status":"done","note":"Nothing to catch up."}')) }, { events: answer("NO_REPLY") });
-  const quiet = await w.task(agent, { title: "check in again" });
-  await w.settled(quiet);
-  expect((await w.comments(quiet)).filter((c) => c.author.kind === "agent").map((c) => c.body)).toEqual(["Nothing to catch up."]);
+  expect((await w.comments(t)).filter((c) => c.author.kind === "agent").map((c) => [c.kind, c.body])).toEqual(posted);
+  if (!posted.length) expect(await w.comments(t)).toEqual([]);
+  expect((await w.attempts(t))[0]?.state).toBe("done");
 });
 
 test("a scheduled run that changed nothing closes on a note that lists what it read; one that changed something keeps its note", async () => {
@@ -164,26 +168,6 @@ test("a scheduled run that changed nothing closes on a note that lists what it r
   const plain = await w.task(agent, { title: "plain" });
   await w.settled(plain);
   expect(await said(plain)).toEqual(["Nothing to catch up."]);
-});
-
-test("NO_REPLY posts nothing", async () => {
-  const w = await shared();
-  const agent = await w.agent("a");
-  w.replyAs(agent, { events: answer("NO_REPLY") });
-  const task = await w.task(agent);
-  await w.settled(task);
-  expect(await w.comments(task)).toEqual([]);
-  expect((await w.attempts(task))[0]?.state).toBe("done");
-});
-
-test("words ending in a NO_REPLY line are the run's note: posted on the task in place of the close note, relayed to no one", async () => {
-  const w = await shared();
-  const agent = await w.agent("a");
-  await grant(w, agent, "task_close");
-  w.replyAs(agent, { events: calls(fnCall("x1", "core__task_close", '{"status":"done","note":"Closed."}')) }, { events: answer("Checked the PR: merged.\nNO_REPLY") });
-  const t = await w.task(agent, { title: "check" });
-  await w.settled(t);
-  expect((await w.comments(t)).filter((c) => c.author.kind === "agent").map((c) => [c.kind, c.body])).toEqual([["notice", "Checked the PR: merged."]]);
 });
 
 test("refused calls are answered and never fail the run", async () => {

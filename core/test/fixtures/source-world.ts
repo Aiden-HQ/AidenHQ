@@ -4,6 +4,7 @@ import { z } from "zod";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { randomUUID } from "node:crypto";
+import { append } from "../../src/events/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { applySchema, openTape, sourceReader, validateDecl, withTape, type SchemaDeps, type SourceCalls, type ToolRead, type Vault } from "../../src/sources/index.ts";
 import { openStore } from "../../src/store/index.ts";
@@ -288,6 +289,22 @@ export async function sourcesDb() {
     },
   };
 }
+
+// One chat message as a source's page transaction appends it: the connection is its source and actor, and only the
+// connection that attests (`attests`) carries the owner's attestation.
+export type Message = { id: string; text?: string; kind?: string; owner?: boolean; author?: string; connection?: string; resource?: string; thread?: string; url?: string; account?: string; day0?: boolean };
+export const message = (m: Message, attests = "attesting") => {
+  const connection = m.connection ?? attests;
+  const kind = m.kind ?? "message";
+  const author = m.author ?? (m.owner ? "UOWNER" : "U9");
+  const body = { id: m.id, kind, resource: m.resource ?? "C1", text: m.text ?? m.id, author, connection, ...(m.account ? { account: m.account } : {}), ...(m.owner === undefined ? {} : { from_owner: m.owner }), ...(m.thread ? { thread: m.thread } : {}), ...(m.url ? { url: m.url } : {}), ...(m.day0 ? { recovered: true, day0: true } : {}) };
+  return { source: connection, sourceId: m.id, kind, actor: { kind: "connector" as const, connection, externalId: author, attestedOwner: m.owner === true && connection === attests }, body };
+};
+// Messages appended in one commit, so one consumer pass reads them as one batch.
+export const post = (w: World, ...ms: Message[]) =>
+  w.tx(async (x) => {
+    for (const m of ms) await append(x.tx, x.ws, message(m));
+  });
 
 /** An event key's namespace and object, `ns/id`, without its revision: what a test names an announcement by. */
 export const objectOf = (key: string) => {

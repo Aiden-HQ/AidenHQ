@@ -1,22 +1,12 @@
 // The kernel client's error path: a proxy's HTML error page is not the kernel's JSON, so the HTTP status decides instead of a
-// parse throw. And a dialog closes only for its own close event, never for one a nested element raised.
+// parse throw.
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { act } from "react";
-import { type Root } from "react-dom/client";
 import { HttpStatusError, kernel } from "../src/kernel";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+afterEach(unstubAllGlobals);
 
 const answer = (status: number, body: string) => stubGlobal("fetch", vi.fn(async () => ({ ok: status >= 200 && status < 300, status, text: async () => body })));
-
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-});
 
 describe("kernel on a non-JSON answer", () => {
   it("reads an HTML error page as the status, not a JSON parse error", async () => {

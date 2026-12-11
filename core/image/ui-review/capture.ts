@@ -1,10 +1,8 @@
-// One capture: a page at one width, theme and state, opened afresh (from about:blank so a hash route loads anew), readiness-waited (capped), measured, then shot in viewport steps (main scroller if it scrolls in a container, else the page; at most 6 viewport heights). Each PNG is stamped (`aidenhq` text chunk: commit, url, width, mode, takenAt) for the grader. Rule checks and the motion pass run after the shots so their hovers never show.
+// One capture: a page at one width, theme and state, opened afresh (from about:blank so a hash route loads anew), readiness-waited (capped), measured, then shot in viewport steps (main scroller if it scrolls in a container, else the page; at most 6 viewport heights). Rule checks and the motion pass run after the shots so their hovers never show.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { isAbsolute, join, relative } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { crc32 } from "node:zlib";
 import type { BrowserContext, Page as PwPage, Route } from "playwright-core";
 import { heightOf, launch, ready, workerContext } from "./browser.ts";
 import { modeOf, pageOf as pageLabel } from "./guard.ts";
@@ -13,7 +11,7 @@ import { measurePage } from "./measure.ts";
 import { measureMotion } from "./motion.ts";
 import { pageList } from "./pages.ts";
 import { keyOf, openQueue } from "./queue.ts";
-import { CHANGED_PCT, CHANGED_PX, readReport, writeReport } from "./report.ts";
+import { CHANGED_PCT, CHANGED_PX, readReport, readRun, writeReport } from "./report.ts";
 import { rules } from "./rules.ts";
 import type { Blocked, Capture, Measures, Page, QueueItem, RuleHit, ShotDiff, State, Theme } from "./types.ts";
 
@@ -21,9 +19,8 @@ const MAX_STEPS = 6;
 const NOT_MEASURED: Measures = { fonts: [], colours: [], radii: [], shadows: [], spacing: { values: [], offScale: [] }, nearMisses: [], content: { width: 0, viewport: 0 }, ctas: [], contrastFails: 0, signatures: { button: [], card: [], heading: [], input: [] } };
 
 type CaptureOptions = {
-  out: string; frozenAt: string; commit?: string; tree?: string;
+  out: string; frozenAt: string;
   slug: string;             
-  waitText?: string;        
   widest?: boolean;          // the run's widest width: axe, page errors, failed loads
   first?: boolean;           // with widest, the first theme: "One system", "Copy", vitals
   phone?: boolean;           // narrowest width under 600px: the 44px count
@@ -37,7 +34,7 @@ type CaptureOptions = {
 
 const shotName = (slug: string, item: QueueItem, step: number) => `${slug}-${item.width}-${item.theme}${item.state === "default" ? "" : `-${item.state}`}${step ? `-s${step + 1}` : ""}.png`;
 
-export function urlOf(base: string, path: string, theme: string): string {
+function urlOf(base: string, path: string, theme: string): string {
   const u = new URL(path === "/" ? base : new URL(path, base).href);
   if (u.searchParams.has("palette")) u.searchParams.set("mode", theme);
   return u.href;
@@ -105,19 +102,17 @@ export async function capture(ctx: BrowserContext, base: string, item: QueueItem
   if (item.state === "loading") { await page.waitForTimeout(400); settled = false; loading = 0; }
   else {
     ({ settled, loading } = await ready(page));
-    if (o.waitText) await page.getByText(o.waitText).first().waitFor({ timeout: 4000 }).catch(() => notes.push({ rule: "wait-text", blocking: false, text: `${where} ${width}px ${item.theme}: "${o.waitText}" never showed` }));
     if (!settled) notes.push({ rule: "not-settled", blocking: false, text: `${where} ${width}px ${item.theme}: not settled within 4 s${loading ? ` (${loading} loading indicators still showing)` : ""}; captured as it was` });
   }
   let measures: Measures;
   try { measures = await measurePage(page); } catch (e) { measures = NOT_MEASURED; notes.push({ rule: "measures", blocking: false, text: `${where} ${width}px ${item.theme}: not measured: ${String((e as Error).message).split("\n")[0]}` }); }
 
-  const stamp = { commit: o.commit, tree: o.tree, url, width, mode: item.theme };
   const shots: string[] = [];
   const sc = await page.evaluate(SCROLLER);
   const shoot = async (step: number, clip?: { x: number; y: number; width: number; height: number }) => {
     const name = shotName(o.slug, item, step), file = join(o.out, name);
     const buf = await page.screenshot({ animations: "disabled", caret: "hide", timeout: 20_000, ...(clip ? { fullPage: true, clip } : {}) });
-    writeFileSync(file, stampPng(buf, { ...stamp, takenAt: new Date().toISOString() }));
+    writeFileSync(file, buf);
     shots.push(name);
   };
   if (sc.inner) {
@@ -147,18 +142,6 @@ export async function capture(ctx: BrowserContext, base: string, item: QueueItem
   return c;
 }
 
-export function stampPng(buf: Buffer, stamp: object): Buffer {
-  if (buf.length < 33 || buf.readUInt32BE(0) !== 0x89504e47) return buf;
-  const json = JSON.stringify(stamp).replace(/[\u007f-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
-  const body = Buffer.concat([Buffer.from("tEXtaidenhq\0", "latin1"), Buffer.from(json, "latin1")]);
-  const len = Buffer.alloc(4), crc = Buffer.alloc(4);
-  len.writeUInt32BE(body.length - 4);
-  crc.writeUInt32BE(crc32(body));
-  return Buffer.concat([buf.subarray(0, 33), len, body, crc, buf.subarray(33)]);
-}
-
-const unstamped = (buf: Buffer) => buf.length > 48 && buf.toString("latin1", 37, 48) === "tEXtaidenhq" ? Buffer.concat([buf.subarray(0, 33), buf.subarray(33 + 12 + buf.readUInt32BE(33))]) : buf;
-
 /** Each shot against the baseline's same-named shot, in Chrome (a canvas, no image library): share of pixels differing (a channel off by >24/255); for a changed shot (CHANGED_PCT, CHANGED_PX) a red diff picture and a side-by-side before|after (JPEG: a 2560px pair encodes several times faster than PNG). */
 async function diffShots(dp: PwPage, baseline: string, out: string, shots: string[]): Promise<ShotDiff[]> {
   const diffs: ShotDiff[] = [];
@@ -166,7 +149,7 @@ async function diffShots(dp: PwPage, baseline: string, out: string, shots: strin
     const before = join(baseline, shot);
     if (!existsSync(before)) continue;
     const a = readFileSync(before), b = readFileSync(join(out, shot));
-    if (unstamped(a).equals(unstamped(b))) { diffs.push({ shot, pct: 0 }); continue; }
+    if (a.equals(b)) { diffs.push({ shot, pct: 0 }); continue; }
     const r = await dp.evaluate(async ([a, b, min, minPx]) => {
       const load = async (s: string) => createImageBitmap(await (await fetch(`data:image/png;base64,${s}`)).blob());
       const [A, B] = await Promise.all([load(a), load(b)]);
@@ -206,19 +189,10 @@ async function diffShots(dp: PwPage, baseline: string, out: string, shots: strin
 }
 
 
-export function source(commit: string | undefined, out: string): { commit?: string; tree?: string } {
-  if (commit) return { commit };
-  let dir: string | undefined;
-  try {
-    const git = (a: string[], env?: Record<string, string>) => execFileSync("git", a, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...env } }).trim();
-    const head = git(["rev-parse", "HEAD"]);
-    dir = mkdtempSync(join(tmpdir(), "ui-review-tree-"));
-    const index = join(dir, "index");
-    git(["read-tree", "HEAD"], { GIT_INDEX_FILE: index });
-    const top = git(["rev-parse", "--show-toplevel"]), rel = relative(realpathSync(top), realpathSync(out));
-    git(["add", "-A", "--", top, ...(rel && !rel.startsWith("..") && !isAbsolute(rel) ? [`:(top,exclude,literal)${rel}`] : [])], { GIT_INDEX_FILE: index });
-    return { commit: head, tree: git(["write-tree"], { GIT_INDEX_FILE: index }) };
-  } catch { return {}; } finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
+/** The commit the screenshots show: `--commit`, else HEAD of the checkout the run is started in (none outside one). */
+function commitOf(commit: string | undefined): string | undefined {
+  if (commit) return commit;
+  try { return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return undefined; }
 }
 
 function slugs(pages: Page[]): Map<string, string> {
@@ -240,11 +214,11 @@ export async function captureCommand(argv: string[]): Promise<number> {
   const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     out: { type: "string", default: "ui-review" }, "pages-file": { type: "string" }, map: { type: "string" }, paths: { type: "string" },
     widths: { type: "string" }, themes: { type: "string" }, states: { type: "string" }, resume: { type: "boolean" }, baseline: { type: "string" },
-    commit: { type: "string" }, workers: { type: "string" }, palettes: { type: "string" }, "wait-text": { type: "string" },
+    commit: { type: "string" }, workers: { type: "string" }, palettes: { type: "string" },
     mode: { type: "string" }, session: { type: "string" },
   } });
   const base = positionals.find((a) => /^https?:\/\//.test(a));
-  if (!base) { console.error("usage: ui-review capture <url> --out <dir> [--map f | --pages-file f | --paths /,/x] [--widths ..] [--themes ..] [--states ..] [--resume] [--baseline <dir>] [--commit sha] [--workers 4] [--palettes a,b] [--wait-text t] [--mode read|test-write|any] [--session state.json]"); return 2; }
+  if (!base) { console.error("usage: ui-review capture <url> --out <dir> [--map f | --pages-file f | --paths /,/x] [--widths ..] [--themes ..] [--states ..] [--resume] [--baseline <dir>] [--commit sha] [--workers 4] [--palettes a,b] [--mode read|test-write|any] [--session state.json]"); return 2; }
   const mode = modeOf(v.mode, base);
   if (!mode) { console.error("ui-review capture: --mode is read, test-write or any"); return 2; }
   let session: ReturnType<typeof readSession> | null = null;
@@ -252,9 +226,9 @@ export async function captureCommand(argv: string[]): Promise<number> {
   const out = v.out!;
   mkdirSync(out, { recursive: true });
   const runFile = join(out, "run.json");
-  const prior = v.resume && existsSync(runFile) ? JSON.parse(readFileSync(runFile, "utf8")) as { base: string; commit?: string; tree?: string; frozenAt: string; pages: Page[]; widths: number[]; themes: Theme[]; states: State[]; baseline?: string } : null;
-  const at = source(v.commit, out);
-  if (prior && (prior.base !== base || prior.commit !== at.commit || prior.tree !== at.tree)) { console.error(`ui-review: --resume of a run of ${prior.base} at ${prior.commit ?? "an unknown commit"}, not ${base} at ${at.commit ?? "an unknown commit"}: start a new --out`); return 2; }
+  const prior = v.resume && existsSync(runFile) ? readRun(out) : null;
+  const commit = commitOf(v.commit);
+  if (prior && (prior.base !== base || prior.commit !== commit)) { console.error(`ui-review: --resume of a run of ${prior.base} at ${prior.commit ?? "an unknown commit"}, not ${base} at ${commit ?? "an unknown commit"}: start a new --out`); return 2; }
   const widths = prior?.widths ?? list(v.widths, WIDTHS, Number);
   const themes = prior?.themes ?? list(v.themes, ["light", "dark"] as Theme[], (s) => s as Theme);
   const states = prior?.states ?? list(v.states, ["default"] as State[], (s) => s as State);
@@ -268,7 +242,7 @@ export async function captureCommand(argv: string[]): Promise<number> {
     if (palettes.length) pages = pages.flatMap((p) => palettes.map((pal) => { const u = new URL(p.path === "/" ? base : p.path, base); u.searchParams.set("palette", pal); return { ...p, path: u.pathname + u.search + u.hash }; }));
   }
   const frozenAt = (baseline && readReport(baseline)?.frozenAt) || prior?.frozenAt || new Date().toISOString();
-  writeFileSync(runFile, JSON.stringify({ base, commit: at.commit, tree: at.tree, frozenAt, pages, widths, themes, states, baseline }, null, 2));
+  writeFileSync(runFile, JSON.stringify({ base, commit, frozenAt, pages, widths, themes, states, baseline }, null, 2));
   const q = openQueue(join(out, "queue.json"), pages, { widths, themes, states, max: PAGE_MAX, resume: !!v.resume });
   const slug = slugs(pages);
   const widest = Math.max(...widths), narrowest = Math.min(...widths), motionWidth = widths.includes(1512) ? 1512 : widest;
@@ -296,7 +270,7 @@ export async function captureCommand(argv: string[]): Promise<number> {
         let timer: NodeJS.Timeout | undefined;
         try {
           const once = () => Promise.race([
-            capture(ctx, base, it, { out, frozenAt, ...at, slug: slug.get(it.page) ?? "page", waitText: v["wait-text"], widest: it.width === widest, first: it.theme === themes[0], phone: it.width === narrowest && it.width < 600, motion: it.width === motionWidth && it.theme === themes[0], motionClicks: mode === "any", baseline, diffPage, blocked: b.blocked }),
+            capture(ctx, base, it, { out, frozenAt, slug: slug.get(it.page) ?? "page", widest: it.width === widest, first: it.theme === themes[0], phone: it.width === narrowest && it.width < 600, motion: it.width === motionWidth && it.theme === themes[0], motionClicks: mode === "any", baseline, diffPage, blocked: b.blocked }),
             new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error(`timed out after ${CAPTURE_TIMEOUT / 1000} s`)), CAPTURE_TIMEOUT); }),
           ]);
           let c = await once();
@@ -327,7 +301,7 @@ export async function captureCommand(argv: string[]): Promise<number> {
     if (c.state === "default") return true;
     const d = shotOf.get(keyOf(c).replace(/\|[a-z]+$/, ""));
     const dropped = !!c.shots[0] && !existsSync(join(out, c.shots[0]));
-    if (!dropped && (!d || !c.shots[0] || !unstamped(readFileSync(join(out, d))).equals(unstamped(readFileSync(join(out, c.shots[0])))))) return true;
+    if (!dropped && (!d || !c.shots[0] || !readFileSync(join(out, d)).equals(readFileSync(join(out, c.shots[0]))))) return true;
     for (const s of c.shots) rmSync(join(out, s), { force: true });
     notes.push(`${c.page} ${c.width}px ${c.theme}: the ${c.state} state is not reachable (it looks just like the default)`);
     return false;
@@ -335,7 +309,7 @@ export async function captureCommand(argv: string[]): Promise<number> {
   for (const i of q.items) if (i.status === "failed") notes.push(`${i.page} ${i.width}px ${i.theme}${i.state === "default" ? "" : ` (${i.state})`}: not captured: ${i.why}`);
   const counts = q.counts();
   if (relogins) notes.push(`the session ended during the run: re-signed in ${relogins} time${relogins > 1 ? "s" : ""} (${session!.meta.rung}) and redid those pages`);
-  const r = writeReport(out, { version: 2, target: base, ...(at.commit ? { commit: at.commit } : {}), frozenAt, model: "", coverage: counts, captures: caps, improvements: [], motion: [], bugs: [], notes, cost_usd: 0, blocked: b.blocked(), ...(session ? { session: { rung: session.meta.rung, relogins } } : {}) });
+  const r = writeReport(out, { version: 2, target: base, ...(commit ? { commit } : {}), frozenAt, model: "", coverage: counts, captures: caps, improvements: [], motion: [], bugs: [], notes, cost_usd: 0, blocked: b.blocked(), ...(session ? { session: { rung: session.meta.rung, relogins } } : {}) });
   console.log(`${join(out, "report.md")}: ${counts.done}/${counts.total} captures in ${secs} s, ${r.blocking!.length} blocking, ${r.preexisting!.length} already on this base, ${caps.reduce((n, c) => n + c.shots.length, 0)} screenshots${counts.failed ? `, ${counts.failed} failed` : ""}${counts.deferred ? `, ${counts.deferred} deferred` : ""}`);
   if (!counts.done || (todo0 && !capturedNow)) { console.error("ui-review: nothing was captured (is the app up?)"); return 2; }
   return r.blocking!.length ? 1 : 0;

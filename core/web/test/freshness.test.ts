@@ -1,22 +1,14 @@
 // The shell's one strip: nothing while reads are fresh, a warning with Try again when a mounted read failed to refresh (its last good data stays),
 // and it is gone again once a read lands.
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { beforeEach, expect, it } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { clearCache, useCached } from "../src/cache";
 import { FreshnessStrip } from "../src/FreshnessStrip";
 import { useEvents } from "../src/events";
+import { mountNode } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-let root: Root | undefined;
 const tick = (ms = 30) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
 beforeEach(() => (localStorage.clear(), clearCache()));
-afterEach(async () => {
-  await act(async () => root?.unmount());
-  root = undefined;
-  clearCache();
-});
-
 it("warns when a mounted read could not refresh, keeps its data, and clears when the next read lands", async () => {
   let fail = false;
   let own = 0;
@@ -28,10 +20,7 @@ it("warns when a mounted read could not refresh, keeps its data, and clears when
     useEvents([], () => void own++);
     return createElement("p", { id: "data" }, q.data ? "has data" : "none");
   };
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement("div", null, createElement(FreshnessStrip), createElement(View))));
+  const el = await mountNode(createElement("div", null, createElement(FreshnessStrip), createElement(View)));
   await tick();
   expect(el.querySelector(".fresh")).toBeNull();
   fail = true;

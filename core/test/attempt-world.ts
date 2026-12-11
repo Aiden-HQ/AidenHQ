@@ -1,17 +1,17 @@
 import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef } from "../src/kinds/index.ts";
-import { chargeChild, reserveEnvelope, type EnvelopeOwner, type Limits, type SpendRef } from "../src/policy/index.ts";
-import type { Tx } from "../src/store/index.ts";
+import { chargeChild, reserveEnvelope, type EnvelopeOwner, type Limits, type ModelAttempt, type SpendRef } from "../src/policy/index.ts";
+import type { Store, Tx } from "../src/store/index.ts";
 import { withDb } from "./harness.ts";
 
-/** Agent `a`'s task 1 on its work item `w1`, with the live attempt `run-1` (fence 1, the owner's authority): the rows spend hangs on. */
-export async function seedAttempt(tx: Tx, ws: WorkspaceId) {
+/** Agent `a`'s task 1 on its work item `w1`, with the live attempt `run` (`run-1`) (fence 1, the owner's authority): the rows spend hangs on. */
+export async function seedAttempt(tx: Tx, ws: WorkspaceId, run = "run-1") {
   const agent = AgentId.parse((await tx.query("insert into core.agents (workspace_id, key, name, model) values ($1, 'a', 'A', 'm') returning id", [ws])).rows[0].id);
   const task = TaskId.parse(
     (await tx.query(`insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, 1, 't', $2, '{"kind":"system"}', 'owner') returning id`, [ws, agent])).rows[0].id,
   );
   await tx.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'w1', $2, $3, 0, 1, 'o')", [ws, agent, task]);
-  await tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-1', $2, $3, 's', 'w1', 'owner', 1)", [ws, agent, task]);
-  const ref: AttemptRef = { ws, agent, task, attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" };
+  await tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $4, $2, $3, 's', 'w1', 'owner', 1)", [ws, agent, task, run]);
+  const ref: AttemptRef = { ws, agent, task, attempt: AttemptId.parse(run), fence: 1, authority: "owner" };
   return { agent, task, ref };
 }
 
@@ -42,4 +42,14 @@ export async function attemptDb() {
     return { ws, id: r.id };
   };
   return { db, ws, q, held, owner, envelope, child, agent, task };
+}
+
+/** `seedAttempt`'s rows in a fresh workspace of `store`, as a model step's attempt. No journal: each call runs its step again, as the engine's retry of an unfinished step does. */
+export async function modelAttempt(store: Store): Promise<ModelAttempt> {
+  const ws = WorkspaceId.parse(crypto.randomUUID());
+  const { ref } = await store.tx(async (tx) => {
+    await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
+    return seedAttempt(tx, ws, `run-${crypto.randomUUID()}`);
+  });
+  return { ref, item: "w1", step: (_name, fn) => fn(), effectKey: (name) => `w1:${name}` };
 }

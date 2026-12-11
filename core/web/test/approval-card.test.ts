@@ -1,25 +1,15 @@
 // A chat's approval card (web/src/ApprovalCard.tsx): a pending card opens on the request it covers, read whole
 // (`?full=true`), and Approve is enabled only once that request, bound to the card's digest, is on screen.
-import { afterEach, expect, it, vi } from "bun:test";
+import { expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { ApprovalCard } from "../src/ApprovalCard";
 import type { DecisionRow } from "../src/kernel-home";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { stubGlobal } from "./stubs";
+import { mountNode } from "./render";
 
 const d: DecisionRow = { id: "w1", decision: { id: "d1", state: "pending", digest: "sha256:9f2c", expiresAt: "2026-12-09T00:00:00Z", stale: false }, task: { id: "t1", identifier: "T-1", title: "Apply a change to the fleet's configuration (commit f9b55c2b5461)" }, agent: { key: "max", name: "Max" }, connection: "gmail", tool: "delete_thread", state: "awaiting_decision", decidedBy: null, via: null, reason: null, outcome: null, createdAt: "2026-12-07T06:00:00Z" };
 const summary = { why: "You must decide this change to your mail settings.", what: "It removes one conversation from your mailbox.", needed: "The message is no longer needed." };
 const explanation = (partial: boolean) => ({ id: "w1", sentence: "Delete the thread", summary, decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "gmail", tool: "delete_thread", account: null, args: { text: '{"thread":"Weekly","path":"core/src/board/contract.ts"}', untrusted: true }, rendered: null, partial }, digest: "sha256:9f2c", outcome: null, row: d });
-
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-});
 
 async function mount(partial: boolean) {
   let release!: () => void;
@@ -30,10 +20,7 @@ async function mount(partial: boolean) {
     await gate;
     return { ok: true, status: 200, text: async () => JSON.stringify(explanation(partial)) };
   }));
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement("ul", null, createElement(ApprovalCard, { d, open: () => {}, inline: true }))));
+  const el = await mountNode(createElement("ul", null, createElement(ApprovalCard, { d, open: () => {}, inline: true })));
   const approve = () => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Approve")!;
   const openDetails = () => act(async () => el.querySelector<HTMLElement>("details.approval-more summary")!.click());
   return { el, paths, approve, openDetails, release: () => act(async () => (release(), await new Promise((r) => setTimeout(r, 20)))) };
@@ -82,10 +69,7 @@ it("opens a pending card with the machine summary first and the request under co
 
 it("renders neutral words when no summary is available", async () => {
   stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ...explanation(false), summary: null }) })));
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement("ul", null, createElement(ApprovalCard, { d, open: () => {}, inline: true }))));
+  const el = await mountNode(createElement("ul", null, createElement(ApprovalCard, { d, open: () => {}, inline: true })));
   await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
   expect(el.querySelector(".approval-summary")?.textContent).toContain("An agent asks for your approval.");
   const details = el.querySelector<HTMLDetailsElement>("details.approval-more")!;
@@ -97,10 +81,7 @@ it("renders neutral words when no summary is available", async () => {
 
 it("shows the ask the request came from, fenced as someone else's words", async () => {
   stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ...explanation(false), asked: { text: "Never spend over $50", untrusted: true } }) })));
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement("ul", null, createElement(ApprovalCard, { d, open: () => {}, inline: true }))));
+  const el = await mountNode(createElement("ul", null, createElement(ApprovalCard, { d, open: () => {}, inline: true })));
   await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
   expect(el.querySelector("blockquote.home-draft")?.textContent).toBe("Never spend over $50");
 });
@@ -108,10 +89,7 @@ it("shows the ask the request came from, fenced as someone else's words", async 
 it("folds an expired card to one muted line, a tap shows it whole, and a card links to itself alone", async () => {
   const expired: DecisionRow = { ...d, decision: { ...d.decision!, state: "expired" }, reason: "replaced by a newer request" };
   stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify(explanation(false)) })));
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement("ul", null, createElement(ApprovalCard, { d: expired, open: () => {} }))));
+  const el = await mountNode(createElement("ul", null, createElement(ApprovalCard, { d: expired, open: () => {} })));
   const line = el.querySelector<HTMLButtonElement>(".approval-folded .folded-line")!;
   expect(line.textContent).toContain("Replaced request");
   await act(async () => line.click());
