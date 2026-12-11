@@ -116,8 +116,9 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
       const pin = parts[2] === "pin";
       const [ch = "", root = ""] = pin ? [parts[3], parts[4]] : [parts[2], parts[3]];
       const l = byChannel.get(ch) ?? [];
-      // A todo or waiting-on task filed right after the owner wrote is that owner message's (their promise or ask): one origin per task.
-      const latest = pin || !(t.labels.includes("todo") || t.labels.includes("waiting-on")) ? undefined : [...l].reverse().find((m) => m.root === root && (human(m) || isOwner(m)) && m.t <= t.created);
+      // A todo is the owner's own promise: it is the owner message it was filed after (one origin per task). A waiting-on task keeps
+      // the incoming message before it, as a promise made to the owner is its usual origin and the markers name no message.
+      const latest = pin || !t.labels.includes("todo") ? undefined : [...l].reverse().find((m) => m.root === root && (human(m) || isOwner(m)) && m.t <= t.created);
       const mineOrigin = latest && isOwner(latest) ? latest : undefined;
       const last = mineOrigin ?? [...l].reverse().find((m) => m.root === root && human(m) && m.t <= t.created);
       // The message the task was filed from: its author (a DM's task is offered to that sender's later messages) and its id

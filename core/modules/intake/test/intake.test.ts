@@ -510,6 +510,9 @@ test("a malformed decision comes back refused with why and the rest stand; a mal
   // The owner writing again after their own promise leaves it a promise: only an ask of the owner is answered by their later word.
   await seedItem(h, "slack:vow", ev("1796000001.000100", { author: "U_OWNER", from_owner: true, thread: "t9" }), "slack:D4:t9");
   await seedItem(h, "slack:later", ev("1796000009.000100", { author: "U_OWNER", from_owner: true, thread: "t9" }), "slack:D4:t9");
+  const listed = (await tool(h, "intake_items", {})).ok as { items: { item: string; answered?: boolean }[] };
+  expect(listed.items.find((i) => i.item === "slack:vow")).toEqual(expect.not.objectContaining({ answered: true }));
+  expect(listed.items.some((i) => i.item === "slack:vow")).toBe(true);
   expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:vow", outcome: "owner", title: "Send Dana the deck", body: "You promised Dana the deck." }] })).ok).toMatchObject({ decided: 1 });
   expect(await ops(h, "slack:vow")).toEqual([expect.objectContaining({ labels: ["todo"] })]);
   // A call with no decisions at all is refused with why: the kernel reads a refusal, not a delivery it cannot see.

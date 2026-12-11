@@ -93,7 +93,8 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     for (const r of rows) {
       const ev = asEv(r.ev);
       if (!ev) continue;
-      const answered_at = await answeredAfter(q, String(r.conv), ev);
+      // The owner's later word answers an ask of the owner, never the owner's own promise or ask.
+      const answered_at = fromOwner(ev) ? undefined : await answeredAfter(q, String(r.conv), ev);
       // Its conversation's open task (the core's), else for a direct-message line with no thread its chat's newest open task:
       // advisory, the agent judges whether it is the same ask.
       const own = (await markers(ctx.host, [String(r.conv)])).get(String(r.conv));
