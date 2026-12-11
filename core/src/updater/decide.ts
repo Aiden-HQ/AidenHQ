@@ -5,6 +5,10 @@ import { reserveBytes } from "../kinds/index.ts";
 
 // The new-core release line's names and manifest rules, as aidenhq-distro's .github/core/names.ts and manifest.ts define them.
 export const CORE_NAME = /^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$/;
+/** A dev build: a product main commit the owner built on this host (`update --build`, dev-build.ts). Its manifest never leaves the
+ * host, so it is only ever an installed release, never a published one. */
+export const DEV_NAME = /^dev-[0-9a-f]{12}$/;
+export const isDev = (release: string): boolean => DEV_NAME.test(release);
 const SHA40 = /^[0-9a-f]{40}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const REF = /^[a-z0-9.-]+(:\d+)?(\/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$/;
@@ -33,7 +37,7 @@ export const UpdaterDigests = z.strictObject({ "linux-amd64": z.string().regex(D
 
 export const CoreManifest = z
   .object({
-    release: z.string().regex(CORE_NAME, "release is not core-<YYYY.M.D[.N]>"),
+    release: z.string().refine((r) => CORE_NAME.test(r) || isDev(r), "release is not core-<YYYY.M.D[.N]> or dev-<sha12>"),
     format: z.literal(FORMAT),
     kernel: z.string().regex(SHA40, "kernel is not a full 40-hex product sha"),
     images: z.record(z.string(), z.string().regex(REF, "an image is not a name@sha256:<digest> reference")),
@@ -48,13 +52,19 @@ export const CoreManifest = z
     notes: z.array(z.string()),
     /** The module API the release's kernel provides (its `MODULE_API`): the kernel checks the install's own modules against it before the update. */
     module_api: z.string().regex(/^\d+\.\d+\.\d+$/, "module_api is MAJOR.MINOR.PATCH").optional(),
+    /** A dev build's: the last core release the host ran before it, which stands for it in a release's `min_from`. */
+    base: z.string().regex(CORE_NAME).optional(),
   })
   .superRefine((m, ctx) => {
     const bad = (message: string) => ctx.addIssue({ code: "custom", message });
     if (!m.images.aidenhq?.startsWith(`${IMAGE_REPO}@`)) bad(`images.aidenhq must be ${IMAGE_REPO}@sha256:<digest>`);
     for (const [k, v] of Object.entries(m.images)) if (k !== "aidenhq" && v.startsWith(`${IMAGE_REPO}@`)) bad(`images.${k} reuses the aidenhq image`);
     for (const k of UPSTREAM_PINS) if (!m.images[k]) bad(`images.${k} (a pinned upstream digest) is missing`);
-    if (m.min_from !== null && compareCore(m.min_from, m.release) >= 0) bad("min_from must be a core release strictly earlier than this one");
+    if (isDev(m.release)) {
+      if (m.release !== `dev-${m.kernel.slice(0, 12)}`) bad("a dev build is named dev-<the first 12 of its kernel sha>");
+      if (!m.base || m.min_from !== null) bad("a dev build names its base release and no min_from");
+    } else if (m.base !== undefined) bad("only a dev build names a base release");
+    if (m.min_from !== null && !isDev(m.release) && compareCore(m.min_from, m.release) >= 0) bad("min_from must be a core release strictly earlier than this one");
   });
 export type CoreManifest = z.infer<typeof CoreManifest>;
 

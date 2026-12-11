@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parseManifest, z } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import { effective } from "../src/settings.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { handled, resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
@@ -1312,7 +1311,7 @@ test("the fix wake lists the repo's protected paths under cautious and none unde
 });
 
 test("ship's manifest loads and calls the code host's tools as its own, and reaches code review only for a fork's review and its runs", () => {
-  const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  const r = parseManifest(Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
   if (!r.ok) throw new Error(JSON.stringify(r));
   const m = r.manifest;
   expect(m.calls).toMatchObject({ as: "ship" });
@@ -1369,7 +1368,7 @@ test("the Ship page is a served view over tools and settings Ship declares, and 
   h = await fresh();
   // The Board registers `page` with its page routes; this world has no Board.
   h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
-  const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  const r = parseManifest(Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
   if (!r.ok) throw new Error(JSON.stringify(r));
   const page = r.manifest.pages?.ship;
   expect(page).toMatchObject({ connection: "ship", view: "ui://ship/page" });

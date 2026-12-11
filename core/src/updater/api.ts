@@ -5,7 +5,7 @@
 import { chmodSync, chownSync } from "node:fs";
 import { z } from "zod";
 import type { CoreManifest, UpdaterState } from "./decide.ts";
-import { NIGHT_RETRIES, compareCore, phaseSeconds, pullOnlyFailure, retryDue, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, compareCore, isDev, phaseSeconds, pullOnlyFailure, retryDue, runningOf, settled } from "./decide.ts";
 import { ModuleServiceSpec } from "../kinds/index.ts";
 import { RateLimited, Refused } from "./manifest.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
@@ -89,8 +89,10 @@ export function createApi(d: ApiDeps) {
   const clock = d.now ?? (() => new Date());
 
   async function retry(s: UpdaterState | null) {
+    // A dev build is not on the release line: nothing is offered or re-filed while it runs.
+    if (s && isDev(runningOf(s)?.release ?? "")) return null;
     const all = await d.store.retries();
-    const newest = Object.entries(all).sort(([a], [b]) => compareCore(b, a))[0];
+    const newest = Object.entries(all).filter(([r]) => !isDev(r)).sort(([a], [b]) => compareCore(b, a))[0];
     if (!newest) return null;
     const [release, r] = newest;
     if (s && compareCore(release, runningOf(s)?.release ?? "core-0") <= 0) return null;
@@ -111,7 +113,7 @@ export function createApi(d: ApiDeps) {
       why: s?.why ?? null,
       good: s && (s.phase === "good" || s.phase === "failed_forward") ? s.to.release : (s?.from?.release ?? null),
       previous: s?.from?.release ?? null,
-      available: d.available(),
+      available: now && isDev(now.release) ? null : d.available(),
       config: lastConfig ?? (await d.lastConfig?.read()) ?? null,
       phase: s ? (settled(s) ? s.phase : `${s.phase}`) : "none",
       settled: s ? settled(s) : false,

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { z } from "@aidenhq/core-sdk";
+import { fitPage, z } from "@aidenhq/core-sdk";
 import { GoogleApiError, type Google } from "./client.ts";
 import { GmailMessage, header, threadRow, UNTRUSTED } from "./mail.ts";
 import { account, type Ctx, type Read } from "./tool.ts";
@@ -86,30 +86,26 @@ export const gmailReads: Record<string, Read> = {
       const at = from.first === undefined ? 0 : all.findIndex((m) => m.id === from.first);
       if (at < 0) throw new Error("the search results changed since that page: start the search again without page_token");
       const ids = all.slice(at);
-      const messages: unknown[] = [];
-      let size = REPLY_ENVELOPE;
-      let next: string | undefined;
-      for (const { id } of ids) {
-        const full = await c.g.get(GmailMessage, `${gmail(c.g)}/messages/${encodeURIComponent(id)}`, { format: "metadata" });
-        const row = {
-          account: bound,
-          id: full.id,
-          thread_id: full.threadId,
-          from: header(full, "From"),
-          to: header(full, "To"),
-          cc: header(full, "Cc"),
-          subject: header(full, "Subject"),
-          date: full.internalDate ? new Date(Number(full.internalDate)).toISOString() : header(full, "Date"),
-          labels: full.labelIds ?? [],
-          snippet: full.snippet,
-        };
-        size += JSON.stringify(row, null, 2).length;
-        if (messages.length && size > SEARCH_REPLY_CHARS) {
-          next = `${id}:${from.token ?? ""}`;
-          break;
+      // Rows are read as the page fills: nothing past the first row that no longer fits is fetched.
+      async function* rows() {
+        for (const { id } of ids) {
+          const full = await c.g.get(GmailMessage, `${gmail(c.g)}/messages/${encodeURIComponent(id)}`, { format: "metadata" });
+          yield {
+            account: bound,
+            id: full.id,
+            thread_id: full.threadId,
+            from: header(full, "From"),
+            to: header(full, "To"),
+            cc: header(full, "Cc"),
+            subject: header(full, "Subject"),
+            date: full.internalDate ? new Date(Number(full.internalDate)).toISOString() : header(full, "Date"),
+            labels: full.labelIds ?? [],
+            snippet: full.snippet,
+          };
         }
-        messages.push(row);
       }
+      const { shown: messages, next: left } = await fitPage(rows(), (shown) => JSON.stringify(shown, null, 2), SEARCH_REPLY_CHARS - REPLY_ENVELOPE);
+      let next = left && `${left.id}:${from.token ?? ""}`;
       if (!next && listed.nextPageToken) next = `:${listed.nextPageToken}`;
       return { notice: UNTRUSTED, account: bound, ...(next ? { next_page_token: next } : {}), messages };
     },

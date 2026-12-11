@@ -20,7 +20,7 @@ against today's and the owner's later corrections, with the item-level judge on 
 
 ### The runtime
 
-The agent runs as ADR 0024 does, the only arm: a Codex turn (0.166.0) in a box on the real launcher, its tool calls over the
+The agent runs as ADR 0024 does, the only arm: a Codex turn (0.174.0) in a box on the real launcher, its tool calls over the
 box's MCP back to the replay's own tools, so reads and writes are served and recorded as the core serves them.
 
 ```sh

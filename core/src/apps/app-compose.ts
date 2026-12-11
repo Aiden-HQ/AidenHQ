@@ -1,5 +1,4 @@
 import { posix } from "node:path";
-import { parse } from "yaml";
 import { z } from "zod";
 import { APP_SERVICES_MAX, AppHealthcheck, AppService, AppVolume, PinnedImage, ServiceName } from "../../launcher/protocol.ts";
 import { HostRefused } from "../modhost/index.ts";
@@ -358,7 +357,7 @@ async function service(name: string, declared: Record<string, unknown>, dir: str
  * that publishes no port.
  */
 export async function parseCompose(text: string, dir: string, read: (path: string) => Promise<string | undefined>, o: { healthHost?: string } = {}): Promise<Compose> {
-  const raw = z.record(z.string(), z.unknown()).catch({}).parse(parse(text, { merge: true }) ?? {});
+  const raw = z.record(z.string(), z.unknown()).catch({}).parse(Bun.YAML.parse(text) ?? {});
   for (const k of ["include", "secrets", "configs"]) if (raw[k] !== undefined) refuse(`top-level \`${k}\` is not supported: use one compose file and the app's secrets`);
   // Compose names a volume <project>_<key> unless told otherwise; a custom name or driver could attach what is not the app's.
   const volumeKeys = new Set<string>();

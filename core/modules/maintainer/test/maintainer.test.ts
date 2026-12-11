@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { parseManifest, z } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import { createTask } from "../../../src/work/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { admit } from "../src/rules.ts";
@@ -298,7 +297,7 @@ test("the Maintainer page is a served view over tools Maintainer declares and th
   h = await fresh();
   // The Board registers `page` with its page routes; this world has no Board.
   h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
-  const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  const r = parseManifest(Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
   if (!r.ok) throw new Error(JSON.stringify(r));
   const page = r.manifest.pages?.maintainer;
   expect(page).toMatchObject({ connection: "maintainer", view: "ui://maintainer/page", settings: ["maintainer_repos"] });

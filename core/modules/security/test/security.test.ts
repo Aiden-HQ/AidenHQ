@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import { classify, validateDecl } from "../../../src/sources/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { record } from "../src/record.ts";

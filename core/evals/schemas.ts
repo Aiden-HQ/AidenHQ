@@ -1,6 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parse } from "yaml";
 import { z } from "zod";
 
 // The tools the modules declare, with their real descriptions and input schemas, as the replayed agent should see them:
@@ -39,7 +38,7 @@ export function agentGrants(modulesDir: string, agent: string): Map<string, Gran
   for (const m of readdirSync(modulesDir)) {
     const manifest = join(modulesDir, m, "manifest.yaml");
     if (!existsSync(manifest)) continue;
-    const connections = AgentConnections.safeParse(parse(readFileSync(manifest, "utf8"))).data?.agents?.[agent]?.connections;
+    const connections = AgentConnections.safeParse(Bun.YAML.parse(readFileSync(manifest, "utf8"))).data?.agents?.[agent]?.connections;
     if (!connections) continue;
     return new Map(Object.entries(connections).flatMap(([name, g]) => {
       const grant = Grant.safeParse(g);
@@ -65,7 +64,7 @@ const manifests = (modulesDir: string) =>
   readdirSync(modulesDir).flatMap((m) => {
     const file = join(modulesDir, m, "manifest.yaml");
     if (!existsSync(file)) return [];
-    const parsed = ModuleManifest.safeParse(parse(readFileSync(file, "utf8")));
+    const parsed = ModuleManifest.safeParse(Bun.YAML.parse(readFileSync(file, "utf8")));
     return parsed.success ? [{ name: parsed.data.name ?? m, dir: join(modulesDir, m), manifest: parsed.data }] : [];
   });
 

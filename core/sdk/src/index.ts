@@ -18,3 +18,6 @@ export * from "./repo-ref.ts";
 export { listDriveFiles, type DriveFile } from "./drive.ts";
 export * from "./maintained-repos.ts";
 export * from "./zoned.ts";
+export * from "./retry.ts";
+export * from "./fit.ts";
+export * from "./push-stream.ts";

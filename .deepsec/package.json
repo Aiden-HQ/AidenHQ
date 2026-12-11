@@ -5,7 +5,6 @@
   "description": "deepsec scanning workspace",
   "type": "module",
   "workspaces": [],
-  "packageManager": "npm@11.21.2",
   "dependencies": {
     "deepsec": "2.3.16"
   },

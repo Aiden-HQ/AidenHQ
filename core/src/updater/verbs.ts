@@ -3,14 +3,14 @@
 import { chownSync, copyFileSync, existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { CoreManifest, runningOf, settled } from "./decide.ts";
+import { CoreManifest, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
 import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
 import { rolesOf, writeWhole } from "./host.ts";
 
-import { Restart, EXIT_RESTART, runUpgrade } from "./run.ts";
 import { withLockWait as withLock } from "./state.ts";
 import { exec } from "./host.ts";
 import { BIN, SelfUpdated, sha256File, wire } from "./wire.ts";
+import { WORKER, launch, updateRequest, updateWorker, workerDeps } from "./update-cli.ts";
 import { errText } from "../kinds/index.ts";
 
 /** What `pre-upgrade.dump.release` says: the release whose database the dump is, the sha256 of the dump and of its roles file, and
@@ -42,18 +42,15 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
       }
       case "status": {
         const s = await w.store.read();
-        console.log(JSON.stringify({ running: s ? (runningOf(s)?.release ?? null) : null, phase: s?.phase ?? "none", exposure: w.expo.read(), alerts: (await w.store.alerts()).filter((a) => !a.acked) }, null, 2));
+        const running = s ? runningOf(s) : null;
+        console.log(JSON.stringify({ running: running?.release ?? null, ...(running && isDev(running.release) ? { dev: running.kernel } : {}), phase: s?.phase ?? "none", last_run: s ? phaseSeconds(s, s.at) : {}, exposure: w.expo.read(), alerts: (await w.store.alerts()).filter((a) => !a.acked) }, null, 2));
         return 0;
       }
       case "update": {
-        const release = args.find((a) => !a.startsWith("--"));
-        const force = args.includes("--force");
-        if (!release) throw new Error("usage: aidenhq-updater update <release> [--force]");
-        const { manifest, sha256 } = await w.verified(release, true);
-        // `--force` re-runs the running release: after `restore-dump` stopped it, the same release has no newer version to update to.
-        const end = await withLock(w.dir, () => runUpgrade(w.host, w.store, manifest, { origin: "cli", manifestSha256: sha256, force }));
-        console.log(`${manifest.release}: ${end.phase}${end.why ? ` (${end.why})` : ""}`);
-        return end.phase === "good" ? 0 : 1;
+        const req = updateRequest(args);
+        // The run is systemd's, not this shell's: it survives the session dropping. The unit runs this same command as the worker.
+        if (process.env[WORKER] !== "1") return await launch(args);
+        return await updateWorker(workerDeps(w), req);
       }
       case "restore-dump": {
         let release = "";
@@ -68,7 +65,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           const from = rec?.from ?? null;
           if (!rec || !from) throw new Error("this dump records no release it belongs to: it is not restored by hand");
           release = from.release;
-          restart = from.upgrade === "manual" ? `aidenhq-updater install --release ${from.release}` : `aidenhq-updater update ${from.release} --force`;
+          restart = isDev(from.release) ? `aidenhq-updater update --build ${from.kernel} --force` : from.upgrade === "manual" ? `aidenhq-updater install --release ${from.release}` : `aidenhq-updater update ${from.release} --force`;
           // The record binds the dump it was written for: a dump replaced after it (a kill between the two writes) is refused.
           if ((await sha256File(join(w.paths.dumps, "pre-upgrade.dump"))) !== rec.sha256) throw new Error("the dump on disk is not the one its release record was written for: it is not restored by hand");
           // Its roles file too, before anything stops: `restoreDump` applies it ahead of the dump, and a newer file than the one
@@ -160,12 +157,6 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
   } catch (e) {
     // The binary was replaced for a newer-format release (every lock is released by now): the same command, by the new binary.
     if (e instanceof SelfUpdated) return Bun.spawnSync([BIN, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode ?? 1;
-    if (e instanceof Restart) {
-      // The new binary is on disk and the run is recorded: the service (still the old binary) restarts and resumes it.
-      await exec(["systemctl", "restart", "aidenhq-updater.service"]);
-      console.log("the updater replaced itself; its service restarted and carries the update on");
-      return 0;
-    }
     console.error(errText(e));
     return 1;
   }

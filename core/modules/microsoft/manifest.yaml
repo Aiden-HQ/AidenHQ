@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^2.4.0
 name: microsoft
 title: Microsoft 365
 description: "Microsoft 365: Outlook mail and calendar and OneDrive as you, on Microsoft Graph. Reads, Outlook mail as events Intake triages, and reviewed sends, drafts and calendar changes."

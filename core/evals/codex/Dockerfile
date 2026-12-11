@@ -1,4 +1,4 @@
-# The Codex replay eval's box (evals/codex.ts): the real runner and Codex 0.166.0 (legacy's pin, as core/image/Dockerfile), with
+# The Codex replay eval's box (evals/codex.ts): the real runner and Codex 0.174.0 (as core/image/Dockerfile), with
 # Codex's shell answered from the legacy recordings. Built from the repository root:
 #   docker build -f core/evals/codex/Dockerfile -t aidenhq-codex-eval:dev .
 # A command line runs in the box; the commands that read outside it (gh, curl, wget, git on a remote or a commit) are shims the
@@ -9,7 +9,7 @@ FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f1456
 ARG SECURITY_REFRESH=unset
 RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && apt-get install -y --no-install-recommends git libnss-wrapper ripgrep jq procps && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local /usr/local
-RUN npm i -g @openai/codex@0.166.0 && npm cache clean --force && codex --version
+RUN npm i -g @openai/codex@0.174.0 && npm cache clean --force && codex --version
 WORKDIR /opt/aidenhq
 COPY core/image/runtime/package.json core/image/runtime/bun.lock core/image/runtime/bunfig.toml ./
 RUN bun install --frozen-lockfile --ignore-scripts

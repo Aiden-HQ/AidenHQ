@@ -1,7 +1,7 @@
 import { clipText, fieldAt, type Connection } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import PostalMime, { type Address } from "postal-mime";
-import webpush from "web-push";
+import { generateRequestDetails } from "web-push";
 import { z } from "zod";
 import { hostMatches } from "./host-api.ts";
 import { errText, isMap } from "../kinds/index.ts";
@@ -544,7 +544,7 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
 /** The request for a push: encrypted for the subscription (RFC 8291 aes128gcm) with the VAPID header (RFC 8292) signed by
  *  the vault's key. Made at send time, so the stored intent carries neither key and a retried intent hashes the same. */
 export function pushRequest(p: z.infer<typeof Webpush>, sub: { endpoint: string; p256dh: string; auth: string }, vapid: { subject: string; publicKey: string; privateKey: string }): { url: string; headers: Record<string, string>; body: Buffer } {
-  const d = webpush.generateRequestDetails(
+  const d = generateRequestDetails(
     { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
     JSON.stringify(p.payload ?? null),
     { TTL: p.ttl_s ?? 86_400, urgency: p.urgency ?? "normal", contentEncoding: "aes128gcm", vapidDetails: vapid },
