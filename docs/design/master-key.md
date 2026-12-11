@@ -97,11 +97,12 @@ workspace column.
 | `kind` | `password` or `recovery` |
 | `state` | `current`; or `pending`, for a recovery code shown but not yet confirmed |
 | `wrap` | the Wrap JSON; null on a `pending` row, which never holds a working wrap |
-| `pending_digest` | on a `pending` row only: sha256 of the shown code (160 random bits, so a digest is safe to keep) |
+| `pending_digest` | on a `pending` row only: sha256 of the shown code's 20 decoded bytes (160 random bits, so a digest is safe to keep; decoding first makes confirmation accept the same case and grouping as restore) |
 | `bound_to` | for a password wrap: sha256 of the `auth.account` credential hash it was made for; null for recovery |
 | `made_at` | when the row was written |
 
-- **Grants.** Only the kernel's own roles (`lifecycle` and `owner`) are granted the table. A module or app role gets nothing.
+- **Grants.** `select`, `insert`, `update` and `delete` go to the kernel's runtime role `aidenhq_app`, which the board's
+  identity runs as. The database owner keeps access for maintenance. No module or hosted-app login is granted anything.
 - **The binding.** A password wrap is valid when its `bound_to` equals the sha256 of the owner's current credential hash.
   This is checked from stored state, with no password. A password write that bypassed this design, or an owner who never
   enrolled, therefore shows up as no valid wrap. It is never mistaken for a good one.
@@ -119,7 +120,7 @@ changes, so a re-wrap never needs the old password.
 | path | what commits together |
 | --- | --- |
 | first run (`signUp`, owner role) | the user, the credential hash and the password wrap, in `signUp`'s one transaction |
-| owner password sign-in (`signInOnce`, after admission) the legacy argon2id rehash, when the hash is still argon2id, and a new wrap bound to the new hash, in one transaction; otherwise a new wrap only if the current one is not valid; otherwise nothing |
+| owner password sign-in (`signInOnce`, after admission) | the legacy argon2id rehash, when the hash is still argon2id, and a new wrap bound to the new hash, in one transaction; otherwise a new wrap only if the current one is not valid; otherwise nothing |
 | setup-link completion (`firstrun.ts` `finish`, which includes the completion after `aidenhq reset`) | always a fresh wrap against the hash `signIn` verified, in the transaction that consumes the token |
 | `changePassword` (owner) | the new hash, K5's revocation and the new wrap, in one transaction (below) |
 | `backup` on an owner with no valid wrap | the wrap against the hash just verified (see Backup) |
@@ -132,11 +133,13 @@ changes, so a re-wrap never needs the old password.
      one verified and the calling session still exists. If either changed (a reset committed in between), it writes
      nothing and refuses. Otherwise it does K5's revocation (every session of the owner, devices, pairing codes and MCP
      tokens), writes the new hash and replaces the password wrap.
-  4. After the commit, the caller's replacement session is issued, as `oidcSession` issues one
-     (`auth.api.oidcSession`). Better Auth makes that session on its own connection, so a second transaction then locks
-     the user and credential rows again. If the hash is no longer the one step 3 wrote, or the account is no longer live (a
-     reset committed in between), it deletes the new session and the caller signs in again. Otherwise the cookie is
-     returned, which keeps K5's contract. No session outlives a reset that committed after the change.
+     The same transaction also inserts the caller's replacement `auth.session` row (a new random token, the columns
+     Better Auth's internal adapter writes). A reset that commits later deletes it with every other session, and one that
+     committed earlier made step 3 refuse.
+  4. After the commit, the replacement session's cookie is signed and set with Better Auth's own cookie helper
+     (`setSessionCookie`, as the `oidcSession` endpoint in `auth.ts` uses it), through a server-only endpoint that takes the
+     session already in the database and makes none. The cookie is returned, which keeps K5's contract. No session is
+     created outside the transaction, so none outlives a reset.
 
   A kill before the commit keeps the old password, old wrap and everything unrevoked. A kill after it leaves the new
   password and new wrap with everything revoked, and the owner signs in again.
@@ -160,8 +163,8 @@ changes, so a re-wrap never needs the old password.
   1. The board shows the code once and writes a `pending` row holding only the code's digest, no wrap.
   2. The owner types the code back.
   3. The submitted code is derived into a wrap. One transaction then locks the recovery rows and checks that the
-     submitted code's digest equals the pending row's. If it does, it writes the new current wrap, deletes the old
-     current row and the pending row. If it does not (a wrong code, or another tab's candidate), it changes nothing.
+     submitted code's digest equals the pending row's. If it does, it upserts `(recovery, current)` with the new wrap
+     (replacing the old one in place) and deletes only `(recovery, pending)`. If it does not (a wrong code, or another tab's candidate), it changes nothing.
 
   Until the owner confirms, the old code still works and no working wrap exists for the new one, so neither a dump nor a
   backup ever carries an unconfirmed code. A lost or closed page loses nothing: the next session offers a new candidate,
@@ -209,7 +212,8 @@ set, which never carries `wraps`) is never touched by `backup`. `restore` takes 
    confirmation landed while the dump ran), the partial folder is deleted and `backup` fails, saying to run it again.
    Nothing is published. So the wraps in the record are those of the dumped database: the backup opens with the
    credential the restored install also signs in with.
-5. **Record and publish.** The record is written with the wraps in one whole write, then the folder is renamed into place.
+5. **Record and publish.** The record is written with the wraps in one whole write, then the folder is renamed into place and the parent `dumps/` folder is synced
+   (`fsync`) before the older `backup-*` folders are deleted.
 
 `master.key` is never copied into the dumps folder, and its value is never printed, logged or returned. The message names
 the three files and says the backup opens with the owner's password, or with the recovery code. `backup` refuses while no
@@ -303,11 +307,13 @@ These are the plan's N19c pins, with this design's names:
    - a password change, or a recovery-code confirmation, during `backup` makes it fail with nothing published and the
      previous backup folder intact;
    - a kill during `backup` leaves the previous backup folder intact;
-   - a reset that commits while `changePassword` runs leaves no session of the owner alive.
+   - a reset that commits while `changePassword` runs leaves no session of the owner alive, also for an owner who used
+     OIDC before and switched back to passwords (a kept OIDC link keeps the account live after the reset).
 7. Enrolment cases:
    - an unenrolled owner's first `backup` asks for the password, enrols, and restores on a clean host;
    - an identity-provider owner with no recovery wrap: `backup` stops and points to the board;
    - an unconfirmed recovery code opens nothing, and the old code keeps working until confirmation;
+   - after a second confirmed code, exactly one current recovery wrap remains and it opens with the second code;
    - a wrong password there leaves the previous dump untouched;
    - an existing install enrols at the owner's next sign-in;
    - the setup-link completion after `aidenhq reset` re-wraps;
