@@ -133,7 +133,11 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
         name: row.name,
         gen,
         liveness: !parent.decl.health?.url,
-        probes: async () => identityProbes({ expose: parent.decl.expose === true || (await shared()), api_paths: parent.decl.api?.paths ?? [], health_path: parent.decl.health?.url ? healthOf(parent.decl).health : null }),
+        // The parent's declaration as it stands when the gate runs.
+        probes: async () => {
+          const now = (await parents(row.app))[0]?.decl ?? parent.decl;
+          return identityProbes({ expose: now.expose === true || (await shared()), api_paths: now.api?.paths ?? [], health_path: now.health?.url ? healthOf(now).health : null });
+        },
         forged: () => forgedIdentity(row.name, agentSigner(d.vault)(row.name, "deploy-check", READ_ONLY_MEMBER)),
         route: async (address) => ((await settle(row, { state: "healthy", address })).rowCount ? undefined : "a newer push or a removal replaced it"),
         retire: () => d.port.stop(row.name, gen),

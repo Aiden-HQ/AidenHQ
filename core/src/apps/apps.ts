@@ -547,7 +547,11 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     name,
     gen,
     liveness: !decl.health?.url,
-    probes: () => probesOf(name, decl),
+    // The declaration as it stands when the gate runs: one changed while the generation proved itself is probed as it is now.
+    probes: async () => {
+      const [row] = await enabledApps({ name });
+      return probesOf(name, row ? Decl.parse(row.decl) : decl);
+    },
     forged: forged(name),
     route: async (address) => {
       const row = (await d.store.pool.query("select address, gen from core.apps where workspace_id = $1 and name = $2", [d.ws, name])).rows[0];
@@ -663,9 +667,10 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     const prev = routed !== null && routed < a.gen ? routed : s && s.gen < a.gen && s.state === "running" ? s.gen : null;
     const o = deployJudging(a.name, a.gen, decl, prev);
     if (s?.gen !== a.gen) {
-      // It never got a container, and the generation it would replace still runs (or there is none): nothing replaced it. One the
-      // launcher already stopped for it is restored, as a failed verdict would.
-      if (prev === null || (s?.gen === prev && s.state === "running")) return { healthy: false, started: false, detail: "cut off before it started (the kernel restarted)" };
+      // It never got a container, and the generation it would replace still runs and is routed (or there is none): nothing replaced
+      // it. One the launcher already stopped for it, or that runs again unrouted (a restore cut off before its route), is restored, as
+      // a failed verdict would.
+      if (prev === null || (s?.gen === prev && s.state === "running" && typeof row?.address === "string")) return { healthy: false, started: false, detail: "cut off before it started (the kernel restarted)" };
       return failed(o, "cut off before it was judged (the kernel restarted)");
     }
     const deadline = judgeBy({ startedAt: s.startedAt, grace: decl.health?.grace_sec ?? DEFAULT_GRACE_S, until: a.until });
