@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dbNameOf, withDb } from "../harness.ts";
-import { compose, devPgTest } from "./dev-pg.ts";
+import { compose, pgTest } from "../gates.ts";
 
 // ops/retire-cutover-data.sh against the dev Postgres: the checks that refuse, the archive that must decode, and the drop and delete.
 const script = fileURLToPath(new URL("../../../ops/retire-cutover-data.sh", import.meta.url));
@@ -77,7 +77,7 @@ async function world(o: { verified?: boolean; gateDaysAgo?: number; settledDaysA
   return { d, q, run, started: () => started, legacy, dumps, updater, bin, exists };
 }
 
-devPgTest("without a passing recorded verification it refuses and changes nothing", async () => {
+pgTest("without a passing recorded verification it refuses and changes nothing", async () => {
   const w = await world({ verified: false });
   const r = await w.run(["--run"]);
   expect(r.code).not.toBe(0);
@@ -86,7 +86,7 @@ devPgTest("without a passing recorded verification it refuses and changes nothin
   expect(existsSync(w.legacy)).toBe(true);
 }, 60_000);
 
-devPgTest("a dry run checks and prints the plan, and drops nothing", async () => {
+pgTest("a dry run checks and prints the plan, and drops nothing", async () => {
   const w = await world();
   const r = await w.run([]);
   expect(r.err).toBe("");
@@ -97,7 +97,7 @@ devPgTest("a dry run checks and prints the plan, and drops nothing", async () =>
   expect(existsSync(w.legacy)).toBe(true);
 }, 60_000);
 
-devPgTest("a table read during the window refuses", async () => {
+pgTest("a table read during the window refuses", async () => {
   const w = await world();
   const reading = w.run(["--window", "5"]);
   await w.started();
@@ -112,7 +112,7 @@ devPgTest("a table read during the window refuses", async () => {
   expect(await w.exists("cutover_pc.heartbeat_runs")).toBe(true);
 }, 60_000);
 
-devPgTest("the rollback window runs from the settled cutover, not the gate's creation", async () => {
+pgTest("the rollback window runs from the settled cutover, not the gate's creation", async () => {
   const w = await world({ gateDaysAgo: 8, settledDaysAgo: 1 });
   const r = await w.run(["--run"]);
   expect(r.code).not.toBe(0);
@@ -121,7 +121,7 @@ devPgTest("the rollback window runs from the settled cutover, not the gate's cre
   expect(existsSync(w.legacy)).toBe(true);
 }, 60_000);
 
-devPgTest("--no-legacy-data still refuses inside the 7-day rollback window", async () => {
+pgTest("--no-legacy-data still refuses inside the 7-day rollback window", async () => {
   const w = await world({ settledDaysAgo: 1 });
   const r = await w.run(["--run", "--no-legacy-data"]);
   expect(r.code).not.toBe(0);
@@ -131,7 +131,7 @@ devPgTest("--no-legacy-data still refuses inside the 7-day rollback window", asy
   expect(existsSync(w.legacy)).toBe(true);
 }, 60_000);
 
-devPgTest("a local module whose archive failed keeps the legacy data", async () => {
+pgTest("a local module whose archive failed keeps the legacy data", async () => {
   const w = await world({ unarchived: ["crm"] });
   const r = await w.run(["--run"]);
   expect(r.code).not.toBe(0);
@@ -140,7 +140,7 @@ devPgTest("a local module whose archive failed keeps the legacy data", async () 
   expect(existsSync(w.legacy)).toBe(true);
 }, 60_000);
 
-devPgTest("an open-file check that fails refuses instead of reading as unused", async () => {
+pgTest("an open-file check that fails refuses instead of reading as unused", async () => {
   const w = await world();
   writeFileSync(join(w.bin, "lsof"), "#!/bin/sh\nexit 2\n");
   const r = await w.run(["--run"]);
@@ -149,7 +149,7 @@ devPgTest("an open-file check that fails refuses instead of reading as unused", 
   expect(existsSync(w.legacy)).toBe(true);
 }, 60_000);
 
-devPgTest("a container that exits between the listing and its inspect mounts nothing and is skipped", async () => {
+pgTest("a container that exits between the listing and its inspect mounts nothing and is skipped", async () => {
   const w = await world();
   // The first listing names a container that is gone by the inspect; the recheck no longer lists it. Everything else is real docker.
   const real = spawnSync("sh", ["-c", "command -v docker"], { encoding: "utf8" }).stdout.trim();
@@ -165,7 +165,7 @@ devPgTest("a container that exits between the listing and its inspect mounts not
   expect(existsSync(w.legacy)).toBe(false);
 }, 120_000);
 
-devPgTest("--run archives, drops the snapshot and replaces the legacy data with a tarball, keeping the Paperclip dump", async () => {
+pgTest("--run archives, drops the snapshot and replaces the legacy data with a tarball, keeping the Paperclip dump", async () => {
   const w = await world();
   const r = await w.run(["--run"]);
   expect(r.err).toBe("");
@@ -189,7 +189,7 @@ devPgTest("--run archives, drops the snapshot and replaces the legacy data with 
   expect(listing.stdout).toContain("COPY cutover.runs");
 }, 120_000);
 
-devPgTest("the snapshot archive restores with its schema into an empty database", async () => {
+pgTest("the snapshot archive restores with its schema into an empty database", async () => {
   const w = await world();
   const r = await w.run(["--run"]);
   expect(r.err).toBe("");

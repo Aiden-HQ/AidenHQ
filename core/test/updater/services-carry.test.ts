@@ -2,8 +2,9 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { carryServices, exec, serviceLine, servicePlans, type CoreManifest } from "../../src/updater/index.ts";
+import { carryServices, exec, servicePlans, type CoreManifest } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
+import { dockerTest } from "../gates.ts";
 
 const pins = JSON.parse(readFileSync(new URL("../../release-pins.json", import.meta.url), "utf8")) as { images: Record<string, string>; foreign: CoreManifest["foreign"] };
 const release = manifest({ images: { ...manifest().images, ...pins.images }, foreign: pins.foreign });
@@ -37,11 +38,10 @@ test("the carry writes the keys first, then makes each volume again whole; a vol
   await expect(carryServices(deps, plans)).rejects.toThrow("no cutover made it");
 });
 
-const docker = Bun.spawnSync(["docker", "info"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
 
 // A legacy Primer database on disk (a Postgres data directory made by its own server, owned by legacy's user), carried into the
 // release's volume and opened again by Postgres as the database's user: the row legacy wrote is there.
-test.skipIf(!docker)("a fixture legacy Primer database carries over and opens", async () => {
+dockerTest("a fixture legacy Primer database carries over and opens", async () => {
   const image = release.images.postgres ?? "";
   const root = mkdtempSync(join(tmpdir(), "ahq-legacy-primer-"));
   const data = join(root, "data");

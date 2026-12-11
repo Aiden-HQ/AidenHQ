@@ -10,7 +10,6 @@ import { until } from "./until.ts";
 import { fileVault } from "./file-vault.ts";
 
 export const fixtures = new URL("./fixtures/modules/", import.meta.url).pathname;
-export const linux = process.platform === "linux";
 export const KEY_FILL = "k".repeat(48);
 
 // A real vault written the production way (one file per secret, 0600, under the kernel's user), with credentials the

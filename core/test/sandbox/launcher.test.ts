@@ -15,6 +15,7 @@ import { launcherApps, launcherClient, launcherJobs } from "../../src/sandbox/in
 import { type ClaudeRun, UserMessage } from "../../launcher/protocol.ts";
 import { createClaude, createModels, launcherClaudeBox } from "../../src/models/index.ts";
 import { until } from "../until.ts";
+import { linuxTest } from "../gates.ts";
 
 // Real Docker, runc, the fake box (test/sandbox/fake), the launcher as its own process and a stub kernel. Everything this file
 // makes carries the run prefix and is removed at the end. On Linux the launcher runs as on the release topology: a host-network
@@ -430,12 +431,10 @@ test("a relaunch resumes the checkpoint of its own earlier generation, and no re
   expect(none.status).toBe(409);
 });
 
-test("a ttyd credential comes from term.json and the control key never reaches the box", async () => {
+linuxTest("a ttyd credential comes from term.json and the control key never reaches the box", async () => {
   const id = `${RUN}t`;
   await put(id, session(id, "term;sleep=30"));
   await until("term.json", async () => (await file(id, "term.json")).status === 200 || undefined);
-  // The Docker VM's boxes are not routable from this host.
-  if (!linux) return;
   const r = await api(`/runs/${id}/term/`);
   expect([r.status, await r.text()]).toEqual([200, "terminal"]);
 });
@@ -462,7 +461,7 @@ test("only the launcher speaks for boxes", async () => {
   expect((await fetch(`http://127.0.0.1:${controlPort}/runs`)).status).toBe(401);
 });
 
-test.skipIf(!linux)("boxes reach the launcher and nothing else on the host", async () => {
+linuxTest("boxes reach the launcher and nothing else on the host", async () => {
   // Needs the host firewall and a host that has the gateway address: Linux only (the Docker VM has neither).
   const other = `${RUN}h`, probe = `${RUN}i`;
   const decoy = createServer((s) => s.end()).listen(0, "0.0.0.0");

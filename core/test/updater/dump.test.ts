@@ -7,7 +7,7 @@ import pg from "pg";
 import { migrationsDir } from "../../src/lifecycle/index.ts";
 import { migrate, openStore } from "../../src/store/index.ts";
 import { dockerHost, exec, Paths, restorableRoles, type Exec, type Host } from "../../src/updater/index.ts";
-import { compose, devPgTest } from "./dev-pg.ts";
+import { compose, pgTest } from "../gates.ts";
 
 // Real Postgres 18 from core/compose.dev.yaml (CI job core-pg): the updater's dump and restore run inside the container.
 // CORE_PG_COMPOSE and CORE_PG_PROJECT point it at a private copy (its own project and port) so a local run never shares the
@@ -59,7 +59,7 @@ afterEach(async () => {
   await psql(`drop database if exists ${db} with (force)`, "postgres");
 });
 
-devPgTest("partial dump never replaces the good one", async () => {
+pgTest("partial dump never replaces the good one", async () => {
   const good = hostFor();
   await good.dump();
   const first = readFileSync(join(dumps, "pre-upgrade.dump"));
@@ -89,7 +89,7 @@ devPgTest("partial dump never replaces the good one", async () => {
   expect(await listable()).toBe(true);
 }, 90_000);
 
-devPgTest("roles of other databases changing mid-dump do not restart it", async () => {
+pgTest("roles of other databases changing mid-dump do not restart it", async () => {
   // Another database's owner and grants live in the cluster-wide pg_shdepend rows: churning them on every pg_dump must not count.
   const made: string[] = [];
   const churn: Exec = async (argv, o) => {
@@ -112,14 +112,14 @@ devPgTest("roles of other databases changing mid-dump do not restart it", async 
   }
 }, 60_000);
 
-devPgTest("a dump that does not decode with pg_restore is never kept", async () => {
+pgTest("a dump that does not decode with pg_restore is never kept", async () => {
   const unreadable: Exec = async (argv, o) => (argv.includes("--file=/dev/null") ? { code: 1, out: "", err: "not a dump" } : exec(argv, o));
   await expect(hostFor(unreadable).dump()).rejects.toThrow("decoding the dump with pg_restore");
   expect(existsSync(join(dumps, "pre-upgrade.dump"))).toBe(false);
   expect(existsSync(join(dumps, "pre-upgrade.dump.partial"))).toBe(false);
 }, 60_000);
 
-devPgTest("restore undoes a migration", async () => {
+pgTest("restore undoes a migration", async () => {
   const host = hostFor();
   const before = await host.installedSchema();
   expect(before).toBe(Number(await psql("select count(*) from core_meta.migrations")));
@@ -137,7 +137,7 @@ devPgTest("restore undoes a migration", async () => {
   expect(await host.dbBytes()).toBeGreaterThan(0);
 }, 90_000);
 
-devPgTest("a table never migrated reads as schema 0", async () => {
+pgTest("a table never migrated reads as schema 0", async () => {
   await psql("drop schema core_meta cascade");
   expect(await hostFor().installedSchema()).toBe(0);
 });
@@ -166,7 +166,7 @@ test("the roles file keeps the named roles only, leaves the superuser out and ma
   expect(() => restorableRoles("GRANT something odd;", new Set())).toThrow("cannot read");
 });
 
-devPgTest("a dump keeps the roles its database names beside it: a lost login comes back with its password and settings, and an existing one is left", async () => {
+pgTest("a dump keeps the roles its database names beside it: a lost login comes back with its password and settings, and an existing one is left", async () => {
   const role = `mod_t_r_${db.slice(-6)}`;
   const member = `mod_t_m_${db.slice(-6)}`;
   // A login with CONNECT on the database, and one linked to it only by membership.
@@ -220,7 +220,7 @@ devPgTest("a dump keeps the roles its database names beside it: a lost login com
   }
 }, 60_000);
 
-devPgTest("restoring the roles never touches another database's logins, so their writes meanwhile do not fail it", async () => {
+pgTest("restoring the roles never touches another database's logins, so their writes meanwhile do not fail it", async () => {
   // A second database on the cluster (a parallel test world, or another install sharing it) with its own login, which it alters
   // while this database's roles are restored. A replay of every role in the cluster rewrites that login too and fails with
   // "tuple concurrently updated" once the other database's change commits.

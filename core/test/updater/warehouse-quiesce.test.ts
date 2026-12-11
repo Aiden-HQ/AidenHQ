@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
 import { exec, legacyHost, type Exec, type LegacyRecord } from "../../src/updater/index.ts";
-import { compose, devPgTest } from "./dev-pg.ts";
+import { compose, pgTest } from "../gates.ts";
 
 const adminUrl = process.env.DATABASE_URL ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
 const urlOf = (name: string) => {
@@ -53,7 +53,7 @@ afterEach(async () => {
 const intoScratch: Exec = (argv, o) => exec(argv[0] === "docker" && argv[1] === "exec" ? ["docker", "exec", "-e", `POSTGRES_DB=${db}`, ...argv.slice(2)] : argv, o);
 const rec = (): LegacyRecord => ({ units: [], containers: [{ id: container, name: "app-warehouse-postgres-1", project: "app-warehouse", service: "postgres", running: true, restart: "unless-stopped" }] });
 
-devPgTest("quiesce makes the warehouse read-only and ends other sessions; reset undoes it from a fresh session", async () => {
+pgTest("quiesce makes the warehouse read-only and ends other sessions; reset undoes it from a fresh session", async () => {
   const host = legacyHost({ root: "/nonexistent", exec: intoScratch, sleep: async () => undefined });
   const other = new pg.Client({ connectionString: urlOf(db) });
   await other.connect();
@@ -79,7 +79,7 @@ devPgTest("quiesce makes the warehouse read-only and ends other sessions; reset 
   expect(await readOnlyDefault()).toBe("off");
 });
 
-devPgTest("what the import cannot carry is dumped whole into the archive: another schema, and a src_ table with no primary key", async () => {
+pgTest("what the import cannot carry is dumped whole into the archive: another schema, and a src_ table with no primary key", async () => {
   const host = legacyHost({ root: "/nonexistent", exec: intoScratch, sleep: async () => undefined });
   const c = new pg.Client({ connectionString: urlOf(db) });
   await c.connect();

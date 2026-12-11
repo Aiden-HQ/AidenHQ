@@ -4,12 +4,11 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isolatedRunner } from "../../src/modhost/index.ts";
+import { linuxTest } from "../gates.ts";
 
-const linux = process.platform === "linux";
-const sandboxed = linux ? test : test.skip;
 
 // What task_file_read's PDF extraction runs through: poppler's process, not the kernel's.
-sandboxed("an extraction process sees neither the vault, nor the kernel's environment, nor the network", async () => {
+linuxTest("an extraction process sees neither the vault, nor the kernel's environment, nor the network", async () => {
   const prior = process.env["AHQ_PDFBOX_SECRET"];
   const vault = mkdtempSync(join(tmpdir(), "ahq-pdf-vault-"));
   writeFileSync(join(vault, "agent_token_key"), "secret");

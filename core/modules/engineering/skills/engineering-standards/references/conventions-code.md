@@ -48,7 +48,7 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
 - **[R:code.test-determinism]** A test waits on a condition, never on wall time: an injected clock or fake timers, no real
   sleep. Move the clock, then kick the loops once and wait for the state (`core/test/until.ts`); a background loop's backstop
   timer never decides a test. A test that passes only on a fast machine is a flaky test.
-  A test that fails intermittently is deleted unless its failure exposes a product bug, which is fixed instead; no retries or reruns.
+  A test that fails intermittently is deleted unless its failure exposes a product bug, which is fixed instead; no retries or reruns. Enforced by: `scripts/lint/new-code-bans.ts` (a sleep on an added test line, unless marked `// sleep: <why>`).
 - **[R:code.test-world]** A flow file boots one world (`core/test/shared-world.ts` `sharedWorld`) and resets the state its
   tests touch between them, instead of a world per test; a test that needs a fresh boot (restart, upgrade, migration) says so
   in its name. A reset deletes rows in one transaction (`truncateModules`), never `TRUNCATE`: a loop still finishing the
@@ -65,6 +65,8 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
   - Nightly, a PR or main push touching their paths (`.github/ci/areas.json` `tiers`) and every release cut, on the exact sha released:
     `cd core && bun run test:sandbox` (gVisor sandbox), `bun run test:image` (the release image), `bun run test:restart`
     and `bun run bench`. Run the one your change touches before pushing it.
+  - A test that needs Linux, Docker, the dev Postgres or a browser uses `core/test/gates.ts`: it runs on CI (where a missing need
+    fails it) and skips locally, saying why. Enforced by: `scripts/lint/new-code-bans.ts` (a `skipIf` on an added test line).
 - **[R:code.corrections-become-checks]** A correction made twice (by the owner or a reviewer) becomes a lint rule, type,
   test or script whose error message names the fix, and its prose is deleted in the same change. Add no allowlist or CI
   check for a rule that happens once.
