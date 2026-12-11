@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -96,6 +96,7 @@ function host(
     timings?: () => string | null;
     reclaim?: () => { last_run: number; last_success: number | null; removed_containers: number; removed_images: number; reclaimed_bytes: number | null } | null;
     cutover?: () => { state: "running" | "complete" | "failed" | "none"; detail: string; at: number } | null;
+    retired?: string[];
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "host-metrics-"));
@@ -148,6 +149,7 @@ function host(
         ...(o.reclaim ? { reclaim: async () => o.reclaim?.() ?? null } : {}),
         ...(o.timings ? { timings: async () => o.timings?.() ?? null } : {}),
         ...(o.cutover ? { cutover: () => o.cutover?.() ?? null } : {}),
+        ...(o.retired ? { retired: o.retired } : {}),
       }),
     file: (n: string) => readFileSync(join(dir, n), "utf8"),
   };
@@ -334,6 +336,14 @@ test("a source that fails leaves its file as it was and the round says so; the o
   const s = host({ fail: "systemctl list-units" });
   await expect(s.round()).rejects.toThrow("host metrics: systemctl: boom");
   expect(readdirSync(s.dir).sort()).toEqual(["containers.prom", "docker.prom"]);
+});
+
+test("a file the round no longer writes is removed; a failed source's file and another writer's file stay", async () => {
+  const h = host({ fail: "docker ps", retired: ["old.prom"] });
+  for (const name of ["old.prom", "containers.prom", "kernel.prom"]) writeFileSync(join(h.dir, name), "# before\n");
+  await expect(h.round()).rejects.toThrow("host metrics: docker ps: boom");
+  expect(readdirSync(h.dir).sort()).toEqual(["containers.prom", "docker.prom", "kernel.prom", "units.prom"]);
+  expect(h.file("containers.prom")).toBe("# before\n");
 });
 
 test("docker system df rows become the legacy docker.prom series", async () => {
