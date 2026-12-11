@@ -31,6 +31,8 @@ export type TaskEvent =
   | { kind: "decided"; payload: unknown; detached?: Input }
   | { kind: "delivery_resolved"; payload: unknown }
   | { kind: "wait_expired"; wait: string }
+  // A run ended (failed, refused or stopped): a wait it held can no longer be answered, so it goes, with nobody to resume.
+  | { kind: "run_ended"; run: string }
   | { kind: "close"; as: "done" | "cancelled" }
   | { kind: "reopen"; by: Actor; authority: Authority };
 
@@ -112,6 +114,10 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       // A wait no run holds (a question a box run asked, then ended its turn) wakes the agent: its question went unanswered.
       const woken = t.waiting.run === undefined ? enqueue({ sender: { kind: "system" }, authority: "external", body: { kind: "wait_expired", wait: e.wait } }) : [];
       return { state: { ...t, status: "open", waiting: null }, effects: [...woken, { kind: "notice", key: `wait.expired:${e.wait}`, notice: { kind: "info", text: "A question waiting for an answer ran out of time, so the agent carried on without one." } }] };
+    }
+    case "run_ended": {
+      if (t.waiting?.run !== e.run) return { state: t, effects: [] };
+      return { state: { ...t, status: t.status === "waiting_owner" ? "open" : t.status, waiting: null }, effects: [] };
     }
     case "close": {
       const effects: TaskEffect[] = t.run ? [{ kind: "supersede", run: t.run }] : [];

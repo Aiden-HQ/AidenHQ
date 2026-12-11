@@ -183,10 +183,7 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   );
   if (!ended.rowCount) return outcome;
   // A dead run never takes a reply: the task's wait on it goes with it.
-  await w.tx.query(
-    "update core.tasks set waiting_on = null, status = case when status = 'waiting_owner' then 'open' else status end, updated_at = now() where workspace_id = $1 and id = $2 and waiting_on->>'run' = $3",
-    [w.ws, ref.task, ref.attempt],
-  );
+  await applyTask(w, ref.task, { kind: "run_ended", run: ref.attempt });
   const before = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, ref.agent, ref.task]);
   // A run that lost its box's generation while still holding the task is the machinery's to resume; anything else parks.
   const after = await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now(), recovery });
