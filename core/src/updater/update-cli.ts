@@ -5,9 +5,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, statfsSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 import { CORE_NAME, type CoreManifest, type UpdaterState, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
-import { DEV_IMAGES, buildDev, devOnto, forward, skippedStop } from "./dev-build.ts";
-import { Refused, github, readChannel } from "./manifest.ts";
+import { DEV_IMAGES, buildDev, contains, devOnto, forward, skippedStop } from "./dev-build.ts";
+import { Refused, fetchPublished, github, readChannel } from "./manifest.ts";
 import { Restart, archKey, runUpgrade, type Host } from "./run.ts";
 import { Busy, withLock, type StateStore } from "./state.ts";
 import { exec } from "./host.ts";
@@ -69,6 +70,8 @@ export type WorkerDeps = {
   forward(running: CoreManifest | null, target: CoreManifest): Promise<void>;
   /** The release line's required stops (the distro's stable channel). */
   stops(): Promise<string[]>;
+  /** Whether product commit `sha` contains the published release's commit. */
+  holds(sha: string, release: string): Promise<boolean>;
   /** After the updater replaced its binary: the service restarts and carries the run on. */
   restartService(): Promise<void>;
   pollMs?: number;
@@ -103,6 +106,7 @@ export function workerDeps(w: ReturnType<typeof wire>): WorkerDeps {
     },
     forward: (running, target) => forward(fetch, running, target),
     stops: async () => (await readChannel(github())).stops,
+    holds: async (sha, release) => contains(fetch, z.object({ kernel: z.string() }).parse((await fetchPublished(github(), release)).raw).kernel, sha),
     restartService: async () => {
       const r = await exec(["systemctl", "restart", "aidenhq-updater.service"]);
       if (r.code !== 0) throw new Error(`the updater replaced itself, but restarting its service failed (${(r.err || r.out).trim().slice(0, 300)}): run \`systemctl restart aidenhq-updater\`; it carries the update on`);
@@ -145,9 +149,12 @@ function decide(s: UpdaterState | null, req: UpdateRequest): { noop: string } | 
   return req.build ? { rerun: running } : null;
 }
 
-async function noSkippedStop(d: WorkerDeps, running: CoreManifest, target: string): Promise<void> {
-  const stop = skippedStop(running, await d.stops(), target);
-  if (stop) throw new Refused(`the release line's required stop ${stop} is ahead of this host: \`aidenhq-updater update ${stop}\` first, then build`);
+async function noSkippedStop(d: WorkerDeps, running: CoreManifest, target: { release: string; kernel: string }): Promise<void> {
+  const stop = skippedStop(running, await d.stops(), target.release);
+  // A stop cut after the dev commit is not jumped by it (nor any later one): the commit holds none of their changes. A clean server
+  // rebuilding an older backup's dev build on its base meets this.
+  if (!stop || !(await d.holds(target.kernel, stop))) return;
+  throw new Refused(`the release line's required stop ${stop} is ahead of this host: \`aidenhq-updater update ${stop}\` first, then build`);
 }
 
 /** Every phase's seconds and the result, the result last (a caller reads the final line). */
@@ -168,7 +175,7 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
     if (!running) throw new Refused("no release is installed here: install one first");
     // Nothing to build for a no-op or a re-run; the decisions are taken again under the lock.
     if (!decide(s, req)) {
-      await noSkippedStop(d, running, `dev-${req.sha.slice(0, 12)}`);
+      await noSkippedStop(d, running, { release: `dev-${req.sha.slice(0, 12)}`, kernel: req.sha });
       built = await d.build(req.sha, running);
     }
   }
@@ -187,7 +194,7 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
       // A published release was checked as it was verified (wire.ts `forwardVerified`); a dev build is checked here.
       if (!what && isDev(target)) {
         await d.forward(running, manifest);
-        await noSkippedStop(d, running, target);
+        await noSkippedStop(d, running, manifest);
       }
       // A published release keeps the digest of the bytes it was verified from; a local manifest is hashed as built.
       const next = { manifest, sha256: published?.sha256 ?? createHash("sha256").update(JSON.stringify(manifest)).digest("hex") };

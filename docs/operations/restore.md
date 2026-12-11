@@ -66,11 +66,11 @@ dump holding them before it deletes that folder, so `restore-dump` never returns
    it.
 4. For a dev build only: build its exact commit (`from.kernel`, the full sha) on top of the base release, as the old server
    did: `sudo /usr/local/lib/aidenhq/aidenhq-updater update --build <from.kernel>`. The server then runs `dev-<sha12>`, the
-   dump's own release. The build needs what any dev build needs (the commit on product main with `ci-required` green,
-   Docker's containerd image store, no required stop past the base release); a commit it cannot build is refused before
-   anything changes.
-5. Restore: `sudo /usr/local/lib/aidenhq/aidenhq-updater restore <folder>`. On a server that does not run the dump's release
-   yet, `restore` refuses and prints the steps above as commands, in order.
+   dump's own release. The build needs what any dev build needs: the commit on product main with `ci-required` green, and
+   Docker's containerd image store. A required stop cut after the commit does not block it. A commit it cannot build is
+   refused before anything changes.
+5. Restore: `sudo /usr/local/lib/aidenhq/aidenhq-updater restore <folder>`. On a server that does not run the dump's release,
+   `restore` refuses before anything changes and prints the steps for a clean server as commands, in order.
 
 The restore checks the dump and the roles file against their record, and the key against the fingerprint the record holds
 (a key from another install is refused before anything changes). Then it stops every service except Postgres. It puts

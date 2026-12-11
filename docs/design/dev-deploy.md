@@ -21,7 +21,8 @@ release takes. Operator steps: [updates](../operations/updates.md).
 
 1. **Checks.** A full sha on Aiden-HQ/AidenHQ `main` with `ci-required` green: the release cut's own check (`kernelOk` in
    the distro's `.github/core/cut.ts`), over GitHub's public API. It must contain the running kernel (below), and the host
-   must have reached every required stop of the release line (a dev build never jumps one).
+   must have reached every required stop of the release line that the commit contains (a dev build never jumps one; a stop
+   cut after the commit is not jumped by it).
 2. **Source.** The commit's tarball from GitHub, unpacked under `/var/lib/aidenhq/dev-builds/` and removed after.
 3. **Images.** Every image release-core builds (Caddy's front-door image included), from the same Dockerfiles and contexts, for this host's architecture only
    (`DEV_IMAGES`; release-core.yml is its source). Each is tagged in its official repository (`<repo>:dev-<sha12>`) and named

@@ -2,7 +2,7 @@
 // CLI before. `link` and `reset` run the kernel's entries inside its container, where the database and the vault are.
 import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { isDev, phaseSeconds, restoreCommands, runningOf, settled } from "./decide.ts";
+import { isDev, phaseSeconds, restoreRefusal, runningOf, settled } from "./decide.ts";
 import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
 import { writeWhole } from "./host.ts";
 import { POINTER, adopt, backupDirOf, checkGeneration, generationIn, readRecord } from "./dumps.ts";
@@ -123,9 +123,6 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         if (!rec.key) throw new Error("this dump records no master key: it was made before the install had one");
         if (keyFingerprint(key) !== rec.key) throw new Error(`${KEY} is not the master key this dump was made with`);
         const dumped = rec.from;
-        // What this server must run first: the dump's release, or for a dev build its base release and its commit built again.
-        // A record that cannot say which fails here, before anything changes.
-        const steps = restoreCommands(dumped, from);
         // An archive from another dump would put repositories missing commits the restored database names.
         const repos = await pairedLocalRepos(from, g, rec);
         // The old encrypted vault, still mounted there, is the running release's own: its files are never cleared for a restore.
@@ -133,7 +130,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         await withLock(w.dir, async () => {
           const s = await w.store.read();
           const running = s && settled(s) ? runningOf(s) : null;
-          if (running?.release !== dumped.release) throw new Error(`the dump is ${dumped.release}'s database, and this server runs ${running?.release ?? "no release"}: run ${steps.map((c) => `\`${c}\``).join(", then ")}`);
+          // This server must run the dump's own release: for a dev build, its base release with its commit built again on top.
+          if (running?.release !== dumped.release) throw new Error(restoreRefusal(running?.release ?? null, dumped, from));
           // Nothing holds this server's own secret files while they are replaced by the backup's; the app boxes come back once the
           // restored release is up.
           const notStarted = await w.host.withAppsStopped(async (restored) => {
