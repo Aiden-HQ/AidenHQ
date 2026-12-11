@@ -150,8 +150,9 @@ async function mergeStateOf(gh: GitHub, at: { owner: string; name: string; numbe
     const headCut = head?.statusCheckRollup?.contexts.pageInfo?.hasNextPage === true;
     if (base?.statusCheckRollup && !headCut && !hasPrGate(head?.statusCheckRollup)) base.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: base.oid }, base.statusCheckRollup, "baseAfter");
   }
-  // A huge PR's files are 30 serial reads, enough to run a caller's call out: only the rule's one reader of them pays for them.
-  if (!pr?.files?.pageInfo.hasNextPage || !readsFiles(pr)) return state;
+  // A huge PR's files are 30 serial reads, enough to run a caller's call out: only the rule's one reader of them pays for them,
+  // and never for a PR past GitHub's 3,000, whose list stays cut however many pages are read.
+  if (!pr?.files?.pageInfo.hasNextPage || !readsFiles(pr) || (pr.changedFiles ?? 0) > FILE_PAGES * 100) return state;
   const nodes: { path: string; changeType: string }[] = [];
   let page = 1;
   for (; page <= FILE_PAGES; page++) {

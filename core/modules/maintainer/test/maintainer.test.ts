@@ -274,8 +274,15 @@ test("a pass answers within the kernel's effect limit: past its share it asks fo
   const first = await work(h);
   expect(first.length).toBeLessThanOrEqual(500);
   expect(first.at(-1)).toMatchObject({ kind: "emit", event: "maintainer.due" });
-  const second = await work(h);
-  expect(first.filter((e) => e.kind === "call").length + second.filter((e) => e.kind === "call").length).toBe(600);
+  // Each pass's share is bounded by its call's time, so a slow runner takes more passes: the continuation runs until no pass asks for another.
+  let calls = first.filter((e) => e.kind === "call").length;
+  for (let passes = 1, more = true; more && passes < 20; passes++) {
+    const next = await work(h);
+    expect(next.length).toBeLessThanOrEqual(500);
+    calls += next.filter((e) => e.kind === "call").length;
+    more = next.some((e) => e.kind === "emit" && "event" in e && e.event === "maintainer.due");
+  }
+  expect(calls).toBe(600);
 });
 
 test("the cap counts only rejected runs and the unanswered ceiling, and never members", () => {

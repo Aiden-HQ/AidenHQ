@@ -264,13 +264,21 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
         "insert into round_claims (repo, number, until) values ($1, $2, now() + interval '1 minute') on conflict (repo, number) do update set tries = round_claims.tries + 1, until = now() + least(power(2, round_claims.tries), 60) * interval '1 minute'",
         where,
       );
+      // A round left behind must never commit: its effects would be stored under this pass, which has already answered without them.
+      // The last step before its commit checks, so leaving it and committing it exclude each other.
+      const fate: { now: "running" | "committing" | "left" } = { now: "running" };
       const round = ctx.db.tx(async ({ query: q }) => {
         const got = await deliverOnce(q, key, storedEffects, () => workPr(q, ctx, position, pr, cfg));
         await q("delete from round_claims where repo = $1 and number = $2", where);
+        if (fate.now === "left") throw new Error("the round was left behind");
+        fate.now = "committing";
         return got;
       });
-      const got = await within(round, ctx.call.deadline() - TAIL_RESERVE_MS);
+      let got = await within(round, ctx.call.deadline() - TAIL_RESERVE_MS);
+      // Already committing: its answer is moments away, and it is this pass's.
+      if (got === undefined && fate.now === "committing") got = await round;
       if (got === undefined) {
+        fate.now = "left";
         // Its transaction rolls back when the call ends; the claim backs it off, so the next pass starts on the PRs after it.
         round.catch(() => undefined);
         pass.more = true;
