@@ -257,3 +257,54 @@ test("a successor keeps the box's token", async () => {
     await db.drop();
   }
 });
+
+test("a password change's checks share the cap on checks in flight", async () => {
+  const { db, ws, id } = await setup();
+  try {
+    // Accounts of their own, since one account's checks run one at a time and never meet the cap.
+    const users = await Promise.all(Array.from({ length: 8 }, async (_, i) => {
+      const u = await id.signUp(ws, { email: `p${i}@example.com`, name: `P${i}`, password: "correct horse battery" }, "member");
+      if (typeof u !== "string") throw new Error(u.why);
+      return u;
+    }));
+    const tries = await Promise.all(users.map((u) => id.changePassword("", u, { current: "not the password", password: "a brand new password" })));
+    const codes = tries.map((t) => ("code" in t ? t.code : "ok"));
+    expect(codes.filter((c) => c === "rate_limited").length).toBe(4);
+    expect(codes.filter((c) => c === "invalid_credentials").length).toBe(4);
+  } finally {
+    await db.drop();
+  }
+});
+
+test("a legacy hash rehashed at sign-in never overwrites a password another process changed meanwhile", async () => {
+  const { db, ws, id } = await setup();
+  try {
+    const user = await id.signUp(ws, owner);
+    if (typeof user !== "string") throw new Error(user.why);
+    const enrolled = await id.enrollTotp(owner);
+    if (!("uri" in enrolled)) throw new Error(enrolled.why);
+    // The hash a change in another process writes: another account's, made with the new password.
+    const other = await id.signUp(ws, { email: "other@example.com", name: "Other", password: "a brand new password" }, "member");
+    if (typeof other !== "string") throw new Error(other.why);
+    const changed = (await db.owner.pool.query(`select password from auth.account where "userId" = $1`, [other])).rows[0].password;
+    const legacy = await Bun.password.hash(owner.password, { algorithm: "argon2id", memoryCost: 19_456, timeCost: 2 });
+    await db.owner.tx((tx) => tx.query(`update auth.account set password = $2 where "userId" = $1`, [user, legacy]));
+    // The other process's change holds the account row while the sign-in's rehash waits on it, then commits.
+    const held = await db.owner.pool.connect();
+    try {
+      await held.query("begin");
+      await held.query(`update auth.account set password = $2 where "userId" = $1`, [user, changed]);
+      const signing = id.signIn({ ...owner, totp: await codeFrom(enrolled.uri) });
+      await waitFor(async () => (await db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like 'update auth.account%'")).rowCount === 1, 30_000);
+      await held.query("commit");
+      expect(await signing).toHaveProperty("cookie");
+    } finally {
+      await held.query("rollback").catch(() => undefined);
+      held.release();
+    }
+    expect(await id.checkPassword({ email: owner.email, password: "a brand new password" })).toEqual({ enrolled: true });
+    expect(await id.checkPassword(owner)).toMatchObject({ code: "invalid_credentials" });
+  } finally {
+    await db.drop();
+  }
+}, 60_000);

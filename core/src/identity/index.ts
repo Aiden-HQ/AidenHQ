@@ -144,7 +144,6 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
   const MAX_CHECKS = 4;
   let checking = 0;
   const signInOnce = async (key: string, b: SignInBody, admit: (ws: WorkspaceId) => Promise<Refusal | undefined>): Promise<{ cookie: string } | Refusal> => {
-    if (!(await begin(key, b.password))) return bad();
     const p = await password(b.email, b.password);
     if (!p) return bad();
     // The account's workspace and the login policy are checked before the second step, so a refused sign-in never spends
@@ -182,10 +181,12 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     }
     fails.delete(key);
     // An owner imported from the legacy kernel signs in with its argon2id hash once; it becomes Better Auth's own hash
-    // here, so one format remains and a failed sign-in's cost no longer differs by account.
-    const legacyHash = await store.pool.query(`select 1 from auth.account where "userId" = $1 and "providerId" = 'credential' and password like '$argon2id$%'`, [u.id]);
-    if (legacyHash.rowCount)
-      await store.pool.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential'`, [u.id, await (await auth.$context).password.hash(b.password)]);
+    // here, so one format remains and a failed sign-in's cost no longer differs by account. Only the hash just verified is
+    // replaced: a password another process changed meanwhile stands.
+    const legacy = await store.pool.query(`select password from auth.account where "userId" = $1 and "providerId" = 'credential' and password like '$argon2id$%'`, [u.id]);
+    const old: unknown = legacy.rows[0]?.password;
+    if (typeof old === "string")
+      await store.pool.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential' and password = $3`, [u.id, await (await auth.$context).password.hash(b.password), old]);
     return { cookie };
   };
 
@@ -197,6 +198,37 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     } finally {
       checking--;
     }
+  };
+  // Every check of an account's password: one at a time per account, within the cap on checks in flight, and counted
+  // toward the account's guess limit. `fail` is the answer to a locked account, the same as to a wrong password.
+  const passwordGate = <T>(email: string, pw: string, fail: Refusal, fn: (key: string) => Promise<T | Refusal>): Promise<T | Refusal> =>
+    serial(email, fail, (key) => bounded(async () => ((await begin(key, pw)) ? fn(key) : fail)));
+  const lengthProblem = async (pw: string): Promise<Refusal | undefined> => {
+    const { minPasswordLength: min, maxPasswordLength: max } = (await auth.$context).password.config;
+    return pw.length < min || pw.length > max ? refuse("weak_password", `the password must be ${min} to ${max} characters`) : undefined;
+  };
+
+  // A revocation: remembered sessions are dropped before it, announced to every process at its commit, and dropped again
+  // after it, so a read that overlapped it is not kept.
+  const revoking = async <T>(fn: (tx: Tx) => Promise<T>): Promise<T> => {
+    forget();
+    const out = await store.tx(async (tx) => {
+      const r = await fn(tx);
+      await announceIn(tx);
+      return r;
+    });
+    forget();
+    return out;
+  };
+  // What a credential reset ends besides sessions: the account's paired devices, unused pairing codes and every MCP grant
+  // (tokens, consents and unredeemed authorization codes), so each device pairs and each MCP client consents again.
+  const endGrants = async (tx: Tx, ws: WorkspaceId, user: UserId) => {
+    await tx.query(`delete from auth.oauth_access_token where "userId" = $1`, [user]);
+    await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1`, [user]);
+    await tx.query(`delete from auth.oauth_consent where "userId" = $1`, [user]);
+    await tx.query(`delete from auth.verification where case when value like '{"type":"authorization_code"%' then value::jsonb ->> 'userId' = $1::text else false end`, [user]);
+    await tx.query("update core.devices set revoked_at = now() where workspace_id = $1 and user_id = $2 and revoked_at is null", [ws, user]);
+    await tx.query("delete from core.pair_codes where workspace_id = $1 and user_id = $2 and used_at is null", [ws, user]);
   };
 
   const oauths = new Map<string, Oauth>();
@@ -218,11 +250,10 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       guard?: (tx: Tx) => Promise<Refusal | undefined>,
       after?: (tx: Tx, id: UserId) => Promise<void>,
     ): Promise<UserId | Refusal> {
-      const ctx = await auth.$context;
       if (!z.email().safeParse(b.email).success) return refuse("invalid_email", "that is not an email address");
-      const { minPasswordLength: min, maxPasswordLength: max } = ctx.password.config;
-      if (b.password.length < min || b.password.length > max) return refuse("weak_password", `the password must be ${min} to ${max} characters`);
-      const hash = await ctx.password.hash(b.password);
+      const weak = await lengthProblem(b.password);
+      if (weak) return weak;
+      const hash = await (await auth.$context).password.hash(b.password);
       try {
         return await store.tx(async (tx) => {
           const refused = await guard?.(tx);
@@ -242,8 +273,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
 
     // The password step alone, limited like a sign-in: whether the password is right and whether the account already has a
     // confirmed authenticator. No session is kept. First run uses it to resume a half-finished account.
-    checkPassword: (b: { email: string; password: string }): Promise<{ enrolled: boolean } | Refusal> => serial(b.email, bad(), async (key) => {
-      if (!(await begin(key, b.password))) return bad();
+    checkPassword: (b: { email: string; password: string }): Promise<{ enrolled: boolean } | Refusal> => passwordGate(b.email, b.password, bad(), async (key) => {
       const p = await password(b.email, b.password);
       if (!p) return bad();
       await signOut(p.cookie);
@@ -261,20 +291,17 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
 
     async resetAuthenticator(email: string, after?: (tx: Tx, id: UserId) => Promise<void>): Promise<boolean> {
       const key = email.toLowerCase();
-      const id = await store.tx(async (tx) => {
-        const { rows } = await tx.query("select id from core.users where email = $1 for update", [key]);
+      const id = await revoking(async (tx) => {
+        const { rows } = await tx.query("select id, workspace_id from core.users where email = $1 for update", [key]);
         if (!rows[0]) return undefined;
         const user = UserId.parse(rows[0].id);
-        forget();
         await tx.query(`delete from auth.session where "userId" = $1`, [user]);
         await tx.query(`delete from auth.two_factor where "userId" = $1`, [user]);
         await tx.query("update core.users set two_factor_enabled = false, updated_at = now() where id = $1", [user]);
-        await announceIn(tx);
+        await endGrants(tx, WorkspaceId.parse(rows[0].workspace_id), user);
         await after?.(tx, user);
         return user;
       });
-      // The transaction is committed: drop anything a read that overlapped it may have cached.
-      if (id !== undefined) forget();
       fails.delete(key);
       return id !== undefined;
     },
@@ -301,30 +328,29 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       return this.invite(ws, email, now, true);
     },
 
-    // The holder sets a new password: their sessions end, a sign-in lockout lifts, the authenticator stays, and the link is spent.
+    // The holder sets a new password: their sessions, paired devices and MCP grants end, a sign-in lockout lifts, the
+    // authenticator stays, and the link is spent.
     async acceptReset(ws: WorkspaceId, code: string, password: string, now = Date.now()): Promise<{ ok: true } | Refusal> {
       const claim = invites.read(code);
       const bad = refuse("invalid_invite", "this link is wrong, used or has expired: ask for a new one");
       if (!claim || claim.reset !== true || claim.workspace !== ws || claim.until < now) return bad;
-      const { minPasswordLength: min, maxPasswordLength: max } = (await auth.$context).password.config;
-      if (password.length < min || password.length > max) return refuse("weak_password", `the password must be ${min} to ${max} characters`);
+      const weak = await lengthProblem(password);
+      if (weak) return weak;
       return bounded(async () => {
         const hash = await (await auth.$context).password.hash(password);
-        const out = await store.tx(async (tx) => {
+        const out = await revoking(async (tx) => {
           const link = await tx.query("select 1 from core.invites where workspace_id = $1 and email = $2 and issued = $3 for update", [ws, claim.email, claim.issued]);
           if (!link.rowCount) return bad;
           const { rows } = await tx.query("select id from core.users where workspace_id = $1 and email = $2 and role = 'member' and disabled_at is null for update", [ws, claim.email]);
           if (!rows[0]) return bad;
-          await tx.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential'`, [rows[0].id, hash]);
-          forget();
-          await tx.query(`delete from auth.session where "userId" = $1`, [rows[0].id]);
+          const user = UserId.parse(rows[0].id);
+          await tx.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential'`, [user, hash]);
+          await tx.query(`delete from auth.session where "userId" = $1`, [user]);
+          await endGrants(tx, ws, user);
           await tx.query("delete from core.invites where workspace_id = $1 and email = $2", [ws, claim.email]);
-          await announceIn(tx);
-          fails.delete(claim.email);
           return { ok: true as const };
         });
-        // The transaction is committed: drop anything a read that overlapped it may have cached.
-        if (!("kind" in out)) forget();
+        if (!("kind" in out)) fails.delete(claim.email);
         return out;
       });
     },
@@ -344,9 +370,8 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     // Starts enrolment; the first signIn with a code from this authenticator confirms it. Refused once one is confirmed.
     // `admit` runs with the account's workspace once the password is checked, as sign-in's does; its password checks share
     // sign-in's cap on checks in flight.
-    enrollTotp: (b: { email: string; password: string }, admit: (ws: WorkspaceId) => Promise<Refusal | undefined> = async () => undefined): Promise<{ uri: string } | Refusal> => serial(b.email, bad(), (key) => bounded(async () => {
-      // A locked account answers like a wrong password, so the limit reveals nothing about which addresses exist.
-      if (!(await begin(key, b.password))) return bad();
+    // A locked account answers like a wrong password, so the limit reveals nothing about which addresses exist.
+    enrollTotp: (b: { email: string; password: string }, admit: (ws: WorkspaceId) => Promise<Refusal | undefined> = async () => undefined): Promise<{ uri: string } | Refusal> => passwordGate(b.email, b.password, bad(), async (key) => {
       const p = await password(b.email, b.password);
       // An enrolled account answers like a wrong password, so enrolment is no password oracle.
       if (!p || p.enrolled) {
@@ -365,13 +390,13 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       } finally {
         await signOut(p.cookie);
       }
-    })),
+    }),
 
     // The second step is a TOTP code or one of the owner's single-use backup codes. `admit` runs once the session exists
     // and before it is handed out, with the account's workspace: a refusal there signs it out (the account is another
     // workspace's, or the login policy changed since the request was routed).
     signIn: (b: SignInBody, admit: (ws: WorkspaceId) => Promise<Refusal | undefined> = async () => undefined): Promise<{ cookie: string } | Refusal> =>
-      serial(b.email, bad(), (key) => bounded(() => signInOnce(key, b, admit))),
+      passwordGate(b.email, b.password, bad(), (key) => signInOnce(key, b, admit)),
 
 
     async session(cookie: string): Promise<BoardSession | undefined> {
@@ -411,17 +436,12 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     // A deleted row ends that session on its next request (the remembered sessions are cleared here).
     async revokeSession(user: UserId, id: string, after?: (tx: Tx) => Promise<void>): Promise<boolean> {
       if (!z.uuid().safeParse(id).success) return false;
-      forget();
-      const revoked = await store.tx(async (tx) => {
+      return revoking(async (tx) => {
         const { rowCount } = await tx.query(`delete from auth.session where "userId" = $1 and id = $2`, [user, id]);
         if (rowCount !== 1) return false;
-        await announceIn(tx);
         await after?.(tx);
         return true;
       });
-      // The delete is committed: drop anything a read that overlapped it may have cached.
-      forget();
-      return revoked;
     },
 
     // New backup codes replace the old ones; the password is asked again, as Better Auth's endpoint requires.
@@ -431,18 +451,25 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       return { codes: z.object({ backupCodes: z.array(z.string()) }).parse(r).backupCodes };
     },
 
-    // A new password needs the current one (wrong tries count toward the account's limit, as sign-in's do) and ends every
-    // other session of the account; the answer is the new session's cookie, which replaces this one.
+    // A new password needs the current one (wrong tries count toward the account's limit, as sign-in's do). It ends every
+    // session of the account, its paired devices and its MCP grants; the answer is a new session's cookie, which replaces this one.
+    // Better Auth writes the password in its own transaction, so the grants end first: a crash between the two leaves the old
+    // password with the grants gone, and repeating the change finishes it.
     async changePassword(cookie: string, user: UserId, b: { current: string; password: string }): Promise<{ cookie: string } | Refusal> {
-      const { rows } = await store.pool.query("select email from core.users where id = $1", [user]);
+      const { rows } = await store.pool.query("select email, workspace_id from core.users where id = $1", [user]);
       const key = z.string().parse(rows[0]?.email);
-      const { minPasswordLength: min, maxPasswordLength: max } = (await auth.$context).password.config;
-      if (b.password.length < min || b.password.length > max) return refuse("weak_password", `the password must be ${min} to ${max} characters`);
-      return serial(key, refuse("invalid_credentials", "the password is wrong"), async () => {
-        if (!(await begin(key, b.current))) return refuse("invalid_credentials", "the password is wrong");
-        forget();
+      const ws = WorkspaceId.parse(rows[0]?.workspace_id);
+      const weak = await lengthProblem(b.password);
+      if (weak) return weak;
+      const wrong = refuse("invalid_credentials", "the password is wrong");
+      return passwordGate(key, b.current, wrong, async () => {
+        const ctx = await auth.$context;
+        const { rows: held } = await store.pool.query(`select password from auth.account where "userId" = $1 and "providerId" = 'credential'`, [user]);
+        const hash: unknown = held[0]?.password;
+        if (typeof hash !== "string" || !(await ctx.password.verify({ hash, password: b.current }))) return wrong;
+        await revoking((tx) => endGrants(tx, ws, user));
         const r = await auth.api.changePassword({ body: { currentPassword: b.current, newPassword: b.password, revokeOtherSessions: true }, headers: new Headers({ cookie }), returnHeaders: true }).catch(refused);
-        if (!r) return refuse("invalid_credentials", "the password is wrong");
+        if (!r) return wrong;
         fails.delete(key);
         await announce();
         // The other sessions are gone: drop anything a read that overlapped the change may have cached.
@@ -573,14 +600,11 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       return rows[0] === undefined ? undefined : DeviceRow.parse(rows[0]);
     },
 
-    /** Everything an account holds, ended inside the caller's transaction: its sessions, MCP tokens, devices and unused pairing codes. */
+    /** Everything an account holds, ended inside the caller's transaction: its sessions, MCP grants, devices and unused pairing codes. */
     async revokeAll(tx: Tx, ws: WorkspaceId, user: UserId): Promise<void> {
       forget();
       await tx.query(`delete from auth.session where "userId" = $1`, [user]);
-      await tx.query(`delete from auth.oauth_access_token where "userId" = $1`, [user]);
-      await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1`, [user]);
-      await tx.query("update core.devices set revoked_at = now() where workspace_id = $1 and user_id = $2 and revoked_at is null", [ws, user]);
-      await tx.query("delete from core.pair_codes where workspace_id = $1 and user_id = $2 and used_at is null", [ws, user]);
+      await endGrants(tx, ws, user);
       // Fires when the caller's transaction commits, so no other process accepts the account after it is disabled.
       await announceIn(tx);
     },

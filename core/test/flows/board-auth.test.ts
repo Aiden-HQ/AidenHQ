@@ -8,6 +8,8 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { authRoutes, buildIdOf, DEVICE_HEADER, isRaw, type Route } from "../../src/board/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
+import { runReset } from "../../src/lifecycle/index.ts";
+import { newMasterKey, openVault, readMasterKey } from "../../src/modhost/index.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
 import { until } from "../until.ts";
 
@@ -20,6 +22,12 @@ afterEach(closeBoards);
 // no Origin anywhere but the web's consent post.
 // `beforeExchange` runs between consent and the code exchange (the exchange may then be refused).
 async function mcpToken(b: Board, cookie: string, beforeExchange?: () => Promise<void>): Promise<string> {
+  return (await mcpGrant(b, cookie, beforeExchange)).access;
+}
+
+// The whole grant: its tokens, whether its refresh token still refreshes, and whether a fresh authorize by the same client
+// (with `cookie`'s session) asks for consent again instead of answering at once.
+async function mcpGrant(b: Board, cookie: string, beforeExchange?: () => Promise<void>) {
   const challenge = (await b.at("/mcp", { method: "POST", body: "{}" })).headers.get("www-authenticate") ?? "";
   const meta = await (await fetch(/resource_metadata="([^"]+)"/.exec(challenge)?.[1] ?? "")).json();
   expect(meta.resource).toBe(`${b.base}/mcp`);
@@ -48,7 +56,17 @@ async function mcpToken(b: Board, cookie: string, beforeExchange?: () => Promise
   if (beforeExchange) await beforeExchange();
   const tok = await fetch(as.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirect, client_id: clientId, code_verifier: verifier, resource: meta.resource }) });
   if (!beforeExchange) expect(tok.status).toBe(200);
-  return String((await tok.json()).access_token ?? "");
+  const got = await tok.json();
+  const refresh = String(got.refresh_token ?? "");
+  return {
+    access: String(got.access_token ?? ""),
+    refresh,
+    refreshes: async () => (await fetch(as.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refresh, client_id: clientId, resource: meta.resource }) })).status === 200,
+    asksConsent: async (session: string) => {
+      const again = await fetch(`${as.authorization_endpoint}?${q}`, { headers: { cookie: session }, redirect: "manual" });
+      return new URL(again.headers.get("location") ?? "", b.base).hash.startsWith("#/consent");
+    },
+  };
 }
 
 const callMcp = (b: Board, token: string) => b.at("/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "status", arguments: {} } }) });
@@ -738,4 +756,140 @@ test("the build id is the web entry's hashed name", () => {
   expect(buildIdOf(join(dir, "missing"))).toBe("");
   expect(buildIdOf(undefined)).toBe("");
   rmSync(dir, { recursive: true });
+});
+
+// What an account holds besides its sessions: a paired device and a pairing code not yet used. `paired` asks the device; `pairs`
+// spends the code (ask it last).
+async function holdings(b: Board, user: string, role: "owner" | "member") {
+  const as = { user: UserId.parse(user), workspace: b.w.ws, role };
+  const device = await b.w.core.identity.pairDevice(await b.w.core.identity.pairCode(as), "phone");
+  if (!("deviceKey" in device)) throw new Error(device.why);
+  const code = await b.w.core.identity.pairCode(as);
+  return {
+    paired: async () => (await b.w.core.identity.device(device.deviceKey)) !== undefined,
+    pairs: async () => "deviceKey" in (await b.w.core.identity.pairDevice(code, "tablet")),
+  };
+}
+
+// A member's MCP grant as rows (the /mcp door is the owner's, so a member's token can't be called): its token, refresh token and consent.
+async function memberGrant(b: Board, user: string) {
+  await b.w.db.owner.tx(async (tx) => {
+    await tx.query(`insert into auth.oauth_client ("clientId", "redirectUris") values ('member-client', '[]') on conflict do nothing`);
+    await tx.query(`insert into auth.oauth_access_token (token, "clientId", "userId", resources, "expiresAt", "createdAt", scopes) values ($1, 'member-client', $2, '[]', now() + interval '1 hour', now(), '[]')`, [randomBytes(8).toString("hex"), user]);
+    await tx.query(`insert into auth.oauth_refresh_token (token, "clientId", "userId", "expiresAt", "createdAt", scopes) values ($1, 'member-client', $2, now() + interval '1 day', now(), '[]')`, [randomBytes(8).toString("hex"), user]);
+    await tx.query(`insert into auth.oauth_consent ("clientId", "userId", scopes, "createdAt", "updatedAt") values ('member-client', $1, '[]', now(), now())`, [user]);
+  });
+  return async () =>
+    Number((await b.w.db.owner.pool.query(
+      `select (select count(*) from auth.oauth_access_token where "userId" = $1) + (select count(*) from auth.oauth_refresh_token where "userId" = $1) + (select count(*) from auth.oauth_consent where "userId" = $1) as n`,
+      [user],
+    )).rows[0].n);
+}
+
+test("a password change ends the account's devices, pairing codes and MCP grants, keeps this browser, and leaves the other account's", async () => {
+  const b = await setup();
+  const m = await member(b);
+  const cookie = m.owned;
+  const mine = await holdings(b, b.user, "owner");
+  const grant = await mcpGrant(b, cookie);
+  const theirs = await holdings(b, m.id, "member");
+  const theirGrant = await memberGrant(b, m.id);
+  // Two more sessions (a code signs in once, so by backup codes); ending one is a logout of that session only.
+  const codes = ((await (await b.post("/api/backup-codes", cookie, { password: owner.password })).json()) as { codes: string[] }).codes;
+  const another = async (code: string) => cookieOf(await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, backupCode: code }) }));
+  const [ended, kept] = [await another(codes[0] ?? ""), await another(codes[1] ?? "")];
+  const { sessions } = (await (await b.at("/api/sessions", { headers: { cookie: ended } })).json()) as { sessions: { id: string; current: boolean }[] };
+  expect((await b.post(`/api/sessions/${sessions.find((x) => x.current)?.id}`, cookie, {}, "DELETE")).status).toBe(200);
+  expect([(await b.at("/api/session", { headers: { cookie: ended } })).status, (await b.at("/api/session", { headers: { cookie: kept } })).status]).toEqual([401, 200]);
+  expect([await mine.paired(), (await callMcp(b, grant.access)).status]).toEqual([true, 200]);
+  // A wrong current password changes nothing.
+  expect((await b.post("/api/password", cookie, { current: "not it at all", password: "a brand new password" })).status).toBe(422);
+  expect([await mine.paired(), (await callMcp(b, grant.access)).status]).toEqual([true, 200]);
+
+  const changed = await b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });
+  expect(changed.status).toBe(200);
+  const fresh = cookieOf(changed);
+  expect((await b.at("/api/session", { headers: { cookie: fresh } })).status).toBe(200);
+  for (const old of [cookie, kept]) expect((await b.at("/api/session", { headers: { cookie: old } })).status).toBe(401);
+  expect((await callMcp(b, grant.access)).status).toBe(401);
+  expect(await grant.refreshes()).toBe(false);
+  expect(await grant.asksConsent(fresh)).toBe(true);
+  expect([await mine.paired(), await mine.pairs()]).toEqual([false, false]);
+  // The member's are untouched.
+  expect([await theirs.paired(), await theirGrant(), await theirs.pairs()]).toEqual([true, 3, true]);
+});
+
+test("a member's password reset ends their devices, pairing codes and MCP grants, and leaves the owner's", async () => {
+  const b = await setup();
+  const m = await member(b);
+  const theirs = await holdings(b, m.id, "member");
+  const theirGrant = await memberGrant(b, m.id);
+  const mine = await holdings(b, b.user, "owner");
+  const grant = await mcpGrant(b, m.owned);
+  const link = ((await (await b.post(`/api/people/${m.id}/link`, m.owned)).json()) as { link: string }).link.split("/#/reset/")[1] ?? "";
+  const reset = await b.at("/api/password/reset", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: link, password: "a brand new password" }) });
+  expect(reset.status).toBe(200);
+  expect([await theirs.paired(), await theirGrant(), await theirs.pairs()]).toEqual([false, 0, false]);
+  expect([await mine.paired(), (await callMcp(b, grant.access)).status, await grant.refreshes(), await mine.pairs()]).toEqual([true, 200, true, true]);
+});
+
+test("the owner's reset of a member's authenticator ends the member's devices and MCP grants, and leaves the owner's", async () => {
+  const b = await setup();
+  const m = await member(b);
+  const theirs = await holdings(b, m.id, "member");
+  const theirGrant = await memberGrant(b, m.id);
+  const mine = await holdings(b, b.user, "owner");
+  expect((await b.post(`/api/people/${m.id}/reset`, m.owned)).status).toBe(200);
+  expect([await theirs.paired(), await theirGrant(), await theirs.pairs()]).toEqual([false, 0, false]);
+  expect([await mine.paired(), await mine.pairs()]).toEqual([true, true]);
+});
+
+test("`aidenhq reset` ends the owner's devices, pairing codes and MCP grants, and leaves a member's", async () => {
+  const b = await setup();
+  const m = await member(b);
+  const mine = await holdings(b, b.user, "owner");
+  const grant = await mcpGrant(b, m.owned);
+  const theirs = await holdings(b, m.id, "member");
+  const theirGrant = await memberGrant(b, m.id);
+  // The install's vault, as the CLI opens it from its environment.
+  const dir = mkdtempSync(join(tmpdir(), "ahq-files-"));
+  const keyFile = join(mkdtempSync(join(tmpdir(), "ahq-key-")), "master.key");
+  writeFileSync(keyFile, `${newMasterKey()}\n`, { mode: 0o600 });
+  const v = await openVault({ store: b.w.db.owner, ws: b.w.ws, key: readMasterKey(keyFile), dir });
+  for (const n of ["auth_secret", "agent_token_key"]) v.put(n, vault(n));
+  await v.close();
+  expect(await runReset({ DATABASE_URL: b.w.db.url, AIDENHQ_SECRETS: dir, AIDENHQ_MASTER_KEY_FILE: keyFile }, owner.email)).toContain("/setup?token=");
+  await until("the reset reaches this process", async () => (await b.at("/api/session", { headers: { cookie: m.owned } })).status === 401);
+  expect((await callMcp(b, grant.access)).status).toBe(401);
+  expect(await grant.refreshes()).toBe(false);
+  expect([await mine.paired(), await mine.pairs()]).toEqual([false, false]);
+  expect([await theirs.paired(), await theirGrant(), await theirs.pairs()]).toEqual([true, 3, true]);
+  rmSync(dir, { recursive: true });
+  rmSync(keyFile);
+});
+
+test("a password change cut off after its revocation ends, once repeated, as an uninterrupted one", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const mine = await holdings(b, b.user, "owner");
+  const grant = await mcpGrant(b, cookie);
+  // The credential write fails, as a crash between the two steps would leave it.
+  await b.w.db.owner.tx((tx) =>
+    tx.query(`create function public.cut() returns trigger language plpgsql as $$ begin raise exception 'cut'; end $$;
+      create trigger cut before update of password on auth.account for each row execute function public.cut()`),
+  );
+  const cut = await b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });
+  expect(cut.status).toBeGreaterThanOrEqual(500);
+  // The old password stands, and what the change revokes is already gone.
+  expect(await b.w.core.identity.checkPassword(owner)).toEqual({ enrolled: true });
+  expect([await mine.paired(), (await callMcp(b, grant.access)).status, await grant.refreshes()]).toEqual([false, 401, false]);
+  await b.w.db.owner.tx((tx) => tx.query("drop trigger cut on auth.account; drop function public.cut()"));
+  // Better Auth's own transaction rolled back, so this browser is still signed in and repeats the change.
+  expect((await b.at("/api/session", { headers: { cookie } })).status).toBe(200);
+  const again = await b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });
+  expect(again.status).toBe(200);
+  expect((await b.at("/api/session", { headers: { cookie: cookieOf(again) } })).status).toBe(200);
+  expect(await b.w.core.identity.checkPassword({ email: owner.email, password: "a brand new password" })).toEqual({ enrolled: true });
+  expect(await b.w.core.identity.checkPassword(owner)).toMatchObject({ code: "invalid_credentials" });
+  expect(await mine.pairs()).toBe(false);
 });

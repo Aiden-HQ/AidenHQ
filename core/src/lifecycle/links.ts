@@ -47,8 +47,8 @@ export async function runSetupLink(env: Env, o: { hash?: string; email?: string;
   });
 }
 
-/** `aidenhq reset <email>`: the account's sessions end, its authenticator goes and the lockout lifts; the printed link, bound to that
- * email, lets the owner enrol again. */
+/** `aidenhq reset <email>`: the account's sessions, paired devices and MCP grants end, its authenticator goes and the lockout lifts;
+ * the printed link, bound to that email, lets the owner enrol again. */
 export async function runReset(env: Env, email: string): Promise<string> {
   return withWorkspace(env, async ({ store, ws }) => {
     const vault = await envVault(env, store, ws);
