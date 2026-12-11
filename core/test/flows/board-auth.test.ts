@@ -306,15 +306,15 @@ test("oidc login closes the password doors", async () => {
 
 test("a committed switch to OIDC closes password sign-in and backup codes before the view catches up", async () => {
   const b = await setup();
+  // Committed, but the view has not reloaded yet: a password sign-in with an unspent code is refused as the session is issued.
+  await b.row("login", "oidc");
+  const refused = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp: await b.totp() }) });
+  expect([refused.status, (await refused.json()).code, refused.headers.getSetCookie()]).toEqual([403, "oidc_only", []]);
+  expect(await b.w.core.identity.sessions(b.user)).toEqual([]);
+  // A session from before the switch can't make backup codes.
+  await b.row("login", "accounts");
   const cookie = await b.signIn();
   await b.row("login", "oidc");
-  // Sign-in rechecks the login policy as the session is issued.
-  for (const second of [{ totp: await b.totp() }, { backupCode: "unused" }]) {
-    const r = await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: owner.email, password: owner.password, ...second }) });
-    expect(r.status).toBeGreaterThanOrEqual(400);
-    expect(r.headers.getSetCookie()).toEqual([]);
-  }
-  expect((await b.w.core.identity.sessions(b.user)).length).toBe(1);
   const r = await b.post("/api/backup-codes", cookie, { password: owner.password });
   expect([r.status, (await r.json()).code]).toEqual([403, "oidc_only"]);
   // Nor is a password member added: they could never enrol or sign in.

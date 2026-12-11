@@ -340,13 +340,15 @@ test("delegated lanes, one fixture per lane", async () => {
   await x.settled(blocked);
   await x.task(kid, { title: "child", parent: blocked });
   const queued = await x.tx((t) => createTask(t, { title: "queued", assignee: { agent: later }, by: x.owner, authority: "owner", due: new Date(Date.now() + 3_600_000) }));
+  // A wait on another agent's reply is blocked, not the owner's.
+  const onAgent = await x.tx((t) => createTask(t, { title: "waits on an agent", assignee: { agent: asker }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r2", wait: "o:reply:a", requester: { kind: "agent", agent: parent, task: blocked } } }));
   const finished = await x.task(finisher, { title: "finished" });
   await x.settled(finished);
   await x.tx((c) => close(c, finished, "done", x.owner));
 
   const board = z.object({ work: z.array(z.object({ id: z.string(), lane: z.string(), failed: z.boolean() })) }).parse((await x.call("GET", "/api/board")).body);
   const laneOfTask = (id: TaskId) => board.work.find((c) => c.id === id)?.lane;
-  expect([working, needsYou, blocked, queued, finished].map(laneOfTask)).toEqual(["working", "needs_you", "blocked", "queued", "done_today"]);
+  expect([working, needsYou, blocked, onAgent, queued, finished].map(laneOfTask)).toEqual(["working", "needs_you", "blocked", "blocked", "queued", "done_today"]);
 });
 
 test("assign stops the previous run and the new agent gets the note", async () => {
@@ -846,6 +848,11 @@ test("task mutations: create, comment, close, reopen, attach, retry, chat; only 
 
   // Every mutation is the owner's.
   expect(await x.call("POST", "/api/tasks", { input: { title: "nope", assignee: "me" }, signedOut: true })).toMatchObject({ status: 401, body: { code: "signed_out" } });
+  // Past the gate, the mutation rechecks the caller is still the owner (one demoted meanwhile is a member now).
+  const member = UserId.parse((await x.q("insert into core.users (workspace_id, email, name, role) values ($1, 'm@x.test', 'M', 'member') returning id", [x.ws]))[0].id);
+  const create = x.json.find((r) => r.method === "POST" && r.path === "/api/tasks");
+  expect(await create?.handle({ ws: x.ws, user: member, via: "board", input: { title: "nope", assignee: "me" }, params: {}, req: new Request("http://board.test/") })).toMatchObject({ code: "not_owner" });
+  expect(await x.q("select 1 from core.tasks where title = 'nope'")).toEqual([]);
 });
 
 test("every route's output parses with its contract", async () => {
