@@ -81,8 +81,6 @@ bun run eval --workload aiden --from 2026-12-05 --to 2026-12-07 --concurrency 2
 | --- | --- | --- |
 | Intake | batch replay, decision agreement + judge | `bun run eval --workload intake` |
 | Aiden, Fleet Steward, Maintainer (its runs), Meetings, App Maintainer, Security Watch, Aria, Architect, Server Manager, UI Designer, Red Teamer, Open Loops, Reviewer Manager, local-module agents (velocity, roadmap) | job replay + pairwise judge | `bun run eval --workload <agent key>` |
-| Code review (which heads get which reviews, each head's risk tier) | recorded PR events into the real module, no model | `bun run evals/code-review.ts --from … --to … --settings <code_review.json>` |
-| Maintainer (which issues get a fix, build, triage or decision task) | recorded issue events into the real module, no model | `bun run evals/maintainer.ts --from … --to …` |
 | Engineers (coding) | `coding/` (a throwaway VM) | `coding/README.md` |
 | Code review findings, Ship | not replayed: findings need the reviewer engines in a computer box; Ship's rounds read live PR state (mergeability, the merge verdict) that no capture records | |
 
@@ -171,21 +169,3 @@ replay in parallel (`--concurrency`, default 4); Intake replays its window in or
   for review, since the agent may have made them only because the read failed.
 - A case whose attempt fails (or never settles) is reported `failed`, never waited on: core parks a failed attempt's input (the
   board shows it failed; an owner retry or new input runs it again), so the replay does not wait for it.
-
-## Parity
-
-The release gate runs both workloads on the instance repo's frozen fixture set (`baselines/fixtures-manifest.json`, written by
-`freeze-fixtures.mjs`) and writes one JSON:
-
-```sh
-bun run parity --manifest <fixtures-manifest.json> --release <sha> --out <parity.json>
-```
-
-- It verifies every manifest file's sha256 before the eval key is read or any model call is made. A changed or missing file
-  exits non-zero naming it: that is the only non-zero exit (a missing eval key is reported per workload). A workload that fails, has too little data or cannot run is
-  reported (`fail`, `insufficient`, `error`), never blocks.
-- The window runs from the manifest's `first_tape_day` to its last day (`--from`/`--to` override). `intake` and `aiden`
-  are `runEval` on the manifest's files; `coding` and `review` are `unavailable` until their harnesses exist. A workload is
-  one entry in `WORKLOADS`.
-- The JSON holds per workload the verdict, coverage, calls and dollars per case, and the model id, plus the release sha and the
-  manifest's sha256. It carries no text (`textFree`).
