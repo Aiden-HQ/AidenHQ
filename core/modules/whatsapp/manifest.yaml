@@ -25,6 +25,7 @@ connections:
         - whatsapp_owner
         - whatsapp_notices
         - whatsapp_updates
+        - whatsapp_wait
         - whatsapp_history
       write:
         - send_notice
@@ -42,6 +43,7 @@ connections:
       named:
         - whatsapp_notices
         - whatsapp_updates
+        - whatsapp_wait
         - whatsapp_history
     sends:
       send_notice:

@@ -10,7 +10,7 @@ import { TdError } from "./td.js";
 import type { AgentSends } from "./store.js";
 import { WRITES } from "./writes.js";
 
-type ServerDeps = { auth: Auth; guard: ReturnType<typeof adapterGuard>; send: ReturnType<typeof sender>; feed?: { page(after: number, limit: number): unknown }; history?: (args: HistoryArgs) => Promise<HistoryPage>; sends?: AgentSends };
+type ServerDeps = { auth: Auth; guard: ReturnType<typeof adapterGuard>; send: ReturnType<typeof sender>; feed?: { page(after: number, limit: number): unknown; wait(after: number | undefined, ms: number, signal?: AbortSignal): Promise<number> }; history?: (args: HistoryArgs) => Promise<HistoryPage>; sends?: AgentSends };
 
 // Pairing is the adapter's reserved `aidenhq_pair_*` tools (the kernel's `signins` relays them): a QR code to scan, then the two-step
 // password when the account has one. The connection's health read is `telegram_owner`, which fails while the account is not signed in
@@ -54,11 +54,12 @@ export function buildServer(d: ServerDeps): McpServer {
   registerPairing(server, d.auth, () => d.guard.account());
   // Read by the module's worker, which hands each notice to the host's `notify(text, { key, kind })`; answers even while signed out.
   server.registerTool("telegram_notices", { description: "What the owner is to be told about the account's session: a sign-out Telegram made, under a stable key.", inputSchema: z.strictObject({}), annotations: { readOnlyHint: true } }, async () => json({ notices: d.auth.notices() }));
-  // The module's source reads these two, and a manifest `named` tool reaches no agent by a plain `read` grant: the queue's text is unfenced and a read trims it.
+  // The module's source reads these, and a manifest `named` tool reaches no agent by a plain `read` grant: the queue's text is unfenced and a read trims it.
   const { feed, history } = d;
   if (feed) {
     // Outside `read()`: the queue answers while signed out, so a revoked session's last updates still reach the source.
     server.registerTool("telegram_updates", { description: "The source's feed: updates after the cursor `after` (what the last page ended at, which also acknowledges everything up to it), in order, with the cursor to pass next.", inputSchema: z.strictObject({ after: z.string().regex(/^[0-9]{1,15}$/), limit: z.number().int().min(1).max(200).optional() }), annotations: { readOnlyHint: true } }, async (a) => json(feed.page(Number(a.after), a.limit ?? 100)));
+    server.registerTool("telegram_wait", { description: "The source's doorbell: the feed's head (its newest seq) as soon as it differs from `after`, else after `wait_ms`. Reads and acknowledges nothing.", inputSchema: z.strictObject({ after: z.string().regex(/^[0-9]{1,15}$/).optional(), wait_ms: z.number().int().min(0).max(25_000).optional() }), annotations: { readOnlyHint: true } }, async (a, extra) => json({ head: String(await feed.wait(a.after === undefined ? undefined : Number(a.after), a.wait_ms ?? 0, extra.signal)) }));
   }
   if (history) {
     server.registerTool("telegram_history", { description: "The source's history read, the first backfill and a recovery walk alike: the member chats back to `since`, a few pages per call; pass `page` back from the previous answer until it names none.", inputSchema: z.strictObject({ since: z.iso.datetime({ offset: true }), until: z.iso.datetime({ offset: true }), page: z.string().max(100_000).optional(), plan: z.literal(true).optional(), chats: z.array(z.string()).max(100_000).optional() }), annotations: { readOnlyHint: true } }, async (a) => {

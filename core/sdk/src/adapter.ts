@@ -332,11 +332,37 @@ export function updateFeed(db: DatabaseSync) {
     // `invalid` is the adapter's own marker: a stored body never carries one through.
     return obj.success ? { ...obj.data, invalid: undefined, seq } : { seq, invalid: "the stored update is not a JSON object" };
   };
+  const head = () => z.object({ head: z.number() }).parse(q.head.get()).head;
+  // Callers parked in `wait`: each push rings them all. A push inside a transaction rings before its commit, but node:sqlite is
+  // synchronous, so the waiter's answer runs only after the transaction has ended.
+  const waiters = new Set<() => void>();
   return {
-    push: (update: unknown): void => void q.add.run(JSON.stringify(update)),
+    push: (update: unknown): void => {
+      q.add.run(JSON.stringify(update));
+      for (const ring of [...waiters]) ring();
+    },
+    /**
+     * The doorbell (`<service>_wait`): the queue's head as soon as it differs from `after` (a push, or a replaced file's lower head),
+     * else at `ms` or `signal`. It reads nothing and trims nothing, so the source's cursor stays the only reader.
+     */
+    wait(after: number | undefined, ms: number, signal?: AbortSignal): Promise<number> {
+      const now = head();
+      if (after === undefined || now !== after || signal?.aborted) return Promise.resolve(now);
+      return new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          waiters.delete(done);
+          signal?.removeEventListener("abort", done);
+          resolve(head());
+        };
+        const timer = setTimeout(done, ms);
+        waiters.add(done);
+        signal?.addEventListener("abort", done, { once: true });
+      });
+    },
     page(after: number, limit: number): { updates: unknown[]; next: string; reset?: true } {
-      const head = z.object({ head: z.number() }).parse(q.head.get()).head;
-      if (after > head) return { updates: [], next: String(head), reset: true };
+      const h = head();
+      if (after > h) return { updates: [], next: String(h), reset: true };
       q.trim.run(after);
       const rows = z.array(Row).parse(q.page.all(after, limit));
       // A body that is not a JSON object comes back as `{ seq, invalid }` on its trusted sequence, so one corrupt row never fails the page.

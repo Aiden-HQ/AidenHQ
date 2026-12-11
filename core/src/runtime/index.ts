@@ -20,7 +20,7 @@ import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fl
 import { bindIncidents } from "./incidents.ts";
 import { installSourceReplayTools, sourceReplayOps, SOURCE_REPLAY } from "./source-replay.ts";
 import { validZone } from "../schedule/index.ts";
-import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueSources, pausePasses, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, secretValues, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
+import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, secretValues, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -819,7 +819,7 @@ export async function startCore(
       },
       ...(sd
         ? {
-            due: () => dueSources(sd),
+            due: () => dueNow(sd),
           }
         : {}),
       ...(sd || reconciler
@@ -889,7 +889,7 @@ export async function startCore(
   const reader = runSources && schemaDeps ? sourceReader(schemaDeps) : undefined;
   const listeners = gatedListeners?.listeners;
   if (sd && runSources && listeners && reader) {
-    if (host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader });
+    if (host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader, wake: (source, account) => wake(sd, runSources.ws, source, account, listeners.holder) });
     if (http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
   }
   // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
@@ -1066,7 +1066,9 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
     resync: (ws: WorkspaceId, source: string, account: string, scope: string, o?: { claim?: (tx: Tx) => Promise<void | Refusal>; scopeAware?: boolean }) => resync(d, ws, source, account, scope, undefined, o),
     replayScope: (ws: WorkspaceId, source: string, account: string, scope: string, from: string) => replay(d, ws, source, account, scope, from),
     gap: (ws: WorkspaceId, source: string, account: string, scopes: string[] | undefined, from?: Date) => owe(d, ws, source, account, scopes, from ? { from } : {}),
-    due: () => dueSources(d),
+    due: () => dueNow(d),
+    // A doorbell's ring for an account (what `sources.wake` does for the listen holding its lease).
+    wake: (ws: WorkspaceId, source: string, account: string) => wake(d, ws, source, account, listeners.holder),
     spawnSettle: (tx: Tx, ws: WorkspaceId, claim: string) => spawnSettle(d.engine, tx, ws, claim),
     // The lease keeper's pass, and its holder id (a listen push carries it).
     keep: () => listeners.pass(),

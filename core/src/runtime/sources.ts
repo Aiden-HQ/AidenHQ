@@ -126,7 +126,7 @@ function callerSource(call: LiveCall, source: (name: string) => LoadedSource | u
 // account come from the kernel's record of the call, never from the worker's arguments.
 const Gap = z.strictObject({ scopes: z.array(z.string().min(1)).max(1000).optional(), from: z.iso.datetime({ offset: true }).optional() });
 
-export function bindSourceHostFns(host: ModuleHost, d: PushDeps & { ws: WorkspaceId; holder: string; reader: ReturnType<typeof sourceReader> }): void {
+export function bindSourceHostFns(host: ModuleHost, d: PushDeps & { ws: WorkspaceId; holder: string; reader: ReturnType<typeof sourceReader>; wake(source: string, account: string): Promise<boolean> }): void {
   const declared = (m: LoadedModule) => Object.keys(m.manifest.sources ?? {}).length > 0;
   host.registerHostFn(
     "sources.push",
@@ -176,6 +176,19 @@ export function bindSourceHostFns(host: ModuleHost, d: PushDeps & { ws: Workspac
       const r = await owe(d, d.ws, src.decl.name, account, a.scopes, a.from ? { from: new Date(a.from) } : {});
       if (r) throw new HostRefused(r.why);
       return { owed: true };
+    },
+    declared,
+  );
+  // A pulled source's doorbell (`feedDoorbell`): its listen saw the feed take an update, so the account's scopes read live now.
+  // Only from the listen holding the account's lease, for the account its call is bound to.
+  host.registerHostFn(
+    "sources.wake",
+    z.strictObject({}),
+    async (call) => {
+      const { src, op } = callerSource(call, d.source);
+      if (op !== "listen" || !call.bound || call.ended) throw new HostRefused("sources.wake runs only inside a source's listen");
+      if (!(await d.wake(src.decl.name, call.bound.account))) throw new HostRefused("this listen no longer holds the account");
+      return { woken: true };
     },
     declared,
   );

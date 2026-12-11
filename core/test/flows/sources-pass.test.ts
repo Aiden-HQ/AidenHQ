@@ -1620,3 +1620,37 @@ test("a vendor that refuses even a fresh live cursor fails the pass once, never 
     expect(sc.fails).toBe(1);
     expect(sc.last_error).toBe("the vendor refused a fresh live cursor too");
   }), 30_000);
+
+test("a doorbell starts a live pass at once, and a ring during a pass reads live again in that pass", () =>
+  run({ cursor: "token", pageSize: 10 }, async (s, v) => {
+    await s.connect();
+    await s.settled();
+    const ring = async () => expect(await s.api.wake(s.w.ws, "test", "acct")).toBe(true);
+    // Only the listen holding the account's lease may ring.
+    expect(await s.api.wake(s.w.ws, "test", "acct")).toBe(false);
+    await s.w.q("update core.source_accounts set lease_holder = $1, lease_until = now() + interval '1 minute' where source = 'test' and account = 'acct'", [s.api.holder]);
+    // Idle with its cadence far off: the ring alone starts the pass, with no clock moved and no scheduler tick.
+    await s.w.q("update core.source_scopes set next_at = now() + interval '1 hour' where scope = 'c1'");
+    const before = Number((await s.scope()).runs);
+    v.add("c1", "m1", s.now().getTime());
+    await ring();
+    await until("the rung pass reads m1", async () => (await s.events()).includes("acct/message:c1/m1") && Number((await s.scope()).runs) > before && (await s.scope()).live_run === null);
+    // A ring while the pass's live read is in flight: the update it announces is read again in the same pass, not at the cadence.
+    const fetch = v.calls.fetch;
+    let rang = false;
+    v.calls.fetch = async (...a) => {
+      const r = await fetch(...a);
+      if (!rang && a[4] === "live") {
+        rang = true;
+        v.add("c1", "m2", s.now().getTime());
+        await ring();
+      }
+      return r;
+    };
+    const runs = Number((await s.scope()).runs);
+    await ring();
+    await until("m2 is read", async () => (await s.events()).includes("acct/message:c1/m2"));
+    await until("the scope is idle", async () => (await s.scope()).live_run === null);
+    expect(Number((await s.scope()).runs)).toBe(runs + 1);
+    expect(Number((await s.scope()).wakes)).toBe(3);
+  }));

@@ -25,6 +25,7 @@ connections:
         - telegram_owner
         - telegram_notices
         - telegram_updates
+        - telegram_wait
         - telegram_history
       write:
         - telegram_save_draft
@@ -44,6 +45,7 @@ connections:
       named:
         - telegram_notices
         - telegram_updates
+        - telegram_wait
         - telegram_history
     sends:
       telegram_save_draft:
