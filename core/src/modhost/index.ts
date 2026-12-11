@@ -498,6 +498,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       // revision later in this same pass, and only then is the claim free.
       const start = async (pass: ReadonlyMap<string, LoadedModule>, last: boolean) => {
         const again: LoadedModule[] = [];
+        let refusedNow = false;
         let claimed;
         try {
           claimed = await claimPass(store, o.ws, pass, registry.modules, last);
@@ -508,11 +509,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         }
         const refuse = async (m: LoadedModule, why: string) => {
           if (!last) return void again.push(m);
+          refusedNow = true;
           // A holder whose own publish failed this pass is retried, so keep this one in the pass that retries it.
           if (retry.size) retry.add(m.name);
           await refused(m.name, m.tier, why, m.digest);
         };
-        for (const { m, why } of claimed.lost) await refuse(m, why);
         for (const m of publishOrder([...claimed.kept.values()])) {
           try {
             const res = await publish(m, claimed.kept);
@@ -528,10 +529,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
             console.error(`modhost: module ${m.name} did not start; it is tried again`, err);
           }
         }
+        // In the last try, a winner refused here frees its names: the candidates it beat get the last try again.
+        if (last && refusedNow) return claimed.lost.map(({ m }) => m);
+        for (const { m, why } of claimed.lost) await refuse(m, why);
         return again;
       };
-      const again = await start(new Map(starting.map((m) => [m.name, m])), false);
-      if (again.length) await start(new Map(again.map((m) => [m.name, m])), true);
+      for (let left = await start(new Map(starting.map((m) => [m.name, m])), false); left.length; ) left = await start(new Map(left.map((m) => [m.name, m])), true);
       // A followed list setting changed: every module agent's grants are seeded again against it.
       // Kept until it succeeds: a failed pass is tried again with the next.
       if (regrant) {

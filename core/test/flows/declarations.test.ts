@@ -758,12 +758,17 @@ test("two modules claiming one name get the same winner at boot and turned on li
     put(local, `a-${kind}`, lines);
     put(official, `z-${kind}`, lines, `a-${kind}`);
   }
+  // A winner refused for another reason (the core's own connection name) frees the name it won.
+  put(local, "a-doomed", ["labels:", '  - { name: doomed, color: "#111111" }']);
+  put(official, "z-doomed", ["labels:", '  - { name: doomed, color: "#222222" }', "connections:", "  core:", "    transport: { kind: worker }", "    tools: { read: [doom_read], write: [], destructive: [] }"]);
   const winners = (x: HostWorld) => Object.fromEntries(Object.keys(kinds).map((k) => [k, x.host.registry.modules.has(`z-${k}`) && !x.host.registry.modules.has(`a-${k}`) ? "official" : x.host.registry.modules.has(`a-${k}`) && !x.host.registry.modules.has(`z-${k}`) ? "local" : "both"]));
   const all = { conn: "official", agent: "official", setting: "official", label: "official" };
   h = await world({ official, local });
   expect(winners(h)).toEqual(all);
+  const doomed = (x: HostWorld) => [x.host.registry.modules.has("a-doomed"), x.host.registry.refused.get("z-doomed")];
+  expect(doomed(h)).toEqual([true, "connection core is the core's own"]);
   // Turned off, then on again in one pass: the same winners.
-  const names = Object.keys(kinds).flatMap((k) => [`a-${k}`, `z-${k}`]);
+  const names = [...Object.keys(kinds), "doomed"].flatMap((k) => [`a-${k}`, `z-${k}`]);
   // Each turn is one settings revision, so one pass sees every claimant.
   const turn = async (x: HostWorld, on: boolean) => {
     const subjects = names.map((module) => ({ kind: "module" as const, module }));
@@ -776,4 +781,5 @@ test("two modules claiming one name get the same winner at boot and turned on li
   expect(names.filter((n) => h?.host.registry.modules.has(n))).toEqual([]);
   await turn(h, true);
   expect(winners(h)).toEqual(all);
+  expect(doomed(h)).toEqual([true, "connection core is the core's own"]);
 }, 120_000);

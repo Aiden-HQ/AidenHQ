@@ -536,12 +536,13 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
   const first = await claimPass(store, ws, read, new Map(), false);
   for (const { m } of first.lost) read.delete(m.name);
   const failed = await publishAll(first.kept.values());
-  if (first.lost.length) {
-    const again = [...first.lost.map(({ m }) => m), ...failed];
-    for (const m of again) read.set(m.name, m);
-    const last = await claimPass(store, ws, new Map(again.map((m) => [m.name, m])), modules, true);
-    for (const { m, why } of last.lost) await refuse(m.name, m.tier, why, m.digest);
-    await publishAll(last.kept.values());
+  // A winner refused in the last try frees its names: the candidates it beat get that try again, until none is refused.
+  for (let left = first.lost.length ? [...first.lost.map(({ m }) => m), ...failed] : []; left.length; ) {
+    const last = await claimPass(store, ws, new Map(left.map((m) => [m.name, m])), modules, true);
+    for (const m of last.kept.values()) read.set(m.name, m);
+    const refusedNow = await publishAll(last.kept.values());
+    left = refusedNow.length ? last.lost.map(({ m }) => m) : [];
+    if (!left.length) for (const { m, why } of last.lost) await refuse(m.name, m.tier, why, m.digest);
   }
   // Nothing still recorded reaches a module that is off, wherever its folder is: no tools, schedules, prompts or agents.
   await store.tx(async (tx) => {

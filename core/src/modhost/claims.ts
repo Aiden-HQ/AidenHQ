@@ -63,14 +63,25 @@ export function contested(m: LoadedModule, owners: Owners, o: { running: Readonl
 
 /**
  * A pass's candidates split by the claim rule, most trusted first. A first pass keeps every loser in contention for its
- * other names (it is tried once more after the pass, when a holder may have let go); the `final` pass frees a loser's names.
+ * other names (it is tried once more after the pass, when a holder may have let go). The `final` pass frees a loser's
+ * names, and first drops every candidate that loses to a name held outside the pass, so a candidate that only lost to it
+ * is decided without it.
  */
 export async function claimPass(store: Store, ws: WorkspaceId, pass: ReadonlyMap<string, LoadedModule>, running: ReadonlyMap<string, LoadedModule>, final: boolean): Promise<{ kept: Map<string, LoadedModule>; lost: { m: LoadedModule; why: string }[] }> {
   const owners = await ownersOf(store.pool, ws, pass.values(), running);
   const kept = new Map(pass);
   const lost: { m: LoadedModule; why: string }[] = [];
-  for (const m of [...pass.values()].sort(byTrust)) {
-    const why = contested(m, owners, { running, pass, rivals: (final ? kept : pass).values() });
+  if (final) {
+    for (const m of [...kept.values()]) {
+      const why = contested(m, owners, { running, pass: new Map(), rivals: [] });
+      if (why === undefined) continue;
+      kept.delete(m.name);
+      lost.push({ m, why });
+    }
+  }
+  const candidates = new Map(kept);
+  for (const m of [...candidates.values()].sort(byTrust)) {
+    const why = contested(m, owners, { running, pass: candidates, rivals: (final ? kept : candidates).values() });
     if (why === undefined) continue;
     kept.delete(m.name);
     lost.push({ m, why });
