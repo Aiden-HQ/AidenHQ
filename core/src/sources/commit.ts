@@ -1,4 +1,4 @@
-import { Cursor, Item, SourceEvent, type Json, type Page, type ParsedSourceDecl, type Row, type Table } from "@aidenhq/core-sdk";
+import { capText as sdkCapText, Cursor, Item, SourceEvent, type Json, type Page, type ParsedSourceDecl, type Row, type Table } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { z } from "zod";
@@ -14,7 +14,6 @@ const ident = pg.escapeIdentifier;
 export const CHUNK = 200;
 export const STATE_MAX = 8 * 1024 * 1024;
 // Change-log values are cut to about 4 KB, as the legacy store did.
-const TEXT_CAP = 4096;
 export type Guard =
   | { kind: "pass"; run: string; walk: Walk; readCursor: Cursor | null }
   // `alive`: the listen call that pushed is still live, checked under the account lock (a cancelled call commits nothing).
@@ -40,13 +39,7 @@ export const canonicalKey = (ns: string, e: { id: string; revision?: string | un
 
 export const subjectOf = (k: Pick<SourceKey, "source" | "account" | "scope">) => `${k.source}/${k.account}/${k.scope}`;
 
-export function capText(s: string | null, cap = TEXT_CAP): string | null {
-  if (s == null) return null;
-  const clean = s.replace(/\u0000/g, "");
-  const buf = Buffer.from(clean, "utf8");
-  if (buf.length <= cap) return clean;
-  return buf.subarray(0, cap).toString("utf8").replace(/�+$/, "");
-}
+const capText = (s: string | null): string | null => sdkCapText(s).text;
 
 const ScopeRow = z.object({
   state: z.enum(["starting", "history", "live", "needs_authorization", "retired"]),

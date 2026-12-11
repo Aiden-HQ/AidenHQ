@@ -92,14 +92,19 @@ export async function ownerSave(tx: Tx, ws: WorkspaceId, user: UserId, changes: 
  * subject and are not older than that revision: `named` says whether the quote does. Read under the same locks at prepare and
  * execute; every write path an agent reaches (`change_settings`, a module's writer tool) applies it.
  */
+/** A subject's newest revision: who made it, how, when, and the value it left. */
+export async function lastRevision(tx: Tx, ws: WorkspaceId, key: string) {
+  const { rows } = await tx.query(
+    "select r.by, r.via, r.at, c.after from core.revision_changes c join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 order by c.rev desc limit 1",
+    [ws, key],
+  );
+  return z.object({ by: Actor, via: z.string(), at: z.date(), after: z.unknown() }).safeParse(rows[0]);
+}
+
 export async function ownerSet(tx: Tx, ws: WorkspaceId, effective: { key: string }[], named?: (key: string, at: Date) => Promise<boolean>): Promise<Refusal | undefined> {
   const theirs: { key: string; via: string; at: Date }[] = [];
   for (const e of effective) {
-    const { rows } = await tx.query(
-      "select r.by, r.via, r.at from core.revision_changes c join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 order by c.rev desc limit 1",
-      [ws, e.key],
-    );
-    const last = z.object({ by: Actor, via: z.string(), at: z.date() }).safeParse(rows[0]);
+    const last = await lastRevision(tx, ws, e.key);
     if (!last.success || !(last.data.by.kind === "user" || (last.data.by.kind === "connector" && last.data.by.attestedOwner))) continue;
     theirs.push({ key: e.key, via: last.data.via, at: last.data.at });
   }

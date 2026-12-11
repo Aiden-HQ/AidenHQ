@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { z } from "zod";
-import { MASK, TRACKED, maskSecrets, maskValues } from "../../src/sources/mask.ts";
+import { MASK, TRACKED, maskSecrets, maskValues } from "../../src/sources/index.ts";
 
 // Vendor traffic tapes for the replay gate. A tape is NDJSON, one `{ key, req, res }` line per vendor exchange, in call
 // order (gzipped when its path ends in .gz). `openTape` is the generic recorder and player: a seam (the kernel's HTTP

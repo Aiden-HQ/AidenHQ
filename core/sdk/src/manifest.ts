@@ -94,6 +94,8 @@ const Shape = z.strictObject({
   // `optional`: an entry may leave the field out (a TOTP seed); every other field must be filled in.
   fields: z.array(z.strictObject({ name: text, pattern: Regex.optional(), maxLength: z.number().int().positive().optional(), optional: z.literal(true).optional() })).optional(),
 });
+/** A secret's declared shape: the kernel checks a pasted value against it before it is stored. */
+export type SecretShape = z.infer<typeof Shape>;
 // `box`: a map of logins the owner supplied for sites (never a vendor connection's credential), whose entries the module's box
 // op may have the kernel sign in with for a session's box, which gets only the signed-in session (core/src/runtime/box-ops.ts).
 // `service`: a map the owner supplied for one of the module's own containers (SSH keys), which the module's worker may have the kernel

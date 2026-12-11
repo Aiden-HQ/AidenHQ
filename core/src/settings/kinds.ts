@@ -10,7 +10,7 @@ import { resumeRoutineSubscriptions, teamsProblems } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
 import { MarketplaceValue, ModuleValue, normaliseRepos, validateValue, type Subject } from "./decide.ts";
 
-/** The ports settings reads through: phase 3a's registry and its third-party grant ceiling. */
+/** The ports settings reads through: the registry and its third-party grant ceiling. */
 /** An organisation that runs shared sign-in apps (a marketplace's `organisations`): each client is a module secret's public value. */
 export type Organisation = { id: string; name: string; domains: string[]; clients: { module: string; secret: string; value: string }[] };
 export type SettingsPorts = {
@@ -46,6 +46,41 @@ type SubjectKind = {
 
 const one = async (tx: Tx, sql: string, params: unknown[]) => (await tx.query(sql, params)).rows[0];
 
+type CoreCheck = (tx: Tx, ws: WorkspaceId, after: unknown, ctx: KindCtx) => Promise<Refusal | undefined> | Refusal | undefined;
+
+// A value that must parse as `schema` (a reset to null is always fine): refused with `hint` and the first issue.
+const shaped = (schema: z.ZodType, hint: string): CoreCheck => (_tx, _ws, after) => {
+  if (after === null) return undefined;
+  const r = schema.safeParse(after);
+  if (r.success) return undefined;
+  return refuse("invalid", `${hint} (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
+};
+
+const testUser = shaped(TestUser, "test_user must be { email, apps }: an email address and a non-empty list of app names, each once");
+
+// The rules a core setting needs beyond its declared type, by key: shapes the gateway or the apps platform read, and the checks that need the database.
+const CORE_CHECKS: Record<string, CoreCheck> = {
+  teams: (tx, ws, after) => teamsProblem(tx, ws, after),
+  app_identity: shaped(AppIdentity, "app_identity must be { header, issuer, jwks_url, auth_method? }: a lowercase header name and https issuer and jwks_url"),
+  my_apps: shaped(MyApps, "my_apps must be { host, aud? }: a lowercase DNS name and, when set, a non-empty audience"),
+  async test_user(tx, ws, after, ctx) {
+    const bad = await testUser(tx, ws, after, ctx);
+    if (bad || after === null) return bad;
+    // The test user is never a real person: not the owner, not any account.
+    if (await one(tx, "select 1 from core.users where workspace_id = $1 and lower(email) = $2", [ws, TestUser.parse(after).email])) return refuse("invalid", "test_user's email is an account's: give the test user an address no account has (e.g. canary@aidenhq.test)");
+    return undefined;
+  },
+  // The gateway reads every call's model from this map: a value it can't read would stop every agent on the provider.
+  model_picks: shaped(ModelPicksSetting, "model_picks must be { <provider>: { <role>: { model, effort } } }, roles default, checker, advisor, vision, chat"),
+  organisation: (tx, ws, after, ctx) => switchOrganisation(tx, ws, after, ctx),
+  // A plan provider that isn't signed in can't run the agents: choosing it is refused.
+  async model_provider(tx, ws, after) {
+    if (after !== "chatgpt" && after !== "claude") return undefined;
+    const row = await one(tx, "select status from core.connections where workspace_id = $1 and name = $2", [ws, after]);
+    return row?.status === "connected" ? undefined : refuse("not_connected", `sign in to ${after === "chatgpt" ? "ChatGPT" : "Claude"} first: it isn't connected`);
+  },
+};
+
 const setting: SubjectKind = {
   stored: "row",
   schema(s, ctx) {
@@ -63,31 +98,7 @@ const setting: SubjectKind = {
     return row ? { value: row.value } : { value: ctx.catalog.decl(s.key)?.decl.default ?? null };
   },
   async check(tx, ws, s, after, ctx) {
-    if (s.kind === "setting" && s.key === "teams") return teamsProblem(tx, ws, after);
-    if (s.kind === "setting" && s.key === "app_identity" && after !== null) {
-      const r = AppIdentity.safeParse(after);
-      if (!r.success) return refuse("invalid", `app_identity must be { header, issuer, jwks_url, auth_method? }: a lowercase header name and https issuer and jwks_url (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
-    }
-    if (s.kind === "setting" && s.key === "my_apps" && after !== null) {
-      const r = MyApps.safeParse(after);
-      if (!r.success) return refuse("invalid", `my_apps must be { host, aud? }: a lowercase DNS name and, when set, a non-empty audience (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
-    }
-    if (s.kind === "setting" && s.key === "test_user" && after !== null) {
-      const r = TestUser.safeParse(after);
-      if (!r.success) return refuse("invalid", `test_user must be { email, apps }: an email address and a non-empty list of app names, each once (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
-      // The test user is never a real person: not the owner, not any account.
-      if (await one(tx, "select 1 from core.users where workspace_id = $1 and lower(email) = $2", [ws, r.data.email])) return refuse("invalid", "test_user's email is an account's: give the test user an address no account has (e.g. canary@aidenhq.test)");
-    }
-    // The gateway reads every call's model from this map: a value it can't read would stop every agent on the provider.
-    if (s.kind === "setting" && s.key === "model_picks" && after !== null) {
-      const r = ModelPicksSetting.safeParse(after);
-      if (!r.success) return refuse("invalid", `model_picks must be { <provider>: { <role>: { model, effort } } }, roles default, checker, advisor, vision, chat (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
-    }
-    if (s.kind === "setting" && s.key === "organisation") return switchOrganisation(tx, ws, after, ctx);
-    // A plan provider that isn't signed in can't run the agents: choosing it is refused.
-    if (s.kind !== "setting" || s.key !== "model_provider" || (after !== "chatgpt" && after !== "claude")) return undefined;
-    const row = await one(tx, "select status from core.connections where workspace_id = $1 and name = $2", [ws, after]);
-    return row?.status === "connected" ? undefined : refuse("not_connected", `sign in to ${after === "chatgpt" ? "ChatGPT" : "Claude"} first: it isn't connected`);
+    return s.kind === "setting" ? CORE_CHECKS[s.key]?.(tx, ws, after, ctx) : undefined;
   },
   async write(tx, ws, s, v) {
     if (s.kind !== "setting") return;
@@ -288,9 +299,8 @@ const schedule: SubjectKind = {
 };
 
 const Tier = z.enum(["official", "local", "third-party"]);
-/** A module's tier as its `core.modules` row records it (phase 3a's table), for a module the registry hasn't loaded. */
+/** A module's tier as its `core.modules` row records it for a module the registry hasn't loaded. */
 export async function rowTier(tx: Tx, ws: WorkspaceId, name: string) {
-  if (!(await one(tx, "select to_regclass('core.modules') is not null as ok", []))?.ok) return undefined;
   const t = Tier.safeParse((await one(tx, "select tier from core.modules where workspace_id = $1 and name = $2", [ws, name]))?.tier);
   return t.success ? t.data : undefined;
 }
