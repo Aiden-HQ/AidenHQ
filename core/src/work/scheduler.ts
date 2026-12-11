@@ -233,9 +233,9 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     });
   // The schedule lane must never wait for an earlier step.
   const step = steps("scheduler");
-  const clock = () => deps.now().getTime();
-  const hourly = { retention: onceEvery(3_600_000, clock), stale: onceEvery(3_600_000, clock), net: onceEvery(3_600_000, clock) };
-  const minutely = { reconcile: onceEvery(60_000, clock), retired: onceEvery(60_000, clock), beat: onceEvery(60_000, clock) };
+  // The gates keep the wall clock: a test world moves `deps.now` freely, and the hourly sweeps must not follow it mid-test.
+  const hourly = { retention: onceEvery(3_600_000), stale: onceEvery(3_600_000), net: onceEvery(3_600_000) };
+  const minutely = { reconcile: onceEvery(60_000), retired: onceEvery(60_000), beat: onceEvery(60_000) };
   // A module's wait probe can take seconds: the unarmed checks run beside the pass, never overlapping themselves.
   const unarming = singleFlight(async (net: boolean) => {
     await drainUnarmed(store, deps);
