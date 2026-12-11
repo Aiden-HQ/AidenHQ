@@ -423,4 +423,8 @@ test("an unknown tool's error names the real one: the same tool on another conne
   expect(await say("widgets", "widget_fetch")).toContain("Closest of yours: widgets get_widget");
   expect(await say("grading", "grading_record")).toContain("is on grading grading__grading_record");
   expect((await ac.call(caller(), "widgets__widget_get", {})).text).toContain("is on widgets get_widget");
+  // An untrusted run gets the core's tools only: a hint never names a connection the run does not hold, nor the catalog's grant gaps.
+  const untrusted = async (tool: string) => (await ac.call(caller(true), "core__tool_call", { connection: "core", tool })).text;
+  expect(await untrusted("warehouse_query")).not.toContain("apps");
+  expect(await untrusted("code_review_gate")).not.toContain("exists on");
 }, 30_000);
