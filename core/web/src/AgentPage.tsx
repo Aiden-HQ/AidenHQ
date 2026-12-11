@@ -23,7 +23,7 @@ import "./agent-work.css";
 export type AgentTab = "overview" | "activity" | "handbook" | "settings";
 const TABS: [AgentTab, string][] = [["overview", "Overview"], ["activity", "Activity"], ["handbook", "Handbook"], ["settings", "Settings"]];
 
-export function AgentPage({ agentKey, tab }: { agentKey: string; tab: AgentTab; go?: (hash: string) => void }) {
+export function AgentPage({ agentKey, tab }: { agentKey: string; tab: AgentTab }) {
   const [page, setPage] = useState<AgentView | null>(null);
   const [error, setError] = useState("");
   const load = useCallback(

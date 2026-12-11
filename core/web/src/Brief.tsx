@@ -5,9 +5,10 @@ import { tasksApi, type IssueView } from "./kernel-tasks";
 import { Markdown } from "./markdown";
 import { Bone } from "./Skeleton";
 import { Button, RowDrawer } from "./ui";
+import { toast } from "./toast";
 
 /** `onRead`: runs once the task is closed (the page reloads what it shows); `toast` says a failure. */
-export function BriefDrawer({ brief, onClose, onRead, toast }: { brief: { task: string; identifier: string }; onClose: () => void; onRead: () => void; toast: (text: string) => void }) {
+export function BriefDrawer({ brief, onClose, onRead }: { brief: { task: string; identifier: string }; onClose: () => void; onRead: () => void }) {
   const [task, setTask] = useState<IssueView | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   useEffect(() => {

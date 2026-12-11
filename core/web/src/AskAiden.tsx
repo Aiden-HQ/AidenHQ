@@ -45,17 +45,15 @@ export function resetAskForTest() {
 }
 export const useAskOpen = () => useSyncExternalStore(subscribe, () => store.open);
 
-type Props = { mobile: boolean; go: (h: string) => void; toast: (t: string) => void };
-
 /** Mounted once by App; reads nothing until first opened, so a closed panel costs nothing. */
-export function AskAiden(props: Props) {
+export function AskAiden() {
   const open = useAskOpen();
   const [used, setUsed] = useState(open);
   useEffect(() => void (open && setUsed(true)), [open]);
-  return used ? <AskPanel {...props} /> : null;
+  return used ? <AskPanel /> : null;
 }
 
-function AskPanel({ mobile, go, toast }: Props) {
+function AskPanel() {
   useSyncExternalStore(subscribe, () => store.n);
   const open = store.open;
   const [history, setHistory] = useState(false);
@@ -147,11 +145,11 @@ function AskPanel({ mobile, go, toast }: Props) {
             {chats.data ? <ChatList archive agent={agent.key} chats={chats.data} href={(task) => `#/agents/t/${agent.key}/c/${task}`} onPick={(task) => show(task)} selected={store.chat ?? chats.data.current ?? undefined} /> : chats.error ? <p className="ask-empty">Couldn't load the chats: {chats.error}</p> : <p className="ask-empty">Loading…</p>}
           </div>
         ) : store.chat === "new" ? (
-          <NewChat key={`new:${agent.key}`} agent={agent} mobile={mobile} mates={mates} started={(task) => show(task)} />
+          <NewChat key={`new:${agent.key}`} agent={agent} mates={mates} started={(task) => show(task)} />
         ) : store.chat ? (
-          <Conversation key={store.chat} task={store.chat} agent={agent} mobile={mobile} mates={mates} go={go} toast={toast} compact intercept={intercept} draftFrom={chats.data?.current === store.chat ? `draft:first:${agent.key}` : undefined} />
+          <Conversation key={store.chat} task={store.chat} agent={agent} mates={mates} compact intercept={intercept} draftFrom={chats.data?.current === store.chat ? `draft:first:${agent.key}` : undefined} />
         ) : (
-          <AgentChat key={agent.key} agent={agent} mobile={mobile} mates={mates} go={go} toast={toast} compact intercept={intercept} seed={{ text: seeded.text, n: seeded.n }} onSeeded={onSeeded} starters={agent.key === FRONT ? STARTERS : undefined} empty={agent.key === FRONT ? <>Ask about anything your team is doing, or hand Aiden something to take off your plate. Start with @ to talk to a teammate. <Kbd>{askKey}</Kbd> opens and closes this.</> : undefined} />
+          <AgentChat key={agent.key} agent={agent} mates={mates} compact intercept={intercept} seed={{ text: seeded.text, n: seeded.n }} onSeeded={onSeeded} starters={agent.key === FRONT ? STARTERS : undefined} empty={agent.key === FRONT ? <>Ask about anything your team is doing, or hand Aiden something to take off your plate. Start with @ to talk to a teammate. <Kbd>{askKey}</Kbd> opens and closes this.</> : undefined} />
         )}
       </SidePanel>
     </div>

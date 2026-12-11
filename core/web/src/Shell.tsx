@@ -18,6 +18,7 @@ import { THEMES, setTheme, useTheme } from "./ui/theme";
 import { Ticker } from "./ui/Ticker";
 import { useGlobalKey } from "./ui/keys";
 import { usd } from "./format";
+import { go } from "./route";
 
 type PageRow = Of<typeof C.PageRow>;
 type SpendNow = Of<typeof C.SpendNow>;
@@ -154,7 +155,7 @@ export function TopNav({ view, needs, working, onNav, spend, onPalette }: {
 }
 
 /** The open door's pages, on its left (Tasks, Agents with its Features); nothing for a door of one page. */
-export function SubNav({ view, onNav, pages, page, go }: { view: string; onNav: (v: NavView) => void; pages: PageRow[]; page?: string; go: (hash: string) => void }) {
+export function SubNav({ view, onNav, pages, page }: { view: string; onNav: (v: NavView) => void; pages: PageRow[]; page?: string }) {
   const groups = sidebarOf(view, pages, page);
   if (!groups) return null;
   return (
@@ -203,7 +204,7 @@ export function PhoneSub({ view, onNav }: { view: string; onNav: (v: NavView) =>
 export const reconnectLine = (names: string[]) => (!names.length ? undefined : names.length === 1 ? `${names[0]} needs reconnecting` : `${names.length} connections need reconnecting`);
 
 /** The phone's doors: Home · Tasks · Ask Aiden (centre) · Agents · More (Connections, Settings, Features, the brief and Search). */
-export function BottomBar({ view, needs, working, onNav, pages, page, go, reconnect, onPalette }: { view: string; needs: number; working: number; onNav: (v: NavView) => void; pages: PageRow[]; page?: string; go: (hash: string) => void; /** The reconnect line under Connections. */ reconnect?: string; onPalette: () => void }) {
+export function BottomBar({ view, needs, working, onNav, pages, page, reconnect, onPalette }: { view: string; needs: number; working: number; onNav: (v: NavView) => void; pages: PageRow[]; page?: string; /** The reconnect line under Connections. */ reconnect?: string; onPalette: () => void }) {
   const [more, setMore] = useState(false);
   const askOpen = useAskOpen();
   const door = sectionOf(view)?.name;
@@ -290,7 +291,7 @@ function score(s: string, q: string): number {
   return gaps > q.length * 3 ? -1 : 500 - gaps;
 }
 
-export function Palette({ open, onClose, go, roster, onNewTask, tasks = [] }: { open: boolean; onClose: () => void; go: (hash: string) => void; roster: RosterAgent[]; onNewTask: () => void; /** Tasks' own entries (My tasks, Delegated). */ tasks?: PaletteEntry[] }) {
+export function Palette({ open, onClose, roster, onNewTask, tasks = [] }: { open: boolean; onClose: () => void; roster: RosterAgent[]; onNewTask: () => void; /** Tasks' own entries (My tasks, Delegated). */ tasks?: PaletteEntry[] }) {
   const [q, setQ] = useState("");
   const [at, setAt] = useState(0);
   const input = useRef<HTMLInputElement>(null);

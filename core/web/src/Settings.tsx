@@ -16,7 +16,8 @@ import "./settings.css";
 import { Banner, Button, Disclosure, FieldRow, Segmented, Select, StatusDot, safeHref } from "./ui";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
 import { useEvents } from "./events";
-import { clockTime } from "./util";
+import { clockTime, useMobile } from "./util";
+import { go } from "./route";
 
 // Settings: categories in a side nav (a selector at phone width), each a page of cards (#/settings/<category>). A card
 // keeps one draft and one Save: the change is live at once, with a receipt and Undo, and the page's History lists the last
@@ -29,11 +30,10 @@ const codexConnect = (origin: string) => `codex mcp add aidenhq --url ${origin}/
 
 interface Props {
   cat: Category | null;
-  mobile: boolean;
-  go: (hash: string) => void;
 }
 
-export function SettingsView({ cat, mobile, go }: Props) {
+export function SettingsView({ cat }: Props) {
+  const mobile = useMobile();
   const current: Category = cat ?? "general";
   const settings = useSettingsRead("core");
   return (

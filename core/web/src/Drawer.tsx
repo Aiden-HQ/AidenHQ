@@ -14,15 +14,16 @@ import { BringBack, MoveMenu } from "./TaskPlanning";
 import { SideChat } from "./SideChat";
 import { TaskEdit } from "./TaskEdit";
 import { LaterButton, MergeButton, TaskBody } from "./Tasks";
-import type { TasksState, Toast } from "./tasks-state";
+import type { TasksState } from "./tasks-state";
 import { Button } from "./ui";
 import { Icon } from "./ui/icons";
 import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
 import { ago, dayDate, fileSize, when } from "./util";
+import { toast } from "./toast";
 
 const MAX_FILE = 25 * 1024 * 1024;
 
-export function TaskPage({ refId, t, onClose, toast, mobile }: { refId: string; t: TasksState; onClose: () => void; toast: Toast; mobile: boolean }) {
+export function TaskPage({ refId, t, onClose }: { refId: string; t: TasksState; onClose: () => void }) {
   const [issue, setIssue] = useState<IssueView | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -119,7 +120,7 @@ export function TaskPage({ refId, t, onClose, toast, mobile }: { refId: string; 
                 {issue.lines.map((l) => <div key={l.id} className="tk-line-row"><dt>{l.label}</dt><dd className={l.tone ? `tk-line ${l.tone}` : undefined}>{l.text}</dd></div>)}
               </dl>
               {open && <Fields issue={issue} busy={busy} plan={(p) => run("save", () => tasksApi.plan(issue.id, p), "Saved")} />}
-              {open && mine && board && !issue.parent && !issue.recurring && <BringBack issue={issue} board={board} busy={busy} toast={toast} onDone={() => (void load(), void t.reload())} />}
+              {open && mine && board && !issue.parent && !issue.recurring && <BringBack issue={issue} board={board} busy={busy} onDone={() => (void load(), void t.reload())} />}
               {issue.decisions.length > 0 && (
                 <section className="tk-area">
                   <h3>Waiting on your decision</h3>
@@ -142,13 +143,13 @@ export function TaskPage({ refId, t, onClose, toast, mobile }: { refId: string; 
                   </ul>
                 </section>
               )}
-              {!issue.asideOf && <SideChat key={issue.id} issue={issue} mobile={mobile} go={(h) => (location.hash = h)} toast={toast} onChanged={() => void load()} />}
-              <TaskBody issue={issue} prefix={prefixOf(board)} toast={toast} onChanged={() => void load().then(() => t.reload())} />
+              {!issue.asideOf && <SideChat key={issue.id} issue={issue} onChanged={() => void load()} />}
+              <TaskBody issue={issue} prefix={prefixOf(board)} onChanged={() => void load().then(() => t.reload())} />
             </div>
           )}
         </div>
       </aside>
-      {assign && issue && board && <AssignPicker card={issue} anchor={assign} board={board} mobile={mobile} onAssign={(to, note) => void t.actions.assign(issue, to, note).then(load)} onClose={() => setAssign(null)} />}
+      {assign && issue && board && <AssignPicker card={issue} anchor={assign} board={board} onAssign={(to, note) => void t.actions.assign(issue, to, note).then(load)} onClose={() => setAssign(null)} />}
     </div>
   );
 }

@@ -94,7 +94,7 @@ describe("Teammates", () => {
         return undefined;
       }),
     );
-    const el = await mount(createElement(TeammateView, { agentKey: "chief-of-staff", go: () => {}, toast: () => {}, mobile: false }));
+    const el = await mount(createElement(TeammateView, { agentKey: "chief-of-staff" }));
     expect(el.textContent).toContain("Good morning");
     // Its chats: the channel chat and the other active one are listed, the settled one is folded under Settled; New chat opens an empty one.
     const lists = [...el.querySelectorAll(".mate-side ul.ask-list")];

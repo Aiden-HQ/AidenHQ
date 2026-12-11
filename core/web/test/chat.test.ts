@@ -520,7 +520,7 @@ describe("a chat that doesn't exist yet", () => {
       if (path === "/api/tasks/t-chat") return answer(thread());
       return answer({ error: `no route ${init?.method ?? "GET"} ${path}` }, 404);
     });
-    const el = await mountNode(createElement(AgentChat, { agent: { key: "chief-of-staff", name: "Aiden" }, mobile: false, mates: [], go: () => {}, toast: () => {} }));
+    const el = await mountNode(createElement(AgentChat, { agent: { key: "chief-of-staff", name: "Aiden" }, mates: [] }));
     await settle();
     await typeInto(el.querySelector<HTMLTextAreaElement>("textarea")!, "keep these words");
     expect(localStorage.getItem("draft:first:chief-of-staff")).toBe("keep these words");

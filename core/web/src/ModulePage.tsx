@@ -29,7 +29,7 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-export function ModulePage({ name, tab }: { name: string; tab: ModuleTab; go?: (hash: string) => void }) {
+export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
   const q = useQuery(QUERIES.modules);
   const pages = useQuery(QUERIES.pages).data?.pages ?? [];
   useEvents(["settings", "fleet"], q.reload);

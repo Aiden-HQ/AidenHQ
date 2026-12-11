@@ -6,8 +6,8 @@ import { BUCKETS, BUCKET_NAMES, tasksApi, type Board, type Bucket, type Card, ty
 import { parkOf } from "./own-tasks";
 import { QUERIES, useQuery } from "./queries";
 import { addDays, dayDate, todayIn } from "./util";
+import { toast } from "./toast";
 
-export type Toast = (text: string, action?: { label: string; run: () => void }) => void;
 
 /** A write's change shown before the board says so: a task gone from its list, or moved to another bucket. */
 type Local = { gone: ReadonlySet<string>; moved: ReadonlyMap<string, Bucket>; /** A bucket's cards in the order just chosen. */ ranked: ReadonlyMap<Bucket, readonly string[]> };
@@ -27,7 +27,7 @@ function applyLocal(b: Board, l: Local): Board {
   return { ...b, buckets, work: b.work.filter((c) => !l.gone.has(c.id)) };
 }
 
-export function useTasks(toast: Toast) {
+export function useTasks() {
   const q = useQuery(QUERIES.board);
   const [local, setLocal] = useState<Local>(NONE);
   // Writes in flight: the board's reads keep the local change until the last one has been read back.

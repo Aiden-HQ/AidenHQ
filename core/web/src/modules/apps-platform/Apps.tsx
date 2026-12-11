@@ -12,6 +12,7 @@ import { Studio, type ThreadProps } from "./Studio";
 import { Banner, EmptyState, Monogram, Page, Tile } from "../../ui";
 import { agoLabel } from "../../util";
 import "./apps.css";
+import { go } from "../../route";
 
 // Apps (#/agents/m/apps): a launcher. One bar opens an app or describes a new one; cards for the builds under way and the apps that
 // run; what changed lately; ideas to start from. Each app opens into its Studio (#/agents/m/apps/<name>, Studio.tsx).
@@ -25,10 +26,10 @@ export function AppsView({ app, ...thread }: { app?: string } & ThreadProps) {
   useEvents(["apps"], reload);
   const access = (name: string) => acc?.find((x) => x.app === name);
   if (app) return <Studio name={app} data={data} error={error} access={access(app)} {...thread} />;
-  return <Launcher data={data} error={error} access={access} reload={reload} go={thread.go} />;
+  return <Launcher data={data} error={error} access={access} reload={reload} />;
 }
 
-function Launcher({ data, error, access, reload, go }: { data?: AppsData; error: string; access: (name: string) => AppAccess | undefined; reload: () => Promise<unknown>; go: (h: string) => void }) {
+function Launcher({ data, error, access, reload }: { data?: AppsData; error: string; access: (name: string) => AppAccess | undefined; reload: () => Promise<unknown> }) {
   const { data: builders } = useQuery(APP_QUERIES.builders);
   const claude = useBuildInClaude("app");
   const [q, setQ] = useState("");

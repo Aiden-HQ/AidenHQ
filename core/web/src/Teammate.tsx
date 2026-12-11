@@ -16,12 +16,12 @@ import { TASK_TONE, TASK_WORD } from "./own-tasks";
 import { Card, Disclosure, EmptyState, Face, Facts, Page, SectionCard, StatusDot, faceProps, faceStateOf } from "./ui";
 import { ago } from "./util";
 import "./team.css";
+import { go } from "./route";
 
 /** A short model name for the card: the id without its vendor and "latest". */
 
-type Toast = (text: string, action?: { label: string; run: () => void }) => void;
 
-export function TeammateView({ agentKey, chat, text, go, toast, mobile }: { agentKey: string; chat?: string; text?: string; go: (h: string) => void; toast: Toast; mobile: boolean }) {
+export function TeammateView({ agentKey, chat, text }: { agentKey: string; chat?: string; text?: string }) {
   const rosterQ = useQuery(QUERIES.roster);
   useLive(["fleet"], rosterQ.reload);
   const roster = rosterQ.data?.roster;
@@ -33,10 +33,10 @@ export function TeammateView({ agentKey, chat, text, go, toast, mobile }: { agen
   if (!roster) return <Page label="Teammate">{rosterQ.error ? <EmptyState>Couldn't load your team: {rosterQ.error}</EmptyState> : <SkeletonLines lines={6} />}</Page>;
   if (!a) return <Page label="Teammate"><EmptyState action={<a className="btn" href="#/agents">Your team</a>}>No teammate called {agentKey}.</EmptyState></Page>;
   if (!takesChat(a)) return null;
-  return <Mate key={a.key} a={a} roster={roster} chat={chat} text={text} go={go} toast={toast} mobile={mobile} />;
+  return <Mate key={a.key} a={a} roster={roster} chat={chat} text={text} />;
 }
 
-function Mate({ a, roster, chat, text, go, toast, mobile }: { a: RosterAgent; roster: RosterAgent[]; chat?: string; text?: string; go: (h: string) => void; toast: Toast; mobile: boolean }) {
+function Mate({ a, roster, chat, text }: { a: RosterAgent; roster: RosterAgent[]; chat?: string; text?: string }) {
   const home = useHome().data;
   const rosterQ = useQuery(QUERIES.roster);
   const live = useLiveSave(rosterQ.reload);
@@ -67,7 +67,7 @@ function Mate({ a, roster, chat, text, go, toast, mobile }: { a: RosterAgent; ro
         <SavedReceipt live={live} />
       </Card>
       <div className="mate-grid">
-        <ChatCard key={text ?? ""} a={a} chat={chat} text={text} go={go} toast={toast} mobile={mobile} />
+        <ChatCard key={text ?? ""} a={a} chat={chat} text={text} />
         <aside className="mate-side" aria-label={`About ${a.name}`}>
           <ChatsCard a={a} current={chat} />
           {card?.sample && (
@@ -94,11 +94,11 @@ function Mate({ a, roster, chat, text, go, toast, mobile }: { a: RosterAgent; ro
 }
 
 /** The chat: the agent's channel chat, another of its chats (`/c/<chat>`), or a new one (`/c/new`). */
-function ChatCard({ a, chat, text, go, toast, mobile }: { a: RosterAgent; chat?: string; text?: string; go: (h: string) => void; toast: Toast; mobile: boolean }) {
+function ChatCard({ a, chat, text }: { a: RosterAgent; chat?: string; text?: string }) {
   const agent = { key: a.key, name: a.name };
   const mates = useMates();
   const chats = useQuery(chatsQuery(a.key));
-  const props = { agent, mobile, mates, go, toast };
+  const props = { agent, mates };
   // A `?text=` prefill fills the box once: consumed when it lands, so the composer the first send mounts doesn't add it again.
   const [prefill, setPrefill] = useState(text ?? "");
   const seeded = () => (setPrefill(""), history.replaceState(null, "", location.hash.split("?")[0]));
@@ -106,7 +106,7 @@ function ChatCard({ a, chat, text, go, toast, mobile }: { a: RosterAgent; chat?:
     <SectionCard title="Chat" action={chat ? <a href={`#/agents/t/${a.key}`}>Back to the main chat</a> : undefined} flush>
       <div className="mate-chat">
         {chat === "new" ? (
-          <NewChat key="new" agent={agent} mobile={mobile} mates={mates} started={(task) => go(`#/agents/t/${a.key}/c/${task}`)} />
+          <NewChat key="new" agent={agent} mates={mates} started={(task) => go(`#/agents/t/${a.key}/c/${task}`)} />
         ) : chat ? (
           <Conversation key={chat} task={chat} {...props} draftFrom={chats.data?.current === chat ? `draft:first:${a.key}` : undefined} />
         ) : (

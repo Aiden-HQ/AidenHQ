@@ -15,13 +15,13 @@ import { clearDelivered, hereId, pushSupported } from "./phone";
 import { GetStartedCard, HomeAsk, ModelPauseCard, Tips } from "./GettingStarted";
 import { Bone } from "./Skeleton";
 import { Banner, Button, Input, LinkButton, DigestList, DigestRow, type DigestItem, Face, faceProps, Kbd, Monogram, Page, SectionCard, Tile, type FaceState } from "./ui";
-import { addDays, ago, clockOpts, todayIn, untilLabel } from "./util";
+import { addDays, ago, clockOpts, todayIn, untilLabel, useMobile } from "./util";
 import "./home.css";
+import { toast } from "./toast";
 
 /** How long a handled row shows its receipt before it slides away (home.css `need-out`). */
 const NOTIFY_KEY = "aidenhq.notify-ask";
 const RECEIPT_MS = 1800;
-type Toast = (text: string, action?: { label: string; run: () => void }) => void;
 /** What the detail drawer shows: a Needs row (by its key), a You're waiting on row (by its task's id), or a card that isn't in Needs (#/approvals/<id>). */
 type Pane = { kind: "row"; key: string } | { kind: "waiting"; id: string } | { kind: "card"; id: string } | null;
 
@@ -89,7 +89,8 @@ function useAllNeeds(open: boolean, asOf: string | undefined) {
 
 /** `front`: Home is the page in front, no overlay (a task, a run) over it: only then do its keys work. `day`: the owner's tasks
  * (Your day); `onDone` checks one off, as Tasks does. */
-export function HomeView({ card, name, toast, mobile, timezone, front, day, onDone }: { card?: string; name?: string; toast: Toast; mobile: boolean; timezone: string; front: boolean; day?: Day; onDone?: (id: string) => void }) {
+export function HomeView({ card, name, timezone, front, day, onDone }: { card?: string; name?: string; timezone: string; front: boolean; day?: Day; onDone?: (id: string) => void }) {
+  const mobile = useMobile();
   const q = useHome();
   const data = q.data;
   const reload = q.reload;
@@ -124,7 +125,7 @@ export function HomeView({ card, name, toast, mobile, timezone, front, day, onDo
     const top = data?.needs.rows ?? [];
     return [...top, ...allNeeds.rows.filter((r) => !top.some((n) => needKey(n) === needKey(r)))];
   }, [data?.needs.rows, allNeeds.rows]);
-  const waitingOn = useWaitingOn(data?.waiting.rows ?? null, timezone, toast, reload, pane?.kind === "waiting" ? pane.id : null, (id) => setPane({ kind: "waiting", id }));
+  const waitingOn = useWaitingOn(data?.waiting.rows ?? null, timezone, reload, pane?.kind === "waiting" ? pane.id : null, (id) => setPane({ kind: "waiting", id }));
   // The live refresh is App's (one settled read of this same query serves its badge and this page).
   // A snapshot loaded before this visit (an earlier one's) shows while this visit's own read runs; only a read of this visit is marked seen.
   const fresh = !!data && !q.stale;
@@ -609,7 +610,7 @@ function SinceCard({ visit, reopen, markSeen }: { visit: Visit; reopen: (task: s
 }
 
 /** You're waiting on: the owner's open waiting-on tasks as a card (null when there are none), closed or put off in place. The kernel lists the longest quiet first. */
-function useWaitingOn(waiting: Waiting[] | null, timezone: string, toast: Toast, reload: () => Promise<void>, opened: string | null, open: (id: string) => void) {
+function useWaitingOn(waiting: Waiting[] | null, timezone: string, reload: () => Promise<void>, opened: string | null, open: (id: string) => void) {
   // Rows the owner closed here: hidden at once, back with the error if the close is refused.
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const forget = (id: string) => setClosed((s) => (s.delete(id), new Set(s)));

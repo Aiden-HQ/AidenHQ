@@ -5,12 +5,14 @@ import { Composer, Conversation, PendingBubble, UnconfirmedSend, carryDraft, dro
 import { HttpStatusError } from "./kernel";
 import { chatApi } from "./kernel-chat";
 import type { IssueView } from "./kernel-tasks";
+import { useMobile } from "./util";
 
 const FRONT = "chief-of-staff";
 
-type Props = { issue: IssueView; mobile: boolean; go: (h: string) => void; toast: (t: string) => void; onChanged: () => void };
+type Props = { issue: IssueView; onChanged: () => void };
 
-export function SideChat({ issue, mobile, go, toast, onChanged }: Props) {
+export function SideChat({ issue, onChanged }: Props) {
+  const mobile = useMobile();
   const [open, setOpen] = useState(!!issue.aside);
   const mates = useMates();
   const aiden = { key: FRONT, name: mates.find((m) => m.key === FRONT)?.name ?? "Aiden" };
@@ -69,7 +71,7 @@ export function SideChat({ issue, mobile, go, toast, onChanged }: Props) {
       ) : (
         <div className="side-chat-box">
           {issue.aside ? (
-            <Conversation key={issue.aside.id} task={issue.aside.id} agent={aiden} mobile={mobile} mates={mates} go={go} toast={toast} compact empty="Ask what is going on, or why it stopped." />
+            <Conversation key={issue.aside.id} task={issue.aside.id} agent={aiden} mates={mates} compact empty="Ask what is going on, or why it stopped." />
           ) : (
             <div className="chatpane">
               <section className="ws-main conv">
@@ -83,7 +85,7 @@ export function SideChat({ issue, mobile, go, toast, onChanged }: Props) {
                   </div>
                 </div>
                 {notice && <div className="alert" role="status">{notice}</div>}
-                <Composer placeholder="Ask about this task" draftKey={`draft:aside:${issue.id}`} mobile={mobile} autoFocus={!mobile} onSend={ask} accepted={accepted} locked={pending?.state === "sending"} />
+                <Composer placeholder="Ask about this task" draftKey={`draft:aside:${issue.id}`} autoFocus={!mobile} onSend={ask} accepted={accepted} locked={pending?.state === "sending"} />
               </section>
             </div>
           )}

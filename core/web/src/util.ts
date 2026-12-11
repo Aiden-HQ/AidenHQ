@@ -125,3 +125,6 @@ export function useMedia(query: string) {
   }, [query]);
   return on;
 }
+
+/** A phone-sized window: the board's phone layout (shell.css's 860px breakpoint). */
+export const useMobile = () => useMedia("(max-width: 860px)");

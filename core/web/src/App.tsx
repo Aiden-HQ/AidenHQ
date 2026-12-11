@@ -23,7 +23,9 @@ import { ConnectionsView } from "./Connections";
 import { ReconnectBanner } from "./ReconnectBanner";
 import { TaskPage } from "./Drawer";
 import { SetupFlow } from "./SetupFlow";
-import { setTimeFormat, useMedia } from "./util";
+import { setTimeFormat, useMobile } from "./util";
+import { go } from "./route";
+import { dismissToast, useToasts } from "./toast";
 import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
 import { setAppHosts } from "./markdown";
 import { BottomBar, Palette, PhoneSub, SubNav, TopNav, hrefOf, reconnectLine, type NavView } from "./Shell";
@@ -249,9 +251,6 @@ export function parseRoute(): Route {
   if (path === "design") return { kind: "design" };
   return { kind: "home" };
 }
-const go = (hash: string) => {
-  if (location.hash !== hash) location.hash = hash;
-};
 
 /** The page a route shows; "page" is a module's page (under Agents). */
 /** "design" (#/design, the kit's catalogue) has no section of its own. */
@@ -286,14 +285,6 @@ function viewOf(r: Route): View | null {
     default:
       return null;
   }
-}
-
-interface Toast {
-  id: number;
-  text: string;
-  /** Sliding out (shell.css .toast.leaving), removed a moment later. */
-  leaving?: boolean;
-  action?: { label: string; run: () => void };
 }
 
 /** `f`, run once a burst of calls has been quiet for `ms`, and at least every `most` while a burst goes on. */
@@ -408,10 +399,10 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
   const newBuild = !!booted && !!sessionQ.data?.build && sessionQ.data.build !== booted;
   const reconnectQ = useQuery(QUERIES.reconnect);
   useEvents(["connections"], reconnectQ.reload);
-  const [toasts, setToasts] = useState<Toast[]>([]);
+  const toasts = useToasts();
   // The palette's New task: Tasks opens its dialog and clears this.
   const [creating, setCreating] = useState(false);
-  const mobile = useMedia("(max-width: 860px)");
+  const mobile = useMobile();
   const [palette, setPalette] = useState(false);
   const closePalette = useCallback(() => setPalette(false), []);
   const newTask = useCallback(() => (go("#/tasks"), setCreating(true)), []);
@@ -425,16 +416,8 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
     if (k === "j") (e.preventDefault(), toggleAsk());
   });
 
-  const toast = useCallback((text: string, action?: Toast["action"]) => {
-    const id = Date.now() + Math.random();
-    setToasts((t) => [...t.slice(-2), { id, text, action }]);
-    setTimeout(() => {
-      setToasts((t) => t.map((x) => (x.id === id ? { ...x, leaving: true } : x)));
-      setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 160);
-    }, action ? 7000 : 3500);
-  }, []);
   // Tasks' board and writes: the Tasks page, the task page and Home's "Your day" read the one copy.
-  const tasks = useTasks(toast);
+  const tasks = useTasks();
   // One board read for the whole frame (tasks-state.ts refreshes it on task and fleet events): Tasks, Home's day, the Agents door's
   // live dot and spend.
   const board = tasks.board;
@@ -514,7 +497,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
         />
       )}
       <div className="app-row">
-      {!mobile && route.kind !== "teammate" && <SubNav view={view} onNav={nav} pages={pages} page={route.kind === "page" ? route.id : undefined} go={go} />}
+      {!mobile && route.kind !== "teammate" && <SubNav view={view} onNav={nav} pages={pages} page={route.kind === "page" ? route.id : undefined} />}
       <div className="app-main">
       {mobile && (
         <header className="topbar" hidden={fullPhone}>
@@ -537,8 +520,8 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
 
 
       <ErrorBoundary resetKey={`${view}:${JSON.stringify(route)}`}>
-      {view === "home" && <HomeView card={page.kind === "home" ? page.card : undefined} name={session?.name} toast={toast} mobile={mobile} timezone={board?.timezone ?? browserZone} front={route.kind === "home"} day={tasks.board ? { ...dayOf(tasks.board), open: () => keepTab("mine") } : undefined} onDone={(id) => { const c = tasks.board?.buckets.today.find((x) => x.id === id); if (c) void tasks.actions.done(c); }} />}
-      {view === "teammates" && page.kind === "teammate" && <Suspense fallback={<PageLoading />}><TeammateView key={page.key} agentKey={page.key} chat={page.chat} text={page.text} go={go} toast={toast} mobile={mobile} /></Suspense>}
+      {view === "home" && <HomeView card={page.kind === "home" ? page.card : undefined} name={session?.name} timezone={board?.timezone ?? browserZone} front={route.kind === "home"} day={tasks.board ? { ...dayOf(tasks.board), open: () => keepTab("mine") } : undefined} onDone={(id) => { const c = tasks.board?.buckets.today.find((x) => x.id === id); if (c) void tasks.actions.done(c); }} />}
+      {view === "teammates" && page.kind === "teammate" && <Suspense fallback={<PageLoading />}><TeammateView key={page.key} agentKey={page.key} chat={page.chat} text={page.text} /></Suspense>}
       {view === "hire" && <Suspense fallback={<PageLoading />}><HireView key={page.kind === "hire" ? `${page.setup ?? ""}|${page.install ?? ""}` : ""} setup={page.kind === "hire" ? page.setup : undefined} install={page.kind === "hire" ? page.install : undefined} /></Suspense>}
       {view === "teammates" && page.kind !== "teammate" && <Suspense fallback={<PageLoading />}><TeamView /></Suspense>}
       {view === "library" && <Suspense fallback={<PageLoading />}><LibraryView entry={page.kind === "library" ? page.entry : undefined} /></Suspense>}
@@ -550,40 +533,40 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
       )}
       {view === "design" && <Suspense fallback={<PageLoading />}><DesignView /></Suspense>}
       {view === "decisions" && <Suspense fallback={<PageLoading />}><DecisionsView /></Suspense>}
-      {view === "settings" && <SettingsView cat={page.kind === "settings" ? page.cat : null} mobile={mobile} go={go} />}
+      {view === "settings" && <SettingsView cat={page.kind === "settings" ? page.cat : null} />}
       {view === "connections" && <ConnectionsView add={page.kind === "connections" ? page.add : undefined} />}
       {view === "modules" && page.kind !== "module" && <Suspense fallback={<PageLoading />}><ModulesView /></Suspense>}
-      {view === "modules" && page.kind === "module" && <Suspense fallback={<PageLoading />}><ModulePage key={page.name} name={page.name} tab={page.tab} go={go} /></Suspense>}
+      {view === "modules" && page.kind === "module" && <Suspense fallback={<PageLoading />}><ModulePage key={page.name} name={page.name} tab={page.tab} /></Suspense>}
       {/* A page the Board draws itself (modules/): its module serves no frame. A module turned off takes its page away either way. */}
       {view === "page" && page.kind === "page" && (NATIVE_PAGES.has(page.id) && pages.some((p) => p.id === page.id) ? (
-        <Suspense fallback={<PageLoading />}><AppsPage key={page.id} sub={page.sub} mobile={mobile} go={go} toast={toast} /></Suspense>
+        <Suspense fallback={<PageLoading />}><AppsPage key={page.id} sub={page.sub} /></Suspense>
       ) : (
         <Suspense fallback={<PageLoading />}><ModuleView key={page.id} sub={page.sub} page={pages.find((p) => p.id === page.id)} /></Suspense>
       ))}
       {view === "flow" && <Suspense fallback={<PageLoading />}><FlowView /></Suspense>}
       {view === "costs" && <Suspense fallback={<PageLoading />}><CostsView /></Suspense>}
-      {view === "agents" && page.kind === "agent" && <Suspense fallback={<PageLoading />}><AgentPage key={page.key} agentKey={page.key} tab={page.tab} go={go} /></Suspense>}
+      {view === "agents" && page.kind === "agent" && <Suspense fallback={<PageLoading />}><AgentPage key={page.key} agentKey={page.key} tab={page.tab} /></Suspense>}
       {view === "agents" && page.kind !== "agent" && <Suspense fallback={<PageLoading />}><CrewView /></Suspense>}
       {view === "tasks" && !tasks.board && (tasks.error ? <EmptyState action={<Button onClick={() => void reloadBoard()}>Try again</Button>}><strong>Couldn't load your tasks.</strong> {tasks.error}</EmptyState> : <PageLoading />)}
-      {view === "tasks" && tasks.board && <TasksPage t={tasks} mobile={mobile} toast={toast} view={page.kind === "tasks" ? page.view : undefined} show={page.kind === "tasks" ? page.show : undefined} create={creating} onCreate={() => setCreating(false)} />}
+      {view === "tasks" && tasks.board && <TasksPage t={tasks} view={page.kind === "tasks" ? page.view : undefined} show={page.kind === "tasks" ? page.show : undefined} create={creating} onCreate={() => setCreating(false)} />}
       </ErrorBoundary>
 
       <ErrorBoundary noun="panel" resetKey={`overlay:${JSON.stringify(route)}`}>
-      {route.kind === "task" && <TaskPage key={route.focus ?? route.ref} refId={route.focus ?? route.ref} t={tasks} onClose={closeOverlay} toast={toast} mobile={mobile} />}
+      {route.kind === "task" && <TaskPage key={route.focus ?? route.ref} refId={route.focus ?? route.ref} t={tasks} onClose={closeOverlay} />}
       {route.kind === "run" && <Suspense fallback={null}><RunPage key={route.id} id={route.id} onClose={closeOverlay} /></Suspense>}
-      {route.kind === "brief" && homeQ.data?.brief && <BriefDrawer key={homeQ.data.brief.task} brief={homeQ.data.brief} onClose={closeOverlay} onRead={() => void homeQ.reload()} toast={toast} />}
+      {route.kind === "brief" && homeQ.data?.brief && <BriefDrawer key={homeQ.data.brief.task} brief={homeQ.data.brief} onClose={closeOverlay} onRead={() => void homeQ.reload()} />}
       {route.kind === "help" && <Help onClose={closeOverlay} />}
       {route.kind === "setup" && <SetupFlow key={route.module} module={route.module} onDone={route.back ? () => go(route.back!) : closeOverlay} />}
       </ErrorBoundary>
 
-      {mobile && !fullPhone && route.kind !== "task" && <BottomBar view={view} needs={needsCount} working={board?.agentsActive ?? 0} onNav={nav} pages={pages} page={route.kind === "page" ? route.id : undefined} go={go} reconnect={reconnectLine((reconnectQ.data?.rows ?? []).map((r) => r.name))} onPalette={() => setPalette(true)} />}
+      {mobile && !fullPhone && route.kind !== "task" && <BottomBar view={view} needs={needsCount} working={board?.agentsActive ?? 0} onNav={nav} pages={pages} page={route.kind === "page" ? route.id : undefined} reconnect={reconnectLine((reconnectQ.data?.rows ?? []).map((r) => r.name))} onPalette={() => setPalette(true)} />}
       </div>
-      <AskAiden mobile={mobile} go={go} toast={toast} />
+      <AskAiden />
       </div>
       <Palette
         open={palette}
         onClose={closePalette}
-        go={go}
+       
         roster={rosterQ.data?.roster ?? []}
         onNewTask={newTask}
         tasks={[
@@ -601,7 +584,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
               <button
                 onClick={() => {
                   t.action!.run();
-                  setToasts((x) => x.filter((y) => y.id !== t.id));
+                  dismissToast(t.id);
                 }}
               >
                 {t.action.label}
