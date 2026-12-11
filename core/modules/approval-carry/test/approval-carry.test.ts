@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { moduleRetention } from "../../../src/modhost/index.ts";
 import { contextFile } from "../src/evaluate.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { approvalCarryWorld, REPO, sha, type ApprovalCarryWorld } from "./world.ts";
@@ -561,6 +562,21 @@ test("a PR that returns to an earlier binding posts that verdict again", async (
   expect(await ev(x, "pull_request.edited", { number: 7, changed: "base", base_ref: "release" })).toEqual([check("failure", A)]);
   await x.pr({ head: A, base_ref: "main" });
   expect(await ev(x, "pull_request.edited", { number: 7, changed: "base", base_ref: "main" })).toEqual([check("success", A)]);
+});
+
+test("retention: a verdict a newer one replaced goes after 30 days, the PR's latest stays, and returning to an earlier binding keeps that verdict", async () => {
+  const x = await open("enforce", A);
+  await push(x, A);
+  await x.compare({ [`release>${A}`]: { status: "ahead", merge_base: M } });
+  await x.pr({ head: A, base_ref: "release" });
+  await ev(x, "pull_request.edited", { number: 7, changed: "base", base_ref: "release" });
+  const marks = () => rows(x, 'select reason, superseded_at is not null as old from "mod_approval_carry".verdicts where number = 7 order by at');
+  expect(await marks()).toEqual([{ reason: "ok", old: true }, { reason: expect.any(String), old: false }]);
+  await moduleRetention(x.host, new Date(Date.now() + 40 * 86_400_000));
+  expect(await marks()).toEqual([{ reason: expect.any(String), old: false }]);
+  await x.pr({ head: A, base_ref: "main" });
+  await ev(x, "pull_request.edited", { number: 7, changed: "base", base_ref: "main" });
+  expect(await marks()).toEqual([{ reason: expect.any(String), old: true }, { reason: "ok", old: false }]);
 });
 
 test("a failure while checking a merge group stores no verdict, so the retry still posts the PR's check run", async () => {

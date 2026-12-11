@@ -7,8 +7,10 @@ import { isMap, parseManifest, type HostApi } from "@aidenhq/core-sdk";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { packResult } from "../recipe/scan.ts";
 import { advance, onCheck, recordRound } from "../src/rounds.ts";
+import { writePass } from "../src/record.ts";
 import { onSecurity } from "../src/subscriber.ts";
 import { seedRows, seedState, seedStep } from "../src/seed.ts";
+import { moduleRetention } from "../../../src/modhost/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { securityWorld } from "./world.ts";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
@@ -162,6 +164,27 @@ test("a settle whose record throws is recorded failed and the next round can sta
   await s.query("update rounds set started_at = now() - interval '21 hours' where id = 1");
   expect(await advance(ctx, "61")).toMatchObject([{ args: { round: 2 } }]);
   expect((await s.query("select count(*)::int as n from rounds")).rows).toEqual([{ n: 2 }]);
+  s.release();
+});
+
+test("retention: a round recorded 90 days ago leaves with its scans, an open round stays, and a pass stays until a later one replaces it", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const old = "now() - interval '100 days'";
+  await s.query(`insert into rounds (id, started_at, recorded_at) values (901, ${old}, ${old}), (902, ${old}, ${old}), (903, now(), null)`);
+  for (const r of [901, 902, 903]) await s.query("insert into scans (round, target, repo, sha) values ($1, 'repo:product', 'a/b', 'c')", [r]);
+  await s.query("delete from passes");
+  const q = { query: (sql: string, params: unknown[] = []) => s.query(sql, params) };
+  await writePass(q.query, { finishedAt: null, written: 1, failure: null, notes: [] });
+  await s.query(`update passes set recorded_at = ${old}`);
+  await moduleRetention(h.host, new Date());
+  expect((await s.query("select count(*)::int as n from passes")).rows).toEqual([{ n: 1 }]);
+  await writePass(q.query, { finishedAt: null, written: 2, failure: null, notes: [] });
+  await s.query(`update passes set superseded_at = ${old} where superseded_at is not null`);
+  await moduleRetention(h.host, new Date(Date.now() + 91 * 86_400_000));
+  expect((await s.query("select written from passes")).rows).toEqual([{ written: 2 }]);
+  expect((await s.query("select id from rounds where id >= 901 order by id")).rows).toEqual([{ id: "903" }]);
+  expect((await s.query("select round from scans where round >= 901 order by round")).rows).toEqual([{ round: "903" }]);
   s.release();
 });
 
