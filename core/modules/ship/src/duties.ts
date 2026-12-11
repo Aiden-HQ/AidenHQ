@@ -185,7 +185,8 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
       }
       const before = after;
       const page = await sweepPage(ctx, repo, after);
-      const fit = Math.min(left, halt.left ?? Infinity, roomCalls(ctx, halt.calls));
+      // A slow read can use the rest of the room: nothing is taken from a page the pass can no longer afford.
+      const fit = Math.max(0, Math.min(left, halt.left ?? Infinity, roomCalls(ctx, halt.calls)));
       if (page.branches.length > fit) {
         // A page only partly taken is read again next pass (deleting a branch again is harmless): its cursor would lose the rest.
         for (const b of page.branches.slice(0, fit)) out.push(call(position, DELETE_BRANCH, { repo, branch: b.branch, tip: b.tip }));
