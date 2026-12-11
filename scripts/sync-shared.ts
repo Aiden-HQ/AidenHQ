@@ -13,12 +13,9 @@ export const SHARED: Record<string, string[]> = {
   // The new core's check recipes run from their own folder alone (no imports across modules, no node_modules): the approval judge's
   // and Ship's repair's copies of code review's Responses reader and provider words sit beside their recipes.
   ...Object.fromEntries(["responses.ts", "provider.ts"].map((f) => [`core/modules/code-review/recipe/${f}`, [`core/modules/approval-carry/recipe/${f}`, `core/modules/ship/recipe/${f}`]])),
-  // The version picker (canonical in the app CI template, with the supply-chain checks): the engineering skill runs the same file.
-  "core/modules/ci/template/.github/supply-chain/best-version.ts": ["core/modules/engineering/skills/supply-chain/best-version.ts"],
   // The engineering rules every agent reads, in the standards skill (agents in other repositories have no product checkout). The
-  // only copies of rule text outside docs/conventions-*.md; the rule-ids check skips them. write-code carries the code and design
-  // rules too: an agent granted write-code only through an instance override still gets the rules it cites.
-  ...Object.fromEntries(["code", "design"].map((p) => [`docs/conventions-${p}.md`, ["engineering-standards", "write-code"].map((s) => `core/modules/engineering/skills/${s}/references/conventions-${p}.md`)])),
+  // only copies of rule text outside docs/conventions-*.md; the rule-ids check skips them.
+  ...Object.fromEntries(["code", "design"].map((p) => [`docs/conventions-${p}.md`, [`core/modules/engineering/skills/engineering-standards/references/conventions-${p}.md`]])),
   "docs/conventions-core.md": ["core/modules/engineering/skills/engineering-standards/references/conventions-core.md"],
   // A stored login's bounded vocabulary (spellings, unwrapping): the kernel's session check reads it by path, and the sign-in
   // job's request guard ships in the computer image (its own build context, so it holds a copy).

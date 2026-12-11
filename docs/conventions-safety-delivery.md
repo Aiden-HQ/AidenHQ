@@ -38,8 +38,7 @@ Part 3 of 3; [conventions-code.md](conventions-code.md) (rule ids, how to cite t
     one such exception.
   - Dependabot (cooldown 7), `npm-age.ts` and `pins.ts` (CI; exceptions in `.github/supply-chain-exceptions.yaml`, read
     from the head; a pin that can't be dated is a warning) and gitleaks (`.gitleaks.toml`) enforce it. The scripts live
-    once, in the app CI template; `scripts/sync-shared.ts` copies `best-version.ts` to the engineering skill and the
-    github service.
+    once, in the app CI template; `scripts/sync-shared.ts` copies `best-version.ts` to the github service.
 - **[R:safety.modules-modes]** A setting that changes how a module connects (connect or self-host, cloud or local) changes
   every surface it gives the owner: its board sign-in and Connect, status, setup help and secrets. Each mode gets one
   end-to-end test of the owner's setup from a fresh install to connected.
