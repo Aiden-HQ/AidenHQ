@@ -54,8 +54,8 @@ test("every stage that installs OS packages takes the distro's security upgrade 
   }
 });
 
-test("every shipped image's final stage takes the upgrade, except the two with no package manager", () => {
-  const NO_PACKAGE_MANAGER = ["modules/monitoring/prometheus/Dockerfile", "modules/monitoring/alertmanager/Dockerfile"];
+test("every shipped image's final stage takes the upgrade, except the ones with no package manager", () => {
+  const NO_PACKAGE_MANAGER = ["modules/monitoring/prometheus/Dockerfile", "modules/monitoring/alertmanager/Dockerfile", "modules/monitoring/node-exporter/Dockerfile"];
   for (const f of dockerfiles) {
     const last = code(f).split(/^(?=FROM\s)/m).at(-1)!;
     assert.equal(UPGRADE.test(last), !NO_PACKAGE_MANAGER.includes(f), `${f}: its final stage ${NO_PACKAGE_MANAGER.includes(f) ? "gained a package manager step: drop it from the exemption and upgrade" : "needs the distro's security upgrade (apt-get upgrade -y / apk upgrade) behind ARG SECURITY_REFRESH"}`);

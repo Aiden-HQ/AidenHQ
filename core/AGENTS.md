@@ -27,8 +27,8 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   letters, digits and `-`; official names are reserved, and a local or third-party module using one refuses that name until
   it is renamed. A module's data lives in `mod_<name>` with each `-` written `_` (`mod_code_review`), with no `workspace_id`
   (ADR 0026).
-- `core/modules/<m>/manifest.yaml` is a protocol 2 module, side by side with the legacy `modules/<m>/module.yaml`. Port one with
-  `bun core/scripts/port-module.ts <module>` (`--all`, `--check`, `--force`): it writes only under `core/modules/<m>/`, keeps a
+- `core/modules/<m>/manifest.yaml` is a protocol 2 module. Port a legacy `modules/<m>/module.yaml` (a checkout of the `legacy`
+  branch) with `bun core/scripts/port-module.ts <module> --root <checkout>` (`--all`, `--check`, `--force`): it writes only under `core/modules/<m>/`, keeps a
   manifest you have edited, and prints every unmapped key, step left for a person (a `TODO(port):` value the loader refuses) and
   retired key with the file, line and fix. The codemod itself is `core/src/cutover/port-module.ts`: the cutover runs it on every
   install's own local modules (`core/src/cutover/local-modules.ts`: committed to the instance repository, pinned when they port

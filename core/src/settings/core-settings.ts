@@ -54,7 +54,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   exposure: {
     title: "Board access",
-    doc: "How the board is reached, and so what the host firewall opens on the public interface: public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); cloudflare = a Cloudflare tunnel on the owner's domain (tcp 22), local = loopback through an SSH tunnel (tcp 22 only); gateway = a hosted instance behind its platform's ingress (the gate is its one target; docs/design/hosted.md). Unset = tailscale; ops/setup.sh writes it. A change reaches the firewall when ops/vm/setup.sh runs again (root).",
+    doc: "How the board is reached, and so what the host firewall opens on the public interface: public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); cloudflare = a Cloudflare tunnel on the owner's domain (tcp 22), local = loopback through an SSH tunnel (tcp 22 only); gateway = a hosted instance behind its platform's ingress (the gate is its one target). Unset = tailscale. The updater applies a change to the firewall.",
     values: ["public", "tailscale", "cloudflare", "local", "gateway"],
     writers: ["owner"],
     apply: "host",

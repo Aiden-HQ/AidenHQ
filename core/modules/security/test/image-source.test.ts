@@ -30,5 +30,5 @@ test("a retired or unrecognised image says so, and its note never sends an engin
   expect(imageNote("image:aidenhq/paperclip:local")).toContain("Nothing to fix");
   expect(imageFix("image:aidenhq/apps-mcp:local")).toMatchObject({ kind: "unknown" });
   expect(imageNote("image:sha256:" + "b".repeat(64))).toContain("Build source unknown");
-  expect(imageNote("image:pgvector/pgvector@sha256:" + "c".repeat(64))).toContain("a Dockerfile edit alone changes nothing the host runs");
+  expect(imageNote("image:ghcr.io/aiden-hq/monitoring-node-exporter@sha256:" + "c".repeat(64))).toContain("a Dockerfile edit alone changes nothing the host runs");
 });

@@ -21,7 +21,9 @@ never in this file.
 
 The product is `core/` (Postgres 18, TypeScript on Bun; see `core/AGENTS.md`), released as `core-*`. Build, fix and test there: a
 module is `core/modules/<m>/`, and its handbooks, skills and prompts live under it. The Paperclip-era product that preceded it
-(`kernel/`, `modules/`, `services/`) is history on the `legacy` branch, not on `main`.
+(`kernel/`, `modules/`, `services/`) is history on the `legacy` branch, not on `main`, except `kernel/sdk/`: the
+published `@aidenhq/sdk` the Board web and the ui-review engine still install (a source change bumps its version; merging
+publishes it, `.github/workflows/sdk-publish.yml`).
 
 ## Layout
 
@@ -30,7 +32,7 @@ module is `core/modules/<m>/`, and its handbooks, skills and prompts live under 
   community PR checks (`community.ts`) and the supply-chain and CI tests (`test/`).
 - `ops/`: `lib/bun.sh` (the pinned Bun), `operator/` (the owner's helper scripts: `ops/operator/README.md`) and
   `retire-cutover-data.sh` (a one-off cleanup after a host's legacy cutover).
-- `deploy/helm/core/`: the hosted core chart. `.github/`: CI (`workflows/ci.yml`, `ci/`), the release tiers (`workflows/tiers.yml`).
+- `kernel/sdk/`: the `@aidenhq/sdk` package (above). `deploy/helm/core/`: the hosted core chart. `.github/`: CI (`workflows/ci.yml`, `ci/`), the release tiers (`workflows/tiers.yml`).
 - `docs/`: see "Docs" below.
 
 ## Docs

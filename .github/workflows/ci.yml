@@ -347,8 +347,8 @@ jobs:
 
   # The 7-day rule (lockfile entries, images, actions, apt packages and global installs this change adds or alters must be
   # 7+ days old, unless an owner-approved security exception in .github/supply-chain-exceptions.yaml (read from the head)
-  # covers them, and every one is pinned: core/modules/ci/template/.github/supply-chain/pins.ts), the secret scan and the
-  # monitoring rules (promtool). Beside the tests: only ci-required waits for it.
+  # covers them, and every one is pinned: core/modules/ci/template/.github/supply-chain/pins.ts), the secret scan, the SDK version
+  # bump and the monitoring rules (promtool). Beside the tests: only ci-required waits for it.
   policy:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -466,6 +466,21 @@ jobs:
           node "$d/npm-age.ts" "$base" "$HEAD_SHA" || status=1
           node "$d/pins.ts" "$base" "$HEAD_SHA" || status=1
           exit $status
+      # The Board web and the ui-review engine install @aidenhq/sdk from npm at an exact pin, so a source change merged without a new version never reaches them.
+      # The first parent of the PR's merge commit is main's tip.
+      - name: SDK changes bump the version
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- kernel/sdk/src kernel/sdk/bin kernel/sdk/assets kernel/sdk/package.json kernel/sdk/tsconfig.json scripts/sdk-pack.ts; then exit 0; fi
+          now=$(jq -r .version kernel/sdk/package.json)
+          if [ "$now" = "$(git show HEAD^1:kernel/sdk/package.json | jq -r .version)" ]; then
+            echo "::error::kernel/sdk changed: bump its version so the merge publishes it"
+            exit 1
+          fi
+          if [ -n "$(npm view "@aidenhq/sdk@$now" version 2>/dev/null)" ]; then
+            echo "::error::kernel/sdk changed but @aidenhq/sdk@$now is already on npm: bump to an unpublished version"
+            exit 1
+          fi
 
   # The `image-scan` check: for each image this change could alter, grype scans its directory (lock files, manifests) and
   # every base image its FROM and COPY --from lines name, pulled from the registry, and fails on a high or critical
