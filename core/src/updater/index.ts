@@ -7,7 +7,7 @@ export { Alert, Busy, STATE_DIR, cutoverStore, fileStore, withLock, withLockWait
 export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, masterKeyFile, adaptersOf, appSitePort, appsNodeSites, originOf, provisionPlan, renderCompose, withoutFront, type AppPort, type Exposure, type Front } from "./compose.ts";
 export { renderFrontCaddy } from "./caddy.ts";
 export { adapterLine, adapterPlans, type AdapterFacts, type AdapterPlan } from "./adapters-plan.ts";
-export { CI_NET_ENV, CommandFailed, buildCachePruneFile, dockerHost, exec, failure, readBuildCachePrune, readSecretsCutover, reason, restorableRoles, ROLES_SQL, secretsCutoverFile, type BuildCachePrune, type DockerHostOpts, type Exec, type Result, type SecretsCutoverState } from "./host.ts";
+export { CI_NET_ENV, CommandFailed, dockerHost, exec, failure, readSecretsCutover, reason, restorableRoles, ROLES_SQL, secretsCutoverFile, type DockerHostOpts, type Exec, type Result, type SecretsCutoverState } from "./host.ts";
 export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
 export { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, recoverExposure, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type Switch } from "./exposure.ts";
 export { checked, publicIPv4Problem, renderCaddy, renderCloudflared, tunnelHosts } from "./caddy.ts";
@@ -16,10 +16,10 @@ export { Kept, carriedAddresses, carryExposure, keptStore, serveOff, servedRules
 export { Config, createApi, RestartUnknown, serveSocket, type Available, type ApiDeps, type ConfigResult } from "./api.ts";
 export { applyConfig, configStore, DEFAULTS } from "./config.ts";
 export { BLOCKED_MS, REBOOT_DRAIN_MS, createReboot, decideReboot, flagSince, inWindow, kernelRebootTried, newerKernel, packageLocked, type RebootDeps } from "./reboot.ts";
-export { composeServices, createHealth, publicPing, startHealth, type HealthDeps } from "./health.ts";
-export { diskUsage, ONEOFF_LABEL, ONEOFF_STOPPED_MS, inspected, reclaimDocker, readReclaim, renderReclaim, stoppedFor, type Inspected, type ReclaimDeps, type ReclaimOutcome, type ReclaimState } from "./reclaim.ts";
-export { GRAFANA_TOKEN_MS, ensureGrafanaToken, startGrafanaToken, type GrafanaTokenDeps } from "./grafana-token.ts";
-export { DOCKER_DF_TIMEOUT_MS, HOST_METRICS_MS, TEXTFILE_VOLUME, refreshDockerDf, renderContainers, renderUnits, startDockerDf, startHostMetrics, textfileDir, writeAtomic, writeHostMetrics, type ContainerExit, type ContainerExits, type DockerDfState, type HostMetricsDeps } from "./host-metrics.ts";
+export { composeServices, createHealth, publicPing, type HealthDeps } from "./health.ts";
+export { diskUsage, ONEOFF_LABEL, ONEOFF_STOPPED_MS, inspected, reclaim, stoppedFor, type Inspected, type Level, type ReclaimDeps, type ReclaimOutcome } from "./reclaim.ts";
+export { GRAFANA_TOKEN_MS, ensureGrafanaToken, type GrafanaTokenDeps } from "./grafana-token.ts";
+export { HOST_METRICS_MS, TEXTFILE_VOLUME, renderContainers, renderUnits, textfileDir, writeAtomic, writeHostMetrics, type ContainerExit, type ContainerExits, type HostMetricsDeps } from "./host-metrics.ts";
 export { Connections, CutoverPhase, CutoverState, KEPT_UNITS, LEGACY_UNITS, checkedProblems, checkpointRefusal, cutoverResume, cutoverSettled, cutoverStep, isLegacyUnit, unknownUnits, ciRunnerCounts, ciRunnersValue, type CutoverResult, type LegacyContainer, type LegacyUnit, type Resume } from "./decide-cutover.ts";
 export { CLAIMED_MS, DRAIN_MS, afterGood, cutover, cutoverCli, cutoverDryRun, type CutoverDeps, type CutoverOpts } from "./cutover.ts";
 export { LAYOUT_MARK, cutoverCore, cutoverPaths, type CoreSide, type CoreSideDeps, type CutoverPaths } from "./cutover-core.ts";

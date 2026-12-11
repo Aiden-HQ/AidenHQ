@@ -18,8 +18,8 @@ ones also tell the owner.
 
 Services are declared under `services:` in `manifest.yaml`, pinned by digest, each with memory and CPU limits.
 
-Unit, container and Docker disk states are node-exporter textfiles, not listeners: the updater writes `units.prom`,
-`containers.prom`, `docker.prom` and `reclaim.prom` on its 30 s loop (`core/src/updater/host-metrics.ts`), so the host gets no new
+Unit and container states are node-exporter textfiles, not listeners: the updater writes `units.prom`, `containers.prom` and
+`docker.prom` (whether the Docker daemon answered) on its 30 s job (`core/src/updater/host-metrics.ts`), so the host gets no new
 port and no new privilege. A stale textfile is itself an alert (`HostMetricsStale`). cAdvisor gets no Docker socket, so it labels
 containers by cgroup id; `containers.prom` carries every container's id, name, project and service, its running state and its
 last exit (code, signal, OOMKilled flag, finish time and a bounded log tail).

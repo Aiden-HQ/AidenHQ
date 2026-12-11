@@ -25,7 +25,7 @@ function setup(o: { exported?: unknown; tip?: unknown; write?: ToolResult } = {}
       return { kind: "ok", result: c.tool === "share_preview" ? (o.exported ?? { module: "notes", sha: SHA, digest: DIGEST, files: FILES }) : (o.tip ?? { tip: TIP, removes: ["notes/old.md"], conflict: null }) };
     },
   } as unknown as ModuleHost;
-  const port = sharePort(host, { async ownerWrite(_ws, w) { writes.push(w as never); return o.write ?? { kind: "ok", result: { data: { createCommitOnBranch: { commit: { oid: "d".repeat(40) } } } } }; } });
+  const port = sharePort(host, { async ownerWriteOnce(_ws, w) { writes.push(w as never); return o.write ?? { kind: "ok", result: { data: { createCommitOnBranch: { commit: { oid: "d".repeat(40) } } } } }; } });
   return { port, reads, writes };
 }
 const input = { module: "notes", repo: "me/market", ref: "main" };
@@ -54,14 +54,6 @@ test("Save files the owner's own publish_module with the files read again at the
   expect(s.writes[0]).toMatchObject({ connection: "github", tool: "publish_module", user, args: { repo: "me/market", ref: "main", base: TIP, source: SHA, module: "notes", files: [{ path: "manifest.yaml", text: "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\n" }, { path: "agents/a/AGENTS.md", text: "hi\n" }] } });
   await s.port.publish(ws, user, save);
   expect(s.writes[1]?.key).toBe(s.writes[0]?.key);
-  // A save after a known failure (a permission fixed since) is a new write; one whose delivery is unknown is not sent again.
-  const failed = setup({ write: { kind: "failed", error: "HTTP 403" } });
-  await failed.port.publish(ws, user, save);
-  expect(failed.writes).toHaveLength(2);
-  expect(failed.writes[1]?.key).not.toBe(failed.writes[0]?.key);
-  const lost = setup({ write: { kind: "unknown" } });
-  await lost.port.publish(ws, user, save);
-  expect(lost.writes).toHaveLength(1);
   await s.port.publish(ws, user, { ...save, base: "e".repeat(40) });
   expect(s.writes[2]?.key).not.toBe(s.writes[0]?.key);
 });

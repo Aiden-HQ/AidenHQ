@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
-import { offeredCore } from "../../src/loop/index.ts";
+import { coreTools } from "../../src/loop/index.ts";
 import { linkedSaid, readLinked, unstampRecheck, agentReview, blockedCycles, coachDue, createTask, dueList, fleetDue, fleetStatus, linkedAsks, normalizeError, ownerCards, ownerRecheck, pingPong, recheckRows, recordReview, repeatedFailures, reviewHistory, spendSpike, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
 import type { LinkedFact } from "@aidenhq/core-sdk";
 import { world, type World } from "../fixture.ts";
@@ -434,7 +434,8 @@ test("fleet_status {agent} reads the handbook a page at a time, with the whole m
 
 test("the Steward's restored tools are the settler's alone: no other agent is offered them", () => {
   const tools = ["fleet_owner_cards", "coach_due", "coach_record", "owner_tasks_recheck"];
-  for (const t of tools) expect([t, offeredCore(true).includes(t), offeredCore(false).includes(t)]).toEqual([t, true, false]);
+  const offered = (settler: boolean) => coreTools().filter((c) => !c.granted || (settler && c.settler)).map((c) => c.view.tool);
+  for (const t of tools) expect([t, offered(true).includes(t), offered(false).includes(t)]).toEqual([t, true, false]);
 });
 
 // The recheck's close and cancel hints come from what the modules say of the linked items (linked:state) and the task's own times,

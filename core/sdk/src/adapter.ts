@@ -296,6 +296,16 @@ export function sendPacer(path: string, o: { capPerHour: number; gapMs: number; 
   };
 }
 
+/**
+ * The instant a pacer refusal names, when it is the per-chat gap's words: waiting that short inside a run is reasonable. The
+ * hourly cap and any other refusal answer undefined (a run does not wait an hour), as do words that carry no instant.
+ */
+export function pacedUntil(refusal: string): Date | undefined {
+  const m = /^Send cap reached \(one action per chat every [0-9.]+ s\): try again after (\S+)\.$/.exec(refusal.trim());
+  const at = m ? Date.parse(m[1]!) : Number.NaN;
+  return Number.isNaN(at) ? undefined : new Date(at);
+}
+
 /** Whether an `Authorization` header carries the kernel's bearer for this adapter, compared in constant time. */
 export function bearerOk(header: string | null | undefined, key: string): boolean {
   if (!key || !header?.startsWith("Bearer ")) return false;

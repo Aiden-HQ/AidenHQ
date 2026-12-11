@@ -57,8 +57,8 @@ export interface Host {
   /** Once a release keeps its secrets in the database: the old encrypted vault folder retired, its files moved out of the way.
    * A line when it did something, null when there was nothing to do. */
   tidySecrets(backup: () => Promise<void>): Promise<string | null>;
-  /** Remove unused images outside these releases, and cap the build cache (`cache: false`: images only, as an update's settle does:
-   * the health loop caps the cache on its own schedule). */
+  /** The reclaim ladder's reserve rung for these releases (reclaim.ts), or its settle rung with `cache: false`: images only, as an
+   * update's settle does. */
   prune(keep: CoreManifest[], o?: { cache?: boolean }): Promise<void>;
   /** Cap the host daemon's build cache (legacy prune-docker.sh's ceiling); `tight` removes all unused build cache with no age filter. */
   capBuildCache(tight?: boolean): Promise<void>;

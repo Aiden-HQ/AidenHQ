@@ -73,7 +73,7 @@ it("walks the account, the authenticator and the model key, with one primary but
   await type("Password", "correct horse battery");
   await submit();
   expect(el.textContent).toContain("Step 2 of 4 · Your authenticator");
-  expect(el.querySelector(".firstrun-qr svg")).toBeTruthy();
+  expect(el.querySelector("svg.firstrun-qr[role=img]")).toBeTruthy();
   expect(calls.find((c) => c.path === "/v1/firstrun/account")?.body).toMatchObject({ email: "me@example.com", name: "Me" });
   await type("6-digit code", "123456");
   await submit();

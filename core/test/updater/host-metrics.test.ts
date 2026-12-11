@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { DOCKER_DF_TIMEOUT_MS, Paths, TEXTFILE_VOLUME, moduleVolume, refreshDockerDf, renderCompose, renderContainers, textfileDir, writeAtomic, writeHostMetrics, type ContainerExits, type DockerDfState, type Exposure, type Result } from "../../src/updater/index.ts";
+import { Paths, TEXTFILE_VOLUME, moduleVolume, renderCompose, renderContainers, textfileDir, writeAtomic, writeHostMetrics, type ContainerExits, type Exposure, type Result } from "../../src/updater/index.ts";
 import { VENDOR_TOKEN_SAMPLES } from "../vendor-tokens.ts";
 import { manifest } from "./world.ts";
 
@@ -77,12 +77,6 @@ const CONTAINERS = [
   inspect({ id: "s1", name: "sbom-batch", running: true, image: "anchore/syft:v1.57.2@sha256:00" }),
 ];
 const UNITS = ["aidenhq-updater.service loaded active running AidenHQ updater", "aidenhq-kernel-updates.service loaded failed failed Kernel updates", "aidenhq-kernel-updates.timer loaded active waiting Daily kernel updates", "aidenhq-apps-node.service loaded failed failed Apps node"].join("\n");
-const DOCKER_DF = [
-  '{"Type":"Images","TotalCount":3,"Active":2,"Size":"23.7GB","Reclaimable":"10GB (42%)"}',
-  '{"Type":"Containers","TotalCount":1,"Active":1,"Size":"1.5MB","Reclaimable":"0B (0%)"}',
-  '{"Type":"Local Volumes","TotalCount":2,"Active":1,"Size":"2GB","Reclaimable":"1GB (50%)"}',
-  '{"Type":"Build Cache","TotalCount":5,"Active":0,"Size":"4GB","Reclaimable":"4GB (100%)"}',
-].join("\n");
 
 type Call = string[];
 function host(
@@ -90,19 +84,12 @@ function host(
     volume?: "missing" | string;
     fail?: string;
     logs?: (id: string) => Result | Promise<Result>;
-    df?: () => Result | Promise<Result>;
-    prune?: () => { last_run: number; last_success: number | null };
-    now?: () => number;
-    timings?: () => string | null;
-    reclaim?: () => { last_run: number; last_success: number | null; removed_containers: number; removed_images: number; reclaimed_bytes: number | null } | null;
     cutover?: () => { state: "running" | "complete" | "failed" | "none"; detail: string; at: number } | null;
-    retired?: string[];
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "host-metrics-"));
   const calls: Call[] = [];
   const caps: { key: string; timeoutMs?: number }[] = [];
-  const cache: DockerDfState = {};
   const containerExits: ContainerExits = new Map();
   const run = async (argv: string[], opts?: { timeoutMs?: number }) => {
     calls.push(argv);
@@ -122,8 +109,6 @@ function host(
         const id = argv[argv.length - 1] ?? "";
         return o.logs ? await o.logs(id) : { code: 0, out: `log tail for ${id}\n`, err: "" };
       }
-      case "docker system":
-        return o.df ? await o.df() : { code: 0, out: DOCKER_DF, err: "" };
       default:
         throw new Error(`unexpected ${argv.join(" ")}`);
     }
@@ -132,22 +117,14 @@ function host(
     dir,
     calls,
     caps,
-    state: cache,
     exits: containerExits,
-    refresh: () => refreshDockerDf({ run, state: cache, ...(o.now ? { now: o.now } : {}) }),
     round: () =>
       writeHostMetrics({
         run,
         dir: textfileDir(run),
         write: writeAtomic,
-        cache,
         containerExits,
-        ...(o.prune ? { prune: o.prune } : {}),
-        ...(o.now ? { now: o.now } : {}),
-        ...(o.reclaim ? { reclaim: async () => o.reclaim?.() ?? null } : {}),
-        ...(o.timings ? { timings: async () => o.timings?.() ?? null } : {}),
         ...(o.cutover ? { cutover: () => o.cutover?.() ?? null } : {}),
-        ...(o.retired ? { retired: o.retired } : {}),
       }),
     file: (n: string) => readFileSync(join(dir, n), "utf8"),
   };
@@ -335,141 +312,24 @@ test("a connection string's password holding / or @ is masked, and an escaped JS
   expect(crashed).toContain("postgres://app:[secret masked]@db:5432/x");
 });
 
-test("reclaim.prom carries the reclaim's last run, and a file exists before it has ever run", async () => {
-  const fresh = host({ reclaim: () => null });
-  await fresh.round();
-  expect(fresh.file("reclaim.prom")).toContain("aidenhq_docker_reclaim_ok 0");
-  expect(fresh.file("reclaim.prom")).not.toMatch(/^aidenhq_docker_reclaim_last_run_timestamp/m);
-  const ran = host({ reclaim: () => ({ last_run: 100, last_success: 90, removed_containers: 2, removed_images: 5, reclaimed_bytes: 1e9 }) });
-  await ran.round();
-  const text = ran.file("reclaim.prom");
-  expect(text).toContain("aidenhq_docker_reclaim_ok 0");
-  expect(text).toContain("aidenhq_docker_reclaim_last_success_timestamp_seconds 90");
-  expect(text).toContain("aidenhq_docker_reclaim_removed_images 5");
-});
-
 test("a source that fails leaves its file as it was and the round says so; the other file is still written", async () => {
   const h = host({ fail: "docker ps" });
   await expect(h.round()).rejects.toThrow("host metrics: docker ps: boom");
   expect(readdirSync(h.dir).sort()).toEqual(["docker.prom", "units.prom"]);
+  // A daemon that did not answer reads as 0, never as a stale 1.
+  expect(h.file("docker.prom")).toContain("aidenhq_docker_collect_ok 0");
   const s = host({ fail: "systemctl list-units" });
   await expect(s.round()).rejects.toThrow("host metrics: systemctl: boom");
   expect(readdirSync(s.dir).sort()).toEqual(["containers.prom", "docker.prom"]);
+  expect(s.file("docker.prom")).toContain("aidenhq_docker_collect_ok 1");
 });
 
 test("a file the round no longer writes is removed; a failed source's file and another writer's file stay", async () => {
-  const h = host({ fail: "docker ps", retired: ["old.prom"] });
-  for (const name of ["old.prom", "containers.prom", "kernel.prom"]) writeFileSync(join(h.dir, name), "# before\n");
+  const h = host({ fail: "docker ps" });
+  for (const name of ["reclaim.prom", "http.prom", "containers.prom", "kernel.prom"]) writeFileSync(join(h.dir, name), "# before\n");
   await expect(h.round()).rejects.toThrow("host metrics: docker ps: boom");
   expect(readdirSync(h.dir).sort()).toEqual(["containers.prom", "docker.prom", "kernel.prom", "units.prom"]);
   expect(h.file("containers.prom")).toBe("# before\n");
-});
-
-test("docker system df rows become the legacy docker.prom series", async () => {
-  const h = host();
-  await h.refresh();
-  await h.round();
-  const text = h.file("docker.prom");
-  expect(text).toContain("aidenhq_docker_collect_ok 1");
-  expect(text).toContain("aidenhq_docker_images_size_bytes 23700000000");
-  expect(text).toContain("aidenhq_docker_images_reclaimable_bytes 10000000000");
-  expect(text).toContain("aidenhq_docker_containers_size_bytes 1500000");
-  expect(text).toContain("aidenhq_docker_containers_reclaimable_bytes 0");
-  expect(text).toContain("aidenhq_docker_build_cache_size_bytes 4000000000");
-  expect(text).toContain("aidenhq_docker_build_cache_reclaimable_bytes 4000000000");
-  expect(text).toContain("aidenhq_docker_volumes_size_bytes 2000000000");
-  expect(text).toContain("aidenhq_docker_volumes_reclaimable_bytes 1000000000");
-});
-
-test("the 30 s round never reads docker system df, and reports 0 without rows", async () => {
-  const h = host();
-  await h.round();
-  expect(h.calls.filter((c) => c[0] === "docker" && c[1] === "system" && c[2] === "df")).toHaveLength(0);
-  expect(h.file("docker.prom")).toContain("aidenhq_docker_collect_ok 0");
-  expect(h.file("docker.prom")).not.toContain("_size_bytes");
-});
-
-test("a docker system df read slower than the old 10 s cap still yields rows, and the round serves them until they are 5 minutes old", async () => {
-  let now = 1_765_260_000_000;
-  // The read takes 15 s, longer than the old cap, and finishes: nothing kills it.
-  const h = host({ now: () => now, df: () => { now += 15_000; return { code: 0, out: DOCKER_DF, err: "" }; } });
-  expect(await h.refresh()).toBe(true);
-  expect(h.caps.filter((c) => c.key === "docker system df")).toEqual([{ key: "docker system df", timeoutMs: DOCKER_DF_TIMEOUT_MS }]);
-  await h.round();
-  expect(h.calls.filter((c) => c[0] === "docker" && c[1] === "system" && c[2] === "df")).toHaveLength(1);
-  const fresh = h.file("docker.prom");
-  expect(fresh).toContain("aidenhq_docker_collect_ok 1");
-  expect(fresh).toContain("aidenhq_docker_images_size_bytes 23700000000");
-  expect(fresh).toContain("aidenhq_docker_volumes_reclaimable_bytes 1000000000");
-  now += 4 * 60_000;
-  await h.round();
-  expect(h.file("docker.prom")).toContain("aidenhq_docker_collect_ok 1");
-  now += 2 * 60_000;
-  await h.round();
-  const stale = h.file("docker.prom");
-  expect(stale).toContain("aidenhq_docker_collect_ok 0");
-  expect(stale).not.toContain("_size_bytes");
-});
-
-test("a timed-out docker system df read writes collect_ok 0, no sizes, and the exit code and timeout flag", async () => {
-  let now = 1_765_260_000_000;
-  const h = host({ now: () => now, df: () => { now += DOCKER_DF_TIMEOUT_MS; return { code: 137, out: "", err: "", timedOut: true }; } });
-  await h.refresh();
-  await h.round();
-  const text = h.file("docker.prom");
-  expect(text).toContain("aidenhq_docker_collect_ok 0");
-  expect(text).toContain("aidenhq_docker_collect_exit_code 137");
-  expect(text).toContain("aidenhq_docker_collect_timeout 1");
-  expect(h.state.reason).toContain("timed out after 60 s");
-  expect(text).not.toContain("_size_bytes");
-  expect(text).not.toContain("_reclaimable_bytes");
-});
-
-test("a docker system df failure writes collect_ok 0, its exit code, and no sizes", async () => {
-  const h = host({ fail: "docker system df" });
-  await h.refresh();
-  await h.round();
-  const text = h.file("docker.prom");
-  expect(text).toContain("aidenhq_docker_collect_ok 0");
-  expect(text).toContain("aidenhq_docker_collect_exit_code 1");
-  expect(text).toContain("aidenhq_docker_collect_timeout 0");
-  expect(h.state.reason).toBe("boom");
-  expect(text).not.toContain("_size_bytes");
-});
-
-test("a failed docker system df read is held off for the refresh interval, not retried every 30 s", async () => {
-  let now = 1_765_260_000_000;
-  const h = host({ now: () => now, df: () => ({ code: 137, out: "", err: "", timedOut: true }) });
-  const dfCalls = () => h.calls.filter((c) => c[0] === "docker" && c[1] === "system" && c[2] === "df").length;
-  expect(await h.refresh()).toBe(true);
-  expect(dfCalls()).toBe(1);
-  now += 60_000;
-  expect(await h.refresh()).toBe(false);
-  expect(dfCalls()).toBe(1);
-  now += 3 * 60_000;
-  expect(await h.refresh()).toBe(true);
-  expect(dfCalls()).toBe(2);
-});
-
-test("docker.prom carries the build-cache prune's last run and success", async () => {
-  const h = host({ prune: () => ({ last_run: 1_765_260_000, last_success: 1_765_250_000 }) });
-  await h.round();
-  const text = h.file("docker.prom");
-  expect(text).toContain("aidenhq_docker_build_cache_prune_last_run_timestamp_seconds 1765260000");
-  expect(text).toContain("aidenhq_docker_build_cache_prune_last_success_timestamp_seconds 1765250000");
-});
-
-test("the kernel's route timings are published as http.prom, and a kernel that does not answer leaves a file with no series", async () => {
-  const text = "# TYPE aidenhq_http_request_duration_seconds histogram\naidenhq_http_request_duration_seconds_count{route=\"GET /api/home\"} 3\n";
-  const up = host({ timings: () => text });
-  expect(await up.round()).toContain("http.prom");
-  expect(up.file("http.prom")).toBe(text);
-  const down = host({ timings: () => null });
-  await down.round();
-  expect(down.file("http.prom")).not.toMatch(/^aidenhq_/m);
-  // Without the dependency (monitoring off, no kernel route) nothing is written.
-  const none = host();
-  expect(await none.round()).not.toContain("http.prom");
 });
 
 test("secrets.prom carries the last cutover state and its reason, and says when none was recorded", async () => {

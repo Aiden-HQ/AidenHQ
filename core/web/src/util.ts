@@ -25,6 +25,9 @@ export function elapsed(iso: string, now = Date.now()): string {
   return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }
 
+/** Whether a key press landed where the person is typing (a field, a select or an editable block), so a shortcut stays out of it. */
+export const isTyping = (el: EventTarget | null) => el instanceof HTMLElement && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+
 export function when(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", ...clockOpts() });
 }

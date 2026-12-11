@@ -17,7 +17,7 @@ import { label, type Facts } from "./render.ts";
 // first leaves them owed: the next run, or the replacement box, gets them. Only the owner principal's words go in as they are;
 // everyone else's are data, fenced with who said them. [R:core.fence-untrusted]
 
-const NOTICE_MAX = 6000;
+export const NOTICE_MAX = 6000;
 // How many a single ask may hand out, and how long a run of comments is looked at (those read already come first in it).
 const BATCH = 20;
 const RUN_MAX = 200;

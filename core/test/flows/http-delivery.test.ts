@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { labelRoute, startHttp, type Http } from "../../src/http/index.ts";
-import { mountHttpTimings } from "../../src/runtime/index.ts";
 
 // How the listener delivers: the page is checked again each time and the fingerprinted files are kept for good (B2), every answer says how
 // long it took and the updater can read the per-route numbers behind the probe key (B3).
@@ -41,33 +40,17 @@ test("the page and the worker revalidate with a validator, fingerprinted files a
   expect(stale.status).toBe(200);
 });
 
-test("every answer carries Server-Timing, and the numbers are per route template, never per path", async () => {
+test("every answer carries Server-Timing, labelled by route template, never by path", async () => {
   const h = site();
   h.route("GET", "/v1/things/:id", (_req, p) => Response.json({ id: p.id }));
   h.catchAll(async (req) => {
     if (new URL(req.url).pathname.startsWith("/api/board-thing/")) labelRoute(req, "GET /api/board-thing/:id");
     return Response.json({ ok: true });
   });
+  const route = async (path: string) => /route;desc="([^"]*)"/.exec((await fetch(`${h.url}${path}`)).headers.get("server-timing") ?? "")?.[1];
   for (const id of ["a", "b", "c"]) expect((await fetch(`${h.url}/v1/things/${id}`)).headers.get("server-timing")).toMatch(/^total;dur=[\d.]+, route;desc="GET \/v1\/things\/:id"$/);
-  await fetch(`${h.url}/api/board-thing/9`);
-  await fetch(`${h.url}/api/nobody-home-1`);
-  await fetch(`${h.url}/assets/index-abc.js`);
-  const text = h.metrics();
-  expect(text).toContain('aidenhq_http_request_duration_seconds_count{route="GET /v1/things/:id"} 3');
-  expect(text).toContain('aidenhq_http_request_duration_seconds_count{route="GET /api/board-thing/:id"} 1');
-  expect(text).toContain('aidenhq_http_request_duration_seconds_count{route="static"} 1');
-  expect(text).toContain('aidenhq_http_request_duration_seconds_count{route="other"} 1');
+  expect(await route("/api/board-thing/9")).toBe("GET /api/board-thing/:id");
   // A path a visitor made up is never a label.
-  expect(text).not.toContain("nobody-home");
-  expect(text).not.toMatch(/route="GET \/v1\/things\/[abc]"/);
-});
-
-test("the route timings are read behind the probe key alone", async () => {
-  const h = site();
-  mountHttpTimings(h, { probeKey: "k".repeat(32) });
-  expect((await fetch(`${h.url}/v1/http-timings`)).status).toBe(404);
-  expect((await fetch(`${h.url}/v1/http-timings`, { headers: { "x-aidenhq-probe": "wrong" } })).status).toBe(404);
-  const ok = await fetch(`${h.url}/v1/http-timings`, { headers: { "x-aidenhq-probe": "k".repeat(32) } });
-  expect(ok.status).toBe(200);
-  expect(await ok.text()).toContain("# TYPE aidenhq_http_request_duration_seconds histogram");
+  expect(await route("/api/nobody-home-1")).toBe("other");
+  expect(await route("/assets/index-abc.js")).toBe("static");
 });

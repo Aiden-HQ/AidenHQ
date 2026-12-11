@@ -13,11 +13,11 @@ import { TeammateReach } from "./TeammateReach";
 import { AgentMenu, statusLine } from "./Team";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { modelShort } from "./settings-format";
-import { Card, Disclosure, EmptyState, Face, Facts, Page, SectionCard, StatusDot, Tag, faceProps, faceStateOf, type TagTone } from "./ui";
+import { TASK_TONE, TASK_WORD } from "./own-tasks";
+import { Card, Disclosure, EmptyState, Face, Facts, Page, SectionCard, StatusDot, faceProps, faceStateOf } from "./ui";
 import { ago } from "./util";
 import "./team.css";
 
-const TASK_TONE: Record<string, [string, TagTone]> = { open: ["Open", "accent"], waiting_owner: ["Needs you", "needs"], done: ["Done", "ok"], cancelled: ["Stopped", "neutral"] };
 /** A short model name for the card: the id without its vendor and "latest". */
 
 type Toast = (text: string, action?: { label: string; run: () => void }) => void;
@@ -129,10 +129,9 @@ function RecentWork({ page, error, name }: { page: AgentPage | null; error: stri
       ) : rows.length ? (
         <ul className="mate-work">
           {rows.map((r) => {
-            const [word, tone] = TASK_TONE[r.status] ?? [r.status, "neutral" as const];
             return (
               <li key={r.task.id}>
-                <Tag tone={tone}>{word}</Tag>
+                <StatusDot tone={TASK_TONE[r.status as keyof typeof TASK_TONE] ?? "idle"}>{TASK_WORD[r.status] ?? r.status}</StatusDot>
                 <a href={`#/t/${r.task.id}`} title={r.task.title}>{r.task.title}</a>
                 <time>{ago(r.updatedAt)}</time>
               </li>

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { EMBEDDING_MODEL, createModels, createOpenRouter, type Models } from "../../src/models/index.ts";
-import { SearchResult, queryVector, search, startSearchIndexer, type SearchPorts } from "../../src/board/index.ts";
+import { SearchResult, queryVector, search, searchTasks, startSearchIndexer, type SearchPorts } from "../../src/board/index.ts";
 import { close, comment, createAgent, createTask, importHistory, reopen } from "../../src/work/index.ts";
 import { indexTask } from "../../src/board/index.ts";
 import { AttemptId } from "../../src/kinds/index.ts";
@@ -86,6 +86,28 @@ test("FTS finds a task by a word in a comment", async () => {
   expect((await s.find("T-1")).rows[0]?.id).toBe(t);
 });
 
+test("the project, label and agent filters apply before the page is cut, so an older match is never dropped", async () => {
+  const s = await setup({ embeddings: false });
+  const agent = await w.agent("coder");
+  const [project] = (await w.q("insert into core.projects (workspace_id, name) values ($1, 'Site') returning id", [w.ws])) as { id: string }[];
+  const old = await s.task("ledger audit old");
+  await w.q("update core.tasks set project_id = $2, labels = '{finance}', assignee_agent_id = $3, assignee_user_id = null where id = $1", [old, project!.id, agent]);
+  // Newer, better matches that the chips exclude; with a one-row page they would hide the old one.
+  const mine = await s.task("ledger audit");
+  const other = await s.task("ledger audit audit");
+  await w.q("update core.tasks set labels = '{ops}' where id = $1", [other]);
+  await s.indexer.pass();
+  const ids = async (filter: { project?: string[]; label?: string[]; agent?: string[] }) => (await w.core.store.tx((tx) => search(tx, w.ws, "ledger audit", { limit: 1, model: EMBEDDING_MODEL, filter }))).rows.map((r) => r.id);
+  // The live route reads through searchTasks, which must carry the chips too.
+  expect((await searchTasks(w.core.store, s.ports, w.ws, "ledger audit", { limit: 1, filter: { label: ["finance"] }, requestId: crypto.randomUUID() })).rows.map((r) => r.id)).toEqual([old]);
+  expect(await ids({ project: [project!.id] })).toEqual([old]);
+  expect(await ids({ label: ["finance"] })).toEqual([old]);
+  expect(await ids({ agent: [agent] })).toEqual([old]);
+  expect(await ids({ project: ["none"], label: ["ops"] })).toEqual([other]);
+  expect(await ids({ agent: ["me"], label: ["finance"] })).toEqual([]);
+  expect(await ids({ agent: ["me"] })).toHaveLength(1);
+  expect([mine, other]).toContain((await ids({ agent: ["me"] }))[0]!);
+});
 test("meaning finds a task with no shared word", async () => {
   const s = await setup();
   const t = await s.task("Invoice reconciliation");

@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { NeedRow } from "./kernel-home";
 import { asks } from "./ApprovalCard";
+import { isTyping } from "./util";
 
 /** A row's key: ids are task ids for most kinds and a decision's id for an approval, so the kind is part of it. */
 export const needKey = (r: NeedRow) => `${r.kind}:${r.id}`;
@@ -35,7 +36,6 @@ export function doneAction(row: NeedRow): "done" | "retry" | null {
 /** X closes an open task as cancelled. */
 const dismissable = (row: NeedRow) => row.kind === "open";
 
-const typing = (el: Element | null) => !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el as HTMLElement).isContentEditable);
 // A menu portaled to the page (a row's Later) is its own layer: its keys belong to it, never to Home's rows. It is tested by
 // its presence, not only by focus: a click on its heading or blank space can leave focus on the body with the menu still open.
 const AWAY = "#ask-aiden, dialog[open], .palette, .drawer-backdrop, .menu.popover";
@@ -56,7 +56,7 @@ export function useNeedsKeys(rows: NeedRow[], opts: Opts, on = true): { at: stri
   }, [pick, at]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || typing(e.target as Element) || typing(document.activeElement)) return;
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target) || isTyping(document.activeElement)) return;
       if ((document.activeElement as HTMLElement | null)?.closest(AWAY) || document.querySelector(LAYER)) return;
       const { rows, opts, at, on } = ref.current;
       if (!on) return;

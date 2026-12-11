@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AgentId, SandboxId, TaskId, WorkspaceId } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type CodexPrompt, type DeployPort, type PageFetch, type SetupGuidePort, type TaskSearch, type StreamBus } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type DeployPort, type PageFetch, type SetupGuidePort, type TaskSearch, type StreamBus } from "../src/loop/index.ts";
 import type { SkillIndex } from "../src/modhost/index.ts";
 import { isolatedRunner } from "../src/modhost/index.ts";
 import { createModels, createOpenRouter, OPENROUTER_PICKS, type ProviderId } from "../src/models/index.ts";
@@ -72,7 +72,6 @@ export async function loopWorld(
     deploy?: DeployPort;
     fetchPage?: PageFetch;
     searchTasks?: TaskSearch;
-    codexPrompt?: CodexPrompt;
     // A kernel wired with no launcher (no agent computers).
     noComputers?: true;
     // Boxes the test ends itself (codex-body.test's `ends`), rather than as scripted runs.
@@ -114,7 +113,6 @@ export async function loopWorld(
     ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}),
     ...(o.fetchPage ? { fetchPage: o.fetchPage } : {}),
     ...(o.searchTasks ? { searchTasks: o.searchTasks } : {}),
-    ...(o.codexPrompt ? { codexPrompt: o.codexPrompt } : {}),
   });
   const tools: ToolPorts = {
     prepare: o.prepare ?? (async (_ref, c) => ({ args: c.args })),

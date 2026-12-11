@@ -11,8 +11,6 @@ const PASS_MS = 8_000;
 // A pass returns at most this many effects before asking for the next (the kernel takes 500 per handler answer); one item adds a few.
 const PASS_EFFECTS = 400;
 const MAX_WAIT_MIN = 360;
-const KEEP_DELIVERIES = "14 days";
-const KEEP_TRIAGE_RUNS = "2 days";
 const DAY_MS = 86_400_000;
 
 const LabelEvents = z.object({ events: z.array(z.object({ label: z.string(), action: z.string(), trusted: z.boolean(), created_at: z.string(), actor: z.string().nullable().optional(), app_id: z.number().nullable().optional() })), unreadable: z.string().optional() });
@@ -311,16 +309,30 @@ export async function onCallOutcome(q: Query, body: unknown): Promise<Effect[]> 
   return [];
 }
 
-/** The daily tick: each maintained repo is swept, one resolved-check task for the day, and old rows pruned. */
+/** The daily tick: each maintained repo is swept and one resolved-check task is filed for the day. */
 export async function sweepAll(q: Query, ctx: HostApi, position: string): Promise<Effect[]> {
   const repos = await maintainedRepos(ctx);
   for (const r of repos) await q("insert into pending (position, kind, repo, number) values ($1, 'sweep_repo', $2, 0) on conflict do nothing", [position, r.repo]);
-  await q(`delete from deliveries where at < now() - interval '${KEEP_DELIVERIES}'`);
-  await q(`delete from triage_runs where at < now() - interval '${KEEP_TRIAGE_RUNS}'`);
   if (!repos.length) return [];
   const day = new Date().toISOString().slice(0, 10);
   return [{ position, kind: "create_task", agent: "maintainer", title: `Maintainer: resolved-check ${day}`, body: `Run the skill resolved-check on each maintained repo (${repos.map((r) => r.repo).join(", ")}).`, key: `maintainer-resolved:${day}`, labels: [ONE_RUN] }];
 }
+
+const backOff = (q: Query, id: string, wait: number) => q("update pending set tries = tries + 1, next_at = now() + make_interval(mins => $2) where id = $1", [id, wait]);
+
+/** An item failed on a database error, which aborts the transaction it ran in: the caller writes `wait` for `id` once the transaction is rolled back, then runs the pass again. */
+export class ItemFailed extends Error {
+  readonly id: string;
+  readonly wait: number;
+  constructor(id: string, wait: number, cause: unknown) {
+    super(`pending item ${id} failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.id = id;
+    this.wait = wait;
+  }
+}
+
+/** Writes the backoff of an item whose transaction rolled back (see `ItemFailed`); false when the item was made in that transaction and is gone with it. */
+export const backOffFailed = async (q: Query, e: ItemFailed): Promise<boolean> => (await backOff(q, e.id, e.wait)).rowCount > 0;
 
 /** One slice of the owed work, oldest first; a slice that runs out of time, or leaves work ready, asks for the next pass. */
 export async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]> {
@@ -345,7 +357,12 @@ export async function pass(q: Query, ctx: HostApi, position: string): Promise<Ef
       // A read that failed (GitHub, a grant, the connection) waits and is tried again: doubling, never dropped.
       const wait = Math.min(2 ** it.tries, MAX_WAIT_MIN);
       console.warn(`maintainer: ${it.kind} ${it.repo}#${it.number} failed (try ${it.tries + 1}, again in ${wait} min): ${err instanceof Error ? err.message : String(err)}`);
-      await q("update pending set tries = tries + 1, next_at = now() + make_interval(mins => $2) where id = $1", [it.id, wait]);
+      try {
+        await backOff(q, it.id, wait);
+      } catch {
+        // A database error aborted the pass's transaction: the backoff is written after it rolls back.
+        throw new ItemFailed(it.id, wait, err);
+      }
     }
   }
 }

@@ -23,7 +23,7 @@ import { ConnectionsView } from "./Connections";
 import { ReconnectBanner } from "./ReconnectBanner";
 import { TaskPage } from "./Drawer";
 import { SetupFlow } from "./SetupFlow";
-import { setTimeFormat, useMedia } from "./util";
+import { isTyping, setTimeFormat, useMedia } from "./util";
 import { setAppHosts } from "./markdown";
 import { BottomBar, Palette, PhoneSub, SubNav, TopNav, hrefOf, reconnectLine, type NavView } from "./Shell";
 import { TasksPage, TasksTabs, keepTab } from "./Tasks";
@@ -451,7 +451,7 @@ export function App() {
     function onKey(e: KeyboardEvent) {
       if (palette) return;
       const el = e.target as HTMLElement;
-      const typing = el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable;
+      const typing = isTyping(el);
       if (e.key === "Escape") {
         // A pane (Home's detail, Ask Aiden, the task page) already took this press.
         if (e.defaultPrevented) return;

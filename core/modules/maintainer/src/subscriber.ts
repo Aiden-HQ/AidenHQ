@@ -7,7 +7,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { closedIssues, deliverBatch, deliverEach, z } from "@aidenhq/core-sdk";
 import { maintainedRepos } from "./github.ts";
 import { BUILD, DECISION, DUE, Repos, REJECT, same, Stored, triage, type Effect, type Query, type Repo } from "./shared.ts";
-import { onCallOutcome, pass, sweepAll } from "./work.ts";
+import { backOffFailed, ItemFailed, onCallOutcome, pass, sweepAll } from "./work.ts";
 
 const Events = z.object({ events: z.array(z.object({ position: z.string(), kind: z.string(), body: z.unknown() })) });
 const Body = z.object({ resource: z.string().optional(), text: z.string().optional(), id: z.string().optional(), author: z.string().optional(), labels: z.array(z.string()).optional(), data: z.record(z.string(), z.unknown()).optional() });
@@ -140,7 +140,7 @@ const Brief = z.object({ repo: z.string(), number: z.number().int().positive(), 
 /** The module's own events: a brief its tool queued, the work pass's ask (`maintainer.due`), its clock, and how a sweep verdict went. */
 export async function onOwn(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const events = Events.parse(input).events;
-  return deliverEach(ctx, events, (effects) => Stored.parse(effects), async (e: Ev, { query: q }) => {
+  const handle = async (e: Ev, { query: q }: { query: Query }): Promise<Effect[]> => {
     if (e.kind === "maintainer.brief") {
       const b = Brief.safeParse(z.object({ data: z.unknown() }).loose().safeParse(e.body).data?.data);
       return b.success && (await owe(q, e.position, "brief", b.data.repo, b.data.number, { brief: b.data.brief, refs: b.data.refs === true })) ? [due(e.position)] : [];
@@ -148,5 +148,15 @@ export async function onOwn(input: unknown, ctx: HostApi): Promise<Effect[]> {
     if (e.kind === "call.outcome") return onCallOutcome(q, e.body);
     const daily = e.kind === "maintainer.tick" && z.object({ name: z.string() }).loose().safeParse(e.body).data?.name === "daily";
     return [...(daily ? await sweepAll(q, ctx, e.position) : []), ...(await pass(q, ctx, e.position))];
-  });
+  };
+  // An item that failed on a database error is backed off once its transaction has rolled back, then the batch runs again past it.
+  for (;;) {
+    try {
+      return await deliverEach(ctx, events, (effects) => Stored.parse(effects), handle);
+    } catch (err) {
+      if (!(err instanceof ItemFailed)) throw err;
+      // An item the same transaction made (a daily sweep's repo) rolled back with it: the failure is the event's, as before.
+      if (!(await backOffFailed(ctx.db.query, err))) throw err.cause;
+    }
+  }
 }

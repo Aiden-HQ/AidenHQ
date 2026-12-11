@@ -1,5 +1,5 @@
 import { join, normalize, resolve, sep } from "node:path";
-import { routeOf, serverTiming, timings } from "./timings.ts";
+import { routeOf, serverTiming } from "./timings.ts";
 
 export { labelRoute } from "./timings.ts";
 
@@ -41,8 +41,6 @@ export type Http = {
   readonly port: number;
   // The listener's origin, e.g. `http://127.0.0.1:3121`.
   readonly url: string;
-  /** Prometheus text of the time every route took to answer (`aidenhq_http_request_duration_seconds`). */
-  metrics(): string;
   stop(): Promise<void>;
 };
 
@@ -134,7 +132,6 @@ export function startHttp(o: HttpOptions): Http {
   const large = o.largeBodies ?? [];
   const slow = o.slowPaths ?? [];
   const hostname = o.hostname ?? "127.0.0.1";
-  const seen = timings();
   // The answer and the route template it matched (a label from the route tables, never from the path).
   const answer = async (req: Request, srv: { timeout(req: Request, seconds: number): void }): Promise<{ res: Response; label: string }> => {
     const path = new URL(req.url).pathname;
@@ -180,7 +177,6 @@ export function startHttp(o: HttpOptions): Http {
       const started = performance.now();
       const { res, label } = await answer(req, srv);
       const ms = performance.now() - started;
-      seen.record(label, ms);
       return stamp(res, serverTiming(ms, label));
     },
   });
@@ -199,7 +195,6 @@ export function startHttp(o: HttpOptions): Http {
     },
     port,
     url: server.url.origin,
-    metrics: () => seen.render(),
     async stop() {
       await server.stop(true);
     },

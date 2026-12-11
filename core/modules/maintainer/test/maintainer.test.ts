@@ -75,6 +75,16 @@ test("a poison event is bounded: an unreadable timeline files nothing and is don
   expect(await work(h)).toEqual([]);
 });
 
+test("an item that fails on a database error is backed off after the rollback, and the rest of the batch is handled", async () => {
+  h = await fresh();
+  await rows(h, "create function mod_maintainer.refuse_nine() returns trigger language plpgsql as $$ begin if new.number = 9 then raise exception 'refused'; end if; return new; end $$");
+  await rows(h, "create trigger refuse_nine before insert on mod_maintainer.decisions for each row execute function mod_maintainer.refuse_nine()");
+  await deliver(h, [ev("issues.labeled", { number: 9, label: "needs-decision" }), ev("issues.labeled", { number: 11, label: "agent-fix" })]);
+  expect(tasks(await work(h)).map((t) => t.key)).toEqual(["maintainer-issue:acme/api#11"]);
+  expect(await rows(h, "select number, tries, next_at > now() as later from mod_maintainer.pending")).toEqual([{ number: 9, tries: 1, later: true }]);
+  await rows(h, "drop trigger refuse_nine on mod_maintainer.decisions");
+});
+
 test("a decision comment is read in the pass, and only a trusted one files a decision task", async () => {
   h = await fresh();
   await deliver(h, [ev("issues.labeled", { number: 9, label: "needs-decision" })]);

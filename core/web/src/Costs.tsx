@@ -8,6 +8,8 @@ import { SignInRequired } from "./kernel";
 import { agentsApi, type CostLedger, type CostsQuery, type CostTop } from "./kernel-agents";
 import { Segmented } from "./ui";
 import { cap, usdTotal as usd } from "./format";
+import { when } from "./util";
+import { clockOpts } from "./time-format";
 
 type Period = CostLedger["overview"]["today"];
 const RANGES = [["24h", "24 hours"], ["7d", "7 days"], ["14d", "14 days"], ["30d", "30 days"], ["custom", "Custom"]] as const;
@@ -214,7 +216,7 @@ const slotsOf = (d: CostLedger): string[] => {
   return Array.from({ length: Math.max(1, Math.round((last - at(d.span.from)) / step) + 1) }, (_, i) => new Date(at(d.span.from) + i * step).toISOString().slice(0, hour ? 19 : 10) + (hour ? "Z" : ""));
 };
 /** A slot's label: an hour on the owner's clock, a day as its date. */
-const fmtDay = (t: string, zone = "UTC") => (t.length > 10 ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: zone }) : new Date(`${t}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" }));
+const fmtDay = (t: string, zone = "UTC") => (t.length > 10 ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", ...clockOpts(), timeZone: zone }) : new Date(`${t}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" }));
 /** The hover card: the day, its total and each model's share, newest series on top. */
 function Tip({ active, label, payload, zone }: { active?: boolean; label?: string; payload?: { dataKey: string; value: number; color: string }[]; zone: string }) {
   if (!active || !payload?.length) return null;
@@ -427,8 +429,6 @@ function AgentTable({ d, focus, onOpen }: { d: CostLedger; focus: string | null;
     </section>
   );
 }
-
-const when = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 /** Where one agent's or one model's money went in the window: split by model or agent, its costliest tasks and runs. */
 function Drill({ query, focus, label, onClose, onSignIn }: { query: CostsQuery; focus: { agent: string } | { model: string }; label: string; onClose: () => void; onSignIn: () => void }) {

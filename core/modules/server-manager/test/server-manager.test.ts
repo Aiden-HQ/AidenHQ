@@ -168,6 +168,21 @@ test("scheduling: a due slot is offered once and a stale one again, upkeep files
     expect(status.result).toMatchObject({ kind: "ok", result: { servers: [{ name: "vm-one", state: "ok", pending: 3 }] } });
   });
 
+  await step("a machine removed and added again starts quiet, and every due machine's refresh gets its full bound", async () => {
+    const six = ["a", "b", "c", "d", "e", "f"].map((n) => ({ name: `vm-${n}`, address: "vm-one", user: "user", key: "vm-one-key", quiet_start: "00:00", quiet_end: "00:00", security_minutes: 15, ...ahead() }));
+    const { w, agent } = await setup(six);
+    await call(w, agent, "server_manager_due", {});
+    await rows(w, "update sm.seen set at = now() - interval '3 hours'");
+    const offered = (await call(w, agent, "server_manager_due", {})).result as { result: Due["result"] };
+    expect(offered.result.due.map((i) => i.run.machine).sort()).toEqual(six.map((m) => m.name));
+    // Dropped from the settings, a machine's seen and reboot records go with its status, so added again it is first seen anew and its quiet start applies.
+    await rows(w, "insert into sm.reboots (machine, pending, fingerprint) values ('vm-a', 'p', $1)", [PIN]);
+    x.setMachines([six[1] as Record<string, unknown>]);
+    await call(w, agent, "server_manager_status", {});
+    expect(await rows(w, "select machine from sm.seen order by machine")).toEqual([{ machine: "vm-b" }]);
+    expect(await rows(w, "select machine from sm.reboots")).toEqual([]);
+  });
+
   await step("the Servers page's draft is judged against the saved setting, not the running service", async () => {
     const { w } = await setup([{ ...VM }]);
     const edit = async (machines: unknown[], extra: object = {}) => {

@@ -57,7 +57,6 @@ export async function checkPhases(store: StateStore, now: number): Promise<void>
   await store.alert(id, `The update to ${s.to.release} has been at ${s.phase} for ${Math.round((now - Date.parse(at)) / MIN)} minutes (since ${at}), longer than it ever should: it may be stuck. \`journalctl -u aidenhq-updater\` on the host shows where.`, "alert", { cause: cause(s.phase), episode: s.attempt });
 }
 
-const ROUTE_EVERY_MS = 15 * MIN;
 /** The board's route, wherever it is checked: settle raises it when an update's check fails, the watch below when two in a row do. */
 export const ROUTE_CAUSE = "route:down";
 /** The cause an older updater's settle raised: an episode it left open counts as the route's, and resolves with it. */
@@ -65,17 +64,14 @@ const OLD_ROUTE_CAUSE = "update:route";
 /** Whether a route incident is open, under either cause. */
 export const routeOpen = (open: Map<string, string>): boolean => open.has(ROUTE_CAUSE) || open.has(OLD_ROUTE_CAUSE);
 
-/** The board's public route, verified every 15 minutes outside an update (which checks it itself): two failures in a row raise one
+/** The board's public route, verified on `serve`'s 15-minute job outside an update (which checks it itself): two failures in a row raise one
  *  incident naming the failing hop, and the first verified answer resolves it. A failing certificate renewal, DNS change, revoked
  *  tunnel or closed 443 is told before the owner cannot sign in; one flap of a tunnel is not. */
 export function routeWatch(store: StateStore, verify: () => Promise<{ ok: true } | { ok: false; hop: string }>) {
-  let lastAt = Number.NEGATIVE_INFINITY;
   let failedAt: number | null = null;
   return async (now: number): Promise<void> => {
-    if (now - lastAt < ROUTE_EVERY_MS) return;
     const s = await store.read();
     if (s && !settled(s)) return;
-    lastAt = now;
     const r = await verify().catch((e: unknown) => ({ ok: false as const, hop: String(e) }));
     // An update that started during the look took the board down on purpose: the look counts for nothing.
     const after = await store.read();

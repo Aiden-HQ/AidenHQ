@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { offeredCore } from "../../src/loop/index.ts";
+import { coreTools } from "../../src/loop/index.ts";
 import { applies, PromptApplies } from "../../src/kinds/index.ts";
 import { replyFor, validateDecl } from "../../src/sources/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -252,7 +252,7 @@ describe("on the real modules' boot", () => {
     const w = shared();
     const Row = z.object({ connection: z.string(), tool: z.string() });
     const tools = (await w.q("select distinct connection, tool from core.tools where workspace_id = $1", [w.ws])).map((r) => Row.parse(r));
-    const always = (settler: boolean) => offeredCore(settler).map((t) => `core.${t}`);
+    const always = (settler: boolean) => coreTools().filter((t) => !t.granted || (settler && t.settler)).map((t) => `core.${t.view.tool}`);
     const vocabulary = new Set([...tools.map((t) => t.tool), ...always(true).map((t) => t.slice(5)), ...LEGACY].filter((n) => n.includes("_")));
     const agents = z
       .array(z.object({ id: z.string(), key: z.string(), handbook: z.string(), skills: z.array(z.string()), settler: z.boolean() }))

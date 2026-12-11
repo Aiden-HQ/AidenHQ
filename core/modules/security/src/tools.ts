@@ -84,7 +84,7 @@ export async function scanStatus(_input: unknown, ctx: HostApi): Promise<unknown
         ? ["not_started", "no scan has been recorded yet: a round starts at the next hourly tick, and its pass is recorded when its last check ends"]
         : pass.failure
           ? ["failed", String(pass.failure)]
-          : ["idle", "the last round was recorded; the next starts a day after it began"];
+          : ["idle", "the last round was recorded; the next starts about 20 hours after it began"];
   return { state, why, last_pass: last, open: Object.fromEntries(counts.map((c) => [String(c.severity), c.n])) };
 }
 
