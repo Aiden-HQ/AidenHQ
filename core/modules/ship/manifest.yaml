@@ -3,7 +3,7 @@
 # takes each fix as work in its computer. Merges and PR facts are the code host's tools (src/codehost.ts).
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^2.2.0
 name: ship
 title: Ship
 description: "Takes each pull request on the repositories you add from open to merged: fixes red checks and review findings, re-runs CI, merges once checks pass and nudges or closes quiet contributor PRs."
@@ -57,6 +57,9 @@ settings:
 # The push gate asks every module providing this for who owns a PR's branch (op codehost:facts).
 provides: [publish_facts]
 migrations: true
+# Event receipts: the log keeps 14 days, so a position is never delivered again after that.
+retention:
+  - { table: deliveries, time_column: at, days: 21 }
 legacy_import:
   files: [data/modules/ship/ship/state.json]
 worker: { entry: src/worker.ts }
