@@ -1,5 +1,8 @@
 # Fast updates: less downtime on a self-hosted install
 
+Status: design in flight (2026-12-11). Once built, each tier's behaviour goes into `docs/design/core-releases.md` and
+`docs/operations/updates.md`.
+
 This is how a core update replaces the running kernel with the shortest possible break for the Board and the agents.
 Today the updater takes `update <release> [--force]`. The dev-deploy lane proposes `update --build <sha>`, which runs a dev
 build through the same steps, so this design covers both. It applies to every Docker Compose install, in every exposure
@@ -86,6 +89,9 @@ own and is measured on the EX44 before the next starts, so the lead can stop aft
 - A resumed updater reuses the persisted deadline and sends the drain again, which is idempotent. It always goes forward
   to the stop, so a kernel is never left paused with no update to finish. A rollback after the stop starts a fresh kernel,
   which is not paused.
+- **The pause stops every producer.** Today `pause()` stops work claims and source passes only. The consumer and the
+  scheduler keep starting passes until `close()` reaches them (`core/src/runtime/index.ts`). The pause stops them too, so
+  nothing new starts after the drain begins, and the grace is spent only on work that was already running.
 - **A kernel that took the pre-drain gives SIGTERM only the grace that is left.** `/v1/drain` records when the pause
   began, and the SIGTERM drain waits `max(0, DRAIN_MS - elapsed)`. Today SIGTERM starts a fresh 20 s timer. `/v1/busy`
   reading 0 counts attempts and sandboxes only, so it does not prove `close()` will be quick.
@@ -120,8 +126,14 @@ online dump was weighed and rejected (see Not taken). Two changes make it cheape
   - Each dump is a new generation: the directory, the roles file and the release record. It is fully decoded and checked,
     with its contents, roles and key fingerprint bound to the record, then a pointer is switched atomically to it.
   - A restore verifies the generation the pointer names before it drops the database.
+  - Durability comes before publication. Every generation file and its directory are fsynced first, then the pointer
+    is written and fsynced. The previous generation is deleted only after that.
   - `pg_restore` reads both formats, so an existing `-Fc` dump on a host stays restorable until the first new dump replaces
     it.
+  - **A restore onto a new server uses the newest updater.** The first dump in the new format belongs to the release
+    before it, and that release's updater reads only one file. `docs/operations/restore.md` installs the dump's release,
+    then runs `restore` with an updater that reads the directory format. The restore then starts the dump's release.
+    The lane tests that exact path on a clean server, with the first new-format dump.
   - Every reader of `pre-upgrade.dump` follows the pointer: `restoreDump`, `backup`, `restore`, `tidySecrets` and the docs.
     Today they hash, copy and stream one file.
 
@@ -137,7 +149,9 @@ included: it refuses missing or edited migration files and makes sure the worksp
 
 - **Boot stages logged, then the biggest one cut.** About 7 s of the boot is per-module schema setup in `modhost/moddb.ts`,
   repeated for every module on every start.
-  - The first cut is batching: one ledger read and one write for all modules, where today each module does its own.
+  - The first cut is batching the reads: one ledger read for all modules, where today each module reads its own. Each
+    migration still appends its authoritative ledger row in its own transaction. Only the copy into
+    `core.module_migrations` may be batched, so a crash never leaves committed SQL unrecorded.
   - Every boot still runs workspace ownership, credential and grant reconciliation, worklist and retention validation, and
     runtime pool creation. A file hash cannot prove live privileges or credentials, so none of those is skipped.
   - The lane logs every boot stage first and cuts what the log shows.
@@ -156,10 +170,11 @@ Seconds saved: an estimate of 3-6 s per update, set by the boot log.
   - The event stream reconnects as it does today.
 - **A fresh page load.** Caddy also serves the Board's assets from the kernel, so a page loaded mid-update would get a
   bare error.
-  - Caddy's `handle_errors` for its own 502 serves a small static page: "AidenHQ is updating. This page reloads itself."
-    It retries every 3 s.
-  - The held kernel's 503 (`core/src/http/index.ts`) serves the same page to a navigation (`Accept: text/html`), and JSON
-    to API calls.
+  - Caddy's `handle_errors` for its own 502 serves a small static page: "AidenHQ is not answering right now. It may be
+    updating." Caddy can't tell an update from a crash, so the page doesn't claim one. It reloads every 3 s for up to
+    90 s, then stops and shows a Reload button.
+  - The held kernel's 503 (`core/src/http/index.ts`) is a real update signal. It serves "AidenHQ is updating" to a
+    navigation (`Accept: text/html`), with the same bounded reload, and JSON to API calls.
   - Caddy itself can still be recreated when its image or file changes, which is rare, and then the browser shows its own
     error.
 - Test an open tab and a fresh navigation separately.

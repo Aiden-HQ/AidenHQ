@@ -75,7 +75,7 @@ are projected from the vault.
 **Updater** ([core releases](design/core-releases.md)). `aidenhq-updater` finds a release through the distro's channel file,
 checks it, runs the migrations and recreates the services from one plan; on Kubernetes the same engine runs as the host pod
 ([ADR 0033](adr/0033-hosted-on-core.md), [hosting](hosting/kubernetes.md)). Backups and restores:
-[restore](operations/restore.md). Cutting update downtime: [fast updates](design/fast-updates.md) (proposed).
+[restore](operations/restore.md).
 
 ## Settings
 
