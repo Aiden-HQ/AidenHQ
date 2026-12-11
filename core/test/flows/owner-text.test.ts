@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import type { Actor } from "../../src/kinds/index.ts";
 import { redact } from "../../src/memory/index.ts";
-import { MASK, maskSecrets } from "../../src/text/index.ts";
+import { MASK, TITLE_MAX, maskSecrets, taskTitle } from "../../src/text/index.ts";
 import { comment } from "../../src/work/index.ts";
 import { boardWorld, type BoardWorld } from "../board-world.ts";
 import { VENDOR_TOKEN_SAMPLES, repeatTo } from "../vendor-tokens.ts";
@@ -67,7 +67,6 @@ test("an attested owner's channel message is masked", async () => {
   expect(all).toContain(`owner ${MASK}`);
 });
 
-
 test("every vendor token shape is masked in owner text and memory (host-metrics checks a log line)", () => {
   const leaks = VENDOR_TOKEN_SAMPLES.flatMap((token) => {
     const text = `before ${token} after`;
@@ -92,4 +91,32 @@ test("a Slack token with an underscore is masked whole in owner text and memory"
   const token = `xoxb-${repeatTo("1234567890ab_", 30)}`;
   expect(maskSecrets(`x ${token} y`)).toBe(`x ${MASK} y`);
   expect(redact(`x ${token} y`)).toBe("x [secret] y");
+});
+
+test("a key the owner types into a task's edit is stored masked", async () => {
+  const x = (w = await boardWorld());
+  const made = await x.call("POST", "/api/tasks", { input: { title: "Plain", body: "plain", assignee: "me" } });
+  expect(made.status).toBe(200);
+  const task = (made.body as { id: string }).id;
+  const edited = await x.call("POST", "/api/tasks/:id/edit", { params: { id: task }, input: { title: `Use ${KEY}`, description: `token is ${KEY}` } });
+  expect(edited.status).toBe(200);
+  const row = (await x.q("select title, body from core.tasks where id = $1", [task]))[0];
+  expect(`${row.title} ${row.body}`).not.toContain(KEY);
+  expect(row.body).toBe(`token is ${MASK}`);
+});
+
+test("a title is one short line, and what was cut leads the body", () => {
+  expect(taskTitle("Reply to Dana", "Details")).toEqual({ title: "Reply to Dana", body: "Details" });
+  expect(taskTitle("  Reply to Dana  ", undefined)).toEqual({ title: "Reply to Dana", body: undefined });
+  const whole = "**Asking** which vendor?\n\n1. Northwind\n2. Globex";
+  expect(taskTitle(whole, "Context")).toEqual({ title: "**Asking** which vendor?", body: `${whole}\n\nContext` });
+  const long = `${"word ".repeat(60)}end`;
+  const cut = taskTitle(long, undefined);
+  expect(cut.title.length).toBeLessThanOrEqual(TITLE_MAX);
+  expect(cut.title.endsWith("...")).toBe(true);
+  expect(cut.body).toBe(long.trim());
+  // Never inside a character, and any line break ends the line.
+  const emoji = taskTitle(`${"a".repeat(TITLE_MAX - 4)}😀 tail`, undefined).title;
+  expect(emoji).toBe(`${"a".repeat(TITLE_MAX - 4)}😀...`);
+  expect(taskTitle("first\rsecond", undefined)).toEqual({ title: "first", body: "first\rsecond" });
 });
