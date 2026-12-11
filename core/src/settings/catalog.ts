@@ -5,9 +5,9 @@ import { SECRET_LOOKING, SETTING_KEY, SettingDecl, type SecretShape, type Tier }
 /**
  * What settings needs to know about one loaded module. Phase 3a's `Registry` fills it from each validated manifest; until
  * then tests build it directly. `writeTools` are the module's write and destructive tools as `<connection>.<tool>`;
- * `safeguard` is true when the module declares a write check: the roles `review_gate` and `publish_facts`, which feed the write gates.
+ * `safeguard` is true when the module declares a write check or the fleet's settler: the roles `review_gate`, `publish_facts` and `fleet_ops`.
  */
-const SAFEGUARD_ROLES: readonly string[] = ["review_gate", "publish_facts"];
+const SAFEGUARD_ROLES: readonly string[] = ["review_gate", "publish_facts", "fleet_ops"];
 
 /** The facts every manifest gives alone: what a loaded module and a bundled one (the settings seed) share. */
 export function manifestFacts(m: Manifest): Pick<ModuleFacts, "requires" | "settings" | "writeTools" | "safeguard"> {

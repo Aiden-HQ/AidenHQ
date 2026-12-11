@@ -820,6 +820,6 @@ test("a safeguard is a module that provides a write check, not any provided role
     if (!p.ok) throw new Error(p.errors.join("; "));
     return manifestFacts(p.manifest).safeguard;
   };
-  expect(["code-review", "github", "ship"].map(safeguard)).toEqual([true, true, true]);
-  expect(["ci", "fleet-steward"].map(safeguard)).toEqual([false, false]);
+  expect(["code-review", "github", "ship", "fleet-steward"].map(safeguard)).toEqual([true, true, true, true]);
+  expect(safeguard("ci")).toBe(false);
 });
