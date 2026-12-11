@@ -182,7 +182,7 @@ export const Subject = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("setting"), key: z.string().regex(SETTING_KEY) }),
   z.strictObject({ kind: z.literal("agent"), agent: AgentId, field: z.enum(AGENT_FIELDS) }),
   z.strictObject({ kind: z.literal("grant"), agent: AgentId, connection: z.string().regex(NAME) }),
-  z.strictObject({ kind: z.literal("schedule"), schedule: z.uuid(), field: z.enum(SCHEDULE_FIELDS) }),
+  z.strictObject({ kind: z.literal("schedule"), schedule: z.uuid().describe("the schedule's full id, as fleet_status lists it"), field: z.enum(SCHEDULE_FIELDS) }).describe("one field of one schedule: pause it with field paused and value true"),
   z.strictObject({ kind: z.literal("module"), module: z.string().regex(NAME) }),
   z.strictObject({ kind: z.literal("marketplace"), name: z.string().regex(NAME) }),
 ]);
