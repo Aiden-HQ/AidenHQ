@@ -152,6 +152,17 @@ describe("a layer over the board takes the keys", () => {
     expect(location.hash).toBe("#/");
   });
 
+  it("Escape over the task page closes the palette first, wherever focus is, then the task page", async () => {
+    await mountApp("#/t/WOR-1");
+    await key("k", { metaKey: true });
+    (document.activeElement as HTMLElement).blur();
+    await key("Escape");
+    expect(document.querySelector(".palette")).toBeNull();
+    expect(location.hash).toBe("#/t/WOR-1");
+    await key("Escape");
+    expect(location.hash).toBe("#/");
+  });
+
   it("? does nothing while the palette or a dialog is up", async () => {
     await mountApp("#/");
     await key("k", { metaKey: true });
@@ -159,8 +170,7 @@ describe("a layer over the board takes the keys", () => {
     (document.activeElement as HTMLElement).blur();
     await key("?");
     expect(location.hash).toBe("#/");
-    await key("Escape", { metaKey: false });
-    await key("k", { metaKey: true });
+    await key("Escape");
     expect(document.querySelector(".palette")).toBeNull();
     const d = dialog();
     await key("?");

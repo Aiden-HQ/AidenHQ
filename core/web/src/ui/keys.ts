@@ -22,7 +22,7 @@ export function useGlobalKey(handler: (e: KeyboardEvent) => void, when = true, {
   useEffect(() => {
     if (!when) return;
     const target = on === "window" ? window : document;
-    const f = (e: Event) => ref.current(e as KeyboardEvent);
+    const f = (e: Event) => e instanceof KeyboardEvent && ref.current(e);
     target.addEventListener("keydown", f, capture);
     return () => target.removeEventListener("keydown", f, capture);
   }, [when, on, capture]);
