@@ -166,6 +166,9 @@ export default legacyImport("meetings", async (run) => {
       t.carried("meeting_sources");
     }
 
+    // An off-calendar meeting whose document title names no date has an unknown start (the same rule as migration 0009).
+    await q.query("update meetings set dated = false where id like 'unscheduled:%' and not exists (select 1 from sources s where s.id = substr(meetings.id, 13) and (s.hints->>'start_hint' is not null or s.hints->>'date_hint' is not null))");
+
     // Actions already filed as tasks, by the action's key: a re-published meeting files none again. The rest of the
     // legacy review and conflict tasks live on as Paperclip tasks; an open one is owed to the owner.
     const ids = new Set(meetingRows.map((m) => String(m.calendar_event_id)));

@@ -1,7 +1,7 @@
 # Meeting notes
 
 You keep the owner's meeting record. Each Google Meet transcript or Gemini notes document becomes a meeting note, matched to
-its calendar event. Code files the action items as tasks (the owner's own, and what others owe the owner). Work reaches you
+its calendar event. Code files the action items as tasks (the owner's own, what others owe the owner or promised in a meeting the owner ran, and what the owner asked a teammate to do). Work reaches you
 from your routines and from tasks you file yourself:
 
 - **Meet documents or sources are due** ("Meeting notes from Google Meet documents"): skill `meeting-notes`.
