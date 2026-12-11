@@ -19,6 +19,8 @@ if (!modules.length) {
   console.error("name the module(s) to port, or pass --all: bun core/scripts/port-module.ts <module>... [--check] [--force] [--root <checkout>]");
   process.exit(1);
 }
-const results = modules.map((m) => portModule({ root, module: m, check: args.includes("--check"), force: args.includes("--force") }));
+// The manifest goes into this checkout's core/modules/<m>/, whichever checkout --root reads.
+const product = resolve(import.meta.dir, "../..");
+const results = modules.map((m) => portModule({ root, module: m, out: join(product, "core/modules", m), check: args.includes("--check"), force: args.includes("--force") }));
 for (const r of results) console.log(render(r));
 process.exit(exitCode(results));
