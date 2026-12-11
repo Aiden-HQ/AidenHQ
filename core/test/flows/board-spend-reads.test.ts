@@ -3,7 +3,7 @@ import { costLedger } from "../../src/board/index.ts";
 import { scorecard } from "../../src/board/reads/agents.ts";
 import { trace } from "../../src/board/reads/trace.ts";
 import { AgentId, AttemptId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
-import { openTaskSpend } from "../../src/policy/index.ts";
+import { COUNTED, openTaskSpend } from "../../src/policy/index.ts";
 import { withDb } from "../harness.ts";
 import { serialCostLedger, rowScanOpenTaskSpend } from "../serial-cost-ledger.ts";
 
@@ -130,7 +130,7 @@ for (const [zone, NOW] of ZONES) {
   });
 }
 
-test("an estimated row and a stale reservation count 0 on the run list, the scorecard, the trace and Costs", async () => {
+test("an estimated row and a stale reservation count 0 on the run-list view, the scorecard and the trace", async () => {
   const { db, ws } = await seed();
   const q = async (sql: string, p: unknown[] = []) => (await db.store.pool.query(sql, [ws, ...p])).rows;
   const sum = async (attempt: string) => Number((await q("select coalesce(sum(usd), 0)::float8 as usd from core.ledger where workspace_id = $1 and attempt_id = $2", [attempt]))[0].usd);
@@ -146,6 +146,17 @@ test("an estimated row and a stale reservation count 0 on the run list, the scor
 
   const b = (await q("select id from core.agents where workspace_id = $1 and key = 'b'"))[0].id;
   const card = await db.store.tx((tx) => scorecard(tx, ws, b, { now: NOW, tz: "UTC" }));
-  const week = Number((await q("select coalesce(sum(s.cost_usd), 0)::float8 as usd from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id where s.workspace_id = $1 and a.agent_id = $2 and s.at >= $3 and s.status not in ('estimated', 'reserved') and s.component is distinct from 'sandbox'", [b, new Date(NOW.getTime() - 6 * 24 * H)]))[0].usd);
+  const week = Number((await q("select coalesce(sum(s.cost_usd), 0)::float8 as usd from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id where s.workspace_id = $1 and a.agent_id = $2 and s.at::date >= $3::date and s.status not in ('estimated', 'reserved') and s.component is distinct from 'sandbox'", [b, "2026-12-04"]))[0].usd);
   expect(card.cost.usd).toBeCloseTo(week, 9);
+});
+
+test("core.ledger counts every spend row as the policy's COUNTED does", async () => {
+  const { db, ws } = await seed();
+  const { rows } = await db.store.pool.query(
+    `select s.id, l.usd::float8 as view, (${COUNTED})::float8 as counted from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
+     join core.ledger l on l.workspace_id = s.workspace_id and l.id = s.id where s.workspace_id = $1`,
+    [ws],
+  );
+  expect(rows.length).toBeGreaterThan(30);
+  expect(rows.filter((r) => Math.abs(r.view - r.counted) > 1e-9)).toEqual([]);
 });

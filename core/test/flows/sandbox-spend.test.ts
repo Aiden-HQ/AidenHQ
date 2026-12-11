@@ -152,8 +152,8 @@ test("only the sandbox reconciler settles a live box's spend", async () => {
   await x.db.owner.tx((tx) => tx.query("update core.sandboxes set state = 'exited'"));
   await reconcileSpend(x.db.store);
   expect((await x.q("select status from core.spend where status = 'reserved'")).length).toBe(0);
-  // The envelope settles at nothing: only its call was spent.
-  expect(await x.held()).toBe(1);
+  // The envelope settles at nothing and its call closes at its estimate, which was never priced: neither counts.
+  expect(await x.held()).toBe(0);
 });
 
 test("a stale caller reserves nothing", async () => {
