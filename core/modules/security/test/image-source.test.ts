@@ -24,6 +24,20 @@ test("the release-built images name the Dockerfile that builds them, and it exis
   expect(imageFix("image:aidenhq/computer:2109e5f86dcb")).toMatchObject({ kind: "built", dockerfile: "core/image/Dockerfile" });
 });
 
+test("the upstream Caddy base pin and the derived release image get distinct remediation", () => {
+  // A finding on the upstream image is fixed by a base-digest bump; the derived image is built from that base at the next cut and
+  // its digest is injected, never pinned in images.caddy.
+  const upstream = imageFix("image:docker.io/library/caddy@sha256:" + "d".repeat(64));
+  expect(upstream).toMatchObject({ kind: "pinned", image: "caddy", pin: "core/release-pins.json images.caddy" });
+  expect(upstream).not.toHaveProperty("source");
+  if (upstream.kind === "pinned") {
+    expect(upstream.change).toContain("published base image");
+    expect(upstream.change).not.toContain("publish the rebuilt image");
+  }
+  const derived = imageFix("image:ghcr.io/aiden-hq/aidenhq-caddy@sha256:" + "e".repeat(64));
+  expect(derived).toMatchObject({ kind: "built", image: "caddy", dockerfile: "core/caddy/Dockerfile" });
+});
+
 test("a retired or unrecognised image says so, and its note never sends an engineer to a file nothing builds", () => {
   expect(imageFix("image:aidenhq/paperclip:local")).toMatchObject({ kind: "retired" });
   expect(imageFix("image:ghcr.io/paperclipai/paperclip:2026.1117.0@sha256:bdf38d10544dc6c831e16dc027f23ad586353ef3be1a1b2c6979e63b956aceb1")).toMatchObject({ kind: "retired" });

@@ -16,6 +16,15 @@ type ImageFix =
 
 const REGISTRY = /^(?:ghcr\.io\/aiden-hq|docker\.io\/library|docker\.io)\//;
 const built = (image: string, dockerfile: string): ImageFix => ({ kind: "built", image, dockerfile, change: `edit ${dockerfile}; the next release rebuilds ${image} from it, so there is no pin to bump` });
+// An upstream base image that a Dockerfile of ours derives a release image from: the finding is in
+// the published base, so the fix is a base-digest bump. The derived image is rebuilt from it at the next release and its digest
+// is injected there; it is never pinned in `images`, where the base pin lives.
+const pinnedBase = (image: string, dockerfile: string): ImageFix => ({
+  kind: "pinned",
+  image,
+  pin: `core/release-pins.json images.${image}`,
+  change: `bump the digest in core/release-pins.json images.${image} to a published base image that carries the fix; ${dockerfile} derives the release image from that base at the next cut, so there is no derived digest to pin in images.${image}`,
+});
 const pinned = (image: string, source?: string): ImageFix => ({
   kind: "pinned",
   image,
@@ -42,7 +51,7 @@ const KNOWN: [RegExp, (m: RegExpExecArray) => ImageFix][] = [
   [/^pgvector\/pgvector$/, () => pinned("postgres", "core/postgres/Dockerfile")],
   [/^aidenhq-postgres$/, () => built("postgres", "core/postgres/Dockerfile")],
   [/^aidenhq-caddy$/, () => built("caddy", "core/caddy/Dockerfile")],
-  [/^caddy$/, () => pinned("caddy", "core/caddy/Dockerfile")],
+  [/^caddy$/, () => pinnedBase("caddy", "core/caddy/Dockerfile")],
   [/^cloudflare\/cloudflared$/, () => pinned("cloudflared")],
 ];
 
