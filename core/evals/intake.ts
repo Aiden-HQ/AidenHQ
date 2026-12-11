@@ -42,6 +42,26 @@ const Items = z.looseObject({ items: z.array(z.looseObject({ item: z.string() })
 const Decide = z.looseObject({ decisions: z.array(z.looseObject({ item: z.string(), outcome: z.string(), agent: z.string().optional(), task: z.union([z.string(), z.number()]).optional() })).catch([]) }).catch({ decisions: [] });
 const DecideAnswer = z.looseObject({ already: z.array(z.string()).catch([]), unknown: z.array(z.string()).catch([]), refused: z.array(z.looseObject({ item: z.string() })).catch([]) }).catch({ already: [], unknown: [], refused: [] });
 const at = (v: unknown) => z.date().parse(v).getTime();
+type Decided = z.infer<typeof Decide>["decisions"][number];
+
+/**
+ * The decisions one `intake_decide` call settled, by item: Intake keeps an item's first valid entry and answers a later one as
+ * `already`, so an entry counts unless its item came back unknown or refused, or `already` with no earlier entry in the call
+ * (another attempt decided it).
+ */
+function accepted(args: unknown, answer: unknown): Map<string, Decided> {
+  const said = DecideAnswer.parse(answer);
+  const out = new Map<string, Decided>();
+  const no = new Set([...said.unknown, ...said.refused.map((x) => x.item)]);
+  const already = new Set(said.already);
+  const ds = Decide.parse(args).decisions;
+  for (const d of ds) {
+    if (no.has(d.item) || out.has(d.item)) continue;
+    if (already.has(d.item) && ds.filter((x) => x.item === d.item).length < 2) continue;
+    out.set(d.item, d);
+  }
+  return out;
+}
 
 async function capture(q: Q, ws: string, run: Parameters<ModuleEval["capture"]>[2]): Promise<{ own: Own; tasks: number[] }> {
   // The items the run read and decided, by its own calls; those its own decisions settled.
@@ -54,14 +74,9 @@ async function capture(q: Q, ws: string, run: Parameters<ModuleEval["capture"]>[
       if (r.kind === "ok") for (const i of Items.parse(r.result).items) ids.add(i.item);
     }
     if (c.tool === "intake_decide") {
-      // Settled by this call: named in it and not answered as already decided (by another attempt), unknown or refused.
+      for (const d of Decide.parse(c.args).decisions) ids.add(d.item);
       const r = resultOf(c.text, false, { connection: "intake", tool: c.tool, fenced: true });
-      const said = DecideAnswer.parse(r.kind === "ok" ? r.result : {});
-      const not = new Set([...said.already, ...said.unknown, ...said.refused.map((x) => x.item)]);
-      for (const d of Decide.parse(c.args).decisions) {
-        ids.add(d.item);
-        if (!not.has(d.item)) settled.add(d.item);
-      }
+      for (const item of accepted(c.args, r.kind === "ok" ? r.result : {}).keys()) settled.add(item);
     }
   }
   const rows = ids.size ? await q("select id, conv, ev, hint, owner, position, state, outcome, decided_at from mod_intake.items where id = any($1) order by seq", [[...ids]]) : [];
@@ -219,7 +234,7 @@ function detailsOf(run: Replay | undefined): Map<string, Map<string, Detail>> {
   const out = new Map<string, Map<string, Detail>>();
   for (const w of run?.writes ?? []) {
     if (w.connection !== "intake" || w.tool !== "intake_decide") continue;
-    for (const d of Decide.parse(w.args).decisions) {
+    for (const d of accepted(w.args, w.result ?? {}).values()) {
       const task = Number(String(d.task ?? "").replace(/^#/, ""));
       const label = d.outcome === "agent" && d.agent ? `agent:${d.agent}` : d.outcome;
       const m = out.get(d.item) ?? new Map<string, Detail>();

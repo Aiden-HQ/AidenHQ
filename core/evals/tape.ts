@@ -75,7 +75,8 @@ export function evalDatabases(adminUrl: string) {
   };
 }
 
-export type Recorded = { connection: string; tool: string; args: unknown };
+// `result`: a live module's answer, which says what of the write it took.
+export type Recorded = { connection: string; tool: string; args: unknown; result?: unknown };
 
 /**
  * The recorded answers of a run, by tool and arguments (as the tool's schema reads them): a call gets the recordings of the same
@@ -302,7 +303,7 @@ export async function openReplay(d: ReplayDeps, cases: readonly EvalCase[]) {
       // The live module's own write runs its code; the run's counts as what it did once delivered.
       if (live.has(w.connection)) {
         const out = await host().executor.execute(w);
-        if (mine && out.outcome === "delivered") run.writes.push({ connection: w.connection, tool: w.tool, args: w.args });
+        if (mine && out.outcome === "delivered") run.writes.push({ connection: w.connection, tool: w.tool, args: w.args, result: out.result });
         return out;
       }
       if (!mine) return { outcome: "delivered", result: { delivered: true } };
@@ -477,6 +478,8 @@ export async function openReplay(d: ReplayDeps, cases: readonly EvalCase[]) {
     // window (the windows modules read by age, such as Intake's related tasks, see it so); the runs' own tasks first. A task a
     // case found that was filed during the window is left for the replay to file, or not.
     const ids = new Map<number, TaskId>();
+    // The task that holds the highest found number until its own task is seeded (it then moves aside, above them all).
+    let reserve: TaskId | undefined;
     const seeded = new Map<string, "open" | "closed">();
     const runTasks = new Set(cases.map((c) => c.task.number));
     const seed = async (t: { number: number; title: string; body: string; created?: number | undefined }) => {
@@ -488,12 +491,21 @@ export async function openReplay(d: ReplayDeps, cases: readonly EvalCase[]) {
       ids.set(t.number, id);
       return id;
     };
+    // Every number a case found is the recorded task's, even before it is seeded: the replay files its own above them all, so
+    // a task seeded as a later case begins never meets a number the replay took meanwhile.
+    const highest = Math.max(0, ...cases.flatMap((c) => [c.task.number, ...c.tasks.map((t) => t.number)]));
     for (const c of cases) {
       const self = agents.get(c.agent) ?? AgentId.parse(randomUUID());
       if (!ids.has(c.task.number)) {
         const id = await seed(c.task);
         for (const m of c.task.comments) await tx(async (x) => comment(x, id, { body: m.text || "(empty)", by: await actorOf(m.by, id, self) }));
       }
+    }
+    if (highest > 0 && !ids.has(highest)) {
+      const id = await tx((x) => createTask(x, { title: "Reserved by the replay", body: "", assignee: { user }, by: ownerActor, authority: "owner" }));
+      await q("update core.tasks set number = (select max(number) + 1 from core.tasks where workspace_id = $1) where workspace_id = $1 and number = $2", [ws, highest]);
+      await q("update core.tasks set number = $2, status = 'cancelled' where id = $1", [id, highest]);
+      reserve = id;
     }
     /** The world's tasks as they stand (the runs' own tasks aside), each the replay filed named by the case it was filed in. */
     const filedIn = new Map<string, string>();
@@ -523,8 +535,8 @@ export async function openReplay(d: ReplayDeps, cases: readonly EvalCase[]) {
           `select t.id, t.number, t.status, coalesce(g.key, case when t.assignee_user_id is not null then 'owner' end) as assignee,
                   array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers,
                   (select count(*)::int from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id) as comments
-           from core.tasks t left join core.agents g on g.id = t.assignee_agent_id where t.workspace_id = $1 and not (t.number = any($2)) order by t.number`,
-          [ws, [...runTasks]],
+           from core.tasks t left join core.agents g on g.id = t.assignee_agent_id where t.workspace_id = $1 and not (t.number = any($2)) and t.id::text <> $3 order by t.number`,
+          [ws, [...runTasks], reserve ?? ""],
         )
       ).map((r) => {
         const id = String(r.id);
