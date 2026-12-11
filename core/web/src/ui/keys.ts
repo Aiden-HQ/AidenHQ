@@ -6,7 +6,7 @@ import { useEffect, useRef } from "react";
 export const isTyping = (el: EventTarget | null) => el instanceof HTMLElement && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
 
 /** Every layer that takes the keys from what is under it: a dialog, the palette, a menu, the assign sheet, a drawer or the task page. */
-const OVERLAY = "dialog[open], .palette-backdrop, .popover, .ap-scrim, .drawer-backdrop";
+const OVERLAY = "dialog[open], .palette-backdrop, .popover, .ui-menu-list, .ap-scrim, .drawer-backdrop";
 
 /** Whether a layer is open over the caller; `own` matches the caller's own layer, which doesn't count. */
 export const overlayOpen = (own?: string) => [...document.querySelectorAll(OVERLAY)].some((el) => !own || !el.matches(own));

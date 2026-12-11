@@ -391,7 +391,8 @@ export function App() {
   useGlobalKey((e) => {
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
     const k = e.key.toLowerCase();
-    if (k === "k" && (palette || !overlayOpen(".drawer-backdrop"))) (e.preventDefault(), setPalette((o) => !o));
+    if (k === "k") e.preventDefault();
+    if (k === "k" && (palette || !overlayOpen(".drawer-backdrop"))) setPalette((o) => !o);
     if (k === "j") (e.preventDefault(), toggleAsk());
   });
 
