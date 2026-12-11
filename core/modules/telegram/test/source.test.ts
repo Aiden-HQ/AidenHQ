@@ -1,15 +1,13 @@
 import { expect, test } from "bun:test";
 import { type HostApi } from "@aidenhq/core-sdk";
-import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
-import { portSuite, withWorld, type PortSuite } from "../../../test/fixtures/port-suite.ts";
-import relations from "./tapes/relations.legacy.json" with { type: "json" };
+import { telegram as expected } from "../../../test/fixtures/expected-telegram.ts";
+import { sourceSuite, withWorld, type SourceSuite } from "../../../test/fixtures/source-suite.ts";
 
 import { telegram } from "../src/source.ts";
 import { T0, telegramVendor } from "./vendor.ts";
 
-const golden = readGolden(new URL("./tapes/scenario.legacy.json", import.meta.url).pathname);
 const MIN = 60_000;
-const suite: PortSuite<ReturnType<typeof telegramVendor>> = {
+const suite: SourceSuite<ReturnType<typeof telegramVendor>> = {
   module: "telegram",
   connection: "telegram_account",
   impl: telegram,
@@ -22,11 +20,10 @@ const suite: PortSuite<ReturnType<typeof telegramVendor>> = {
     await w.advance(MIN);
     await w.advance(MIN);
   },
-  golden,
-  relations,
+  expected,
 };
 
-portSuite(suite);
+sourceSuite(suite);
 
 test("the first connect's history window is announced as Day 0 news, never posted by the module; a live message is read once", () =>
   withWorld(suite, async (w, v) => {
@@ -84,45 +81,58 @@ test("a cursor the adapter's queue never held is dead and the walk starts over f
     { wrap: (vendor) => { let lied = false; return (tool, args) => (tool === "telegram_updates" && !lied && Number(args.after) > 0 ? ((lied = true), { updates: [], next: "0", reset: true }) : vendor(tool, args)); } },
   ), 120_000);
 
-// The history walk's waits and losses are the page's own fields (the runner honours them): checked on `fetch` directly.
-const stub = (answer: unknown): HostApi => {
-  const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "telegram_notices" ? { notices: [] } : answer }) }, host: async () => ({}), notify: async () => undefined };
-  return ctx as unknown as HostApi; // as: only the host functions the source calls are scripted
-};
+// What a page of the adapter's answer becomes through the real source, with only the host functions it calls scripted (`as`: the rest are absent).
+const answered = (result: unknown, rows: unknown[] = []): HostApi => ({ tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "telegram_notices" ? { notices: [] } : result }) }, host: async (fn: string) => (fn === "sources.read" ? { rows } : {}), notify: async () => undefined }) as unknown as HostApi;
 const window = { since: new Date(T0.getTime() - 30 * 86_400_000).toISOString(), until: T0.toISOString() };
 const scope = { account: "a", scope: "chats" };
+const base = { chat: { id: "7", type: "dm", title: "t", muted: false, folders: [], archived: false }, message_id: "5" };
+const post = { seq: 1, kind: "message", ...base, at: T0.toISOString(), sender_id: "20", outgoing: false, from_owner: false, bot: false, text: "synthetic", media: null, reply_to_message_id: null, thread_root_id: null, topic_id: null, mentions_me: false, replies_to_me: false, agent_sent: false };
+const feed = { id: "9", type: "channel", title: "Synthetic Feed", folders: [], archived: false };
+const lost = [{ from: window.since, to: window.until, why: "chat 8: CHAT_NOT_FOUND" }];
+const user = { seq: 2, kind: "user", user_id: "20", handle: null, display_name: null, is_bot: false };
+const aloud = { ...post, outgoing: true, from_owner: true, text: "please send me the deck" };
 
-test("a history page's wait holds this scope's walk only, never the account, and the walk's position is the next page", async () => {
-  const p = await telegram().fetch(scope, { ...window }, "history", {}, stub({ updates: [], next_page: "{\"i\":1}", yield_ms: 5000 }));
-  expect(p).toMatchObject({ done: false, yieldMs: 5000, next: { kind: "token", page: "{\"i\":1}" } });
-  expect(p).not.toHaveProperty("retryAfterMs");
-});
+const pages: { name: string; mode: "live" | "history"; from: Record<string, unknown>; result: unknown; rows?: unknown[]; check(p: Awaited<ReturnType<ReturnType<typeof telegram>["fetch"]>>): void }[] = [
+  {
+    name: "a history page's wait holds this scope's walk only, never the account, and the walk's position is the next page",
+    mode: "history", from: window, result: { updates: [], next_page: "{\"i\":1}", yield_ms: 5000 },
+    check: (p) => { expect(p).toMatchObject({ done: false, yieldMs: 5000, next: { kind: "token", page: "{\"i\":1}" } }); expect(p).not.toHaveProperty("retryAfterMs"); },
+  },
+  { name: "what the adapter could not reach is the page's lost range, with its exact bounds and reason", mode: "history", from: window, result: { updates: [], lost }, check: (p) => expect(p).toMatchObject({ done: true, lost }) },
+  {
+    // The delete reaches a message this same page stored, which no read of the warehouse can see before the page commits.
+    name: "a delete after a post in the same page, in a chat muted by then, is applied",
+    mode: "live", from: { token: "0" },
+    result: { updates: [{ ...post, chat: { ...feed, muted: false } }, { seq: 2, kind: "delete", chat: { ...feed, muted: true }, message_ids: ["5"] }], next: "2" },
+    check: (p) => expect(p.items.map((i) => (i.tombstone ? "tombstone" : i.table))).toEqual(["chat", "message", "tombstone"]),
+  },
+  {
+    name: "a record that is not the shape the source reads is reported as invalid, and the records behind it still land",
+    mode: "live", from: { token: "0" },
+    result: { updates: [{ seq: 1, kind: "reaction", ...base, reactions: [{ reaction: "x", count: "many", mine: false }] }, user], next: "2" },
+    check: (p) => {
+      expect(p).toMatchObject({ done: true, next: { token: "2" } });
+      expect(p.items.map((i) => i.table)).toEqual(["users"]);
+      expect(p.invalid).toEqual([{ ref: "1", why: expect.stringContaining("not the shape") }]);
+    },
+  },
+  {
+    name: "an event names whom the message concerns: the other person in a private chat; in a group, who it replies to and who it tags",
+    mode: "live", from: { token: "0" },
+    result: { updates: [{ ...aloud, chat: { ...base.chat, title: "Sam" }, message_id: "1", sender_id: "42" }, { ...aloud, seq: 2, chat: { id: "-100", type: "group", title: "Crew", muted: false, folders: [], archived: false }, message_id: "2", sender_id: "42", reply_to_sender: "31", mentioned: ["32"] }], next: "2" },
+    check: (p) => expect(p.items.flatMap((i) => i.events ?? []).map((e) => [e.id, e.parties])).toEqual([["7:1", ["7"]], ["-100:2", ["31", "32"]]]),
+  },
+  {
+    name: "a recovery walk's edit, reaction and delete carry no queue number and are applied, not discarded as invalid",
+    mode: "history", from: window,
+    result: { updates: [{ kind: "edit", ...base, text: "edited", media: null, edit_date: T0.toISOString(), revision: "1:abcd1234" }, { kind: "reaction", ...base, reactions: [{ reaction: "+", count: 1, mine: false }] }, { kind: "delete", chat: base.chat, message_ids: ["4"] }] },
+    check: (p) => { expect(p.invalid ?? []).toEqual([]); expect(p.items.map((i) => i.table)).toEqual(["message", "reaction", "message"]); },
+  },
+];
+for (const row of pages) {
+  test(row.name, async () => row.check(await telegram().fetch(scope, row.from as never, row.mode, {}, answered(row.result, row.rows))));
+}
 
-test("what the adapter could not reach is the page's lost range, with its exact bounds and reason", async () => {
-  const lost = [{ from: window.since, to: window.until, why: "chat 8: CHAT_NOT_FOUND" }];
-  const p = await telegram().fetch(scope, { ...window }, "history", {}, stub({ updates: [], lost }));
-  expect(p).toMatchObject({ done: true, lost });
-});
-
-// A delete reaches a message this same page stored, which no read of the warehouse can see before the page commits.
-test("a delete after a post in the same page, in a chat muted by then, is applied", async () => {
-  const chat = { id: "9", type: "channel", title: "Synthetic Feed", folders: [], archived: false };
-  const post = { seq: 1, kind: "message", chat: { ...chat, muted: false }, message_id: "5", at: T0.toISOString(), sender_id: "20", outgoing: false, from_owner: false, bot: false, text: "synthetic", media: null, reply_to_message_id: null, thread_root_id: null, topic_id: null, mentions_me: false, replies_to_me: false, agent_sent: false };
-  const gone = { seq: 2, kind: "delete", chat: { ...chat, muted: true }, message_ids: ["5"] };
-  const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "telegram_notices" ? { notices: [] } : { updates: [post, gone], next: "2" } }) }, host: async (fn: string) => (fn === "sources.read" ? { rows: [] } : {}), notify: async () => undefined } as unknown as HostApi; // as: only the host functions the source calls are scripted
-  const p = await telegram().fetch(scope, { token: "0" }, "live", {}, ctx);
-  expect(p.items.map((i) => (i.tombstone ? "tombstone" : i.table))).toEqual(["chat", "message", "message"].map((t, i) => (i === 2 ? "tombstone" : t)));
-});
-
-test("a record that is not the shape the source reads is reported as invalid, and the records behind it still land", async () => {
-  const bad = { seq: 1, kind: "reaction", chat: { id: "7", type: "dm", title: "t", muted: false, folders: [], archived: false }, message_id: "5", reactions: [{ reaction: "x", count: "many", mine: false }] };
-  const user = { seq: 2, kind: "user", user_id: "20", handle: null, display_name: null, is_bot: false };
-  const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "telegram_notices" ? { notices: [] } : { updates: [bad, user], next: "2" } }) }, host: async () => ({}), notify: async () => undefined } as unknown as HostApi; // as: only the host functions the source calls are scripted
-  const p = await telegram().fetch(scope, { token: "0" }, "live", {}, ctx);
-  expect(p).toMatchObject({ done: true, next: { token: "2" } });
-  expect(p.items.map((i) => i.table)).toEqual(["users"]);
-  expect(p.invalid).toEqual([{ ref: "1", why: expect.stringContaining("not the shape") }]);
-});
 
 // A malformed record and a corrupt stored body each become a payload-free invalid_item disposition; the good items commit and the cursor passes both.
 test("a malformed record and a corrupt body are visible invalid_item dispositions with no payload, and the cursor moves past them", () =>
@@ -200,15 +210,6 @@ test("a stretch the adapter could not reach closes as a visible window_expired w
     expect(JSON.stringify(gone[0]?.detail)).toContain("2026-12-06T");
   }), 120_000);
 
-test("an event names whom the message concerns: the other person in a private chat; in a group, who it replies to and who it tags", async () => {
-  const base = { kind: "message", at: T0.toISOString(), outgoing: true, from_owner: true, bot: false, text: "please send me the deck", media: null, reply_to_message_id: null, thread_root_id: null, topic_id: null, mentions_me: false, replies_to_me: false, agent_sent: false };
-  const dmMsg = { ...base, seq: 1, chat: { id: "7", type: "dm", title: "Sam", muted: false, folders: [], archived: false }, message_id: "1", sender_id: "42" };
-  const group = { ...base, seq: 2, chat: { id: "-100", type: "group", title: "Crew", muted: false, folders: [], archived: false }, message_id: "2", sender_id: "42", reply_to_sender: "31", mentioned: ["32"] };
-  const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "telegram_notices" ? { notices: [] } : { updates: [dmMsg, group], next: "2" } }) }, host: async () => ({}), notify: async () => undefined } as unknown as HostApi; // as: only the host functions the source calls are scripted
-  const p = await telegram().fetch(scope, { token: "0" }, "live", {}, ctx);
-  const parties = p.items.flatMap((i) => i.events ?? []).map((e) => [e.id, e.parties]);
-  expect(parties).toEqual([["7:1", ["7"]], ["-100:2", ["31", "32"]]]);
-});
 
 test("the walk reads only the chats the storage policy keeps: a muted channel is never asked for under `tagged`, and is under `all`", async () => {
   await withWorld(suite, async (w, v) => {
@@ -221,17 +222,6 @@ test("the walk reads only the chats the storage policy keeps: a muted channel is
   }, {});
 }, 120_000);
 
-test("a recovery walk's edit, reaction and delete carry no queue number and are applied, not discarded as invalid", async () => {
-  const chat = { id: "7", type: "dm", title: "t", muted: false, folders: [], archived: false };
-  const updates = [
-    { kind: "edit", chat, message_id: "5", text: "edited", media: null, edit_date: T0.toISOString(), revision: "1:abcd1234" },
-    { kind: "reaction", chat, message_id: "5", reactions: [{ reaction: "+", count: 1, mine: false }] },
-    { kind: "delete", chat, message_ids: ["4"] },
-  ];
-  const p = await telegram().fetch(scope, { ...window }, "history", {}, stub({ updates }));
-  expect(p.invalid ?? []).toEqual([]);
-  expect(p.items.map((i) => i.table)).toEqual(["message", "reaction", "message"]);
-});
 
 test("a message carries its addressing as Telegram says it: a mention or a reply of the owner, the users it tags; the rest unknown", async () => {
   const { addressingOf } = await import("../src/map.ts");

@@ -1,15 +1,13 @@
 import { expect, test } from "bun:test";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
-import { portSuite, withWorld, type PortSuite } from "../../../test/fixtures/port-suite.ts";
-import relations from "./tapes/relations.legacy.json" with { type: "json" };
+import { whatsapp as expected } from "../../../test/fixtures/expected-whatsapp.ts";
+import { sourceSuite, withWorld, type SourceSuite } from "../../../test/fixtures/source-suite.ts";
 
 import { whatsapp } from "../src/source.ts";
 import { T0, whatsappVendor } from "./vendor.ts";
 
-const golden = readGolden(new URL("./tapes/scenario.legacy.json", import.meta.url).pathname);
 const MIN = 60_000;
-const suite: PortSuite<ReturnType<typeof whatsappVendor>> = {
+const suite: SourceSuite<ReturnType<typeof whatsappVendor>> = {
   module: "whatsapp",
   connection: "whatsapp_account",
   impl: whatsapp,
@@ -21,11 +19,10 @@ const suite: PortSuite<ReturnType<typeof whatsappVendor>> = {
     v.live();
     for (let i = 0; i < 4; i++) await w.advance(MIN);
   },
-  golden,
-  relations,
+  expected,
 };
 
-portSuite(suite);
+sourceSuite(suite);
 
 test("the link-time history sync is Day 0 news read back from the adapter's retained messages, announced once as recovered; a muted group posts only what tags or replies to the owner", () =>
   withWorld(suite, async (w, v) => {
@@ -53,24 +50,7 @@ test("a session notice is raised to the owner under its key", () =>
     expect(w.notices.at(-1)).toEqual({ text: "WhatsApp ended the link.", key: "whatsapp:session:1", kind: "alert" });
   }), 120_000);
 
-// A revoke reaches the LID a message was stored under in the same page, which no read of the warehouse can see before the page commits.
-test("a revoke after a message under a LID in the same page blanks that address too", async () => {
-  const lid = { jid: "lid9@lid", key: "lid9@lid", type: "dm", name: null, muted: false, archived: false, member_count: null };
-  const phone = { ...lid, jid: "5559@s.whatsapp.net" };
-  const msg = { seq: 1, kind: "message", chat: lid, message_id: "X1", at: T0.toISOString(), sender: lid.jid, sender_name: null, outgoing: false, from_owner: false, text: "synthetic", media_kind: null, reply_to_message_id: null, thread_root_id: null, mentions_me: false, replies_to_me: false, history: false, agent_sent: false };
-  const revoke = { seq: 2, kind: "revoke", chat: phone, message_id: "X1", lids: [] };
-  const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "whatsapp_notices" ? { notices: [] } : { updates: [msg, revoke], next: "2" } }) }, host: async () => ({ rows: [] }), notify: async () => undefined } as unknown as HostApi; // as: only the host functions the source calls are scripted
-  const p = await whatsapp().fetch({ account: "a", scope: "chats" }, { token: "0" }, "live", {}, ctx);
-  expect(p.items.filter((i) => i.tombstone).map((i) => i.row?.chat_jid)).toEqual([lid.key]);
-});
 
-test("a history read is the adapter's retained range: its waits hold this walk only, and what it could not serve is the page's lost range", async () => {
-  const from = { since: "2026-11-01T00:00:00.000Z", until: "2026-11-02T00:00:00.000Z" };
-  const answer = (a: unknown) => ({ tools: { call: async () => ({ kind: "ok", result: a }) }, host: async () => ({}) }) as unknown as HostApi; // as: only the host functions the source calls are scripted
-  expect(await whatsapp().fetch({ account: "a", scope: "chats" }, from, "history", {}, answer({ updates: [], next_page: "{}", yield_ms: 15_000 }))).toMatchObject({ done: false, yieldMs: 15_000, next: { page: "{}" } });
-  const lost = [{ from: from.since, to: from.until, why: "stored before the adapter kept each message's original update" }];
-  expect(await whatsapp().fetch({ account: "a", scope: "chats" }, from, "history", {}, answer({ updates: [], lost }))).toMatchObject({ done: true, lost });
-});
 
 // A malformed record and a corrupt stored body each become a payload-free invalid_item disposition; the good items commit and the cursor passes both.
 test("a malformed record and a corrupt body are visible invalid_item dispositions with no payload, and the cursor moves past them", () =>
@@ -125,22 +105,7 @@ test("a walk that waits for the session's offline sync is not done, and a stretc
     expect((await w.dispositions()).filter((d) => d.outcome === "window_expired").length).toBeGreaterThan(0);
   }), 120_000);
 
-test("an event names whom the message concerns: the other person of a private chat; in a group, who it replies to and who it tags", async () => {
-  const group = { jid: "1203-1@g.us", key: "1203-1@g.us", type: "group", name: "Crew", muted: false, archived: false, member_count: 4 };
-  const dmMsg = retainedDm("P1", 0);
-  const groupMsg = { ...retainedDm("P2", 0), chat: group, sender: "5552@s.whatsapp.net", reply_to_sender: "5553@s.whatsapp.net", mentions: ["5554@s.whatsapp.net"] };
-  const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "whatsapp_notices" ? { notices: [] } : { updates: [{ seq: 1, ...dmMsg }, { seq: 2, ...groupMsg }], next: "2" } }) }, host: async () => ({}), notify: async () => undefined } as unknown as HostApi; // as: only the host functions the source calls are scripted
-  const p = await whatsapp().fetch({ account: "a", scope: "chats" }, { token: "0" }, "live", {}, ctx);
-  expect(p.items.flatMap((i) => i.events ?? []).map((e) => [e.id, e.parties])).toEqual([["5599@s.whatsapp.net:P1", ["5599@s.whatsapp.net"]], ["1203-1@g.us:P2", ["5553@s.whatsapp.net", "5554@s.whatsapp.net"]]]);
-});
 
-test("a stale edit is no news: it emits no event and writes no row, so it can neither put older text over a newer one nor read as the newest revision", async () => {
-  const chat = { jid: "5599@s.whatsapp.net", key: "5599@s.whatsapp.net", type: "dm", name: "N", muted: false, archived: false, member_count: null };
-  const edit = (stale: boolean) => ({ seq: 1, kind: "edit", chat, message_id: "A1", text: "older", at: minute(1), revision: "1:abcd1234", ...(stale ? { stale: true } : {}) });
-  const run = async (u: object) => whatsapp().fetch({ account: "a", scope: "chats" }, { token: "0" }, "live", {}, { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "whatsapp_notices" ? { notices: [] } : { updates: [u], next: "1" } }) }, host: async () => ({}), notify: async () => undefined } as unknown as HostApi); // as: only the host functions the source calls are scripted
-  expect((await run(edit(true))).items).toEqual([]);
-  expect((await run(edit(false))).items.map((i) => i.table)).toEqual(["message"]);
-});
 
 // A late, older edit is not news: the newer revision stays the newest the log holds, so a consumer keyed by revision never retires the newer item for it.
 test("a stale edit arriving after a newer one announces nothing: the log's newest revision stays the newer edit", () =>
@@ -155,3 +120,37 @@ test("a stale edit arriving after a newer one announces nothing: the log's newes
     const edits = (await announcedIds(w)).filter((b) => b.id === "5599@s.whatsapp.net:E1");
     expect(edits.map((b) => [b.text, b.revision])).toEqual([["newer", "1200:aaaaaaaa"]]);
   }), 120_000);
+
+// What a page of the adapter's answer becomes through the real source, with only the host functions it calls scripted (`as`: the rest are absent).
+const answered = (result: unknown): HostApi => ({ tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "whatsapp_notices" ? { notices: [] } : result }) }, host: async () => ({ rows: [] }), notify: async () => undefined }) as unknown as HostApi;
+const scope = { account: "a", scope: "chats" };
+const lid = { jid: "lid9@lid", key: "lid9@lid", type: "dm", name: null, muted: false, archived: false, member_count: null };
+const slot = { chat: lid, message_id: "X1" };
+const range = { since: "2026-11-01T00:00:00.000Z", until: "2026-11-02T00:00:00.000Z" };
+const noRetained = [{ from: range.since, to: range.until, why: "stored before the adapter kept each message's original update" }];
+const group = { jid: "1203-1@g.us", key: "1203-1@g.us", type: "group", name: "Crew", muted: false, archived: false, member_count: 4 };
+const stale = { seq: 1, kind: "edit", chat: { ...lid, jid: "5599@s.whatsapp.net", key: "5599@s.whatsapp.net" }, message_id: "A1", text: "older", at: minute(1), revision: "1:abcd1234" };
+
+const pages: { name: string; mode: "live" | "history"; from: Record<string, unknown>; result: unknown; check(p: Awaited<ReturnType<ReturnType<typeof whatsapp>["fetch"]>>): void }[] = [
+  {
+    // The revoke reaches the LID a message was stored under in the same page, which no read of the warehouse can see before the page commits.
+    name: "a revoke after a message under a LID in the same page blanks that address too",
+    mode: "live", from: { token: "0" },
+    result: { updates: [{ seq: 1, kind: "message", ...slot, at: T0.toISOString(), sender: lid.jid, sender_name: null, outgoing: false, from_owner: false, text: "synthetic", media_kind: null, reply_to_message_id: null, thread_root_id: null, mentions_me: false, replies_to_me: false, history: false, agent_sent: false }, { seq: 2, kind: "revoke", chat: { ...lid, jid: "5559@s.whatsapp.net" }, message_id: "X1", lids: [] }], next: "2" },
+    check: (p) => expect(p.items.filter((i) => i.tombstone).map((i) => i.row?.chat_jid)).toEqual([lid.key]),
+  },
+  { name: "a history read's wait holds this walk only", mode: "history", from: range, result: { updates: [], next_page: "{}", yield_ms: 15_000 }, check: (p) => expect(p).toMatchObject({ done: false, yieldMs: 15_000, next: { page: "{}" } }) },
+  { name: "what the adapter could not serve is the history page's lost range", mode: "history", from: range, result: { updates: [], lost: noRetained }, check: (p) => expect(p).toMatchObject({ done: true, lost: noRetained }) },
+  {
+    name: "an event names whom the message concerns: the other person of a private chat; in a group, who it replies to and who it tags",
+    mode: "live", from: { token: "0" },
+    result: { updates: [{ seq: 1, ...retainedDm("P1", 0) }, { seq: 2, ...retainedDm("P2", 0), chat: group, sender: "5552@s.whatsapp.net", reply_to_sender: "5553@s.whatsapp.net", mentions: ["5554@s.whatsapp.net"] }], next: "2" },
+    check: (p) => expect(p.items.flatMap((i) => i.events ?? []).map((e) => [e.id, e.parties])).toEqual([["5599@s.whatsapp.net:P1", ["5599@s.whatsapp.net"]], ["1203-1@g.us:P2", ["5553@s.whatsapp.net", "5554@s.whatsapp.net"]]]),
+  },
+  // A stale edit can neither put older text over a newer one nor read as the newest revision.
+  { name: "a stale edit is no news: it emits no event and writes no row", mode: "live", from: { token: "0" }, result: { updates: [{ ...stale, stale: true }], next: "1" }, check: (p) => expect(p.items).toEqual([]) },
+  { name: "a current edit is a message row", mode: "live", from: { token: "0" }, result: { updates: [stale], next: "1" }, check: (p) => expect(p.items.map((i) => i.table)).toEqual(["message"]) },
+];
+for (const row of pages) {
+  test(row.name, async () => row.check(await whatsapp().fetch(scope, row.from as never, row.mode, {}, answered(row.result))));
+}

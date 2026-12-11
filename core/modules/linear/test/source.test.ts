@@ -1,14 +1,12 @@
 import { expect, test } from "bun:test";
-import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
-import { portSuite, withWorld, type PortSuite } from "../../../test/fixtures/port-suite.ts";
-import relations from "./tapes/relations.legacy.json" with { type: "json" };
+import { linear as expected } from "../../../test/fixtures/expected-linear.ts";
+import { sourceSuite, withWorld, type SourceSuite } from "../../../test/fixtures/source-suite.ts";
 
 import { linear } from "../src/source.ts";
 import { linearVendor, T0 } from "./vendor.ts";
 
-const golden = readGolden(new URL("./tapes/scenario.legacy.json", import.meta.url).pathname);
 const MIN = 60_000;
-const suite: PortSuite<ReturnType<typeof linearVendor>> = {
+const suite: SourceSuite<ReturnType<typeof linearVendor>> = {
   module: "linear",
   connection: "linear",
   impl: linear,
@@ -21,11 +19,10 @@ const suite: PortSuite<ReturnType<typeof linearVendor>> = {
     await w.advance(60 * MIN);
     await w.advance(5 * MIN);
   },
-  golden,
-  relations,
+  expected,
 };
 
-portSuite(suite);
+sourceSuite(suite);
 
 test("with bulk ingest off, only what Intake and the people matching need is kept, and its events still flow", () =>
   withWorld(suite, async (w, v) => {
@@ -34,7 +31,7 @@ test("with bulk ingest off, only what Intake and the people matching need is kep
     expect((await w.rows("users")).length).toBe(2);
     expect(await w.rows("project")).toEqual([]);
     expect(await w.rows("cycle")).toEqual([]);
-    expect((await w.events()).map((e) => `linear:${String(e.source_id)}`).sort()).toEqual(golden.events);
+    expect((await w.events()).map((e) => `linear:${String(e.source_id)}`).sort()).toEqual(expected.events);
   }, { bulk: false }), 120_000);
 
 test("a rejected page token restarts the walk with no gap or duplicate", () => {
@@ -45,7 +42,7 @@ test("a rejected page token restarts the walk with no gap or duplicate", () => {
       await suite.play(w, v);
       expect(rejected).toBe(true);
       expect((await w.rows("issue")).length).toBe(4);
-      expect((await w.events()).map((e) => `linear:${String(e.source_id)}`).sort()).toEqual(golden.events);
+      expect((await w.events()).map((e) => `linear:${String(e.source_id)}`).sort()).toEqual(expected.events);
     },
     {
       wrap: (vendor) => (tool, args) => {
