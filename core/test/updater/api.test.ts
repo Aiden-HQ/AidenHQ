@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModuleServiceSpec } from "../../src/kinds/index.ts";
 import { CheckDeferred, createUpdateLoop, updaterClient, type FullClient } from "../../src/lifecycle/index.ts";
-import { RateLimited, Refused, RestartUnknown, applyConfig, configStore, createApi, exposureStore, fileStore, serveSocket, withKept, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps, type Kept } from "../../src/updater/index.ts";
+import { RateLimited, Refused, RestartUnknown, applyConfig, serviceRestart, configStore, createApi, exposureStore, fileStore, serveSocket, withKept, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps, type Kept } from "../../src/updater/index.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
@@ -69,6 +69,52 @@ test("a restart recreates a service this host can restart, under the lock", asyn
   // Cut off by its deadline, the recreate may have happened: unknown, never refused.
   const late = setup({ restart: async () => { throw new RestartUnknown("restarting code-review took over 5 minutes and was cut off: it may have restarted"); } });
   expect((await late.call("POST", "/restart", { service: "code-review" })).body).toMatchObject({ error: "unknown" });
+});
+
+// A recreated container: the compose-declared network at once, an app network back on the launcher's sweep a few seconds later,
+// and a module network only when the updater joins it again. The clock moves only by the restart's own sleeps.
+function recreate(holds: string[], o: { join?: "joins" | "fails" } = {}) {
+  let clock = 0;
+  let polls = 0;
+  let net = new Set(holds);
+  let joined = 0;
+  const exec = async (argv: string[]) => {
+    const cmd = argv.join(" ");
+    if (cmd.endsWith(" ps -q kernel")) return { code: 0, out: "k1\n", err: "" };
+    if (cmd.includes("--force-recreate")) return (net = new Set(holds.filter((n) => n === "aidenhq_internal"))), { code: 0, out: "", err: "" };
+    if (argv[0] === "docker" && argv[1] === "inspect") {
+      if (++polls === 4) for (const n of holds) if (n.startsWith("aidenhq-app-")) net.add(n);
+      return { code: 0, out: JSON.stringify(Object.fromEntries([...net].map((n) => [n, {}]))), err: "" };
+    }
+    if (argv[0] === "docker" && argv[1] === "network") return { code: 0, out: "[]", err: "" };
+    throw new Error(`unexpected ${cmd}`);
+  };
+  const restart = serviceRestart({
+    exec, compose: ["docker", "compose"], deadlineMs: 60_000, now: () => clock,
+    // The recreate's own cut-off timer never fires here; a poll's 1 s wait moves the clock.
+    sleep: (ms) => (ms > 60_000 ? new Promise(() => {}) : Promise.resolve(void (clock += ms))),
+    joinModuleNetworks: async () => {
+      joined++;
+      if (o.join === "fails") throw new Error("docker network connect: daemon busy");
+      for (const n of holds) if (n.startsWith("aidenhq-mod-")) net.add(n);
+    },
+  });
+  return { restart, joined: () => joined, held: () => [...net].sort(), clock: () => clock };
+}
+
+test("a kernel restart with a placed module network returns once the kernel is back, holding it again", async () => {
+  const w = recreate(["aidenhq_internal", "aidenhq-app-notes", "aidenhq-mod-voice-whisper"]);
+  await w.restart("kernel");
+  expect(w.joined()).toBe(1);
+  expect(w.held()).toEqual(["aidenhq-app-notes", "aidenhq-mod-voice-whisper", "aidenhq_internal"]);
+  expect(w.clock()).toBeLessThan(10_000);
+  // The join failing is logged and the sweep's next round retries it: the restart still returns, it never waits out the deadline.
+  const failing = recreate(["aidenhq_internal", "aidenhq-mod-voice-whisper"], { join: "fails" });
+  await failing.restart("kernel");
+  expect(failing.clock()).toBeLessThan(10_000);
+  // An app network the launcher never rejoins is still the restart's to wait for, until the deadline says unknown.
+  const stuck = recreate(["aidenhq_internal", "aidenhq-sbx-gone"]);
+  await expect(stuck.restart("kernel")).rejects.toBeInstanceOf(RestartUnknown);
 });
 
 test("status reports the running release, what is available, the last run, the disk and the unacked alerts", async () => {

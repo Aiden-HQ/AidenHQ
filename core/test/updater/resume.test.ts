@@ -273,7 +273,15 @@ describe("the night's retry record", () => {
     expect(w.hostCalls()).not.toContain("stop");
     // The first failed pull is not a retry: 0 retries used, with three more allowed.
     expect((await w.store.retries())[TARGET.release]).toEqual({ attempts: 0, at: s.at, after: new Date(Date.parse(s.at) + 18 * 3_600_000).toISOString() });
-    expect((await w.store.alerts())[0]?.text).toMatch(/failed at the image pull .*nothing was switched/);
+    expect((await w.store.alerts())[0]?.text).toMatch(/failed at the image pull .*nothing was switched.* The night tries this again, up to 3 nights; after that Update now does\.$/);
+  });
+
+  test("on a host its platform updates, a pull-only failure says only what failed and the release that keeps running", async () => {
+    const w = setup();
+    Object.assign(w.host, { platform: true });
+    w.host.fail.pull = "manifest unknown";
+    await runUpgrade(w.host, w.store, TARGET, { ...opts, now: clock() });
+    expect((await w.store.alerts())[0]?.text).toBe(`The update to ${TARGET.release} failed at the image pull (pulled: manifest unknown); nothing was switched, ${PREVIOUS.release} keeps running.`);
   });
 
 });

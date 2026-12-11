@@ -265,6 +265,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
   };
 
   const host: KubeHost = {
+    platform: true,
     render,
     // Each image is pulled onto the person's node by a pod that runs nothing: a missing image fails the update before anything stops.
     async pull(images) {
@@ -334,17 +335,25 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
         throw new Error(`the kernel did not answer as the held ${release} (last answer: ${last})`);
       });
     },
-    // The verified dump beside its roles: written as .partial, decoded in full, then renamed over the good one.
+    // The verified dump beside its roles: written as .partial, decoded in full, then renamed over the good one. The roles the database
+    // names are read on both sides of `pg_dump`, as on a server (`updater/host.ts`): a set that moved while it ran re-dumps.
     async dump(of) {
       const m = of ?? o.desired();
       mkdirSync(dumps, { recursive: true, mode: 0o700 });
       const script = [
         "set -e",
-        `psql -v ON_ERROR_STOP=1 -tAc "${ROLES_SQL.replaceAll('"', '\\"')}" > /dumps/keep.partial`,
-        `pg_dump -Fc -Z zstd:1 -C "$PGDATABASE" > /dumps/${DUMP}.partial`,
-        `test -s /dumps/${DUMP}.partial`,
-        `pg_restore --file=/dev/null /dumps/${DUMP}.partial`,
-        "pg_dumpall --roles-only --no-comments --no-security-labels > /dumps/roles.partial",
+        `named() { psql -v ON_ERROR_STOP=1 -tAc "${ROLES_SQL.replaceAll('"', '\\"')}"; }`,
+        "for attempt in 1 2 3; do",
+        "  named > /dumps/keep.partial",
+        `  pg_dump -Fc -Z zstd:1 -C "$PGDATABASE" > /dumps/${DUMP}.partial`,
+        `  test -s /dumps/${DUMP}.partial`,
+        `  pg_restore --file=/dev/null /dumps/${DUMP}.partial`,
+        "  pg_dumpall --roles-only --no-comments --no-security-labels > /dumps/roles.partial",
+        "  after=$(named)",
+        '  if [ "$(cat /dumps/keep.partial)" = "$after" ]; then exit 0; fi',
+        "done",
+        'echo "the roles the database names changed while it was dumped: it is dumped again once they settle" >&2',
+        "exit 1",
       ].join("\n");
       try {
         await oneShot("dump", pgImage(m), ["sh", "-c", script], { env: pgEnv, ...dumpsMount });

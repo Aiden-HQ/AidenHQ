@@ -16,6 +16,8 @@ const CROWDED = 0.5;
 const DISK_USED_ALERT = 0.8;
 const FORECAST_FREE_LIMIT = 0.5;
 const FORECAST_MS = 24 * 60 * 60_000;
+/** DiskSpaceLow's `for: 15m`: the condition held that long (two disk ticks in a row) before the no-age sweep acts on it. */
+const DISK_ALERT_FOR_MS = 15 * 60_000;
 /** One sample per disk tick; 24 ticks cover the 6 h the alert's forecast reads. */
 const DISK_SAMPLES = 24;
 const USAGE_MS = 2 * 60_000;
@@ -94,6 +96,7 @@ export function createHealth(d: HealthDeps) {
   let sweeping = false;
   let deadmanAt = Number.NEGATIVE_INFINITY;
   let downSince: number | null = null;
+  let diskAlertSince: number | null = null;
   const diskSamples: { at: number; free: number; total: number }[] = [];
   const stopped = new Map<string, number>();
   const told = new Set<string>();
@@ -162,7 +165,8 @@ export function createHealth(d: HealthDeps) {
           sample.free = disk.free;
           sample.total = disk.total ?? 0;
         }
-        if (!sweeping && diskAlerting(diskSamples, t)) {
+        diskAlertSince = diskAlerting(diskSamples, t) ? (diskAlertSince ?? t) : null;
+        if (!sweeping && diskAlertSince !== null && t - diskAlertSince >= DISK_ALERT_FOR_MS) {
           // The same steps as the 4 h reclaim with no age window, plus the build cache, whether or not the reserve prune
           // above ran; they stand in for this slot's routine runs, so those do not repeat them.
           reclaimAt = t;

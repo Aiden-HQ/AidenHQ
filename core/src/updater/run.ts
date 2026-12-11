@@ -61,6 +61,8 @@ export interface Host {
   prune(keep: CoreManifest[], o?: { cache?: boolean }): Promise<void>;
   /** Cap the host daemon's build cache (legacy prune-docker.sh's ceiling); `tight` removes all unused build cache with no age filter. */
   capBuildCache(tight?: boolean): Promise<void>;
+  /** A host its platform updates (Kubernetes): no night retries a failed update and no Update now exists, so the owner is told none. */
+  readonly platform?: true;
   /** `sha256:<hex>` of the running updater binary. */
   selfDigest(): Promise<string>;
   /** Replace the updater binary with the release's (replaceBinary). */
@@ -267,14 +269,16 @@ async function keepRetries(store: StateStore, s: UpdaterState, now: () => Date):
   await store.retryFailed(release, s.at ? new Date(s.at) : now());
 }
 
-async function tell(store: StateStore, s: UpdaterState) {
+async function tell(host: Host, store: StateStore, s: UpdaterState) {
   const running = s.from?.release ?? "nothing";
   if (s.phase === "failed" && s.force) return incident(store, s, "failed", `Re-running ${s.to.release} failed (${s.why}). It stays installed but may not be serving: run the installer again to repair.`);
   if (pullOnlyFailure(s) && !s.force) {
+    const failed = `The update to ${s.to.release} failed at the image pull (${s.why}); nothing was switched, ${running} keeps running.`;
+    if (host.platform) return store.alert(said(s, "failed"), failed);
     // `attempts` counts failed nightly retries, so the record reads 0 after the first failure whoever started it.
     const seen = (await store.retries())[s.to.release]?.attempts ?? 0;
     const next = seen < NIGHT_RETRIES ? `The night tries this again, up to ${NIGHT_RETRIES} nights` : `The night tried it ${NIGHT_RETRIES} times`;
-    return store.alert(said(s, "failed"), `The update to ${s.to.release} failed at the image pull (${s.why}); nothing was switched, ${running} keeps running. ${next}; after that Update now does.`);
+    return store.alert(said(s, "failed"), `${failed} ${next}; after that Update now does.`);
   }
   if (s.phase === "failed") return incident(store, s, "failed", `The update to ${s.to.release} failed and will not be retried automatically (${s.why}). ${running} keeps running.`);
   if (s.phase === "failed_forward") return incident(store, s, "failed_forward", `${s.to.release} is installed but did not become ready (${s.why}). It stays installed: the fix goes forward.`, true);
@@ -291,7 +295,7 @@ async function drive(host: Host, store: StateStore, from: UpdaterState, now: () 
     await store.write(s);
     if (settled(s)) {
       await keepRetries(store, s, now);
-      await tell(store, s);
+      await tell(host, store, s);
       return s;
     }
     const r = await step(host, store, s);
@@ -358,7 +362,7 @@ export async function resume(host: Host, store: StateStore, now: () => Date = ()
   if (!s) return s;
   // A failure's alert may not have been recorded before the kill: its id makes telling again a no-op, and its retry record
   // names this attempt already.
-  if (settled(s)) return (await keepRetries(store, s, now), await tell(store, s), s);
+  if (settled(s)) return (await keepRetries(store, s, now), await tell(host, store, s), s);
   if (s.phase === "migrated") {
     if (!(await host.dbReady(DB_WAIT_MS))) throw new Uncertain(`the database did not answer within ${DB_WAIT_MS / 1000} s`);
     await host.migrationEnded();
