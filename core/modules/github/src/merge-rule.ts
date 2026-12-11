@@ -250,8 +250,8 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
     // App's approval (Ship's `pr_approve`, where the repo's settings allow it) or a person's. On a merge-queue branch a direct merge
     // always reads BLOCKED: entering the queue is the path, and GitHub's refusal of it is its own answer.
     default:
-      // A code-owner request alone is not a branch requirement: GitHub's BLOCKED state with no review decision says one is required, outside the queue path.
-      const codeOwnerReview = !path.queue && pr.mergeStateStatus === "BLOCKED" && pr.reviewDecision === null && (pr.reviewRequests?.nodes ?? []).some((r) => r?.asCodeOwner === true);
+      // Outside the queue path, a code-owner request with no review decision says one is required, whether GitHub reads BLOCKED or has not worked its state out (UNKNOWN).
+      const codeOwnerReview = !path.queue && (pr.mergeStateStatus === "BLOCKED" || pr.mergeStateStatus === "UNKNOWN") && pr.reviewDecision === null && (pr.reviewRequests?.nodes ?? []).some((r) => r?.asCodeOwner === true);
       if ((pr.reviewDecision === "REVIEW_REQUIRED" || codeOwnerReview) && review !== "unchecked") return { do: "wait", why: codeOwnerReview && pr.reviewDecision !== "REVIEW_REQUIRED" ? "its branch rules need a code owner's approving review on its head" : "its branch rules need an approving review on its head", approval: true };
       if (path.queue) return merge;
       // Otherwise GitHub computes its merge state lazily and reads it stale for a while after the base moved: a wait that clears by

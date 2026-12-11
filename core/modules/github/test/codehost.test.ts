@@ -751,13 +751,17 @@ test("a merge-queue branch with a code-owner review request still enters the que
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", via: "queue" } } });
 }, 60_000);
 
-test("a code-owner request on a state GitHub has not worked out settles, since an optional request is no branch requirement", async () => {
+test("a code-owner request on a state GitHub has not worked out waits for an approval, never settling", async () => {
   g = await world("main", MAIN);
   const w = g;
+  // A stale UNKNOWN read still names the pending code-owner review: a person's approval or review dismissal ends the wait, not a machine bound.
   const stale = mergeState({ merge: "UNKNOWN" });
   Object.assign(stale.data.repository.pullRequest, { reviewRequests: { totalCount: 1, nodes: [{ asCodeOwner: true }] } });
   w.vendor.state.answer = () => ({ status: 200, body: stale });
-  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", settling: true } } });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", approval: true, why: expect.stringContaining("code owner's approving review") } } });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).not.toMatchObject({ result: { merge: { settling: true } } });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused" });
+  expect(sent(w)).toHaveLength(0);
 }, 60_000);
 
 test("GitHub's BLOCKED or UNKNOWN on a head every gate passes is a wait that clears by itself, never a failure, and nothing is sent", async () => {
