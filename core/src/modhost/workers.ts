@@ -522,6 +522,7 @@ export function startWorkers(d: WorkersDeps): Workers {
         const failed = answers.flatMap((a) => (a.bad ? [{ m: a.m, bad: a.bad }] : []));
         if (failed.length < 2) {
           for (const f of failed) didNotStart(f.m, f.bad);
+          if (own.length === 1) for (const f of failed) alone.add(f.m.name);
           continue;
         }
         // Several failing together may be one revision holding the whole worker up (an import that never returns): each is
