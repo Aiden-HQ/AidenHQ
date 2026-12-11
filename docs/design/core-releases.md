@@ -114,5 +114,16 @@ the app boxes and every module service, and leaves the release's front services 
 door. They are reserved services with no database login, so the dump still reads a database nothing writes. A browser that
 reaches Caddy during the window gets Caddy's own 502 (the reconnecting page) instead of a refused connection. A rollback's
 quiesce (before the dump is restored) stops them too, as the manual restore does. The updater's readiness and wait polls
-run every 250 ms. A messaging adapter that gets SIGTERM closes its vendor session and exits the moment that ends, never past
+run every 250 ms.
+
+The dump is `pg_dump -Fd -j <min(8, cores)>` (a folder, one zstd-compressed file per table), run in a one-off container of the
+Postgres container's own image, in its network namespace, with the dumps folder mounted. Each dump is a new generation
+(`gen-<time>-<id>/`: the dump, its roles and its record). It is decoded in full, with its table of contents split over the
+same number of `pg_restore` processes. Its digest, its roles' digest and the master key's fingerprint go in the record,
+and every file and folder is fsynced. Only then is the `current` pointer renamed into place, and the previous generation
+deleted. A crash at any point leaves `current` naming a whole dump. Every reader resolves the dump through `current`:
+rollback, `restore-dump`, `backup`, `restore` and the secrets cutover's re-dump. Each checks the dump and its roles against
+the record before it drops the database. `pg_restore -j` restores either format, so a host's older single-file `-Fc` dump
+(read when no pointer exists) stays restorable until the first new dump replaces it. Rollback is otherwise unchanged: it
+restores the dump taken with every writer stopped. A messaging adapter that gets SIGTERM closes its vendor session and exits the moment that ends, never past
 `SHUTDOWN_MS` (8 s); it logs a close slower than 1 s, so a slow one is named in `docker logs`.

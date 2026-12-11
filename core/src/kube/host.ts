@@ -377,8 +377,9 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       }
     },
     async restoreDump(x = {}) {
-      const dump = x.dump ?? `/dumps/${DUMP}`;
-      const roles = x.rolesFile ?? `/dumps/${ROLES}`;
+      if (x.from) throw new Error("a backup from another folder is restored on a server, not on Kubernetes");
+      const dump = `/dumps/${DUMP}`;
+      const roles = `/dumps/${ROLES}`;
       const script = ["set -e", ...(x.roles !== false ? [`[ ! -f ${roles} ] || psql -v ON_ERROR_STOP=1 -q -d postgres -f ${roles}`] : []), 'dropdb --force --if-exists "$PGDATABASE"', `pg_restore -d template1 --create --exit-on-error ${dump}`].join("\n");
       await oneShot("restore", pgImage(o.desired()), ["sh", "-c", script], { env: pgEnv, ...dumpsMount });
     },

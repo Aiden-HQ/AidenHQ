@@ -20,7 +20,9 @@ of each run prints its phase timings. `draining` (up to 20 s) lets the kernel fi
 serves; `board dark` runs from `stopped` to the first `/ready`.
 
 On an update that takes the pre-upgrade dump, Caddy, cloudflared and the front door stay up while every database writer
-stops, so a browser sees the reconnecting page, not a refused connection. A restore's quiesce stops them as well.
+stops, so a browser sees the reconnecting page, not a refused connection. A restore's quiesce stops them as well. The dump
+and its restore run in parallel, one job per core up to 8 (`pg_dump -Fd -j`, `pg_restore -j`); the dump is published only
+once it is whole (see [restore](restore.md)).
 
 A dev build ([design](../design/dev-deploy.md)) needs Docker's containerd image store and a host on a release with this
 command. Only an update forward along product main is taken. While a dev build runs, nothing automatic updates the server:
@@ -57,8 +59,10 @@ says so.
     answers now, and ends `good` when they pass.
 - `failed_hard`: the rollback itself did not finish. Follow the alert's text.
 
-Before any restore, read the dump's record: `sudo cat /var/lib/aidenhq/dumps/pre-upgrade.dump.release`. Its `from.release`
-is the release the dump belongs to, and the file has its own date. An update without migrations can leave an older dump in
+Before any restore, read the dump's record:
+`sudo sh -c 'cat /var/lib/aidenhq/dumps/$(cat /var/lib/aidenhq/dumps/current)/release.json'` (on a server whose last dump
+predates the generation layout, `/var/lib/aidenhq/dumps/pre-upgrade.dump.release`). Its `from.release` is the release the
+dump belongs to, and the file has its own date. An update without migrations can leave an older dump in
 place, so a restore may go back further than the failed update. Restore only when every write since that dump can be lost.
 
 `sudo aidenhq-updater restore-dump` replaces the database and discards every write made since the dump. It prints the

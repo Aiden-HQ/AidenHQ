@@ -28,16 +28,16 @@ export interface Host {
   resumeApps(): Promise<string[]>;
   /** Postgres accepts connections within the time (false when it does not). */
   dbReady(timeoutMs: number): Promise<boolean>;
-  /** Returns once no restore this updater started (dropdb, pg_restore) still runs in the Postgres container. */
+  /** Returns once no restore this updater started (dropdb, pg_restore) still runs. */
   restoreEnded(): Promise<void>;
   /** What can run while the new kernel is held, checked before anything opens: the launcher and every reserved service the release
    * rendered are running, and the board's loopback route answers with this release's held (or, for a force run, ready) identity.
    * Throws naming the first failed check. */
   heldChecks(release: string, force: boolean): Promise<void>;
-  /** The one pre-upgrade dump: written to a .partial, checked, renamed; a failure deletes the .partial and keeps the old dump. */
+  /** The one pre-upgrade dump: written as a new generation, checked, then published; a failure leaves the published one. */
   dump(of?: CoreManifest): Promise<void>;
-  /** Drop and recreate the database, then restore the dump into it (from `dump`/`rolesFile` when another folder's backup is restored). */
-  restoreDump(o?: { roles?: boolean; dump?: string; rolesFile?: string }): Promise<void>;
+  /** Drop and recreate the database, then restore the published dump into it (from the folder `from` when a backup is restored). */
+  restoreDump(o?: { roles?: boolean; from?: string }): Promise<void>;
   /** The target image's `migrate`, run beside the stopped kernel. */
   migrate(image: string): Promise<void>;
   /** Returns once no migrator this updater started is still running (it outlives a killed updater or a lost reply). */

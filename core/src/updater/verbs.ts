@@ -1,11 +1,11 @@
 // The owner's own root verbs: their authority is root on this host, so no review stands between them and the run, as with the host
 // CLI before. `link` and `reset` run the kernel's entries inside its container, where the database and the vault are.
-import { chownSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { z } from "zod";
-import { CoreManifest, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
+import { isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
 import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
-import { rolesOf, writeWhole } from "./host.ts";
+import { writeWhole } from "./host.ts";
+import { POINTER, adopt, checkGeneration, generationIn, readRecord } from "./dumps.ts";
 import { LOCAL_REPOS_FILE, LOCAL_REPOS_FOR, backupLocalRepos, localReposDir, restoreLocalRepos } from "./local-repos.ts";
 
 import { withLockWait as withLock } from "./state.ts";
@@ -14,9 +14,6 @@ import { BIN, SelfUpdated, sha256File, wire } from "./wire.ts";
 import { WORKER, launch, updateRequest, updateWorker, workerDeps } from "./update-cli.ts";
 import { errText } from "../kinds/index.ts";
 
-/** What `pre-upgrade.dump.release` says: the release whose database the dump is, the sha256 of the dump and of its roles file, and
- *  the master key's fingerprint. */
-const DumpRecord = z.object({ from: CoreManifest.nullable(), sha256: z.string(), roles: z.string().optional(), key: z.string().optional() });
 /** The container files go; the release's next start writes each one again from the vault. */
 const localReposFor = (from: string) => (existsSync(join(from, LOCAL_REPOS_FOR)) ? readFileSync(join(from, LOCAL_REPOS_FOR), "utf8").trim() : null);
 const clearFolder = (dir: string) => {
@@ -62,20 +59,17 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           // An unfinished update resumes on its own (it may itself restore this dump): never dropped under it.
           if (s && !settled(s)) throw new Error(`the update to ${s.to.release} is unfinished (${s.phase}): it resumes by itself; restore once it has settled`);
           // The dump's own provenance, read before anything is dropped: a dump older than the last upgrade is restored as that release.
-          const file = join(w.paths.dumps, "pre-upgrade.dump.release");
-          const rec = existsSync(file) ? DumpRecord.parse(JSON.parse(readFileSync(file, "utf8"))) : null;
+          const g = generationIn(w.paths.dumps);
+          const rec = g ? readRecord(g) : null;
           const from = rec?.from ?? null;
-          if (!rec || !from) throw new Error("this dump records no release it belongs to: it is not restored by hand");
+          if (!g || !rec || !from) throw new Error("this dump records no release it belongs to: it is not restored by hand");
           release = from.release;
           restart = isDev(from.release) ? `aidenhq-updater update --build ${from.kernel} --force` : from.upgrade === "manual" ? `aidenhq-updater install --release ${from.release}` : `aidenhq-updater update ${from.release} --force`;
-          // The record binds the dump it was written for: a dump replaced after it (a kill between the two writes) is refused.
-          if ((await sha256File(join(w.paths.dumps, "pre-upgrade.dump"))) !== rec.sha256) throw new Error("the dump on disk is not the one its release record was written for: it is not restored by hand");
-          // Its roles file too, before anything stops: `restoreDump` applies it ahead of the dump, and a newer file than the one
-          // recorded can drop a role the dump's grants name. A record written before roles were kept has none: this cluster's own
-          // roles are the ones the dump expects.
-          const roles = rolesOf(w.paths);
+          // The record binds the dump and the roles file it was written for, checked before anything stops (`restoreDump` checks
+          // again before the drop): a newer roles file than the one recorded can drop a role the dump's grants name. A record
+          // written before roles were kept has none: this cluster's own roles are the ones the dump expects.
+          await checkGeneration(g, rec);
           const haveRoles = rec.roles !== undefined;
-          if (haveRoles && (!existsSync(roles) || (await sha256File(roles)) !== rec.roles)) throw new Error("the roles file on disk is not the one its release record was written for: the dump and its roles are from different backups");
           const notStarted = await w.host.withAppsStopped(async (restored) => {
             await w.host.restoreDump({ roles: haveRoles });
             // From here the database is whole again: a start below this line writes to the restored one.
@@ -111,25 +105,31 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           // Never left from an earlier backup: the archive and the dump it was made with are written together or not at all.
           for (const f of [LOCAL_REPOS_FILE, LOCAL_REPOS_FOR]) rmSync(join(w.paths.dumps, f), { force: true });
           if (await backupLocalRepos(exec, image, { repos, out: w.paths.dumps, exists: existsSync(repos) })) {
-            const made = DumpRecord.parse(JSON.parse(readFileSync(join(w.paths.dumps, "pre-upgrade.dump.release"), "utf8")));
-            writeWhole(join(w.paths.dumps, LOCAL_REPOS_FOR), `${made.sha256} ${await sha256File(join(w.paths.dumps, LOCAL_REPOS_FILE))}\n`, { mode: 0o600 });
+            const made = generationIn(w.paths.dumps);
+            const rec = made && readRecord(made);
+            if (!rec) throw new Error(`the dump just made in ${w.paths.dumps} has no record`);
+            writeWhole(join(w.paths.dumps, LOCAL_REPOS_FOR), `${rec.sha256} ${await sha256File(join(w.paths.dumps, LOCAL_REPOS_FILE))}\n`, { mode: 0o600 });
           }
         });
-        console.log(`the backup is in ${w.paths.dumps} (pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release, and ${LOCAL_REPOS_FILE} with ${LOCAL_REPOS_FOR} when this install keeps repositories locally); keep it with the master key ${masterKeyFile(w.paths)}`);
+        console.log(`the backup is the folder ${w.paths.dumps} (\`${POINTER}\`, the dump folder it names, and ${LOCAL_REPOS_FILE} with ${LOCAL_REPOS_FOR} when this install keeps repositories locally): copy it whole, and keep it with the master key ${masterKeyFile(w.paths)}`);
         return 0;
       }
       case "restore": {
         const from = args[0];
-        if (!from) throw new Error("usage: aidenhq-updater restore <folder holding pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release and master.key, and codehost-local.tar with codehost-local.tar.for if the backup has them>");
-        const files = { dump: "pre-upgrade.dump", roles: "pre-upgrade.roles.sql", record: "pre-upgrade.dump.release", key: "master.key" };
-        for (const f of Object.values(files)) if (!existsSync(join(from, f))) throw new Error(`${from} has no ${f}`);
-        const rec = DumpRecord.parse(JSON.parse(readFileSync(join(from, files.record), "utf8")));
-        if (!rec.from || !rec.roles) throw new Error("this dump records no release or no roles: it was not made by `backup` or an update of this version");
-        if ((await sha256File(join(from, files.dump))) !== rec.sha256 || (await sha256File(join(from, files.roles))) !== rec.roles) throw new Error("the dump or its roles file is not the one its record was written for");
-        const key = readFileSync(join(from, files.key), "utf8").trim();
-        if (Buffer.from(key, "base64").length !== 32 || Buffer.from(key, "base64").toString("base64") !== key) throw new Error(`${files.key} is not a master key`);
+        if (!from) throw new Error(`usage: aidenhq-updater restore <a copy of the dumps folder (\`${POINTER}\` and the dump folder it names, or pre-upgrade.dump, pre-upgrade.roles.sql and pre-upgrade.dump.release from an older backup), with master.key, and codehost-local.tar with codehost-local.tar.for if the backup has them>`);
+        const KEY = "master.key";
+        const g = generationIn(from);
+        if (!g) throw new Error(`${from} holds no dump: neither \`${POINTER}\` nor pre-upgrade.dump`);
+        for (const f of [g.roles, g.record, join(from, KEY)]) if (!existsSync(f)) throw new Error(`${from} has no ${f.slice(from.length + 1)}`);
+        const rec = readRecord(g);
+        if (!rec?.from || !rec.roles) throw new Error("this dump records no release or no roles: it was not made by `backup` or an update of this version");
+        await checkGeneration(g, rec).catch(() => {
+          throw new Error("the dump or its roles file is not the one its record was written for");
+        });
+        const key = readFileSync(join(from, KEY), "utf8").trim();
+        if (Buffer.from(key, "base64").length !== 32 || Buffer.from(key, "base64").toString("base64") !== key) throw new Error(`${KEY} is not a master key`);
         if (!rec.key) throw new Error("this dump records no master key: it was made before the install had one");
-        if (keyFingerprint(key) !== rec.key) throw new Error(`${files.key} is not the master key this dump was made with`);
+        if (keyFingerprint(key) !== rec.key) throw new Error(`${KEY} is not the master key this dump was made with`);
         const dumped = rec.from;
         // An archive from another dump would put repositories missing commits the restored database names.
         if ((existsSync(join(from, LOCAL_REPOS_FILE)) || existsSync(join(from, LOCAL_REPOS_FOR))) && localReposFor(from) !== `${rec.sha256} ${existsSync(join(from, LOCAL_REPOS_FILE)) ? await sha256File(join(from, LOCAL_REPOS_FILE)) : "missing"}`) throw new Error(`${LOCAL_REPOS_FILE} is missing, was not made with this dump, or was not copied whole: run \`aidenhq-updater backup\` again, or remove it to restore without the repositories`);
@@ -154,15 +154,15 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
               mkdirSync(into, { recursive: true });
               await restoreLocalRepos(exec, image, { tar: repos, repos: into });
             }
-            await w.host.restoreDump({ dump: join(from, files.dump), rolesFile: join(from, files.roles) });
+            await w.host.restoreDump({ from });
             // From here the database is whole again: a start below this line writes to the restored one.
             restored();
             // The key as soon as the database it seals is restored, written whole while every container is stopped, before anything
             // else can fail.
             writeWhole(masterKeyFile(w.paths), `${key}\n`, { mode: 0o640 });
             if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
-            // Then the pair this server keeps for its own rollback.
-            for (const f of ["dump", "roles", "record"] as const) copyFileSync(join(from, files[f]), f === "roles" ? rolesOf(w.paths) : join(w.paths.dumps, files[f]));
+            // Then the dump this server keeps for its own rollback: the backup's, copied in as a new generation and published.
+            adopt(w.paths.dumps, g);
             // This server's own container files go; the release's start writes each one again from the restored vault.
             clearFolder(w.paths.secrets);
             // The installed manifest, not the record's copy, and every container recreated: none keeps a single-file mount of the
