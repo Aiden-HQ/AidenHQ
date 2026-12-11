@@ -894,3 +894,24 @@ test("a password change cut off after its revocation ends, once repeated, as an 
   expect(await b.w.core.identity.checkPassword(owner)).toMatchObject({ code: "invalid_credentials" });
   expect(await mine.pairs()).toBe(false);
 });
+
+test("a device paired while a password change is being written ends with the change", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  // The change's credential write waits on the account row, after the first revocation; a device is paired meanwhile.
+  const held = await b.w.db.owner.pool.connect();
+  try {
+    await held.query("begin");
+    await held.query(`select 1 from auth.account where "userId" = $1 for update`, [b.user]);
+    const changing = b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });
+    await until("the change's write to wait on the account row", async () => (await b.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query ilike 'update%account%'")).rowCount === 1, 30_000);
+    const late = await holdings(b, b.user, "owner");
+    expect(await late.paired()).toBe(true);
+    await held.query("commit");
+    expect((await changing).status).toBe(200);
+    expect([await late.paired(), await late.pairs()]).toEqual([false, false]);
+  } finally {
+    await held.query("rollback").catch(() => undefined);
+    held.release();
+  }
+}, 60_000);
