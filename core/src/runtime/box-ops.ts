@@ -6,7 +6,7 @@ import { authorize, type LimitsOf } from "../policy/index.ts";
 import { hiddenMatcher, reassembles, spellings } from "../text/index.ts";
 import type { JobPort } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { attach } from "../work/index.ts";
+import { attach, filedByModule } from "../work/index.ts";
 import type { BoxAppSessions } from "../code/index.ts";
 import { isMap } from "../kinds/index.ts";
 
@@ -148,12 +148,10 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits:
 
   async function ask(tx: Tx, ref: AttemptRef, module: string, op: string, body: unknown, session: BoxSession): Promise<Reply | z.infer<typeof Answer>> {
     // An agent's task_create may set any marker, and so may another module's subscriber: a task speaks by its markers only when
-    // the system filed it for this module's own subscriber (its first input names the module).
+    // this module's own subscriber filed it.
     const { rows } = await tx.query(
       `select m.marker from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-       where m.workspace_id = $1 and m.task_id = $2 and t.created_by->>'kind' = 'system'
-         and (select i.body->>'module' from core.inputs i where i.workspace_id = t.workspace_id and i.task_id = t.id and i.body->>'kind' = 'subscriber'
-              order by i.revision limit 1) = $3
+       where m.workspace_id = $1 and m.task_id = $2 and ${filedByModule("$3")}
        order by m.marker`,
       [ref.ws, ref.task, module],
     );
