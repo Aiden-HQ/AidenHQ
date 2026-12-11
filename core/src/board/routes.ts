@@ -192,7 +192,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
-          const agent = await teammate(tx, ctx.ws, ctx.input.agent, false);
+          const agent = await teammate(tx, ctx.ws, ctx.input.agent);
           if (!agent) return refuse("unknown_agent", "no such teammate");
           const said = await sideChat(w(tx, ctx.ws), t.id, o.by, ctx.input.text, agent);
           if ("code" in said) return said;
