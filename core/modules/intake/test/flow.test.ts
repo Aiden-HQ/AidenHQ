@@ -59,6 +59,11 @@ test("intake files once per conversation across a restart", async () => {
   expect(scope?.tools).toEqual(expect.arrayContaining(["intake.intake_decide", "intake.intake_items", "core.task_close"]));
   expect(scope?.tools).not.toEqual(expect.arrayContaining(["core.task_create"]));
   expect(scope?.tools).not.toEqual(expect.arrayContaining(["core.task_assign"]));
+  // The agent loads Intake's own skills only: the shared filing skills (owner-triage, delegate-work) stay out.
+  const [agent] = await h.q("select skills from core.agents where key = 'inbox-agent'");
+  expect(agent?.skills).toContain("intake.triage");
+  expect(agent?.skills).not.toEqual(expect.arrayContaining(["tasks.owner-triage"]));
+  expect(agent?.skills).not.toEqual(expect.arrayContaining(["tasks.delegate-work"]));
   const { id } = await fileFor(h, "google_workspace:owner@example.com:m1", "gmail:t1");
   // The decided kind is the filed task's label.
   expect(await h.q("select labels from core.tasks where id = $1", [id])).toEqual([{ labels: ["needs-response"] }]);

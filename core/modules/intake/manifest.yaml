@@ -60,7 +60,7 @@ agents:
     description: Turns what needs the owner in Slack (asks, promises, pinned messages, the live feed), in Telegram and WhatsApp (the live feed of their chats) and in their inbox (each thread that needs them, and every thread they label Aiden) into deduplicated tasks, pages the owner only for urgent asks, places each new task in the owner's day and closes it once its source shows it answered or delivered.
     reports_to: chief-of-staff
     web_search: disabled # reads untrusted email, Slack and chats: no web out (owner, 2026-11-11)
-    skills: [intake.triage, primer.primer-digest?, tasks.delegate-work, tasks.owner-triage]
+    skills: [intake.triage, primer.primer-digest?]
     effort: high
     # A judgment run never waits behind the Primer digest.
     max_parallel: 3
