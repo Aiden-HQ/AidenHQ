@@ -80,7 +80,7 @@ function recreate(holds: string[], o: { join?: "joins" | "fails" | "hangs" } = {
   let joined = 0;
   const exec = async (argv: string[]) => {
     const cmd = argv.join(" ");
-    if (cmd.endsWith(" ps -q kernel")) return { code: 0, out: "k1\n", err: "" };
+    if (cmd.endsWith(" ps -q kernel") || cmd.endsWith(" ps --all -q kernel")) return { code: 0, out: "k1\n", err: "" };
     if (cmd.includes("--force-recreate")) return (net = new Set(holds.filter((n) => n === "aidenhq_internal"))), { code: 0, out: "", err: "" };
     if (argv[0] === "docker" && argv[1] === "inspect") {
       if (++polls === 4) for (const n of holds) if (n.startsWith("aidenhq-app-")) net.add(n);
@@ -127,7 +127,7 @@ test("the restart verb waits for the service to come up; a failure after the rec
     const exec = async (argv: string[]) => {
       const cmd = argv.join(" ");
       calls.push(cmd);
-      if (cmd.endsWith(" ps -q postgres")) return { code: 0, out: `${id}\n`, err: "" };
+      if (cmd.endsWith(" ps -q postgres") || cmd.endsWith(" ps --all -q postgres")) return { code: 0, out: `${id}\n`, err: "" };
       if (cmd.includes("--force-recreate")) {
         if (up === "refused") return { code: 1, out: "", err: "no such image" };
         id = "p2";

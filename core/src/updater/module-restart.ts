@@ -15,14 +15,15 @@ export function serviceRestart(d: { exec: Exec; compose: string[]; joinModuleNet
   const now = d.now ?? (() => performance.now());
   const sleep = d.sleep ?? Bun.sleep;
   const deadline = d.deadlineMs ?? RESTART_MS;
-  // A compose recreate keeps only the networks the compose file declares; the launcher attaches app networks (and the gate's
-  // canary networks) by hand and rejoins them on its sweep.
-  const idOf = async (service: string): Promise<string | null> => {
-    const ps = await exec([...compose, "ps", "-q", service], { timeoutMs: 30_000 });
+  // `all`: a stopped container too (a replacement that exited before `--wait` returned is still the replacement).
+  const idOf = async (service: string, all = false): Promise<string | null> => {
+    const ps = await exec([...compose, "ps", ...(all ? ["--all"] : []), "-q", service], { timeoutMs: 30_000 });
     return ps.code === 0 ? (ps.out.trim().split("\n")[0] ?? "") : null;
   };
-  const networksOf = async (service: string, id?: string | null): Promise<string[] | null> => {
-    id ??= await idOf(service);
+  // A compose recreate keeps only the networks the compose file declares; the launcher attaches app networks (and the gate's
+  // canary networks) by hand and rejoins them on its sweep.
+  const networksOf = async (service: string): Promise<string[] | null> => {
+    const id = await idOf(service);
     if (id === null) return null;
     if (!id) return [];
     const r = await exec(["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", id], { timeoutMs: 30_000 });
@@ -56,8 +57,8 @@ export function serviceRestart(d: { exec: Exec; compose: string[]; joinModuleNet
   };
   return async (service: string): Promise<void> => {
     const at = now();
-    const id = await idOf(service);
-    const before = await networksOf(service, id);
+    const was = await idOf(service, true);
+    const before = await networksOf(service);
     if (!before) throw new Refused(`restarting ${service} failed: the networks it holds could not be read`);
     // `--wait` returns once the service is healthy (a healthcheck) or running (none). Raced on its own timer too: a Compose plugin
     // that outlives the killed CLI and holds its pipes never keeps the lock.
@@ -77,8 +78,8 @@ export function serviceRestart(d: { exec: Exec; compose: string[]; joinModuleNet
     }
     if (!r || now() - at >= deadline) throw new RestartUnknown(`restarting ${service} took over ${deadline / 60_000} minutes and was cut off: it may have restarted`);
     // A failed `--wait` may come after the recreate (the new container never became healthy): that restart happened.
-    const after = await idOf(service);
-    if (after === null || (after && after !== id)) throw new RestartUnknown(`restarting ${service} recreated it, but it did not come up: ${(r.err || r.out).trim().slice(0, 300)}`);
+    const after = await idOf(service, true);
+    if (was === null || after === null || after !== was) throw new RestartUnknown(`restarting ${service} recreated it, but it did not come up: ${(r.err || r.out).trim().slice(0, 300)}`);
     throw new Refused(`restarting ${service} failed: ${(r.err || r.out).trim().slice(0, 300)}`);
   };
 }

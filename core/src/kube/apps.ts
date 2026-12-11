@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { LABEL } from "../../launcher/protocol.ts";
 import type { AppRun, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { podName, Problem, RuntimeFailed, type Box, type HostedApps, type LaunchInputs, type Placement } from "../../launcher/runtime.ts";
-import { until } from "../kinds/index.ts";
 import type { KubeClient, Obj } from "./client.ts";
 import { COMPONENT_LABEL, APP_LABEL, APP_PREFIX, APP_ROLE, DATA_CLAIM, DATA_ROOT, NAME_LABEL, OWNER, OWNER_LABEL, PART_LABEL, ROLE_LABEL, RUN_ANNOTATION, WANT_ANNOTATION, dnsLabel } from "./names.ts";
 import { boxImage, containerOf, keptLabels, owned, placed } from "./pods.ts";
@@ -66,9 +65,7 @@ export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: 
     await k.replace("deployments", { ...live, metadata: { ...live.metadata, annotations: { ...live.metadata.annotations, [WANT_ANNOTATION]: wanted } }, spec: { ...live.spec, replicas, template: { ...t, spec: placed(t.spec ?? {}, o.placement) } } });
   }
   async function gone(d: Obj) {
-    await until(`${d.metadata.name}'s pod to stop`, wait, async () => !(await pods(d)).length, { every: poll }).catch(() => {
-      throw new RuntimeFailed(`${d.metadata.name}'s pod did not stop in time`);
-    });
+    for (const end = Date.now() + wait; (await pods(d)).length; await Bun.sleep(poll)) if (Date.now() > end) throw new RuntimeFailed(`${d.metadata.name}'s pod did not stop in time`);
   }
   async function drop(name: string) {
     for (const kind of ["deployments", "services", "secrets"] as const) await k.delete(kind, kind === "secrets" ? `${name}-secrets` : name);
