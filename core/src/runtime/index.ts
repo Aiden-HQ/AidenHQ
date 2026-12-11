@@ -1,6 +1,5 @@
 import { availableParallelism, totalmem } from "node:os";
 import { dirname, join } from "node:path";
-import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
 import type { BoardOpts, BoardPart, OwnerUpdates } from "../board/index.ts";
 import type { AppsHost, AppsPart, ExportAuthority, WorkspaceFiles } from "../apps/index.ts";
@@ -161,7 +160,7 @@ export type Billing = {
 
 // The composition root: migrate as the owner, then run everything else as the app role, wiring implementations into ports.
 export async function startCore(
-  cfg: Config,
+  databaseUrl: string,
   deps: CoreDeps,
 ): Promise<{
   store: Store;
@@ -193,7 +192,7 @@ export async function startCore(
   pause(): void;
   close(): Promise<void>;
 }> {
-  const owner = openStore(cfg, { role: "owner" });
+  const owner = openStore(databaseUrl, { role: "owner" });
   try {
     await migrate(owner, deps.migrations ?? packagedMigrations);
   } finally {
@@ -207,7 +206,7 @@ export async function startCore(
   if (deps.board && deps.modules && deps.board.ws !== deps.modules.ws) throw new Error("runtime: the Board and the module host serve different workspaces");
   // The module host's sign-ins return to the board's https address, when it has one.
   const boardHttps = deps.board?.origin?.startsWith("https:") ? deps.board.origin : undefined;
-  const store = openStore(cfg);
+  const store = openStore(databaseUrl);
   const identity = createIdentity(store, deps.secret, boardHttps !== undefined);
   // Absent an explicit port, settings read the module host started below (none: the core alone).
   let loadedHost: ModuleHost | undefined;
@@ -254,8 +253,8 @@ export async function startCore(
         },
         ...mods,
         ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}),
-        databaseUrl: cfg.databaseUrl,
-        admin: () => openStore(cfg, { role: "owner" }),
+        databaseUrl,
+        admin: () => openStore(databaseUrl, { role: "owner" }),
         limits,
         mint: identity.mintCapToken,
         verify: identity.verifyCapToken,
@@ -461,7 +460,7 @@ export async function startCore(
   let lastDoubts = 0;
   let doubting = false;
   let estimating = false;
-  const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
+  const schemaDeps = srcCfg ? { databaseUrl, admin: () => openStore(databaseUrl, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
   if (host && deps.apps && appsPart && deps.modules && schemaDeps) {
     // An export file is written through the launcher into the calling attempt's own workspace; a build without one (tests,
     // or a kernel with no computers) answers that an export has nowhere to write, and source_new stays the path.

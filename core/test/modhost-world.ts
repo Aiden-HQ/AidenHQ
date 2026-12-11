@@ -4,7 +4,6 @@ import { join } from "node:path";
 import type { MarketplaceHeads, ModuleDirs, ModuleHost, ModuleHostOpts, NetPolicy, RepoTrees, Sandbox, SettingsView } from "../src/modhost/index.ts";
 
 import type { Executor, ReviewHook } from "../src/writes/index.ts";
-import { loadConfig } from "../src/config/index.ts";
 import { startCore } from "../src/runtime/index.ts";
 import { world, type WorldOpts } from "./fixture.ts";
 import { until } from "./until.ts";
@@ -72,7 +71,7 @@ export async function hostWorld(
   if (!host) throw new Error("the module host did not start");
   // A second core on the same database and module dirs: what a restart loads. The caller closes it.
   const restart = () =>
-    startCore(loadConfig({ DATABASE_URL: w.db.url }), {
+    startCore(w.db.url, {
       parts: o.parts ?? {},
       body: async () => ({}),
       secret: () => "test-secret-0123456789-0123456789-0123456789",

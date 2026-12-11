@@ -6,7 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
 export { startOfDay } from "./day.ts";
 import { shownTexts } from "./tap.ts";
-export { tapDecision, tapFromChannel, type ChannelTap, type Tap, type TapDeps } from "./tap.ts";
+export { tapDecision, tapFromChannel, type ChannelTap, type TapDeps } from "./tap.ts";
 import { decisionText } from "./text.ts";
 export { decisionText };
 import { blocksAgentWork, serialPass } from "../work/index.ts";
@@ -154,6 +154,12 @@ export async function recordBoardPage(tx: Tx, ws: WorkspaceId, o: { source: stri
 
 export function createNotices(d: Deps) {
   const now = d.now ?? (() => new Date());
+
+  // One notice's columns, set by id (the column names are this module's own).
+  const setNotice = (id: string, cols: Record<string, unknown>) => {
+    const names = Object.keys(cols);
+    return d.store.pool.query(`update core.notices set ${names.map((k, i) => `${k} = $${i + 3}`).join(", ")} where workspace_id = $1 and id = $2`, [d.ws, id, ...names.map((k) => cols[k])]);
+  };
 
   // Records a notice once per source: queued for delivery, held for the digest (routine), muted (an info notice while the owner
   // mutes them) or a duplicate (the same key on the same task, by default the same words, within 10 minutes).
@@ -374,7 +380,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
     if (n.at === 0 && n.channel === null && n.attempts > 0) {
       const last = (await d.store.pool.query("select last_channel from core.notice_cursor where workspace_id = $1", [d.ws])).rows[0]?.last_channel;
       const channels = promote(channelOrder(d.setting("channels"), [...by.values()], n.kind, typeof last === "string" ? last : null).map((c) => c.module), n.prefer, [...by.values()]);
-      await d.store.pool.query("update core.notices set channels = $3 where workspace_id = $1 and id = $2", [d.ws, n.id, channels]);
+      await setNotice(n.id, { channels });
       n = { ...n, channels };
     }
     for (let i = n.at; i < n.channels.length; i++) {
@@ -387,7 +393,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
         const c = by.get(module);
         // A channel that is off or not connected now is passed over on this round.
         if (!c?.up) continue;
-        await d.store.pool.query("update core.notices set at = $3, channel = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, i, module]);
+        await setNotice(n.id, { at: i, channel: module });
         // A thread answered through the identity that received it: the notice's entry names another connection tool of this
         // module (`slack:app:<id>`: that app's bot, the only one in that DM). Its own account is pinned by the module's hook.
         const via = n.to_channel && n.to_thread && module === n.prefer && n.to_entry && c.byEntry ? entryTool(c, n.to_entry) : undefined;
@@ -403,14 +409,14 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
       // The same try is still being sent (a kernel that died mid-send, until the write is old enough to reconcile): come
       // back to this very try later, never move on to the next channel.
       if (r.kind === "refused" && r.code === "in_flight") {
-        await d.store.pool.query("update core.notices set next_at = $3 where workspace_id = $1 and id = $2", [d.ws, n.id, new Date(now().getTime() + IN_FLIGHT_MS)]);
+        await setNotice(n.id, { next_at: new Date(now().getTime() + IN_FLIGHT_MS) });
         return;
       }
       if (r.kind === "ok" || r.kind === "unknown") {
-        await d.store.pool.query("update core.notices set state = $3, write_id = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, r.kind === "ok" ? "delivered" : "unknown", write]);
+        await setNotice(n.id, { state: r.kind === "ok" ? "delivered" : "unknown", write_id: write });
         return;
       }
-      await d.store.pool.query("update core.notices set write_id = $3 where workspace_id = $1 and id = $2", [d.ws, n.id, write]);
+      await setNotice(n.id, { write_id: write });
     }
     // Every channel failed (or none is connected): the notice waits, 1 minute doubling to 30, and starts over.
     const wait = Math.min(BACKOFF_MS.max, BACKOFF_MS.first * 2 ** n.attempts);

@@ -1,6 +1,5 @@
 import type { SourceDecl } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
-import { loadConfig } from "../src/config/index.ts";
 import { WorkspaceId } from "../src/kinds/index.ts";
 import { applySchema, type SchemaDeps, type Vault } from "../src/sources/index.ts";
 import { openStore } from "../src/store/index.ts";
@@ -47,7 +46,7 @@ export async function sourcesDb() {
   const ws = WorkspaceId.parse(randomUUID());
   await db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
   const vault = memVault();
-  const deps: SchemaDeps = { databaseUrl: db.url, admin: () => openStore(loadConfig({ DATABASE_URL: db.url }), { role: "owner" }), store: db.store, vault };
+  const deps: SchemaDeps = { databaseUrl: db.url, admin: () => openStore(db.url, { role: "owner" }), store: db.store, vault };
   return {
     db,
     ws,

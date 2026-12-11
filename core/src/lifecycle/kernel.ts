@@ -1,7 +1,6 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, type Config } from "../config/index.ts";
 import { appsPart } from "../apps/index.ts";
 import { boardPart, firstRunRoutes, search } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
@@ -54,7 +53,7 @@ export function libraryCredential(codeHost: { as(repo: string, access: "read"): 
 
 /** `aidenhq migrate`: one transaction under the advisory lock, then the install's one workspace row (idempotent). */
 export async function runMigrate(env: Env): Promise<string[]> {
-  const owner = openStore(loadConfig(env), { role: "owner" });
+  const owner = openStore(env.DATABASE_URL ?? "", { role: "owner" });
   try {
     const { applied } = await migrate(owner, migrationsDir(env));
     await owner.pool.query("insert into core.workspaces (id) select gen_random_uuid() where not exists (select 1 from core.workspaces)");
@@ -66,8 +65,8 @@ export async function runMigrate(env: Env): Promise<string[]> {
 
 // Migrations are the updater's step (dump, then `aidenhq migrate`), never a held kernel's: one still pending here means the
 // updater skipped it, and applying it now would be a migration with no dump behind it.
-async function assertMigrated(cfg: Config, dir: URL) {
-  const owner = openStore(cfg, { role: "owner" });
+async function assertMigrated(databaseUrl: string, dir: URL) {
+  const owner = openStore(databaseUrl, { role: "owner" });
   try {
     const done = await owner.pool.query("select name from core_meta.migrations").then((r) => new Set<string>(r.rows.map((x: { name: string }) => x.name)), () => new Set<string>());
     const pending = readdirSync(dir).filter((f) => MIGRATION_FILE.test(f) && !done.has(f));
@@ -91,17 +90,17 @@ async function openRouterAccepts(key: string): Promise<boolean> {
 export async function runKernel(env: Env): Promise<void> {
   const release = env.AIDENHQ_RELEASE;
   if (!release) throw new Error("AIDENHQ_RELEASE names this kernel's release; the updater's compose file sets it");
-  const cfg = loadConfig(env);
+  const databaseUrl = env.DATABASE_URL ?? "";
   const dir = migrationsDir(env);
-  await assertMigrated(cfg, dir);
+  await assertMigrated(databaseUrl, dir);
   const sandbox = detectSandbox();
   // No worker may run unsandboxed: without a sandbox the kernel never reports prepared.
   if ("unavailable" in sandbox) throw new Error(sandbox.unavailable);
   // The development sandbox (macOS) runs official code unsandboxed: the kernel entry accepts only the real one.
   if (sandbox.sandbox.kind !== "bwrap") throw new Error("the kernel needs the bubblewrap sandbox; the development sandbox is for tests only");
 
-  const lcStore = openStore(cfg);
-  const owner = openStore(cfg, { role: "owner" });
+  const lcStore = openStore(databaseUrl);
+  const owner = openStore(databaseUrl, { role: "owner" });
   const ws = WorkspaceId.parse((await owner.pool.query("select id from core.workspaces order by created_at limit 1")).rows[0]?.id);
   const vector = await upgradeVector(owner.pool);
   if (vector) console.error(`kernel: the vector extension was updated to ${vector}`);
@@ -225,7 +224,7 @@ export async function runKernel(env: Env): Promise<void> {
         status: () => ownerUpdatesNow().status(),
       }
     : undefined;
-  const core = await startCore(cfg, {
+  const core = await startCore(databaseUrl, {
     // The kernel composes every part.
     parts: { board: boardPart, apps: appsPart, cutover: cutoverPart, code: codePart },
     // What a call really cost, read back from the gateway's generation, so a close or the gateway books the true figure and not an estimate.
@@ -304,7 +303,7 @@ export async function runKernel(env: Env): Promise<void> {
     });
   }
   // The cutover's control (an import stage, the sign-in check), for `aidenhq` run in this container only.
-  const cutoverOwner = openStore(cfg, { role: "owner" });
+  const cutoverOwner = openStore(databaseUrl, { role: "owner" });
   const host = core.modules;
   const control = host
     ? serveCutover(controlSocket(env), {
@@ -313,7 +312,7 @@ export async function runKernel(env: Env): Promise<void> {
         // A declaration that fails stops the copy, since an unapplied source would not be known to be served and its rows skipped.
         modules: hostImports(host, async () => {
           const failed = new Set<string>();
-          await hostSources(host, { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store: core.store, vault }, ws, undefined, failed);
+          await hostSources(host, { databaseUrl, admin: () => openStore(databaseUrl, { role: "owner" }), store: core.store, vault }, ws, undefined, failed);
           if (failed.size) throw new Error(`sources: ${[...failed].join(", ")} did not load; the warehouse copy stops so their legacy rows are not dropped`);
         }),
         vault, vaultDir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets",

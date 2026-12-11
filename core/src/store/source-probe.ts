@@ -3,7 +3,7 @@ import pg from "pg";
 import { z } from "zod";
 
 /** The little of a query runner the source emptiness probe needs (a pool or a transaction). */
-export type RowsQuery = { query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
+type RowsQuery = { query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
 
 const ident = pg.escapeIdentifier;
 // The host's own tables (`change`) and the legacy writer's per-scope state (`scope`) say nothing about the source's data:

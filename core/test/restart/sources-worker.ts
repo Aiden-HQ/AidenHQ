@@ -1,6 +1,5 @@
 import pg from "pg";
 import { z } from "zod";
-import { loadConfig } from "../../src/config/index.ts";
 import { pingParent } from "../../src/proc/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
@@ -31,7 +30,7 @@ let liveFetches = 0;
 
 const ws = WorkspaceId.parse(env.WS);
 const stopPing = pingParent();
-const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
+const core = await startCore(env.DATABASE_URL, {
   parts: {},
   body: async () => ({}),
   secret: () => "test-secret-0123456789-0123456789-0123456789",
