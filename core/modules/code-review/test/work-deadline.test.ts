@@ -35,10 +35,7 @@ test("a pass stops inside an item at the reserve, keeps the pages read and resum
   expect(Array.isArray(first) && first.some((e) => isEmit(e, "code-review.due"))).toBe(true);
   expect(await dueNow(h, REPO, 7)).toBe(true);
   expect((await h.db.owner.pool.query(`select state_pos is not null as read, tier_head from ${T}.prs where repo = $1 and number = 7`, [REPO])).rows).toEqual([{ read: true, tier_head: null }]);
-  expect((await h.db.owner.pool.query(`select kind, page from ${T}.diff_cache where repo = $1 and number = 7 order by kind, page`, [REPO])).rows).toEqual([
-    { kind: "files", page: 0 },
-    { kind: "files", page: 1 },
-  ]);
+  expect((await h.db.owner.pool.query(`select key from ${T}.pass_cache where starts_with(key, $1) order by key`, [`diff:${REPO}#7:`])).rows.map((r) => String(r.key).split(":").slice(-2).join(":"))).toEqual(["files:0", "files:1"]);
   expect([await reads(h, "pr_facts"), await reads(h, "github_pr_files")]).toEqual([1, 3]);
   // The continuation reads the last page and the patch, and finishes the head without reading its first pages again.
   await tick(h, 25_000);
