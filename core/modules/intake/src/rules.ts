@@ -294,15 +294,28 @@ export function earlierScope(ev: Ev, ctx: Pick<Ctx, "sources">): { conv: string 
   return chat && Number.isFinite(at) ? { chat: `${ev.connection}|${ev.resource}`, since: at - EARLIER_WINDOW_MS } : undefined;
 }
 
-/** The last `EARLIER_MAX` messages of an item's scope strictly before it, oldest first, out of what Intake has seen (`seen`). */
+/** A message's identity across its revisions: its `object`, or the id its revisions keep. */
+export const messageKey = (e: Ev) => `${e.connection}:${e.object ?? e.id}`;
+
+/**
+ * The last `EARLIER_MAX` messages of an item's scope strictly before it, oldest first, out of what Intake has seen (`seen`, its
+ * deleted messages already left out). Each reads as it stands now: its first row (who, where, when) with its latest text.
+ */
 export function earlierOf(ev: Ev, ctx: Pick<Ctx, "sources">, seen: readonly Ev[]): Earlier[] {
   const scope = earlierScope(ev, ctx);
-  const at = messageAt(ev);
   if (!scope) return [];
+  const at = messageAt(ev);
+  const rows = new Map<string, Ev[]>();
+  for (const e of seen) if (e.kind === "message" && !e.deleted && messageKey(e) !== messageKey(ev)) rows.set(messageKey(e), [...(rows.get(messageKey(e)) ?? []), e]);
+  const current = [...rows.values()].flatMap((l) => {
+    const byTime = [...l].sort((a, b) => messageAt(a) - messageAt(b));
+    const first = l.find((e) => !e.revision) ?? byTime[0];
+    const text = byTime.at(-1)?.text ?? first?.text;
+    return first && text ? [{ ...first, text }] : [];
+  });
   const inScope = (e: Ev) => ("conv" in scope ? conv(e, ctx) === scope.conv : `${e.connection}|${e.resource}` === scope.chat && !threadOf(e) && messageAt(e) >= scope.since);
-  const byMessage = new Map<string, Ev>();
-  for (const e of seen) if (e.kind === "message" && !e.deleted && !e.revision && e.text?.trim() && messageAt(e) < at && inScope(e)) byMessage.set(`${e.connection}:${e.id}`, e);
-  return [...byMessage.values()]
+  return current
+    .filter((e) => e.text?.trim() && messageAt(e) < at && inScope(e))
     .sort((a, b) => messageAt(a) - messageAt(b))
     .slice(-EARLIER_MAX)
     .map((e) => {

@@ -2,7 +2,7 @@
 // and intake_rule_undo, from Intake's page or an owner-authority run (Aiden asked by the owner); any other attempt is refused.
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { alertScope, earlierOf, earlierScope, fromOwner, matchOf, messageAt, unaddressed, type Ev } from "./rules.ts";
+import { alertScope, earlierOf, earlierScope, fromOwner, matchOf, messageAt, messageKey, unaddressed, type Ev } from "./rules.ts";
 import { asEv, base, sourceDecls, teammateGap, find, isOpen, markers, storedRules, type Found, type Row } from "./store.ts";
 import { chatTask, DECIDED, evidenceOf, filingMarkers, findingMarkers, itemKey, obKey, owe, relatedTask, type Op } from "./subscriber.ts";
 import { isMap, Refused } from "@aidenhq/core-sdk";
@@ -15,8 +15,8 @@ type Outcome = (typeof OUTCOMES)[number];
 export const KINDS = ["needs-response", "todo"] as const;
 type Kind = (typeof KINDS)[number];
 export const BATCH_ITEMS = 20;
-// Each item now carries up to two earlier messages (about 600 characters more), so a page holds as many items as before.
-const PAGE_CHARS = 10_000;
+// Under the ~8k a tool reply keeps to, with room for the up to two `earlier` messages an item now carries.
+const PAGE_CHARS = 7_000;
 // One alert per conversation in this window (the legacy notify's alert window); a later message that changes the ask alerts again.
 const ALERT_WINDOW_MS = 60 * 60_000;
 const ALERT_TEXT_MAX = 1_000;
@@ -75,18 +75,24 @@ async function waitingOn(host: HostApi["host"], ev: Ev): Promise<{ key: string; 
 const waitingOnKeys = async (host: HostApi["host"], ev: Ev) => new Map((await waitingOn(host, ev)).map((w) => [w.key, w.party]));
 
 /**
- * The messages Intake has seen in the scopes of a page's items (their threads, and their chats' recent lines), in one read:
- * `earlierOf` picks each item's own from them. Intake's rows hold what reached it (a bot's line or an ignored sender's never does).
+ * The messages Intake has seen in the scopes of a page's items (their threads, and their chats' recent lines), in one read, up
+ * to the newest item: `earlierOf` picks each item's own from them. Intake's rows hold what reached it (a bot's line or an ignored
+ * sender's never does); a message deleted since is left out.
  */
-async function seenAround(q: Query, evs: Ev[], c: Parameters<typeof earlierScope>[1]): Promise<Ev[]> {
-  const scopes = evs.map((e) => earlierScope(e, c)).filter((s) => s !== undefined);
+async function seenAround(q: Query, page: { ev: Ev; at: Date }[], c: Parameters<typeof earlierScope>[1]): Promise<Ev[]> {
+  const scopes = page.map((r) => earlierScope(r.ev, c)).filter((s) => s !== undefined);
   const convs = scopes.flatMap((s) => ("conv" in s ? [s.conv] : []));
   const chats = scopes.flatMap((s) => ("chat" in s ? [s] : []));
   if (!convs.length && !chats.length) return [];
   // A chat line is logged when it arrives, never before it was sent: the window's start bounds the read.
   const since = chats.length ? new Date(Math.min(...chats.map((s) => s.since))) : new Date();
-  const { rows } = await q("select ev from items where conv = any($1) or ((ev->>'connection') || '|' || (ev->>'resource') = any($2) and at >= $3)", [convs, chats.map((s) => s.chat), since]);
-  return rows.map((r) => asEv(r.ev)).filter((e): e is Ev => e !== undefined);
+  const until = new Date(Math.max(...page.map((r) => r.at.getTime())));
+  const { rows } = await q("select ev from items where (conv = any($1) or ((ev->>'connection') || '|' || (ev->>'resource') = any($2) and at >= $3)) and at <= $4", [convs, chats.map((s) => s.chat), since, until]);
+  const seen = rows.map((r) => asEv(r.ev)).filter((e): e is Ev => e !== undefined);
+  // A deletion is recorded under the message's own key (`objectOf`): with no revision, or as its `deleted` revision.
+  const keys = [...new Set(seen.map(messageKey))];
+  const gone = new Set((await q("select object from processed where action = 'deleted' and object = any($1)", [keys.flatMap((k) => [`${k}:deleted`, `${k}:rev:deleted:deleted`])])).rows.map((r) => String(r.object).replace(/(:rev:deleted)?:deleted$/, "")));
+  return seen.filter((e) => !gone.has(messageKey(e)));
 }
 
 async function items(a: Record<string, unknown>, ctx: HostApi) {
@@ -96,7 +102,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
   // this attempt, so only it records their outcomes. A run of the same task after this one takes them over.
   return ctx.db.tx(async ({ query: q }) => {
     const { rows } = await q(
-      `select i.id, i.seq, i.conv, i.ev, i.hint
+      `select i.id, i.seq, i.conv, i.ev, i.hint, i.at
        from items i
        where i.state = 'queued' and i.claim is not null and i.seq > $1 and ${CLASS} order by i.seq limit 100 for update of i skip locked`,
       [after, run.owner],
@@ -106,7 +112,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     let next: string | undefined;
     const channels = new Map<string, Promise<Found[]>>();
     const sources = { sources: await sourceDecls(ctx.host) };
-    const seen = await seenAround(q, rows.map((r) => asEv(r.ev)).filter((e): e is Ev => e !== undefined), sources);
+    const seen = await seenAround(q, rows.flatMap((r) => { const ev = asEv(r.ev); return ev ? [{ ev, at: new Date(ms(r.at)) }] : []; }), sources);
     for (const r of rows) {
       const ev = asEv(r.ev);
       if (!ev) continue;

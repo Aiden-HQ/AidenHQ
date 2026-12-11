@@ -248,5 +248,6 @@ test("the model's call is decided by Intake's own logic: the owner task's kind f
   expect(call(all.get(`C5:${ts(at("2026-11-24"))}`) ?? ({} as Item), owner)).toMatchObject({ refused: expect.stringContaining("not an ask of the owner") });
   expect(call(promise, { outcome: "waiting", waiting: [{ title: "U4 sends it" }] })).toEqual({ judged: { owner: false, todo: false, waiting: true } });
   expect(call(promise, { outcome: "owner" })).toMatchObject({ refused: expect.stringContaining("title and body") });
-  expect(decidedOf(promise, { decisions: [] })).toMatchObject({ refused: expect.stringContaining("decisions is required") });
+  expect(decidedOf(promise, { decisions: [] })).toMatchObject({ refused: expect.stringContaining("invalid arguments for intake_decide") });
+  expect(decidedOf(promise, { decisions: [{ item: `slack:${promise.ev.id}`, outcome: "alert", text: "x", changed: "yes" }] })).toMatchObject({ refused: expect.stringContaining("invalid arguments") });
 });

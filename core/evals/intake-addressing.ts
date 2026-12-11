@@ -38,6 +38,8 @@ import { resultText } from "../src/tool-text/index.ts";
 import { addressingOf, conversationKind, mentionedUsers } from "../modules/slack/src/map.ts";
 import { conv, earlierOf, earlierScope, GROUP_GATE, unaddressed, type Earlier, type Ev } from "../modules/intake/src/rules.ts";
 import { decisionsOf, filingOf } from "../modules/intake/src/tools.ts";
+import { DECLARED } from "../modules/intake/src/worker.ts";
+import { inputValidator } from "../src/kinds/index.ts";
 import { evalKey, evalModels, pool, STORE_DIR } from "./run.ts";
 import { textFree } from "./report.ts";
 import type { Addressing } from "@aidenhq/core-sdk";
@@ -322,8 +324,17 @@ export function itemRow(i: Item, earlier: boolean): Record<string, unknown> {
   return { item: SLACK_ITEM(i), conversation: conv(i.ev, SLACK), ...i.ev, ...(earlier && i.earlier.length ? { earlier: i.earlier } : {}) };
 }
 
+// intake_decide's input schema as the module declares it: the arms' arguments are checked against it as a live call's are.
+const decideSchema = (() => {
+  const v = inputValidator(DECLARED.intake.intake_decide.input_schema);
+  if ("unreadable" in v) throw new Error(`intake_decide ${v.unreadable}`);
+  return v;
+})();
+
 /** What Intake's own `intake_decide` logic files for the model's arguments: the owner task's kind set in code, a refusal with why. */
 export function decidedOf(i: Item, args: unknown): { judged: Omit<Judged, "refused"> } | { refused: string } {
+  const checked = decideSchema.safeParse(args);
+  if (!checked.success) return { refused: `invalid arguments for intake_decide: ${checked.error.message.slice(0, 500)}` };
   let all: ReturnType<typeof decisionsOf>;
   try {
     all = decisionsOf(args !== null && typeof args === "object" && !Array.isArray(args) ? Object.fromEntries(Object.entries(args)) : {});
@@ -339,10 +350,10 @@ export function decidedOf(i: Item, args: unknown): { judged: Omit<Judged, "refus
   return { judged: { owner: f.kept === "owner" && f.kind === "needs-response", todo: f.kept === "owner" && f.kind === "todo", waiting: (f.waiting?.length ?? 0) > 0 } };
 }
 
+// The answer is the call's arguments and nothing else (a model's JSON fence is the one wrapper taken off): never repaired.
 const parsed = (raw: string): unknown => {
   try {
-    const t = raw.trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
-    return JSON.parse(t.slice(t.indexOf("{"), t.lastIndexOf("}") + 1));
+    return JSON.parse(raw.trim().replace(/^```(?:json)?\n([\s\S]*)\n```$/, "$1"));
   } catch {
     return undefined;
   }
@@ -368,7 +379,7 @@ async function decideArm(arm: { models: Models; model: string; instructions: str
       return undefined;
     }
     const args = parsed(raw);
-    const got = args === undefined ? { refused: "decisions is required: an array of { item, outcome } with at least one entry" } : decidedOf(i, args);
+    const got = args === undefined ? { refused: "the answer is not the call's JSON arguments alone: answer with the JSON object only" } : decidedOf(i, args);
     if ("judged" in got) return { ...got.judged, refused };
     refused++;
     const answer = resultText({ kind: "ok", result: { decided: 0, already: [], unknown: [], refused: [{ item: SLACK_ITEM(i), why: got.refused }] } }, { connection: "intake", tool: "intake_decide", fenced: true });
@@ -647,13 +658,21 @@ async function main() {
     const model = values.model ?? "role:default";
     // The model's decisions per configuration (model and both prompts): another skill or model is decided afresh.
     const samples = Number(values.samples ?? 3);
-    const armsFile = join(dir, `arms-decide-${sha(JSON.stringify([model, pa, pb, samples]))}.json`);
+    if (!Number.isSafeInteger(samples) || samples < 1) throw new Error("--samples is a whole number of 1 or more");
+    // Bump the version when the arms' decision logic changes: its cached decisions are then decided afresh.
+    const armsFile = join(dir, `arms-decide-${sha(JSON.stringify(["v2", model, pa, pb, samples]))}.json`);
     const prior = readJson(armsFile, Decided);
     // Each item's decisions are kept by what both arms read: changed evidence is decided afresh.
     const armKey = (i: Item) => `${i.id}:${sha(JSON.stringify(itemRow(i, true)))}`;
     // `--only dev`: the arms decide the dev half alone (to compare changes there before the held-out half is read).
     const judged = values.only === "dev" ? picked.filter((i) => !i.heldOut) : picked;
+    const none = { owner: false, waiting: false, todo: false, refused: 0 };
     await pool(judged, conc, async (i) => {
+      // A message Intake never receives files nothing in either arm.
+      if (!i.held) {
+        decided[i.id] = { main: none, context: none };
+        return;
+      }
       const had = prior[armKey(i)];
       if (had) {
         decided[i.id] = had;
