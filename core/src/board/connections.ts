@@ -382,7 +382,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (id === "chatgpt" || id === "claude") {
         const r = d.provider ? await d.provider.connect(ctx.ws, id) : notWired("plan sign-in");
         if ("kind" in r) return r;
-        await audit(ctx.ws, ctx.user, { kind: "connection.connected", target: id, detail: "Connect started" });
+        await audit(ctx.ws, ctx.user, { kind: "connection.connect_started", target: id, detail: "Connect started" });
         return r;
       }
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
@@ -390,7 +390,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const { account, groups, paste, phone } = ctx.input;
       const r = await d.signin.start(id, { host: new URL(ctx.req.url).host, returnTo: ctx.input.returnTo, ...(account ? { account } : {}), ...(groups ? { groups } : {}), ...(paste ? { paste: true } : {}), ...(phone ? { phone } : {}) });
       if ("kind" in r) return r;
-      await audit(ctx.ws, ctx.user, { kind: "connection.connected", target: id, detail: "Connect started" });
+      await audit(ctx.ws, ctx.user, { kind: "connection.connect_started", target: id, detail: "Connect started" });
       // A loopback return may not load in this browser: the owner pastes the address it ended on into Test.
       if ("url" in r) return r.route.via === "loopback" ? { url: r.url, paste: "url" as const } : { url: r.url };
       if ("device" in r) return { device: r.device };

@@ -153,7 +153,7 @@ test("one event each for a decision, a setting, a comment, accounts, connections
   expect(by("account.password_link")).toHaveLength(1);
   expect(by("account.disabled")).toHaveLength(1);
   expect(by("account.enabled")).toHaveLength(1);
-  expect(by("connection.connected")).toHaveLength(1);
+  expect(by("connection.connect_started")).toHaveLength(1);
   expect(by("connection.disconnected")).toHaveLength(1);
   expect(by("connection.added")).toHaveLength(1);
   expect(by("connection.removed")).toHaveLength(1);
@@ -174,7 +174,7 @@ test("one event each for a decision, a setting, a comment, accounts, connections
   expect(by("account.password_link")[0]).toMatchObject({ target: "member@example.com", detail: "Password link made" });
   expect(by("account.disabled")[0]).toMatchObject({ target: "member@example.com", detail: "Turned off" });
   expect(by("account.enabled")[0]).toMatchObject({ target: "member@example.com", detail: "Turned on" });
-  expect(by("connection.connected")[0]).toMatchObject({ target: "vendor", detail: "Connect started" });
+  expect(by("connection.connect_started")[0]).toMatchObject({ target: "vendor", detail: "Connect started" });
   expect(by("connection.disconnected")[0]).toMatchObject({ target: "vendor", detail: "Disconnected" });
   expect(by("connection.added")[0]).toMatchObject({ target: "acme_api", detail: "Added" });
   expect(by("connection.removed")[0]).toMatchObject({ target: "acme_api", detail: "Removed" });
@@ -183,7 +183,7 @@ test("one event each for a decision, a setting, a comment, accounts, connections
   expect(by("ops.audit")[0]).toMatchObject({ person: null, target: "pause", detail: "auditor · ok" });
   // Only person and known operator events: no agent's or connector's, and no raw bodies.
   expect(got.people.map((p) => p.email)).toEqual(["o@x.test", "member@example.com"]);
-  for (const action of ["account.authenticator_reset", "account.disabled", "account.enabled", "account.invited", "account.member_added", "account.password_link", "app.access", "app.role", "comment.added", "connection.added", "connection.connected", "connection.disconnected", "connection.removed", "decision.made", "ops.audit", "settings.changed"]) expect(got.actions).toContain(action);
+  for (const action of ["account.authenticator_reset", "account.disabled", "account.enabled", "account.invited", "account.member_added", "account.password_link", "app.access", "app.role", "comment.added", "connection.added", "connection.connect_started", "connection.disconnected", "connection.removed", "decision.made", "ops.audit", "settings.changed"]) expect(got.actions).toContain(action);
   for (const r of got.rows) expect(Object.keys(r).sort()).toEqual(["action", "at", "detail", "person", "position", "target"]);
   expect(JSON.stringify(got.rows)).not.toContain("subjects");
   expect(JSON.stringify(got.rows)).not.toContain("backfilled");

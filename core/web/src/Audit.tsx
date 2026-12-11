@@ -17,7 +17,7 @@ const ACTION_NAMES: Record<string, string> = {
   "account.enabled": "Account turned on",
   "account.authenticator_reset": "Authenticator reset",
   "account.password_link": "Password link made",
-  "connection.connected": "Connection connected",
+  "connection.connect_started": "Connect started",
   "connection.disconnected": "Connection disconnected",
   "connection.added": "Connection added",
   "connection.changed": "Connection changed",
