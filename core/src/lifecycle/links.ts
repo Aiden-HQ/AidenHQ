@@ -3,7 +3,6 @@
 import { issueSetupLink } from "../board/index.ts";
 import { createIdentity } from "../identity/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
-import { loadConfig } from "../config/index.ts";
 import { MASTER_KEY_FILE, openVault, readMasterKey, type DbVault } from "../modhost/index.ts";
 import { openStore } from "../store/index.ts";
 
@@ -26,7 +25,7 @@ export async function withVault<T>(env: Env, fn: (vault: DbVault, ws: WorkspaceI
 }
 
 async function withWorkspace<T>(env: Env, fn: (a: { store: ReturnType<typeof openStore>; ws: WorkspaceId }) => Promise<T>): Promise<T> {
-  const store = openStore(loadConfig(env), { role: "owner" });
+  const store = openStore(env.DATABASE_URL ?? "", { role: "owner" });
   try {
     const row = (await store.pool.query("select id from core.workspaces order by created_at limit 1")).rows[0];
     if (!row) throw new Error("this install has no workspace yet: run `aidenhq migrate` first");
@@ -47,8 +46,8 @@ export async function runSetupLink(env: Env, o: { hash?: string; email?: string;
   });
 }
 
-/** `aidenhq reset <email>`: the account's sessions end, its authenticator goes and the lockout lifts; the printed link, bound to that
- * email, lets the owner enrol again. */
+/** `aidenhq reset <email>`: the account's sessions, paired devices and MCP grants end, its authenticator goes and the lockout lifts;
+ * the printed link, bound to that email, lets the owner enrol again. */
 export async function runReset(env: Env, email: string): Promise<string> {
   return withWorkspace(env, async ({ store, ws }) => {
     const vault = await envVault(env, store, ws);

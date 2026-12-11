@@ -108,7 +108,7 @@ export function refusedInBand(data: string): boolean {
 }
 
 /** A status the vendor answers a call it refused, and never ran, with: a 4xx other than a timeout. */
-export const refusalStatus = (status: number): boolean => Number.isInteger(status) && status >= 400 && status <= 499 && status !== 408;
+const refusalStatus = (status: number): boolean => Number.isInteger(status) && status >= 400 && status <= 499 && status !== 408;
 
 /** The generation id on an event's or an error answer's envelope, never one nested in its output. */
 export function envelopeId(data: string): string | undefined {

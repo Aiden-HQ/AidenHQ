@@ -4,7 +4,7 @@ import { allowedKeysOf, declaredPages, mcpPagesPort, pageRoutes, type PageDecl, 
 import { appAccessRoutes } from "./app-access.ts";
 import { auditRoutes } from "./audit.ts";
 import { appsOwnerTools } from "./apps-tools.ts";
-import { listed, connectionRoutes, connectionStatusPort, setupTripRoutes, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type SetupPort } from "./connections.ts";
+import { listed, connectionRoutes, connectionStatusPort, setupTripRoutes, type ConnectionDecl, type ConnectionDeps, type ProviderInfo, type ProviderSignin, type SetupPort } from "./connections.ts";
 import type { AnyRoute } from "./route.ts";
 import { boardRoutes } from "./routes.ts";
 import { buildIdOf, mountBoard } from "./serve.ts";
@@ -81,7 +81,7 @@ type Parts = {
   vault?: { get(name: string): string | undefined; put(name: string, value: string): void };
   notices?: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }>; ready(): Promise<{ module: string; up: boolean }[]> };
   // The source runner's resync (absent where no runner runs) and the consumer's replay; the rest of `SourcesPort` is built here from the store.
-  sources?: { resync?: SourcesPort["resync"]; replay: (ws: WorkspaceId, subscription: string, position: bigint, by: Actor) => Promise<void | Refusal> };
+  sources?: { resync?: SourcesPort["resync"]; scopesEmpty?: ConnectionDeps["scopesEmpty"]; replay: (ws: WorkspaceId, subscription: string, position: bigint, by: Actor) => Promise<void | Refusal> };
   // The apps gate's app sessions, for the owner MCP's `app_session`.
   appSessions?: AppSessionsPort;
   // The instance repository's main, for the owner MCP's `build_guide`; absent without an instance repository.
@@ -197,11 +197,14 @@ function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "owne
     const saved = changes.length ? await settings.ownerSave(ws, user, changes, "board") : undefined;
     if (saved && "kind" in saved) console.error(`setup: ${module} could not remember ${Object.values(fields).join(", ")}: ${saved.why}`);
   };
+  // Every secret write here goes through the module's check first (a clear may be refused: the secret is in use), failing closed.
+  const saveChecked = async (ws: WorkspaceId, module: string, name: string, value: string) =>
+    (await settings.checkSecret(ws, value ? { module, name, op: "set", value } : { module, name, op: "clear" })) ?? m.saveSecret(module, name, value);
   // An action's `forget`: secrets a new identity makes stale (Slack's bot token after Create makes a new app) are cleared, so their paste step asks again.
-  const forgetSecrets = async (module: string, secrets: string[]) => {
+  const forgetSecrets = async (ws: WorkspaceId, module: string, secrets: string[]) => {
     for (const name of secrets) {
-      const cleared = await m.saveSecret(module, name, "");
-      if (cleared && "kind" in cleared) console.error(`setup: ${module} could not forget ${name}: ${cleared.why}`);
+      const cleared = await saveChecked(ws, module, name, "");
+      if ("kind" in cleared) console.error(`setup: ${module} could not forget ${name}: ${cleared.why}`);
     }
   };
   // A redirect's round trips in flight: single use, the owner who pressed only, for REDIRECT_MS. In memory: a restart asks for a new press.
@@ -252,7 +255,7 @@ function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "owne
       if (action) {
         const r = await writes.ownerWrite(ws, { ...action, args: { ...setupArgs(s.args, https), ...input }, user: press.user, key: `setup:${flow}:${step}:${press.request}` });
         if (r.kind === "ok" && s.remember) await remember(ws, module, s.remember, r.result, press.user);
-        if (r.kind === "ok" && s.forget) await forgetSecrets(module, s.forget);
+        if (r.kind === "ok" && s.forget) await forgetSecrets(ws, module, s.forget);
         const unsaved = r.kind === "ok" ? unsavedOf(r.result) : undefined;
         return r.kind === "ok" ? { ok: true, value: r.result, ...(unsaved ? { unsaved } : {}) } : r.kind === "refused" ? refuse(r.code, r.why) : refuse(r.kind === "failed" ? "failed" : "unknown", r.kind === "failed" ? r.error : "the press may or may not have reached the vendor: check before pressing again");
       }
@@ -261,16 +264,14 @@ function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "owne
         if (!s.op) return refuse("invalid", `${flow}.${step} has nothing to run here`);
         const r = await m.workers.invoke(module, s.op, input, SETUP_MS);
         if ("ok" in r && s.remember) await remember(ws, module, s.remember, r.value, press.user);
-        if ("ok" in r && s.forget) await forgetSecrets(module, s.forget);
+        if ("ok" in r && s.forget) await forgetSecrets(ws, module, s.forget);
         const unsaved = "ok" in r ? unsavedOf(r.value) : undefined;
         return "ok" in r ? { ok: true, value: r.value, ...(unsaved ? { unsaved } : {}) } : refuse(r.error === "no_handler" ? "not_found" : "refused", r.why);
       }
       if (!s.secret) return refuse("invalid", `${flow}.${step} names no secret to store`);
       const value = typeof input.value === "string" ? input.value : "";
       if (!value) return refuse("invalid", `paste the ${s.secret} as value`);
-      const bad = await settings.checkSecret(ws, { module, name: s.secret, op: "set", value });
-      if (bad) return bad;
-      const saved = await m.saveSecret(module, s.secret, value);
+      const saved = await saveChecked(ws, module, s.secret, value);
       return "kind" in saved ? saved : { ok: true, value: { saved: s.secret } };
     },
   };
@@ -294,7 +295,7 @@ const ConnRow = z.object({ name: z.string(), module: z.string(), status: z.enum(
 
 // The owner MCP's modules and connections: the rows the loader and `reportStatus` keep, titled from the manifests, and the
 // saved marketplaces' modules to browse (the Library's listing).
-function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["library"], appSessions?: AppSessionsPort, updates?: BoardOpts["updates"]): McpPorts {
+function mcpPorts(store: Store, m: ModuleHost | undefined, decls: (ws: WorkspaceId) => ConnectionDecl[], library: BoardOpts["library"], appSessions?: AppSessionsPort, updates?: BoardOpts["updates"]): McpPorts {
   return {
     ...(appSessions ? { appSessions } : {}),
     ...(updates ? { updater: { update: async (_ws, to, _by, manifestSha256) => (to === "main" ? { said: await updates.updateNow() } : { said: await updates.retryRefused(manifestSha256) }) } } : {}),
@@ -311,10 +312,12 @@ function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["l
     connect: {
       async tiles(ws) {
         const { rows } = await store.pool.query("select name, module, status, problem, last_ok_at from core.connections where workspace_id = $1 order by name", [ws]);
-        const decls = new Map(m ? declsOf(m.registry.modules.values(), undefined).map((d) => [d.name, d]) : []);
-        return rows.filter((raw) => { const r = ConnRow.parse(raw); return listed(decls.get(r.name), r.status) && !(decls.get(r.name)?.optional && r.status === "needs_connect"); }).map((raw) => {
+        const byName = new Map(decls(ws).map((d) => [d.name, d]));
+        return rows.flatMap((raw) => {
           const r = ConnRow.parse(raw);
-          return { module: r.module, connection: r.name, title: m?.registry.modules.get(r.module)?.manifest.connections?.[r.name]?.title ?? m?.registry.modules.get(r.module)?.manifest.title ?? r.name, status: r.status, ...(r.problem ? { problem: r.problem } : {}), ...(r.last_ok_at ? { since: r.last_ok_at.toISOString() } : {}) };
+          const decl = byName.get(r.name);
+          if (!listed(decl, r.status)) return [];
+          return [{ module: r.module, connection: r.name, title: m?.registry.modules.get(r.module)?.manifest.connections?.[r.name]?.title ?? m?.registry.modules.get(r.module)?.manifest.title ?? r.name, row: { status: r.status, problem: r.problem, lastOkAt: r.last_ok_at }, decl: decl ?? {} }];
         });
       },
     },
@@ -372,6 +375,8 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
         },
       }
     : { keys: async () => [], put: async () => refuse("not_wired", "no module host runs in this build") };
+  // The connection declarations as the Board reads them, for its own routes and the owner MCP alike.
+  const connectionDecls = (ws: WorkspaceId) => (m ? declsOf(m.registry.modules.values(), https, (module, key) => p.view.get(ws, key)) : []);
   const setup = m ? setupPort(m, settings, p.writes, https, (ws, module, key) => p.view.get(ws, key)) : undefined;
   const routes = [
     ...boardRoutes({
@@ -471,8 +476,9 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       store,
       settings,
       ...(p.vault ? { appState: (ws: WorkspaceId) => appState(store, ws, p.vault) } : {}),
+      ...(p.sources?.scopesEmpty ? { scopesEmpty: p.sources.scopesEmpty } : {}),
       ...(m ? { signin: m.signin, pairing: m.pairing } : {}),
-      connections: { decls: (ws) => (m ? declsOf(m.registry.modules.values(), https, (module, key) => p.view.get(ws, key)) : []), organisations: () => m?.organisations() ?? [] },
+      connections: { decls: connectionDecls, organisations: () => m?.organisations() ?? [] },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider(store) } : {}),
       ...(m && setup ? { added: m.added, setup, secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
@@ -481,7 +487,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, catalogue: () => m.catalogue(), marketplaces: (ws) => savedMarketplaces(store, ws), advisories: async () => { const got = await m.readOwner({ connection: "library_hub", tool: "advisories", args: {} }); return got.kind === "ok" ? got.result : []; } }, fetch: o.library.fetch, root: o.library.root, share: sharePort(m, p.writes) }) : []),
   ];
-  const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: { ...mcpPorts(store, m, o.library, p.appSessions, o.updates), pages: mcpPagesPort(routes, pages, () => origin) } });
+  const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: { ...mcpPorts(store, m, connectionDecls, o.library, p.appSessions, o.updates), pages: mcpPagesPort(routes, pages, () => origin) } });
   // The apps tools: their text is the apps platform's own files (its folder, wherever the loader found it), the base the instance's main.
   for (const t of appsOwnerTools({
     dir: () => m?.registry.modules.get("apps-platform")?.dir,
@@ -500,14 +506,15 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     mcp.registerOwnerTool(t);
   // The build handover: the owner's Claude downloads a kit (or a local module's files), edits it and proposes it back as the owner's own
   // `code.propose_module` write. The kits are the library hub's, the local module's files the loaded folder.
-  // A retry of a proposal whose module commit already landed (the answer was lost before the pin): the instance's main holds exactly these files.
-  const landedAlready = async (a: { name: string; files: Record<string, string>; plan: string }): Promise<boolean> => {
+  // A retry of a proposal whose module commit already landed (the answer was lost before the pin): the instance's main holds exactly
+  // these files. The main commit read, when it does.
+  const landedAt = async (a: { name: string; files: Record<string, string>; plan: string }): Promise<string | undefined> => {
     const had = await p.instanceModule?.(a.name).catch(() => undefined);
-    if (!had || "kind" in had) return false;
+    if (!had || "kind" in had) return undefined;
     const held = new Map(had.files.map((f) => [f.path, f.data?.toString("utf8")]));
     // The plan is written beside the files (propose.ts): the same proposal is the same files and the same plan.
     const wanted = new Map(Object.entries({ ...a.files, "PLAN.md": a.plan }));
-    return held.size === wanted.size && [...wanted].every(([path, text]) => held.get(path) === text);
+    return held.size === wanted.size && [...wanted].every(([path, text]) => held.get(path) === text) ? had.base : undefined;
   };
   const kit = buildKit({
     kit: (kind, name) => {
@@ -528,34 +535,33 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       // A name an official or marketplace module holds is refused before anything is written (the module's own write says so too, but later).
       const taken = appCodeSent ? (await store.pool.query("select tier from core.modules where workspace_id = $1 and name = $2 and tier <> 'local'", [ws, a.name])).rows[0] : undefined;
       if (taken) return refuse("name_taken", `${a.name} is already a module here: name the proposal something else`);
-      if (appCodeSent && (await p.instanceBase?.().catch(() => null)) !== a.base && !(await landedAlready(a))) return refuse("base_moved", `the instance's main is not ${a.base.slice(0, 12)}: download the kit again and propose on the new base`);
+      if (appCodeSent && (await p.instanceBase?.().catch(() => null)) !== a.base && !(await landedAt(a))) return refuse("base_moved", `the instance's main is not ${a.base.slice(0, 12)}: download the kit again and propose on the new base`);
       // The app's code first: its repository exists and holds its pull request before the module that names it is pinned.
       const app = appCodeSent
         ? p.appCode && p.appTickets
-          ? await publishAppCode({ code: p.appCode, tickets: p.appTickets, write: (w) => p.writes.ownerWrite(ws, { ...w, user }) }, whole, appCodeSent)
+          ? await publishAppCode({ code: p.appCode, tickets: p.appTickets, write: (w) => p.writes.ownerWriteOnce(ws, { ...w, user }) }, whole, appCodeSent)
           : refuse("no_app_code", "app code can't be proposed on this instance (no GitHub code host)")
         : undefined;
       if (app && "kind" in app) return app;
       const key = createHash("sha256").update(JSON.stringify([a.name, a.base, a.files, a.plan])).digest("hex");
-      // The same proposal is the same write: a delivered one is reused. One that did not deliver (a failure, an answer that was lost) is sent again as a new write.
-      const send = (k: string) => p.writes.ownerWrite(ws, { connection: "code", tool: "propose_module", args: a, user, key: k });
-      const sent = await send(`mcp:propose_module:${key}`);
-      // A write still being sent is not sent again.
-      const r = sent.kind === "ok" || (sent.kind === "refused" && sent.code === "in_flight") ? sent : await send(`mcp:propose_module:${key}:${crypto.randomUUID()}`);
+      // The same proposal is the same write: never sent twice.
+      const r = await p.writes.ownerWriteOnce(ws, { connection: "code", tool: "propose_module", args: a, user, key: `mcp:propose_module:${key}` });
       if (r.kind === "refused") return refuse(r.code, r.why);
       if (r.kind === "failed") return refuse("tool_failed", r.error.slice(0, 300));
-      if (r.kind === "unknown") return refuse("delivery_unknown", "the instance repository may or may not hold the proposal: propose again");
+      if (r.kind === "unknown") return refuse("delivery_unknown", "the instance repository may or may not hold the proposal: look at its main before proposing again");
+      const tip = await p.instanceBase?.().catch(() => null);
       const landed = Landed.safeParse(r.result);
-      if (!landed.success) return refuse("tool_failed", "the proposal landed but the write named no commit");
+      // A delivery the owner or a proof settled names no commit: the instance's main holding exactly this proposal is where it landed.
+      const commit = landed.success ? landed.data.commit : await landedAt(a);
+      if (!commit) return refuse("tool_failed", "the proposal landed but the write named no commit, and the instance's main does not hold it");
       // The module runs once pinned at the commit that landed (the owner's own save of the module's source), and only while the
       // instance's main still holds this module as proposed (another module's commit after it changes nothing here): a retry of an older proposal must not put the module back.
-      const tip = await p.instanceBase?.().catch(() => null);
       const notActivated = !p.pin
         ? "this install pins no local modules"
-        : tip !== landed.data.commit && !(await landedAlready(a))
+        : tip !== commit && !(await landedAt(a))
           ? "the instance repository's main no longer holds this proposal's module (it moved on, or could not be read): propose again on its new base"
-          : await p.pin(a.name, landed.data.commit).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed"));
-      return { commit: landed.data.commit, ...(notActivated ? { notActivated } : {}), ...(app ? { app } : {}) };
+          : await p.pin(a.name, commit).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed"));
+      return { commit, ...(notActivated ? { notActivated } : {}), ...(app ? { app } : {}) };
     },
     stillOwner: async (ws, user) => (await store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ws, user])).rowCount === 1,
   });

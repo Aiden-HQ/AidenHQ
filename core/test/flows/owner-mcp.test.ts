@@ -68,7 +68,7 @@ async function setup(o: Setup = {}, kind: Kind = "plain") {
   const user = w.user;
   const enrolled = { uri: w.uri };
   const now = () => new Date(Date.now() + w.clock.offsetMs);
-  const built = boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work: { engine: w.core.engine, now, attests: () => false }, ...(o.board ? { ports: o.board } : {}) });
+  const built = [...boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work: { engine: w.core.engine, now, attests: () => false }, ...(o.board ? { ports: o.board } : {}) }), ...pushRoutes({ store: w.core.store, devices: w.core.identity })];
   const routes = o.routes ? [...built.filter(isRaw), ...o.routes(built.filter((r): r is Route => !isRaw(r)), w.core.store)] : built;
   let base = "";
   const mcp = ownerMcp({ store: w.core.store, routes, settings: w.core.settings, origin: () => base, ...(o.ports ? { ports: o.ports } : {}) });
@@ -160,7 +160,18 @@ function fakes() {
         { name: "notes", marketplace: "hub", title: "Notes", description: "Keeps notes", sha: "b".repeat(40) },
       ],
     },
-    connect: { tiles: async () => [{ module: "kit", connection: "kit-api", title: "Kit API", status: "needs_connect" }, { module: "kit", connection: "kit-old", title: "Kit Old", status: "needs_connect", since: "2026-12-08T19:17:43.644Z" }, { module: "kit", connection: "kit-fine", title: "Kit Fine", status: "connected", since: "2026-12-08T19:17:43.644Z" }] },
+    connect: {
+      tiles: async () => {
+        const at = new Date("2026-12-08T19:17:43.644Z");
+        return [
+          { module: "kit", connection: "kit-api", title: "Kit API", row: { status: "needs_connect", problem: null, lastOkAt: null }, decl: {} },
+          { module: "kit", connection: "kit-old", title: "Kit Old", row: { status: "needs_connect", problem: null, lastOkAt: at }, decl: {} },
+          { module: "kit", connection: "kit-fine", title: "Kit Fine", row: { status: "connected", problem: null, lastOkAt: at }, decl: {} },
+          { module: "kit", connection: "kit-new", title: "Kit New", row: { status: "connected", problem: null, lastOkAt: null }, decl: {} },
+          { module: "kit", connection: "kit-extra", title: "Kit Extra", row: { status: "needs_connect", problem: null, lastOkAt: null }, decl: { optional: true } },
+        ];
+      },
+    },
   };
   const board: BoardPorts = {
     // The agents door reads teammates from the loaded modules' manifests: `kit` declares the `helper` the team fixture makes live.
@@ -350,6 +361,20 @@ test("change_settings through MCP is the owner's own save, and a stale base is r
   expect(now.value).toBe("Lab");
 });
 
+test("MCP reads each connection through the Board's connectionView: an unchecked one is not checked yet, an optional one optional", async () => {
+  const x = await setup({ ports: fakes().ports });
+  const rows = z.array(z.object({ connection: z.string(), status: z.string(), state: z.string(), label: z.string() })).parse(z.object({ connections: z.unknown() }).parse(await x.data("connect")).connections);
+  expect(Object.fromEntries(rows.map((r) => [r.connection, r.label]))).toEqual({ "kit-api": "Not connected", "kit-old": "Needs reconnecting", "kit-fine": "Connected", "kit-new": "Not checked yet", "kit-extra": "Optional" });
+  // The label reaches the client as its plain words, not wrapped as untrusted data.
+  expect(JSON.stringify((await x.tool("connect")).structuredContent)).toContain('"label":"Not checked yet"');
+  // The raw status enum stays for callers that match on it; the new state is the Board's.
+  expect(rows.find((r) => r.connection === "kit-new")).toMatchObject({ status: "connected", state: "unchecked" });
+  expect(rows.find((r) => r.connection === "kit-old")).toMatchObject({ status: "needs_connect", state: "needs_reconnect" });
+  // An optional extra asks nothing of the owner: it is never listed as down.
+  const down = z.array(z.object({ connection: z.string() })).parse(z.object({ connections: z.unknown() }).parse(await x.data("status")).connections).map((c) => c.connection);
+  expect(down.sort()).toEqual(["kit-api", "kit-old"]);
+});
+
 test("finishing onboarding runs after_setup routines once", async () => {
   const f = fakes();
   const x = await setup({ ports: f.ports, board: f.board });
@@ -424,7 +449,7 @@ test("module pages are MCP Apps, and later phases register reserved names only",
   expect(unfence(sc)).toMatchObject({ repos: ["a/b"], note: "be nice", link: "http://127.0.0.1/x", id: "00000000-0000-4000-8000-000000000000" });
 
   // registerOwnerTool: only a reserved name, once.
-  const mcp = ownerMcp({ store: x.w.core.store, settings: x.w.core.settings, routes: boardRoutes({ store: x.w.core.store, settings: x.w.core.settings, writes: x.w.core.writes, work: { engine: x.w.core.engine, now: () => new Date(), attests: () => false } }), origin: () => x.base });
+  const mcp = ownerMcp({ store: x.w.core.store, settings: x.w.core.settings, routes: [...boardRoutes({ store: x.w.core.store, settings: x.w.core.settings, writes: x.w.core.writes, work: { engine: x.w.core.engine, now: () => new Date(), attests: () => false } }), ...pushRoutes({ store: x.w.core.store, devices: x.w.core.identity })], origin: () => x.base });
   const def = (name: (typeof OWNER_TOOLS)[number]) => ownerTool({ name, description: "x", input: z.object({}), access: "read", run: async () => ({ text: "x", data: {} }) });
   expect(() => mcp.registerOwnerTool(def("apps"))).not.toThrow();
   expect(() => mcp.registerOwnerTool(def("apps"))).toThrow(/twice/);

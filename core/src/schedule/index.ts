@@ -9,7 +9,7 @@ export { validZone };
 // zone: it never slots. An owner who asks in words gets the cron line their agent writes.
 
 // The slot of a schedule that never fires (a one-off, or a cron with no future run).
-export const NEVER = new Date(8.64e15);
+export const NEVER_RUNS = new Date(8.64e15);
 
 const RANGES = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]] as const;
 const NAMES: Record<string, number>[] = [{}, {}, {}, { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 }, { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }];
@@ -49,10 +49,10 @@ export function lastSlot(cron: string, tz: string, at: Date): Date | undefined {
   return new Cron(cron, { timezone: tz, paused: true, domAndDow: true }).previousRuns(1, new Date(at.getTime() + 1))[0];
 }
 
-/** The first slot after `after`, or `NEVER` for a one-off (no cron or zone). */
+/** The first slot after `after`, or `NEVER_RUNS` for a one-off (no cron or zone). */
 export function nextSlot(cron: string | null, tz: string | null, after: Date): Date {
-  if (cron === null || tz === null) return NEVER;
-  return new Cron(cron, { timezone: tz, paused: true, domAndDow: true }).nextRun(after) ?? NEVER;
+  if (cron === null || tz === null) return NEVER_RUNS;
+  return new Cron(cron, { timezone: tz, paused: true, domAndDow: true }).nextRun(after) ?? NEVER_RUNS;
 }
 
 // A fixed leap-year start, so "never fires" (a date no month has) doesn't depend on today.

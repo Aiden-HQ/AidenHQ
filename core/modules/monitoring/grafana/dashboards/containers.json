@@ -264,7 +264,7 @@
             "uid": "prometheus"
           },
           "expr": "aidenhq_unit_active == 0",
-          "legendFormat": "{{scope}} {{unit}}"
+          "legendFormat": "{{unit}}"
         },
         {
           "refId": "B",
@@ -273,7 +273,7 @@
             "uid": "prometheus"
           },
           "expr": "aidenhq_unit_failed == 1",
-          "legendFormat": "failed {{scope}} {{unit}}"
+          "legendFormat": "failed {{unit}}"
         }
       ]
     }

@@ -126,7 +126,7 @@ test("guidePaths keeps the root's rules and conventions before the scoped handbo
   const got = guidePaths(paths);
   assert.deepEqual(got.slice(0, 6), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-code.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
   // Then the scoped guides, a folder's parents before it, in sorted order, nothing dropped or repeated.
-  assert.deepEqual(got.slice(6), ["core/REVIEW.md", "core/AGENTS.md", "core/CLAUDE.md", "docs/conventions-core.md", "core/modules/REVIEW.md", "core/modules/AGENTS.md", "core/modules/CLAUDE.md", "core/modules/agent-anatomy.md", "core/modules/a/REVIEW.md", "core/modules/a/AGENTS.md", "core/modules/a/CLAUDE.md", "core/modules/b/REVIEW.md", "core/modules/b/AGENTS.md", "core/modules/b/CLAUDE.md", "core/modules/c/REVIEW.md", "core/modules/c/AGENTS.md", "core/modules/c/CLAUDE.md", "core/modules/c/probes/REVIEW.md", "core/modules/c/probes/AGENTS.md", "core/modules/c/probes/CLAUDE.md", "core/modules/c/probes/deep/REVIEW.md", "core/modules/c/probes/deep/AGENTS.md", "core/modules/c/probes/deep/CLAUDE.md"]);
+  assert.deepEqual(got.slice(6), ["core/REVIEW.md", "core/AGENTS.md", "core/CLAUDE.md", "docs/conventions-core-store.md", "docs/conventions-core-runtime.md", "docs/conventions-core-modules.md", "docs/conventions-core-sandbox.md", "core/modules/REVIEW.md", "core/modules/AGENTS.md", "core/modules/CLAUDE.md", "core/modules/agent-anatomy.md", "core/modules/a/REVIEW.md", "core/modules/a/AGENTS.md", "core/modules/a/CLAUDE.md", "core/modules/b/REVIEW.md", "core/modules/b/AGENTS.md", "core/modules/b/CLAUDE.md", "core/modules/c/REVIEW.md", "core/modules/c/AGENTS.md", "core/modules/c/CLAUDE.md", "core/modules/c/probes/REVIEW.md", "core/modules/c/probes/AGENTS.md", "core/modules/c/probes/CLAUDE.md", "core/modules/c/probes/deep/REVIEW.md", "core/modules/c/probes/deep/AGENTS.md", "core/modules/c/probes/deep/CLAUDE.md"]);
   assert.equal(new Set(got).size, got.length);
   assert.deepEqual(guidePaths(["README.md"]), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-code.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
 });
@@ -144,6 +144,14 @@ test("a folder's linked rule files are instructions for the tier too: a small ed
     const facts = factsOf([{ path, additions: 2, deletions: 0 }], { author: "member", base: "main", repo_class: "standard" });
     assert.equal(classify(facts, DEFAULT_RULES).tier, "sensitive");
     assert.ok(guidePaths([path]).includes(path), `${path} is loaded as guidance`);
+  }
+});
+
+test("a skill and its references carry an agent's procedure: a small edit to one is sensitive like its handbook", () => {
+  for (const path of ["core/modules/chief-of-staff/skills/delegation-and-approvals/SKILL.md", "core/modules/security/skills/security-triage/references/verify.md"]) {
+    assert.ok(matches(path, INSTRUCTIONS), `${path} is an instruction path`);
+    const facts = factsOf([{ path, additions: 2, deletions: 0 }], { author: "member", base: "main", repo_class: "standard" });
+    assert.equal(classify(facts, DEFAULT_RULES).tier, "sensitive");
   }
 });
 

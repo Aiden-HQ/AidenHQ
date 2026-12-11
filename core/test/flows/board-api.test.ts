@@ -653,7 +653,10 @@ test("a source reads Empty only when a pass reported rows over no data table, an
   // Nothing has run yet: an empty table is not evidence of a loss, and Resync would refuse.
   expect(await fresh()).toEqual([expect.objectContaining({ scope: "items", empty: false, resync: false }), expect.objectContaining({ scope: "mail", empty: false, resync: false }), expect.objectContaining({ scope: "prs", empty: false, resync: false })]);
   await x.q("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, finished) values ($1, 'fresh', 'acct/items', now(), now(), 9, true)", [x.ws]);
-  // Empty is a running scope's, but only the scope with history can repair it: the feed's and the starting scope's resync would read nothing.
+  // Empty is a running scope that reported rows itself: the one with no pass of its own, and the starting one, are not flagged.
+  expect(await fresh()).toEqual([expect.objectContaining({ scope: "items", empty: true, resync: true }), expect.objectContaining({ scope: "mail", empty: false, resync: false }), expect.objectContaining({ scope: "prs", empty: false, resync: false })]);
+  // A feed scope with its own reported pass reads Empty but is not offered Resync: it walks no history.
+  await x.q("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, finished) values ($1, 'fresh', 'acct/mail', now(), now(), 2, true)", [x.ws]);
   expect(await fresh()).toEqual([expect.objectContaining({ scope: "items", empty: true, resync: true }), expect.objectContaining({ scope: "mail", empty: true, resync: false }), expect.objectContaining({ scope: "prs", empty: false, resync: false })]);
   // A feed with no data table is never empty, even after a pass reported events.
   await x.q("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'feed', 'feed', 'src_feed', now())", [x.ws]);

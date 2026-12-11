@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { loadConfig } from "../../src/config/index.ts";
 import { migrationsDir } from "../../src/lifecycle/index.ts";
 import { migrate, openStore } from "../../src/store/index.ts";
 import { dockerHost, exec, Paths, restorableRoles, type Exec, type Host } from "../../src/updater/index.ts";
@@ -29,7 +28,7 @@ const urlOf = (name: string) => {
   return u.toString();
 };
 const migrateWith = async (env: Record<string, string>) => {
-  const store = openStore(loadConfig({ DATABASE_URL: urlOf(db) }), { role: "owner" });
+  const store = openStore(urlOf(db), { role: "owner" });
   try {
     return (await migrate(store, migrationsDir(env))).applied;
   } finally {

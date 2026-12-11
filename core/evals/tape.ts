@@ -3,7 +3,6 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import pg from "pg";
 import { z } from "zod";
-import { loadConfig } from "../src/config/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor } from "../src/kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type Deploy, type Prompts } from "../src/loop/index.ts";
 import type { SkillIndex } from "../src/modhost/index.ts";
@@ -60,7 +59,7 @@ export function evalDatabases(adminUrl: string) {
       if ((await c.query("select 1 from pg_database where datname = $1", [name])).rowCount) return name;
       const building = `core_eval_bld_${randomBytes(4).toString("hex")}`;
       await c.query(`create database ${building}`);
-      const store = openStore(loadConfig({ DATABASE_URL: urlFor(building) }), { role: "owner" });
+      const store = openStore(urlFor(building), { role: "owner" });
       try {
         await migrate(store, migrations);
       } finally {
@@ -389,7 +388,7 @@ const deployedText = (live: Deploy | undefined, n: { repo?: string; text?: strin
 async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; clock: { at: number } }) {
   const db = await d.databases.create();
   const ws = WorkspaceId.parse(randomUUID());
-  const owner = openStore(loadConfig({ DATABASE_URL: db.url }), { role: "owner" });
+  const owner = openStore(db.url, { role: "owner" });
   await owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
   const user = UserId.parse((await owner.pool.query("insert into core.users (workspace_id, email, name, role) values ($1, 'owner@eval.test', $2, 'owner') returning id", [ws, o.ownerName])).rows[0].id);
   // A timed wake the agent sets is an outcome, never run: the render clock is the recorded moment while the engine's is
@@ -647,7 +646,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // Only the replayed agent runs the loop, and only inside a case: a teammate handed work, or a wake while the world is
   // set up, ends at once, so nothing outside a case spends or acts.
   const replayed = { id: "", armed: false };
-  const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
+  const core = await startCore(db.url, {
     // A replay composes what the kernel does.
     parts: { board: boardPart, apps: appsPart, code: codePart },
     loop: (x) => {

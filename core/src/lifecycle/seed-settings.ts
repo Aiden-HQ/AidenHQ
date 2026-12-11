@@ -2,7 +2,6 @@
 // install's authority. Each is saved on its own against revision 0, so a setting anyone has saved since (the owner's later edit)
 // is kept, never overwritten. The official modules' declarations come from the image's own manifests (a module's setting such as
 // `primer_platform_domain` is seeded before the kernel ever loads it); a key nobody declares fails loudly.
-import { loadConfig } from "../config/index.ts";
 import { bundledManifests, modulesDir } from "../cutover/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { createSettings, manifestFacts, NO_MODULES, type ModuleFacts } from "../settings/index.ts";
@@ -24,7 +23,7 @@ function officialFacts(env: Env): ModuleFacts[] {
 
 /** Returns each key and whether it was `saved` now or `kept` (saved before). */
 export async function seedSettings(env: Env, values: Record<string, unknown>): Promise<Record<string, "saved" | "kept">> {
-  const store = openStore(loadConfig(env), { role: "owner" });
+  const store = openStore(env.DATABASE_URL ?? "", { role: "owner" });
   try {
     const row = (await store.pool.query("select id from core.workspaces order by created_at limit 1")).rows[0];
     if (!row) throw new Error("this install has no workspace yet: run `aidenhq migrate` first");

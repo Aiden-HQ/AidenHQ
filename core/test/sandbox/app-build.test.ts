@@ -212,8 +212,8 @@ test("a build reaches no Docker socket, launcher state or entitlement, and a fai
   const project = sh("docker", ["ps", "-a", "--filter", `name=${RUN}-composed`, "--format", '{{.Names}}|{{.Label "com.docker.compose.project"}}']).trim();
   expect(project).toBe(`aidenhq-sbx-app-${RUN}-composed-g1|`);
 
-  // A third-party module's app never reads the install's own repositories.
-  expect(String(await images().image({ ...app, thirdParty: true, untrusted: true }, undefined, { waitMs: 60_000 }).catch((e: unknown) => e))).toContain("only from a public repository");
+  // A third-party module's app builds nothing: it deploys digest-pinned images only.
+  expect(String(await images().image({ ...app, thirdParty: true, untrusted: true }, undefined, { waitMs: 60_000 }).catch((e: unknown) => e))).toContain("digest-pinned images only");
 
   // No such folder at the commit.
   expect(String(await images().image({ ...app, path: "nowhere" }, undefined, { waitMs: 60_000 }).catch((e: unknown) => e))).toContain("has no folder nowhere");
