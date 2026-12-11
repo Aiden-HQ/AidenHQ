@@ -208,7 +208,7 @@ test("a preview that fails says why on its PR and never holds up a production de
   expect(a.fake.stops).toContainEqual({ name: "dash-pr-13", gen: 1, remove: false });
   const notes = await a.take();
   expect(notes.find((x) => x.args.number === 12)?.args.body).toContain("didn't come up: it couldn't be built or started (npm ci failed). The next push tries again.");
-  expect(notes.find((x) => x.args.number === 13)?.args.body).toContain("didn't come up: it wasn't healthy after 1s");
+  expect(notes.find((x) => x.args.number === 13)?.args.body).toContain("didn't come up: not healthy after 1s");
   expect(await a.take()).toEqual([]);
   // The same head is not tried again; a note that failed to post is said again on the next pass.
   const builds = a.built.length;
@@ -275,3 +275,27 @@ test("a preview is routed only once it passes the identity gate: one serving wit
   // A failed head is not tried again.
   expect(a.fake.starts.filter((x) => x.name === "dash-pr-22")).toHaveLength(1);
 }, 90_000);
+
+test("a preview's identity gate is the kernel's own: it is checked and routed while the apps platform is not loaded", async () => {
+  const a = await previewWorld();
+  h = a;
+  await a.share("dash", "dash.example.com");
+  await a.setting("app_previews", true);
+  await a.setting("github_repos", ["example-org/dash"]);
+  await a.resync();
+  a.held.set(sha("8"), () => undefined);
+  await a.pr("pull_request.opened", 8, sha("8"));
+  await until("the held build", async () => a.built.some((b) => b.sha === sha("8")));
+  // The apps platform restarts while the preview builds.
+  const platform = a.host.registry.modules.get("apps-platform");
+  if (!platform) throw new Error("no apps platform");
+  a.host.registry.modules.delete("apps-platform");
+  try {
+    a.held.get(sha("8"))?.();
+    const settled = await until("dash-pr-8 settled", async () => (await a.rows()).find((x) => x.name === "dash-pr-8" && x.state !== "deploying"));
+    expect(settled).toMatchObject({ state: "healthy", address: expect.any(String) });
+    expect(a.fake.doors).toContainEqual({ name: "dash-pr-8", gen: 1 });
+  } finally {
+    a.host.registry.modules.set("apps-platform", platform);
+  }
+}, 60_000);

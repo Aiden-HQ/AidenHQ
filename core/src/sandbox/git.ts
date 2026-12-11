@@ -12,6 +12,9 @@ export const stagedRef = (sandbox: string, branch: string) => `refs/aidenhq/box/
 
 const STAGED = /^refs\/aidenhq\/box\/[a-z0-9_-]{1,64}\/[0-9a-f]{64}$/;
 
+/** Who the platform's own commits (a proposed module, a published app) are by. */
+export const AIDENHQ_COMMITTER = { name: "AidenHQ", email: "aidenhq@users.noreply.github.com" };
+
 export type GitCache = {
   // `want`: a commit the session is pinned to that no branch may hold (a PR's head), fetched by its sha if missing.
   // `anonymous`: read without the code host's credential (a public repository outside the install's orgs).

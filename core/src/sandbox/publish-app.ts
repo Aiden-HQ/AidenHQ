@@ -4,7 +4,7 @@ import { refuse, secretIn, type Refusal } from "../kinds/index.ts";
 import { SECRET_FILE, type AppFiles } from "./app-code.ts";
 import type { Access, CodeHost } from "./codehost.ts";
 import { repoParts } from "./codehost.ts";
-import type { GitCache } from "./git.ts";
+import { AIDENHQ_COMMITTER, type GitCache } from "./git.ts";
 
 // `code.publish_app`: an app's code from the owner's own Claude (propose_module's `app/` folder), ported from legacy's
 // `github.publish_app`. One commit on a new `build/<12 hex>` branch of the app's own repository in the agents org, and a pull
@@ -23,7 +23,6 @@ const NEW_REPO_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const BRANCH = /^build\/[0-9a-f]{12}$/;
 const TEXT = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/;
 const WORKFLOWS = /(^|\/)\.github\/workflows\//;
-const WHO = { name: "AidenHQ", email: "aidenhq@users.noreply.github.com" };
 const SEED_MESSAGE = "chore: start from the app starter\n\nWritten by the code host when it created this repository; no agent wrote it.\n";
 const WINDOW_MS = 4 * 60_000;
 
@@ -190,7 +189,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
     const parent = await d.git.resolve(a.repo, `${head}^`);
     // Only a repository that is GitHub's README alone, one commit, takes the seed.
     if (parent !== undefined || entries.length !== 1 || entries[0]?.path !== "README.md") return refuse("repo_has_work", `${a.repo} already has work on ${def}: read it with build_kit (module) and propose against its head (app_base)`);
-    const seed = await d.git.commitEdits(a.repo, head, Object.fromEntries(s.files), SEED_MESSAGE, WHO);
+    const seed = await d.git.commitEdits(a.repo, head, Object.fromEntries(s.files), SEED_MESSAGE, AIDENHQ_COMMITTER);
     // A default branch whose rules require signed commits takes the starter as GitHub's own commit on the README.
     if (await d.pulls.requiresSignatures(a.repo, def)) return signedSeed(a, head, def, seed, s.files);
     const landed = await land(a.repo, seed, def, await tokenFor(a.repo, [...s.files.keys()]), head);
@@ -229,7 +228,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
         if (typeof base !== "string") return "unknown" in base ? { outcome: "unknown", why: `the starter's push to ${a.repo} had no answer: ${base.unknown}` } : { outcome: "failed", error: base.why };
         const changed = edits(a);
         if (!Object.keys(changed).length) return { outcome: "delivered", result: { repo: a.repo, note: `${a.repo} holds the app starter on ${def}; nothing of the app's own was proposed yet.` } };
-        commit = await d.git.commitEdits(a.repo, base, changed, `${a.title}\n\nProposed by the owner's own Claude (propose_module).\n`, WHO);
+        commit = await d.git.commitEdits(a.repo, base, changed, `${a.title}\n\nProposed by the owner's own Claude (propose_module).\n`, AIDENHQ_COMMITTER);
         const tip = await d.git.remoteTip(a.repo, a.branch);
         // The branch already holds this commit, or work a maintainer added on top of it: left as it is. Anything else on it is not ours to replace.
         const held = tip !== null && tip !== commit;

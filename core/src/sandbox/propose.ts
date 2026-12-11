@@ -3,7 +3,7 @@ import { isMap, literalCredential, refuse, secretIn, type Refusal, type Workspac
 import { parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
 import type { Store } from "../store/index.ts";
 import type { CodeHost } from "./codehost.ts";
-import type { GitCache } from "./git.ts";
+import { AIDENHQ_COMMITTER, type GitCache } from "./git.ts";
 
 // `code.propose_module`: the one write onto the instance repo outside apply. A bounded module proposal (legacy
 // `kernel/src/module-proposal.ts` `checkProposal`, the module half) becomes one commit whose parent is the proposal's
@@ -22,7 +22,6 @@ const MODULE_FILE = /^modules\/[a-z0-9][a-z0-9-]{0,62}\/(?:(?!(?:node_modules|di
 const TEXT = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/;
 const PLAN_FILE = "PLAN.md";
 const MANIFEST = "manifest.yaml";
-const WHO = { name: "AidenHQ", email: "aidenhq@users.noreply.github.com" };
 
 /** What a module proposal may hold, so a download that cannot go back is refused up front: files, a file's and all files' characters, and text only. */
 export const MODULE_BOUNDS = { files: LIMITS.files, file: LIMITS.file, total: LIMITS.total, isText: (s: string) => TEXT.test(s) };
@@ -181,7 +180,7 @@ export function proposeModule(d: ProposeDeps) {
     if (!repo || !(await d.codeHost.reachable(repo, { write: true }))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
     const { defaultBranch: branch } = await d.git.fetch(repo, p.base);
     if (!(await d.git.has(repo, p.base))) return refuse("base_moved", `${p.base.slice(0, 12)} is not a commit of the instance repository: download the kit again`);
-    const expected = await d.git.commitFolder(repo, p.base, dir(p.name), { ...p.files, [PLAN_FILE]: p.plan }, `feat(modules): ${p.name}\n\nProposed module ${p.name}.\n`, WHO);
+    const expected = await d.git.commitFolder(repo, p.base, dir(p.name), { ...p.files, [PLAN_FILE]: p.plan }, `feat(modules): ${p.name}\n\nProposed module ${p.name}.\n`, AIDENHQ_COMMITTER);
     const tip = await d.git.resolve(repo, `refs/heads/${branch}`);
     // This very proposal already on main (a retry after a lost answer) is still this write; any other proposal needs
     // main at its base.
