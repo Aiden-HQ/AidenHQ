@@ -369,7 +369,7 @@ export const GetStarted = z.object({
   model: z.object({ ready: z.boolean(), state: z.enum(["ready", "quota", "auth"]) }),
   /** `look`: the recommended teammate's first look (its latest run). */
   teammate: FaceRef.extend({ look: z.enum(["none", "running", "done", "failed"]) }).nullable(),
-  reach: z.object({ set: z.boolean(), transports: z.array(z.string()) }),
+  reach: z.object({ set: z.boolean(), transports: z.array(z.string()), channels: z.array(z.object({ connection: z.string(), title: z.string() })) }),
   /** Home's Tips: all hidden, or single tips dismissed (by id). */
   tips: z.object({ hidden: z.boolean(), dismissed: z.array(z.string()) }),
 });
@@ -544,7 +544,8 @@ export type AgentPage = z.infer<typeof AgentPage>;
  * `settled`: out of the active list until something is said on it. `current`: the one chat channels land in.
  * `link`: the chat's own conversation in its source (a Slack thread's permalink), when it has one.
  */
-export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At, link: z.string().nullable() });
+/** `link`: the chat's conversation in its source (a Slack thread); `source`: that source's connection, for the link's words. */
+export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At, link: z.string().nullable(), source: z.string().nullable() });
 export type ChatRow = z.infer<typeof ChatRow>;
 /**
  * An agent's chats, active before settled, newest first: `currentRow` is the channel chat, `earlier` every other one (side chats are on their task).
@@ -892,7 +893,11 @@ export const ModelCatalog = z.object({
   models: z.array(
     z.object({
       id: z.string(),
+      /** What the provider calls it, else a name made from the id. */
       name: z.string(),
+      /** Its vendor, worded ("OpenAI"), and its family (the id without versions and dates: the newest of a family shows, its older versions wait for a search). */
+      provider: z.string(),
+      family: z.string(),
       in: z.number(),
       cachedIn: z.number(),
       out: z.number(),
@@ -958,6 +963,8 @@ const LibraryListing = z.object({
   from: z.object({ url: z.string(), path: z.string() }),
   consent: z.object({ lines: z.array(ConsentLine), needs: z.array(z.string()), settings: z.array(z.object({ key: z.string(), title: z.string() })), sample: z.string(), recipe: z.boolean() }),
 });
+/** `library: "false"` leaves out the marketplaces (their listings, their "newer version" hints): the cheap list the owner MCP reads. */
+export const ModulesIn = z.object({ library: z.enum(["true", "false"]).default("true") });
 export const ModulesList = z.object({ modules: z.array(ModuleRow), library: z.array(LibraryListing), problems: z.array(z.string()) });
 export type ModulesList = z.infer<typeof ModulesList>;
 /** The official modules that fit what is connected now (at most three): each `because` names the connected modules it waits on and `rev` is its `module` setting's revision (the base of Turn on). */
@@ -1010,8 +1017,13 @@ const ScopeGroupView = z.object({ id: z.string(), label: z.string(), scopes: z.a
 export const ConnectionTile = z.object({
   name: z.string(),
   module: z.string(),
+  /** The module the connection row belongs to, kept when the module is not loaded (`module` is then empty). */
+  holder: z.string(),
   title: z.string(),
   kind: z.enum(["connection", "service"]),
+  /** The row's raw status, and whether the module declares it an optional extra (not connected, it asks nothing of the owner). */
+  status: z.enum(["connected", "needs_connect", "problem", "disabled"]),
+  optional: z.boolean(),
   view: ConnectionStateView,
   account: z.string().nullable(),
   lines: z.array(ConnLine).nullable(),

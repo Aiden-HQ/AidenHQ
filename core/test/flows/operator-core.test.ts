@@ -7,10 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { boardRoutes, indexTask, ownerMcp, pushRoutes } from "../../src/board/index.ts";
+import { boardRoutes, connectionRoutes, indexTask, ownerMcp, pushRoutes } from "../../src/board/index.ts";
 import { TaskId, type UserId } from "../../src/kinds/index.ts";
 import { until } from "../until.ts";
-import { boardHttp, boardPorts, mcpParts, stub } from "../board-world.ts";
+import { boardHttp, boardPorts, connectionParts, mcpParts, stub } from "../board-world.ts";
 import { world } from "../fixture.ts";
 
 const OPS = join(import.meta.dir, "..", "..", "..", "ops", "operator");
@@ -42,7 +42,7 @@ test("sign in once, then aiden-msg posts as the operator and wakes the agent, re
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
   const now = () => new Date(Date.now() + w.clock.offsetMs);
   const work = { engine: w.core.engine, now, attests: () => false };
-  const routes = [...boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work, ports: boardPorts(w.core, work) }), ...pushRoutes({ store: w.core.store, devices: w.core.identity, vault: stub("vault"), notices: stub("notices") })];
+  const routes = [...boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work, ports: boardPorts(w.core, work) }), ...pushRoutes({ store: w.core.store, devices: w.core.identity, vault: stub("vault"), notices: stub("notices") }), ...connectionRoutes({ ...connectionParts(), store: w.core.store, settings: w.core.settings, connections: { decls: () => [] }, providers: [] })];
   let base = "";
   const mcp = ownerMcp({ store: w.core.store, routes, settings: w.core.settings, origin: () => base, ports: mcpParts() });
   const http = boardHttp({ store: w.core.store, identity: w.core.identity, writes: w.core.writes, ws: w.ws, settingOf: (ws, k) => w.core.view.get(ws, k), login: (tx, ws) => w.core.settings.login(tx, ws), secret: (n) => `${n}-test-secret-0123456789abcdef0123456789`, routes: [...routes, ...mcp.routes], listen: { port: 0, hostname: "127.0.0.1" } });

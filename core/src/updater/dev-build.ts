@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { CoreManifest, compareCore, isDev, preflight, untrustedImage } from "./decide.ts";
-import { Refused, rateLimited } from "./manifest.ts";
+import { Refused, fetchPublished, github, rateLimited } from "./manifest.ts";
 import { writeWhole, type Exec } from "./host.ts";
 
 const PRODUCT = "Aiden-HQ/AidenHQ";
@@ -70,6 +70,19 @@ async function onGreenMain(get: typeof fetch, sha: string): Promise<void> {
   const runs = z.object({ check_runs: z.array(z.object({ status: z.string(), conclusion: z.string().nullable(), started_at: z.string().nullable() })) }).parse(await api(get, `repos/${PRODUCT}/commits/${sha}/check-runs?check_name=${CHECK}&per_page=20`)).check_runs;
   const latest = runs.sort((a, b) => (b.started_at ?? "").localeCompare(a.started_at ?? ""))[0];
   if (!latest || latest.status !== "completed" || latest.conclusion !== "success") throw new Refused(`${CHECK} on ${PRODUCT}@${sha.slice(0, 12)} is not green`);
+}
+
+/** Whether product commit `sha` contains the published release's commit. */
+export async function holdsRelease(get: typeof fetch, sha: string, release: string): Promise<boolean> {
+  return contains(get, z.object({ kernel: z.string() }).parse((await fetchPublished(github(get), release)).raw).kernel, sha);
+}
+
+/** The published release a clean server installs to rebuild dev commit `sha` on (docs/operations/restore.md): its base while the
+ *  distro still publishes it, else the newest required stop the commit contains, which is kept forever ([R:core.release-stops]). */
+export async function rebuildBase(base: string, sha: string, d: { published(release: string): Promise<boolean>; stops: string[]; holds(sha: string, release: string): Promise<boolean> }): Promise<string> {
+  if (await d.published(base)) return base;
+  for (const stop of [...d.stops].sort(compareCore).reverse()) if (await d.holds(sha, stop)) return stop;
+  throw new Refused(`${base}, the base of dev-${sha.slice(0, 12)}, is no longer published, and no required stop is in that commit: install a published release the commit contains, then build it`);
 }
 
 /** The forward-only rule: the target commit contains the running one's. */

@@ -54,7 +54,7 @@ export type WorldOpts = {
   probeKey?: string;
   consumer?: Parameters<typeof startCore>[1]["consumer"];
   // The Board, with stand-ins for what the kernel always gives it (the model catalog, the release proof, plan sign-in) unless the test sets them.
-  board?: Omit<BoardOpts, "ws" | "models" | "boxProof" | "provider"> & Partial<Pick<BoardOpts, "models" | "boxProof" | "provider">>;
+  board?: Omit<BoardOpts, "ws" | "models" | "boxProof" | "provider" | "library"> & Partial<Pick<BoardOpts, "models" | "boxProof" | "provider" | "library">>;
   apps?: Parameters<typeof startCore>[1]["apps"];
   // A held core: nothing claims, schedules or delivers until `whenOpen` resolves (the cutover's pre-reopen state).
   reopen?: { whenOpen(): Promise<void>; isOpen(): boolean };
@@ -67,6 +67,11 @@ export type WorldOpts = {
   restart?: { db: Awaited<ReturnType<typeof withDb>>; ws: WorkspaceId; ownerId: UserId };
 };
 const refusedProvider = async () => ({ kind: "refused" as const, code: "not_set_up", why: "this test world signs in to no model provider" });
+// A Board world's library: where fetched modules land and its git cache, in a folder of the world's own (no marketplace is saved, so nothing is fetched).
+const boardLibrary = (): BoardOpts["library"] => {
+  const dir = mkdtempSync(join(BUNDLES, "library-"));
+  return { root: join(dir, "modules"), fetch: { cacheDir: join(dir, "cache") } };
+};
 const BOARD_PARTS: Pick<BoardOpts, "models" | "boxProof" | "provider"> = {
   models: { catalog: () => "cold" },
   boxProof: { release: "test", ask: async () => ({ notConfigured: true, proofs: [] }), results: async () => [] },
@@ -145,7 +150,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.http ? { http: o.http } : {}),
     ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     ...(o.consumer ? { consumer: o.consumer } : {}),
-    ...(o.board ? { board: { ...BOARD_PARTS, ...o.board, ws } } : {}),
+    ...(o.board ? { board: { ...BOARD_PARTS, library: boardLibrary(), ...o.board, ws } } : {}),
     ...(o.apps ? { apps: o.apps } : {}),
     ...(o.reopen ? { reopen: o.reopen } : {}),
     ...(o.sandbox ? { sandbox: o.sandbox } : {}),

@@ -3,7 +3,7 @@ export * from "./shape.ts";
 export * from "./manifest.ts";
 export * from "./module.ts";
 export * from "./protocol.ts";
-export { clipText, endsSigned, fieldAt, withField } from "./signature.ts";
+export { clipText, endsSigned, expandField, fieldAt, signedFieldsIn, signedPaths, withField } from "./signature.ts";
 export { instanceDetailsIn, noInstanceDetails, withoutInstanceDetails } from "./instance-details.ts";
 export { runWorker, type LoadedModule } from "./worker.ts";
 export * from "./source.ts";

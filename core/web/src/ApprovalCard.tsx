@@ -3,6 +3,7 @@
 // demand, from `GET /api/writes/:id` (the exact request, who decides and why).
 import { useEffect, useRef, useState } from "react";
 import { HttpStatusError } from "./kernel";
+import { opsApi } from "./kernel-ops";
 import { homeApi, type DecisionRow, type Explanation, type Fenced } from "./kernel-home";
 import { Bone } from "./Skeleton";
 import { useClampedOverflow } from "./components";
@@ -103,7 +104,7 @@ export function ExplainPanel({ write, onShown, onRow, onSummary }: { write: stri
   const more = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     let live = true;
-    homeApi.explain(write).then(
+    opsApi.explain(write, true).then(
       (r) => {
         if (!live) return;
         setX(r);

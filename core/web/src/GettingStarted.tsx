@@ -3,6 +3,7 @@
 // up in one place only. "Finish setup" skips what is left (`POST /api/get-started`). Nothing here waits on a model.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { openAsk } from "./AskAiden";
+import { channelName } from "./channel-names";
 import { HttpStatusError } from "./kernel";
 import { chatApi, sendRequests } from "./kernel-chat";
 import { agentsApi, type TeammateRow } from "./kernel-agents";
@@ -18,7 +19,6 @@ type StepId = Step["id"];
 const Check = () => (
   <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden><path d="m5 12 5 5 9-10" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
 );
-const channelName = (t: string) => (t === "channel-telegram" ? "Telegram" : t === "slack" ? "Slack" : t === "channel-push" ? "the phone app" : t === "whatsapp" ? "WhatsApp" : t);
 
 const titleOf = (id: StepId, gs: GetStarted) =>
   id === "model" ? "Connect a model" : id === "teammate" ? (gs.teammate ? `Meet ${gs.teammate.name}` : "Connect your mail and calendar") : "Choose where we reach you";

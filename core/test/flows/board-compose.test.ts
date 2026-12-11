@@ -405,7 +405,7 @@ connections:
   };
   const connect = (name: string) => h.db.owner.tx((tx) => tx.query("update core.connections set status = 'connected' where workspace_id = $1 and name = $2", [h.ws, name]));
 
-  expect(await started()).toMatchObject({ steps: { reach: "done" }, reach: { set: true, transports: ["chan_bot"] } });
+  expect(await started()).toMatchObject({ steps: { reach: "done" }, reach: { set: true, transports: ["chan_bot"], channels: [{ connection: "chan_bot", title: "Owner channel" }] } });
   // Another provider connected is not the one the agents run on (openrouter, the default).
   await connect("claude");
   expect((await started()).steps.model).toBe("todo");

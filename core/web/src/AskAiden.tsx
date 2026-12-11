@@ -3,7 +3,8 @@
 // and the panel shows it. Its chats are a list (active, settled folded away) with New chat; a chat opens in the panel. Open
 // state lives in memory only.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AgentChat, Conversation, jobOf, NewChat, useMates } from "./ChatPane";
+import { AgentChat, Conversation, ChatFrame, FirstMessage, useMates } from "./ChatPane";
+import { jobOf } from "./Composer";
 import { ChatList } from "./ChatList";
 import { chatApi, sendRequests } from "./kernel-chat";
 import { QUERIES, chatsQuery } from "./queries";
@@ -144,11 +145,11 @@ function AskPanel() {
             {chats.data ? <ChatList archive agent={agent.key} chats={chats.data} href={(task) => `#/agents/t/${agent.key}/c/${task}`} onPick={(task) => show(task)} selected={store.chat ?? chats.data.current ?? undefined} /> : chats.error ? <p className="ask-empty">Couldn't load the chats: {chats.error}</p> : <p className="ask-empty">Loading…</p>}
           </div>
         ) : store.chat === "new" ? (
-          <NewChat key={`new:${agent.key}`} agent={agent} mates={mates} started={(task) => show(task)} />
+          <ChatFrame><FirstMessage key={`new:${agent.key}`} agent={agent} mates={mates} draftKey={`draft:new:${agent.key}`} fresh started={(task) => show(task)} /></ChatFrame>
         ) : store.chat ? (
-          <Conversation key={store.chat} task={store.chat} agent={agent} mates={mates} compact intercept={intercept} draftFrom={chats.data?.current === store.chat ? `draft:first:${agent.key}` : undefined} />
+          <Conversation key={store.chat} task={store.chat} agent={agent} mates={mates} variant="sheet" intercept={intercept} draftFrom={chats.data?.current === store.chat ? `draft:first:${agent.key}` : undefined} />
         ) : (
-          <AgentChat key={agent.key} agent={agent} mates={mates} compact intercept={intercept} seed={{ text: seeded.text, n: seeded.n }} onSeeded={onSeeded} starters={agent.key === FRONT ? STARTERS : undefined} empty={agent.key === FRONT ? <>Ask about anything your team is doing, or hand Aiden something to take off your plate. Start with @ to talk to a teammate. <Kbd>{askKey}</Kbd> opens and closes this.</> : undefined} />
+          <AgentChat key={agent.key} agent={agent} mates={mates} variant="sheet" intercept={intercept} seed={{ text: seeded.text, n: seeded.n }} onSeeded={onSeeded} starters={agent.key === FRONT ? STARTERS : undefined} empty={agent.key === FRONT ? <>Ask about anything your team is doing, or hand Aiden something to take off your plate. Start with @ to talk to a teammate. <Kbd>{askKey}</Kbd> opens and closes this.</> : undefined} />
         )}
       </SidePanel>
     </div>

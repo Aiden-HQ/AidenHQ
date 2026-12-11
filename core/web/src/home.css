@@ -58,6 +58,9 @@
 .home-detail-facts { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); }
 .home-detail-facts .ui-facts { font-size: var(--text-md); }
 .home-detail-facts .ui-facts dt { color: var(--faint); }
+/* The shared task facts (TaskFacts) sit in this box without a second frame. */
+.home-detail-facts .tk-fields { border: 0; border-radius: 0; background: none; gap: 0 12px; }
+.home-detail-facts .tk-fields > div { background: none; padding: 6px 0; }
 .home-detail-facts a { text-decoration: none; }
 .home-detail-facts a:hover { text-decoration: underline; }
 .home-muted { color: var(--muted); }

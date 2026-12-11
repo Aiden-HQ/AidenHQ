@@ -130,7 +130,7 @@ test("since offers reopen on an owner task an agent closed, and Home names today
 });
 
 test("Tips: one dismissed, all hidden and brought back, kept per user", async () => {
-  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: [] }) } } });
+  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [], channels: [] }, connected: [] }) } } });
   const tips = async () => z.object({ getStarted: z.object({ tips: z.object({ hidden: z.boolean(), dismissed: z.array(z.string()) }) }) }).parse((await x.call("GET", "/api/home")).body).getStarted.tips;
   expect(await tips()).toEqual({ hidden: false, dismissed: [] });
   expect((await x.call("POST", "/api/get-started/tips", { input: { dismiss: "cc" } })).status).toBe(200);
@@ -147,7 +147,7 @@ test("Tips: one dismissed, all hidden and brought back, kept per user", async ()
 });
 
 test("Home says a live provider plan limit is a quota pause, from the run's own wait record", async () => {
-  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: [] }) } } });
+  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [], channels: [] }, connected: [] }) } } });
   const agent = await x.agent("asker");
   // The agent holds its attempt, so the row is running while the test writes the pause onto its own wait record.
   const g = Promise.withResolvers<void>();
@@ -166,7 +166,7 @@ test("Home says a live provider plan limit is a quota pause, from the run's own 
 });
 
 test("Get started: a step skipped and brought back, per user, and the teammate's first look", async () => {
-  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: ["gmail"] }) } } });
+  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [], channels: [] }, connected: ["gmail"] }) } } });
   const mailer = await x.agent("mailer", false, "mail");
   await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'gmail', 'read')", [x.ws, mailer]);
   // The routine whose trial run is its first look.
@@ -336,13 +336,13 @@ test("the model catalog for the role picker: listed, or not loaded yet", async (
       { id: "new/model", ...price, name: "New Model", context: 200_000, created: 1_760_000_000, tools: true, reasoning: false },
     ],
   };
-  // Newest first; what the provider's list doesn't carry is null or false, and the name falls back to the id.
+  // Newest first; what the provider's list doesn't carry is null or false, and the name falls back to the id; the vendor is worded and the family drops versions.
   expect((await x.call("GET", "/api/models")).body).toEqual({
     provider: "openrouter",
     models: [
-      { id: "new/model", ...price, name: "New Model", context: 200_000, created: "2025-10-09T08:53:20.000Z", tools: true, reasoning: false },
-      { id: "old/model", ...price, name: "old/model", context: null, created: "2023-11-14T22:13:20.000Z", tools: false, reasoning: false },
-      { id: "plain/unlisted", ...price, name: "plain/unlisted", context: null, created: null, tools: false, reasoning: false },
+      { id: "new/model", ...price, name: "New Model", provider: "New", family: "new/model", context: 200_000, created: "2025-10-09T08:53:20.000Z", tools: true, reasoning: false },
+      { id: "old/model", ...price, name: "old/model", provider: "Old", family: "old/model", context: null, created: "2023-11-14T22:13:20.000Z", tools: false, reasoning: false },
+      { id: "plain/unlisted", ...price, name: "plain/unlisted", provider: "Plain", family: "plain/unlisted", context: null, created: null, tools: false, reasoning: false },
     ],
   });
 });

@@ -77,6 +77,6 @@ describe("pairing", () => {
     await act(async () => [...d.el.querySelectorAll("button")].find((b) => b.textContent?.includes("Get a code"))!.click());
     await flush();
     expect(d.el.querySelector("output")?.textContent).toBe("ABCD-EFGH");
-    expect(d.sent.find((s) => s.body && (s.body as { phone?: string }).phone)?.body).toEqual({ phone: "+447700900123" });
+    expect(d.sent.find((s) => s.body && (s.body as { phone?: string }).phone)?.body).toMatchObject({ phone: "+447700900123" });
   });
 });

@@ -21,7 +21,7 @@ cite them) for any change under `core/` that touches them; the other areas are `
 - **[R:core.destructive-only-review]** Only a destructive tool goes to review; reversible writes run with no review and no
   decision. An escalation opens a decision bound to the write's digest with a deadline, and only the owner (a session or a
   paired device) decides it. Enforced by: `core/test/flows/writes.test.ts`.
-- **[R:core.signed-writes]** A tool that declares `signs` gets the agent's signature appended in code to that field before
+- **[R:core.signed-writes]** A tool that declares `signs` gets the agent's signature appended in code to that field (every field it lists: a `[]` path such as `comments[].body` signs each list item) before
   the digest is taken, so review, the owner's decision and the vendor see the same text; empty text is refused. Enforced by: `core/test/flows/writes.test.ts`.
 - **[R:core.delivery-unknown]** A write is an intent row under its effect key, then one claim to `sending`, then the vendor
   call. A process that dies after the claim leaves the write `unknown` unless the executor's `status` proves the outcome;
@@ -72,7 +72,8 @@ cite them) for any change under `core/` that touches them; the other areas are `
   escalated one, to a self-task. The chat waits only on the owner's own reply to `ask` and on a plan-limit pause.
   Enforced by: `core/test/flows/chat.test.ts`.
 - **[R:core.evals-on-recorded-tasks]** A change to a prompt file, a model pick or the loop's render cites an eval
-  report on recorded tasks (`core/evals`, `bun run eval`), run on the owner's Mac from the private fixture store with the
-  capped eval key and OpenRouter ZDR: it matches or beats today on the pass rules fixed in `core/evals/score.ts`, at 80%
-  coverage or more; the report informs and does not block, and is re-run as tape days arrive; each task is scored against its recorded outcome, an owner correction in the capture overriding it. Reports hold counts only; no case text enters a repo, a log or CI. See ADR 0020. Enforced by:
-  `core/test/flows/evals.test.ts`.
+  report on recorded tasks (`core/evals`, `bun run eval`): runs the core recorded (`core.tool_calls`), captured into the
+  private fixture store and replayed on the owner's Mac with the capped eval key and OpenRouter ZDR. It matches or beats the
+  recorded runs on the pass rules fixed in `core/evals/score.ts`, at 80% coverage or more; the report informs and does not
+  block, and is re-run as new runs are captured. Reports hold counts only; no case text enters a repo, a log or CI. See ADR
+  0020. Enforced by: `core/test/flows/evals.test.ts`.

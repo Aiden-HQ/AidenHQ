@@ -6,7 +6,8 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery } from "./cache";
 import { QUERIES } from "./queries";
 import { HttpStatusError } from "./kernel";
-import { providerApi, providerName, type ProviderTile, type Started } from "./kernel-provider";
+import { connectionsApi } from "./kernel-connections";
+import { providerApi, providerName, type ProviderTile } from "./kernel-provider";
 import { SettingsCard, History, pick } from "./SettingsForm";
 import { Group, Page, type SettingsHook } from "./settings-ui";
 import { Banner, Button, Input, ModelPicker, StatusDot, Tag, type StatusTone } from "./ui";
@@ -48,14 +49,14 @@ function ProviderChoice({ value, set, tiles, owner, refresh }: { value: string; 
   const start = (t: ProviderTile) =>
     run(async () => {
       if (t.id === "openrouter") return setFlow({ id: t.id, kind: "key" });
-      const s: Started = await providerApi.connect(t.id);
+      const s = await connectionsApi.connect(t.id, { returnTo: "/#/settings/model" });
       if ("device" in s) setFlow({ id: t.id, kind: "device", code: s.device.code, verifyUrl: s.device.verifyUrl, expiresAt: s.device.expiresAt });
       else if ("url" in s && s.paste) setFlow({ id: t.id, kind: "paste", url: s.url });
       else if ("url" in s) location.assign(s.url);
     });
   const finish = (t: ProviderTile, code?: string) =>
     run(async () => {
-      const r = await providerApi.test(t.id, code);
+      const r = await connectionsApi.test(t.id, code);
       if (r.state === "connected" || r.status === "connected") (setFlow(null), setText(""), await refresh());
       else setNote(r.problem ?? "Not signed in yet.");
     });
@@ -81,7 +82,7 @@ function ProviderChoice({ value, set, tiles, owner, refresh }: { value: string; 
       // The code is dead past its expiry: say so instead of showing it and asking the kernel every few seconds.
       if (expiresAt !== undefined && Date.now() > expiresAt) return (clearInterval(t), setFlow(null), setNote("The code expired before it was approved. Start again for a new one."));
       polling.current = true;
-      providerApi.test(tileId).then(
+      connectionsApi.test(tileId).then(
         (r) => live && (r.state === "connected" || r.status === "connected") && (setFlow(null), void refreshNow.current()),
         // The kernel refused the sign-in (it expired, or OpenAI turned it down): that ends it, with the reason. A dropped request or a proxy's 5xx is tried again.
         (e: unknown) => {
@@ -119,7 +120,7 @@ function ProviderChoice({ value, set, tiles, owner, refresh }: { value: string; 
               {value === t.id ? <Tag tone="ok">In use</Tag> : connected && <Button size="sm" disabled={!owner} onClick={() => set(t.id)} aria-label={`Use ${t.label}`}>Use {t.label}</Button>}
               {!connected && owner && !mine && <Button size="sm" variant={none ? undefined : "primary"} disabled={busy} onClick={() => void start(t)}>{t.view.action?.label ?? "Connect"}</Button>}
               {connected && owner && t.view.action?.kind === "reconnect" && !mine && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void start(t)}>{t.view.action.label}</Button>}
-              {connected && owner && t.id !== "openrouter" && value !== t.id && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void run(async () => { await providerApi.disconnect(t.id); await refresh(); })}>Disconnect</Button>}
+              {connected && owner && t.id !== "openrouter" && value !== t.id && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void run(async () => { await connectionsApi.disconnect(t.id); await refresh(); })}>Disconnect</Button>}
               {connected && owner && t.id === "openrouter" && !mine && <Button size="sm" variant="quiet" onClick={() => setFlow({ id: t.id, kind: "key" })}>Change key</Button>}
             </div>
             {mine?.kind === "key" && (

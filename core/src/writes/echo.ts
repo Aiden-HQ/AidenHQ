@@ -1,4 +1,4 @@
-import { fieldAt } from "@aidenhq/core-sdk";
+import { expandField, fieldAt, signedPaths } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { TaskId, WriteId, type WorkspaceId } from "../kinds/index.ts";
@@ -32,7 +32,7 @@ export async function echoOf(store: Pick<Store, "pool">, ws: WorkspaceId, connec
   );
   const hash = contentHash(text);
   const same = rows.map((r) => Row.parse(r)).filter((r) => {
-    const sent = fieldAt(r.args, r.field);
+    const sent = fieldAt(r.args, expandField(r.args, signedPaths(r.field)[0] ?? r.field)[0] ?? r.field);
     return typeof sent === "string" && contentHash(sent) === hash;
   });
   const own = same.find((r) => r.state === "delivered");

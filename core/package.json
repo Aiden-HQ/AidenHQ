@@ -22,7 +22,8 @@
     "build:image": "docker build -f Dockerfile -t aidenhq:dev ..",
     "test:image": "bun test --timeout 900000 ./test/image/",
     "bench": "bun test ./test/bench/",
-    "eval": "bun run evals/run.ts"
+    "eval": "bun run evals/run.ts",
+    "eval:capture": "bun run evals/capture.ts"
   },
   "dependencies": {
     "@aidenhq/core-sdk": "workspace:*",

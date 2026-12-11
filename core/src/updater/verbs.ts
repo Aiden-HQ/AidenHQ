@@ -2,10 +2,12 @@
 // CLI before. `link` and `reset` run the kernel's entries inside its container, where the database and the vault are.
 import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
+import { isDev, phaseSeconds, restoreRefusal, restoreSteps, runningOf, settled } from "./decide.ts";
 import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
 import { writeWhole } from "./host.ts";
 import { POINTER, adopt, backupDirOf, checkGeneration, generationIn, readRecord } from "./dumps.ts";
+import { holdsRelease, rebuildBase } from "./dev-build.ts";
+import { Refused, fetchPublished, github, readChannel } from "./manifest.ts";
 import { LOCAL_REPOS_FILE, addLocalRepos, localReposDir, pairedLocalRepos, restoreLocalRepos } from "./local-repos.ts";
 
 import { withLockWait as withLock } from "./state.ts";
@@ -130,7 +132,14 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         await withLock(w.dir, async () => {
           const s = await w.store.read();
           const running = s && settled(s) ? runningOf(s) : null;
-          if (running?.release !== dumped.release) throw new Error(`the dump is ${dumped.release}'s database: install that release on this server first (aidenhq-updater install --release ${dumped.release}), then restore`);
+          // This server must run the dump's own release: for a dev build, its base release with its commit built again on top.
+          if (running?.release !== dumped.release) {
+            const { install, build } = restoreSteps(dumped);
+            // A base the distro has since pruned gives way to a required stop the commit contains. With GitHub unreachable, the base.
+            const published = (r: string) => fetchPublished(github(), r).then(() => true, (e: unknown) => !(e instanceof Refused));
+            const instead = build ? await (async () => rebuildBase(install, build, { published, stops: (await readChannel(github())).stops, holds: (sha, r) => holdsRelease(fetch, sha, r) }))().catch((e: unknown) => { if (e instanceof Refused) throw e; return install; }) : install;
+            throw new Error(restoreRefusal(running?.release ?? null, dumped, from, instead));
+          }
           // Nothing holds this server's own secret files while they are replaced by the backup's; the app boxes come back once the
           // restored release is up.
           const notStarted = await w.host.withAppsStopped(async (restored) => {
@@ -153,7 +162,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             writeWhole(masterKeyFile(w.paths), `${key}\n`, { mode: 0o640 });
             if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
             // Then the dump this server keeps for its own rollback: the backup's, copied in as a new generation and published.
-            adopt(w.paths.dumps, g);
+            adopt(w.paths.dumps, g, running);
             // This server's own container files go; the release's start writes each one again from the restored vault.
             clearFolder(w.paths.secrets);
             // The installed manifest, not the record's copy, and every container recreated: none keeps a single-file mount of the

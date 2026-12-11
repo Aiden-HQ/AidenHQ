@@ -50,3 +50,14 @@ test("a body field may be allowed on one route only, so a write's create and its
   expect(await checkScoped([{ ...reopen, body: { state: "closed" } }])).toContain("/state holds a value the tool may not set");
   expect(await checkScoped([{ ...create, body: { title: "t", state: "open" } }])).toContain("body field state is not one the tool may send");
 });
+
+test("every signed text of a tool with several signed fields is in the plan's request, one for one", async () => {
+  const signed = { format: "json" as const, routes: ["POST /v1/reviews"], content: { arg: "body", at: "/body" } };
+  const args = { body: "Nits.\n\nsig", comments: [{ body: "a\n\nsig" }, { body: "b\n\nsig" }] };
+  const plan = (comments: { body: string }[]) => ({ requests: [{ method: "POST" as const, path: "/v1/reviews", body: { body: args.body, comments } }] });
+  const run = (comments: { body: string }[]) => checkPlan(connection, { tool: { signs: "body,comments[].body", verify: signed }, plan: plan(comments), args, allowHttp: false });
+  expect(await run(args.comments)).toBeUndefined();
+  // A line comment swapped for unsigned text, or one dropped, is refused.
+  expect(await run([{ body: "a\n\nsig" }, { body: "b" }])).toContain("comments.1.body is not in the request");
+  expect(await run([{ body: "a\n\nsig" }])).toContain("comments.1.body is not in the request");
+});

@@ -3,7 +3,7 @@
 // chat; any other chat is at /c/<chat>, and /c/new starts one. Rename, Pause and the model are on the agent's own page.
 import { useEffect, useState } from "react";
 
-import { AgentChat, Conversation, NewChat, useMates } from "./ChatPane";
+import { AgentChat, Conversation, ChatFrame, FirstMessage, useMates } from "./ChatPane";
 import { ChatList } from "./ChatList";
 import { takesChat, teammateOf, type AgentPage, type RosterAgent } from "./kernel-agents";
 import { QUERIES, agentPageQuery, chatsQuery, useHome } from "./queries";
@@ -105,7 +105,7 @@ function ChatCard({ a, chat, text }: { a: RosterAgent; chat?: string; text?: str
     <SectionCard title="Chat" action={chat ? <a href={`#/agents/t/${a.key}`}>Back to the main chat</a> : undefined} flush>
       <div className="mate-chat">
         {chat === "new" ? (
-          <NewChat key="new" agent={agent} mates={mates} started={(task) => go(`#/agents/t/${a.key}/c/${task}`)} />
+          <ChatFrame><FirstMessage key="new" agent={agent} mates={mates} draftKey={`draft:new:${agent.key}`} fresh started={(task) => go(`#/agents/t/${a.key}/c/${task}`)} /></ChatFrame>
         ) : chat ? (
           <Conversation key={chat} task={chat} {...props} draftFrom={chats.data?.current === chat ? `draft:first:${a.key}` : undefined} />
         ) : (

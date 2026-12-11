@@ -41,13 +41,17 @@ dump holding them before it deletes that folder, so `restore-dump` never returns
 
 ## Restore onto a new server
 
-1. Install the release the dump belongs to (`from.release` in the record, `<folder>/$(cat <folder>/current)/release.json`):
-   `aidenhq-updater install --release <release>`.
+1. Install the release the dump belongs to. Read `from` in the record (`<folder>/$(cat <folder>/current)/release.json`):
+   - `from.release` is a core release (`core-…`): `aidenhq-updater install --release <release>`.
+   - `from.release` is a dev build (`dev-<sha12>`, from `update --build`): it was never published, so install its base
+     release instead, `aidenhq-updater install --release <from.base>`. The dev build itself is rebuilt in step 4. If the
+     distro no longer publishes the base (only the stable channel's releases and required stops are kept), install the newest
+     required stop the commit contains; `restore` names it in step 5.
 2. Copy the backup folder and `master.key` into one folder on the new server. (An older backup's files, with
    `codehost-local.tar` and `codehost-local.tar.for` if it has them, go into one folder the same way.)
-3. Install the newest updater, then restore with it. The install in step 1 leaves that release's own updater in place, and
-   an updater older than the dump's layout cannot read it. The newest one stays installed, so later `backup` and
-   `restore-dump` runs read the same layout (it runs any older release, as it does after a rollback):
+3. Install the newest updater. The install in step 1 leaves that release's own updater in place, and an updater older than
+   the dump's layout cannot read it. The newest one stays installed, so later `backup` and `restore-dump` runs read the same
+   layout (it runs any older release, as it does after a rollback):
 
    ```sh
    arch=linux-amd64   # linux-arm64 on an arm64 server
@@ -56,13 +60,19 @@ dump holding them before it deletes that folder, so `restore-dump` never returns
    curl -fsSLo /tmp/aidenhq-updater "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/$rel/aidenhq-updater-$arch" &&
    curl -fsSL "$main/releases/$rel.json" | grep -q "\"$arch\": *\"sha256:$(sha256sum /tmp/aidenhq-updater | cut -d' ' -f1)\"" &&
    sudo install -m 0755 /tmp/aidenhq-updater /usr/local/lib/aidenhq/aidenhq-updater &&
-   sudo systemctl restart aidenhq-updater.service &&
-   sudo /usr/local/lib/aidenhq/aidenhq-updater restore <folder>
+   sudo systemctl restart aidenhq-updater.service
    ```
 
    The stable channel's newest release has the newest updater. The chain installs it only when its digest matches the
    release's manifest on the distro's `main` (the manifest the updater itself trusts); a failed download or a mismatch stops
    it.
+4. For a dev build only: build its exact commit (`from.kernel`, the full sha) on top of the base release, as the old server
+   did: `sudo /usr/local/lib/aidenhq/aidenhq-updater update --build <from.kernel>`. The server then runs `dev-<sha12>`, the
+   dump's own release. The build needs what any dev build needs: the commit on product main with `ci-required` green, and
+   Docker's containerd image store. A required stop cut after the commit does not block it. A commit it cannot build is
+   refused before anything changes.
+5. Restore: `sudo /usr/local/lib/aidenhq/aidenhq-updater restore <folder>`. On a server that does not run the dump's release,
+   `restore` refuses before anything changes and prints the steps for a clean server as commands, in order.
 
 The restore checks the dump and the roles file against their record, and the key against the fingerprint the record holds
 (a key from another install is refused before anything changes). Then it stops every service except Postgres. It puts

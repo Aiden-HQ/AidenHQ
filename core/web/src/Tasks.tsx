@@ -7,23 +7,26 @@
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AssignPicker } from "./AssignPicker";
 import { AssignTrigger } from "./AssignTrigger";
-import { DateForm, Popover, useClampedOverflow } from "./components";
+import { Popover, useClampedOverflow } from "./components";
 import { BoardCard, BoardColumns, LayoutSwitch, MineCard, useLayoutMode, type AssignOpen } from "./DelegatedBoard";
 import { AnswerForm } from "./AnswerForm";
+import { useQuery } from "./cache";
+import { taskQuery } from "./queries";
+import { LaterButton, LaterItems, TaskActions, TaskFacts } from "./TaskDetail";
 import { answerTask, BUCKETS, BUCKET_NAMES, prefixOf, StaleAnswer, tasksApi, type Board, type Bucket, type Card, type IssueView, type WorkCard } from "./kernel-tasks";
 import { cap } from "./format";
 import { Markdown } from "./markdown";
 import { cronText } from "./settings-format";
-import { DELEGATED, NEW_ROWS, SECTIONS, assignable, cardsOf, delegatedCount, delegatedOf, filerOf, mineCount, nextWeekOf, personOf, progressOf, sectionOf, shortName, sourceOf, upcomingGroups, waitingOf, type Section } from "./own-tasks";
+import { DELEGATED, NEW_ROWS, SECTIONS, assignable, cardsOf, delegatedCount, delegatedOf, filerOf, mineCount, personOf, progressOf, sectionOf, shortName, sourceOf, upcomingGroups, waitingOf, type Section } from "./own-tasks";
 import { NOTE_TEXT, searchKey, useTaskSearch } from "./search";
 import { FilterChips, FilterSheet } from "./TaskFilterBar";
 import { chipCount, matches, withChip, type Filters } from "./task-filters";
 import { hintOf as keysHint, useTaskKeys, type TaskAction } from "./task-keys";
 import type { TasksState } from "./tasks-state";
-import { Button, Dialog, DigestRow, Kbd, Monogram, RowDrawer, buttonClass } from "./ui";
+import { Button, Dialog, DigestRow, Kbd, Monogram, RowDrawer } from "./ui";
 import type { DigestItem } from "./ui/DigestList";
 import { Icon, type IconName } from "./ui/icons";
-import { addDays, ago, agoLabel, clockTime, dayDate, todayIn, when, useMobile } from "./util";
+import { ago, agoLabel, clockTime, todayIn, when, useMobile } from "./util";
 import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
 import "./tasks.css";
 import { toast } from "./toast";
@@ -98,63 +101,6 @@ const TaskKeys = ({ columns, later, ranks }: { columns: readonly string[]; later
     {keysHint(columns, later, ranks).map(([k, what]) => <span key={k}>{k.split(" ").map((x) => <Kbd key={x}>{x}</Kbd>)} {what}</span>)}
   </span>
 );
-
-/** Later's places: Today, Tomorrow, Next week, Someday (no date) and any day from the date form. */
-function LaterItems({ timezone, onDate, onSomeday, done }: { timezone: string; onDate: (date: string) => void; onSomeday?: () => void; done: () => void }) {
-  const [picking, setPicking] = useState(false);
-  const today = todayIn(timezone);
-  const tomorrow = addDays(today, 1);
-  const week = nextWeekOf(today);
-  const hint = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { weekday: "short" });
-  const pick = (f: () => void) => () => (done(), f());
-  return (
-    <>
-      <button role="menuitem" onClick={pick(() => onDate(today))}><span>Today</span><span className="menu-hint">{hint(today)}</span></button>
-      <button role="menuitem" onClick={pick(() => onDate(tomorrow))}><span>Tomorrow</span><span className="menu-hint">{hint(tomorrow)}</span></button>
-      <button role="menuitem" onClick={pick(() => onDate(week))}><span>Next week</span><span className="menu-hint">{hint(week)}</span></button>
-      {onSomeday && <button role="menuitem" onClick={pick(onSomeday)}><span>Someday</span></button>}
-      {picking ? <DateForm today={today} min={today} action="Move" primary onPick={(d) => (done(), onDate(d))} /> : <button role="menuitem" onClick={() => setPicking(true)}><span>Pick a date…</span></button>}
-    </>
-  );
-}
-
-/** The Later button: the task's one scheduling control. */
-export function LaterButton({ card, t, board, size }: { card: Card; t: TasksState; board: Board; size?: "sm" }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLButtonElement>(null);
-  return (
-    <div className={`menu-wrap${open ? " open" : ""}`}>
-      <button ref={ref} type="button" className={buttonClass(undefined, size)} aria-haspopup="menu" aria-expanded={open} onClick={(e) => (e.stopPropagation(), setOpen(!open))}>
-        Later <Icon name="chevron" size={12} />
-      </button>
-      {open && (
-        <Popover anchor={ref.current} onClose={() => setOpen(false)}>
-          <LaterItems timezone={board.timezone} onDate={(d) => void t.actions.later(card, d)} onSomeday={() => void t.actions.someday(card)} done={() => setOpen(false)} />
-        </Popover>
-      )}
-    </div>
-  );
-}
-
-/** Merge a task into another of yours: a find field over the owner's open tasks. */
-export function MergeButton({ card, targets, onPick }: { card: Card; targets: Card[]; onPick: (into: Card) => void }) {
-  const [open, setOpen] = useState(false);
-  const [q, setQ] = useState("");
-  const ref = useRef<HTMLButtonElement>(null);
-  const found = targets.filter((c) => c.id !== card.id && c.title.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 8);
-  return (
-    <div className={`menu-wrap${open ? " open" : ""}`}>
-      <button ref={ref} type="button" className="btn" aria-haspopup="menu" aria-expanded={open} onClick={() => (setOpen(!open), setQ(""))}>Merge…</button>
-      {open && (
-        <Popover anchor={ref.current} onClose={() => setOpen(false)}>
-          <input className="menu-find" autoFocus value={q} placeholder="Merge into…" aria-label="Find a task to merge into" onChange={(e) => setQ(e.target.value)} />
-          {found.map((c) => <button key={c.id} role="menuitem" title={c.identifier} onClick={() => (setOpen(false), onPick(c))}><span>{c.title}</span></button>)}
-          {!found.length && <p className="menu-empty">No task matches.</p>}
-        </Popover>
-      )}
-    </div>
-  );
-}
 
 type Glyph = Section | "working" | "needs_you" | "blocked" | "queued" | "done_today" | Bucket;
 const EDGE: Record<string, string> = { new: "var(--triage)", triage: "var(--triage)", today: "var(--today)", upcoming: "var(--tomorrow)", tomorrow: "var(--tomorrow)", later: "var(--later)", backlog: "var(--later)", working: "var(--working)", needs_you: "var(--warn)", blocked: "var(--urgent)", queued: "var(--later)", done_today: "var(--working)" };
@@ -287,7 +233,6 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
   const filterable: Card[] = tab === "delegated" ? board.work : tab === "all" ? [...BUCKETS.flatMap((b) => board.buckets[b]), ...allWork, ...(showDone ? board.done : [])] : BUCKETS.flatMap((b) => board.buckets[b]);
   const counts = { mine: mineCount(board.buckets), delegated: delegatedCount(delegatedOf(board.work)) };
   const today = todayIn(board.timezone);
-  const mergeTargets = BUCKETS.flatMap((b) => board.buckets[b]);
 
   const blocks: Block[] =
     tab === "mine"
@@ -595,7 +540,6 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
           board={board}
           t={t}
           section={blocks.find((b) => cardsIn(b).some((c) => c.id === openCard.id))}
-          mergeTargets={mergeTargets}
           onClose={() => setOpen(null)}
           onAssign={onAssign}
           assigning={assigning?.card.id}
@@ -614,37 +558,22 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
 }
 
 /** The slide-over a row opens: the task's actions and facts, its description, sub-tasks and activity, and a comment box. */
-function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, assigning }: {
+function TaskDrawer({ card, board, t, section, onClose, onAssign, assigning }: {
   card: Card;
   board: Board;
   t: TasksState;
   section?: Block;
-  mergeTargets: Card[];
   onClose: () => void;
   onAssign: AssignOpen;
   assigning?: string;
 }) {
-  const [issue, setIssue] = useState<IssueView | null>(null);
-  const [error, setError] = useState("");
-  const load = () => tasksApi.task(card.id).then((v) => (setIssue(v), setError("")), (e: Error) => setError(e.message));
+  const q = useQuery(taskQuery(card.id));
+  const issue = q.data ?? null;
   const w = "lane" in card ? (card as WorkCard) : undefined;
-  // Work starting moves the card's lane, not its activity: the details (and so the run Stop names) reload then too.
-  useLayoutEffect(() => void load(), [card.id, card.activityAt, w?.lane]);
+  const owner = personOf(board.assignees, card.assignee, card.assigneeName);
   // Stop names the run this card shows working, once its details are loaded: never whichever run is current by then.
   const runningId = issue?.attempts.find((a) => a.state === "running")?.id;
-  const mine = card.assignee === "me";
-  const owner = personOf(board.assignees, card.assignee, card.assigneeName);
-  const filer = filerOf(board.assignees, card.filedBy);
-  const project = board.projects.find((x) => x.id === card.projectId)?.name;
   const prefix = prefixOf(board);
-  const facts: [string, React.ReactNode][] = [
-    ["Assignee", owner && assignable(card) ? <AssignTrigger who={owner} open={assigning === card.id} label={`${owner.kind === "me" ? "Assign" : "Reassign"} ${card.title}, now ${shortName(owner)}`} onOpen={(a) => onAssign(card, a)} /> : owner && shortName(owner)],
-    ["Project", project],
-    ["Filed by", filer && shortName(filer)],
-    ["When", card.scheduled ? dayDate(card.scheduled.date) : when(card.createdAt)],
-    ["Repeats", card.recurring && (card.recurring.paused ? "Paused" : card.recurring.nextRunAt ? `Next ${when(card.recurring.nextRunAt)}` : "Yes")],
-    ["Task", <span title="The task's reference">{card.identifier}</span>],
-  ];
   const head = (
     <>
       {section && <SectionGlyph glyph={section.glyph} />}
@@ -659,19 +588,13 @@ function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, 
         {(w ? progressOf(w) : waitingOf(card)) && <p className={`tk-dwait${w && w.lane !== "needs_you" ? " calm" : ""}`}>{w ? progressOf(w) : waitingOf(card)}</p>}
         {assignable(card) && (
           <div className="tk-acts">
-            <Button variant="primary" onClick={() => (onClose(), void t.actions.done(card))}><Icon name="check" size={14} /> Done</Button>
-            {mine && <LaterButton card={card} t={t} board={board} />}
-            {mine && <MergeButton card={card} targets={mergeTargets} onPick={(into) => (onClose(), void t.actions.merge(card, into))} />}
-            {w?.failed && <Button onClick={() => void t.actions.retry(card)}>Try again</Button>}
-            {w?.lane === "working" && <Button variant="danger" disabled={!runningId} onClick={() => runningId && void t.actions.stop(card, runningId)}>Stop</Button>}
-            <span className="tk-grow" />
-            <Button onClick={() => (onClose(), void t.actions.dismiss(card))}>Dismiss</Button>
+            <TaskActions task={card} t={t} board={board} running={runningId} onLeave={onClose}><span className="tk-grow" /></TaskActions>
           </div>
         )}
-        <dl className="tk-fields">{facts.filter(([, v]) => v).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}{issue?.lines.map((l) => <div key={l.id} className="tk-line-row"><dt>{l.label}</dt><dd className={l.tone ? `tk-line ${l.tone}` : undefined}>{l.text}</dd></div>)}</dl>
-        {error && <p className="alert">{error}</p>}
-        {!issue && !error && <p className="tk-none">Loading…</p>}
-        {issue && <TaskBody issue={issue} prefix={prefix} onChanged={() => void load().then(t.reload)} />}
+        <TaskFacts task={card} issue={issue} assignee={owner && assignable(card) ? <AssignTrigger who={owner} open={assigning === card.id} label={`${owner.kind === "me" ? "Assign" : "Reassign"} ${card.title}, now ${shortName(owner)}`} onOpen={(a) => onAssign(card, a)} /> : undefined} />
+        {q.error && !issue && <p className="alert">{q.error}</p>}
+        {!issue && !q.error && <p className="tk-none">Loading…</p>}
+        {issue && <TaskBody issue={issue} prefix={prefix} onChanged={() => void q.reload().then(t.reload)} />}
       </div>
     </RowDrawer>
   );
@@ -679,7 +602,7 @@ function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, 
 
 /** A task's description, sub-tasks and activity with the comment box: the drawer's and the task page's. */
 export function TaskBody({ issue, prefix, onChanged }: { issue: IssueView; prefix: string; onChanged: () => void }) {
-  const about = !!issue.description || issue.children.length > 0 || !!issue.parentRef;
+  const about = !!issue.description || issue.children.length > 0;
   return (
     <div className={about ? "tk-cols" : undefined}>
       {about && <div>
@@ -700,12 +623,6 @@ export function TaskBody({ issue, prefix, onChanged }: { issue: IssueView; prefi
                 </li>
               ))}
             </ul>
-          </section>
-        )}
-        {issue.parentRef && (
-          <section className="tk-area">
-            <h3>Part of</h3>
-            <div className="tk-link"><b>{issue.parentRef.title}</b><a className="btn" href={`#/t/${issue.parentRef.identifier}`}>Open</a></div>
           </section>
         )}
       </div>}

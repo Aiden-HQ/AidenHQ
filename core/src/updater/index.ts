@@ -1,6 +1,6 @@
 // aidenhq-updater: the host program outside the kernel that verifies releases and runs each upgrade as a locked, resumable
 // state machine (plan p7 Tasks 2-6). It imports only zod and core/src/kinds (`updater-standalone`).
-export { CoreManifest, DEV_NAME, isDev, untrustedImage, FORMAT, NIGHT_RETRIES, NIGHT_WINDOW, Phase, RETRY_BACKOFF_MS, Retries, UpdaterState, chooseRelease, compareCore, dumpDue, inNightWindow, next, nightFiling, runningOf, phaseSeconds, preflight, pullOnlyFailure, resumeAction, retryDue, settled, type Retry, type Sizes, type StepResult } from "./decide.ts";
+export { CoreManifest, DEV_NAME, isDev, untrustedImage, FORMAT, NIGHT_RETRIES, NIGHT_WINDOW, Phase, RETRY_BACKOFF_MS, Retries, UpdaterState, chooseRelease, compareCore, dumpDue, inNightWindow, next, nightFiling, restoreRefusal, restoreSteps, runningOf, phaseSeconds, preflight, pullOnlyFailure, resumeAction, retryDue, settled, type Retry, type Sizes, type StepResult } from "./decide.ts";
 export { Channel, RateLimited, Refused, fetchPublished, github, readChannel, releaseChoice, verifyManifest, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
 export { EXIT_RESTART, Restart, Uncertain, archKey, repair, replaceBinary, resume, runUpgrade, unfinished, withSettled, type Host, type RunOpts } from "./run.ts";
 export { Alert, Busy, STATE_DIR, cutoverStore, fileStore, withLock, withLockWait, type Fs, type Incident, type StateStore } from "./state.ts";
@@ -27,7 +27,7 @@ export { FreezeStatus, OPEN_SQL, PC_RESET_SH, QUIESCE_SQL, RESET_SQL, TERMINATE_
 export { LegacyReclaim, ROLLBACK_WINDOW_MS, decideLegacyReclaim, planLegacyReclaim, reclaimLegacy, windowEnd, type LegacyReclaimDeps, type LegacyReclaimStep } from "./legacy-reclaim.ts";
 export { appendInstallLog, INSTALL_LOG, install, type InstallDeps, type InstallFlags } from "./install.ts";
 export { SelfUpdated, wire } from "./wire.ts";
-export { DEV_IMAGES, buildDev, forward, skippedStop, type DevDeps } from "./dev-build.ts";
+export { DEV_IMAGES, buildDev, forward, rebuildBase, skippedStop, type DevDeps } from "./dev-build.ts";
 export { updateRequest, updateWorker, type WorkerDeps } from "./update-cli.ts";
 export { serviceRestart } from "./module-restart.ts";
 export { seedFiles } from "./seed.ts";

@@ -4,6 +4,7 @@
 import { useRef, useState } from "react";
 import { uuid } from "./kernel-chat";
 import { opsApi } from "./kernel-ops";
+import { scheduleChange, settingsApi } from "./kernel-settings";
 import { tasksApi, type Board, type IssueView } from "./kernel-tasks";
 import { assignable, shortName } from "./own-tasks";
 import { ScheduleField, readSchedule } from "./ScheduleField";
@@ -31,7 +32,7 @@ export function Repeats({ issue, board, busy, run }: { issue: IssueView; board: 
         <p>{cronText(r.cron)} · {r.tz}{r.paused ? " · paused" : r.nextRunAt ? ` · next ${when(r.nextRunAt)}` : ""}</p>
         <div className="tk-acts">
           <Button disabled={busy || r.paused || !row} onClick={() => void run("run", async () => { request.current ??= uuid(); await opsApi.runNow(r.schedule, request.current); request.current = undefined; }, "Started. The result arrives as a message.")}>Run now</Button>
-          <Button disabled={busy || !row} onClick={() => row && void run("pause", () => opsApi.saveSchedule(row.id, "paused", !r.paused, row.revs.paused), r.paused ? "Resumed" : "Paused")}>{r.paused ? "Resume" : "Pause"}</Button>
+          <Button disabled={busy || !row} onClick={() => row && void run("pause", () => settingsApi.save([scheduleChange(row.id, "paused", !r.paused, row.revs.paused)]), r.paused ? "Resumed" : "Paused")}>{r.paused ? "Resume" : "Pause"}</Button>
           {r.definition && <Button disabled={busy} onClick={() => void run("stop", async () => { if (!(await tasksApi.stopRecurring(issue.id)).stopped) throw new Error("it already stopped repeating"); }, `${issue.identifier} no longer repeats`)}>Stop repeating</Button>}
           <a className="btn" href="#/tasks/scheduled">Change time</a>
         </div>

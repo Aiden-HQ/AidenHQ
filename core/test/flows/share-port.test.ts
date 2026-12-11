@@ -65,7 +65,7 @@ test("Save refuses a module that changed since the preview, one the scan now blo
   expect(await blocked.port.publish(ws, user, save)).toMatchObject({ kind: "refused", code: "share_blocked" });
   expect(blocked.writes).toEqual([]);
   expect(await setup({ write: { kind: "refused", code: "tool_refuses", why: "me/market `main` moved since the preview: preview again" } }).port.publish(ws, user, save)).toMatchObject({ kind: "refused", why: expect.stringContaining("moved since the preview") });
-  expect(await setup({ write: { kind: "failed", error: "GitHub said no" } }).port.publish(ws, user, save)).toMatchObject({ kind: "refused", code: "publish_failed" });
+  expect(await setup({ write: { kind: "failed", error: "GitHub said no" } }).port.publish(ws, user, save)).toMatchObject({ kind: "refused", code: "tool_failed" });
   expect(await setup({ write: { kind: "unknown" } }).port.publish(ws, user, save)).toMatchObject({ kind: "refused", code: "delivery_unknown" });
   // A delivered commit whose answer names no oid is still published.
   expect(await setup({ write: { kind: "ok", result: {} } }).port.publish(ws, user, save)).toEqual({ commit: null });

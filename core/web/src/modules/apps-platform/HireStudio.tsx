@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
-import { chatApi } from "../../kernel-chat";
-import { agentsApi } from "../../kernel-agents";
+import { useEffect, useState } from "react";
 import { useQuery } from "../../cache";
-import { APP_QUERIES, usePoll } from "./hooks";
+import { maybeTaskQuery, QUERIES } from "../../queries";
+import { APP_QUERIES } from "./hooks";
 import { Studio, type ThreadProps } from "./Studio";
 import type { BuildRow } from "./data";
 import { EmptyState, LinkButton } from "../../ui";
@@ -16,27 +15,29 @@ import { EmptyState, LinkButton } from "../../ui";
 const ADDED_WITHIN = 10 * 60_000;
 
 export function HireStudio({ name, ...thread }: { name: string } & ThreadProps) {
-  const { data, error, reload } = useQuery(APP_QUERIES.teammateBuilds);
+  const { data, error } = useQuery(APP_QUERIES.teammateBuilds);
   const all = data?.builds ?? [];
   const byTask = all.find((b) => b.task.toLowerCase() === name);
   const real = all.find((b) => b.name === name) ?? byTask;
   const asRequest = !real && /^[a-z]+-\d+$/.test(name);
   // Whether the request is still open: a settled one with no record will never build.
-  const [open, setOpen] = useState<boolean | undefined>();
-  const look = useCallback(() => (asRequest && data ? void chatApi.thread(name.toUpperCase()).then((t) => setOpen(t.status === "open" || t.status === "waiting_owner"), () => undefined) : undefined), [asRequest, data, name]);
-  useEffect(look, [look]);
-  // Once the hire is live the roster is read afresh (not the server's cached list) on every poll until the teammate shows. A teammate
-  // missing from it counts as removed only some minutes after the record went live (the apply that adds it may not have landed yet).
+  const request = useQuery(maybeTaskQuery(asRequest && data ? name.toUpperCase() : undefined, "")).data;
+  const open = request ? request.status === "open" || request.status === "waiting_owner" : undefined;
+  // Once the hire is live it is on the roster when the apply that adds it lands. A teammate missing from it counts as removed only some
+  // minutes after the record went live (that apply may not have landed yet).
   const live = real?.stage === "live";
-  const [here, setHere] = useState<boolean | undefined>();
   const liveAt = real?.updated_at;
-  const checkRoster = useCallback(
-    () => live && here !== true ? void agentsApi.read().then((r) => setHere(r.roster.some((a) => a.key === real?.name) ? true : Date.now() - (liveAt ?? 0) > ADDED_WITHIN ? false : undefined), () => undefined) : undefined,
-    [live, here, real?.name, liveAt],
-  );
-  useEffect(() => setHere(undefined), [real?.name]);
-  useEffect(checkRoster, [checkRoster]);
-  usePoll(() => void Promise.all([reload(), look(), checkRoster()]), 10_000);
+  const roster = useQuery(QUERIES.roster).data;
+  const onRoster = live && roster ? roster.roster.some((a) => a.key === real?.name) : undefined;
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    setLate(false);
+    // Absent only once a roster read has landed to say so.
+    if (!live || onRoster || !roster) return;
+    const t = setTimeout(() => setLate(true), Math.max(0, (liveAt ?? 0) + ADDED_WITHIN - Date.now()));
+    return () => clearTimeout(t);
+  }, [live, onRoster, !!roster, liveAt, real?.name]);
+  const here = onRoster ? true : late ? false : undefined;
   // The address moves to the hire's name only while this Studio is the page (not under a task or run opened over it); the Studio itself is already on the hire's name.
   useEffect(() => void (byTask && byTask.name !== name && location.hash.replace(/^#\/?/, "") === `agents/m/apps/hire/${name}` && location.replace(`#/agents/m/apps/hire/${byTask.name}`)), [byTask, name]);
 

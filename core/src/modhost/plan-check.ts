@@ -1,4 +1,4 @@
-import { clipText, fieldAt, type Connection } from "@aidenhq/core-sdk";
+import { clipText, expandField, fieldAt, signedPaths, type Connection } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import PostalMime, { type Address } from "postal-mime";
 import { generateRequestDetails } from "web-push";
@@ -447,6 +447,9 @@ function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, a
   return undefined;
 }
 
+// Every string a request body holds, at any depth.
+const leaves = (v: unknown): string[] => (typeof v === "string" ? [v] : Array.isArray(v) ? v.flatMap(leaves) : isMap(v) ? Object.values(v).flatMap(leaves) : []);
+
 /** The problem with a plan against the tool's declaration and the signed args, or undefined when it renders what was
  *  signed. A `refs` problem is a plan the executor could never complete. */
 export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args: unknown; allowHttp: boolean }): Promise<string | undefined> {
@@ -455,7 +458,7 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
   if (!verify) return "the tool declares no `verify`, so what it plans cannot be checked";
   if (!isMap(args)) return "the arguments are not an object";
   const signs = tool.signs;
-  if (signs !== undefined && verify.content?.arg !== signs) return `a signing tool's verify.content must name its signed field ${signs}`;
+  if (signs !== undefined && verify.content?.arg !== signedPaths(signs)[0]) return `a signing tool's verify.content must name its first signed field ${signedPaths(signs)[0]}`;
   // A clipped body could cut the signature off: only an unsigned push clips.
   if (signs !== undefined && verify.content?.clip) return "a signing tool's content is sent whole: it declares no clip";
   if ("webpush" in plan) {
@@ -536,6 +539,19 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     const bad = await checkRequest(verify, req, args, target, openers);
     if (bad) return `request ${i}: ${bad}`;
     for (const pt of scoped) if (pt.route !== undefined && onRoute(pt.route, req, target)) scoped.delete(pt);
+  }
+  // The other signed fields (a review's line comments) have no pointer of their own: each signed text is one of the request
+  // bodies' strings, one for one, so a rendered comment cannot be swapped for unsigned text.
+  if (signs !== undefined) {
+    const sent = plan.requests.flatMap((r) => leaves(r.body));
+    for (const path of signedPaths(signs).slice(1)) {
+      for (const at of expandField(args, path)) {
+        const text = fieldAt(args, at);
+        const i = typeof text === "string" ? sent.indexOf(text) : -1;
+        if (i < 0) return `the signed text at ${at} is not in the request`;
+        sent.splice(i, 1);
+      }
+    }
   }
   // A route-scoped pointer the agent gave holds somewhere: the signed words, or the named people, are in the plan.
   for (const pt of scoped) return `${pt.arg} is given, and no request is on ${pt.route ?? ""}`;

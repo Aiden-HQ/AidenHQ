@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.6.0
+core: ^2.8.0
 name: github
 title: GitHub
 description: "One GitHub sign-in (a code typed at github.com). Agents read and work in GitHub as you, labelled as AidenHQ: issues, pull requests, reviews, checks and code."
@@ -546,7 +546,7 @@ connections:
             /state: [open, closed]
             /state_reason: [completed, not_planned]
       github_pr_review:
-        signs: body
+        signs: [body, "comments[].body"]
         verify:
           format: json
           routes:

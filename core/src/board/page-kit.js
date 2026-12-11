@@ -185,23 +185,14 @@ const linkBtn = (text, fn) => { const b = h("button", { type: "button", classNam
 //   usable(id)   whether the active provider can run that id: the list and the typed "Use" row offer only ids it can run, so a click
 //                and Enter both pick a model the page will accept
 //   name         the name of the hidden input that carries the chosen id (for a page that submits a form)
-const MP_WORDS = { gpt: "GPT", glm: "GLM", deepseek: "DeepSeek", openai: "OpenAI", qwen: "Qwen", llm: "LLM", ai: "AI" };
-const MP_VENDORS = { openai: "OpenAI", deepseek: "DeepSeek", "x-ai": "xAI", "meta-llama": "Meta", mistralai: "Mistral", moonshotai: "Moonshot AI", "z-ai": "Z.ai" };
 const mpShort = (id) => String(id ?? "").replace(/^~/, "");
-const mpName = (id) => mpShort(id).split("/").pop().split(":")[0].replace(/-latest$/, "").split("-").reduce((out, w) => {
-  if (/^\d{1,2}$/.test(w) && /^\d+(\.\d+)*$/.test(out[out.length - 1] ?? "")) out[out.length - 1] += `.${w}`; else out.push(w);
-  return out;
-}, []).map((w) => MP_WORDS[w.toLowerCase()] ?? w.replace(/^./, (c) => c.toUpperCase())).join(" ");
-const mpProvider = (id) => { const v = mpShort(id).split("/"); return v.length > 1 ? MP_VENDORS[v[0]] ?? v[0].replace(/^./, (c) => c.toUpperCase()) : ""; };
 let mpN = 0, mpCatalog = null;
-// The board's catalog, asked once per page (a failed or empty read is asked again at the next open). A catalog model's name drops the provider prefix the catalog carries ("OpenAI: GPT"), as ModelPicker.tsx does.
+// The board's catalog, asked once per page (a failed or empty read is asked again at the next open). Its names, provider labels and families are the kernel's (`GET /api/models`); a name drops the provider prefix the catalog carries ("OpenAI: GPT"), as ModelPicker.tsx does.
 const mpLoad = () => (mpCatalog ??= send("aidenhq/models", {}).then((r) => {
   if (!r?.models?.length) throw new Error("empty");
-  return r.models.map((m) => ({ id: m.id, name: String(m.name ?? "").replace(/^[^:]+:\s*/, "") || mpName(m.id), provider: mpProvider(m.id), meta: [m.context ? (m.context >= 1e6 ? `${Number((m.context / 1e6).toFixed(1))}M` : `${Math.round(m.context / 1e3)}k`) : "", `$${mpPrice(m.in)} / $${mpPrice(m.out)}`].filter(Boolean).join(" · "), created: m.created ?? "", cat: true }));
+  return r.models.map((m) => ({ id: m.id, name: String(m.name ?? "").replace(/^[^:]+:\s*/, "") || m.id, provider: m.provider, family: m.family, meta: [m.context ? (m.context >= 1e6 ? `${Number((m.context / 1e6).toFixed(1))}M` : `${Math.round(m.context / 1e3)}k`) : "", `$${mpPrice(m.in)} / $${mpPrice(m.out)}`].filter(Boolean).join(" · "), created: m.created ?? "", cat: true }));
 }).catch(() => { mpCatalog = null; return []; }));
 const mpPrice = (n) => (n === 0 ? "0" : n >= 10 ? String(Math.round(n)) : String(Number(n.toPrecision(2))));
-// A model's family: its id without version numbers and dates, so the newest of a family shows and older versions wait for a search (model-catalog.ts `family`).
-const mpFamily = (id) => { const [name = "", variant = ""] = mpShort(id).split(":"), [vendor = "", ...rest] = name.split("/"); return `${vendor}/${rest.join("/").split("-").filter((t) => !/^(v?\d+(\.\d+)*|\d{8})$/.test(t)).join("-")}${variant && `:${variant}`}`; };
 // A manual popover stays open by itself: the open picker closes on a press elsewhere, a scroll or resize of the page, and when the frame loses focus.
 addEventListener("pointerdown", (e) => { if (mpOpen && !mpOpen.has(e.target)) mpOpen.close(false); }, true);
 addEventListener("resize", () => mpOpen?.close(false));
@@ -212,11 +203,14 @@ addEventListener("scroll", (e) => { if (mpOpen && !mpOpen.has(e.target)) mpOpen.
 visualViewport?.addEventListener("resize", () => mpOpen?.keep?.());
 const modelPicker = (k) => {
   const uid = `mp${++mpN}`;
-  const own = (k.models ?? []).map((m) => (typeof m === "string" ? { id: m } : m)).map((m) => ({ ...m, name: m.name ?? mpName(m.id), provider: m.provider ?? mpProvider(m.id) }));
+  const given = (k.models ?? []).map((m) => (typeof m === "string" ? { id: m } : m));
+  // A page's own model is worded by the page, else by the catalog once it has landed, else by its id.
+  const dress = (m, c) => ({ ...m, name: m.name ?? c?.name ?? mpShort(m.id), provider: m.provider ?? c?.provider ?? "" });
+  let own = given.map((m) => dress(m));
   const rec = new Set(k.recommended ?? own.map((r) => r.id));
   // The page's models first, then the catalog's; a model shows once, as the page named it.
   let rows = own, cat = [];
-  const info = (id) => rows.find((r) => r.id === id) ?? { id, name: mpName(id), provider: mpProvider(id) };
+  const info = (id) => rows.find((r) => r.id === id) ?? { id, name: mpShort(id), provider: "" };
   let value = k.value ?? "", query = "", act = 0, items = [];
   const trigger = h("button", { type: "button", className: "mp-trigger" });
   trigger.dataset.f = k.label; trigger.setAttribute("aria-haspopup", "listbox"); trigger.setAttribute("aria-expanded", "false"); trigger.setAttribute("aria-controls", `${uid}-list`);
@@ -247,14 +241,14 @@ const modelPicker = (k) => {
     if (li) { input.setAttribute("aria-activedescendant", li.id); if (scroll) reveal(li); } else input.removeAttribute("aria-activedescendant");
   };
   const build = () => {
-    const q = query.trim().toLowerCase(), typed = query.trim(), fits = (id) => !k.usable || k.usable(id), hit = rows.filter((r) => fits(r.id) && (!q || `${r.name} ${r.id} ${r.provider}`.toLowerCase().includes(q)));
+    const q = query.trim().toLowerCase(), typed = query.trim(), fits = (id) => !k.usable || k.usable(id), hit = rows.filter((r) => fits(r.id) && (!q || [`${r.name} ${r.id} ${r.provider}`.toLowerCase()].some((t) => t.includes(q) || t.replace(/[-_/]/g, " ").includes(q))));
     const groups = [{ title: "Recommended", rs: hit.filter((r) => rec.has(r.id)) }], by = new Map();
     // Catalog models by provider, newest first, the "~…-latest" aliases in a group of their own; older versions of a family wait for a search.
     const byNew = (a, b) => b.created.localeCompare(a.created) || a.id.localeCompare(b.id), left = hit.filter((x) => !rec.has(x.id)), rest = [...left.filter((x) => !x.cat), ...left.filter((x) => x.cat).sort(byNew)], newest = new Map();
     // The newest of a family is judged over the whole usable catalog, so a recommended newest doesn't make its older sibling look new.
-    for (const r of cat.filter((x) => fits(x.id) && !x.id.startsWith("~")).sort(byNew)) if (!newest.has(mpFamily(r.id))) newest.set(mpFamily(r.id), r.id);
+    for (const r of cat.filter((x) => fits(x.id) && !x.id.startsWith("~")).sort(byNew)) if (!newest.has(r.family)) newest.set(r.family, r.id);
     for (const r of rest) {
-      if (!q && r.cat && !r.id.startsWith("~") && newest.get(mpFamily(r.id)) !== r.id) continue;
+      if (!q && r.cat && !r.id.startsWith("~") && newest.get(r.family) !== r.id) continue;
       const g = r.id.startsWith("~") ? "Latest aliases" : r.provider || "Other";
       by.set(g, [...(by.get(g) ?? []), r]);
     }
@@ -314,8 +308,9 @@ const modelPicker = (k) => {
     // The catalog lands into the open list (the typed search kept); a closed picker only takes it for its trigger's name.
     mpLoad().then((all) => {
       if (!all.length) return;
-      const ids = new Set(own.map((r) => r.id));
-      cat = all; rows = [...own, ...all.filter((r) => !ids.has(r.id))]; paint();
+      const by = new Map(all.map((r) => [r.id, r]));
+      own = given.map((m) => dress(m, by.get(m.id)));
+      cat = all; rows = [...own, ...all.filter((r) => !own.some((o) => o.id === r.id))]; paint();
       // The list changes under the cursor: the highlighted model stays highlighted.
       if (isOpen()) { const was = items[act]?.id; build(); const i = items.findIndex((x) => x.id === was); if (i >= 0) { act = i; mark(true); } }
     });

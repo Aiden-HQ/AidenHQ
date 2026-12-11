@@ -70,7 +70,7 @@ const COVERAGE = t("coverage_repo", ["repo"], {
   details_done: "boolean", runs_through: "timestamptz", prs_read: "text", commits_read: "text",
 });
 
-export const TABLES: Table[] = [ISSUE, PROJECT, ITEM, USERS, PR_STAT, PR_REVIEW, PR_EVENT, CI_CHECK, RELEASE, DEPLOYMENT, COMMIT, PR_COMMENT, PR_THREAD, PR_FILE, WF_RUN, WF_JOB, COVERAGE];
+const TABLES: Table[] = [ISSUE, PROJECT, ITEM, USERS, PR_STAT, PR_REVIEW, PR_EVENT, CI_CHECK, RELEASE, DEPLOYMENT, COMMIT, PR_COMMENT, PR_THREAD, PR_FILE, WF_RUN, WF_JOB, COVERAGE];
 
 // Org syncs and velocity walks are time cursors that re-read two hours behind their newest item (search and list endpoints
 // show an item late); the feed's scopes carry token cursors of ETags.

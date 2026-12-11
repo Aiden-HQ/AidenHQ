@@ -21,7 +21,7 @@ const moduleName = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "a module name is lo
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "2.7.0";
+export const MODULE_API = "2.8.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^2.0.0" } as const;
 // semver.org's grammar.
@@ -231,7 +231,9 @@ const Verify = z.strictObject({
 // refusal or any change sends nothing (a merge whose PR changed while it waited for a decision).
 const Send = z
   .strictObject({
-    signs: text.optional(),
+    // The signed text fields: one path, or a list (`[body, comments[].body]`; `[]` after a key is every item of that list),
+    // kept as one comma-separated string. The first is the tool's main text.
+    signs: z.union([text, z.array(text).min(1)]).transform((v) => (typeof v === "string" ? v : v.join(","))).optional(),
     none: z.string().optional(),
     refuse: z.string().optional(),
     verify: Verify.optional(),
@@ -462,6 +464,8 @@ export type SettingDecl = z.infer<typeof SettingDecl>;
 // First path segments the kernel's own listener serves (the Board's API, its sign-in and OAuth, the owner MCP, the
 // first run, 3a's `/c/`): a sign-in's callback outside them can never shadow one of their routes.
 const RESERVED_SEGMENTS = new Set(["c", "api", "apps", "auth", "oauth2", "mcp", "v1"]);
+// A webhook is a POST route: the sandbox listener's POST namespace joins the kernel's (a sign-in callback is a GET, so its set stays as shipped).
+const WEBHOOK_RESERVED = new Set([...RESERVED_SEGMENTS, "sandbox"]);
 const Signin = z.strictObject({
   id: name,
   label: text,
@@ -481,6 +485,8 @@ const Signin = z.strictObject({
 }).superRefine((s, ctx) => {
   const first = (s.callback_path ?? `/${s.id}/callback`).split("/")[1] ?? "";
   if (RESERVED_SEGMENTS.has(first)) ctx.addIssue({ code: "custom", path: [s.callback_path ? "callback_path" : "id"], message: `a callback under /${first}/ would shadow the kernel's own routes: pick another path` });
+  // The health probes are whole paths (`/live`, `/ready`): `/ready/callback` is free, `/ready` itself is the kernel's GET route.
+  if (s.callback_path === "/live" || s.callback_path === "/ready") ctx.addIssue({ code: "custom", path: ["callback_path"], message: `${s.callback_path} is the kernel's own health probe: pick another path` });
 });
 
 const SetupFlow = z.strictObject({
@@ -544,6 +550,9 @@ const SourceEntry = z.strictObject({
       verify: z.strictObject({ scheme: z.enum(["hmac-sha256", "slack-v0"]), header: text, secret: text }),
       challenge: z.literal("slack-url-verification").optional(),
     })
+    .refine((w) => w.path === undefined || !WEBHOOK_RESERVED.has(w.path.split("/")[1] ?? ""), { message: "a webhook under a path the kernel's own listener serves would shadow its routes: pick another path", path: ["path"] })
+    // `/hooks/<source>/:account` is every source's default route: an explicit path of that shape could overlap another source's.
+    .refine((w) => w.path === undefined || !/^\/hooks\/[^/]+\/[^/]+$/.test(w.path), { message: "/hooks/<name>/<x> is the shape of each source's default webhook route: pick another path", path: ["path"] })
     .optional(),
   // `react`: the write tool that adds the source's own acknowledgement of a summons (Slack's 👀), `<connection>.<tool>` when it is
   // another connection's of the same module. A source with no such thing
