@@ -121,6 +121,7 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
     const ms = deadline - Date.now();
     if (ms <= 0) throw new Expired();
     await c.query(`${begin ? "begin; " : ""}set local search_path = ${ident(schemaOf(module))}; set local statement_timeout = ${Math.max(1, Math.floor(ms))}`);
+    if (Date.now() >= deadline) throw new Expired();
     // The extended protocol takes one statement only, even with no parameters.
     const q: pg.QueryConfig & { queryMode: "extended" } = { text: sql, values: params, queryMode: "extended" };
     const r = await c.query(q);
