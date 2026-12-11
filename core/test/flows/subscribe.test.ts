@@ -10,7 +10,7 @@ import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { memVault, post, testDecl, type Message } from "../fixtures/source-world.ts";
+import { memVault, message, post, testDecl, type Message } from "../fixtures/source-world.ts";
 import { channelChat } from "../chat-fixture.ts";
 
 setDefaultTimeout(30_000);
@@ -553,9 +553,12 @@ test("a module's work pass held in its handler never delays another module's del
 test("a page mixing the module's own work with other events is delivered one kind at a time, in order", () =>
   run(async (s) => {
     const [sub] = await s.subscribe("watcher", [{ handler: "on_own", filter: { connection: "watcher", resource: "*" } }]);
-    await s.send({ id: "c1", connection: "watcher" });
-    await s.emitOwn("d1");
-    await s.send({ id: "c2", connection: "watcher" });
+    // One commit, so the consumer reads one mixed page.
+    await s.w.tx(async (x) => {
+      await append(x.tx, x.ws, message({ id: "c1", connection: "watcher" }));
+      await append(x.tx, x.ws, { source: "watcher", sourceId: "sub:test:d1", kind: "watcher.due", actor: { kind: "system" }, body: { id: "d1" } });
+      await append(x.tx, x.ws, message({ id: "c2", connection: "watcher" }));
+    });
     await drained(s, sub!);
     expect(s.handled.map(ids)).toEqual([["c1"], ["d1"], ["c2"]]);
     expect(s.asked.map((a) => [a.dbOnly, a.deadlineMs])).toEqual([
@@ -1506,11 +1509,12 @@ const named = {
     const got: string[] = [];
     s.ref.handle = async (events) => (got.push(...ids(events)), []);
     const [sub] = (await s.subscribe("other", [{ handler: "only", filter: { connection: CONN, resource: "*" } }])) as [string];
-    return { sub, delivered: async () => got, grant: () => s.readsAs("other-reader", "other").then(() => undefined) };
+    // A module subscription files nothing of its own: only what its handler is handed counts.
+    return { sub, delivered: async () => got, filed: async () => false, grant: () => s.readsAs("other-reader", "other").then(() => undefined) };
   },
   routine: async (s: S) => {
     const r = await routine(s, "named", "named.only", { filter: Selector.parse({ connection: CONN, resource: "*" }), granted: false });
-    return { sub: await r.sub(), delivered: async () => routineIds(s, await r.task()), grant: () => s.grantRead(r.agent).then(() => undefined) };
+    return { sub: await r.sub(), delivered: async () => routineIds(s, await r.task()), filed: async () => (await r.task()) !== null, grant: () => s.grantRead(r.agent).then(() => undefined) };
   },
 };
 test.each([
@@ -1522,6 +1526,7 @@ test.each([
     await s.send({ id: "x1", text: "secret words" });
     await drained(s, n.sub);
     expect(await n.delivered()).toEqual([]);
+    expect(await n.filed()).toBe(false);
     const first = await refusals(s, n.sub);
     expect(first).toEqual([{ position: null, source_id: null, why: expect.stringContaining(`not granted a read of ${CONN}`), detail: { subscription: n.sub, connection: CONN } }]);
     expect(JSON.stringify(first)).not.toContain("secret");
@@ -1529,6 +1534,7 @@ test.each([
     await s.send({ id: "x2", text: "still secret" }, { id: "m1", connection: "mail" });
     await drained(s, n.sub);
     expect(await n.delivered()).toEqual([]);
+    expect(await n.filed()).toBe(false);
     expect(await refusals(s, n.sub)).toHaveLength(1);
     // Granted since: the next event from it is delivered and resolves the refusal.
     await n.grant();
