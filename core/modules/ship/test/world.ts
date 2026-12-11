@@ -150,7 +150,7 @@ export async function shipWorld(o: { carry?: boolean } = {}): Promise<ShipWorld>
   h.host.registerHostFn("checks.run", z.unknown(), async (_c, a) => (checks.runs.push(z.record(z.string(), z.unknown()).parse(a)), { id: `chk_${checks.runs.length}`, hash: "recipe" }), declared);
   h.host.registerHostFn("checks.result", z.unknown(), async () => checks.view, declared, true);
   h.host.registerHostFn("checks.kept", z.unknown(), async () => checks.kept, declared);
-  h.host.registerHostFn("checks.verify", z.unknown(), async () => ({ ok: true }), declared);
+  h.host.registerHostFn("checks.verify", z.unknown(), async () => ({ ok: true }), declared, true);
   // Journeys hand Ship its events themselves: the kernel never delivers to it beside them (a saved setting's `settings.changed`
   // included: Ship reads its settings at each round, and a journey that means the change's own round delivers it by hand).
   await holdModule(h, "ship");
