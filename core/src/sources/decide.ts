@@ -143,10 +143,13 @@ type SourceShape = { cursor: "time" | "token"; overlapMs: number };
 
 // Which walk a pass step reads. Live and a pending history walk take turns (`last` is the walk the previous step read), so
 // neither a busy live feed nor a long walk starves the other; a walk waiting out its own retry clock leaves live alone.
-export function walkOf(s: Pick<ScopeState, "state" | "resync">, o: { liveDone: boolean; last?: Walk | undefined; now: Date }): Walk | undefined {
-  const history = s.state === "history" && !(s.resync?.retryAt !== undefined && Date.parse(s.resync.retryAt) > o.now.getTime());
-  if (history && (o.liveDone || o.last === "live")) return "history";
-  return o.liveDone ? undefined : "live";
+// `held` are the walks that yielded and wait on their own clock inside this pass: the other walk goes on.
+export function walkOf(s: Pick<ScopeState, "state" | "resync">, o: { liveDone: boolean; last?: Walk | undefined; now: Date; held?: readonly Walk[] | undefined }): Walk | undefined {
+  const held = o.held ?? [];
+  const live = !o.liveDone && !held.includes("live");
+  const history = s.state === "history" && !(s.resync?.retryAt !== undefined && Date.parse(s.resync.retryAt) > o.now.getTime()) && !held.includes("history");
+  if (history && (!live || o.last === "live")) return "history";
+  return live ? "live" : undefined;
 }
 
 export function fetchFrom(s: ScopeState, src: SourceShape, walk: Walk): FetchFrom {
