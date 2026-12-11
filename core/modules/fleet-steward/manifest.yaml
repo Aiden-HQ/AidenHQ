@@ -64,7 +64,7 @@ agents:
       security?: [scan_status]
       # Reads only: why a review gate or a machine's upkeep is stuck.
       code_review?: [code_review_runs, code_review_run_detail, code_review_gate]
-      server_manager?: [server_manager_status, server_manager_due, server_manager_check]
+      server_manager?: [server_manager_status, server_manager_check]
       # The notes: its one correction tool, meeting notes.
       meetings?: [meeting_notes_search, meeting_note_read, meeting_note_correct]
       # The owner-task recheck (skill owner-triage) reads each task's source: reads only, each when installed.

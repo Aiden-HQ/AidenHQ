@@ -205,7 +205,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       if (tail && ("answer" in tail || !tail.call.view)) {
         // Answered here (find, schema, a tail call naming no tool of the run's): journaled and counted as any call is, so a retried
         // request reads its first answer back and the same call repeated past the limit is refused.
-        const out = "answer" in tail ? tail.answer : { text: `error: unknown_tool: you have no tool ${tail.call.tool.slice(0, 80)} on ${tail.call.connection.slice(0, 80)}; core__tool_find searches your tools.${legacyHint(tail.call.tool)}${await didYouMean(store.pool, caller.ws, got.tools, tail.call.connection, tail.call.tool)}`, isError: true };
+        const out = "answer" in tail ? tail.answer : { text: `error: unknown_tool: you have no tool ${tail.call.tool.slice(0, 80)} on ${tail.call.connection.slice(0, 80)}; core__tool_find searches your tools.${legacyHint(tail.call.tool)}${await didYouMean(store.pool, caller.ws, got.a.agent, got.tools, tail.call.tool)}`, isError: true };
         const call = hashOf([asked, askedArgs]);
         const step = id === undefined ? undefined : signalStep;
         const before = await readState(caller.ws, caller.sandbox);
@@ -273,7 +273,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
   async function answer(got: NonNullable<Awaited<ReturnType<typeof offered>>>, caller: Parameters<AgentCalls["call"]>[0], name: string, args: Record<string, unknown>, id: Parameters<AgentCalls["call"]>[3], step: string) {
     const { a, tools } = got;
     const tool = tools.find((t) => t.name === name);
-    if (!tool) return { text: `error: unknown_tool: no tool named ${name.slice(0, 80)} is offered here.${await didYouMean(store.pool, caller.ws, tools, "", name)}`, isError: true };
+    if (!tool) return { text: `error: unknown_tool: no tool named ${name.slice(0, 80)} is offered here.${await didYouMean(store.pool, caller.ws, a.agent, tools, name)}`, isError: true };
     const v = inputValidator(tool.parameters);
     if ("unreadable" in v) return { text: `error: schema: the input schema of ${tool.name} cannot be read`, isError: true };
     const parsed = v.safeParse(args);

@@ -419,7 +419,8 @@ test("an unknown tool's error names the real one: the same tool on another conne
   const say = async (connection: string, tool: string) => (await ac.call(caller(), "core__tool_call", { connection, tool })).text;
   expect(await say("core", "warehouse_query")).toContain("`warehouse_query` is on apps warehouse_query.");
   expect(await say("core", "code_review_gate")).toMatch(/code_review_gate` exists on code_review but your grants do not include it: a grant gap/);
-  expect(await say("widgets", "widget_get")).toContain("Closest of yours: widgets get_widget");
-  expect(await say("grading", "grading_record")).toContain("Closest of yours: grading grading__grading_record");
+  expect(await say("widgets", "widget_get")).toContain("is on widgets get_widget");
+  expect(await say("widgets", "widget_fetch")).toContain("Closest of yours: widgets get_widget");
+  expect(await say("grading", "grading_record")).toContain("is on grading grading__grading_record");
   expect((await ac.call(caller(), "widgets__widget_get", {})).text).toContain("is on widgets get_widget");
 }, 30_000);
