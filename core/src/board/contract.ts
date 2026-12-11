@@ -13,7 +13,11 @@ const Credentials = z.object({ email: z.string().max(320), password: z.string().
 // The second step: the authenticator's code, or one of the owner's single-use backup codes.
 export const SignInInput = z.union([Credentials.extend({ totp: z.string().regex(/^\d{6}$/) }), Credentials.extend({ backupCode: z.string().min(1).max(64) })]);
 /** `build`: the running web build (its hashed entry script's name, "" when unknown); a tab on another build reloads. */
-export const SessionView = z.object({ user: z.string(), name: z.string(), role: z.enum(["owner", "member"]), ready: z.boolean(), login: Login, build: z.string() });
+/** `recoveryNeeded`: the owner signs in through an identity provider and has no recovery code yet, so a backup could not be opened. */
+export const SessionView = z.object({ user: z.string(), name: z.string(), role: z.enum(["owner", "member"]), ready: z.boolean(), login: Login, build: z.string(), recoveryNeeded: z.boolean() });
+/** The owner's recovery code, shown once; it opens backups only once typed back. */
+export const RecoveryCode = z.object({ code: z.string() });
+export const RecoveryConfirm = z.object({ code: z.string().max(200) });
 /** `current`: the session this request came with ("This browser"). */
 export const SessionRow = z.object({ id: z.string(), created: z.string(), seen: z.string(), expires: z.string(), agent: z.string().nullable(), current: z.boolean() });
 export const Sessions = z.object({ sessions: z.array(SessionRow) });

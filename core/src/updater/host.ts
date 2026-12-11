@@ -35,7 +35,7 @@ export type Result = { code: number; out: string; err: string; timedOut?: true }
 export const CI_NET_ENV: Record<string, string> = { NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" };
 /** The file that says the CI runners' firewall rule was loaded this boot: the launcher starts a runner only while it exists. */
 const ciFirewallMarker = (paths: Pick<Paths, "run">) => join(paths.run, "firewall", "ci");
-export type Exec = (argv: string[], o?: { stdinFile?: string; stdoutFile?: string; timeoutMs?: number; env?: Record<string, string> }) => Promise<Result>;
+export type Exec = (argv: string[], o?: { stdinFile?: string; stdin?: string; stdoutFile?: string; timeoutMs?: number; env?: Record<string, string> }) => Promise<Result>;
 
 /** Stack frames after an error (`    at foo (/x:1:2)`) carry locations, not the cause: the last non-frame line is the message. */
 const withoutStack = (lines: string[]): string => {
@@ -81,7 +81,8 @@ export class CommandFailed extends Error {
 export const failure = (what: string, r: Result): CommandFailed => new CommandFailed(what, r);
 
 export const exec: Exec = async (argv, o = {}) => {
-  const stdin = o.stdinFile ? Bun.file(o.stdinFile) : "ignore";
+  // `stdin` is fed from memory (an owner's password): no file ever holds it.
+  const stdin = o.stdinFile ? Bun.file(o.stdinFile) : o.stdin !== undefined ? new TextEncoder().encode(o.stdin) : "ignore";
   const env = o.env ? { ...process.env, ...o.env } : undefined;
   let started: { exited: Promise<number>; out: Promise<string>; err: Promise<string>; kill(): void };
   try {
@@ -103,9 +104,6 @@ export const exec: Exec = async (argv, o = {}) => {
   return { code, out, err, ...(timedOut ? { timedOut: true as const } : {}) };
 };
 
-/** Told once where a master key was made with nobody at a terminal to show it to (an update, a cutover): where it is, never its value. */
-export const masterKeyNote = (file: string) =>
-  `Your secrets are stored encrypted in the database under a master key in ${file}. Save it in your password manager now (\`sudo cat ${file}\`). A backup is the database dump plus this key: without the key, a restored database's connections, sign-ins and pasted keys cannot be read, and every connection has to be made again.`;
 
 /** The roles the database names (its owners and grantees, their memberships and settings, to the end of each chain): what a
  * dump records beside it so a restore can recreate them (see `dump`). */
@@ -519,7 +517,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   // Make the master key on an install that has none, provision the secrets and the container-mounted files, learn the workspace an
   // adapter needs, write the compose file and the manifest it is for. `provision: false` before the database is migrated (a clean host).
   async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean, front: Front | undefined, env: Record<string, Record<string, string>> = {}, modules: ModuleServiceSpec[] = [], seen?: boolean, provision = true) {
-    if (seedMasterKey(paths)) await o.told?.("master-key", masterKeyNote(masterKeyFile(paths)));
+    seedMasterKey(paths);
     const plan = provisionPlan(release, enabled);
     if (provision) {
       const kernelImage = release.images.aidenhq;

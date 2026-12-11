@@ -68,8 +68,10 @@ actions as the Board (OAuth bearer only; [Build in Claude](design/build-in-claud
 **Owner channels.** `channel-telegram`, `slack` and the other channel modules bridge the owner to Aiden; `notify` is the one
 way a message reaches the owner, routed once per message (dedupe, mutes, digest, retry).
 
-**Secrets.** Every secret is a sealed row of `core.secrets` under one master key (`/var/lib/aidenhq/master.key`), AES-256-GCM
-with the workspace, name and key version bound in ([ADR 0029](adr/0029-secrets-in-postgres.md)). The files containers mount
+**Secrets.** Every secret is a sealed row of `core.secrets` under one data key, AES-256-GCM with the workspace, name and key
+version bound in ([ADR 0029](adr/0029-secrets-in-postgres.md)). The data key is stored only wrapped: by the server's master
+key (`/var/lib/aidenhq/master.key`) for boot, and by the owner's password or recovery code for a backup
+([ADR 0035](adr/0035-master-key-wraps.md)). The files containers mount
 are projected from the vault.
 
 **Updater** ([core releases](design/core-releases.md)). `aidenhq-updater` finds a release through the distro's channel file,

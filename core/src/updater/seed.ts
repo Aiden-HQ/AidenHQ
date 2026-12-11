@@ -8,10 +8,10 @@ import { masterKeyFile, type Paths, UID } from "./compose.ts";
 const secret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 
 /** `skip`: vault secrets another step writes (a cutover copies legacy's `auth_secret` after the layout, before the first start).
- *  Returns the master key when this call made it (a new install), for the installer to show once. `firstRun`: no release runs
+ *  `firstRun`: no release runs
  *  here, so the vault may hold no `auth_secret` (a first install that rolled back restored its empty database after provision
  *  took the file in and pruned it); its file is written again. A vault that holds one never takes a file in over it. */
-export function seedFiles(paths: Paths, openrouterKey?: string, o: { skip?: readonly string[]; firstRun?: boolean } = {}): string | null {
+export function seedFiles(paths: Paths, openrouterKey?: string, o: { skip?: readonly string[]; firstRun?: boolean } = {}): void {
   mkdirSync(paths.opt, { recursive: true });
   // The kernel's own folder (provision runs as its uid); one that exists is left as it is (an old install's encrypted mount).
   if (!existsSync(paths.secrets)) {
@@ -20,7 +20,7 @@ export function seedFiles(paths: Paths, openrouterKey?: string, o: { skip?: read
   }
   // `auth_secret` before the key: a new install's, or a first install's again (a file kept is never replaced).
   if (o.firstRun || !existsSync(masterKeyFile(paths))) seedSecrets(paths, o.skip);
-  const key = seedMasterKey(paths);
+  seedMasterKey(paths);
   const pg = join(paths.opt, "postgres.env");
   const kernel = join(paths.opt, "kernel.env");
   // One generated password serves both files; a kept postgres.env keeps its own, so kernel.env is never written alone.
@@ -38,7 +38,6 @@ export function seedFiles(paths: Paths, openrouterKey?: string, o: { skip?: read
   chmodSync(kernel, 0o600);
   // Never replaces a key already in the vault.
   if (openrouterKey) seedFile(join(paths.secrets, "openrouter_key"), openrouterKey);
-  return key;
 }
 
 /** The secret the kernel cannot start without that no later step may make: Better Auth's signing secret (it decrypts the TOTP
@@ -65,11 +64,12 @@ function seedFile(file: string, value: string): void {
   }
 }
 
-/** The master key, made once and never replaced: 32 random bytes, base64, readable by root and the kernel's group only, synced to
- *  disk before anything is sealed with it. Returns the key when this call made it (the installer shows it once), else null. */
-export function seedMasterKey(paths: Pick<Paths, "data">): string | null {
+/** The master key (the server key that wraps the vault's data key), made once and never replaced: 32 random bytes, base64, readable
+ *  by root and the kernel's group only, synced to disk before anything is wrapped with it. Nobody needs to see it: a backup opens
+ *  with the owner's password (docs/design/master-key.md). */
+export function seedMasterKey(paths: Pick<Paths, "data">): void {
   const file = masterKeyFile(paths);
-  if (existsSync(file)) return null;
+  if (existsSync(file)) return;
   mkdirSync(paths.data, { recursive: true });
   const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64");
   // Whole or not at all: written and synced under another name, then linked into place (a link never replaces a key there).
@@ -94,10 +94,9 @@ export function seedMasterKey(paths: Pick<Paths, "data">): string | null {
     }
   } catch (e) {
     // Another run linked its key first: that one stands.
-    if (existsSync(file)) return null;
+    if (existsSync(file)) return;
     throw e;
   } finally {
     rmSync(partial, { force: true });
   }
-  return key;
 }

@@ -1,29 +1,32 @@
 # Back up and restore a core install
 
-A backup of a core install is the backup folder, `/var/lib/aidenhq/dumps/backup`, and a key:
+A backup of a core install is the backup folder, `/var/lib/aidenhq/dumps/backup`. It opens on any server with the owner's
+password, or with the recovery code for an owner who signs in through an identity provider. There is nothing else to keep.
 
 - `current` names the dump folder to use, `gen-<time>-<id>/`. That folder holds:
   - `db/`, the database dump (`pg_dump`'s directory format, one compressed file per table);
   - `roles.sql`;
   - `release.json`, the dump's record;
+  - `key-wraps.json`, the vault's data key wrapped by the owner's password (and by the recovery code), tied to this dump;
   - `codehost-local.tar` and `codehost-local.tar.for` (which ties the archive to its dump), when the install keeps
     repositories on this server.
-- the master key, `/var/lib/aidenhq/master.key`.
 
 The backup folder is the owner's own. An update's pre-upgrade dump, which a rollback and `restore-dump` use, is kept in
 the same layout one level up (`/var/lib/aidenhq/dumps`), so an update never replaces or unpairs a backup.
 
-The dump holds the database: tasks, settings and every secret (sealed). The roles file holds the database logins the dump's
-grants name, with their passwords. The record names the release the dump belongs to, and the digests of the dump, the roles
-file and the master key. The master key is the only way to read the secrets.
+The dump holds the database: tasks, settings and every secret, sealed under the install's data key
+([design](../design/master-key.md)). The data key is stored only wrapped: by this server's master key
+(`/var/lib/aidenhq/master.key`, which stays on the server and is never in a backup), by the owner's password, and by the
+recovery code. The roles file holds the database logins the dump's grants name, with their passwords. The record names the
+release the dump belongs to, and the digests of the dump, the roles file and the master key.
 
 Each dump is written to a new `gen-` folder, checked in full and fsynced. Only then does `current` switch to it, and the
 previous one is deleted. A dump that is cut short (a crash, a full disk) never replaces the good one. Its leftover folder
 is removed by the next dump. A backup that fails partway keeps the last good one. A backup made by an updater before this layout (`pre-upgrade.dump`,
 `pre-upgrade.roles.sql` and `pre-upgrade.dump.release` side by side) is still restored, by the same commands.
 
-Keep the key in your password manager, not beside the dump. Without it, a restored database has no usable secrets, and
-every connection, sign-in and pasted key must be made again.
+Forgetting the password loses a backup only on a new server: on the same server, `restore` opens it with the server's own
+master key. An owner who signs in through an identity provider keeps the recovery code the board showed once.
 
 ## Make a backup
 
@@ -33,8 +36,10 @@ Every update with migrations makes its own pre-upgrade dump, and a rollback rest
 sudo aidenhq-updater backup
 ```
 
-Copy the whole backup folder (`sudo cp -a` or `rsync -a`, keeping `current` beside the folder it names) and the master key
-off the server. `backup` refuses while a failed rollback awaits repair, and after an update whose release never started.
+The first backup of an install whose owner has not signed in since this release asks for the owner's password once (typed,
+or `--password-stdin`), to wrap the key; a wrong one writes nothing. An owner who signs in through an identity provider and
+has no recovery code yet is sent to the board first. Copy the whole backup folder (`sudo cp -a` or `rsync -a`, keeping
+`current` beside the folder it names) off the server. `backup` refuses while a failed rollback awaits repair, and after an update whose release never started.
 
 On an install that had the old encrypted vault folder, the first update that moves its secrets into the database makes a new
 dump holding them before it deletes that folder, so `restore-dump` never returns to a database without its secrets.
@@ -47,8 +52,8 @@ dump holding them before it deletes that folder, so `restore-dump` never returns
      release instead, `aidenhq-updater install --release <from.base>`. The dev build itself is rebuilt in step 4. If the
      distro no longer publishes the base (only the stable channel's releases and required stops are kept), install the newest
      required stop the commit contains; `restore` names it in step 5.
-2. Copy the backup folder and `master.key` into one folder on the new server. (An older backup's files, with
-   `codehost-local.tar` and `codehost-local.tar.for` if it has them, go into one folder the same way.)
+2. Copy the backup folder onto the new server. (An older backup's files, with `master.key` and with `codehost-local.tar` and
+   `codehost-local.tar.for` if it has them, go into one folder the same way.)
 3. Install the newest updater. The install in step 1 leaves that release's own updater in place, and an updater older than
    the dump's layout cannot read it. The newest one stays installed, so later `backup` and `restore-dump` runs read the same
    layout (it runs any older release, as it does after a rollback):
@@ -71,13 +76,17 @@ dump holding them before it deletes that folder, so `restore-dump` never returns
    dump's own release. The build needs what any dev build needs: the commit on product main with `ci-required` green, and
    Docker's containerd image store. A required stop cut after the commit does not block it. A commit it cannot build is
    refused before anything changes.
-5. Restore: `sudo /usr/local/lib/aidenhq/aidenhq-updater restore <folder>`. On a server that does not run the dump's release,
-   `restore` refuses before anything changes and prints the steps for a clean server as commands, in order.
+5. Restore: `sudo /usr/local/lib/aidenhq/aidenhq-updater restore <folder>`. It asks for the owner's password or recovery
+   code (typed, or `--password-stdin`). On a server that does not run the dump's release, `restore` refuses before anything
+   changes and prints the steps for a clean server as commands, in order.
 
-The restore checks the dump and the roles file against their record, and the key against the fingerprint the record holds
-(a key from another install is refused before anything changes). Then it stops every service except Postgres. It puts
-the master key in place, applies the roles, restores the database, puts the local repositories back (each checked whole
-before it replaces the server's own, so the kernel never starts over an empty instance repository), keeps a copy of the backup's dump as this server's own (for its next rollback), and starts the installed release again. Each container's secret
+The restore checks the dump and the roles file against their record. It opens the data key before anything changes: with
+a `master.key` in the folder (an older backup's), with this server's own key when the backup was made here, or with the
+owner's password or recovery code. A wrong one, or another install's wraps, is refused before anything changes. Then it
+stops every service except Postgres, applies the roles, restores the database, wraps the data key under this server's
+master key (the new server keeps its own), puts the local repositories back (each checked whole
+before it replaces the server's own, so the kernel never starts over an empty instance repository), keeps the backup's dump as this server's own for its next rollback (or, opened by the password, dumps the restored database
+again), and starts the installed release again. Each container's secret
 file is written again from the restored vault. The board comes back with the old install's data, accounts and connections.
 The app boxes that were running are stopped with the services and started again once the database is back; sessions, jobs
 and runners stay stopped, so an app needs no redeploy after a restore.

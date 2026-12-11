@@ -35,8 +35,9 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0026](0026-one-install-per-workspace.md) The hosted team version is one install per workspace
 - [0027](0027-versioned-module-api.md) The module API is versioned, with one deprecation window per breaking change
 - [0028](0028-core-release-channel.md) Core releases follow one channel file on the distro's main
-- [0029](0029-secrets-in-postgres.md) Secrets live in Postgres, sealed under one master key
+- [0029](0029-secrets-in-postgres.md) Secrets live in Postgres, sealed under one master key (its key-keeping superseded by 0035)
 - [0030](0030-advisor-is-ergo.md) The OpenRouter advisor is Ergo 1.0 at medium effort
 - [0031](0031-core-migrations-baseline.md) The core migrations squash into one baseline before public installs
 - [0032](0032-spend-limits-in-process-total.md) The spend limits read an in-process running total
 - [0034](0034-vision-is-kimi.md) The OpenRouter vision role is Kimi Pro at high effort
+- [0035](0035-master-key-wraps.md) The vault's data key is wrapped, and a backup opens with the owner's password

@@ -1,6 +1,7 @@
 # Secrets
 
-Secrets live in the install's database. Each one is sealed under the master key at `/var/lib/aidenhq/master.key`. The
+Secrets live in the install's database, sealed under the install's data key, which the master key at
+`/var/lib/aidenhq/master.key` opens at boot ([design](../design/master-key.md)). The
 board's Connect fields are the normal way to set a secret. Use the command below only when a field is not available.
 
 ## Rotate a secret
@@ -19,9 +20,7 @@ The board's Connect fields are the normal way to set a secret; use this only whe
 
 ## Lost master key
 
-The master key is the only way to read the sealed secrets. Keep a copy in a password manager, as described in
-[restore](restore.md). A replacement key does not help: the vault must decrypt its existing rows before it accepts new
-ones.
-
-If the key is lost and no copy exists, the sealed secrets cannot be read again. The way forward is a fresh install: its
-database and its key are new, and each connection is connected again on that install.
+The master key opens the data key on this server only. If it is lost, restore the latest backup onto a server (this one
+after a fresh install, or a new one) with the owner's password or recovery code: the restore wraps the data key under that
+server's own key ([restore](restore.md)). Without a backup, a password and a recovery code, the sealed secrets cannot be
+read again: install afresh and connect each connection again.

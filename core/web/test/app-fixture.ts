@@ -27,7 +27,7 @@ const roster: Of<typeof C.RosterAgent>[] = [
 export async function mountApp(hash: string, routes: Routes = () => undefined, o: { strict?: boolean } = {}) {
   location.hash = hash;
   const sent = stubApi(routes, (path, method, body) => {
-    if (path === "/api/session") return answer({ user: "u1", name: "Alex", role: "owner", ready: true, login: "password" });
+    if (path === "/api/session") return answer({ user: "u1", name: "Alex", role: "owner", ready: true, login: "password", build: "", recoveryNeeded: false });
     if (path === "/api/board") return answer(board);
     if (path.startsWith("/api/home/")) return answer({ seen: body && (body as { as_of?: string }).as_of, until: "2026-11-27T08:00:00Z" });
     if (path.startsWith("/api/home")) return answer(home);

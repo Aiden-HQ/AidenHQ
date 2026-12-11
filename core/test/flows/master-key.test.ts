@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { createIdentity } from "../../src/identity/index.ts";
+import { createIdentity, newRecoveryCode } from "../../src/identity/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { runKeyWraps, runOpenWraps, runServerRewrap } from "../../src/lifecycle/index.ts";
-import { newMasterKey, newRecoveryCode, openServerWrap, openVault, openWrapsFile, parseWrapsFile, rewrapServer, serverWrap, Wrap } from "../../src/modhost/index.ts";
+import { newMasterKey, openServerWrap, openVault, openWrapsFile, parseWrapsFile, rewrapServer, serverWrap, Wrap } from "../../src/modhost/index.ts";
 import { compose, pgTest } from "../gates.ts";
 import { dbNameOf, withDb } from "../harness.ts";
 
@@ -309,4 +309,41 @@ pgTest("neither key, raw, base64 or hex (a bytea's dump form), is in the decoded
   const dump = r.stdout.toString();
   expect(dump).toContain("key_wraps");
   for (const k of [server, data]) for (const form of [k.toString("base64"), k.toString("hex"), k.toString("latin1")]) expect(dump).not.toContain(form);
+});
+
+test("a recovery code: shown once and kept as a digest, it opens nothing until typed back, and a second one replaces the first", async () => {
+  const { v, data } = await install();
+  const id = createIdentity(db.store, secretFn, false, (k, pw) => v.wrapKey(k, pw));
+  const user = await id.signUp(ws, owner);
+  if (typeof user !== "string") throw new Error(user.why);
+  const recoveryRows = async () => (await db.owner.pool.query("select state, wrap, pending_digest from core.key_wraps where kind = 'recovery' order by state")).rows;
+  const opens = async (code: string) => {
+    const w = (await db.owner.pool.query("select wrap from core.key_wraps where kind = 'recovery' and state = 'current'")).rows[0]?.wrap;
+    return w ? (await openWrapsFile(v.wrapsFile(DUMP, [Wrap.parse(w)]), code))?.equals(data) === true : false;
+  };
+  expect(await id.recoveryNeeded(ws, user)).toBe(true);
+  const first = await id.offerRecovery(ws, user);
+  if ("kind" in first) throw new Error(first.why);
+  // Only a digest while pending: no wrap, and the code itself is nowhere in the table.
+  expect((await recoveryRows()).map((r) => [r.state, r.wrap])).toEqual([["pending", null]]);
+  expect(JSON.stringify(await recoveryRows())).not.toContain(first.code);
+  expect(await opens(first.code)).toBe(false);
+  expect(await id.confirmRecovery(ws, user, "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA")).toMatchObject({ code: "wrong_code" });
+  expect(await id.confirmRecovery(ws, user, first.code.toLowerCase().replaceAll("-", " "))).toEqual({ ok: true });
+  expect(await opens(first.code)).toBe(true);
+  expect(await id.recoveryNeeded(ws, user)).toBe(false);
+  // A second code: the first keeps working until the second is confirmed, then exactly one current wrap opens with the second.
+  const second = await id.offerRecovery(ws, user);
+  if ("kind" in second) throw new Error(second.why);
+  expect(await opens(first.code)).toBe(true);
+  expect(await opens(second.code)).toBe(false);
+  expect(await id.confirmRecovery(ws, user, first.code)).toMatchObject({ code: "wrong_code" });
+  expect(await id.confirmRecovery(ws, user, second.code)).toEqual({ ok: true });
+  expect((await recoveryRows()).map((r) => r.state)).toEqual(["current"]);
+  expect([await opens(second.code), await opens(first.code)]).toEqual([true, false]);
+  // A member has none.
+  const member = await id.signUp(ws, { email: "m@example.com", name: "M", password: "member password 1" }, "member");
+  if (typeof member !== "string") throw new Error(member.why);
+  expect(await id.offerRecovery(ws, member)).toMatchObject({ code: "not_owner" });
+  await v.close();
 });

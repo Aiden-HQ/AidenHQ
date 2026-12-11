@@ -11,7 +11,7 @@ import "./sign-in.css";
 import { QrCode } from "./qr";
 import { Button, Input } from "./ui";
 
-function Screen({ title, sub, children }: { title: string; sub?: ReactNode; children: ReactNode }) {
+export function Screen({ title, sub, children }: { title: string; sub?: ReactNode; children: ReactNode }) {
   return (
     <main className="auth-screen">
       <img src="/icon.png" alt="" />

@@ -37,6 +37,10 @@ export const accountApi = {
   acceptInvite: (body: In<typeof C.InviteAccept>) => kernel.post<Of<typeof C.PersonAdded>>("/api/invites/accept", body),
   /** The signed-in person's own password, on the current one; the kernel ends their other sessions. A wrong current password answers 422 `wrong_password`. */
   changePassword: (body: In<typeof C.PasswordChange>) => kernel.post<Of<typeof C.Ok>>("/api/password", body),
+  /** A new recovery code for the owner, shown once; it opens backups only once confirmed. */
+  recoveryCode: () => kernel.post<Of<typeof C.RecoveryCode>>("/api/recovery-code"),
+  /** The code typed back. Answers 422 `wrong_code` when it is not the one shown last. */
+  confirmRecoveryCode: (code: string) => kernel.post<Of<typeof C.Ok>>("/api/recovery-code/confirm", { code } satisfies In<typeof C.RecoveryConfirm>),
   /** New single-use backup codes (the old ones stop working); the owner's password confirms it. */
   backupCodes: (password: string) => kernel.post<Of<typeof C.BackupCodes>>("/api/backup-codes", { password }),
   /** The name an MCP client registered under (its own claim), or null; resolved by the kernel from the signed authorize query's client id. */

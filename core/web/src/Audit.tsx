@@ -17,6 +17,7 @@ const ACTION_NAMES: Record<string, string> = {
   "account.authenticator_reset": "Authenticator reset",
   "account.password_link": "Password link made",
   "account.password_changed": "Password changed",
+  "account.recovery_code": "Recovery code saved",
   "account.session_revoked": "Session revoked",
   "account.mcp_client_revoked": "MCP client access revoked",
   "connection.connect_started": "Connect started",

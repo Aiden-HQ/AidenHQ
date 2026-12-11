@@ -69,4 +69,4 @@ place, so a restore may go back further than the failed update. Restore only whe
 command that starts the earlier release (`install --release` or `update <release> --force`); run that command, then
 redeploy any app box it reports as not started. `backup` writes its own folder and leaves the pre-upgrade dump alone.
 
-Keep a copy of the backup folder and the master key off the server (see [restore](restore.md)).
+Keep a copy of the backup folder off the server; it opens with the owner's password (see [restore](restore.md)).

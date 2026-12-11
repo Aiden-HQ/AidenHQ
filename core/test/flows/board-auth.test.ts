@@ -124,7 +124,7 @@ test("sign-in needs TOTP", async () => {
   expect(session).toContain("SameSite=Strict");
   expect(session).toContain("Path=/");
   const me = await (await b.at("/api/session", { headers: { cookie: cookieOf(r) } })).json();
-  expect(me).toEqual({ user: b.user, name: "Owner", role: "owner", ready: true, login: "password", build: "" });
+  expect(me).toEqual({ user: b.user, name: "Owner", role: "owner", ready: true, login: "password", build: "", recoveryNeeded: false });
   expect((await b.post("/api/backup-codes", cookieOf(r), { password: "wrong password!" })).status).toBe(422);
   const codes = await b.post("/api/backup-codes", cookieOf(r), { password: owner.password });
   expect((await codes.json()).codes.length).toBeGreaterThan(0);

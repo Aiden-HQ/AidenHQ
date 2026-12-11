@@ -23,6 +23,8 @@ import {
   InviteCreate,
   PasswordChange,
   People,
+  RecoveryCode,
+  RecoveryConfirm,
   PersonAdd,
   PersonAdded,
   PersonChange,
@@ -166,6 +168,29 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
         const { rows } = await d.store.pool.query("select email from core.users where id = $1", [user]);
         await audit(ws, user, { kind: "account.password_changed", target: z.string().parse(rows[0]?.email), detail: "Password changed" });
         return new WithCookies({ ok: true }, setCookies(r.cookie));
+      },
+    }),
+    route({
+      // The owner's recovery code (docs/design/master-key.md): a backup opens with it when the owner has no password. Shown once;
+      // only a code typed back replaces the one that works.
+      method: "POST",
+      path: "/api/recovery-code",
+      auth: "session",
+      input: NoInput,
+      output: RecoveryCode,
+      handle: ({ ws, user }) => d.identity.offerRecovery(ws, user),
+    }),
+    route({
+      method: "POST",
+      path: "/api/recovery-code/confirm",
+      auth: "session",
+      input: RecoveryConfirm,
+      output: Ok,
+      handle: async ({ ws, user, input }) => {
+        const r = await d.identity.confirmRecovery(ws, user, input.code);
+        if ("kind" in r) return r;
+        await audit(ws, user, { kind: "account.recovery_code", target: "recovery code", detail: "New recovery code saved" });
+        return r;
       },
     }),
     route({
@@ -328,7 +353,8 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
       handle: async ({ ws, user }) => {
         const { rows } = await d.store.pool.query("select name, role from core.users where id = $1", [user]);
         // Every session the core holds is ready: TOTP confirmed at sign-in, or the OIDC provider's second factor.
-        return { user, name: rows[0]?.name, role: rows[0]?.role, ready: true, login: oidcMode(ws) ? "oidc" : "password", build: d.build ?? "" };
+        const oidc = oidcMode(ws);
+        return { user, name: rows[0]?.name, role: rows[0]?.role, ready: true, login: oidc ? "oidc" : "password", build: d.build ?? "", recoveryNeeded: oidc && (await d.identity.recoveryNeeded(ws, user)) };
       },
     }),
     route({

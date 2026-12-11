@@ -9,6 +9,7 @@ import { Page, Group } from "./settings-ui";
 import { SkeletonLines } from "./Skeleton";
 import { agoLabel } from "./util";
 import { Banner, Button, Dialog, Input, StatusDot, Tag } from "./ui";
+import { RecoveryCodeForm } from "./RecoveryCode";
 
 type Session = Of<typeof C.SessionView>;
 
@@ -113,6 +114,7 @@ export function AccountsView({ session }: { session: Session }) {
       setBusy(false);
     }
   };
+  const [recovering, setRecovering] = useState(false);
   const company = session.login === "oidc";
 
   return (
@@ -135,6 +137,21 @@ export function AccountsView({ session }: { session: Session }) {
               <>
                 <p className="st-hint">Changing it signs your other browsers out, unpairs your devices and signs your MCP clients out.</p>
                 <div className="st-inline"><Button onClick={() => (setNotice(""), setChanging({ current: "", next: "" }))}>Change password</Button></div>
+              </>
+            )}
+          </div>
+        </Group>
+      )}
+
+      {company && session.role === "owner" && (
+        <Group title="Recovery code">
+          <div className="st-card st-pad">
+            {recovering ? (
+              <RecoveryCodeForm onDone={() => (setRecovering(false), setNotice("Your new recovery code is saved. The old one no longer opens new backups."))} onCancel={() => setRecovering(false)} />
+            ) : (
+              <>
+                <p className="st-hint">You sign in with your company's login, so a backup of this install opens with your recovery code. A new one replaces it once you confirm it.</p>
+                <div className="st-inline"><Button onClick={() => (setNotice(""), setRecovering(true))}>New recovery code</Button></div>
               </>
             )}
           </div>

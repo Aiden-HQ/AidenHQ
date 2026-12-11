@@ -4,6 +4,7 @@ import { z } from "zod";
 import { refuse, UserId, WorkspaceId, type AttemptId, type Refusal, type SandboxId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { cookiesOf, makeAuth, makeOauth, type Oauth } from "./auth.ts";
+import { newRecoveryCode, recoveryDigest } from "./recovery-code.ts";
 export { SESSION_S } from "./auth.ts";
 import { agentTokens, capTokens, inviteTokens, sandboxTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";
 
@@ -42,8 +43,8 @@ const bad = (): Refusal => refuse("invalid_credentials", "the email, password or
 
 // Sign-in is password then TOTP (or a backup code); a user without a confirmed authenticator never holds a session.
 // `https`: the board is served over https, so its cookies are `__Host-` prefixed.
-/** Wraps the vault's data key under a password (docs/design/master-key.md): the vault's `wrapKey`. */
-export type KeyWrapper = (kind: "password", secret: string) => Promise<unknown>;
+/** Wraps the vault's data key under a password or a recovery code (docs/design/master-key.md): the vault's `wrapKey`. */
+export type KeyWrapper = (kind: "password" | "recovery", secret: string) => Promise<unknown>;
 
 export function createIdentity(store: Store, secret: (name: string) => string, https = false, wrapKey?: KeyWrapper) {
   const auth = makeAuth(store.pool, secret("auth_secret"), https);
@@ -346,6 +347,47 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     enrolOwner: async (ws: WorkspaceId, pw: string): Promise<boolean> => {
       const { rows } = await store.pool.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null", [ws]);
       return rows[0] ? settleCredential(ws, UserId.parse(rows[0].id), pw, true) : false;
+    },
+
+    /** Whether the owner of an install that signs in through an identity provider still has no recovery code: a backup then cannot
+     *  open, so the board asks for one. */
+    async recoveryNeeded(ws: WorkspaceId, user: UserId): Promise<boolean> {
+      const { rows } = await store.pool.query("select role from core.users where workspace_id = $1 and id = $2", [ws, user]);
+      if (rows[0]?.role !== "owner" || !wrapKey) return false;
+      return (await store.pool.query("select 1 from core.key_wraps where workspace_id = $1 and kind = 'recovery' and state = 'current'", [ws])).rowCount === 0;
+    },
+
+    /** A new recovery code for the owner, shown once: only its digest is kept until the owner types it back, so an unconfirmed code
+     *  opens nothing and the current one keeps working. A newer offer replaces an unconfirmed one. */
+    async offerRecovery(ws: WorkspaceId, user: UserId): Promise<{ code: string } | Refusal> {
+      const { rows } = await store.pool.query("select role from core.users where workspace_id = $1 and id = $2", [ws, user]);
+      if (rows[0]?.role !== "owner" || !wrapKey) return refuse("not_owner", "only the owner has a recovery code");
+      const code = newRecoveryCode();
+      await store.pool.query(
+        `insert into core.key_wraps (workspace_id, kind, state, user_id, pending_digest) values ($1, 'recovery', 'pending', $2, $3)
+         on conflict (workspace_id, kind, state) do update set user_id = excluded.user_id, pending_digest = excluded.pending_digest, made_at = now()`,
+        [ws, user, recoveryDigest(code)],
+      );
+      return { code };
+    },
+
+    /** The code typed back: it becomes the one that opens backups, replacing the old one, only if it is the code last shown. */
+    async confirmRecovery(ws: WorkspaceId, user: UserId, code: string): Promise<{ ok: true } | Refusal> {
+      const wrong = refuse("wrong_code", "that is not the code shown: check it and type it again");
+      const digest = recoveryDigest(code);
+      if (!digest || !wrapKey) return wrong;
+      const wrap = await wrapKey("recovery", code);
+      return store.tx(async (tx) => {
+        const held = await tx.query("select pending_digest from core.key_wraps where workspace_id = $1 and kind = 'recovery' for update", [ws]);
+        if (!held.rows.some((r) => r.pending_digest === digest)) return wrong;
+        await tx.query(
+          `insert into core.key_wraps (workspace_id, kind, state, user_id, wrap) values ($1, 'recovery', 'current', $2, $3)
+           on conflict (workspace_id, kind, state) do update set user_id = excluded.user_id, wrap = excluded.wrap, made_at = now()`,
+          [ws, user, JSON.stringify(wrap)],
+        );
+        await tx.query("delete from core.key_wraps where workspace_id = $1 and kind = 'recovery' and state = 'pending'", [ws]);
+        return { ok: true as const };
+      });
     },
 
     // An account's lost authenticator: its sessions end, its authenticator and backup codes go, and the sign-in lockout lifts. It
@@ -706,3 +748,4 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
 }
 export { makeAuth, makeOauth } from "./auth.ts";
 export { cookieValue, createOidc, type OidcSettings } from "./oidc.ts";
+export { newRecoveryCode, recoveryBytes } from "./recovery-code.ts";

@@ -161,8 +161,9 @@ transaction opens. The data key never changes, so a re-wrap never needs the old 
 - **Who is one.** The owner of an install whose committed `login` setting has `oidc` on.
 - **An owner who cannot sign in.** `login` is accounts and the owner has no `credential` row: `backup` refuses and says the
   repair is the sign-in setting.
-- **Making a code.** At the first admitted OIDC session of an owner with no current recovery wrap (this covers hosted
-  installs and owners who never touch the setting), and from Settings, "New recovery code", with an owner session.
+- **Making a code.** The board shows a step before anything else while the `login` setting has `oidc` on and the owner
+  has no current recovery wrap: the first OIDC session, a hosted install, or right after the owner turns `oidc` on. Settings
+  › Accounts offers "New recovery code" at any time, with an owner session.
 - **Confirming a code.**
   1. The board shows the code once and writes a `pending` row holding only its digest.
   2. The owner types the code back.
