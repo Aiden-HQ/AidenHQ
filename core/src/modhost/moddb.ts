@@ -200,6 +200,10 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
           const fails = w.fails ? await migrator.query("select 1 from information_schema.columns where table_schema = $1 and table_name = $2 and column_name = $3 and data_type in ('integer', 'bigint', 'smallint')", [schema, w.table, w.fails]) : undefined;
           if (fails && !fails.rowCount) return { refused: `worklist ${w.table}.${w.fails} is not an integer column of this module's schema` };
         }
+        for (const r of m.manifest.retention ?? []) {
+          const col = await migrator.query("select 1 from information_schema.columns where table_schema = $1 and table_name = $2 and column_name = $3 and data_type = 'timestamp with time zone'", [schema, r.table, r.time_column]);
+          if (!col.rowCount) return { refused: `retention ${r.table}.${r.time_column} is not a timestamptz column of this module's schema` };
+        }
         await migrator.query(`grant select, insert, update, delete on all tables in schema ${ident(schema)} to ${ident(role.runtime)}`);
       } finally {
         await migrator.end();

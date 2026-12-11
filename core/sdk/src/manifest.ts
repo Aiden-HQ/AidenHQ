@@ -659,6 +659,10 @@ const Tick = z.strictObject({ schedule: text, timezone: z.union([SettingsRef, te
 const SqlIdent = z.string().regex(/^[a-z][a-z0-9_]{0,62}$/, "a plain lowercase SQL identifier");
 const Worklist = z.strictObject({ table: SqlIdent, due: SqlIdent, fails: SqlIdent.optional(), grace_min: z.number().int().min(1).max(1440).default(10) });
 
+// Retention: the kernel's hourly pass deletes rows of `table` whose `time_column` (a timestamptz column of the module's own
+// schema) is older than `days`, in short batches. For a log-like table (event receipts, run history) nothing else prunes.
+const Retention = z.strictObject({ table: SqlIdent, time_column: SqlIdent, days: z.number().int().min(1).max(3650) });
+
 const Prompt = z
   .strictObject({ id: name, file: text.optional(), text: text.optional(), order: z.enum(["first", "last"]).optional(), ...Selectors })
   .refine((p) => (p.file === undefined) !== (p.text === undefined), "a prompt has exactly one of file or text");
@@ -948,6 +952,7 @@ export const Manifest = z.strictObject({
   routines: z.record(name, Routine).optional(),
   ticks: z.record(name, Tick).optional(),
   worklist: z.array(Worklist).max(10).optional(),
+  retention: z.array(Retention).max(10).optional(),
   // Task labels whose open tasks this module may end by a filing key it did not file (`close_keyed`), and attach an owner
   // filing to (an adoption): the module that owns those tasks' lifecycle (Open Loops: `waiting-on`). Honoured for official
   // and local modules only.
@@ -989,6 +994,7 @@ export const Manifest = z.strictObject({
 }).superRefine((m, ctx) => {
   const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
   if (m.worklist?.length && m.migrations !== true) fail(["worklist"], "a worklist names a table of the module's own schema: it needs migrations: true");
+  if (m.retention?.length && m.migrations !== true) fail(["retention"], "a retention names a table of the module's own schema: it needs migrations: true");
   const pausedBy = m.calls?.paused_by;
   if (typeof pausedBy === "string" && typeof m.settings?.[pausedBy]?.default !== "boolean") fail(["calls", "paused_by"], `${pausedBy} must be one of this module's own settings, with a boolean default`);
   for (const [i, s] of (m.signins ?? []).entries()) {

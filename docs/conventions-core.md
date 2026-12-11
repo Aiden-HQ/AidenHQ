@@ -88,6 +88,14 @@ cite them) for any change under `core/`.
   name appears in kernel code. A local module has exactly an official module's powers apart from `PRODUCT_ONLY`; a
   third-party module's agents keep writes only on their own module's connections. Enforced by:
   `core/test/flows/declarations.test.ts`.
+- **[R:core.module-retention]** A module's log-like table (event receipts, run history) declares its age limit in its
+  manifest: `retention: [{ table, time_column, days }]`, up to 10 entries, with `migrations: true`. `table` is in the
+  module's own schema and `time_column` a `timestamptz` column of it (a module that lacks one adds it in a migration, with
+  an index); a module refused at load when it is not. The kernel's hourly retention pass deletes rows older than `days`
+  in batches of 2,000 (at most 50 batches per table per pass) on the module's own login, so a module writes no pruning
+  of its own. Choose `days` past the longest reader of the table: an event receipt (the position of a delivered event)
+  is read only while the event log still holds the event (`LOG_DAYS`, 14), so receipts declare 21. Domain state
+  (findings, adoptions, runs a page shows) is not retention. Enforced by: `core/test/flows/worklist.test.ts`.
 - **[R:core.adapter-signed-sends]** A foreign-runtime adapter (a process holding a vendor session that can write as the
   user) runs a write only with the kernel's Ed25519 `SendAuth` for exactly that call: its connection, tool, effect key
   and arguments' digest, unexpired, and for a signed tool the agent signature its signed field must close with. Every

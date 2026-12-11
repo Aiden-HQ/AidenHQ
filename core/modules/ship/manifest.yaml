@@ -57,6 +57,9 @@ settings:
 # The push gate asks every module providing this for who owns a PR's branch (op codehost:facts).
 provides: [publish_facts]
 migrations: true
+# Event receipts: the log keeps 14 days, so a position is never delivered again after that.
+retention:
+  - { table: deliveries, time_column: at, days: 21 }
 legacy_import:
   files: [data/modules/ship/ship/state.json]
 worker: { entry: src/worker.ts }

@@ -77,6 +77,9 @@ events:
     - security.scan_done
     - security.due
 migrations: true
+# Event receipts: the log keeps 14 days, so a position is never delivered again after that.
+retention:
+  - { table: deliveries, time_column: at, days: 21 }
 setup_flows:
   - id: app-auditor
     label: App Auditor

@@ -14,6 +14,9 @@ requires:
 worker:
   entry: src/main.ts
 migrations: true
+# Event receipts: the log keeps 14 days, so a position is never delivered again after that.
+retention:
+  - { table: wait_deliveries, time_column: at, days: 21 }
 # The cutover carries which task opened each PR (src/legacy-import.ts).
 legacy_import:
   files: [data/modules/github/cache/pr-tasks.json]
