@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import { startHttp } from "../../src/http/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
-import type { SourceCalls, SourceWebhook } from "../../src/sources/index.ts";
+import { mountWebhooks, type SourceCalls, type SourceWebhook } from "../../src/sources/index.ts";
 import { world, type World } from "../fixture.ts";
 import { dropModuleRoles } from "../harness.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
@@ -451,3 +451,16 @@ test("a module's listen pushes through the kernel, bound to its lease", async ()
     await h.close();
   }
 }, 30_000);
+
+test("a webhook on a path the listener already serves is turned off: the route answers, other webhooks stay", async () => {
+  const http = startHttp({ port: 0 });
+  try {
+    http.route("POST", "/v1/kernel", () => new Response("kernel"));
+    const src = (name: string, path: string) => ({ module: "test", connection: "test", decl: testDecl({ name, views: [], reads: {} }), webhook: { path, verify: hmacHook.verify } });
+    mountWebhooks(http, { loaded: () => [src("clash", "/v1/kernel"), src("fine", "/fine/hook")], secret: () => undefined } as never);
+    expect(await (await fetch(`${http.url}/v1/kernel`, { method: "POST", body: "{}" })).text()).toBe("kernel");
+    expect((await fetch(`${http.url}/fine/hook`, { method: "POST", body: "{}" })).status).not.toBe(404);
+  } finally {
+    await http.stop();
+  }
+});

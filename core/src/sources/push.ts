@@ -162,28 +162,33 @@ export function mountWebhooks(http: Http, deps: WebhookDeps): void {
       continue;
     }
     taken.set(path, name);
-    http.route(
-      "POST",
-      path,
-      async (req, params) => {
-        const raw = Buffer.from(await req.arrayBuffer());
-        const secret = deps.secret(src.module, wh.verify.secret);
-        const ok = secret !== undefined && secret !== "" && (wh.verify.scheme === "slack-v0" ? slackVerified(secret, raw, req.headers, deps.now().getTime()) : hmacVerified(secret, raw, req.headers.get(wh.verify.header)));
-        if (!ok) {
-          await refused(deps, deps.ws, name, "signature", { scheme: wh.verify.scheme, ...(secret ? {} : { note: "the signing secret is not set" }) });
-          return new Response("unauthorized", { status: 401 });
-        }
-        const parsed = envelopeOf(wh, raw, req.headers);
-        if ("challenge" in parsed) return new Response(parsed.challenge, { status: 200, headers: { "content-type": "text/plain" } });
-        if ("bad" in parsed) return new Response(parsed.bad, { status: 400 });
-        const r = await push(deps, deps.ws, { source: name, ...(params.account === undefined ? {} : { account: params.account }) }, parsed.envelope, { via: "webhook" });
-        if (!("kind" in r)) return new Response("ok", { status: 200 });
-        if (r.code === "installation" || r.code === "account") return new Response("forbidden", { status: 403 });
-        console.error(`sources: webhook for ${name} not committed: ${r.why}`);
-        return new Response("not committed", { status: 500 });
-      },
-      { maxBody: WEBHOOK_MAX },
-    );
+    // A path the listener already serves (a claim refuses it first; this is the net) turns this webhook off, never the boot.
+    try {
+      http.route(
+        "POST",
+        path,
+        async (req, params) => {
+          const raw = Buffer.from(await req.arrayBuffer());
+          const secret = deps.secret(src.module, wh.verify.secret);
+          const ok = secret !== undefined && secret !== "" && (wh.verify.scheme === "slack-v0" ? slackVerified(secret, raw, req.headers, deps.now().getTime()) : hmacVerified(secret, raw, req.headers.get(wh.verify.header)));
+          if (!ok) {
+            await refused(deps, deps.ws, name, "signature", { scheme: wh.verify.scheme, ...(secret ? {} : { note: "the signing secret is not set" }) });
+            return new Response("unauthorized", { status: 401 });
+          }
+          const parsed = envelopeOf(wh, raw, req.headers);
+          if ("challenge" in parsed) return new Response(parsed.challenge, { status: 200, headers: { "content-type": "text/plain" } });
+          if ("bad" in parsed) return new Response(parsed.bad, { status: 400 });
+          const r = await push(deps, deps.ws, { source: name, ...(params.account === undefined ? {} : { account: params.account }) }, parsed.envelope, { via: "webhook" });
+          if (!("kind" in r)) return new Response("ok", { status: 200 });
+          if (r.code === "installation" || r.code === "account") return new Response("forbidden", { status: 403 });
+          console.error(`sources: webhook for ${name} not committed: ${r.why}`);
+          return new Response("not committed", { status: 500 });
+        },
+        { maxBody: WEBHOOK_MAX },
+      );
+    } catch (err) {
+      console.error(`sources: ${name}'s webhook path ${path} is not available: ${errText(err)}; its webhook is off`);
+    }
   }
 }
 

@@ -42,6 +42,17 @@ describe("manifest", () => {
     expect(errorsOf(signin({}))).toEqual([]);
     for (const callback_path of ["/auth/oidc/callback", "/api/session", "/c/demo/auth/start", "/oauth2/token", "/mcp"]) expect(errorsOf(signin({ callback_path })).length).toBeGreaterThan(0);
     expect(errorsOf(signin({ id: "api" })).length).toBeGreaterThan(0);
+    for (const callback_path of ["/live", "/ready"]) expect(errorsOf(signin({ callback_path })).join()).toContain("health probe");
+    expect(errorsOf(signin({ id: "ready" }))).toEqual([]);
+  });
+
+  test("a source's webhook path stays out of the kernel's own route namespaces", () => {
+    const source = (webhook: Record<string, unknown>) => base({ connections: { demo: conn({}) }, sources: { feed: { connection: "demo", webhook: { verify: { scheme: "hmac-sha256", header: "x-sig", secret: "s" }, ...webhook } } } });
+    expect(errorsOf(source({ path: "/feed/hook" }))).toEqual([]);
+    expect(errorsOf(source({}))).toEqual([]);
+    for (const path of ["/v1/hooks", "/api/x", "/c/demo/hook", "/mcp", "/auth/x", "/apps/x", "/oauth2/x", "/sandbox/mcp"]) expect(errorsOf(source({ path })).join()).toContain("would shadow");
+    expect(errorsOf(source({ path: "/hooks/feed/team" })).join()).toContain("default webhook route");
+    expect(errorsOf(source({ path: "/hooks/vendor" }))).toEqual([]);
   });
 
   test("a setup step may carry a heading and instructions, kept as written, and no other prose key", () => {

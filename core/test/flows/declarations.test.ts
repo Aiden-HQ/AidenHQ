@@ -783,3 +783,21 @@ test("two modules claiming one name get the same winner at boot and turned on li
   expect(winners(h)).toEqual(all);
   expect(doomed(h)).toEqual([true, "connection core is the core's own"]);
 }, 120_000);
+
+test("a module whose webhook path another module holds is refused; the load and the boot go on", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-hooks-"));
+  const src = join(fixtures, "sources", "pusher");
+  const manifest = (name: string, path: string) =>
+    readFileSync(join(src, "manifest.yaml"), "utf8")
+      .replace("name: pusher", `name: ${name}`)
+      .replace("pusher:\n    transport", `${name}:\n    transport`)
+      .replace("pushed: { connection: pusher }", `${name}_src: { connection: ${name}, webhook: { path: ${path}, verify: { scheme: hmac-sha256, header: x-sig, secret: s } } }`);
+  for (const name of ["aaa", "bbb"]) {
+    cpSync(src, join(dir, name), { recursive: true });
+    writeFileSync(join(dir, name, "manifest.yaml"), manifest(name, "/shared/hook"));
+  }
+  h = await world({ local: dir });
+  const host = h.host;
+  expect(host.registry.modules.has("aaa")).toBe(true);
+  expect(host.registry.refused.get("bbb")).toBe("webhook /shared/hook belongs to module aaa: give the webhook another path");
+}, 60_000);
