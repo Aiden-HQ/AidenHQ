@@ -36,6 +36,8 @@ const BOUNDED_PINS: Record<string, { source: string; packages: string[] }> = {
     ],
   },
 };
+// An allowed string is removed only as a whole whitespace-delimited argument: `...+1` must not blank the prefix of `...+10`.
+const wholeToken = (s: string) => new RegExp(`(^|\\s)${s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)`, "g");
 
 test("the scan finds the images", () => assert.ok(dockerfiles.includes("Dockerfile") && dockerfiles.length >= 14, dockerfiles.join(", ")));
 
@@ -65,8 +67,8 @@ test("no Dockerfile pins an OS package or checks a version floor, except the bou
     const bounded = BOUNDED_PINS[f];
     let t = text(f);
     if (bounded) {
-      t = t.split(bounded.source).join("");
-      for (const p of bounded.packages) t = t.split(p).join("");
+      t = t.replace(wholeToken(bounded.source), " ");
+      for (const p of bounded.packages) t = t.replace(wholeToken(p), " ");
     }
     assert.ok(!/dpkg\s+--compare-versions|dpkg-query\s+-W|^\s*#\s*apt-source:/m.test(t), `${f}: a version floor or an apt-source line (the security upgrade replaces them)`);
     for (const l of t.split("\n").filter((l) => !l.trimStart().startsWith("#")))
