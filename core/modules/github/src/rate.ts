@@ -122,16 +122,21 @@ export function transport(http: Http, rates: Rates, o: { who: string; tier: Tier
     async send(req: HttpRequest, path: string, graphql: boolean): Promise<Answer> {
       const key = rates.keyOf(path, graphql);
       if (key) touched.add(key);
-      const resetAt = !key || (o.once && sent) ? undefined : rates.heldTo(key, o.tier, o.now());
-      if (resetAt !== undefined) throw o.held(resetAt);
-      sent = true;
-      const r = await readAgain(() => http(req));
-      const spent = rates.note(path, graphql, r);
-      // A 304 spends nothing (GitHub doesn't count it), so a walk whose reads were all 304s has no budget to pause for.
-      if (spent && r.status !== 304) {
-        touched.add(spent);
-        rates.spend(spent, o.who);
-      }
+      let spent: string | undefined;
+      // Each attempt is a request: the budget is checked before it (a walk only before its first) and recorded after it.
+      const r = await readAgain(async () => {
+        const resetAt = !key || (o.once && sent) ? undefined : rates.heldTo(key, o.tier, o.now());
+        if (resetAt !== undefined) throw o.held(resetAt);
+        sent = true;
+        const got = await http(req);
+        spent = rates.note(path, graphql, got);
+        // A 304 spends nothing (GitHub doesn't count it), so a walk whose reads were all 304s has no budget to pause for.
+        if (spent && got.status !== 304) {
+          touched.add(spent);
+          rates.spend(spent, o.who);
+        }
+        return got;
+      });
       const body = parse(r.body);
       const h = r.headers;
       const now = o.now();

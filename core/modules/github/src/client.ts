@@ -127,8 +127,8 @@ export function client(ctx: HostApi, api: Api, rates: Rates): GitHub {
       tier: "call",
       now: Date.now,
       held: (resetAt) => new RateLimitedRead(resetAt, "GitHub's budget for this read is used up"),
-      // GitHub's refusal names its reset, else the read is refused for a minute.
-      limited: (l) => new RateLimitedRead(l.at !== undefined && l.at > l.now ? l.at : l.now + 60_000, l.inBody ? "GitHub refused the query for its rate limit" : `GitHub refused the read for its rate limit (${l.status})`),
+      // GitHub's refusal names when to send again, else the read is refused for a minute.
+      limited: (l) => new RateLimitedRead(l.at !== undefined && l.at >= l.now ? l.at : l.now + 60_000, l.inBody ? "GitHub refused the query for its rate limit" : `GitHub refused the read for its rate limit (${l.status})`),
     },
   );
   const raw = (path: string, query: Record<string, string | number> = {}) => {
