@@ -49,7 +49,8 @@ const prFromRow = (repo: string, number: number, r: Record<string, unknown>): Pr
 /** The PR's changed files, every page the GitHub module's reader gives (at most TOO_MANY_FILES); null when the PR has more. */
 async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
   // The count comes first: a PR past what GitHub lists is never paged (some thirty sequential reads, past the pass's call), only said too big.
-  const facts = await readTool(ctx, "github", "pr_facts", { repo: p.repo, number: p.number });
+  // A count that cannot be read only loses the shortcut: the list is paged as before.
+  const facts = await readTool(ctx, "github", "pr_facts", { repo: p.repo, number: p.number }).catch(() => undefined);
   if (isMap(facts) && typeof facts.changed_files === "number" && facts.changed_files > TOO_MANY_FILES) return null;
   const out: FileChange[] = [];
   for (let offset = 0; offset <= TOO_MANY_FILES; ) {
@@ -710,14 +711,16 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
   // A PR whose pass kept failing is not tried again: its head's status says the review could not run, and why, until something changes it.
   const giveUp = (key: readonly (string | number)[], why: string): Promise<(Effect | CallEffect)[]> => ctx.db.tx(async (tx) => {
     const [repo, number] = [text(key[0]), Number(key[1])];
-    await tx.query("delete from due where repo = $1 and number = $2", [repo, number]);
     const head = (await tx.query("select head from prs where repo = $1 and number = $2 and open", [repo, number])).rows[0]?.head;
+    // Only the head that kept failing is given up: a push since has its own mark, which stays.
+    const spent = await tx.query("delete from due where repo = $1 and number = $2 and failures >= $3 and failed_head is not distinct from $4", [repo, number, DUE_ATTEMPTS, typeof head === "string" ? head : null]);
+    if (!spent.rowCount) return [];
     const entry = entryOf(cfg, repo);
     console.error(`code-review: ${repo}#${number} could not be reviewed after ${DUE_ATTEMPTS} attempts: ${why}`);
     if (typeof head !== "string" || !(entry && gatesAny(entry))) return [];
-    const description = `the review could not run: ${why}`.replace(/\s+/g, " ").slice(0, 140);
+    const description = `the review could not run (comment "aiden review" to retry): ${why}`.replace(/\s+/g, " ").slice(0, 140);
     await tx.query("insert into status_set (repo, number, head, state) values ($1, $2, $3, 'error') on conflict (repo, number) do update set head = excluded.head, state = excluded.state", [repo, number, head]);
-    return kept(tx, [{ position, kind: "call", connection: "github", tool: "github_commit_status", ref: `status:${repo}#${number}`, args: { repo, sha: head, context: CONTEXT, state: "error", description } }]);
+    return kept(tx, [{ position, kind: "call", connection: "github", tool: "github_commit_status", ref: `abandoned:${repo}#${number}`, args: { repo, sha: head, context: CONTEXT, state: "error", description } }]);
   });
   // A retry whose earlier attempt kept calls has not handed them to the consumer yet: return them before any PR read, and ask
   // for another pass for the rest.
@@ -856,7 +859,7 @@ async function drain(ctx: HostApi, out: WorkEffect[], table: "due" | "inbox", gi
       const why = err instanceof Error ? err.message : String(err);
       if (table === "due") {
         // The claim rolled back, so the row is as it was (or an event marked it since). Each failure doubles its wait; the last one gives the PR up, said on its status.
-        const n = Number((await ctx.db.query("update due set failures = failures + 1, ready_at = greatest(ready_at, now() + make_interval(mins => least(2 ^ failures, 30)::int)) where repo = $1 and number = $2 returning failures", [...key])).rows[0]?.failures ?? 0);
+        const n = Number((await ctx.db.query("update due d set failures = case when d.failed_head is not distinct from h.head then d.failures + 1 else 1 end, failed_head = h.head, ready_at = greatest(d.ready_at, now() + make_interval(mins => least(2 ^ (case when d.failed_head is not distinct from h.head then d.failures else 0 end), 30)::int)) from (select (select head from prs where repo = $1 and number = $2) as head) h where d.repo = $1 and d.number = $2 returning d.failures", [...key])).rows[0]?.failures ?? 0);
         console.warn(`code-review: due ${key.join("#")} failed (${n} of ${DUE_ATTEMPTS}): ${why}`);
         if (n >= DUE_ATTEMPTS && giveUp) out.push(...(await giveUp(key, why)));
       } else {
