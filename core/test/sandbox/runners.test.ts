@@ -193,18 +193,18 @@ test("a kernel restarted mid-outage continues the filed incident's episode and f
   await w.r.close();
 });
 
-test("an alert whose incident write failed is filed again on the next refusal, not only after ten minutes", async () => {
+test("an alert whose incident write failed is written again on the next pass, with its first episode and words, whatever the runners' backoff", async () => {
   let refuse: Mint = { refused: "scope", why: "403: Must have admin rights" };
   let fail = true;
   const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), mint: async () => refuse, alertFails: () => fail });
   await w.r.pass();
   expect(w.alerts).toEqual([]);
-  // A later refusal that is not a missing permission: the owed alert is retried at once.
+  // Within the slot's backoff and with a different refusal: the write is still owed, and is made as first raised.
   refuse = { refused: "other", why: "502: bad gateway" };
   fail = false;
-  w.advance(1_000);
+  w.advance(100);
   await w.r.pass();
-  expect(w.alerts).toEqual([{ id: "ci-runners-aidenhq-alpha-1000000", text: expect.stringContaining("502: bad gateway") }]);
+  expect(w.alerts).toEqual([{ id: "ci-runners-aidenhq-alpha-1000000", text: expect.stringContaining("cannot manage aidenhq-alpha's runners") }]);
   await w.r.close();
 });
 
