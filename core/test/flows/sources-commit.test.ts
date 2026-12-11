@@ -87,6 +87,27 @@ test("old items from the live feed stay silent", () =>
     expect((await s.q("select baseline from src_test.message"))[0].baseline).toBe(true);
   }));
 
+// A thread reply posted before the scope went live, first seen on a live read once a feature needs it (the thread became
+// relevant), is news; one no feature requires, and a new scope's history backfill, stay silent.
+test("a late feature-required row first seen on a live read is delivered", () =>
+  run({}, async (s) => {
+    await s.commit([{ ...msg("1", at(-HOUR)), requiredBy: ["intake"] }]);
+    expect((await s.events()).map((e) => e.source_id)).toEqual(["acct/message:c1/1"]);
+    expect((await s.q("select baseline from src_test.message"))[0].baseline).toBe(false);
+    await s.commit([{ ...msg("2", at(-HOUR)), requiredBy: ["intake"] }], { guard: { kind: "webhook" } });
+    expect((await s.events()).length).toBe(2);
+  }));
+
+test("a late row read back does not announce again, and an unneeded or backfilled one stays silent", () =>
+  run({ history: true }, async (s) => {
+    await s.commit([{ ...msg("1", at(-HOUR)), requiredBy: ["intake"] }]);
+    await s.commit([{ ...msg("1", at(-HOUR)), requiredBy: ["intake"] }]);
+    await s.commit([{ ...msg("2", at(-HOUR)), requiredBy: [] }]);
+    await s.commit([{ ...msg("3", at(-HOUR)), requiredBy: ["intake"] }], { walk: "history" });
+    expect((await s.events()).map((e) => e.source_id)).toEqual(["acct/message:c1/1"]);
+    expect((await s.q("select ts, baseline from src_test.message order by ts")).map((r) => r.baseline)).toEqual([false, true, true]);
+  }));
+
 // A restored verdict reaches the read model as history: an old item rewrites a baseline row for warehouse queries,
 // but leaves the row's news watermark (`seq`, `ingested_at`) alone, so source_new does not hand it back as new.
 test("a history update to a baseline row is visible but not news", () =>

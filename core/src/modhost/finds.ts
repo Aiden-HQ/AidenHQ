@@ -14,7 +14,7 @@ const Find = z
   .strictObject({ keys: Strs.optional(), markers: Strs.optional(), task: z.uuid().optional(), label: z.string().min(1).max(60).optional(), counterparty: z.string().min(1).max(500).optional(), after: z.string().regex(/^\d+$/).optional() })
   .refine((a) => [a.keys, a.markers, a.task, a.label, a.counterparty].filter((x) => x !== undefined).length === 1, "name one of keys, markers, task, label or counterparty");
 const FilingsOut = z.array(z.object({ key: z.string(), filer: z.string(), role: z.enum(["owner", "evidence"]), evidence: z.record(z.string(), z.unknown()).nullable().optional() }));
-type FoundTask = { task: string; number: number; status: string; assignee: string | null; labels: string[]; filings: z.infer<typeof FilingsOut>; created_at: string };
+type FoundTask = { task: string; number: number; title: string; status: string; assignee: string | null; labels: string[]; filings: z.infer<typeof FilingsOut>; created_at: string };
 
 export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, HostFn> {
   const declared = (m: { manifest: { connections?: Record<string, unknown> | undefined } }) => Object.keys(m.manifest.connections ?? {}).length > 0;
@@ -70,7 +70,7 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
         const only = evidence ? null : call.module.name;
         const after = a.after === undefined ? null : a.after;
         const { rows } = await d.store.pool.query(
-          `select t.id, t.number, t.status, t.labels, t.created_at, g.key as agent, t.assignee_user_id is not null as owner,
+          `select t.id, t.number, t.title, t.status, t.labels, t.created_at, g.key as agent, t.assignee_user_id is not null as owner,
              coalesce((select jsonb_agg(jsonb_build_object('key', m.marker, 'filer', m.filer, 'role', m.role, 'evidence', case when $8 then m.evidence end) order by m.marker)
                from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.filer is not null and ($9::text is null or m.filer = $9)), '[]'::jsonb) as filings
            from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
@@ -89,6 +89,7 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
         const page = rows.slice(0, PAGE).map((r): FoundTask => ({
           task: String(r.id),
           number: Number(r.number),
+          title: String(r.title),
           status: String(r.status),
           assignee: typeof r.agent === "string" ? r.agent : r.owner === true ? "owner" : null,
           labels: Array.isArray(r.labels) ? r.labels.map(String) : [],
