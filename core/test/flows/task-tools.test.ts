@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { z } from "zod";
 import { setupGuide } from "../../src/board/index.ts";
 import { AttemptId, TaskId, type Actor, type AgentId, type Authority } from "../../src/kinds/index.ts";
-import { isolatedRunner } from "../../src/modhost/index.ts";
 import { block, close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import type { SetupGuidePort } from "../../src/loop/index.ts";
+import { tinyPdf } from "../tiny-pdf.ts";
 import { until } from "../until.ts";
 
 // The core's task tools beyond the basics, on the real loop: each acts once through the work model and keeps the
@@ -113,26 +113,11 @@ test("task_file_read names an image without inlining its bytes, and refuses an o
   expect(JSON.stringify(r.out)).not.toContain(png.toString("base64"));
 }, 30_000);
 
-// A one-page PDF saying "Quarterly numbers", with no external tools.
-function tinyPdf(text: string): Buffer {
-  const objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
-  const stream = `BT /F1 12 Tf 20 50 Td (${text}) Tj ET`;
-  objs[3] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
-  let out = "%PDF-1.4\n";
-  const at: number[] = [];
-  objs.forEach((o, i) => {
-    at.push(out.length);
-    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
-  });
-  const xref = out.length;
-  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((n) => `${String(n).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Buffer.from(out, "latin1");
-}
-
 test("task_file_read reads a PDF through its extracted text, and says so when there is none", async () => {
-  const real = isolatedRunner();
+  // A stand-in for poppler's process (the image tier runs the real one): it "extracts" a fixed text from anything that starts like a PDF.
   const tools: string[] = [];
-  w = await loopWorld({ isolated: real && ((tool, args) => (tools.push(tool), real(tool, args))) });
+  const stub = ["/bin/sh", "-c", 'read -r first; case "$first" in %PDF*) echo "Quarterly numbers" ;; *) exit 1 ;; esac'];
+  w = await loopWorld({ isolated: (tool) => (tools.push(tool), { argv: stub, env: {} }) });
   const l = w;
   const eng = await l.agent("eng");
   const task = await agentTask(l, eng);
@@ -142,7 +127,7 @@ test("task_file_read reads a PDF through its extracted text, and says so when th
   const n = await numberOf(l, task);
   const r = await run(l, eng, () => agentTask(l, eng), ["task_file_read", { task: n, file: good }], ["task_file_read", { task: n, file: bad }]);
   expect(r.out[0]).toContain("Quarterly numbers");
-  // Poppler ran through the module sandbox, never as the kernel's own child.
+  // Extraction goes through the isolated runner, never the kernel's own child.
   expect(tools).toEqual(["pdftotext", "pdftotext"]);
   expect(r.out[1]).toContain("broken.pdf (application/pdf) can't be read here: ask the user for a PDF, text or image version");
 }, 30_000);

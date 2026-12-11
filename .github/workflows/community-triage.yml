@@ -21,6 +21,8 @@ concurrency:
 
 jobs:
   triage:
+    # A `community` run that was skipped (no community PR to check) has nothing to reconcile.
+    if: github.event.workflow_run.conclusion != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

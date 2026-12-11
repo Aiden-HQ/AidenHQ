@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { checkAges, dateApt, scanFile, scanRef, wanted, type Pin } from "../../core/modules/ci/template/.github/supply-chain/pins.ts";
+import { checkAges, dateApt, scanFile, scanRef, wanted, type Pin } from "../.github/supply-chain/pins.ts";
 
 // Debian publishes its -updates/-security indexes as Packages.xz only, decoded by the system `xz` (no dependency). The
 // decoder check skips where it isn't installed, so the suite still runs on a bare Node.
@@ -76,7 +76,7 @@ test("pins: unpinned images, actions, installs and undeclared apt pins fail; new
 });
 
 test("pins: best-version recommends a tag only at the digest its exception scopes", async () => {
-  const { bestVersion } = await import("../../core/modules/ci/template/.github/supply-chain/best-version.ts");
+  const { bestVersion } = await import("../.github/supply-chain/best-version.ts");
   const realFetch = globalThis.fetch;
   // Docker Hub serves one entry per tag: its current digest and push time.
   const hub = (tags: unknown[]) => (async (url: string) => {
@@ -105,7 +105,7 @@ test("pins: best-version recommends a tag only at the digest its exception scope
 
 test("pins: an apt exception is recommended only from a source whose release serves it", async () => {
   const { gzipSync } = await import("node:zlib");
-  const { bestVersion } = await import("../../core/modules/ci/template/.github/supply-chain/best-version.ts");
+  const { bestVersion } = await import("../.github/supply-chain/best-version.ts");
   const realFetch = globalThis.fetch;
   // Two Debian releases serve `locales`: only trixie's -security pocket carries the exception's version.
   const published: Record<string, string> = { "2.41-12+deb13u6": day(2), "2.41-12+deb13u4": day(2), "2.41-12+deb13u3": day(30) };
@@ -144,7 +144,7 @@ test("pins: an apt exception is recommended only from a source whose release ser
 
 test("pins: an apt-gvisor exception still covers a version the gVisor listing no longer carries", async () => {
   const { gzipSync } = await import("node:zlib");
-  const { bestVersion } = await import("../../core/modules/ci/template/.github/supply-chain/best-version.ts");
+  const { bestVersion } = await import("../.github/supply-chain/best-version.ts");
   const realFetch = globalThis.fetch;
   const published: Record<string, string> = { "20251201.0": day(30) };
   try {
@@ -170,7 +170,7 @@ test("pins: an apt-gvisor exception still covers a version the gVisor listing no
 
 test("pins: a broken security pocket fails the picker instead of silently dropping the exception", async () => {
   const { gzipSync } = await import("node:zlib");
-  const { bestVersion } = await import("../../core/modules/ci/template/.github/supply-chain/best-version.ts");
+  const { bestVersion } = await import("../.github/supply-chain/best-version.ts");
   const realFetch = globalThis.fetch;
   const published: Record<string, string> = { "2.41-12+deb13u3": day(30) };
   try {
@@ -195,7 +195,7 @@ test("pins: a broken security pocket fails the picker instead of silently droppi
 
 test("pins: a third-party apt exception still covers a version its index does not list", async () => {
   const { gzipSync } = await import("node:zlib");
-  const { bestVersion } = await import("../../core/modules/ci/template/.github/supply-chain/best-version.ts");
+  const { bestVersion } = await import("../.github/supply-chain/best-version.ts");
   const realFetch = globalThis.fetch;
   const published: Record<string, string> = { "1.0.0": day(30) };
   try {
@@ -220,7 +220,7 @@ test("pins: a third-party apt exception still covers a version its index does no
 
 test("pins: a security base URL still asks the main archive for -updates", async () => {
   const { gzipSync } = await import("node:zlib");
-  const { bestVersion } = await import("../../core/modules/ci/template/.github/supply-chain/best-version.ts");
+  const { bestVersion } = await import("../.github/supply-chain/best-version.ts");
   const realFetch = globalThis.fetch;
   const published: Record<string, string> = { "2.41-12+deb13u6": day(2), "2.41-12+deb13u3": day(30) };
   const entry = (v: string) => `Package: locales\nVersion: ${v}\nFilename: pool/main/g/glibc/locales_${v}_all.deb\n\n`;
