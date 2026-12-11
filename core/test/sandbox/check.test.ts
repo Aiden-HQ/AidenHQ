@@ -2,7 +2,6 @@ import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -10,30 +9,18 @@ import { SandboxId, checkInputKey } from "../../src/kinds/index.ts";
 import { codeHostFor, launcherClient, localCodeHost, resultHash, type CheckRequest } from "../../src/sandbox/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
+import { linux } from "../gates.ts";
+import { boxNetwork, core, freePort, KEY, startLauncher, vmHostIp } from "./launcher-world.ts";
 import { codePart } from "../../src/code/index.ts";
 
 // Check runs end to end: the kernel (real Postgres, its reconciler), the real launcher as its own process and real Docker
 // (runc), over a local bare repo. On a Docker VM (macOS) boxes reach the launcher through the VM's host address, as in
 // launcher.test.ts.
 
-const linux = process.platform === "linux";
-const core = join(import.meta.dir, "../..");
 const root = join(core, "..");
 const RUN = `k${Math.random().toString(36).slice(2, 8)}`;
-const KEY = "launcher-key-0123456789-0123456789";
 const IMAGE = `aidenhq-check-fake:${RUN}`;
-const NETWORK = linux ? "aidenhq-core-boxes" : `ahq-test-${RUN}`;
-const octet = 150 + Math.floor(Math.random() * 100);
-const NET = linux ? { bridge: "ahq-core-boxes", subnet: "10.231.10.0/24", gateway: "10.231.10.1" } : { bridge: `ahqk${RUN.slice(1, 7)}`, subnet: `10.231.${octet}.0/24`, gateway: `10.231.${octet}.1` };
-
-const boundPort = (a: string | AddressInfo | null) => (a && typeof a === "object" ? a.port : 0);
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const s = createServer().listen(0, "127.0.0.1", () => {
-      const p = boundPort(s.address());
-      s.close(() => resolve(p));
-    });
-  });
+const net = boxNetwork(RUN, `ahqk${RUN.slice(1, 7)}`);
 const sh = (cmd: string, args: string[], o: { env?: Record<string, string>; cwd?: string } = {}) =>
   execFileSync(cmd, args, { encoding: "utf8", env: { ...process.env, ...o.env }, stdio: ["ignore", "pipe", "pipe"], ...(o.cwd ? { cwd: o.cwd } : {}) });
 const git = (cwd: string, ...args: string[]) => sh("git", ["-c", "user.name=T", "-c", "user.email=t@t", ...args], { cwd, env: { GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
@@ -91,11 +78,7 @@ const launcherEnv = () => ({
   LAUNCHER_KEY_FILE: join(state, "key"),
   KERNEL_URL: `http://127.0.0.1:${kernelPort}`,
   LAUNCHER_LISTEN: `127.0.0.1:${controlPort}`,
-  LAUNCHER_NETWORK: NETWORK,
-  LAUNCHER_NET_BRIDGE: NET.bridge,
-  LAUNCHER_NET_SUBNET: NET.subnet,
-  LAUNCHER_NET_GATEWAY: NET.gateway,
-  SANDBOX_RUNTIME: "runc",
+  ...net.env,
   LAUNCHER_SWEEP_MS: "1000",
   // The check's own image is the release's (the product's) here, with the stack beside it.
   LAUNCHER_PRODUCT_IMAGES: [IMAGE, ...stack.images].join(","),
@@ -105,20 +88,18 @@ const launcherEnv = () => ({
   LAUNCHER_SBOM_MIN_FREE_GB: "0",
   ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `0.0.0.0:${boxPort}`, LAUNCHER_BOX_URL: `http://${hostIp}:${boxPort}` }),
 });
-const boxUrl = () => (linux ? `http://${NET.gateway}:8200` : `http://${hostIp}:${boxPort}`);
+const boxUrl = () => (linux ? `http://${net.gateway}:8200` : `http://${hostIp}:${boxPort}`);
 
 beforeAll(async () => {
   [kernelPort, controlPort, boxPort] = [await freePort(), await freePort(), await freePort()];
   writeFileSync(join(state, "key"), KEY);
-  if (linux) sh("sudo", ["-n", "bash", join(core, "launcher/computer-net.sh")]);
-  else sh("docker", ["network", "create", "--subnet", NET.subnet, "--gateway", NET.gateway, "-o", `com.docker.network.bridge.name=${NET.bridge}`, "-o", "com.docker.network.bridge.enable_icc=false", NETWORK]);
+  net.up();
   sh("docker", ["build", "-q", "-f", join(core, "test/sandbox/fake/check.Dockerfile"), "-t", IMAGE, root]);
-  if (!linux) hostIp = sh("docker", ["run", "--rm", "--entrypoint", "getent", IMAGE, "hosts", "host.docker.internal"]).split(/\s+/)[0] ?? "";
+  if (!linux) hostIp = vmHostIp(IMAGE);
   makeRepo();
   const others = bystanders();
   stack = { project: others[0]?.[1] ?? "aidenhq", images: others.filter(([, p]) => p === others[0]?.[1]).map(([i]) => i) };
-  proc = Bun.spawn(["bun", "launcher/main.ts"], { cwd: core, env: launcherEnv(), stdout: "ignore", stderr: "inherit" });
-  await until("the launcher's health", async () => (await fetch(`http://127.0.0.1:${controlPort}/health`).catch(() => undefined))?.ok, 30_000);
+  proc = await startLauncher(launcherEnv(), controlPort);
 }, 300_000);
 
 afterAll(() => {
@@ -128,7 +109,7 @@ afterAll(() => {
   for (const n of sh("docker", ["ps", "-aq", "--filter", "name=aidenhq-sbom-"]).split("\n").filter(Boolean)) sh("docker", ["rm", "-f", n]);
   for (const n of sh("docker", ["ps", "-aq", "--filter", `ancestor=${IMAGE}`]).split("\n").filter(Boolean)) sh("docker", ["rm", "-f", "-v", n]);
   sh("docker", ["rmi", "-f", IMAGE]);
-  if (!linux) sh("docker", ["network", "rm", NETWORK]);
+  net.down();
   rmSync(state, { recursive: true, force: true });
   rmSync(data, { recursive: true, force: true });
 });

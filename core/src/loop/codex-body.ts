@@ -267,6 +267,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       let prompt = { prompt: p.prompt, fullPrompt: p.fullPrompt };
       // How often a summoned reply the conversation refused for its words went back (at most REPLY_TRIES).
       let replyTries = 0;
+      let answered = false;
       for (;;) {
         const end = await run(a, `${T(turn)}`, { ...ask, ...prompt });
         if ("kind" in end) {
@@ -401,6 +402,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         const words = end.final.trim();
         if (end.exit === "done" && !out.failed && words && words !== NO_REPLY && !SILENT.test(words)) {
           const r = await a.conversationReply(`${T(turn)}:reply`, words);
+          if (r?.answered) answered = true;
           if (replyFixable(r) && replyTries < REPLY_TRIES) {
             replyTries++;
             carry();
@@ -415,7 +417,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         // A finished run's note goes with its outcome (finish posts it and tells a requesting agent); a failure notice goes now.
         const note = out.notice && !out.failed ? out.notice : undefined;
         if (out.notice && !note) await a.notice(`outcome:${T(turn)}`, out.notice);
-        return { ...(out.reply ? { reply: out.reply } : {}), ...(note ? { note } : {}), ...(out.close ? { close: out.close } : {}), ...(out.failed ? { unfinished: { why: out.failed, cause: "failed" as const } } : {}) };
+        return { ...(out.reply ? { reply: out.reply } : {}), ...(note ? { note } : {}), ...(out.close ? { close: out.close } : {}), ...(out.failed ? { unfinished: { why: out.failed, cause: "failed" as const } } : {}), ...(answered ? { answered: true as const } : {}) };
       }
     } catch (e) {
       // Waiting on the box unwinds the body; the acknowledgement stays armed across that wait.

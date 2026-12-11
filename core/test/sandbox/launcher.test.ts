@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { type AddressInfo, createServer } from "node:net";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -15,36 +15,21 @@ import { launcherApps, launcherClient, launcherJobs } from "../../src/sandbox/in
 import { type ClaudeRun, UserMessage } from "../../launcher/protocol.ts";
 import { createClaude, createModels, launcherClaudeBox } from "../../src/models/index.ts";
 import { until } from "../until.ts";
-import { linuxTest } from "../gates.ts";
+import { linux, linuxTest } from "../gates.ts";
+import { boundPort, boxNetwork, core, freePort, KEY, vmHostIp } from "./launcher-world.ts";
 
 // Real Docker, runc, the fake box (test/sandbox/fake), the launcher as its own process and a stub kernel. Everything this file
 // makes carries the run prefix and is removed at the end. On Linux the launcher runs as on the release topology: a host-network
 // process on the computers network's gateway address behind computer-net.sh. A Docker VM (macOS) has no such host, so there boxes
 // reach the launcher through the VM's host address on a plain network, and the one test that proves the firewall needs Linux.
-const linux = process.platform === "linux";
-const core = join(import.meta.dir, "../..");
 const RUN = `t${Math.random().toString(36).slice(2, 8)}`;
-const KEY = "launcher-key-0123456789-0123456789";
 const IMAGE = `aidenhq-sandbox-fake:${RUN}`;
-const NETWORK = linux ? "aidenhq-core-boxes" : `ahq-test-${RUN}`;
-// A Docker VM has no computer-net.sh network: make one of the same shape on a subnet of its own.
-const octet = 150 + Math.floor(Math.random() * 100);
-const NET = linux
-  ? { bridge: "ahq-core-boxes", subnet: "10.231.10.0/24", gateway: "10.231.10.1" }
-  : { bridge: `ahqt${RUN.slice(1, 7)}`, subnet: `10.231.${octet}.0/24`, gateway: `10.231.${octet}.1` };
-const GATEWAY = NET.gateway;
+const net = boxNetwork(RUN, `ahqt${RUN.slice(1, 7)}`);
+const NETWORK = net.name;
+const GATEWAY = net.gateway;
 // The app networks' members: a gate stand-in and a Postgres stand-in, both on a "core" network of their own.
 const CORE_NET = `ahq-core-${RUN}`, GATE = `${RUN}-gate`, PG = `${RUN}-pg`;
 const POOL = `10.${240 + Math.floor(Math.random() * 10)}.0.0/16`;
-
-const boundPort = (a: string | AddressInfo | null) => (a && typeof a === "object" ? a.port : 0);
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const s = createServer().listen(0, "127.0.0.1", () => {
-      const p = boundPort(s.address());
-      s.close(() => resolve(p));
-    });
-  });
 
 const sh = (cmd: string, args: string[], env: Record<string, string> = {}) => execFileSync(cmd, args, { encoding: "utf8", env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
 
@@ -98,11 +83,7 @@ const env = () => ({
   LAUNCHER_KEY_FILE: join(state, "key"),
   KERNEL_URL: `http://127.0.0.1:${kernelPort}`,
   LAUNCHER_LISTEN: `127.0.0.1:${controlPort}`,
-  LAUNCHER_NETWORK: NETWORK,
-  LAUNCHER_NET_BRIDGE: NET.bridge,
-  LAUNCHER_NET_SUBNET: NET.subnet,
-  LAUNCHER_NET_GATEWAY: NET.gateway,
-  SANDBOX_RUNTIME: "runc",
+  ...net.env,
   // The sweep (a check past its limit killed, a recreated gate rejoined) every second, not every five.
   LAUNCHER_SWEEP_MS: "1000",
   LAUNCHER_FORWARD_RETRY_MS: "100",
@@ -186,11 +167,9 @@ beforeAll(async () => {
   writeFileSync(join(shim, "docker"), `#!/bin/sh\nif [ "$1" = save ] && [ -e "${HOLD}" ]; then : > "${HOLD}.held"; while [ -e "${HOLD}" ]; do sleep 0.1; done; fi\nexec ${sh("which", ["docker"]).trim()} "$@"\n`, { mode: 0o755 });
   [kernelPort, controlPort, boxPort] = [await freePort(), await freePort(), await freePort()];
   writeFileSync(join(state, "key"), KEY);
-  if (linux) sh("sudo", ["-n", "bash", join(core, "launcher/computer-net.sh")]);
-  else sh("docker", ["network", "create", "--subnet", NET.subnet, "--gateway", NET.gateway, "-o", `com.docker.network.bridge.name=${NET.bridge}`, "-o", "com.docker.network.bridge.enable_icc=false", NETWORK]);
+  net.up();
   sh("docker", ["build", "-q", "-t", IMAGE, join(core, "test/sandbox/fake")]);
-  // Boxes resolve through public resolvers, so the VM's host name is dialled by address.
-  if (!linux) hostIp = sh("docker", ["run", "--rm", "--entrypoint", "getent", IMAGE, "hosts", "host.docker.internal"]).split(/\s+/)[0] ?? "";
+  if (!linux) hostIp = vmHostIp(IMAGE);
   sh("docker", ["network", "create", CORE_NET]);
   // Stand-ins that accept TCP: the gate on 7000, Postgres on 5432.
   for (const [name, port] of [[GATE, 7000], [PG, 5432]] as const)
@@ -214,7 +193,7 @@ afterAll(async () => {
   for (const n of sh("docker", ["ps", "-aq", "--filter", `name=aidenhq-sbx-${CLAUDE_ID}-g`]).split("\n").filter(Boolean)) sh("docker", ["rm", "-f", n]);
   for (const i of appImages) spawnSync("docker", ["rmi", "-f", i]);
   sh("docker", ["rmi", "-f", IMAGE]);
-  if (!linux) sh("docker", ["network", "rm", NETWORK]);
+  net.down();
   rmSync(state, { recursive: true, force: true });
 });
 

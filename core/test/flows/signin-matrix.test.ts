@@ -9,7 +9,6 @@ import { closeSignin, PROBE, setup, tokenFile } from "../signin-world.ts";
 
 afterEach(closeSignin);
 
-// The sign-in tests are two files (signin and signin-more) over one world setup (signin-world), so bun shards them.
 test("a client-bound grant reads as signed out once the owner pastes another app's client id, and Connect again signs in with the new one", async () => {
   const s = await setup();
   await s.connect("sgn-bound");
@@ -261,14 +260,6 @@ test("refresh happens once under concurrency", async () => {
   expect(got[0]?.value).toBe("at-2");
 });
 
-test("revoked refresh token asks to reconnect", async () => {
-  const s = await setup({ expiresIn: 30 });
-  await s.connect("sgn-dyn");
-  s.v.cfg.revoked = true;
-  expect(await s.w.host.credentials.get("sgn-dyn")).toBeUndefined();
-  expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
-});
-
 test("a refused refresh of a second account marks it expired for the agents' context, the main stays connected, and its next sign-in clears the mark", async () => {
   const s = await setup({ expiresIn: 30 });
   await s.connect("sgn-dyn");
@@ -297,14 +288,28 @@ test("a refused refresh of a second account marks it expired for the agents' con
   expect((await row())?.accounts?.map((a: { id: string; state: string }) => [a.id, a.state])).toEqual([["backup", "ok"], ["default", "ok"]]);
 });
 
-test("a token endpoint's redirect is never followed", async () => {
-  const s = await setup({ expiresIn: 30 });
+// A connected sign-in whose refresh the vendor answers in a way the SDK must not misread: a dead grant asks to connect again,
+// a lenient 2xx keeps the sign-in, a redirect is never followed.
+const refreshReplies: { reply: string; vendor?: Parameters<typeof setup>[0]; cfg?: { revoked?: boolean; redirect?: boolean }; token: "none" | "refreshed"; status?: "needs_connect" | "connected" }[] = [
+  { reply: "a revoked refresh token asks to reconnect", cfg: { revoked: true }, token: "none", status: "needs_connect" },
+  { reply: "a revoked refresh answered with HTTP 200 and an error still asks to reconnect", vendor: { revoked200: true }, cfg: { revoked: true }, token: "none", status: "needs_connect" },
+  { reply: "a refresh answer missing token_type keeps the sign-in instead of ending it", vendor: { noTokenType: true }, token: "refreshed", status: "connected" },
+  { reply: "a token endpoint's redirect is never followed", cfg: { redirect: true }, token: "none" },
+];
+
+test.each(refreshReplies)("$reply", async ({ vendor, cfg, token, status }) => {
+  const s = await setup({ expiresIn: 30, ...vendor });
   await s.connect("sgn-dyn");
-  s.v.cfg.redirect = true;
+  Object.assign(s.v.cfg, cfg);
   const before = s.v.stats.tokens;
-  expect(await s.w.host.credentials.get("sgn-dyn")).toBeUndefined();
-  expect(s.v.stats.tokens).toBe(before + 1);
-  expect(s.v.stats.followed).toBe(0);
+  const got = await s.w.host.credentials.get("sgn-dyn");
+  if (token === "refreshed") expect(got?.value).toMatch(/^at-/);
+  else expect(got).toBeUndefined();
+  if (status) expect(await s.status("sgn-dyn")).toEqual({ status, problem: null });
+  if (cfg?.redirect) {
+    expect(s.v.stats.tokens).toBe(before + 1);
+    expect(s.v.stats.followed).toBe(0);
+  } else expect(s.v.stats.refresh).toBe(1);
 });
 
 test("a malformed token answer never reaches the owner", async () => {
@@ -339,25 +344,6 @@ test("a vendor's discovery document missing a field the sign-in never needs stil
   const { back } = await s.authorize("sgn-dyn");
   expect((await s.land(back)).status).toBe(200);
   expect(await s.status("sgn-dyn")).toEqual({ status: "connected", problem: null });
-});
-
-test("a refresh answer missing token_type keeps the sign-in instead of ending it", async () => {
-  const s = await setup({ expiresIn: 30, noTokenType: true });
-  await s.connect("sgn-dyn");
-  // The token is inside its refresh window, so get() refreshes; the answer has no token_type (a 2xx the SDK schema rejects).
-  const got = await s.w.host.credentials.get("sgn-dyn");
-  expect(got?.value).toMatch(/^at-/);
-  expect(s.v.stats.refresh).toBe(1);
-  // Still connected: a parse-lenient 2xx is never read as a revoked grant.
-  expect(await s.status("sgn-dyn")).toEqual({ status: "connected", problem: null });
-});
-
-test("a revoked refresh answered with HTTP 200 and an error still asks to reconnect", async () => {
-  const s = await setup({ expiresIn: 30, revoked200: true });
-  await s.connect("sgn-dyn");
-  s.v.cfg.revoked = true;
-  expect(await s.w.host.credentials.get("sgn-dyn")).toBeUndefined();
-  expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
 });
 
 test("account routing never crosses accounts", async () => {
@@ -474,4 +460,3 @@ test("callback state is single use", async () => {
   // The owner routes need the owner's session; the callback never does.
   expect((await s.post("/c/sgn-dyn/auth/start", {}, "")).status).toBe(401);
 });
-
