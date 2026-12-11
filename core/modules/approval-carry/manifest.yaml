@@ -123,7 +123,7 @@ subscribes:
         - approval_carry.reevaluate_requested
   # The work pass: due PRs judged by their full binding, repo listings, merge groups and kept dismissals, owed by a handler, a snapshot
   # (or the pass before, while more are due) or the minute tick (`ticks:` above).
-  # Its work lives in the `due` table, so a retention gap loses nothing: it moves past one itself, and the next snapshot asks again.
+  # Its work lives in the `work` table, so a retention gap loses nothing: it moves past one itself, and the next snapshot asks again.
   approval-carry:
     handler: on_due
     on_behind: resync

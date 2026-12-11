@@ -47,6 +47,11 @@ async function open(mode: "observe" | "enforce" = "enforce", head = H) {
   await h.openPrs([{ number: 7, head }]);
   return h;
 }
+/** The minute clock: a repo waiting for the checker App is listed again once its hour has passed, and what that lists is judged. */
+const tick = async (x: ApprovalCarryWorld) => {
+  const first = await x.deliver("on_due", "approval-carry.tick", {});
+  return [...first.filter((e) => !isDue(e)), ...(await settled(x, Promise.resolve(first)))];
+};
 const finish = (x: ApprovalCarryWorld, ...a: Parameters<ApprovalCarryWorld["finishJudge"]>) => settled(x, x.finishJudge(...a));
 const ev = (x: ApprovalCarryWorld, ...a: Parameters<ApprovalCarryWorld["github"]>) => settled(x, x.github(...a));
 const push = (x: ApprovalCarryWorld, head = H) => ev(x, "pull_request.synchronize", { number: 7, head, base_ref: "main" });
@@ -194,8 +199,8 @@ test("enabling a repo, or switching it to enforce, judges its open PRs at once",
   await h.openPrs([{ number: 7, head: A }]);
   await setRepo(h, "observe");
   expect(await settled(h, enable(h))).toEqual([check("neutral", A, { name: OBSERVE })]);
-  // Nothing changed: no second pass.
-  expect(await enable(h)).toEqual([]);
+  // Saving settings again lists the open PRs again, reads only: the verdict is unchanged, so nothing is posted.
+  expect(await settled(h, enable(h))).toEqual([]);
   await setRepo(h, "enforce");
   expect(await settled(h, enable(h))).toEqual([check("success", A, { name: CONTEXT })]);
   // A settings change whose delivery was skipped is caught up by the next feed event.
@@ -481,12 +486,12 @@ test("a repo the checker App is not installed on is recorded once, not retried o
   expect(await ev(x, "merge_group.checks_requested", { head: G, base_ref: "main", prs: [{ number: 7, head: A }] })).toEqual([]);
   // Still not installed an hour on: recorded again, quietly.
   await x.elapse(HOUR);
-  expect(await settled(x, snapshot(x, A))).toEqual([]);
+  expect(await tick(x)).toEqual([]);
   expect(await overview()).toMatchObject({ repos: [{ needs_app: true }] });
-  // Installed: the next check after the hour judges the open PRs and clears the record.
+  // Installed: the next look after the hour judges the open PRs and clears the record.
   await x.openPrs([{ number: 7, head: A }]);
   await x.elapse(HOUR);
-  const resumed = await settled(x, snapshot(x, A));
+  const resumed = await tick(x);
   expect(resumed).toContainEqual(check("neutral", A, { name: OBSERVE }));
   expect(resumed).toContainEqual(check("neutral", G, { name: OBSERVE }));
   expect(await overview()).toMatchObject({ repos: [{ needs_app: false }] });
@@ -515,16 +520,16 @@ test("dismissals asked for while the checker App is gone are kept together, not 
   }
   expect(await drain(x)).toEqual([]);
   expect(await x.tool("approval_carry_overview", {})).toMatchObject({ repos: [{ needs_app: true }] });
-  // The App is back: the hourly settings pass applies both kept dismissals and asks their reviewers again, once.
+  // The App is back: the hourly look applies both kept dismissals and asks their reviewers again, once.
   await x.pr({ head: H });
   await x.openPrs([{ number: 7, head: H }]);
   await x.elapse(HOUR);
-  const applied = await settled(x, enable(x));
+  const applied = await tick(x);
   for (const review_id of [1, 2]) expect(applied).toContainEqual(expect.objectContaining({ tool: "checker_dismiss_review", args: expect.objectContaining({ repo: REPO, number: 7, review_id, head: H }) }));
   expect(applied).toContainEqual(expect.objectContaining({ tool: "checker_request_reviewers", args: { repo: REPO, number: 7, reviewers: ["maya", "raj"] } }));
   expect(await x.tool("approval_carry_overview", {})).toMatchObject({ repos: [{ needs_app: false }] });
   await x.elapse(HOUR);
-  expect(await settled(x, enable(x))).toEqual([]);
+  expect(await tick(x)).toEqual([]);
 });
 
 test("the page shows each enabled repo's PRs with their verdicts, and the configure tool only proposes a setting change", async () => {

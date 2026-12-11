@@ -114,7 +114,7 @@ export async function keepDismissal(q: Query, repo: string, number: number, head
   await q(
     `insert into work (kind, repo, number, key, data) values ('dismissal', $1, $2, $3, jsonb_build_object('review_ids', $4::jsonb))
      on conflict (kind, repo, number, key) do update set next_at = now(),
-       data = jsonb_build_object('review_ids', (select jsonb_agg(distinct v order by v) from jsonb_array_elements(work.data->'review_ids' || excluded.data->'review_ids') v))`,
+       data = jsonb_build_object('review_ids', (select jsonb_agg(distinct v order by v) from jsonb_array_elements((work.data->'review_ids') || (excluded.data->'review_ids')) v))`,
     [repo, number, head, JSON.stringify(reviewIds)],
   );
 }
