@@ -1,5 +1,4 @@
 # Scrapes the module's own services by name. The host processes (unit and container states) write node-exporter textfiles.
-# The fleet's own numbers (spend, jobs, the event log) are the monitoring module's `metrics` tool, read by agents, not scraped.
 global:
   scrape_interval: 30s
   evaluation_interval: 30s
