@@ -42,15 +42,15 @@ type Changes = { changes: z.infer<typeof Change>[]; quote?: string | undefined }
 
 const changesSchema = inputSchema(ChangesIn);
 
-// A valid call, typed against the schema: a refused call is shown the shape it should have sent (a pause of one schedule).
+// A valid call (base 0 stands for the revision read), typed against the schema: a refused call is shown the shape it should have sent (a pause of one schedule).
 const EXAMPLE: z.input<typeof ChangesIn> = { changes: [{ subject: { kind: "schedule", schedule: "<full uuid>", field: "paused" }, value: true, base: 0 }] };
-const EXAMPLE_JSON = JSON.stringify(EXAMPLE).replace('"base":0', '"base":<the subject\'s revision from fleet_status>');
+const EXAMPLE_JSON = JSON.stringify(EXAMPLE);
 
 /** The first failing field of a rejected call, by its path, with the shape that is accepted. */
 function badShape(e: z.ZodError): Refusal {
   const i = e.issues[0];
-  const at = i?.path.length ? i.path.join(".") : "(the call)";
-  return refuse("bad_args", `${at}: ${i?.message ?? "invalid"}. A valid call looks like ${EXAMPLE_JSON}; a subject's \`kind\` is one of setting, agent, grant, schedule, module, marketplace, each with exactly its own fields`);
+  const at = i?.path.length ? i.path.join(".").slice(0, 100) : "(the call)";
+  return refuse("bad_args", `${at}: ${(i?.message ?? "invalid").slice(0, 200)}. A valid call (this one pauses a schedule: send the schedule's full id and its `paused_rev` from fleet_status as `base`) looks like ${EXAMPLE_JSON}; a subject's \`kind\` is one of setting, agent, grant, schedule, module, marketplace, each with exactly its own fields`);
 }
 
 const STALE_VALUE_CHARS = 400;
