@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ANSWERED_WITHIN, build, influential, interval, metrics, outcomeOf, predsOf, WINDOW_FROM, type Item, type Mode, type Pred, type Row } from "../../evals/intake-addressing.ts";
+import { ANSWERED_WITHIN, build, influential, interval, metrics, modelCovers, outcomeOf, predsOf, WINDOW_FROM, type Item, type Mode, type Pred, type Row } from "../../evals/intake-addressing.ts";
 
 // The Intake addressing eval's scoring on an invented store: no fixture text from the private store is used here.
 
@@ -174,9 +174,24 @@ test("rates come weighted and unweighted, and a heavy item is listed with its bo
   expect(a.recall?.[0]).toBeLessThanOrEqual(a.recall?.[1] ?? 0);
 });
 
+test("a model arm is covered only by a task whose own message that arm would have filed, or by a pin", () => {
+  const origin = { id: "o", gated: true } as Item;
+  const byId = new Map([["o", origin]]);
+  const at = (covers: Item["covers"]) => ({ covers }) as Item;
+  const yes = { today: { owner: true, waiting: false }, facts: { owner: false, waiting: false } };
+  const waits = { today: { owner: false, waiting: true }, facts: { owner: false, waiting: false } };
+  const task = at([{ origin: "o", pin: false, refuse: true }]);
+  expect(modelCovers(task, { o: yes }, byId)("today", false)).toBe(true);
+  expect(modelCovers(task, { o: yes }, byId)("today", true)).toBe(false);
+  expect(modelCovers(task, { o: yes }, byId)("facts", false)).toBe(false);
+  expect(modelCovers(task, { o: waits }, byId)("today", true)).toBe(true);
+  expect(modelCovers(task, {}, byId)("today", false)).toBe(false);
+  expect(modelCovers(at([{ origin: null, pin: true, refuse: false }]), {}, byId)("facts", true)).toBe(true);
+});
+
 test("a policy's predictions: the gate takes only owner tasks, never waiting", () => {
   const i = { today: true, todayOwner: true, todayWaiting: true, gated: true, gatedUnsized: true, covered: true, coveredGate: false, coveredGateUnsized: true } as Item;
-  const p = predsOf(i, { today: { owner: true, waiting: true }, facts: { owner: true, waiting: false } });
+  const p = predsOf(i, { today: { owner: true, waiting: true }, facts: { owner: true, waiting: false } }, (which) => which === "today");
   expect(p["today_gate"]).toEqual({ owner: false, waiting: true, any_filing: false, covered: false });
   expect(p["model_facts_gate"]).toEqual({ owner: false, waiting: false, any_filing: false, covered: false });
   expect(p["model_today"]).toEqual({ owner: true, waiting: true, any_filing: true, covered: true });

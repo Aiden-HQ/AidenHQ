@@ -57,7 +57,9 @@ const hash = (s: string) => createHash("sha256").update(s).digest();
 const share = (s: string) => (hash(s).readUInt32BE(0) % 10_000) / 10_000;
 
 /** Every item: the message, its addressing as the product computes it, what was recorded, and its stratum. */
-export type Item = { id: string; channel: string; kind: Bucket; addressing: Addressing; /** The shipped gate refuses a needs-response task for it. */ gated: boolean; /** The same with every channel's size unknown. */ gatedUnsized: boolean; replied: boolean; /** The owner answered within `ANSWERED_WITHIN`. */ answeredFast: boolean; /** An owner task was open in the message's conversation when it arrived; and one the shipped gate (the unsized gate) would have let be filed. */ covered: boolean; coveredGate: boolean; coveredGateUnsized: boolean; today: boolean; /** A recorded filing that is an owner task / one that is a `waiting-on` task. */ todayOwner: boolean; todayWaiting: boolean; stratum: string; heldOut: boolean; m: M; context: { owner: boolean; text: string }[]; reply?: string };
+/** An open owner task covering a conversation: the message it was filed from (null where unknown), whether a pin made it, and whether the gate could have refused it. */
+export type Cover = { origin: string | null; pin: boolean; refuse: boolean };
+export type Item = { id: string; channel: string; kind: Bucket; addressing: Addressing; /** The shipped gate refuses a needs-response task for it. */ gated: boolean; /** The same with every channel's size unknown. */ gatedUnsized: boolean; replied: boolean; /** The owner answered within `ANSWERED_WITHIN`. */ answeredFast: boolean; /** An owner task was open in the message's conversation when it arrived; and one the shipped gate (the unsized gate) would have let be filed. */ covered: boolean; coveredGate: boolean; coveredGateUnsized: boolean; covers: Cover[]; today: boolean; /** A recorded filing that is an owner task / one that is a `waiting-on` task. */ todayOwner: boolean; todayWaiting: boolean; stratum: string; heldOut: boolean; m: M; context: { owner: boolean; text: string }[]; reply?: string };
 type Bucket = "direct" | "group≤5" | "group6+" | "group?" | "channel";
 
 function load(dir: string) {
@@ -102,7 +104,7 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
   // with an open owner task is tracked there (the product offers a DM's open task to a later top-level message, so a DM's task
   // covers the whole DM).
   const filed = new Map<string, T[]>();
-  const open = new Map<string, { root: string; from: number; to: number; author: string | null; origin: string | null }[]>();
+  const open = new Map<string, { root: string; from: number; to: number; author: string | null; cover: Cover }[]>();
   for (const t of tasks) {
     for (const marker of t.markers) {
       const parts = marker.split(":");
@@ -113,14 +115,13 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
       const last = [...l].reverse().find((m) => m.root === root && human(m) && m.t <= t.created);
       // The message the task was filed from: its author (a DM's task is offered to that sender's later messages) and its id
       // (a needs-response task the gate would have refused to file is no cover under the gate; a pin or a waiting task is never refused).
-      open.set(ch, [...(open.get(ch) ?? []), { root, from: t.created, to: t.closed ?? Infinity, author: last?.user ?? null, origin: last && !pin && !t.labels.includes("waiting-on") ? `${ch}:${last.ts}` : null }]);
+      open.set(ch, [...(open.get(ch) ?? []), { root, from: t.created, to: t.closed ?? Infinity, author: last?.user ?? null, cover: { origin: last ? `${ch}:${last.ts}` : null, pin, refuse: !pin && !t.labels.includes("waiting-on") } }]);
       if (pin || !last) continue;
       const k = `${ch}:${last.ts}`;
       if (!(filed.get(k) ?? []).some((x) => x.number === t.number)) filed.set(k, [...(filed.get(k) ?? []), t]);
     }
   }
   const out: Item[] = [];
-  const origins = new Map<string, (string | null)[]>();
   for (const [channel, l] of byChannel) {
     for (const [i, m] of l.entries()) {
       if (!human(m) || m.t < WINDOW_FROM || m.t > Date.now() / 1000 - DAY) continue;
@@ -145,7 +146,6 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
       const tk = filed.get(`${channel}:${m.ts}`) ?? [];
       const topDm = dm && m.thread === null;
       const covers = (open.get(channel) ?? []).filter((x) => x.from <= m.t && m.t < x.to && (x.root === m.root || (topDm && (x.author === null || x.author === m.user))));
-      origins.set(`${channel}:${m.ts}`, covers.map((x) => x.origin));
       // The owner's answer in the ask's own conversation: a thread's, or a DM's top level and its replies.
       const answered = after.find((x) => x.root === m.root || (topDm && x.thread === null));
       const ctx = (m.thread === null && dm ? before : thread.filter((x) => x.t < m.t)).slice(-4).map((x) => ({ owner: isOwner(x), text: x.text.slice(0, 400) }));
@@ -155,7 +155,7 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
       // sample does not move with the channel-size estimate.
       const gatedUnsized = gateWith({ ...ev, addressing: { ...addressing, conversation_size: addressing.conversation === "channel" ? null : addressing.conversation_size } }, gate);
       const item: Item = {
-        id: `${channel}:${m.ts}`, channel, kind, addressing, gated, gatedUnsized, replied: ownerReply !== undefined || thread.some((x) => x.t > m.t && isOwner(x)), answeredFast: answered !== undefined && answered.t - m.t <= ANSWERED_WITHIN, covered: covers.length > 0, coveredGate: false, coveredGateUnsized: false,
+        id: `${channel}:${m.ts}`, channel, kind, addressing, gated, gatedUnsized, replied: ownerReply !== undefined || thread.some((x) => x.t > m.t && isOwner(x)), answeredFast: answered !== undefined && answered.t - m.t <= ANSWERED_WITHIN, covered: covers.length > 0, coveredGate: false, coveredGateUnsized: false, covers: covers.map((x) => x.cover),
         today: tk.length > 0, todayOwner: tk.some((x) => !x.labels.includes("waiting-on")), todayWaiting: tk.some((x) => x.labels.includes("waiting-on")),
         stratum: "", heldOut: share(`split:${channel}`) < 0.5, m, context: ctx, ...(ownerReply ? { reply: ownerReply.text.slice(0, 600) } : {}),
       };
@@ -163,12 +163,12 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
       out.push(item);
     }
   }
-  // A task counts as cover under a gate only if that gate would have let its own message file it.
+  // A task counts as cover under a gate only if that gate would have let its own message file it (only a needs-response task is refused).
   const by = new Map(out.map((i) => [i.id, i]));
+  const kept = (c: Cover, gate: "gated" | "gatedUnsized") => !c.refuse || c.origin === null || !by.get(c.origin)?.[gate];
   for (const i of out) {
-    const os = origins.get(i.id) ?? [];
-    i.coveredGate = os.some((o) => o === null || !by.get(o)?.gated);
-    i.coveredGateUnsized = os.some((o) => o === null || !by.get(o)?.gatedUnsized);
+    i.coveredGate = i.covers.some((c) => kept(c, "gated"));
+    i.coveredGateUnsized = i.covers.some((c) => kept(c, "gatedUnsized"));
   }
   return out;
 }
@@ -401,16 +401,28 @@ export function table(rows: readonly Row[], arms: readonly string[], mode: Mode)
 }
 
 /** What each policy did with an item: today's recorded filings, the gate on them, and the model arms' decisions. */
-export function predsOf(i: Item, d?: Decided): Record<string, Pred | undefined> {
-  const model = (x: { owner: boolean; waiting: boolean } | undefined, gate: boolean): Pred | undefined => (x ? { owner: x.owner && !(gate && i.gated), waiting: x.waiting, any_filing: x.owner && !(gate && i.gated), covered: gate ? i.coveredGate : i.covered } : undefined);
+export function predsOf(i: Item, d?: Decided, modelCovers: (which: "today" | "facts", gate: boolean) => boolean = () => false): Record<string, Pred | undefined> {
+  const model = (which: "today" | "facts", gate: boolean): Pred | undefined => {
+    const x = d?.[which];
+    return x ? { owner: x.owner && !(gate && i.gated), waiting: x.waiting, any_filing: x.owner && !(gate && i.gated), covered: modelCovers(which, gate) } : undefined;
+  };
   return {
     today: { owner: i.todayOwner, waiting: i.todayWaiting, any_filing: i.today, covered: i.covered },
     today_gate: { owner: i.todayOwner && !i.gated, waiting: i.todayWaiting, any_filing: i.today && !i.gated, covered: i.coveredGate },
     today_gate_unsized: { owner: i.todayOwner && !i.gatedUnsized, waiting: i.todayWaiting, any_filing: i.today && !i.gatedUnsized, covered: i.coveredGateUnsized },
-    model_today: model(d?.today, false),
-    model_facts: model(d?.facts, false),
-    model_facts_gate: model(d?.facts, true),
+    model_today: model("today", false),
+    model_facts: model("facts", false),
+    model_facts_gate: model("facts", true),
   };
+}
+/** The cover a model arm would have had in an item's conversation: a pin (the owner's own), or a task whose own message that arm would have filed (an owner task unless the gate refuses it, or a waiting one). A message with no decision of that arm gives none. */
+export function modelCovers(i: Item, decided: Record<string, Decided>, byId: ReadonlyMap<string, Item>): (which: "today" | "facts", gate: boolean) => boolean {
+  return (which, gate) =>
+    i.covers.some((c) => {
+      if (c.pin) return true;
+      const x = c.origin === null ? undefined : decided[c.origin]?.[which];
+      return x !== undefined && (x.waiting || (x.owner && !(gate && byId.get(c.origin ?? "")?.gated)));
+    });
 }
 const ARMS = ["today", "today_gate", "today_gate_unsized"];
 const MODEL_ARMS = ["model_today", "model_facts", "model_facts_gate"];
@@ -500,9 +512,10 @@ async function main() {
     writeFileSync(armsFile, JSON.stringify({ ...prior, ...keyed }), { mode: 0o600 });
   }
   const verdicts = new Map(picked.flatMap((i) => { const v = verdictOf(i); return v ? [[i.id, v] as const] : []; }));
+  const byId = new Map(items.map((i) => [i.id, i]));
   const rows: Row[] = picked.flatMap((i) => {
     const v = verdicts.get(i.id);
-    return v ? [{ id: i.id, kind: i.kind, stratum: i.stratum, heldOut: i.heldOut, weight: weight.get(i.stratum) ?? 1, asked: v.asked, promised: v.promised_to_owner, fast: i.answeredFast, covered: i.covered, arms: predsOf(i, decided[i.id]) }] : [];
+    return v ? [{ id: i.id, kind: i.kind, stratum: i.stratum, heldOut: i.heldOut, weight: weight.get(i.stratum) ?? 1, asked: v.asked, promised: v.promised_to_owner, fast: i.answeredFast, covered: i.covered, arms: predsOf(i, decided[i.id], modelCovers(i, decided, byId)) }] : [];
   });
   const arms = values.arms ? [...ARMS, ...MODEL_ARMS] : ARMS;
   const half = (rs: Row[]) => ({
