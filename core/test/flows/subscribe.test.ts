@@ -6,8 +6,7 @@ import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts
 import type { Tx } from "../../src/store/index.ts";
 import { sourcesRetention, whyNot } from "../../src/sources/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { assign, close, closeRetiredRoutineTasks, dropParked, enqueue, conversationChat, filerModule, matches, moduleOwnsEvent, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerBreach, HandlerRetry, type Delivered } from "../../src/work/index.ts";
-import { episodeKey } from "../../src/work/unarmed-sql.ts";
+import { assign, close, closeRetiredRoutineTasks, dropParked, episodeKey, enqueue, conversationChat, filerModule, matches, moduleOwnsEvent, parkSubscriptions, resync, retractRoutineSubscriptions, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerBreach, HandlerRetry, type Delivered } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";

@@ -129,7 +129,7 @@ type FleetStatus = {
 } & DetectorLists;
 
 /** Lists the Steward does not settle: the unarmed list is told to whoever asked already, and the owner's stale tasks have their own recheck. */
-export const STEWARD_SKIPS = new Set<keyof FleetStatus>(["unarmed", "owner_stale"]);
+export const STEWARD_SKIPS = new Set<string>(["unarmed", "owner_stale"]);
 
 // A finished pass with no error: the ingest log's rows that are passes (a gap marker, a running start or a retirement is not).
 const pass = (a: string) => `${a}.status is null and ${a}.error is null and ${a}.finished is true`;

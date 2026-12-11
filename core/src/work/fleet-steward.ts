@@ -405,7 +405,7 @@ export async function unstampRecheck(tx: Tx, ws: string, numbers: number[], stam
  */
 export async function fleetDue(tx: Tx, ws: string, now: Date, o: { gate?: ModuleGate } = {}): Promise<{ lists: string[]; owner_due: number }> {
   const status = await fleetStatus(tx, ws, now, 0, o);
-  const lists = Object.entries(status).flatMap(([name, v]) => (!STEWARD_SKIPS.has(name as keyof typeof status) && typeof v === "object" && v !== null && "items" in v && Array.isArray(v.items) && v.items.length ? [name] : []));
+  const lists = Object.entries(status).flatMap(([name, v]) => (!STEWARD_SKIPS.has(name) && typeof v === "object" && v !== null && "items" in v && Array.isArray(v.items) && v.items.length ? [name] : []));
   // A tracked incident still open is looked at too: the run that sees it recovered is what clears it.
   const open = await tx.query("select 1 from core.effects fx join core.tasks t on t.workspace_id = fx.workspace_id and t.id::text = substr(fx.effect_key, 15) where fx.workspace_id = $1 and fx.effect_key like 'incident-task:%' and t.status in ('open', 'waiting_owner') limit 1", [ws]);
   if (open.rowCount) lists.push("incidents");

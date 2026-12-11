@@ -3,8 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { disposition } from "../../src/models/index.ts";
 import { AttemptId, TaskId, type Actor, type AgentId } from "../../src/kinds/index.ts";
-import { applyPending, assign, block, close, comment, reopen, createTask, enqueue, enqueueRoutineWork, stop, syncRoutineSubscription, Selector, wake, type AttemptBody, type AttemptCtx } from "../../src/work/index.ts";
-import { episodeKey } from "../../src/work/unarmed-sql.ts";
+import { applyPending, assign, block, close, comment, reopen, createTask, enqueue, enqueueRoutineWork, episodeKey, stop, syncRoutineSubscription, Selector, wake, type AttemptBody, type AttemptCtx } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 

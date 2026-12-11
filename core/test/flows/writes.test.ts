@@ -528,11 +528,10 @@ const journalStep =
 
 // What an earlier kernel left: a task waiting on a delivery with no run, an agent's "Confirm whether" self-task, and a write
 // operation carried from before the operation table. The migration settles them, so no code drains them.
-test("the settling migration opens a delivery wait with a notice and arms the proof, ends confirm tasks and drops old operations", async () => {
+test("the settling migration opens a delivery wait with a notice and arms the proof, ends confirm tasks and drops the old operations of ended work", async () => {
   const { v, task } = await setup({ access: "write", execute: async () => ({ outcome: "unknown", why: "lost" }) });
   const row = await until("an unknown write", async () => (await writes(task)).find((r) => r.state === "unknown"));
   await done(task);
-  await w.db.owner.pool.query("alter table core.write_ops add column legacy boolean not null default false; create index write_ops_legacy_item on core.write_ops (workspace_id, item, prepared, ordinal) where legacy");
   const mk = (title: string, waiting?: unknown) =>
     w.tx((x) => createTask(x, { title, assignee: { agent: row.agent_id }, parent: task, by: { kind: "agent", agent: row.agent_id, attempt: AttemptId.parse(row.attempt_id) }, authority: "external", effect: { key: title, item: "legacy" }, ...(waiting ? { waiting: waiting as never } : {}) }));
   const detached = await mk("Waits on a delivery", { kind: "delivery", wait: `write:${row.id}:delivery`, write: row.id });
@@ -542,6 +541,9 @@ test("the settling migration opens a delivery wait with a notice and arms the pr
   const item = crypto.randomUUID();
   await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'done')", [w.ws, item, row.agent_id, task]);
   await w.q("insert into core.write_ops (workspace_id, item, epoch, digest, ordinal, step_key, prepared, write_id, legacy) values ($1, $2, 'pre-upgrade', 'd', 1, 'k', 'd', $3, true)", [w.ws, item, row.id]);
+  const live = crypto.randomUUID();
+  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [w.ws, live, row.agent_id, task]);
+  await w.q("insert into core.write_ops (workspace_id, item, epoch, digest, ordinal, step_key, prepared, write_id, legacy) values ($1, $2, 'pre-upgrade', 'd', 1, 'k2', 'd', $3, true)", [w.ws, live, row.id]);
 
   const sql = readFileSync(new URL("../../migrations/202612111500_settle_delivery_waits.sql", import.meta.url), "utf8");
   await w.db.owner.pool.query(sql);
@@ -555,6 +557,7 @@ test("the settling migration opens a delivery wait with a notice and arms the pr
   expect((await w.q("select status from core.tasks where id = $1", [confirm]))[0].status).toBe("cancelled");
   expect((await writes(task))[0].wait_task).toBeNull();
   expect(await w.q("select 1 from core.write_ops where item = $1", [item])).toEqual([]);
+  expect(await w.q("select 1 from core.write_ops where item = $1", [live])).toHaveLength(1);
 
   // The proof settles the write and wakes the opened task's agent, as it does a live write's.
   v.proof.now = { state: "delivered", result: null };

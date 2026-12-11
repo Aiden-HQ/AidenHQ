@@ -41,9 +41,7 @@ with confirm as (
 )
 delete from core.wakes k using cancelled c where k.workspace_id = c.workspace_id and k.task_id = c.id and not k.chat;
 
--- A write recorded before the operation table keyed its calls by their prepared digest: the rows of ended work items go, and the
--- column with them. A row of an item still open stays as an ordinary operation, matched by its raw-call digest only.
+-- A write recorded before the operation table was keyed by its prepared digest: the rows of ended work items go. A row of an item
+-- still open keeps its place, since that item's box may yet be recovered and re-issue the call.
 delete from core.write_ops o using core.work_items i
  where o.legacy and i.workspace_id = o.workspace_id and i.id = o.item and i.state <> 'open';
-drop index core.write_ops_legacy_item;
-alter table core.write_ops drop column legacy;

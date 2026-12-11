@@ -404,12 +404,24 @@ export function createWrites(d: WriteDeps) {
     // A retried step is its write; a request that now prepares differently (another default account) is refused, as record() refuses it.
     if (seen.rows[0]) return seen.rows[0].digest === r.digest ? { kind: "write", id: WriteId.parse(seen.rows[0].write_id) } : refuse("conflict", "this step already recorded a different write");
     const n = z.coerce.number().parse((await tx.query("select count(*) + 1 as n from core.write_ops where workspace_id = $1 and item = $2 and epoch = $3 and digest = $4", [ws, op.item, op.epoch, op.call])).rows[0]?.n);
-    const match = (await tx.query(
+    const prior = await tx.query(
       `select o.write_id, w.digest, w.state from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
        where o.workspace_id = $1 and o.item = $2 and o.digest = $3 and o.ordinal = $4 and o.epoch <> $5
          and w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') order by w.created_at limit 1`,
       [ws, op.item, op.call, n, op.epoch],
-    )).rows[0];
+    );
+    // A write from before this table has no raw-call digest; its prepared request is the only identity it kept. Use it only
+    // when no exact call match exists, and never choose between several: one ambiguous reissue is parked, not sent twice.
+    const old = prior.rows[0]
+      ? undefined
+      : await tx.query(
+          `select o.write_id, w.digest, w.state from core.write_ops o join core.writes w on w.workspace_id = o.workspace_id and w.id = o.write_id
+           where o.workspace_id = $1 and o.item = $2 and o.legacy and o.prepared = $3 and o.ordinal = $4
+             and w.state in ('intent', 'awaiting_decision', 'sending', 'delivered', 'unknown') order by w.created_at`,
+          [ws, op.item, r.digest, n],
+        );
+    if ((old?.rowCount ?? 0) > 1) return refuse("ambiguous", "more than one pre-upgrade write matches this call; nothing was sent");
+    const match = prior.rows[0] ?? old?.rows[0];
     // The same call now preparing differently (another default account) is not the write made earlier: nothing is reused, nothing sent.
     if (match && match.digest !== r.digest) return refuse("conflict", "this call was already made, under a different prepared request");
     // A send an earlier generation began may still be running: neither sent again nor settled from here; the caller asks again later.

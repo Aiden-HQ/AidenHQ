@@ -1,8 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { kernelFacts } from "../../src/lifecycle/index.ts";
 import { fitResult, fitText, resultText } from "../../src/tool-text/index.ts";
-import { close } from "../../src/work/index.ts";
-import { namedTasks } from "../../src/work/stale-refs.ts";
+import { close, namedTasks } from "../../src/work/index.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 
 // What the owner reads: the owner's name and clock in every prompt, tool answers cut at whole rows, and published text that

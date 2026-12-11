@@ -5,9 +5,7 @@ import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { offeredCore } from "../../src/loop/index.ts";
-import { linkedSaid, readLinked, unstampRecheck, agentReview, coachDue, createTask, fleetDue, fleetStatus, linkedAsks, ownerCards, ownerRecheck, recheckRows, recordReview, reviewHistory, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
-import { blockedCycles, normalizeError, pingPong, repeatedFailures, spendSpike } from "../../src/work/fleet-detector.ts";
-import { dueList } from "../../src/work/fleet-steward.ts";
+import { linkedSaid, readLinked, unstampRecheck, agentReview, blockedCycles, coachDue, createTask, dueList, fleetDue, fleetStatus, linkedAsks, normalizeError, ownerCards, ownerRecheck, pingPong, recheckRows, recordReview, repeatedFailures, reviewHistory, spendSpike, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
 import type { LinkedFact } from "@aidenhq/core-sdk";
 import { world, type World } from "../fixture.ts";
 
