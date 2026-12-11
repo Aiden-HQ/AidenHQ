@@ -121,17 +121,20 @@ test("a kernel restart with a placed module network returns once the kernel is b
 });
 
 test("the restart verb waits for the service to come up; a failure after the recreate is unknown, one before it is refused", async () => {
-  const world = (up: "ok" | "unhealthy" | "refused") => {
+  const world = (up: "ok" | "unhealthy" | "exited" | "refused") => {
     let id = "p1";
+    let running = true;
     const calls: string[] = [];
     const exec = async (argv: string[]) => {
       const cmd = argv.join(" ");
       calls.push(cmd);
-      if (cmd.endsWith(" ps -q postgres") || cmd.endsWith(" ps --all -q postgres")) return { code: 0, out: `${id}\n`, err: "" };
+      if (cmd.endsWith(" ps --all -q postgres")) return { code: 0, out: `${id}\n`, err: "" };
+      if (cmd.endsWith(" ps -q postgres")) return { code: 0, out: running ? `${id}\n` : "", err: "" };
       if (cmd.includes("--force-recreate")) {
         if (up === "refused") return { code: 1, out: "", err: "no such image" };
         id = "p2";
-        return up === "ok" ? { code: 0, out: "", err: "" } : { code: 1, out: "", err: "container aidenhq-postgres-1 is unhealthy" };
+        running = up !== "exited";
+        return up === "ok" ? { code: 0, out: "", err: "" } : { code: 1, out: "", err: up === "exited" ? "container aidenhq-postgres-1 exited (1)" : "container aidenhq-postgres-1 is unhealthy" };
       }
       if (argv[1] === "inspect") return { code: 0, out: JSON.stringify({ aidenhq_internal: {} }), err: "" };
       throw new Error(`unexpected ${cmd}`);
@@ -146,6 +149,8 @@ test("the restart verb waits for the service to come up; a failure after the rec
   const unhealthy = await world("unhealthy").restart("postgres").catch((e: unknown) => e);
   expect(unhealthy).toBeInstanceOf(RestartUnknown);
   expect(String(unhealthy)).toContain("recreated it, but it did not come up: container aidenhq-postgres-1 is unhealthy");
+  // A replacement that exited before compose's wait returned is no longer running, but it was made: unknown, never refused.
+  expect(await world("exited").restart("postgres").catch((e: unknown) => e)).toBeInstanceOf(RestartUnknown);
   const refused = await world("refused").restart("postgres").catch((e: unknown) => e);
   expect(refused).toBeInstanceOf(Refused);
   expect(String(refused)).toContain("restarting postgres failed: no such image");
