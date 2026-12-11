@@ -2,13 +2,12 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { ask, DEFAULT_MODEL, spend, visionVerdict } from "./model.ts";
+import { ask, DEFAULT_MODEL, fence, spend, visionVerdict } from "./model.ts";
 import { readReport, readRun } from "./report.ts";
 import type { Capture, Theme } from "./types.ts";
 
 export type Candidate = { page: string; width: number; theme: Theme; title: string; evidence: string; capture: string };
 const system = readFileSync(new URL("./prompts/bugs.md", import.meta.url), "utf8").trim();
-const fence = (s: string) => `<untrusted>\n${s.replace(/<\/?untrusted>/gi, "")}\n</untrusted>`;
 const schema = {
   type: "object", additionalProperties: false, required: ["candidates"],
   properties: { candidates: { type: "array", maxItems: 6, items: {

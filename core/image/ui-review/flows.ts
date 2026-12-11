@@ -36,7 +36,7 @@ function flowsFor(page: Page, controls: string[], persona: string): string[] {
   ].join("\n"));
 }
 
-export function flows(dir: string, o: { personas?: string[] } = {}): string {
+export function flows(dir: string): string {
   const run = readRun(dir), report = readReport(dir);
   const pages: Page[] = run?.pages ?? [...new Set((report?.captures ?? []).map((c) => c.page))].map((p) => ({ path: p, source: "links" as const }));
   const checksFile = join(dir, "routes", "checks.json");
@@ -45,18 +45,16 @@ export function flows(dir: string, o: { personas?: string[] } = {}): string {
   for (const [i, p] of pages.entries()) {
     const measured = (report?.captures ?? []).filter((c) => c.page === p.path).flatMap((c) => c.measures.ctas.map((x) => x.label));
     const controls = [...new Set([...measured, ...checks.filter((c) => c.page === p.path).map((c) => c.what)].map((x) => x.trim()).filter(Boolean))];
-    const persona = o.personas?.length ? o.personas[i % o.personas.length] : PERSONAS[p.kind ?? "other"];
-    out.push(`## Page ${i + 1}: ${data(p.path)}`, "", ...flowsFor(p, controls, persona).flatMap((f) => [f, ""]));
+    out.push(`## Page ${i + 1}: ${data(p.path)}`, "", ...flowsFor(p, controls, PERSONAS[p.kind ?? "other"]).flatMap((f) => [f, ""]));
   }
   return out.join("\n");
 }
 
 export async function flowsCommand(argv: string[]): Promise<number> {
-  const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { out: { type: "string" }, personas: { type: "string" } } });
-  if (!positionals[0] || !v.out) { console.error("usage: ui-review flows <capture dir> --out flows.md [--personas <file>]"); return 2; }
+  const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { out: { type: "string" } } });
+  if (!positionals[0] || !v.out) { console.error("usage: ui-review flows <capture dir> --out flows.md"); return 2; }
   try {
-    const personas = v.personas ? readFileSync(v.personas, "utf8").split("\n").map((l) => l.replace(/^[-*\s]+/, "").trim()).filter(Boolean) : undefined;
-    const md = flows(positionals[0], { personas });
+    const md = flows(positionals[0]);
     writeFileSync(v.out, md);
     console.log(`${v.out}: ${(md.match(/^### Flow /gm) ?? []).length} flows`);
     return 0;

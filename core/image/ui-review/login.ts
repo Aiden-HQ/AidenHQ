@@ -19,7 +19,7 @@ import { APP_SESSION_HOST, launch, ready, routeOf } from "./browser.ts";
 import type { Mode, StorageState } from "./guard.ts";
 import { totp } from "./totp.ts";
 
-type Rung = "supplied" | "form" | "signup" | "aidenhq" | "patch";
+type Rung = "supplied" | "form" | "signup" | "aidenhq";
 export type SessionMeta = {
   rung: Rung; loginPath: string; loginTitle: string; origin: string;
   again?: { rung: "supplied" | "aidenhq"; app: string } | { rung: "form"; url: string; user: string; passwordFile: string; totpFile?: string };
@@ -37,7 +37,8 @@ export function readSession(file: string): { state: StorageState; meta: SessionM
 }
 
 export async function signedOut(page: PwPage, meta: SessionMeta): Promise<boolean> {
-  if (meta.rung === "aidenhq") return new URL(page.url()).origin === meta.origin && (await page.locator("body").innerText().catch(() => "")).trim() === LISTENER_SIGNED_OUT;
+  // The relay answers a dead session with a 401 document.
+  if (meta.rung === "aidenhq") return new URL(page.url()).origin === meta.origin && (await page.evaluate(() => { const nav = performance.getEntriesByType("navigation")[0]; return nav && "responseStatus" in nav ? nav.responseStatus : 0; }).catch(() => 0)) === 401;
   const shows = async (sel: string) => (await page.locator(sel).filter({ visible: true }).count().catch(() => 0)) > 0;
   const u = new URL(page.url()), password = await shows("input[type=password]");
   // On the login page's path with a sign-in field (username-first pages show no password yet); a SPA signing in without leaving the path shows neither.
@@ -186,10 +187,9 @@ async function jobLogin(o: { input: string; result: string }): Promise<number> {
   return 0;
 }
 
-const LISTENER_SIGNED_OUT = "sign in first";
 const APP = /^[a-z][a-z0-9-]{1,30}$/;
 /** Where the box's Chrome reaches an AidenHQ app it holds a session for: the box listener's port, at the app's own host. */
-export const appSessionOrigin = (app: string) => { const u = new URL(gatewayUrl()); return `http://${app}.${APP_SESSION_HOST}${u.port ? `:${u.port}` : ""}`; };
+const appSessionOrigin = (app: string) => { const u = new URL(gatewayUrl()); return `http://${app}.${APP_SESSION_HOST}${u.port ? `:${u.port}` : ""}`; };
 
 async function aidenhqLogin(o: { app: string; out: string }) {
   if (!APP.test(o.app)) fail("--app is an app name (lowercase letters, digits and -)");
@@ -202,8 +202,7 @@ async function aidenhqLogin(o: { app: string; out: string }) {
   return withPage(o.out, async (page) => {
     const res = await page.goto(`${origin}/`, { waitUntil: "domcontentloaded", timeout: 20_000 });
     await ready(page);
-    const text = (await page.locator("body").innerText().catch(() => "")).trim();
-    if (new URL(page.url()).origin !== origin || text === LISTENER_SIGNED_OUT) fail("the app refused the session");
+    if (new URL(page.url()).origin !== origin || res?.status() === 401) fail("the app refused the session");
     if (!res || res.status() >= 400) fail(`the app answered ${res?.status() ?? "nothing"}${res?.status() === 502 ? " (it isn't reachable)" : res?.status() === 404 ? " (it isn't running)" : ""}`);
     // No login page: every page, the root included, is checked for an ended session.
     return { loginPath: "", loginTitle: "", origin };

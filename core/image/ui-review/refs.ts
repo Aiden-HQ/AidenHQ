@@ -145,17 +145,13 @@ export async function refsCommand(args: string[]): Promise<number> {
   const file = args.find((a) => !a.startsWith("--") && args[args.indexOf(a) - 1] !== "--out");
   const o = args.indexOf("--out");
   const out = o >= 0 ? args[o + 1] : undefined;
-  if (!file || !out) { process.stderr.write("usage: ui-review refs <refs.json> --out <dir> [--measure]\n"); return 2; }
+  if (!file || !out) { process.stderr.write("usage: ui-review refs <refs.json> --out <dir> \n"); return 2; }
   const list = JSON.parse(readFileSync(file, "utf8")) as RefEntry[];
   let starter: { url: string; stop(): void } | undefined;
   try {
     const r = await refs(list, { out, fallbackBase: async () => (starter ??= await serveStarter()).url });
     writeFileSync(join(out, "refs.json"), JSON.stringify(r.refs, null, 2) + "\n");
     for (const note of r.notes) process.stderr.write(`refs: ${note}\n`);
-    if (args.includes("--measure")) {
-      const measured = list.map((e) => ({ ...e, tokens: r.refs.find((x) => x.source === "live" && x.url === e.url)?.tokens ?? e.tokens }));
-      writeFileSync(file, JSON.stringify(measured, null, 2) + "\n");
-    }
     process.stdout.write(`${r.refs.length} references captured to ${out}\n`);
     return 0;
   } finally { starter?.stop(); }

@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium, type Browser, type BrowserContext, type Page as PwPage } from "playwright-core";
 import { gatewayUrl } from "./box.ts";
-import { type Blocked, type Guard, installGuard, type Mode, modeOf, type StorageState } from "./guard.ts";
+import { type Guard, installGuard, type Mode, modeOf, type StorageState } from "./guard.ts";
+import type { Blocked } from "./types.ts";
 
-export const CHROME = process.env.AGENT_BROWSER_EXECUTABLE_PATH || "/opt/chrome/chrome";
+const CHROME = process.env.AGENT_BROWSER_EXECUTABLE_PATH || "/opt/chrome/chrome";
 /** An AidenHQ app's read-only session is served at http://<app>.app-session.localhost:<box port>: every Chrome here maps that host to the box listener (the kernel's relay, behind AIDENHQ_GATEWAY_URL). */
 export const APP_SESSION_HOST = "app-session.localhost";
 
@@ -28,8 +29,8 @@ let stopping = false;
 type Launched = { cdp: string; port: number; browser: Browser; guard: Guard; blocked(): Blocked[]; close(): Promise<void> };
 
 /** Starts Chrome with a CDP port (to <out>/browser.json) and the guard in `mode` on every target (blocked requests to <out>/blocked.jsonl). `session` is the storage state every context starts with. `politeness` throttles requests to other origins to `rps` per second across all contexts. */
-export async function launch(o: { mode: Mode; port?: number; out?: string; politeness?: { origin: string; rps: number }; session?: StorageState | null; login?: { own: string; password: string } }): Promise<Launched> {
-  const port = o.port ?? (await freePort());
+export async function launch(o: { mode: Mode; out?: string; politeness?: { origin: string; rps: number }; session?: StorageState | null; login?: { own: string; password: string } }): Promise<Launched> {
+  const port = await freePort();
   const browser = await chromium.launch({
     executablePath: CHROME, headless: true,
     args: [`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", `--host-resolver-rules=MAP *.${APP_SESSION_HOST} ${new URL(gatewayUrl()).hostname}`, "--disable-dev-shm-usage", "--disable-gpu", "--hide-scrollbars", "--force-color-profile=srgb", "--font-render-hinting=none"],
@@ -135,13 +136,13 @@ export async function browserCommand(argv: string[]): Promise<number> {
     console.error("ui-review: the recorder hasn't taken the mark in 5 s; this flow's clip may start late");
     return 1;
   }
-  const { values: v } = parseArgs({ args: rest, options: { url: { type: "string" }, mode: { type: "string" }, session: { type: "string" }, out: { type: "string", default: "ui-review-browser" }, port: { type: "string" }, record: { type: "string" } } });
+  const { values: v } = parseArgs({ args: rest, options: { url: { type: "string" }, mode: { type: "string" }, session: { type: "string" }, out: { type: "string", default: "ui-review-browser" }, record: { type: "string" } } });
   const mode = modeOf(v.mode, v.url ?? "http://app.invalid/");
   if (sub !== "start" || !mode) { console.error("usage: ui-review browser start [--url u] [--mode read|test-write|any] [--session state.json] [--out dir] [--record dir]"); return 2; }
   let session: StorageState | null = null;
   try { session = v.session ? readSession(v.session).state : null; } catch (e) { console.error(`ui-review: ${(e as Error).message}`); return 2; }
   mkdirSync(v.out!, { recursive: true });
-  const b = await launch({ mode, out: v.out, session, port: v.port ? Number(v.port) : undefined });
+  const b = await launch({ mode, out: v.out, session });
   const rec = v.record ? await (await import("./record.ts")).recordPages(b.cdp, v.record, { marks: join(v.out!, "flow.txt") }) : undefined;
   // ignore: a page that doesn't load is shown as it is
   if (v.url) { const ctx = await b.browser.newContext({ viewport: { width: 1512, height: 900 } }); await (await ctx.newPage()).goto(v.url, { waitUntil: "domcontentloaded" }).catch(() => {}); }

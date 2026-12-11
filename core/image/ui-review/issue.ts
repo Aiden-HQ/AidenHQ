@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Bug, Improvement, Report } from "./types.ts";
 
-export type Issue = { marker: string; title: string; body: string };
+type Issue = { marker: string; title: string; body: string };
 type IssueOptions = { app: string; runUrl?: string; run: string };
 
-export const BODY_MAX = 55_000;
+const BODY_MAX = 55_000;
 const DIFF_MAX = 6_000;
 
 const designMarker = (app: string) => `aidenhq-ui:design:${app}`;

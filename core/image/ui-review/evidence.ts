@@ -9,7 +9,7 @@ export const PUT_MAX = 8 * 1024 * 1024;
 const REQUEST_MAX = 12 * 1024 * 1024 - 64 * 1024;
 /** The most files design_evidence_put takes in one call. */
 const PUT_FILES = 50;
-export const NAME = /^[\w-][\w.-]{0,119}\.(png|jpg|webp|json|md|diff|webm)$/;
+const NAME = /^[\w-][\w.-]{0,119}\.(png|jpg|webp|json|md|diff|webm)$/;
 const ENVELOPE = 4096;
 
 type File = { name: string; data: string };
@@ -34,7 +34,7 @@ export function batches(run: string, args: string[]): File[][] {
   return out;
 }
 
-export const PART = 600_000;
+const PART = 600_000;
 
 export async function putCommand(argv: string[]): Promise<number> {
   const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { run: { type: "string" } } });
