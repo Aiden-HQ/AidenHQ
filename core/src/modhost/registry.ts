@@ -9,7 +9,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
 import { TIER, type LoadedModule } from "./module.ts";
-import { byTrust, claimRefused } from "./claims.ts";
+import { byTrust, claimPass, contested, ownersOf } from "./claims.ts";
 import { authOf, resolveConnections, signsIn, type ResolvedConnection } from "./connection.ts";
 
 export type { LoadedModule } from "./module.ts";
@@ -220,8 +220,9 @@ class Taken extends Error {
   }
 }
 
-/** The loader's options: `all` is every module read for this load, `admitted` those already admitted (see `Load`). */
-type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean };
+/** The loader's options: `all` is every module read for this load, `admitted` those already admitted (see `Load`); `rivals` the
+ *  candidates whose names compete with this revision's (default `all`). */
+type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean; rivals?: ReadonlyMap<string, LoadedModule> };
 
 export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   try {
@@ -248,7 +249,7 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     // The core's own connections (settings changes, the coding tools): no module publishes tools under their names.
     const builtIn = names.find((n) => BUILT_IN_CONNECTIONS.has(n));
     if (builtIn) return { refused: `connection ${builtIn} is the core's own` };
-    const claimed = await claimRefused(tx, ws, m, { all: o.all, admitted: o.admitted });
+    const claimed = contested(m, await ownersOf(tx, ws, [m], o.admitted), { running: o.admitted, pass: o.all, rivals: (o.rivals ?? o.all).values() });
     if (claimed) return { refused: claimed };
     await upsertModule(tx, ws, m.name, { tier: m.tier, version: m.manifest.version, digest: m.digest, why: null, services: m.manifest.services ?? {} });
     if (m.manifest.publish_scope) await tx.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, $2, $3) on conflict do nothing", [ws, m.name, m.manifest.publish_scope.holder_tool]);
@@ -514,6 +515,8 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     if (why) await refuse(name, tier, why, digest);
     else if (module && !off.has(name)) read.set(name, module);
   }
+  // A name two modules of this load declare goes by the one claim rule, before anything publishes.
+  for (const { m, why } of (await claimPass(store, ws, read, new Map())).lost) await refuse(m.name, m.tier, why, m.digest);
   for (const m of publishOrder([...read.values()])) {
     const pub = await publishModule(store, ws, m, { ...o.decl, all: read, admitted: modules, settled: false });
     const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : { ok: true as const };

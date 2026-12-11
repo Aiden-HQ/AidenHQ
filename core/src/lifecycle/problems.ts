@@ -89,12 +89,20 @@ async function refusedModules(q: Q, ws: WorkspaceId): Promise<Problem[]> {
   }));
 }
 
-/** A module's settings the catalog left out (a secret-looking key, an undeclared writer tool, a key another module declares): an official module's own words are filed, another tier's only counted. */
+/**
+ * A module's settings the catalog left out (a secret-looking key, an undeclared writer tool, a key another module declares).
+ * An official module's error is filed, with any other module's name in it that is not official taken out; the other
+ * tiers' are only counted.
+ */
 function settingErrors(errors: DeclError[], tiers: Map<string, Tier>): Problem[] {
-  return group(errors.map((e) => {
-    const official = tiers.get(e.module) === "official";
-    return { key: fp("settings", official ? e.module : "local"), module: official ? e.module : "kernel", title: `Upgrade: ${official ? `the ${e.module} module's` : "a local module's"} settings are left out`, check: "the settings catalog the loaded modules' declarations build", line: official ? loadError(e.why) : "a local or third-party module declares settings the catalog leaves out" };
-  }));
+  const official = errors.filter((e) => tiers.get(e.module) === "official");
+  const others = new Set(errors.filter((e) => tiers.get(e.module) !== "official").map((e) => e.module));
+  const unofficial = [...tiers].filter(([, t]) => t !== "official").map(([n]) => n).sort((a, b) => b.length - a.length);
+  const scrub = (why: string) => unofficial.reduce((w, n) => w.split(n).join("another module"), why);
+  return group([
+    ...official.map((e) => ({ key: fp("settings", e.module), module: e.module, title: `Upgrade: the ${e.module} module's settings are left out`, check: "the settings catalog the loaded modules' declarations build", line: loadError(scrub(e.why)) })),
+    ...(others.size ? [{ key: fp("settings", "local"), module: "kernel", title: "Upgrade: a local module's settings are left out", check: "the settings catalog the loaded modules' declarations build", line: `${others.size} local or third-party ${others.size === 1 ? "module declares" : "modules declare"} settings the catalog leaves out` }] : []),
+  ]);
 }
 
 /** The cutover's import report, on the release the cutover opened: what legacy had that was not carried as legacy ran it. */

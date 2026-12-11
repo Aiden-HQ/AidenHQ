@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { catalogOf, numberProblem, SettingDecl, suggestAddress, whenActive, type ModuleFacts } from "../../src/settings/index.ts";
+import { pgTest } from "../gates.ts";
 import { hostWorld } from "../modhost-world.ts";
 
 const root = new URL("../../../", import.meta.url);
@@ -109,7 +110,7 @@ test("an address is guessed from a company's email domain, never a free mail one
   expect(suggestAddress(T, undefined, "dana@acme.com")).toBe("https://acme.lightdash.cloud/api/v1/mcp");
 });
 
-test("the catalog is built once per module set, and a declaration it leaves out is a problem, not a refusal", async () => {
+pgTest("the catalog is built once per module set, and a declaration it leaves out is a problem, not a refusal", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-catalog-"));
   mkdirSync(join(dir, "keyed"), { recursive: true });
   writeFileSync(join(dir, "keyed", "manifest.yaml"), ["protocol: 2", "version: 1.0.0", "core: ^2.0.0", "name: keyed", "title: Keyed", "description: A module whose setting looks like a secret.", "settings:", "  keyed_api_token:", "    title: Token", ""].join("\n"));

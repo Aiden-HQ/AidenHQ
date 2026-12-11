@@ -1,5 +1,5 @@
 import type { WorkspaceId } from "../kinds/index.ts";
-import type { Tx } from "../store/index.ts";
+import type { Store, Tx } from "../store/index.ts";
 import type { LoadedModule } from "./module.ts";
 
 type Kind = "connection" | "agent" | "setting" | "label" | "app";
@@ -17,17 +17,17 @@ function names(m: LoadedModule, kind: Kind): string[] {
   if (kind === "label") return (man.labels ?? []).map((l) => l.name);
   return (man.apps ?? []).map((a) => a.name);
 }
+const declares = (x: LoadedModule | undefined, kind: Kind, name: string) => x !== undefined && names(x, kind).includes(name);
 
-const refusal = (kind: Kind, name: string, owner: string) => `${kind} ${name} belongs to module ${owner}${kind === "app" ? ": give the app another name" : ""}`;
+/** Who holds each name now, `kind name` → module (null: the install's own agent). */
+export type Owners = ReadonlyMap<string, string | null>;
+type Q = Pick<Tx, "query">;
 
-/**
- * Why a revision may not claim one of its names, by the one rule for every kind: a recorded owner that still declares the
- * name keeps it; otherwise the most trusted module of this pass (`all`) declaring it takes it. `admitted`: the revisions
- * published so far, which own their settings. Each upsert keeps its own `where module = excluded.module` guard.
- */
-export async function claimRefused(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule> }): Promise<string | undefined> {
-  const of = (kind: Kind) => names(m, kind);
-  const { rows } = await tx.query(
+/** The recorded owners of the names `mods` declare: rows for connections, agents, labels and apps; settings belong to the running revisions. */
+export async function ownersOf(q: Q, ws: WorkspaceId, mods: Iterable<LoadedModule>, running: ReadonlyMap<string, LoadedModule>): Promise<Owners> {
+  const list = [...mods];
+  const of = (kind: Kind) => [...new Set(list.flatMap((m) => names(m, kind)))];
+  const { rows } = await q.query(
     `select 'connection' as kind, name, module from core.connections where workspace_id = $1 and name = any($2)
      union all select 'agent', key, module from core.agents where workspace_id = $1 and key = any($3)
      union all select 'label', name, module from core.module_labels where workspace_id = $1 and name = any($4)
@@ -35,17 +35,42 @@ export async function claimRefused(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: 
     [ws, of("connection"), of("agent"), of("label"), of("app")],
   );
   const owners = new Map(rows.map((r) => [`${String(r.kind)} ${String(r.name)}`, r.module === null ? null : String(r.module)]));
-  for (const x of o.admitted.values()) for (const k of names(x, "setting")) if (x.name !== m.name) owners.set(`setting ${k}`, x.name);
-  const declares = (x: LoadedModule | undefined, kind: Kind, name: string) => x !== undefined && names(x, kind).includes(name);
+  for (const x of running.values()) for (const k of names(x, "setting")) owners.set(`setting ${k}`, x.name);
+  return owners;
+}
+
+const refusal = (kind: Kind, name: string, owner: string) => `${kind} ${name} belongs to module ${owner}${kind === "app" ? ": give the app another name" : ""}`;
+
+/**
+ * Why `m` may not claim one of its names, by the one rule for every kind: a recorded owner that still declares the name
+ * keeps it (its running revision decides while it runs: `running`, else its revision in this pass); otherwise the most
+ * trusted of this pass's candidates (`rivals`) takes it. Each upsert keeps its own `where module = excluded.module` guard.
+ */
+export function contested(m: LoadedModule, owners: Owners, o: { running: ReadonlyMap<string, LoadedModule>; pass: ReadonlyMap<string, LoadedModule>; rivals: Iterable<LoadedModule> }): string | undefined {
+  const rivals = [...o.rivals];
   for (const kind of KINDS) {
-    for (const name of of(kind)) {
+    for (const name of names(m, kind)) {
       const owner = owners.get(`${kind} ${name}`);
       if (owner === null) return `agent ${name} belongs to the install, not a module`;
       if (owner === m.name) continue;
-      if (owner !== undefined && declares(o.all.get(owner) ?? o.admitted.get(owner), kind, name)) return refusal(kind, name, owner);
-      const rival = [...o.all.values()].filter((x) => x.name !== m.name && declares(x, kind, name)).sort(byTrust)[0];
+      if (owner !== undefined && declares(o.running.get(owner) ?? o.pass.get(owner), kind, name)) return refusal(kind, name, owner);
+      const rival = rivals.filter((x) => x.name !== m.name && declares(x, kind, name)).sort(byTrust)[0];
       if (rival && byTrust(rival, m) < 0) return refusal(kind, name, rival.name);
     }
   }
   return undefined;
+}
+
+/** A pass's candidates with every loser left out, most trusted first, so a refused candidate's other names are free again. */
+export async function claimPass(store: Store, ws: WorkspaceId, pass: ReadonlyMap<string, LoadedModule>, running: ReadonlyMap<string, LoadedModule>): Promise<{ kept: Map<string, LoadedModule>; lost: { m: LoadedModule; why: string }[] }> {
+  const owners = await ownersOf(store.pool, ws, pass.values(), running);
+  const kept = new Map(pass);
+  const lost: { m: LoadedModule; why: string }[] = [];
+  for (const m of [...pass.values()].sort(byTrust)) {
+    const why = contested(m, owners, { running, pass, rivals: kept.values() });
+    if (why === undefined) continue;
+    kept.delete(m.name);
+    lost.push({ m, why });
+  }
+  return { kept, lost };
 }

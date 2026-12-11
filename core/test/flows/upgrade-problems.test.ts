@@ -114,7 +114,7 @@ test("with no filer the owner gets each problem once as a link, and nothing publ
   await owner("insert into core.connections (workspace_id, name, module, transport, status, last_ok_at, optional) values ($1, 'extra', 'chat', '{}', 'needs_connect', now() - interval '2 hours', true)", [w.ws]);
   let now = new Date();
   // Settings the catalog left out are a problem, never a refusal: an official module's are filed, a local one's only counted.
-  const declErrors = () => [{ module: "chat", why: "chat_api_token looks like a secret: declare it under secrets, never settings" }, { module: "acme-ledger", why: "acme_private_key looks like a secret" }];
+  const declErrors = () => [{ module: "chat", why: "chat_mode is declared by both acme-ledger and chat" }, { module: "acme-ledger", why: "acme_private_key looks like a secret" }];
   const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), decl: (k) => (k === "chat_mode" ? "chat" : undefined), declErrors, repo: () => "Aiden-HQ/AidenHQ", now: () => now });
   await check.run(RELEASE, PRODUCT);
   const problems = (await w.q("select body from events.log where kind = 'upgrade.problem' order by source_id")).map((r) => r.body as { fingerprint: string });

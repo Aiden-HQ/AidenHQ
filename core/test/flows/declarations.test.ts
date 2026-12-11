@@ -764,10 +764,16 @@ test("two modules claiming one name get the same winner at boot and turned on li
   expect(winners(h)).toEqual(all);
   // Turned off, then on again in one pass: the same winners.
   const names = Object.keys(kinds).flatMap((k) => [`a-${k}`, `z-${k}`]);
-  for (const name of names) await ownerSave(h, { kind: "module", module: name }, { on: false });
-  await h.host.converge();
+  // Each turn is one settings revision, so one pass sees every claimant.
+  const turn = async (x: HostWorld, on: boolean) => {
+    const subjects = names.map((module) => ({ kind: "module" as const, module }));
+    const cur = await x.core.settings.read(x.ws, subjects);
+    const r = await x.core.settings.ownerSave(x.ws, x.ownerId, subjects.map((subject, i) => ({ subject, value: { on }, base: cur[i]?.rev ?? 0 })), "board");
+    if ("kind" in r) throw new Error(r.why);
+    await x.host.converge();
+  };
+  await turn(h, false);
   expect(names.filter((n) => h?.host.registry.modules.has(n))).toEqual([]);
-  for (const name of names) await ownerSave(h, { kind: "module", module: name }, { on: true });
-  await h.host.converge();
+  await turn(h, true);
   expect(winners(h)).toEqual(all);
 }, 120_000);
