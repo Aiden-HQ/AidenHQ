@@ -348,8 +348,18 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       // A monotonic clock: a host clock step never turns a cut-off recreate into a refusal.
       const at = performance.now();
       // Raced on its own timer too: a Compose plugin that outlives the killed CLI and holds its pipes never keeps the lock.
-      const r = await Promise.race([exec([...compose, "up", "-d", "--force-recreate", "--no-deps", "--wait", service], { timeoutMs: RESTART_MS }), Bun.sleep(RESTART_MS + 5_000).then(() => null)]);
-      if (r?.code === 0) return;
+      const r = await Promise.race([exec([...compose, "up", "-d", "--force-recreate", "--no-deps", service], { timeoutMs: RESTART_MS }), Bun.sleep(RESTART_MS + 5_000).then(() => null)]);
+      if (r?.code === 0) {
+        // The kernel writes its result to Postgres as soon as this returns: a postgres recreate must accept connections first.
+        if (service === "postgres") {
+          for (;;) {
+            if ((await exec([...compose, "exec", "-T", "postgres", "pg_isready", "-h", "127.0.0.1"], { timeoutMs: 10_000 })).code === 0) return;
+            if (performance.now() - at >= RESTART_MS) throw new RestartUnknown(`restarting postgres took over ${RESTART_MS / 60_000} minutes to accept connections: it may have restarted`);
+            await Bun.sleep(1_000);
+          }
+        }
+        return;
+      }
       if (!r || performance.now() - at >= RESTART_MS) throw new RestartUnknown(`restarting ${service} took over ${RESTART_MS / 60_000} minutes and was cut off: it may have restarted`);
       throw new Refused(`restarting ${service} failed: ${(r.err || r.out).trim().slice(0, 300)}`);
     },
