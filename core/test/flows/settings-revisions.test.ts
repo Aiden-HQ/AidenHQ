@@ -68,10 +68,10 @@ test("a multi-subject save is all or nothing, and a stale second subject commits
 test("an invalid value is refused with the declaration's rule", async () => {
   const x = await open();
   const cases: [string, unknown, string][] = [
-    ["spend_day_usd", 0, "spend_day_usd must be a number above 0 and at most 100,000"],
-    ["computers_max", 2.5, "computers_max must be a whole number"],
+    ["spend_day_usd", 0, "spend_day_usd: a number above 0 and at most 100,000"],
+    ["computers_max", 2.5, "computers_max: a whole number"],
     ["time_format", "13h", "time_format: one of 12h, 24h"],
-    ["oidc_issuer", "http://x.example.com", "oidc_issuer must match"],
+    ["oidc_issuer", "http://x.example.com", "oidc_issuer: a value like"],
     ["agent_signature", "costs $5", "agent_signature: plain values only"],
     ["deadman_url", "https://localhost/x", "deadman_url: a public host name"],
     ["oidc_require_mfa", "yes", "oidc_require_mfa: true or false"],

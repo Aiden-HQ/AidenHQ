@@ -2,6 +2,7 @@
 // rest newest first) and, folded away, the settled and finished ones. Each row opens that chat; older ones load on request.
 import { useEffect, useRef, useState } from "react";
 import { chatApi, type ChatRow, type Chats } from "./kernel-chat";
+import { channelName } from "./channel-names";
 import { Disclosure } from "./ui";
 import { ago } from "./util";
 
@@ -35,7 +36,7 @@ export function ChatList({ agent, chats, href, onPick, selected, archive }: Prop
             <b>{c.task.title}</b>
             <time>{ago(c.updatedAt)}</time>
           </a>
-          {c.link && <a className="link-btn" href={c.link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>Open in Slack</a>}
+          {c.link && <a className="link-btn" href={c.link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>Open in {c.source ? channelName(c.source) : "its source"}</a>}
         </li>
       ))}
     </ul>

@@ -83,10 +83,10 @@ describe("Teammates", () => {
         if (p === "/api/agents/chief-of-staff/chats")
           return {
             current: "t-chat",
-            currentRow: { task: { id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden" }, open: true, settled: false, current: true, updatedAt: "2026-12-07T07:01:00Z", link: null },
+            currentRow: { task: { id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden" }, open: true, settled: false, current: true, updatedAt: "2026-12-07T07:01:00Z", link: null, source: null },
             earlier: [
-              { task: { id: "t-new", identifier: "WOR-4", title: "Offsite plans" }, open: true, settled: false, current: false, updatedAt: "2026-12-06T00:00:00Z", link: "https://example.slack.com/archives/C1/p2" },
-              { task: { id: "t-old", identifier: "WOR-3", title: "Last week" }, open: true, settled: true, current: false, updatedAt: "2026-12-01T00:00:00Z", link: null },
+              { task: { id: "t-new", identifier: "WOR-4", title: "Offsite plans" }, open: true, settled: false, current: false, updatedAt: "2026-12-06T00:00:00Z", link: "https://example.slack.com/archives/C1/p2", source: "slack" },
+              { task: { id: "t-old", identifier: "WOR-3", title: "Last week" }, open: true, settled: true, current: false, updatedAt: "2026-12-01T00:00:00Z", link: null, source: null },
             ],
             more: false,
           };

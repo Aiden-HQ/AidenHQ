@@ -26,10 +26,6 @@ type Ok = Of<typeof C.Ok>;
 export const agentsApi = {
   read: () => kernel.get<Of<typeof C.Agents>>("/api/agents"),
   page: (key: string) => kernel.get<AgentPage>(path`/api/agents/${key}`),
-  chats: (key: string) => kernel.get<Chats>(path`/api/agents/${key}/chats`),
-  /** The thread of a chat task: its comments are the history. */
-  thread: (task: string) => kernel.get<IssueView>(path`/api/tasks/${task}`),
-  say: (key: string, body: string) => kernel.post<Of<typeof C.Posted>>(path`/api/agents/${key}/chat`, { body }),
   /** A subscription that fell behind the log's retention starts again from now. */
   resync: (subscription: string) => kernel.post<Ok>(path`/api/subscriptions/${subscription}/resync`),
   /** Re-delivers one poisoned or skipped event. */

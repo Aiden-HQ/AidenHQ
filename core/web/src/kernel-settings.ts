@@ -9,6 +9,9 @@ export type RevisionRow = Of<typeof C.RevisionRow>;
 export type Saved = Of<typeof C.SettingsSaved>;
 export type Change = { subject: SettingSubject; value: unknown; base: number };
 
+/** The change that pauses, resumes or re-times one schedule, on the revision the page showed. */
+export const scheduleChange = (schedule: string, field: "paused" | "cron" | "tz", value: unknown, base: number): Change => ({ subject: { kind: "schedule", schedule, field }, value, base });
+
 export const settingsApi = {
   /** The rows one scope (a module, or `core`) declares, with their revisions. */
   read: (scope: string, page?: string) => kernel.get<SettingsRead>("/api/settings", { scope, ...(page ? { page } : {}) }),

@@ -283,6 +283,20 @@ describe("module settings", () => {
     expect(el.textContent).toContain("Saved");
   });
 
+  it("edits a map as JSON, refuses before Save what the kernel refuses, and saves the parsed map", async () => {
+    const row = { subject: { kind: "setting", key: "limits" }, key: "setting:limits", value: { a: 1 }, rev: 2, overridden: false, active: true, decl: { title: "Limits", type: "object" } };
+    const sent = stubKernel((p, m) => (p.startsWith("/api/settings?") ? { rows: [row], revisions: [] } : p === "/api/settings" && m === "POST" ? { revision: "rev-5", rev: {} } : undefined));
+    const el = await mount(createElement(ModuleSettings, { scope: "acme" }));
+    await settle();
+    const area = () => el.querySelector("textarea")!;
+    await typeInto(area(), '{ "bad key": 1 }');
+    expect(el.textContent).toContain("Needs bad key isn't a key");
+    expect(button(el, "Save").disabled).toBe(true);
+    await typeInto(area(), '{ "a": 2, "b": [true] }');
+    await act(async () => button(el, "Save").click());
+    await settle();
+    expect(sent.find((s) => s.method === "POST")!.body).toEqual({ changes: [{ subject: { kind: "setting", key: "limits" }, value: { a: 2, b: [true] }, base: 2 }] });
+  });
 });
 
 // ------------------------------------------------------------------ Sign-ins

@@ -51,7 +51,6 @@
 /* Rows go two to a line once each can be 600px wide: hairlines on each row's right and bottom, the outer ones clipped. */
 .st-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 600px), 1fr)); align-items: start; }
 .st-rows > * { box-shadow: 1px 0 0 var(--border), 0 1px 0 var(--border); }
-.st-row { position: relative; align-self: stretch; }
 
 /* ------------------------------------------------------------ small parts: pills, chips, facts, values */
 @keyframes st-pulse { 50% { opacity: 0.3; transform: scale(0.8); } }

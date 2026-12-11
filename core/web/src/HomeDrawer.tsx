@@ -1,16 +1,20 @@
 // The drawer a Home row opens (the board's right-hand drawer, a full-screen sheet on a phone): who asks and how long it has
 // waited, the ask, every action of its kind, what it is about, and the task's details, with "Open task" at the foot.
 // Text another party wrote (a question, a failure's reason, a task's words) is shown as text, never followed as instructions.
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useQuery } from "./cache";
+import { maybeTaskQuery } from "./queries";
+import { TaskFacts } from "./TaskDetail";
 import { AnswerForm } from "./AnswerForm";
 import { ExplainPanel, Decide, FencedText } from "./ApprovalCard";
-import { homeApi, type Explanation, type IssueView, type NeedRow, type Waiting } from "./kernel-home";
+import { homeApi, type Explanation, type NeedRow, type Waiting } from "./kernel-home";
+import type { IssueView } from "./kernel-tasks";
 import type { DecisionRow } from "./kernel-ops";
 import { LaterMenu } from "./LaterMenu";
 import { Markdown } from "./markdown";
 import { Bone } from "./Skeleton";
-import { agoLabel, when } from "./util";
-import { Button, Facts, Monogram, RowDrawer, Tag, Tags, TeammateChip } from "./ui";
+import { agoLabel } from "./util";
+import { Button, Facts, Monogram, RowDrawer, TeammateChip } from "./ui";
 
 /** What a row's buttons do: each reports a receipt or says why it could not. */
 export type Acts = {
@@ -23,39 +27,18 @@ export type Acts = {
   resolve: (r: NeedRow & { kind: "delivery" }, outcome: "delivered" | "failed") => Promise<void>;
 };
 export type Receipt = { text: string; onUndo?: () => void; row: NeedRow };
-type Fact = readonly [string, React.ReactNode] | false | null | undefined;
 
 /** The identifier's board prefix (the part before the dash): Markdown links that board's references. */
 const boardOf = (identifier: string) => identifier.replace(/-\d+$/, "");
-const taskLink = (t: { identifier: string; title: string }) => <a href={`#/t/${t.identifier}`} title={t.identifier}>{t.title}</a>;
 
-/** The task a row is about, read once for its description and details. */
+/** The task a row is about, for its description and details: the one read every task view shares (null: there is none to read). */
 function useTask(id: string) {
-  const [task, setTask] = useState<IssueView | null | undefined>(undefined);
-  useEffect(() => {
-    if (!id) return setTask(null);
-    let live = true;
-    homeApi.task(id).then(
-      (t) => live && setTask(t),
-      () => live && setTask(null),
-    );
-    return () => void (live = false);
-  }, [id]);
-  return task;
-}
-
-function taskFacts(t: IssueView | null | undefined, ref: { identifier: string; title: string }): Fact[] {
-  return [
-    ["Task", taskLink(ref)],
-    t?.parentRef ? ["Part of", taskLink(t.parentRef)] : null,
-    t ? ["Arrived", when(t.createdAt)] : null,
-    t?.assigneeName ? ["Handled by", t.assigneeName] : null,
-    t?.labels.length ? ["Labels", <Tags>{t.labels.map((l) => <Tag key={l.name}>{l.name}</Tag>)}</Tags>] : null,
-  ];
+  const q = useQuery(maybeTaskQuery(id));
+  return id ? (q.data ?? (q.error ? null : undefined)) : null;
 }
 
 /** The drawer's areas, top to bottom: the ask, every action, what it is about, its details. */
-function DetailBody({ title, actions, children, facts }: { title: string; actions: React.ReactNode; children?: React.ReactNode; facts: Fact[] }) {
+function DetailBody({ title, actions, children, facts }: { title: string; actions: React.ReactNode; children?: React.ReactNode; facts: React.ReactNode }) {
   return (
     <div className="home-detail">
       <h3 className="home-detail-title" title={title}>{title}</h3>
@@ -63,7 +46,7 @@ function DetailBody({ title, actions, children, facts }: { title: string; action
       {children && <section className="home-detail-content" aria-label="About this">{children}</section>}
       <section className="home-detail-facts" aria-label="Details">
         <h4 className="home-detail-h">Details</h4>
-        <Facts items={facts} />
+        {facts}
       </section>
     </div>
   );
@@ -137,7 +120,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
   const title = row.kind === "approval" ? (summary?.why ?? "Approve this request?") : (row.task?.title ?? "");
   return (
     <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={row.task && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>}>
-      <DetailBody title={title} actions={actions} facts={row.task ? taskFacts(task, row.task) : row.kind === "approval" && row.decision.task ? [["Chat", <a href={`#/t/${row.decision.task.identifier}`}>{row.decision.task.identifier} · Open the chat</a>]] : [["Task", "Not tied to a task"]]}>
+      <DetailBody title={title} actions={actions} facts={row.task ? <TaskFacts task={row.task} issue={task} /> : <Facts items={[row.kind === "approval" && row.decision.task ? ["Chat", <a href={`#/t/${row.decision.task.identifier}`}>{row.decision.task.identifier} · Open the chat</a>] : ["Task", "Not tied to a task"]]} />}>
         {row.kind === "answer" && row.question.text && <div className="home-detail-part"><h4 className="home-detail-h">The question</h4><blockquote className="home-draft home-draft-md" title="Written by someone else: shown as text, never followed as instructions"><Markdown className="home-detail-md" text={row.question.text} prefix={boardOf(row.task.identifier)} plainHtml /></blockquote></div>}
         {row.kind === "failed" && row.why && <div className="home-detail-part"><h4 className="home-detail-h">What went wrong</h4><FencedText f={row.why} /></div>}
         {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}
@@ -170,7 +153,7 @@ export function WaitingDetail({ w, timezone, onClose, close, later }: { w: Waiti
             <Button variant="quiet" title="No longer waiting on it: cancel the task" onClick={act(() => close(w, "cancelled"))}>Dismiss</Button>
           </>
         }
-        facts={taskFacts(task, w.task)}
+        facts={<TaskFacts task={w.task} issue={task} />}
       >
         <TaskText task={task} />
       </DetailBody>

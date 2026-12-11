@@ -3,9 +3,8 @@
 // no data is left out, never shown empty. #/approvals/<id> opens that card in the detail drawer.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
-import { StaleAnswer } from "./kernel-tasks";
 import { homeApi, type FaceRef, type Home, type HomePainted, type NeedRow, type SinceItem, type Waiting } from "./kernel-home";
-import { tasksApi } from "./kernel-tasks";
+import { answerTask, StaleAnswer, tasksApi } from "./kernel-tasks";
 import { BatchReview, type CardRow } from "./BatchReview";
 import { CardAlone, RowDetail, WaitingDetail, type Acts, type Receipt } from "./HomeDrawer";
 import { LaterMenu, localInstant } from "./LaterMenu";
@@ -238,7 +237,7 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
     }
   };
   const acts: Acts = {
-    answer: (row, text) => attempt("answer", () => homeApi.answer(row.task.id, text, row.wait)).then(() => receipt(row, { text: `Sent: ${text}` })),
+    answer: (row, text) => attempt("answer", () => answerTask(row.task.id, text, row.wait)).then(() => receipt(row, { text: `Sent: ${text}` })),
     decided: (row, as) => receipt(row, { text: as === "approve" ? "Approved" : "Rejected" }),
     later: async (row, date) => {
       const ref = laterRef(row);
@@ -255,16 +254,16 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
       if (receipts.has(needKey(row))) return;
       const act = doneAction(row);
       if (!act) return setPane({ kind: "row", key: needKey(row) });
-      if (act === "done" && row.kind === "open") await attempt("do that", () => homeApi.close(row.task.id, "done")).then(() => receipt(row, { text: "Marked done" }));
+      if (act === "done" && row.kind === "open") await attempt("do that", () => tasksApi.close(row.task.id, "done")).then(() => receipt(row, { text: "Marked done" }));
       else if (act === "retry") await acts.retry(row);
     },
     dismiss: async (row) => {
       if (receipts.has(needKey(row)) || row.kind !== "open") return;
-      await attempt("dismiss", () => homeApi.close(row.task.id, "cancelled")).then(() => receipt(row, { text: "Dismissed" }));
+      await attempt("dismiss", () => tasksApi.close(row.task.id, "cancelled")).then(() => receipt(row, { text: "Dismissed" }));
     },
     retry: async (row) => {
       if (row.kind !== "failed") return;
-      await attempt("retry", () => homeApi.retry(row.task.id)).then(() => receipt(row, { text: "Retrying" }));
+      await attempt("retry", () => tasksApi.retry(row.task.id)).then(() => receipt(row, { text: "Retrying" }));
     },
     resolve: (row, outcome) => attempt("save that", () => homeApi.resolve(row.write, outcome)).then(() => receipt(row, { text: outcome === "delivered" ? "Marked as arrived" : "Marked as not arrived" })),
   };
@@ -618,7 +617,7 @@ function useWaitingOn(waiting: Waiting[] | null, timezone: string, reload: () =>
   // The row hides at once; the read after the close is the truth, so the entry is dropped then (a task reopened later shows again).
   const close = (w: Waiting, as: "done" | "cancelled") => {
     setClosed((s) => new Set(s).add(w.id));
-    homeApi.close(w.task.id, as).then(() => reload().then(() => forget(w.id)), (e) => refused(e, `close ${w.task.title}`, w.id));
+    tasksApi.close(w.task.id, as).then(() => reload().then(() => forget(w.id)), (e) => refused(e, `close ${w.task.title}`, w.id));
   };
   // Later: off Home until 08:00 on the day picked, as Needs you's is; its task keeps its date and bucket.
   const later = (w: Waiting, date: string) => {

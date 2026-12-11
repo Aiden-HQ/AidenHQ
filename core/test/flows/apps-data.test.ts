@@ -938,7 +938,8 @@ test("the Studio's build records merge, keep one builder and one active build pe
   expect(await upd({ kind: "teammate", name: "scout", title: "Scout", task: "WOR-5", builder: "fleet" })).toMatchObject({ ok: false, error: expect.stringContaining("the Agent Architect writes a teammate's") });
   const beforeTeammate = await changed();
   expect(await upd({ kind: "teammate", name: "scout", title: "Scout", task: "WOR-5", builder: "fleet" }, a.as("architect"))).toMatchObject({ kind: "teammate", stage: "plan" });
-  expect(await changed()).toBe(beforeTeammate);
+  // A teammate's record is read by Team, Hire and its Studio, which follow the same event.
+  expect(await changed()).toBe(beforeTeammate + 1);
   // A finished build is history once a week has passed; a request for the same app under another task then starts a fresh record.
   await upd({ name: "velocity", stage: "live" });
   await a.mod("update <m>.builds set body = jsonb_set(body, '{updated_at}', to_jsonb(updated_at - 8 * 24 * 3600 * 1000)), updated_at = updated_at - 8 * 24 * 3600 * 1000 where key = 'velocity'");

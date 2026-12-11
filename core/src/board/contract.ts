@@ -544,7 +544,8 @@ export type AgentPage = z.infer<typeof AgentPage>;
  * `settled`: out of the active list until something is said on it. `current`: the one chat channels land in.
  * `link`: the chat's own conversation in its source (a Slack thread's permalink), when it has one.
  */
-export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At, link: z.string().nullable() });
+/** `link`: the chat's conversation in its source (a Slack thread); `source`: that source's connection, for the link's words. */
+export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At, link: z.string().nullable(), source: z.string().nullable() });
 export type ChatRow = z.infer<typeof ChatRow>;
 /**
  * An agent's chats, active before settled, newest first: `currentRow` is the channel chat, `earlier` every other one (side chats are on their task).

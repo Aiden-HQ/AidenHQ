@@ -1,8 +1,8 @@
 // The Apps pages' calls: the apps platform's module tools through its page (`POST /api/pages/apps/tools/<tool>`), who opens an
-// app through the Board's own access routes, and starting a request for an agent.
+// app through the Board's own access routes.
 import { kernel, path, type C, type In, type Of } from "../../kernel";
 import { modulesApi } from "../../kernel-modules";
-import { tasksApi } from "../../kernel-tasks";
+import { agentsApi } from "../../kernel-agents";
 import { APPS_PAGE, BUILDER_KEYS, readApps, readDeploys, readLogs, writeBuilding, writeFailure, type AppAccess } from "./data";
 
 type RunTool = "app_deploy" | "app_restart" | "app_rollback";
@@ -21,11 +21,9 @@ export const appsApi = {
   /** `role` null removes the person's row. */
   setRole: (app: string, email: string, role: string | null) => kernel.post<AppAccess>(path`/api/apps/${app}/roles`, { email, role } satisfies In<typeof C.AppRoleSet>),
   /** A new request for an agent (the App builder, the agent builder): its task's identifier. */
-  newChat: (text: string, agent: string) => kernel.post<Of<typeof C.NewChatOut>>("/api/chats", { text, agent } satisfies In<typeof C.NewChat>),
-  comment: tasksApi.comment,
   /** The agents that build, found on the roster by the keys their modules declare. */
   builders: () =>
-    kernel.get<Of<typeof C.Agents>>("/api/agents").then(({ roster }) => {
+    agentsApi.read().then(({ roster }) => {
       const pick = (key: string) => {
         const a = roster.find((x) => x.key === key);
         return a ? { key, name: a.name } : null;

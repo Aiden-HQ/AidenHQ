@@ -1,14 +1,13 @@
 import { z } from "zod";
 import { numberProblem, SettingDecl, type SecretShape } from "../../sdk/src/manifest.ts";
-import { urlProblem } from "../../sdk/src/setting-checks.ts";
+import { settingProblem, typeOf, urlProblem } from "../../sdk/src/setting-checks.ts";
 import { repoValue } from "../../sdk/src/repo-name.ts";
-import { AgentId, DECISIONS_HEAD, DECISIONS_HEADING, isMap, ownerDecisions, MarketplacePin, PIN_URL, type Refusal, refuse, Repo, validZone } from "../kinds/index.ts";
+import { AgentId, DECISIONS_HEAD, DECISIONS_HEADING, isMap, ownerDecisions, MarketplacePin, PIN_URL, type Refusal, refuse, Repo } from "../kinds/index.ts";
 
 // The pure half of settings: value rules, subjects, the authority table, the autonomy gate and undo planning. Setting
 // declarations are the SDK's `SettingDecl`, so a third-party manifest validates with no core import.
 
-export { numberProblem, SettingDecl, urlProblem };
-const Scalar = z.union([z.string(), z.number(), z.boolean()]);
+export { numberProblem, SettingDecl, typeOf, urlProblem };
 
 export const SETTING_KEY = /^[a-z][a-z0-9_]{0,60}$/;
 export const SECRET_LOOKING = /token|secret|password/i;
@@ -16,98 +15,13 @@ const NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 
 // ---- Values.
 
-const bound = (n: number) => n.toLocaleString("en-US");
-
-/** The declared type, or the one `default` (or a number range) implies; otherwise one line of text. */
-
-export function typeOf(d: SettingDecl): NonNullable<SettingDecl["type"]> {
-  if (d.type) return d.type;
-  if (Array.isArray(d.default)) return "array";
-  if (typeof d.default === "boolean") return "boolean";
-  if (typeof d.default === "number" || d.min !== undefined || d.max !== undefined || d.whole || d.exclusiveMin) return "number";
-  if (d.default !== null && typeof d.default === "object") return "object";
-  return "string";
-}
-
-const plain = (s: string) => !/[\x00-\x1f\x7f$]/.test(s);
-
-// A structured value: at most 8 levels and 2,000 values, keys of letters, digits, _ . - / or *, plain strings.
-function boundedProblem(v: unknown): string | null {
-  let n = 0;
-  const walk = (x: unknown, depth: number): string | null => {
-    if (++n > 2000 || depth > 8) return "at most 8 levels and 2000 values";
-    if (x === null || typeof x === "boolean" || (typeof x === "number" && Number.isFinite(x))) return null;
-    if (typeof x === "string") return x.length <= 500 && plain(x) ? null : "plain text of at most 500 characters, no control characters or $";
-    if (Array.isArray(x)) {
-      for (const y of x) {
-        const p = walk(y, depth + 1);
-        if (p) return p;
-      }
-      return null;
-    }
-    if (!isMap(x)) return "plain values only";
-    for (const [k, y] of Object.entries(x)) {
-      if (!/^[\w./*-]{1,64}$/.test(k)) return `${k.slice(0, 40)} isn't a key`;
-      const p = walk(y, depth + 1);
-      if (p) return p;
-    }
-    return null;
-  };
-  return walk(v, 0);
-}
-
 /** A setting that holds repositories saves them as `owner/name` whatever address was pasted (`repoValue`). */
 export const normaliseRepos = (d: SettingDecl, v: unknown): unknown => (d.repo ? repoValue(v) : v);
 
-/** Today's value rules for a setting (`settings-change.ts` `checkSettingValue`, `boundedValue`); `null` (reset) always passes. */
+/** The value rules for a setting (`settingProblem`, which the Board form checks too) as a refusal; `null` (reset) always passes. */
 export function validateValue(key: string, d: SettingDecl, v: unknown): Refusal | undefined {
-  if (v === null) return undefined;
-  const bad = (why: string) => refuse("invalid", `${key}: ${why}`);
-  const type = typeOf(d);
-  if (type === "object") {
-    if (!isMap(v)) return bad("a map");
-    const p = boundedProblem(v);
-    return p ? bad(p) : undefined;
-  }
-  if (d.entry) {
-    if (!Array.isArray(v)) return bad("a list of entries");
-    const entry = d.entry;
-    const name = (x: unknown) => (isMap(x) ? x[entry] : x);
-    if (v.length > 50 || v.some((x) => typeof name(x) !== "string")) return bad(`at most 50 entries, each a name or a map with its ${entry}`);
-    const p = boundedProblem(v);
-    if (p) return bad(p);
-    const shape = d.pattern === undefined ? undefined : new RegExp(d.pattern);
-    if (shape && v.some((x) => !shape.test(String(name(x))))) return bad(`must match ${d.pattern}`);
-    return undefined;
-  }
-  if (type === "string" && d.max !== undefined) {
-    if (typeof v !== "string") return bad("text");
-    if (Buffer.byteLength(v) > d.max) return bad(`at most ${bound(d.max)} bytes`);
-    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v)) return bad("text without control characters");
-    return undefined;
-  }
-  if (type === "array" ? !Array.isArray(v) : Array.isArray(v)) return bad(type === "array" ? "a list" : "one value, not a list");
-  const each: unknown[] = Array.isArray(v) ? v : [v];
-  if (each.length > 50 || each.some((x) => !(typeof x === "string" || typeof x === "number" || typeof x === "boolean") || (typeof x === "string" && (x.length > 500 || !plain(x))))) {
-    return bad("plain values only");
-  }
-  if (type === "boolean" && typeof v !== "boolean") return bad("true or false");
-  if (type === "string" && typeof v !== "string") return bad("text");
-  if (d.values && each.some((x) => !d.values?.includes(Scalar.parse(x)))) return bad(`one of ${d.values.join(", ")}`);
-  if (type === "timezone" && (typeof v !== "string" || !validZone(v))) return bad("an IANA time zone, such as Asia/Dubai");
-  if (type === "url") {
-    const p = urlProblem(v, d.host);
-    if (p) return bad(p);
-  }
-  if (type === "number" || d.min !== undefined || d.max !== undefined || d.whole || d.exclusiveMin) {
-    const p = numberProblem(v, d);
-    if (p) return refuse("invalid", `${key} must be ${p}`);
-  }
-  const shape = d.pattern === undefined ? undefined : new RegExp(d.pattern);
-  // A pattern describes text: a list under one holds only text (a `true` is not the name "true").
-  if (shape && Array.isArray(v) && v.some((x) => typeof x !== "string")) return bad(`a list of text matching ${d.pattern}`);
-  if (shape && each.some((x) => !(x === "" && !Array.isArray(v)) && !shape.test(String(x)))) return refuse("invalid", `${key} must match ${d.pattern}`);
-  return undefined;
+  const why = settingProblem(d, v);
+  return why ? refuse("invalid", `${key}: ${why}`) : undefined;
 }
 
 /** A setting applies, and shows, only while every setting its `when` names has that value. */

@@ -1,5 +1,4 @@
-// What the Apps pages share: their cached reads (the Board's own cache, keyed like its queries) and a poll.
-import { useEffect, useRef } from "react";
+// What the Apps pages share: their cached reads (the Board's own cache, keyed like its queries).
 import type { Query } from "../../cache";
 import { appsApi } from "./apps-api";
 
@@ -12,16 +11,6 @@ export const APP_QUERIES = {
   access: q("app-access", appsApi.access),
   // The agents that build (the App builder, the agent builder), by role: New app and the hire Studio open their page.
   builders: q("build-builders", appsApi.builders),
-  // Teammates being hired (the agent builder's build records). Memory only.
-  teammateBuilds: q("teammate-builds", appsApi.teammateBuilds),
+  // Teammates being hired (the agent builder's build records): each write to one is an `apps` event. Memory only.
+  teammateBuilds: { ...q("teammate-builds", appsApi.teammateBuilds), on: ["apps" as const] },
 };
-
-/** Calls `run` every `ms` while the page is mounted. */
-export function usePoll(run: () => unknown, ms: number) {
-  const ref = useRef(run);
-  ref.current = run;
-  useEffect(() => {
-    const id = setInterval(() => void ref.current(), ms);
-    return () => clearInterval(id);
-  }, [ms]);
-}

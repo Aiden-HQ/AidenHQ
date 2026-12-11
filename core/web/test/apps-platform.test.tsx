@@ -6,7 +6,10 @@ import { appsApi } from "../src/modules/apps-platform/apps-api";
 import { RunControls } from "../src/modules/apps-platform/RunControls";
 import { Sharing } from "../src/modules/apps-platform/Sharing";
 import { stubGlobal } from "./stubs";
-import { mountNode, toastTexts, unmount } from "./render";
+import { useQuery } from "../src/cache";
+import { APP_QUERIES } from "../src/modules/apps-platform/hooks";
+import { until } from "../../test/until";
+import { fakeEvents, mountNode, toastTexts, unmount } from "./render";
 
 const flush = async () => {
   for (let i = 0; i < 6; i++) await act(async () => void (await Promise.resolve()));
@@ -39,6 +42,23 @@ describe("the page's tool calls", () => {
     expect(sent.map((s) => s.path)).toEqual(["/api/pages/apps/tools/app_list", "/api/pages/apps/tools/app_restart", "/api/pages/apps/tools/app_logs"]);
     expect(sent[0]?.body).toEqual({ arguments: {} });
     expect(sent[1]?.body).toEqual({ arguments: { name: "alpha" }, request: "11111111-2222" });
+  });
+});
+
+describe("teammate builds", () => {
+  it("are read again on an apps event, never on a timer", async () => {
+    let stage = "plan";
+    const row = () => ({ name: "scout", kind: "teammate", title: "Scout", task: "WOR-5", builder: "fleet", stage, updated_at: 1 });
+    stubGlobal("fetch", vi.fn(async (path: string) => (path.endsWith("/app_list") ? ok({ result: [{ name: "scout", build_only: true, build: row() }] }) : failed(404, {}))));
+    const events = fakeEvents();
+    const Probe = () => createElement("p", null, useQuery(APP_QUERIES.teammateBuilds).data?.builds[0]?.stage ?? "none");
+    const el = await mountNode(createElement(Probe));
+    await flush();
+    expect(el.textContent).toBe("plan");
+    stage = "live";
+    await events.emit("apps");
+    // Events settle into one read after a quiet moment.
+    await until("the build read again", async () => (await flush(), el.textContent === "live"));
   });
 });
 

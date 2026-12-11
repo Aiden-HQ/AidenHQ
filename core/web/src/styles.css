@@ -325,7 +325,6 @@ kbd {
 .tag.carried { color: var(--muted); border-style: dashed; }
 /* Wraps onto two lines in a narrow column rather than pushing past it. */
 .sched-field { display: grid; gap: 6px; }
-.sched-cron { font-family: var(--mono); }
 .sched-preview { margin: 0; font-size: var(--text-xs); line-height: 1.5; color: var(--text); }
 .sched-preview b { font-weight: 600; }
 
@@ -357,14 +356,6 @@ kbd {
 /* ------------------------------------------------------------ the task and its crew */
 .chip { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); background: var(--surface-2); border-radius: var(--radius-sm); padding: 1px 9px; font-size: var(--text-xs); color: var(--muted); cursor: pointer; }
 .chip:hover { border-color: var(--border-strong); color: var(--text); }
-/* Details: one section per setting, each under its own heading, with the task's end at the foot. */
-.detail-section { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px 16px; }
-.detail-section + .detail-section { border-top: 1px solid var(--border); }
-.detail-section h4 { margin: 0; font-size: var(--text-sm); font-weight: 600; color: var(--text); }
-.detail-section > .btn { align-self: flex-start; }
-.detail-hint { margin: -4px 0 0; font-size: var(--text-xs); color: var(--faint); line-height: 1.4; }
-.detail-state { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 8px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); font-size: var(--text-base); }
-.detail-state.stacked { flex-direction: column; align-items: stretch; gap: 3px; }
 .seg button:disabled { cursor: default; }
 .progress { margin: -4px 0 4px; padding: 8px 12px; border-left: 2px solid var(--working); background: var(--surface-2); border-radius: 0 var(--radius) var(--radius) 0; font-size: var(--text-base); }
 .plan { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; font-size: var(--text-base); }
@@ -435,8 +426,8 @@ kbd {
 .folded-outcome { flex: none; font-weight: 600; }
 .folded-sentence { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .folded-meta { flex: none; font-size: var(--text-xs); color: var(--faint); white-space: nowrap; }
-.approval-folded.tone-ok :is(.folded-mark, .folded-outcome) { color: var(--ok-text); }
-.approval-folded.tone-bad :is(.folded-mark, .folded-outcome) { color: var(--bad-text); }
+.approval-folded.tone-ok .folded-outcome { color: var(--ok-text); }
+.approval-folded.tone-bad .folded-outcome { color: var(--bad-text); }
 @container (max-width: 640px) { .folded-meta { display: none; } }
 .approval-outcome.bad { color: var(--danger); }
 .approval-outcome .pre { margin: 0; white-space: pre-wrap; font-family: inherit; }
@@ -888,8 +879,6 @@ a.cost-top-name:focus-visible { outline: 2px solid var(--accent); outline-offset
 .cost-top-meta { font-size: var(--text-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
 .cost-top-meta strong { color: var(--text); }
 
-/* Loading: placeholders the size of what's coming (a shared Skeleton primitive can replace .cost-skel). */
-@keyframes cost-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @media (prefers-reduced-motion: reduce) { .cost-body { transition: none; } }
 
 /* Insights strip: three answers above the charts. A coloured left edge says whether one needs a look. */

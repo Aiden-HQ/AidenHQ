@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useBuildInClaude } from "./build-in-claude";
 import { useQuery } from "../../cache";
+import { chatApi } from "../../kernel-chat";
 import { appsApi } from "./apps-api";
 import { APP_QUERIES } from "./hooks";
 import { LaunchBar, type LaunchSection } from "./LaunchBar";
@@ -49,7 +50,7 @@ function Launcher({ data, error, access, reload }: { data?: AppsData; error: str
     setFiling("busy");
     let identifier: string;
     try {
-      ({ identifier } = await appsApi.newChat(`New app: ${text}`, builder.key));
+      ({ identifier } = await chatApi.start(builder.key, `New app: ${text}`));
     } catch (e) {
       return setFiling(`Couldn't ask the App builder: ${(e as Error).message}`);
     }
