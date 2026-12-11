@@ -64,6 +64,7 @@ describe("kernel across a restart", () => {
     expect(f).toHaveBeenCalledTimes(1);
     expect(Date.now() - t).toBeLessThan(5);
     expect(Date.now() - start).toBeLessThan(500);
+    // After the window ran out, the next read after recovery is a plain read: no shortened deadline.
     sequence([200, "{}"]);
     await kernel.get("/api/c");
   });

@@ -63,11 +63,12 @@ async function call<T>(method: string, path: string, body?: unknown, timeoutMs?:
     for (;;) {
       try {
         // A retry that connects but stalls ends with the window too.
-        const out = await once<T>(method, path, body, timeoutMs ?? (outageStart === null ? undefined : Math.max(outageStart + reconnect.forMs - Date.now(), 1)));
+        const out = await once<T>(method, path, body, timeoutMs ?? (!counted || outageStart === null ? undefined : Math.max(outageStart + reconnect.forMs - Date.now(), 1)));
         outageStart = null;
         return out;
       } catch (e) {
-        if (!(e instanceof Restarting)) throw e;
+        // Anything but a restart-like failure means the board answered (or this read timed out on its own): the outage is over.
+        if (!(e instanceof Restarting)) throw ((outageStart = null), e);
         outageStart ??= Date.now();
         if (Date.now() + reconnect.everyMs > outageStart + reconnect.forMs) throw e.error;
         if (!counted) (counted = true), setWaiting(1);
