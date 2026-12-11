@@ -1,7 +1,7 @@
 // src_telegram: the owner's own Telegram account, read through the adapter's `telegram_updates` feed (a token cursor: the last seq the kernel
 // committed, which the adapter also takes as the acknowledgement) and, for the first backfill, its `telegram_history` walk (the position travels in
 // the history cursor's page: the first backfill, silent, and the kernel's recovery walk of an owed range, announcing). Reads touch no read state. Session notices (a sign-out Telegram made) are raised first on every read.
-import { callNow, feedPage, splitFeed, raiseNotices, readOwn, readSetting, readTool, sourceGap, toolObject, USERS, z, type Cursor, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { callNow, feedDoorbell, feedPage, splitFeed, raiseNotices, readOwn, readSetting, readTool, sourceGap, toolObject, USERS, z, type Cursor, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { items, stores, Update, type Muted } from "./map.ts";
 
 const CONNECTION = "telegram_account";
@@ -49,7 +49,7 @@ export const decl: SourceDecl = {
   historyDays: 30,
   namespace: "account",
   note: "Edits, deletes and reactions made to older messages while the feed was away cannot be listed: a recovery reads the messages of the range back, and compares those with what it holds.",
-  // Chat is read in near real time: the feed is a local queue, so a pass costs one cheap call.
+  // A safety net only: the source's doorbell (`listen`) asks for a pass as each update is queued. Backoff also counts from it.
   everyMs: 30_000,
 };
 
@@ -92,6 +92,8 @@ export function telegram(now: () => Date = callNow): SourceImpl {
     async start(): Promise<Cursor> {
       return { kind: "token", token: "0" };
     },
+    // The doorbell: a live pass as soon as the adapter queues an update (the pass reads it through the feed, as every pass does).
+    listen: (_at, ctx) => feedDoorbell(ctx, CONNECTION, "telegram_wait"),
     async fetch(_at, from, mode, _state, ctx): Promise<Page> {
       await raiseNotices(ctx, CONNECTION, "telegram_notices");
       const at = now().toISOString();

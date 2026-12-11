@@ -31,6 +31,7 @@ import { answerFns } from "./answers.ts";
 import { findFns } from "./finds.ts";
 import { stagedFns } from "./staged.ts";
 export { CHECK_INPUT_MAX } from "./staged.ts";
+export { moduleRetention } from "./retention.ts";
 import { accountIdentityFns } from "./account-identity.ts";
 import { pairing, pairingFns, type Pairing } from "./pairing.ts";
 import { signins, type Signin } from "./signin.ts";

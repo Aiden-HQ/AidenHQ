@@ -102,6 +102,8 @@ const StepOut = z.object({
   seqFrom: z.string().optional(),
   // The step replaced a dead live cursor: a second refusal in the same pass is the vendor refusing a fresh one.
   relived: z.enum(["live", "history"]).optional(),
+  // A live step: the doorbell count read before its fetch.
+  wakes: z.number().optional(),
 });
 type StepOut = z.infer<typeof StepOut>;
 
@@ -350,6 +352,8 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
     let stopped = false;
     let delayMs: number | undefined;
     let measured: StepOut["measured"];
+    let seen: number | undefined;
+    let woken = false;
     for (let k = 0; ; k++) {
       if (overrun()) {
         await recordOverrun();
@@ -365,6 +369,7 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
         break;
       }
       if (out.walk === "live" && out.done) liveDone = true;
+      if (out.walk === "live" && out.wakes !== undefined) seen = out.wakes;
       if (out.measured) measured = out.measured;
       if (out.delayMs !== undefined) {
         // A pause that fits the budget is slept inside the pass (a journaled timer), so a pending history walk
@@ -383,6 +388,8 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
         await ctx.sleepUntil(`delay:${k}`, new Date(plan.until));
       }
       const s = await deps.store.tx((tx) => loadScope(tx, input.ws, key, { lock: false }));
+      // The doorbell rang since the last live read: live takes its turn again, between a walk's pages too.
+      if (liveDone && seen !== undefined && (s?.wakes ?? 0) > seen) liveDone = false;
       if (!s || s.liveRun !== ctx.runId || (walkOf(s, { liveDone, last, now: deps.now() }) === undefined && !claimable(s))) break;
       // Debt is walked by an engine run, which resumes after a crash: a direct pass that comes to owe ends here.
       if (direct && (s.owedFrom !== null || s.resync !== null)) break;
@@ -405,10 +412,13 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
           const walkWaits = s?.resync?.retryAt !== undefined && Date.parse(s.resync.retryAt) > deps.now().getTime();
           const unfinished = !liveDone || (s?.state === "history" && !walkWaits);
           const m = measured ? { ...(measured.total === undefined ? {} : { total: measured.total }), ...(measured.fetched === undefined ? {} : { fetched: measured.fetched }) } : undefined;
-          await transition(tx, input.ws, key, s, { kind: "ended", run: ctx.runId, unfinished, ...(delayMs === undefined ? {} : { delayMs }) }, { decl: src.decl, now: deps.now(), startedAt: began, rows, ...(m ? { measured: m } : {}) });
+          await transition(tx, input.ws, key, s, { kind: "ended", run: ctx.runId, unfinished, ...(delayMs === undefined ? {} : { delayMs }), ...(seen === undefined ? {} : { wakes: seen }) }, { decl: src.decl, now: deps.now(), startedAt: began, rows, ...(m ? { measured: m } : {}) });
+          woken = seen !== undefined && (s?.wakes ?? 0) > seen;
           return true;
         }),
       );
+      // Ended due at once (the doorbell rang after the last live read): its next pass starts now, not at the scheduler's next tick.
+      if (woken) void dueNow(deps).catch((err: unknown) => console.error(`sources: the due pass after ${label} failed: ${errText(err).slice(0, 300)}`));
       if (!ended) return { rows };
     }
     return { rows };
@@ -581,7 +591,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     const measured = page.measured ? { ...(page.measured.total === undefined ? {} : { total: page.measured.total }), ...(page.measured.fetched === undefined ? {} : { fetched: page.measured.fetched }) } : undefined;
     // A recovery walk that yields waits on its own clock, never in the pass, so live reads go on.
     if (owedWalk && page.yieldMs !== undefined && !page.retryAfterMs) return walkFail("the source held its walk back", page.yieldMs);
-    return { walk, done: page.done, stop: false, rows, ...(delay === undefined ? {} : { delayMs: delay }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}), ...(seqFrom ? { seqFrom } : {}) };
+    return { walk, done: page.done, stop: false, rows, ...(walk === "live" ? { wakes: s.wakes ?? 0 } : {}), ...(delay === undefined ? {} : { delayMs: delay }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}), ...(seqFrom ? { seqFrom } : {}) };
   } catch (err) {
     if (isEngineControl(err)) throw err;
     if (err instanceof StartNeedsAuthorization) return needsAuth(err.need, "live");
@@ -696,6 +706,43 @@ export function pausePasses(deps: SourcesDeps): void {
 export async function drainPasses(deps: SourcesDeps): Promise<void> {
   pausePasses(deps);
   await Promise.all([...(passes.get(deps) ?? [])]);
+}
+
+// One due pass at a time per kernel, whoever asks (the scheduler's tick, a doorbell, a pass that ended due): a call while one
+// runs is answered by one more pass after it, so a burst of rings costs at most two.
+const lanes = new WeakMap<SourcesDeps, { running?: Promise<void> | undefined; next?: Promise<void> | undefined }>();
+export function dueNow(deps: SourcesDeps): Promise<void> {
+  const lane = lanes.get(deps) ?? {};
+  lanes.set(deps, lane);
+  if (!lane.running) {
+    lane.running = dueSources(deps).finally(() => {
+      lane.running = undefined;
+    });
+    return lane.running;
+  }
+  lane.next ??= lane.running
+    .catch(() => undefined)
+    .then(() => {
+      lane.next = undefined;
+      return dueNow(deps);
+    });
+  return lane.next;
+}
+
+// The doorbell (`sources.wake`): the source's listen saw its feed take a new update. Every scope of the account counts the ring,
+// so a pass that read the feed before it reads again; an idle healthy scope is due now, and the due pass runs at once. A scope
+// backed off by a failure or waiting on authorization keeps its wait. Only the listen holding the account's lease may ring.
+export async function wake(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, holder: string): Promise<boolean> {
+  const r = await deps.store.pool.query(
+    `update core.source_scopes s set wakes = s.wakes + 1,
+       next_at = case when s.live_run is null and s.state in ('live', 'history') and s.fails = 0 and s.auth is null then least(coalesce(s.next_at, $4), $4) else s.next_at end
+     where s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.state <> 'retired'
+       and exists (select 1 from core.source_accounts a where a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account and a.lease_holder = $5 and a.lease_until > $4 and a.live and a.disconnected_at is null)`,
+    [ws, source, account, deps.now(), holder],
+  );
+  if (!r.rowCount) return false;
+  await dueNow(deps);
+  return true;
 }
 
 // The scheduler's due pass: one pass per due scope, claimed in the transaction that sets `live_run`, so a scope never has

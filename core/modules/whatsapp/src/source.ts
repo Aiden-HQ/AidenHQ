@@ -3,7 +3,7 @@
 // link-time history sync, through the same queue (marked `history`), and a history read (Day 0, an owed range, a replay) is served from what the adapter
 // retained (`whatsapp_history`), each message as it was first queued. Session notices (a halt
 // WhatsApp caused) are raised first on every read.
-import { callNow, z, type HostApi, feedPage, splitFeed, raiseNotices, readOwn, readTool, sourceGap, toolObject, USERS, type Cursor, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { callNow, z, type HostApi, feedDoorbell, feedPage, splitFeed, raiseNotices, readOwn, readTool, sourceGap, toolObject, USERS, type Cursor, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { items, Update } from "./map.ts";
 
 const CONNECTION = "whatsapp_account";
@@ -48,7 +48,7 @@ export const decl: SourceDecl = {
   historyDays: 30,
   namespace: "account",
   note: "WhatsApp keeps no server history: a recovery serves what the adapter retained of the range, and what the link was down for is whatever the vendor redelivered when it came back.",
-  // Chat is read in near real time: the feed is a local queue, so a pass costs one cheap call.
+  // A safety net only: the source's doorbell (`listen`) asks for a pass as each update is queued. Backoff also counts from it.
   everyMs: 30_000,
 };
 
@@ -88,6 +88,8 @@ export function whatsapp(now: () => Date = callNow): SourceImpl {
     async start(): Promise<Cursor> {
       return { kind: "token", token: "0" };
     },
+    // The doorbell: a live pass as soon as the adapter queues an update (the pass reads it through the feed, as every pass does).
+    listen: (_at, ctx) => feedDoorbell(ctx, CONNECTION, "whatsapp_wait"),
     async fetch(_at, from, mode, _state, ctx): Promise<Page> {
       if (mode === "history") {
         if (!("until" in from)) throw new Error("a history read names a window");

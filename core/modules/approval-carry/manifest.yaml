@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^2.2.0
 name: approval-carry
 title: Approval carry-forward
 description: "Keeps a person's approval in force across the pushes that follow it (conflicts, renumbers, CI fixes, required threads) when an independent checker rates them as the same intent. Off until you enable a repository."
@@ -54,6 +54,9 @@ pages:
     tools: [approval_carry_overview, approval_carry_dismiss, approval_carry_configure]
     settings: [approval_carry]
 migrations: true
+# Event receipts: the log keeps 14 days, so a position is never delivered again after that.
+retention:
+  - { table: deliveries, time_column: at, days: 21 }
 worker:
   entry: src/worker.ts
 # The checker posts as `approval-holds`, an agent no task is ever filed for: it reads no untrusted text (the judge reads the pull

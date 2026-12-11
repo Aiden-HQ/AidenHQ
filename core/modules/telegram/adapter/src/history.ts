@@ -63,8 +63,10 @@ export async function historyPage(o: { td: TdClient; ingest: Ingest; excluded: {
     const chats = await Promise.all((await plan(td, since, o.excluded)).map((id) => ingest.chatFacts(id)));
     return { updates: [], chats: chats.map((c) => ({ id: c.id, type: c.type, muted: c.muted })) };
   }
-  const keep = args.chats === undefined ? undefined : new Set(args.chats);
-  const w: Walk = args.page === undefined ? { todo: (await plan(td, since, o.excluded)).filter((id) => keep === undefined || keep.has(String(id))), parked: [], pend: [] } : Walk.parse(JSON.parse(args.page));
+  // `chats` is the plan call's answer as the storage policy kept it, in the plan's order: listing every chat again would cost the walk a
+  // second enumeration before its first page. An excluded chat named there is still skipped.
+  const todo = async () => (args.chats === undefined ? plan(td, since, o.excluded) : args.chats.map(Number).filter((id) => Number.isSafeInteger(id) && !o.excluded.has(id)));
+  const w: Walk = args.page === undefined ? { todo: await todo(), parked: [], pend: [] } : Walk.parse(JSON.parse(args.page));
   ingest.apply(w.pend);
   w.pend = [];
   const writes: Write[] = [];

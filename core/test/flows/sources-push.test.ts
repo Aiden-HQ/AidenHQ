@@ -96,13 +96,13 @@ function sourcesOpts(pusher: ReturnType<typeof fakePusher>) {
 }
 const allNeeds = { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) };
 
-async function setup() {
+async function setup(o: { live?: boolean } = {}) {
   const pusher = fakePusher();
   const w = await world({ sources: sourcesOpts(pusher), sourceNeeds: allNeeds, http: { port: 0 } });
   await w.db.owner.tx(async (tx) => {
     await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'test', 'official', 'd', 'loaded')", [w.ws]);
     await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'test', 'test', '{}', 'connected')", [w.ws]);
-    await tx.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'test', $2, '2020-01-01'), ($1, 'hooked', 'A1', '2020-01-01')", [w.ws, TEAM]);
+    await tx.query("insert into core.source_accounts (workspace_id, source, account, live_since, live) values ($1, 'test', $2, '2020-01-01', $3), ($1, 'hooked', 'A1', '2020-01-01', true)", [w.ws, TEAM, o.live ?? true]);
   });
   const api = w.core.sources;
   const http = w.core.http;
@@ -119,8 +119,8 @@ async function setup() {
   };
 }
 type S = Awaited<ReturnType<typeof setup>>;
-async function run(fn: (s: S) => Promise<void>) {
-  const s = await setup();
+async function run(fn: (s: S) => Promise<void>, o?: { live?: boolean }) {
+  const s = await setup(o);
   try {
     await fn(s);
   } finally {
@@ -167,7 +167,7 @@ const nowTs = (plusS = 0) => `${Math.floor(Date.now() / 1000) + plusS}.000100`;
 
 test("listen never starts while the account is not live", () =>
   run(async (s) => {
-    await s.w.q("update core.source_accounts set live = false where source = 'test'");
+    // The account is born not live, so the keeper's own first tick cannot start a listen before the check.
     await s.api.keep();
     await s.api.keep();
     expect(s.pusher.listens.length).toBe(0);
@@ -176,7 +176,7 @@ test("listen never starts while the account is not live", () =>
     await s.w.q("update core.source_accounts set live = true where source = 'test'");
     await s.api.keep();
     expect(s.pusher.listens.map((l) => l.account)).toEqual([TEAM]);
-  }));
+  }, { live: false }));
 
 test("ack happens after commit", () =>
   run(async (s) => {
@@ -360,9 +360,12 @@ test("a listen that ends gives its lease back and the next pass restarts it", ()
     s.pusher.ends = true;
     await s.api.keep();
     await until("the lease is given back", async () => (await s.w.q("select lease_holder from core.source_accounts where source = 'test'"))[0]?.lease_holder === null);
+    // The keeper's own first pass at start may have run a listen too: count from here.
+    const ended = s.pusher.listens.length;
+    expect(ended).toBeGreaterThanOrEqual(1);
     s.pusher.ends = false;
     await s.api.keep();
-    expect(s.pusher.listens.length).toBe(2);
+    expect(s.pusher.listens.length).toBe(ended + 1);
     expect((await s.w.q("select lease_holder from core.source_accounts where source = 'test'"))[0]?.lease_holder).toBe(s.api.holder);
   }));
 

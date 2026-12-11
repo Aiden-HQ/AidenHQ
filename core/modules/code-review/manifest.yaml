@@ -6,7 +6,7 @@
 # in recipe/.
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^2.2.0
 name: code-review
 title: Code review
 description: Reviews pull requests on your repositories, or a whole repository on request, and posts the findings on GitHub. Nothing runs by itself beyond the pull requests of the repositories you list.
@@ -99,6 +99,9 @@ pages:
     tools: [code_review_overview, code_review_findings, code_review_configure, code_review_dismiss, code_review_catalog, code_review_available, code_review_repo_options, code_review_run_detail, code_review_report, code_review_runs, code_review_run, code_review_review_fork, code_review_audit]
     settings: [code_review]
 migrations: true
+# Event receipts: the log keeps 14 days, so a position is never delivered again after that.
+retention:
+  - { table: deliveries, time_column: at, days: 21 }
 # The cutover carries the legacy engine's store: the open PRs with their tier, runs and findings (src/legacy-import.ts).
 legacy_import:
   files: [data/modules/code-review/reviews/code-review.sqlite]
