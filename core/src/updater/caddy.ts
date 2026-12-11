@@ -212,8 +212,7 @@ const GLOBAL = `{
 	header_up X-Forwarded-Proto {scheme}
 }
 # Caddy's own answer when the kernel does not respond (502, 503 or 504): a page for a browser navigation, JSON for a caller that asks for it.
-(down) {
-	handle_errors 502 503 504 {
+(down_reply) {
 		header Retry-After 3
 		header Cache-Control no-store
 		@json header Accept *application/json*
@@ -236,6 +235,10 @@ HTML {err.status_code}
 		handle {
 			respond "aidenhq-down" {err.status_code}
 		}
+}
+(down) {
+	handle_errors 502 503 504 {
+		import down_reply
 	}
 }
 (response) {
@@ -377,7 +380,13 @@ ${(e.apps === undefined ? [] : web.filter((t) => !appOwns(t, e.domain, e.apps)))
 `).join("")}	handle {
 		import gate_outside
 	}
-	import down
+	# Only the board's own names get the reconnect page: the apps' and services' failures stay theirs.
+	handle_errors 502 503 504 {
+		@boardhost host board.${e.domain} signin.${e.domain}
+		handle @boardhost {
+			import down_reply
+		}
+	}
 	import response
 }
 `;
