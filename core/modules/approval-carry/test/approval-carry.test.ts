@@ -141,6 +141,63 @@ const dueRows = async (x: ApprovalCarryWorld) => (await rows(x, `select number, 
 
 const pastDue = (x: ApprovalCarryWorld) => x.db.owner.pool.query(`update "mod_approval_carry".due set next_at = now() - interval '1 second'`);
 
+test("a slow GitHub read keeps the pass inside its deadline and defers the item", async () => {
+  const x = await open();
+  await x.github("pull_request.synchronize", { number: 7, head: H, base_ref: "main" });
+  await x.slow(10_000);
+  const started = Date.now();
+  const out = await x.duePass([{ kind: "approval_carry.due", position: "900001" }], 20_000);
+  expect(Date.now() - started).toBeLessThan(20_000);
+  // Nothing else is due, so the continuation is empty: the minute tick works the deferred item again.
+  expect(out).toEqual([]);
+  // A cut is not a failure: the item keeps its tries and waits a minute, with the event's (empty) continuation stored.
+  expect(await dueRows(x)).toEqual([[7, H, 0, false]]);
+  expect((await rows(x, `select effects from "mod_approval_carry".deliveries where position = '900001'`)).map((r) => r.effects)).toEqual([[]]);
+  expect(await x.runs()).toEqual([]);
+  // The same event delivered again returns the stored effects and reads nothing.
+  expect(await x.duePass([{ kind: "approval_carry.due", position: "900001" }], 20_000)).toEqual([]);
+  expect(await x.reads("checker_pr")).toBe(1);
+  // The continuation starts the judge normally once the read is not slow any more.
+  await x.slow(0);
+  await pastDue(x);
+  expect(await drain(x)).toEqual([check(null, H)]);
+  expect((await x.runs()).length).toBe(1);
+}, 40_000);
+
+test("a multi-event batch under a short deadline defers the events after its first item", async () => {
+  const x = await open();
+  await x.pr({ head: H2 }, 8);
+  await x.reviews([{ id: 2, commit: A }], 8);
+  await x.compare({ [`${A}>${H2}`]: { status: "ahead", merge_base: A }, [`main>${H2}`]: { status: "ahead", merge_base: B1 } });
+  await x.github("pull_request.synchronize", { number: 7, head: H, base_ref: "main" });
+  await x.github("pull_request.synchronize", { number: 8, head: H2, base_ref: "main" });
+  await x.slow(10_000);
+  const started = Date.now();
+  const out = await x.duePass([{ kind: "approval_carry.due", position: "900011" }, { kind: "approval_carry.due", position: "900012" }], 20_000);
+  expect(Date.now() - started).toBeLessThan(20_000);
+  expect(out).toEqual([expect.objectContaining(due), expect.objectContaining(due)]);
+  // Only the first event started an item; both events stored a continuation, and both PRs are still owed without a backoff.
+  expect(await x.reads("checker_pr")).toBe(1);
+  expect(await dueRows(x)).toEqual([[7, H, 0, false], [8, H2, 0, true]]);
+  expect((await rows(x, `select effects from "mod_approval_carry".deliveries where position in ('900011', '900012') order by position`)).map((r) => r.effects)).toEqual([[expect.objectContaining(due)], [expect.objectContaining(due)]]);
+  expect(await x.runs()).toEqual([]);
+  // The continuation takes the other PR, not the cut one again: the deferred item does not starve the queue.
+  await x.slow(0);
+  expect(await x.duePass([{ kind: "approval_carry.due", position: "900013" }], 30_000)).toEqual([check(null, H2)]);
+  expect(await x.reads("checker_pr")).toBe(2);
+  expect((await x.runs()).map((r) => r.spec.approved)).toEqual([A]);
+}, 40_000);
+
+test("a verify read has its tool call's whole time, not the work pass's reserve", async () => {
+  const x = await open();
+  await x.slow(10_000);
+  const started = Date.now();
+  const out = (await x.tool("approval_carry_verify", { repo: REPO, number: 7, head: H }, 20_000)) as { pass: boolean; why: string };
+  // The read ran well past the work pass's 15 s reserve and still answered: a tool is not held to that reserve.
+  expect(Date.now() - started).toBeGreaterThanOrEqual(9_000);
+  expect(out).toEqual({ pass: false, why: expect.stringContaining("judged again") });
+}, 40_000);
+
 test("a judge outage is judged again on a later snapshot once due, waiting longer each time, with no attempt cap", async () => {
   const x = await open();
   await push(x);

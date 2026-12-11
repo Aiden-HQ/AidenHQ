@@ -7,6 +7,7 @@ import { text, z, type HostApi } from "@aidenhq/core-sdk";
 import { checkRun, compare, type CallEffect, type PrFacts, type ReviewFacts } from "./checker.ts";
 import * as gh from "./checker.ts";
 import { bindingKey, fromBox, fromPre, groupVerdict, opinions, pre, verdict, type Baseline, type BoxResult, type Cover, type Verdict } from "./decide.ts";
+import { NoRoom, markWorkPass, readWithin } from "./room.ts";
 import { allRepos, readSetting, repoSetting, type RepoSetting } from "./settings.ts";
 
 const CHECK = "approval-carry-judge";
@@ -72,15 +73,17 @@ async function rate(ctx: HostApi, pr: PrFacts, b: Bind, rerun: boolean): Promise
   try {
     // The PR's words and threads ride in one uploaded file, whole: the judge reads them through its tools.
     const context = contextFile({ number: b.number, title: pr.title, body: pr.body, commits: await gh.commits(ctx, b.repo, b.number), threads: await gh.threads(ctx, b.repo, b.number) });
-    const uploaded = z.object({ sha256: z.string() }).parse(await ctx.host("checks.input", { content: context }));
+    const uploaded = z.object({ sha256: z.string() }).parse(await readWithin(ctx, "uploading the judge's inputs", () => ctx.host("checks.input", { content: context })));
     // Keyed by the binding and attempt: a claim rolled back after the launch (a due pass that did not commit) finds the same check.
-  const started = z.object({ id: z.string(), hash: z.string() }).parse(await ctx.host("checks.run", { check: CHECK, repo: b.repo, sha: b.head, spec: { approved: b.approved, base_merged: b.baseMerged, approved_base: b.approvedBase, model: b.model, context: uploaded.sha256 }, key: `approval-carry:${sha256(`${key.join("|")}|${attempt}`).slice(0, 48)}` }));
+    const started = z.object({ id: z.string(), hash: z.string() }).parse(await readWithin(ctx, "starting the judge", () => ctx.host("checks.run", { check: CHECK, repo: b.repo, sha: b.head, spec: { approved: b.approved, base_merged: b.baseMerged, approved_base: b.approvedBase, model: b.model, context: uploaded.sha256 }, key: `approval-carry:${sha256(`${key.join("|")}|${attempt}`).slice(0, 48)}` })));
     await ctx.db.query("update ratings set check_id = $2, check_hash = $3, context = $4 where id = $1", [id, started.id, started.hash, uploaded.sha256]);
     // The check may have ended before it was linked (its `check.finished` found no row): settled here.
     const view = z.object({ state: z.string() }).safeParse(await ctx.host("checks.result", { id: started.id }));
     if (view.success && view.data.state === "exited") return finished(ctx, id, started.id, started.hash, b);
     return { kind: "running" };
   } catch (e) {
+    // The pass ran out of room: its transaction rolls back, so the item stays owed for the continuation.
+    if (e instanceof NoRoom) throw e;
     const why = `the judge could not start: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500);
     await ctx.db.query("update ratings set state = 'failed', result = $2 where id = $1", [id, JSON.stringify({ kind: "error", why })]);
     // The checker App went away under the read: the caller records that set-up state, not a failed judge attempt.
@@ -381,7 +384,7 @@ const oldestGroup = async (q: HostApi["db"]["query"]): Promise<GroupRow | undefi
 const oldestDismissal = async (q: HostApi["db"]["query"]) =>
   (await q("select repo, number, head, review_ids from pending_dismissals p where p.retry_at <= now() and not exists (select 1 from needs_app n where n.repo = p.repo) order by retry_at, repo, number, head limit 1")).rows[0];
 
-type Work = { kind: "pr"; pr: DueRow } | { kind: "listing"; repo: string; tries: number } | { kind: "group"; group: GroupRow } | { kind: "dismissal"; repo: string; number: number; head: string; review_ids: unknown };
+export type Work = { kind: "pr"; pr: DueRow } | { kind: "listing"; repo: string; tries: number } | { kind: "group"; group: GroupRow } | { kind: "dismissal"; repo: string; number: number; head: string; review_ids: unknown };
 /** What the next due pass works on: the oldest due PR, else the oldest repo listing, else the oldest merge group to check again, else the oldest kept dismissal. */
 export async function nextWork(q: HostApi["db"]["query"]): Promise<Work | undefined> {
   const pr = await oldestDue(q);
@@ -400,6 +403,18 @@ export async function backOffWork(q: HostApi["db"]["query"], w: Work): Promise<v
   else if (w.kind === "listing") await q("update listings set tries = tries + 1, next_at = now() + make_interval(secs => $2) where repo = $1", [w.repo, Math.min(BACKOFF_MS * 2 ** w.tries, BACKOFF_MAX_MS) / 1000]);
   else if (w.kind === "group") await q("update groups set recheck_at = now() + make_interval(secs => $2) where group_sha = $1", [w.group.group_sha, BACKOFF_MS / 1000]);
   else await q("update pending_dismissals set retry_at = now() + make_interval(secs => $4) where repo = $1 and number = $2 and head = $3", [w.repo, w.number, w.head, BACKOFF_MS / 1000]);
+}
+
+/**
+ * A cut item waits a minute: the pass ran out of its call's room, not the item's fault, so no try is counted and nothing is
+ * logged as a failure. It must not stay ready, or every continuation would take the same oldest item and starve the rest;
+ * the minute tick works it again once its wait ends.
+ */
+export async function deferWork(q: HostApi["db"]["query"], w: Work): Promise<void> {
+  if (w.kind === "pr") await q("update due set next_at = now() + interval '1 minute' where repo = $1 and number = $2 and head = $3", [w.pr.repo, w.pr.number, w.pr.head]);
+  else if (w.kind === "listing") await q("update listings set next_at = now() + interval '1 minute' where repo = $1", [w.repo]);
+  else if (w.kind === "group") await q("update groups set recheck_at = now() + interval '1 minute' where group_sha = $1", [w.group.group_sha]);
+  else await q("update pending_dismissals set retry_at = now() + interval '1 minute' where repo = $1 and number = $2 and head = $3", [w.repo, w.number, w.head]);
 }
 
 /**
@@ -446,6 +461,7 @@ async function dismissNow(ctx: HostApi, repo: string, number: number, head: stri
  * A judging that throws (GitHub, or a database error that aborts the transaction) is the caller's to back off after the rollback.
  */
 export async function drain(ctx: HostApi, position: string, work?: Work): Promise<(CallEffect | Emit)[]> {
+  markWorkPass(ctx);
   const q = ctx.db.query;
   const w = work ?? (await nextWork(q));
   if (!w) return [];

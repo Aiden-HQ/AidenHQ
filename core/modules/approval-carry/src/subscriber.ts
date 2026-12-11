@@ -9,10 +9,11 @@
 //   on_own     this module's events: a dismissal a person or Ship asked for (kept until the pass applies it), and a verdict a verify
 //              read found out of date (its PR due).
 //   on_due     the module's own `approval_carry.due` and its minute tick (a backed-off item whose wait ended): due PRs, repo listings,
-//              merge groups and kept dismissals worked one per pass, with backoff.
+//              merge groups and kept dismissals worked one per event inside the pass's call, with a continuation when room runs out.
 import { deliverBatch, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { AppRequired, type CallEffect } from "./checker.ts";
-import { backOffWork, changedRepos, drain, groupClosed, groupRequested, moreDue, needApp, nextWork, outcome, owe, recordListings, settle, snapshot, waitingForApp, DUE, type Emit } from "./evaluate.ts";
+import { backOffWork, changedRepos, deferWork, drain, groupClosed, groupRequested, moreDue, needApp, nextWork, outcome, owe, recordListings, settle, snapshot, waitingForApp, DUE, type Emit, type Work } from "./evaluate.ts";
+import { NoRoom, tickRoom } from "./room.ts";
 
 const Event = z.object({ position: z.string(), kind: z.string(), body: z.object({ resource: z.string().default(""), author: z.string().optional(), data: z.record(z.string(), z.unknown()).optional(), sandbox: z.string().optional() }).loose() });
 const Stored = z.array(
@@ -124,17 +125,41 @@ export const onOwn = (input: unknown, ctx: HostApi) =>
 // never holds the others (nor poisons the event).
 export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const out: Effect[] = [];
+  const room = tickRoom(ctx);
+  let stopped = false;
+  /** Stores this event's continuation and stops the pass from starting any more items. */
+  const defer = async (position: string, cut?: Work): Promise<Effect[]> => {
+    stopped = true;
+    // A cut item waits a minute without a try: the pass, not the item, ran out of room.
+    if (cut) await deferWork(ctx.db.query, cut);
+    const mine = await moreDue(ctx.db.query, position);
+    await ctx.db.query("insert into deliveries (position, effects) values ($1, $2) on conflict (position) do nothing", [position, JSON.stringify(mine)]);
+    return mine;
+  };
   for (const e of events(input)) {
     const prior = (await ctx.db.query("select effects from deliveries where position = $1", [e.position])).rows[0];
     if (prior) {
       out.push(...Stored.parse(prior.effects));
       continue;
     }
-    let mine: Effect[];
+    // A pass that ran out of room stops starting items: this event and the rest still commit a continuation for what is owed.
+    if (stopped || !room()) {
+      out.push(...(await defer(e.position)));
+      continue;
+    }
     // The clock also looks again at repos waiting for the checker App, so one comes back with no GitHub or settings event.
     if (e.kind === TICK) await listChanged(ctx);
+    if (!room()) {
+      out.push(...(await defer(e.position)));
+      continue;
+    }
     // The item is chosen before the transaction: a failure backs off this very item, whatever else became due meanwhile.
     const work = await nextWork(ctx.db.query);
+    if (!room()) {
+      out.push(...(await defer(e.position)));
+      continue;
+    }
+    let mine: Effect[];
     try {
       mine = await ctx.db.tx(async (tx) => {
         const owed = work ? await drain({ ...ctx, db: { ...ctx.db, query: tx.query } }, e.position, work) : [];
@@ -142,6 +167,11 @@ export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
         return owed;
       });
     } catch (err) {
+      // The read used the pass's room: the item waits a minute (never failed or backed off), and the rest of the batch is carried by a continuation.
+      if (err instanceof NoRoom) {
+        out.push(...(await defer(e.position, work)));
+        continue;
+      }
       // The checker App cannot read the repo: its set-up state is recorded (its due rows go) instead of a backoff.
       if (err instanceof AppRequired && err.repo) await needApp(ctx.db.query, err.repo);
       else if (work) {

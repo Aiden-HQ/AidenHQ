@@ -1,5 +1,6 @@
 // The module's view of GitHub: reads through `github_checker` (the checker App's connection), and the writes it owes as call effects.
 import { readTool, z, type HostApi } from "@aidenhq/core-sdk";
+import { inWorkPass, readWithin } from "./room.ts";
 
 export const CONTEXT = "aidenhq/approval-holds";
 export const OBSERVE = "aidenhq/approval-holds (observe)";
@@ -17,7 +18,7 @@ const OpenPrs = z.object({ prs: z.array(z.object({ number: z.number(), head: z.s
 export type PrFacts = z.infer<typeof Pr>;
 export type ReviewFacts = z.infer<typeof Reviews>["reviews"];
 
-// A failed read fails the delivery, so it is tried again.
+// A failed read fails the delivery, so it is tried again; a read that uses the pass's room stops it as a deferral instead.
 /** The checker App cannot send a read (not installed on the repo, removed, or not set up): the github module refuses it `app_required`. Every read raises it typed, so each caller records the set-up state instead of retrying. */
 export class AppRequired extends Error {
   readonly repo: string;
@@ -28,7 +29,9 @@ export class AppRequired extends Error {
 }
 const read = async (ctx: HostApi, tool: string, args: Record<string, unknown>) => {
   try {
-    return await readTool(ctx, CHECKER, tool, args);
+    // The work pass keeps a reserve for filing its effects; a tool's own read (Ship's verify, the board's overview) has its call's full time.
+    if (!inWorkPass(ctx)) return await readTool(ctx, CHECKER, tool, args);
+    return await readWithin(ctx, `reading ${tool}`, () => readTool(ctx, CHECKER, tool, args));
   } catch (err) {
     if (err instanceof Error && /\bapp_required\b/.test(err.message)) throw new AppRequired(typeof args.repo === "string" ? args.repo.toLowerCase() : "", err.message);
     throw err;
