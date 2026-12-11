@@ -106,10 +106,12 @@ describe("live-app modes", () => {
     expect(allowedIn("test-write", "POST", "/api/feedback")).toBe(true);
     expect(allowedIn("test-write", "DELETE", "/api/feedback/1")).toBe(false);
     for (const p of ["/api/items/1/delete", "/api/archive", "/checkout", "/billing/pay", "/api/invite", "/api/send", "/api/messages/send", "/deploy", "/api/%64elete"]) expect(allowedIn("test-write", "POST", p), p).toBe(false);
-    expect(allowedIn("test-write", "POST", "/api/feedback/send")).toBe(true);
-    expect(allowedIn("test-write", "POST", "/intake/send")).toBe(true);
-    expect(allowedIn("test-write", "POST", "/api/feedback/1/delete")).toBe(false);
-    expect(allowedIn("test-write", "POST", "/api/feedback/send/publish")).toBe(false);
+    expect(allowedIn("test-write", "POST", "/api/feedback/send", false, true)).toBe(true);
+    expect(allowedIn("test-write", "POST", "/intake/send", false, true)).toBe(true);
+    // Only the canary may send: a UI review of the same app keeps its sends blocked.
+    expect(allowedIn("test-write", "POST", "/api/feedback/send")).toBe(false);
+    expect(allowedIn("test-write", "POST", "/api/feedback/1/delete", false, true)).toBe(false);
+    expect(allowedIn("test-write", "POST", "/api/feedback/send/publish", false, true)).toBe(false);
     expect(allowedIn("test-write", "POST", "/api/%E0%A4%A")).toBe(false);
     expect(allowedIn("test-write", "GET", "/ws", true)).toBe(true);
     expect(allowedIn("test-write", "GET", "/ws/delete", true)).toBe(false);

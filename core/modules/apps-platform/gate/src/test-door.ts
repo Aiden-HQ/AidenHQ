@@ -113,7 +113,7 @@ export function createTestDoor(d: TestDoorDeps): Server & { recheck(): Promise<v
     if (!who?.s) return plain(res, 401, "sign in first");
     const s = who.s;
     // The session's live-app mode, before anything (the gate's own intake included) is reached.
-    if (!allowedIn(s.mode, String(req.method ?? "GET"), path)) {
+    if (!allowedIn(s.mode, String(req.method ?? "GET"), path, false, true)) {
       req.resume();
       log({ msg: "test request blocked by live-app mode", app: a.app, mode: s.mode, method: req.method, path });
       return plain(res, 403, BLOCKED);
@@ -165,7 +165,7 @@ export function createTestDoor(d: TestDoorDeps): Server & { recheck(): Promise<v
     if (!who?.s) return refuseSocket(socket, 401, "sign in first");
     const s = who.s;
     const path = new URL(`http://door${String(req.url ?? "/").startsWith("/") ? String(req.url ?? "/") : "/"}`).pathname;
-    if (!allowedIn(s.mode, String(req.method ?? "GET"), path, true)) return refuseSocket(socket, 403, BLOCKED);
+    if (!allowedIn(s.mode, String(req.method ?? "GET"), path, true, true)) return refuseSocket(socket, 403, BLOCKED);
     if (path === RESERVED || path.startsWith(`${RESERVED}/`)) return refuseSocket(socket, 404, "not found");
     if (!a.at) return refuseSocket(socket, 503, "unavailable: this app isn't running");
     const token = await identity(a.app, s.email, testSubOf(s.email));
