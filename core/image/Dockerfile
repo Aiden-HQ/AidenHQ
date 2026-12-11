@@ -122,10 +122,10 @@ RUN set -eu; mkdir -p /opt/review/skills /opt/review/plugins; \
     test -f /opt/review/plugins/pr-review-toolkit/.claude-plugin/plugin.json && test -f /opt/review/plugins/compound-engineering/.claude-plugin/plugin.json
 # ---- Global npm installs (in /usr/local, readable by all) ----
 RUN npm i -g --allow-scripts=agent-browser agent-browser@0.41.2 && npm cache clean --force
-# pnpm 12.25.0 (its vendored tar is 8.0.2) and typescript 7.0.2 (the stable line the apps starter pins): the assertions fail the build on anything else.
-RUN npm i -g --allow-scripts=pnpm pnpm@12.25.0 typescript@7.0.2 \
+# pnpm 12.25.0 (its vendored tar is 8.0.2) and typescript 7.1.0-beta (its tsc embeds go1.27.2): the assertions fail the build on anything else.
+RUN npm i -g --allow-scripts=pnpm pnpm@12.25.0 typescript@7.1.0-beta \
  && pnpm --version | grep -qx 12.25.0 && jq -r .version "$(npm root -g)/pnpm/dist/node_modules/tar/package.json" | grep -qx 8.0.2 \
- && tsc --version | grep -qx 'Version 7.0.2' && npm cache clean --force
+ && tsc --version | grep -qx 'Version 7.1.0-beta' && npm cache clean --force
 # Codex 0.166.0: `codex app-server` is an experimental protocol that changes between releases; a bump regenerates its schema
 # (`codex app-server generate-json-schema`) and checks core/image/runner/harness-codex.ts against it. `apply_patch` is the same
 # binary by arg0: Codex takes `apply_patch <<EOF` as its patch tool only when it is the whole command.
