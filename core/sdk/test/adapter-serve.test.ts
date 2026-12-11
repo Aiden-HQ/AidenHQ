@@ -3,14 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { expect, test } from "bun:test";
-import { serveAdapter } from "../src/adapter-serve.ts";
+import { adapterBearer, serveAdapter } from "../src/adapter-serve.ts";
 
 test("an adapter serves /healthz open, and /mcp only behind the kernel's bearer, one server per request", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sdk-serve-"));
   writeFileSync(join(dir, "adapter_chat-live_key"), "k3y\n");
   process.env.SECRETS_DIR = dir;
+  expect(() => adapterBearer("other-live")).toThrow("adapter_other-live_key is missing");
   let built = 0;
-  const http = serveAdapter({ name: "t", service: "chat-live", port: 0, close: async () => undefined, build: () => (built++, new McpServer({ name: "t", version: "0" })) });
+  const http = serveAdapter({ name: "t", bearer: adapterBearer("chat-live"), port: 0, close: async () => undefined, build: () => (built++, new McpServer({ name: "t", version: "0" })) });
   await new Promise((r) => http.once("listening", r));
   try {
     const base = `http://127.0.0.1:${(http.address() as { port: number }).port}`;

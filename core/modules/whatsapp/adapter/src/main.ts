@@ -5,7 +5,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { sendPacer, updateFeed } from "@aidenhq/core-sdk/adapter";
-import { adapterLog as log, dataDir as dataDirOf, guardFor, serveAdapter } from "@aidenhq/core-sdk/adapter-serve";
+import { adapterBearer, adapterLog as log, dataDir as dataDirOf, guardFor, serveAdapter } from "@aidenhq/core-sdk/adapter-serve";
 import { createAuth, sessionExists } from "./auth.js";
 import { createEvents } from "./events.js";
 import { aliases, exclusionEntries, exclusions, stripDevice } from "./filter.js";
@@ -15,6 +15,7 @@ import { buildServer } from "./server.js";
 import { openStore } from "./store.js";
 import { openWa } from "./wa.js";
 
+const bearer = adapterBearer("whatsapp-live");
 const dataDir = dataDirOf();
 const guard = guardFor("whatsapp_account", () => {
   // The account a write was approved for, as the adapter knows it: a write approved for another is refused. Only while the link can send: a halted or logged-out session names no account.
@@ -54,7 +55,7 @@ const send = sender({ onSent: handle.sent, wa: auth.wa, store, aliases: names, e
 // wa disconnects cleanly on SIGTERM: serveAdapter waits for it, but never past compose's stop timeout.
 serveAdapter({
   name: "whatsapp-adapter",
-  service: "whatsapp-live",
+  bearer,
   close: () => auth.close(),
   build: () => buildServer({ auth, guard, send, store, aliases: names, excluded, feed, history: (args) => historyPage({ store, revoked: handle.revoked, synced: handle.synced, args }) }),
 });

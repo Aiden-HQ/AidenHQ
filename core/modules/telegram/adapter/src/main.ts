@@ -4,7 +4,7 @@
 // Secrets arrive as files under SECRETS_DIR (read-only mounts), never as environment.
 import { join } from "node:path";
 import { sendPacer, updateFeed } from "@aidenhq/core-sdk/adapter";
-import { adapterLog as log, dataDir as dataDirOf, guardFor, secret, serveAdapter } from "@aidenhq/core-sdk/adapter-serve";
+import { adapterBearer, adapterLog as log, dataDir as dataDirOf, guardFor, secret, serveAdapter } from "@aidenhq/core-sdk/adapter-serve";
 import { createAuth } from "./auth.js";
 import { excludedChats } from "./filter.js";
 import { historyPage } from "./history.js";
@@ -17,6 +17,7 @@ import { openTd } from "./td.js";
 // tdl's request tracing (DEBUG=tdl*) would print the two-step password; the namespace is read when tdl loads, so clear it first.
 delete process.env.DEBUG;
 
+const bearer = adapterBearer("telegram-live");
 const dataDir = dataDirOf();
 const excluded = excludedChats(process.env.TELEGRAM_EXCLUDE_CHATS);
 
@@ -64,7 +65,7 @@ const send = sender({ td: auth.td, me: auth.me, excluded, confirmations: done, p
 // TDLib flushes its database on close: serveAdapter waits for authorizationStateClosed, but never past compose's stop timeout.
 serveAdapter({
   name: "telegram-adapter",
-  service: "telegram-live",
+  bearer,
   close: () => auth.close(),
   build: () => buildServer({ auth, guard, send, feed, sends: store.sends, history: async (args) => {
     const td = auth.td();

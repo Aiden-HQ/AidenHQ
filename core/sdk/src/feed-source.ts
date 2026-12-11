@@ -74,6 +74,8 @@ export function feedSource<U, S = undefined>(o: {
     // The doorbell: a live pass as soon as the adapter queues an update (the pass reads it through the feed, as every pass does).
     listen: (_at, ctx) => feedDoorbell(ctx, o.connection, tool("wait")),
     async fetch(_at, from, mode, _state, ctx): Promise<Page> {
+      // The owner's notices (a session the vendor ended) are raised on every read, a history walk's included.
+      await raiseNotices(ctx, o.connection, tool("notices"));
       const state = await (o.state?.(ctx) ?? Promise.resolve(undefined as S)); // as: with no `state`, S is undefined
       if (mode === "history") {
         if (!("until" in from)) throw new Error("a history read names a window");
@@ -87,7 +89,6 @@ export function feedSource<U, S = undefined>(o: {
         return { ...(await page(ctx, h.updates.map((u) => ({ seq: 0, ...(u as object) /* as: an update is an object */ })), true, state)), done, ...(done ? {} : { next: { kind: "token", token: "0", page: h.next_page } }), ...(h.yield_ms ? { yieldMs: h.yield_ms } : {}), ...(h.lost?.length ? { lost: h.lost } : {}) };
       }
       if (!("token" in from)) throw new Error("a live walk reads from a token");
-      await raiseNotices(ctx, o.connection, tool("notices"));
       const f = await feedPage(ctx, o.connection, tool("updates"), from.token);
       return { ...(await page(ctx, f.updates, false, state)), done: !f.full, next: { kind: "token", token: f.next } };
     },

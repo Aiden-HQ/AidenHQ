@@ -45,15 +45,21 @@ export function guardFor(connection: string, account: () => string | undefined) 
   return adapterGuard({ workspace: must("WORKSPACE"), connection: process.env.CONNECTION ?? connection, publicKey: secret("send_auth_key.pub"), ledger: effectLedger(join(dataDir(), "effects.sqlite")), account });
 }
 
+/** The kernel's bearer for this adapter: the vault's `adapter_<service>_key`, the service the manifest's `transport` names. Read first, so a missing mount stops the adapter before it opens a vendor session. */
+export function adapterBearer(service: string): string {
+  const file = `adapter_${process.env.SERVICE ?? service}_key`;
+  const bearer = secret(file);
+  if (!bearer) throw new Error(`${join(secretsDir(), file)} is missing: the kernel's bearer for this adapter`);
+  return bearer;
+}
+
 /**
- * Serves `build()`'s MCP server on `/mcp` behind the kernel's bearer (the vault's `adapter_<service>_key`, the service the manifest's
- * `transport` names), with `/healthz` for liveness only. One server and transport per request. On SIGTERM/SIGINT it stops listening
+ * Serves `build()`'s MCP server on `/mcp` behind the kernel's `bearer`, with `/healthz`
+ * for liveness only. One server and transport per request. On SIGTERM/SIGINT it stops listening
  * and waits for `close()`, but never past compose's stop timeout.
  */
-export function serveAdapter(o: { name: string; service: string; build: () => McpServer; close: () => Promise<unknown>; port?: number }): Server {
-  const bearerFile = `adapter_${process.env.SERVICE ?? o.service}_key`;
-  const bearer = secret(bearerFile);
-  if (!bearer) throw new Error(`${join(secretsDir(), bearerFile)} is missing: the kernel's bearer for this adapter`);
+export function serveAdapter(o: { name: string; bearer: string; build: () => McpServer; close: () => Promise<unknown>; port?: number }): Server {
+  const bearer = o.bearer;
   const http = createServer(async (req, res) => {
     // Liveness only: pairing state is behind the bearer (`<service>_owner`).
     if (req.url === "/healthz") return void res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
