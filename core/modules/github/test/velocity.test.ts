@@ -27,6 +27,9 @@ function setup(o: { tuning?: Tuning; dates?: string[]; cap?: number; wrap?: (htt
   });
   const empty = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
   gh.serve("/repos/o/r/actions/runs", () => ({ workflow_runs: [] }));
+  // The heads a quiet live phase asks first: the most recently updated pull request, and the other lists (empty here).
+  gh.serve("/repos/o/r/pulls", () => prs.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 1));
+  for (const l of ["commits", "releases", "deployments"]) gh.set(`/repos/o/r/${l}`, []);
   gh.gql("commits", () => ({ data: { repository: { defaultBranchRef: { target: { history: empty } } } } }));
   gh.gql("releases", () => ({ data: { repository: { releases: empty } } }));
   gh.gql("deployments", () => ({ data: { repository: { deployments: empty } } }));
@@ -43,7 +46,7 @@ function setup(o: { tuning?: Tuning; dates?: string[]; cap?: number; wrap?: (htt
     for (const k of res.page.state?.del ?? []) delete state[k];
     return res.page;
   };
-  return { gh, fetch, state: () => state, seed: (st: Record<string, Json>) => void (state = st) };
+  return { gh, prs, fetch, state: () => state, seed: (st: Record<string, Json>) => void (state = st) };
 }
 const windowStart = (q: string | undefined) => /updated:(\S+?)\.\./.exec(q ?? "")?.[1];
 
@@ -449,6 +452,35 @@ test("the live cursor moves up to when the pull requests were read, with no pull
   const pages = await drain(s, { since }, "live");
   const next = pages.at(-1)?.next;
   expect(next && "high" in next ? next.high : undefined).toBe(iso(T));
+});
+
+test("a quiet repo's live walks cost no GraphQL once its lists are known empty, and a change is read at once", async () => {
+  const s = setup({ dates: [] });
+  const since = iso(T - 2 * 3_600_000);
+  const walk = async () => {
+    s.gh.queries.length = 0;
+    s.gh.conditional.length = 0;
+    s.gh.log.length = 0;
+    return drain(s, { since }, "live");
+  };
+  // The first walk finds every window empty; the second asks each list's head, reads the windows again and keeps the heads.
+  await walk();
+  await walk();
+  // From then on a walk is conditional reads GitHub answers 304, and its coverage and watermark still move to now.
+  const quiet = await walk();
+  expect(s.gh.queries).toEqual([]);
+  expect(s.gh.conditional.length).toBe(5);
+  expect(s.gh.log.filter((l) => l.includes("created=")).length).toBe(0);
+  const cover = Object.assign({}, ...rowsOf(quiet, "coverage_repo"));
+  expect(cover).toMatchObject({ commits_through: iso(T), releases_through: iso(T), deployments_through: iso(T), runs_through: iso(T) });
+  const next = quiet.at(-1)?.next;
+  expect(next && "high" in next ? next.high : undefined).toBe(iso(T));
+  // A pull request updated inside the overlap changes the head: the window is read, and its phase is no longer quiet.
+  s.prs.push({ __typename: "PullRequest", number: 30, createdAt: since, updatedAt: iso(T - 60_000), files: WHOLE, comments: WHOLE, reviewThreads: WHOLE });
+  const changed = await walk();
+  expect(s.gh.queries.map((q) => q.document)).toEqual(["pr_window"]);
+  expect(numbers(changed)).toEqual([30]);
+  expect(Object.keys(s.state()["quiet"] ?? {}).sort()).toEqual(["c", "d", "r", "w"]);
 });
 
 test("a run that finishes outside the creation window has its jobs read when the refresh finds it", async () => {

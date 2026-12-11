@@ -225,8 +225,8 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
       return { data: isRec(r.body) ? r.body["data"] : null, errors };
     },
     // How long a bulk read of `path` would wait for the floor of the budget it spends, when that budget is known before sending (none otherwise).
-    held: (path: string): number | undefined => {
-      const key = rates.keyOf(path, false);
+    held: (path: string, graphql = false): number | undefined => {
+      const key = rates.keyOf(path, graphql);
       const resetAt = key ? rates.heldTo(key, tier, deps.now()) : undefined;
       return resetAt === undefined ? undefined : Math.max(1, resetAt - deps.now());
     },
