@@ -1019,6 +1019,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // One lane a module: its subscriptions in turn, one invocation at a time, as module code expects (a work pass never runs beside
   // the handler that records its work); the lanes of different modules run side by side.
   const lanes = new Map<string, ReturnType<typeof serialLane>>();
+  let closed = false;
   const laneOf = (ws: WorkspaceId, module: string) => {
     const known = lanes.get(module);
     if (known) return known;
@@ -1035,6 +1036,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       return more;
     });
     lanes.set(module, lane);
+    // A lane an in-flight pass makes after the close began starts nothing.
+    if (closed) void lane.close();
     return lane;
   };
   const loop = serialPass("consumer", pass, o.backstopMs ?? 1000);
@@ -1155,9 +1158,11 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       });
     },
     async close() {
+      // The loop and every lane stop starting passes at once; the listener's close and the running passes then finish side by side.
+      closed = true;
+      const stopped = [loop.close(), ...[...lanes.values()].map((l) => l.close())];
       await (await listening).close();
-      await loop.close();
-      await Promise.all([...lanes.values()].map((l) => l.close()));
+      await Promise.all(stopped);
     },
   };
 }
