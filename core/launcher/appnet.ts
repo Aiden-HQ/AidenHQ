@@ -84,6 +84,19 @@ const serial = <T>(f: () => Promise<T>): Promise<T> => {
 
 export const joinMembers = (members: Member[]) => serial(async () => (members.length ? join(await appNetworks(), members) : undefined));
 
+// A canary network has one member, the gate, at .2. A gate recreated by an apply loses every one of them, and the members
+// sweep above takes only app networks, so rejoin it: a canary running through the recreate keeps its test door.
+export const joinCanary = (members: Member[]) =>
+  serial(async () => {
+    const gate = members.find((m) => m.role === "gate");
+    if (!gate) return;
+    for (const n of await appNetworks(EXTRA.canary)) {
+      if (n.containers.includes(gate.container)) continue;
+      const r = await docker(["network", "connect", "--ip", at(octets(n.subnet), 2), n.name, gate.container]);
+      if (r.exitCode !== 0 && !/already exists|No such container|No such network|is not running/.test(r.stderr)) throw new Error(`joining ${gate.container} to ${n.name} failed: ${r.stderr.trim()}`);
+    }
+  });
+
 // The app's network, made on its first start with the lowest free /28 of the pool and its members joined; returns its subnet.
 export function ensureAppNetwork(name: string, id: string, pool: Pool, members: Member[]): Promise<string> {
   return serial(async () => {
