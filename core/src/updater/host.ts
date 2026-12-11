@@ -10,7 +10,7 @@ import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCa
 import { CoreManifest } from "./decide.ts";
 import { launcherPreparing, releaseDigests } from "./images.ts";
 import { pruneBuildCache, reclaim } from "./reclaim.ts";
-import { BASELINE_MIGRATION, HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, errText, serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
+import { BASELINE_MIGRATION, HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, errText, readyState, serviceName, until, type ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, RESERVED, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { composeServices } from "./health.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
@@ -338,6 +338,10 @@ export type DockerHostOpts = {
   /** The wait between poll attempts (default `Bun.sleep`); tests replace it so no test waits on wall time. */
   sleep?: (ms: number) => Promise<void>;
   now?(): number;
+  /** After a dump is whole: what the caller records beside it (`of`, the release it is the database of, when the caller knows). */
+  onDumped?(of?: CoreManifest): Promise<void>;
+  /** After every `up`: what follows a start (the host firewall follows the ports it published). */
+  afterUp?(): Promise<void>;
 } & Pick<Host, "verifyRoute" | "selfReplace">;
 
 const ident = (s: string) => {
@@ -355,11 +359,12 @@ function fsyncPath(path: string) {
     closeSync(fd);
   }
 }
-/** Temp file, fsync, rename, fsync of the directory: a reader sees the old file or the new one, never half. */
-export function writeWhole(path: string, text: string, mode = 0o644) {
+/** Temp file, fsync, rename, fsync of the directory: a reader sees the old file or the new one, never half. `exclusive`: a fresh
+ *  temp name made exclusively, for a folder another user owns (a fixed name there could be a symlink this root process follows). */
+export function writeWhole(path: string, text: string, o: { mode?: number; exclusive?: boolean } = {}) {
   mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp`;
-  const fd = openSync(tmp, "w", mode);
+  const tmp = o.exclusive ? `${path}.${randomBytes(6).toString("hex")}.tmp` : `${path}.tmp`;
+  const fd = openSync(tmp, o.exclusive ? "wx" : "w", o.mode ?? 0o644);
   try {
     writeFileSync(fd, text);
     fsyncSync(fd);
@@ -387,7 +392,7 @@ export function readSecretsCutover(path: string): SecretsCutoverState | null {
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
+export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<string[]>; startApps(ids: string[]): Promise<string[]>; pendingApps(): string[]; rememberApps(ids: string[]): Promise<string[]>; forgetApps(): Promise<void>; restoreApps(ids: string[], dbRestored: boolean): Promise<string[]>; withAppsStopped(fn: (restored: () => void) => Promise<void>): Promise<string[]>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   // Until this process renders, what the compose file on disk publishes (an updater restart renders nothing).
@@ -465,7 +470,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   // install and upgrade, and when the updater service starts, so a reboot or a Docker restart gets the rule back. Idempotent.
   async function networkUp(): Promise<{ ci: boolean }> {
     const script = o.computerNet ?? join(paths.opt, "computer-net.sh");
-    if (!o.computerNet) writeWhole(script, computerNetScript, 0o755);
+    if (!o.computerNet) writeWhole(script, computerNetScript, { mode: 0o755 });
     await ok(["bash", script], "the computers network");
     // The CI runners' network (legacy aidenhq-ci's values, so a migrated host's is adopted): nothing on the host open to it, no app
     // rules. Its own failure stops only the runners: the marker the launcher starts a runner by is written only once the rule is in
@@ -674,21 +679,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     if (all.length || started?.apps.length) writeHeldApps(all, started);
     else rmSync(heldFile, { force: true });
   }
-  // The kernel's own user owns this folder, so a fixed temp name could be a symlink this root process then follows: create a
-  // fresh exclusive one instead.
-  function writeHeldApps(apps: string[], started?: { at: number; apps: string[] }): void {
-    mkdirSync(dirname(heldFile), { recursive: true });
-    const tmp = `${heldFile}.${randomBytes(6).toString("hex")}.tmp`;
-    const fd = openSync(tmp, "wx", 0o644);
-    try {
-      writeFileSync(fd, `${JSON.stringify({ at: Date.now(), apps, ...(started ? { started } : {}) })}\n`);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmp, heldFile);
-    fsyncPath(dirname(heldFile));
-  }
+  // The kernel's own user owns this folder.
+  const writeHeldApps = (apps: string[], started?: { at: number; apps: string[] }) => writeWhole(heldFile, `${JSON.stringify({ at: Date.now(), apps, ...(started ? { started } : {}) })}\n`, { exclusive: true });
   // Every app box's name by its id, read before any of them starts: a redeploy can remove a stopped box mid-start, and one
   // that no longer exists cannot be inspected afterwards. Undefined when Docker could not say (the marker then stays as it was).
   async function appNamesById(): Promise<Map<string, string> | undefined> {
@@ -729,6 +721,31 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     const down = started.ids.map((id) => names.get(id)).filter((n): n is string => n !== undefined);
     setHeldApps(down, back.length ? { at: Date.now(), apps: back } : undefined);
     return started.failed;
+  }
+
+  // A restore by hand: every service but Postgres stopped (none keeps a container file open while the files are replaced) and the
+  // app boxes remembered before anything stops, so a stop that fails part way or a crash leaves them for the next attempt. Then
+  // `fn`, which calls `restored()` once the database is whole again, then the boxes started again (sessions, jobs and runners stay
+  // stopped). Returns the ones that did not start.
+  async function withAppsStopped(fn: (restored: () => void) => Promise<void>): Promise<string[]> {
+    const appIds = await stopServices();
+    let dbRestored = false;
+    try {
+      await fn(() => void (dbRestored = true));
+    } catch (e) {
+      // A failed database restore may have half applied the dump: starting an app then lets it write into what the retry drops. Its
+      // boxes stay stopped, and the saved list starts them once a restore succeeds; a later failure still brings them back because
+      // the database is already whole. This cleanup never replaces the restore's own error: a failure here is reported beside it.
+      try {
+        const notStarted = await restoreApps(appIds, dbRestored);
+        if (dbRestored && notStarted.length) console.error(`updater: the restore failed and these app boxes did not start: ${notStarted.join("; ")}`);
+        else if (!dbRestored) console.error(`updater: the database was not restored, so the app boxes stay stopped until a restore succeeds: ${appIds.join("; ")}`);
+      } catch (cleanup) {
+        console.error(`updater: the restore failed and its app boxes could not be recorded or started: ${errText(cleanup)}`);
+      }
+      throw e;
+    }
+    return restoreApps(appIds, true);
   }
 
   // Whether the database has the vault's table (made by the release that keeps secrets there).
@@ -826,14 +843,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
 
   // Each probe gets what is left of the deadline (at least a second) as its own bound: a hung `docker compose exec` is killed
   // rather than holding the wait past it.
-  const poll = async (what: string, timeoutMs: number, probe: (leftMs: number) => Promise<boolean>, intervalMs = POLL_MS) => {
-    const end = now() + timeoutMs;
-    for (;;) {
-      if (await probe(Math.max(end - now(), 1_000))) return;
-      if (now() > end) throw new Error(`${what} did not happen within ${Math.round(timeoutMs / 1000)} s`);
-      await sleep(intervalMs);
-    }
-  };
+  const poll = (what: string, timeoutMs: number, probe: (leftMs: number) => Promise<boolean>, every = POLL_MS) => until(what, timeoutMs, probe, { every, now, sleep });
 
   return {
     published: () => published ?? publishedOnDisk(),
@@ -855,12 +865,12 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       const after = replaceOldCap(mergeDaemon(before, runscPath), buildCacheCeilingGb(diskBytesAt(dataRootOf(before))));
       if (after === before) return false;
       // The file keeps its own mode (it may hold a proxy credential); a new one is 0600.
-      writeWhole(file, after, existsSync(file) ? statSync(file).mode & 0o777 : 0o600);
+      writeWhole(file, after, { mode: existsSync(file) ? statSync(file).mode & 0o777 : 0o600 });
       try {
         await ok(["systemctl", "reload", "docker"], "reloading docker for daemon.json");
       } catch (e) {
         // Put the old file back, so the next call sees the difference and reloads again.
-        if (before) writeWhole(file, before, statSync(file).mode & 0o777);
+        if (before) writeWhole(file, before, { mode: statSync(file).mode & 0o777 });
         else rmSync(file, { force: true });
         throw e;
       }
@@ -933,8 +943,6 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       const want = [...RESERVED].filter((n) => n !== "kernel" && rendered.has(n));
       const down = composeServices(ps.out, want).filter((x) => want.includes(x.name) && !x.running).map((x) => x.name);
       if (down.length) throw new Error(`${down.join(", ")} ${down.length === 1 ? "is" : "are"} not running while ${release} is held`);
-      const held = `aidenhq-held prepared ${release}`;
-      const ready = `aidenhq-ready ${release}`;
       let last = "no answer";
       await poll(`the board's loopback route to reach ${release}`, 60_000, async () => {
         const r = await fetch("http://127.0.0.1:3121/ready", { redirect: "manual", signal: AbortSignal.timeout(5_000) }).then(
@@ -942,7 +950,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           (e: unknown) => ({ status: 0, body: errText(e) }),
         );
         last = `${r.status} ${r.body.slice(0, 120)}`;
-        return r.body === held || (force && r.status === 200 && (r.body === ready || r.body.startsWith(`${ready} `)));
+        const s = readyState(r.status, r.body);
+        return (s.state === "held" && s.prepared === release) || (force && s.state === "ready" && s.release === release);
       }).catch(() => {
         throw new Error(`the board's loopback route did not reach the held ${release} (last answer: ${last})`);
       });
@@ -955,7 +964,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
 
     // The one dump (zstd level 1: several times faster than the default compression and smaller): a `.partial` that must decode fully with `pg_restore` before it replaces the good one. A failure deletes the
     // `.partial` and leaves the old dump; a `.partial` left by a killed updater is removed here at the next dump.
-    async dump() {
+    async dump(of) {
       mkdirSync(paths.dumps, { recursive: true, mode: 0o700 });
       rmSync(partial, { force: true });
       try {
@@ -986,7 +995,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           if (attempt >= 3) throw new Error("the roles the database names changed while it was dumped: it is dumped again once they settle");
         }
         // As SQL a new server applies over its own: those roles only, the superuser left out, each role made only where it is missing.
-        writeWhole(`${rolesFile}.partial`, restorableRoles(roles, new Set(z.array(z.string()).parse(JSON.parse(keep)))), 0o600);
+        writeWhole(`${rolesFile}.partial`, restorableRoles(roles, new Set(z.array(z.string()).parse(JSON.parse(keep)))), { mode: 0o600 });
         renameSync(`${rolesFile}.partial`, rolesFile);
         renameSync(partial, dumpFile);
         fsyncPath(paths.dumps);
@@ -995,6 +1004,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         rmSync(`${rolesFile}.partial`, { force: true });
         throw e;
       }
+      await o.onDumped?.(of);
     },
 
     stopServices,
@@ -1003,6 +1013,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     rememberApps,
     forgetApps,
     restoreApps,
+    withAppsStopped,
 
     // A dump from another server: its roles first (the database's grants name them), then the database as `restoreDump` restores one.
     async restoreRoles() {
@@ -1496,6 +1507,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       await ok([...compose, "up", "-d", ...(x.core ? [] : ["--remove-orphans"]), ...(x.force ? ["--force-recreate"] : []), ...only], `starting ${release.release}`);
       // The health tick joins again within a minute, so an upgrade is not held on it.
       await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
+      await o.afterUp?.();
     },
 
     /** A clean host (or one whose containers are gone): the compose file written and Postgres running, so the upgrade's preflight can
@@ -1505,8 +1517,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       // A host that already has its compose file keeps the running release's definition: only Postgres is brought up from it. The
       // target's topology is published by the upgrade itself, at its start phase.
       if (!existsSync(composeFile)) await render(release, s.exposure, [], s.launcher, s.front, {}, [], undefined, false);
-      await ok([...compose, "up", "-d", pgService], "starting postgres");
-      await poll("postgres to accept connections", 120_000, async (left) => (await run([...compose, "exec", "-T", pgService, "pg_isready", "-h", "127.0.0.1"], { timeoutMs: left })).code === 0);
+      // Compose waits on Postgres's own healthcheck (pg_isready).
+      await ok([...compose, "up", "-d", "--wait", "--wait-timeout", "120", pgService], "starting postgres");
     },
 
     /** The compose file again for the running release (written by the last `up`) and another exposure: a mode switch or a changed

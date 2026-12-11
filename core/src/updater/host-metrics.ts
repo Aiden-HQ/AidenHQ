@@ -3,12 +3,12 @@
 // count and health, and the cgroup id cAdvisor names it by) and `docker.prom` (whether the Docker daemon answered). Only the
 // updater holds the host's Docker and systemd, so it writes them into the monitoring module's textfile volume (the one node-exporter
 // mounts read-only) on its own 30 s job, taking no lock.
-import { renameSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { APPS_NODE_UNIT } from "./apps-node.ts";
 import { PROJECT } from "./compose.ts";
-import type { Result, SecretsCutoverState } from "./host.ts";
+import { writeWhole, type Result, type SecretsCutoverState } from "./host.ts";
 import { moduleVolume } from "./module-services.ts";
 import { maskLogText } from "./log-mask.ts";
 
@@ -270,9 +270,5 @@ export const textfileDir = (run: Run) => async (): Promise<string | null> => {
   return r.out.trim() || null;
 };
 
-/** Temp file, then rename: a name that does not end in `.prom` is no textfile to node-exporter, and 0644 is what its user (nobody) reads. */
-export function writeAtomic(dir: string, name: string, text: string): void {
-  const tmp = join(dir, `.${name}.${process.pid}.tmp`);
-  writeFileSync(tmp, text, { mode: 0o644 });
-  renameSync(tmp, join(dir, name));
-}
+/** Whole, at 0644 (node-exporter's user, nobody, reads it); its temp name does not end in `.prom`, so it is no textfile meanwhile. */
+export const writeTextfile = (dir: string, name: string, text: string): void => writeWhole(join(dir, name), text);

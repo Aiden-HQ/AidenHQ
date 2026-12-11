@@ -1,14 +1,10 @@
 // Loads the real ship module beside stand-ins for the modules it names. The github stand-in answers `pr_state` from a
 // row the test rewrites and records every pr_state read; `repo_permission` says maya is a member and nobody else.
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { z } from "@aidenhq/core-sdk";
-import { holdModule, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { holdModule, type HostWorld } from "../../../test/modhost-world.ts";
+import { CHIEF_OF_STAFF, moduleWorld, saveSetting, type Stub } from "../../../test/module-world.ts";
 
-const here = new URL("..", import.meta.url).pathname;
-
-const stubs = (): Record<string, { manifest: string; main?: string; agent?: string }> => ({
+export const STUBS: Record<string, Stub> = {
   github: {
     manifest: `connections:
   github:
@@ -92,14 +88,19 @@ worker: { entry: src/main.ts }`,
   github_issue_comment: () => ({}), pr_close: () => ({}), pr_update_branch: () => ({}), pr_rerun: () => ({}),
   branch_delete: () => ({}), pr_retarget: () => ({}), pr_update: () => ({}), pr_note: () => ({}), pr_assign: () => ({}), pr_request_review: () => ({}),
 }, github_approve: { pr_approve: () => ({}) } } };`,
+    // The stand-in's own state is in its schema (a worker may be sandboxed away from the host's files): the facts the test sets and the pr_state reads it was asked.
+    migration: "create table facts (f jsonb not null);\ncreate table asked (args jsonb not null, at timestamptz not null default clock_timestamp());\ncreate table resolves (args jsonb not null);\n",
   },
   // The one-off review Ship asks of a fork's PR; the test plays the call's outcome.
-  "code-review": { manifest: `connections:\n  code_review:\n    transport: { kind: worker }\n    tools:\n      read: [code_review_runs]\n      write: [code_review_run]\n    sends:\n      code_review_run: { none: "queues a one-off review" }\nmigrations: true\nworker: { entry: src/main.ts }`, main: "export default { tools: { code_review: { code_review_run: () => ({ runs: [] }), code_review_runs: async (_a, ctx) => { const f = (await ctx.db.query('select f from answers')).rows[0].f; if (f.delayMs) await new Promise((resolve) => setTimeout(resolve, f.delayMs)); return f; } } } };\n" },
-  engineering: { manifest: `agents:\n  engineer: { name: Engineer }`, agent: "engineer" },
+  "code-review": { manifest: `connections:\n  code_review:\n    transport: { kind: worker }\n    tools:\n      read: [code_review_runs]\n      write: [code_review_run]\n    sends:\n      code_review_run: { none: "queues a one-off review" }\nmigrations: true\nworker: { entry: src/main.ts }`, main: "export default { tools: { code_review: { code_review_run: () => ({ runs: [] }), code_review_runs: async (_a, ctx) => { const f = (await ctx.db.query('select f from answers')).rows[0].f; if (f.delayMs) await new Promise((resolve) => setTimeout(resolve, f.delayMs)); return f; } } } };\n",
+    // Code review's runs of a PR as the fork review reads them: running at h1 until the test says otherwise.
+    migration: `create table answers (f jsonb not null);\ninsert into answers (f) values ('{"runs":[{"head":"h1","status":"running"},{"head":"h2","status":"running"}]}');`,
+  },
+  engineering: { manifest: `agents:\n  engineer: { name: Engineer }` },
   board: { manifest: "" },
   apps: { manifest: `connections:\n  apps:\n    transport: { kind: worker }\n    tools: { read: [app_view, web_view] }\nworker: { entry: src/main.ts }`, main: "export default { tools: { apps: { app_view: () => ({}), web_view: () => ({}) } } };" },
-  "chief-of-staff": { manifest: `agents:\n  chief-of-staff: { name: Aiden }`, agent: "chief-of-staff" },
-});
+  "chief-of-staff": CHIEF_OF_STAFF,
+};
 
 /** The facts a test sets: the reduced shape the stand-in turns into pr_state. `failingNames` names the red checks. */
 type WorldFacts = {
@@ -116,7 +117,7 @@ type Checks = { runs: Record<string, unknown>[]; view: { state: string; result: 
 type Carry = { verify?: { pass: boolean; why: string }; status?: { reason: string }; delayMs?: number };
 export type ShipWorld = HostWorld & { carry(c: Carry): Promise<void>; carried(): Promise<{ verifies: Record<string, unknown>[]; dismissals: Record<string, unknown>[] }>; resolved(): Promise<Record<string, unknown>[]>; facts(f: Partial<WorldFacts>): Promise<void>; asked(): Promise<Record<string, unknown>[]>; setting(key: string, value: unknown): Promise<void>; checks: Checks };
 
-const CARRY_STUB: { manifest: string; main?: string; agent?: string } = {
+export const CARRY_STUB: Stub = {
   manifest: `connections:
   approval_carry:
     transport: { kind: worker }
@@ -132,35 +133,12 @@ worker: { entry: src/main.ts }`,
   approval_carry_status: async (_a, ctx) => { const f = (await ctx.db.query("select f from answers")).rows[0].f; if (f.delayMs) await new Promise((resolve) => setTimeout(resolve, f.delayMs)); return f.status ?? { none: true }; },
   approval_carry_dismiss: async (a, ctx) => { await ctx.db.query("insert into dismissals (args) values ($1)", [JSON.stringify(a)]); return { requested: [1] }; },
 } } };`,
+  migration: "create table answers (f jsonb not null);\ncreate table verifies (args jsonb not null);\ncreate table dismissals (args jsonb not null);\ninsert into answers (f) values ('{}');\n",
 };
 
 /** `carry`: the approval-carry module is installed (a stand-in); without it Ship runs with no such module. */
 export async function shipWorld(o: { carry?: boolean } = {}): Promise<ShipWorld> {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-ship-"));
-  cpSync(here, join(dir, "ship"), { recursive: true, filter: (p) => !p.includes("/test") });
-  for (const [name, s] of Object.entries({ ...stubs(), ...(o.carry ? { "approval-carry": CARRY_STUB } : {}) })) {
-    mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
-    writeFileSync(join(dir, name, "src", "main.ts"), s.main ?? "export default { tools: {} };\n");
-    if (s.agent) {
-      mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
-      writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
-    }
-  }
-  // The stand-in's own state is in its schema (a worker may be sandboxed away from the host's files): the facts the test sets and the pr_state reads it was asked.
-  mkdirSync(join(dir, "github", "migrations"), { recursive: true });
-  writeFileSync(join(dir, "github", "migrations", "0001_stub.sql"), "create table facts (f jsonb not null);\ncreate table asked (args jsonb not null, at timestamptz not null default clock_timestamp());\ncreate table resolves (args jsonb not null);\n");
-  // Code review's runs of a PR as the fork review reads them: running at h1 until the test says otherwise.
-  mkdirSync(join(dir, "code-review", "migrations"), { recursive: true });
-  writeFileSync(join(dir, "code-review", "migrations", "0001_stub.sql"), `create table answers (f jsonb not null);\ninsert into answers (f) values ('{"runs":[{"head":"h1","status":"running"},{"head":"h2","status":"running"}]}');`);
-  if (o.carry) {
-    mkdirSync(join(dir, "approval-carry", "migrations"), { recursive: true });
-    writeFileSync(join(dir, "approval-carry", "migrations", "0001_stub.sql"), "create table answers (f jsonb not null);\ncreate table verifies (args jsonb not null);\ncreate table dismissals (args jsonb not null);\ninsert into answers (f) values ('{}');\n");
-  }
-  mkdirSync(join(dir, "engineering", "skills", "ship"), { recursive: true });
-  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000 });
-  const refused = h.host.registry.refused.get("ship");
-  if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("ship")) throw new Error(`ship did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
+  const h = await moduleWorld({ module: "ship", stubs: { ...STUBS, ...(o.carry ? { "approval-carry": CARRY_STUB } : {}) }, livenessMs: 30_000 });
   const setFacts = async (f: Partial<WorldFacts>) => {
     await h.db.owner.pool.query("delete from mod_github.facts");
     await h.db.owner.pool.query("insert into mod_github.facts (f) values ($1)", [JSON.stringify({ ...FACTS_OK, ...f })]);
@@ -188,12 +166,7 @@ export async function shipWorld(o: { carry?: boolean } = {}): Promise<ShipWorld>
     facts: setFacts,
     checks,
     asked: async () => (await h.db.owner.pool.query("select args from mod_github.asked order by at")).rows.map((r): Record<string, unknown> => r.args),
-    async setting(key: string, value: unknown) {
-      const subject = { kind: "setting" as const, key };
-      const rev = (await h.core.settings.read(h.ws, [subject]))[0]?.rev ?? 0;
-      const r = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject, value, base: rev }], "board");
-      if ("kind" in r && r.kind === "refused") throw new Error(`setting ${key}: ${JSON.stringify(r)}`);
-    },
+    setting: (key: string, value: unknown) => saveSetting(h, key, value),
   });
 }
 

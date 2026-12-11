@@ -80,7 +80,7 @@ function recreate(holds: string[], o: { join?: "joins" | "fails" | "hangs" } = {
   let joined = 0;
   const exec = async (argv: string[]) => {
     const cmd = argv.join(" ");
-    if (cmd.endsWith(" ps -q kernel")) return { code: 0, out: "k1\n", err: "" };
+    if (cmd.endsWith(" ps -q kernel") || cmd.endsWith(" ps --all -q kernel")) return { code: 0, out: "k1\n", err: "" };
     if (cmd.includes("--force-recreate")) return (net = new Set(holds.filter((n) => n === "aidenhq_internal"))), { code: 0, out: "", err: "" };
     if (argv[0] === "docker" && argv[1] === "inspect") {
       if (++polls === 4) for (const n of holds) if (n.startsWith("aidenhq-app-")) net.add(n);
@@ -118,6 +118,42 @@ test("a kernel restart with a placed module network returns once the kernel is b
   // An app network the launcher never rejoins is still the restart's to wait for, until the deadline says unknown.
   const stuck = recreate(["aidenhq_internal", "aidenhq-sbx-gone"]);
   await expect(stuck.restart("kernel")).rejects.toBeInstanceOf(RestartUnknown);
+});
+
+test("the restart verb waits for the service to come up; a failure after the recreate is unknown, one before it is refused", async () => {
+  const world = (up: "ok" | "unhealthy" | "exited" | "refused") => {
+    let id = "p1";
+    let running = true;
+    const calls: string[] = [];
+    const exec = async (argv: string[]) => {
+      const cmd = argv.join(" ");
+      calls.push(cmd);
+      if (cmd.endsWith(" ps --all -q postgres")) return { code: 0, out: `${id}\n`, err: "" };
+      if (cmd.endsWith(" ps -q postgres")) return { code: 0, out: running ? `${id}\n` : "", err: "" };
+      if (cmd.includes("--force-recreate")) {
+        if (up === "refused") return { code: 1, out: "", err: "no such image" };
+        id = "p2";
+        running = up !== "exited";
+        return up === "ok" ? { code: 0, out: "", err: "" } : { code: 1, out: "", err: up === "exited" ? "container aidenhq-postgres-1 exited (1)" : "container aidenhq-postgres-1 is unhealthy" };
+      }
+      if (argv[1] === "inspect") return { code: 0, out: JSON.stringify({ aidenhq_internal: {} }), err: "" };
+      throw new Error(`unexpected ${cmd}`);
+    };
+    return { calls, restart: serviceRestart({ exec, compose: ["docker", "compose"], deadlineMs: 300_000, now: () => 0, sleep: () => new Promise(() => {}), joinModuleNetworks: async () => undefined }) };
+  };
+  const ok = world("ok");
+  await ok.restart("postgres");
+  // Compose's own wait: healthy for a service with a healthcheck, running for one without; no probe of its own.
+  expect(ok.calls).toContain("docker compose up -d --force-recreate --no-deps --wait --wait-timeout 300 postgres");
+  expect(ok.calls.some((c) => c.includes("pg_isready"))).toBe(false);
+  const unhealthy = await world("unhealthy").restart("postgres").catch((e: unknown) => e);
+  expect(unhealthy).toBeInstanceOf(RestartUnknown);
+  expect(String(unhealthy)).toContain("recreated it, but it did not come up: container aidenhq-postgres-1 is unhealthy");
+  // A replacement that exited before compose's wait returned is no longer running, but it was made: unknown, never refused.
+  expect(await world("exited").restart("postgres").catch((e: unknown) => e)).toBeInstanceOf(RestartUnknown);
+  const refused = await world("refused").restart("postgres").catch((e: unknown) => e);
+  expect(refused).toBeInstanceOf(Refused);
+  expect(String(refused)).toContain("restarting postgres failed: no such image");
 });
 
 test("status reports the running release, what is available, the last run, the disk and the unacked alerts", async () => {

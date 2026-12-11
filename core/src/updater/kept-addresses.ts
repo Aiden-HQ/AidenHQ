@@ -19,7 +19,7 @@ export function keptStore(dir: string) {
       return existsSync(file) ? Kept.parse(JSON.parse(readFileSync(file, "utf8"))) : null;
     },
     write(k: Kept) {
-      writeWhole(file, `${JSON.stringify(k, null, 2)}\n`, 0o600);
+      writeWhole(file, `${JSON.stringify(k, null, 2)}\n`, { mode: 0o600 });
     },
   };
 }

@@ -29,12 +29,18 @@ export function publicIPv4Problem(ip: string): string | null {
   return null;
 }
 
-/** The setting app_front (`<tailnet IPv4>:<port>`, as legacy's edge.front) as a Front, or the reason it is not one. */
+/** Whether `ip` is a private IPv4 address: RFC 1918, or carrier-grade NAT (100.64.0.0/10, a tailnet's). */
+const privateIPv4 = (ip: string) => {
+  const [a = 0, b = 0] = ip.split(".").map(Number);
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+};
+
+/** The setting app_front (`<private IPv4>:<port>`, as legacy's edge.front) as a Front, or the reason it is not one. */
 export function parseFront(v: string): Front | { problem: string } {
   const m = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(v);
-  const o = (m?.[1] ?? "").split(".").map(Number);
-  // A tailnet address only (100.64.0.0/10): the front door reaches it over the tailnet, and nothing listens on a public interface.
-  if (!m || !isIPv4(m[1] ?? "") || o[0] !== 100 || (o[1] ?? 0) < 64 || (o[1] ?? 0) > 127) return { problem: `app_front ${JSON.stringify(v)} must be a tailnet IPv4 address (100.64.0.0/10) and a port, such as 100.64.0.1:8445` };
+  // A private address only (a tailnet's or a private network's): the front door reaches it there, and nothing listens on a public
+  // interface.
+  if (!m || !isIPv4(m[1] ?? "") || !privateIPv4(m[1] ?? "")) return { problem: `app_front ${JSON.stringify(v)} must be a private IPv4 address (a tailnet's 100.64.0.0/10, or 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) and a port, such as 100.64.0.1:8445` };
   const port = Number(m[2]);
   if (port < 1024 || port > 65535 || port === 3121 || port === 3130 || port === DOOR_PORT) return { problem: `app_front's port must be 1024-65535 and not 3121, 3130 or ${DOOR_PORT} (the board's, the gate's and the module door's own), not ${port}` };
   return { address: m[1] ?? "", port };
@@ -330,7 +336,7 @@ ${(e.apps === undefined ? [] : web.filter((t) => !appOwns(t, e.domain, e.apps)))
   }
 }
 
-/** The front door's own Caddy (compose service `front`, only while app_front is set): on the host's network, bound to the tailnet
+/** The front door's own Caddy (compose service `front`, only while app_front is set): on the host's network, bound to that private
  * address alone as legacy's gate was, to the gate through the loopback apps site, with the outside hygiene. Its own container,
  * so an address it can't bind (the tailnet not up yet) never stops the board: Caddy exits and Docker starts it again. */
 export function renderFrontCaddy(f: Front): string {

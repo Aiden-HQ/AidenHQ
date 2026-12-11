@@ -3,8 +3,7 @@
 // made from; the bar then becomes a receipt ("Saved", with Undo for 30 s). A stale base shows the value that is there now
 // with "Use <theirs>" and "Keep mine"; the draft stays until one is chosen. The rows come from `GET /api/settings`
 // (`SettingRow`), so what a control is follows the setting's declaration.
-import { hasBounds, numberProblem } from "@aidenhq/sdk/number-setting";
-import { urlSettingProblem } from "@aidenhq/sdk/url-setting";
+import { hasBounds, numberProblem, urlProblem } from "../../sdk/src/setting-checks";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { repoValue } from "../../sdk/src/repo-name";
 import { SignInRequired } from "./kernel";
@@ -142,7 +141,7 @@ function problemOf(r: SettingRow, o: RowOpts, next: unknown): string | null {
     const bad = [next].flat().some((x) => (d?.entry && typeof name(x) !== "string") || (d?.pattern !== undefined && typeof name(x) === "string" && !new RegExp(d.pattern).test(name(x) as string)));
     return bad ? (d?.pattern ? `a value like ${d.pattern}` : "a value for each entry") : null;
   }
-  if (d?.type === "url") return next === null ? (d.required || o.required ? "a value" : null) : urlSettingProblem(next, d.host);
+  if (d?.type === "url") return next === null ? (d.required || o.required ? "a value" : null) : urlProblem(next, d.host);
   if (isNumber(r)) return numberProblem(next, hasBounds(d) ? { min: d?.min, max: d?.max, whole: d?.whole, exclusiveMin: d?.exclusiveMin } : { min: 0 });
   const bad = [next].flat().find((x) => d?.pattern && typeof x === "string" && x !== "" && !new RegExp(d.pattern).test(x));
   if (bad !== undefined) return `a value like ${d?.pattern}`;
