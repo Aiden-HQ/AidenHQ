@@ -383,8 +383,6 @@ const oldestGroup = async (q: HostApi["db"]["query"]): Promise<GroupRow | undefi
   const g = (await q("select group_sha, repo, prs from groups g where g.active and g.recheck_at <= now() and not exists (select 1 from needs_app n where n.repo = g.repo) order by recheck_at, group_sha limit 1")).rows[0];
   return g ? { group_sha: text(g.group_sha), repo: text(g.repo), prs: g.prs } : undefined;
 };
-const oldestDismissal = async (q: HostApi["db"]["query"]) =>
-  (await q("select repo, number, head, review_ids from pending_dismissals p where p.retry_at <= now() and not exists (select 1 from needs_app n where n.repo = p.repo) order by retry_at, repo, number, head limit 1")).rows[0];
 
 export type Work = { kind: "pr"; pr: DueRow } | { kind: "listing"; repo: string; tries: number } | { kind: "group"; group: GroupRow } | { kind: "dismissal"; repo: string; number: number; head: string; review_ids: unknown };
 /** What the next due pass works on: the oldest due PR, else the oldest repo listing, else the oldest merge group to check again, else the oldest kept dismissal. */

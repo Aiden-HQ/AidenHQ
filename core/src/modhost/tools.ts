@@ -67,7 +67,7 @@ const Listed = z.object({
   inputSchema: z.unknown().optional(),
   annotations: z.object({ readOnlyHint: z.boolean().optional(), destructiveHint: z.boolean().optional() }).loose().optional(),
 });
-export type Listed = z.infer<typeof Listed>;
+type Listed = z.infer<typeof Listed>;
 const ListPage = z.object({ tools: z.array(z.unknown()), nextCursor: z.string().optional() });
 const Declared = z.record(z.string(), z.record(z.string(), z.object({ description: z.string().optional(), input_schema: z.unknown().optional() })));
 

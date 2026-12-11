@@ -1,5 +1,4 @@
-// Copied from modules/meetings/connections/ops-mcp/src/render/extraction.ts (both copies take any fix until phase 9). The
-// Zod schema became the `meeting_publish` input schema in worker.ts, which the kernel checks before the worker runs.
+// The Zod schema is the `meeting_publish` input schema in worker.ts, which the kernel checks before the worker runs.
 import { createHash } from "node:crypto";
 
 // `mine`: the extractor's judgment that the owner is this action's owner; `due`: the deadline as an ISO date resolved against the

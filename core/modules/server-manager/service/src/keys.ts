@@ -33,9 +33,6 @@ export class KeyFiles {
       return [];
     }
   }
-  has(name: string): boolean {
-    return this.names().includes(name);
-  }
   set(name: string, value: string): void {
     const file = this.path(name);
     const bad = keyProblem(value);

@@ -48,7 +48,6 @@ routines:
     title: Grade closed tasks
     agent: grader
     concurrency: skip_if_active
-    wake: live
     description: |
       Each input is a task that just closed (`task.done`, its number in the event), whose agent finished its last run and left a report. Read it
       with core__task_get, then follow your handbook: call grading_record once with the task's number, a verdict and one sentence. Finish with a count line.

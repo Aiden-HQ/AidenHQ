@@ -10,7 +10,7 @@ import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { announce, CONTEXT, headOf, isCall, pendingStatus, statusCall, type CallEffect } from "./status.ts";
 import { DUE, postOwed, resolveThreads, settleFinished, startQueued, statusFor, storeTail, wake, type Emit } from "./runs.ts";
-import { hasRoom, NoRoom, readWithin, tickRoom } from "./room.ts";
+import { hasRoom, NoRoom, readWithin } from "./room.ts";
 import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
@@ -108,7 +108,8 @@ async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
   if (isMap(facts) && typeof facts.changed_files === "number" && facts.changed_files > TOO_MANY_FILES) return null;
   const out: FileChange[] = [];
   const at = await diffAt(ctx, p);
-  const room = tickRoom(ctx);
+  // No room means the next item waits, owed, for the continuation pass.
+  const room = () => hasRoom(ctx);
   for (let offset = 0; offset <= TOO_MANY_FILES; ) {
     // A list that outlasts the call is a failed read, not a big PR: the pass fails before its deadline, the failure is counted and the
     // next pass reads the list again (a PR past what GitHub lists never pages: the count above says so first).
@@ -776,7 +777,8 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
   await ctx.db.query("delete from diff_cache where at < now() - interval '1 hour'");
   await ctx.db.query("delete from thread_cache where at < now() - interval '1 hour'");
   await ctx.db.query("delete from spec_cache where at < now() - interval '1 hour'");
-  const room = tickRoom(ctx);
+  // No room means the next item waits, owed, for the continuation pass.
+  const room = () => hasRoom(ctx);
   const prior: unknown = (await ctx.db.query("select effects from deliveries where position = $1", [position])).rows[0]?.effects;
   const out: WorkEffect[] = Array.isArray(prior) ? prior.flatMap(asEffect) : [];
   const roomy = () => room() && out.length < WORK_EFFECTS;

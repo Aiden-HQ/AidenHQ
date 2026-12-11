@@ -1,4 +1,3 @@
-// Copied from modules/slack/connections/slack-live/src/mrkdwn.ts (pure).
 // Agent markdown -> Slack mrkdwn. The input is HTML-escaped first (& < >), so agent
 // text can never form raw Slack links, mentions or broadcasts; only the small markdown subset below becomes formatting.
 export const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

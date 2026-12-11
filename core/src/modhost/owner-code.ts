@@ -24,7 +24,7 @@ export type Pairing = {
   status(connection: string): Promise<{ paired: boolean; paired_at?: string; stalled?: { observed: string[] } } | Refusal>;
 };
 
-export function pairing(d: {
+export function ownerCode(d: {
   store: Store;
   ws: WorkspaceId;
   registry: Registry;

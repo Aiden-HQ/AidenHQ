@@ -421,6 +421,7 @@ export const SettingDecl = z.strictObject({
   whole: z.boolean().optional(),
   exclusiveMin: z.boolean().optional(),
   entry: z.string().optional(),
+  // Deprecated: read by nothing.
   editable: z.boolean().optional(),
   writers: z.array(z.string().min(1)).optional(),
   // An agent's change to it is an authority change: it goes through core.change_authority and the AI reviewer reads it.
@@ -627,7 +628,7 @@ const Routine = z.strictObject({
   // A slot files a run only while its pre-check finds something to do (`OnlyIf`); otherwise the slot passes with one
   // `schedule.skipped` event saying so, so a routine that has nothing to do costs no model run.
   only_if: OnlyIf.optional(),
-  // Live vs scheduled wake, its run/not-run selector and legacy webhook.
+  // Deprecated, read by nothing: live vs scheduled wake, its run/not-run selector and legacy webhook.
   wake: z.string().optional(),
   when: z.record(z.string(), z.unknown()).optional(),
   webhook: z.union([z.boolean(), z.string()]).optional(),

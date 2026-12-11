@@ -1,5 +1,4 @@
-// Copied from modules/meetings/connections/ops-mcp/src/matching/score.ts (both copies take any fix until phase 9). The
-// legacy `Config` is now `MatchConfig`: the owner's timezone, names and emails, and the fixed matching thresholds.
+// `MatchConfig`: the owner's timezone, names and emails, and the fixed matching thresholds.
 import { localParts, MINUTE, toIso } from "./time.ts";
 import { containsWord, normalizeTokens, titleSimilarity, tokensMatch } from "./text.ts";
 import type { CalendarEvent, MatchDecision, ScoredCandidate, SourceEvidence } from "./types.ts";

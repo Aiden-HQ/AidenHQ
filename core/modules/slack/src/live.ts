@@ -7,7 +7,7 @@ import { channelSizeOf, decl, dmOf, fetchScope, groupOf, RateLimited, scopes, Sl
 export type Host = { http: Pick<HostApi["http"], "fetch">; db: Pick<HostApi["db"], "query">; host: HostApi["host"] };
 
 const API = "https://slack.com/api/";
-const BOT_VAULT_NAME = "slack_live_bot_token";
+export const BOT_VAULT_NAME = "slack_live_bot_token";
 const HOME_TTL_MS = 10 * 60_000;
 // How long a Socket Mode holder stays the holder without a beat (its listen renews it every half minute).
 export const HOLD_SECONDS = 90;

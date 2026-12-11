@@ -1,5 +1,4 @@
-// ClickHouse's query rules, copied from modules/clickhouse/connections/clickhouse-mcp/src/policy.ts: on top of the hosted
-// tool's SELECT-only rule (which runs under the owner's identity, which can write), one read statement that stays inside
+// ClickHouse's query rules: on top of the hosted tool's SELECT-only rule (which runs under the owner's identity, which can write), one read statement that stays inside
 // the database, and a capped timeout.
 
 // Whatever the caller asks: production is shared.

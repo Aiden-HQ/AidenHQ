@@ -8,7 +8,7 @@
 import { text, type HostApi } from "@aidenhq/core-sdk";
 import { entryOf, rowAuthorKind, sameCombo, tierOf, tierStamp, type Entry } from "./config.ts";
 import { need } from "./coverage.ts";
-import { tickRoom } from "./room.ts";
+import { hasRoom } from "./room.ts";
 import { loadConfig } from "./settings.ts";
 import { POST_CONFIRM_MS } from "./coverage.ts";
 import { prRuns } from "./state.ts";
@@ -63,7 +63,7 @@ function openOf(answer: unknown): { cause: string; episode: string }[] {
  *  room it leaves the work pass. Open incidents come first (a few, each a PR's own rows) and are left out of the scan, so neither a
  *  long backlog of stuck PRs nor an old incident held open starves the other. */
 export async function stuckReviews(ctx: HostApi): Promise<void> {
-  const inRoom = tickRoom(ctx);
+  const inRoom = () => hasRoom(ctx);
   const stop = Date.now() + STUCK_BUDGET_MS;
   const room = () => inRoom() && Date.now() < stop;
   const cfg = await loadConfig(ctx);

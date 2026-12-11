@@ -121,7 +121,14 @@ export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Reco
     return { authorize: o.endpoints.authorize, token: o.endpoints.token, ...(o.endpoints.device ? { device: o.endpoints.device } : {}), ...(o.endpoints.revoke ? { revoke: o.endpoints.revoke } : {}), issuer, supported: [], offline: false, metadata };
   }
   if (!o.mcpUrl) throw new SignInError("this connection has neither an MCP address nor fixed sign-in endpoints");
-  const fetchFn = policyFetch(d.net);
+  const policy = policyFetch(d.net);
+  // A probe that cannot connect is a miss, but its host is told in the one refusal that follows when nothing was found.
+  const unreached = new Set<string>();
+  const fetchFn: typeof policy = (u, init) =>
+    policy(u, init).catch((e: unknown) => {
+      unreached.add(new URL(u).host);
+      throw e;
+    });
   const mcp = new URL(o.mcpUrl);
   // The tenant headers go on this probe only, never to the metadata hosts.
   const probe = await fetchFn(o.mcpUrl, {
@@ -180,7 +187,7 @@ export async function discover(d: OAuthNet, o: { mcpUrl?: string; headers?: Reco
     scopes = strings(raw.scopes_supported);
     break;
   }
-  if (!server) throw new SignInError(`couldn't find the sign-in server for ${o.mcpUrl}`);
+  if (!server) throw new SignInError(`couldn't find the sign-in server for ${o.mcpUrl}${unreached.size ? ` (could not reach ${[...unreached].join(", ")})` : ""}`);
   for (const e of [server.authorize, server.token, ...(server.registration ? [server.registration] : []), ...(server.device ? [server.device] : [])]) if (!secureUrl(d.net, e)) throw new SignInError(`sign-in endpoints must be https (got ${e.slice(0, 100)})`);
   // The metadata the SDK's authorization request and registration read: the three they require, built from what the
   // vendor said (registration and scopes carried only when present).
