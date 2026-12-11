@@ -348,7 +348,8 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     },
     // The verified dump beside its roles: written as .partial, decoded in full, then renamed over the good one. The roles the database
     // names are read on both sides of `pg_dump`, as on a server (`updater/host.ts`): a set that moved while it ran re-dumps.
-    async dump(of) {
+    async dump(of, x = {}) {
+      if (x.into || x.add) throw new Error("the owner's backup is made on a server, not on Kubernetes");
       const m = of ?? o.desired();
       mkdirSync(dumps, { recursive: true, mode: 0o700 });
       const script = [

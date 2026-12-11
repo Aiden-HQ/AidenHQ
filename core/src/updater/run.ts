@@ -34,8 +34,9 @@ export interface Host {
    * rendered are running, and the board's loopback route answers with this release's held (or, for a force run, ready) identity.
    * Throws naming the first failed check. */
   heldChecks(release: string, force: boolean): Promise<void>;
-  /** The one pre-upgrade dump: written as a new generation, checked, then published; a failure leaves the published one. */
-  dump(of?: CoreManifest): Promise<void>;
+  /** The one pre-upgrade dump: written as a new generation, checked, then published; a failure leaves the published one. `into`
+   *  another dumps folder (the owner's backup); `add` writes more files into the generation (given its digest) before it is published. */
+  dump(of?: CoreManifest, o?: { into?: string; add?(gen: string, sha256: string): Promise<void> }): Promise<void>;
   /** Drop and recreate the database, then restore the published dump into it (from the folder `from` when a backup is restored). */
   restoreDump(o?: { roles?: boolean; from?: string }): Promise<void>;
   /** The target image's `migrate`, run beside the stopped kernel. */

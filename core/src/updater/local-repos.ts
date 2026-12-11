@@ -1,8 +1,10 @@
 // The local code host's repositories (the kernel's `codehost-local` folder) in a backup: they may be the only copy of the instance
 // repository. Both steps run git from the release's kernel image, since the host need not have git.
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { UID } from "./compose.ts";
-import { failure, type Exec } from "./host.ts";
+import { type DumpRecord, type Generation, sha256File } from "./dumps.ts";
+import { failure, writeWhole, type Exec } from "./host.ts";
 
 export const LOCAL_REPOS_FILE = "codehost-local.tar";
 /** Beside the archive: the sha256 of the dump it was made with (the record's), so a dump replaced since never pairs with it. */
@@ -62,4 +64,23 @@ export async function backupLocalRepos(run: Exec, image: string, o: { repos: str
 export async function restoreLocalRepos(run: Exec, image: string, o: { tar: string; repos: string }): Promise<void> {
   const r = await run(docker(image, [`${o.tar}:/in/${LOCAL_REPOS_FILE}:ro`, `${o.repos}:/repos`], RESTORE_SH, [`/in/${LOCAL_REPOS_FILE}`, "/repos", `${UID}:${UID}`]), { timeoutMs: 1_800_000 });
   if (r.code !== 0) throw failure("restoring the local code host's repositories", r);
+}
+
+/** The archive and its pairing line (the dump's digest, the archive's), written into a backup's generation before it is published:
+ *  the two are published together or not at all. None when there are no local repositories. */
+export async function addLocalRepos(run: Exec, image: string, o: { repos: string; exists: boolean; gen: string; sha256: string }): Promise<void> {
+  if (!(await backupLocalRepos(run, image, { repos: o.repos, out: o.gen, exists: o.exists }))) return;
+  writeWhole(join(o.gen, LOCAL_REPOS_FOR), `${o.sha256} ${await sha256File(join(o.gen, LOCAL_REPOS_FILE))}\n`, { mode: 0o600 });
+}
+
+/** A backup's archive, checked against its dump: in its generation, or beside an older layout's dump in `folder`. Null when the
+ *  backup has none; throws when it is cut short or was made with another dump. */
+export async function pairedLocalRepos(folder: string, g: Generation, rec: DumpRecord): Promise<string | null> {
+  const dir = g.name ? dirname(g.dump) : folder;
+  const tar = join(dir, LOCAL_REPOS_FILE);
+  const pairing = join(dir, LOCAL_REPOS_FOR);
+  if (!existsSync(tar) && !existsSync(pairing)) return null;
+  const want = `${rec.sha256} ${existsSync(tar) ? await sha256File(tar) : "missing"}`;
+  if (!existsSync(pairing) || readFileSync(pairing, "utf8").trim() !== want) throw new Error(`${LOCAL_REPOS_FILE} is missing, was not made with this dump, or was not copied whole: run \`aidenhq-updater backup\` again, or remove it to restore without the repositories`);
+  return tar;
 }

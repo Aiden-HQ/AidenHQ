@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { migrationsDir } from "../../src/lifecycle/index.ts";
 import { migrate, openStore } from "../../src/store/index.ts";
-import { adopt, dockerHost, dumpDigest, exec, generationIn, Paths, readRecord, restorableRoles, sha256File, sweep, type Exec, type Host } from "../../src/updater/index.ts";
+import { LOCAL_REPOS_FILE, LOCAL_REPOS_FOR, adopt, backupDirOf, dockerHost, dumpDigest, exec, generationIn, Paths, pairedLocalRepos, readRecord, restorableRoles, sha256File, sweep, type Exec, type Host } from "../../src/updater/index.ts";
 import { compose, pgTest } from "../gates.ts";
 import { until } from "../until.ts";
 
@@ -401,3 +401,36 @@ test("files of the older layout written after the pointer (an updater from befor
   expect(readdirSync(dir).sort()).toEqual(["pre-upgrade.dump"]);
   rmSync(dir, { recursive: true });
 });
+
+pgTest("a backup is its own folder: an update's dump and migration never touch it, it restores whole, and a failed backup keeps the last good one", async () => {
+  const host = hostFor();
+  const backup = backupDirOf(dumps);
+  // The repository archive and its pairing line go into the backup's generation before it is published.
+  const withRepos = async (gen: string, sha256: string) => {
+    writeFileSync(join(gen, LOCAL_REPOS_FILE), "the repositories");
+    writeFileSync(join(gen, LOCAL_REPOS_FOR), `${sha256} ${await sha256File(join(gen, LOCAL_REPOS_FILE))}\n`);
+  };
+  const before = await host.installedSchema();
+  await host.dump(undefined, { into: backup, add: withRepos });
+  const made = await published(backup);
+  // An update with a migration: its own dump, then the migration, then more writes.
+  await psql("insert into public.probe values (3)");
+  await host.dump();
+  expect(await migrateWith({ AIDENHQ_MIGRATIONS_EXTRA: extra })).toEqual(["0100_upgrade_probe.sql"]);
+  await psql("insert into public.probe values (4)");
+  expect((await published(backup)).name).toBe(made.name);
+  // The backup is still whole and paired, and restores the database as it was when it was taken.
+  const g = generationIn(backup) ?? (undefined as never);
+  const rec = readRecord(g) ?? (undefined as never);
+  expect(await pairedLocalRepos(backup, g, rec)).toBe(join(dirname(g.dump), LOCAL_REPOS_FILE));
+  await host.restoreDump({ from: backup });
+  expect(await rows()).toBe("1,2");
+  expect(await host.installedSchema()).toBe(before);
+  // A backup that fails partway (here its archive) publishes nothing and keeps the last good one.
+  await expect(host.dump(undefined, { into: backup, add: async () => { throw new Error("archiving failed"); } })).rejects.toThrow("archiving failed");
+  expect(gens(backup)).toEqual([made.name]);
+  expect(await pairedLocalRepos(backup, g, rec)).not.toBeNull();
+  // An archive from another dump is refused.
+  writeFileSync(join(dirname(g.dump), LOCAL_REPOS_FOR), `${"0".repeat(64)} x\n`);
+  await expect(pairedLocalRepos(backup, g, rec)).rejects.toThrow("was not made with this dump");
+}, 120_000);

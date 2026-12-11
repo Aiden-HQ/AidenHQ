@@ -5,17 +5,16 @@ import { join, resolve } from "node:path";
 import { isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
 import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
 import { writeWhole } from "./host.ts";
-import { POINTER, adopt, checkGeneration, generationIn, readRecord } from "./dumps.ts";
-import { LOCAL_REPOS_FILE, LOCAL_REPOS_FOR, backupLocalRepos, localReposDir, restoreLocalRepos } from "./local-repos.ts";
+import { POINTER, adopt, backupDirOf, checkGeneration, generationIn, readRecord } from "./dumps.ts";
+import { LOCAL_REPOS_FILE, addLocalRepos, localReposDir, pairedLocalRepos, restoreLocalRepos } from "./local-repos.ts";
 
 import { withLockWait as withLock } from "./state.ts";
 import { exec } from "./host.ts";
-import { BIN, SelfUpdated, sha256File, wire } from "./wire.ts";
+import { BIN, SelfUpdated, wire } from "./wire.ts";
 import { WORKER, launch, updateRequest, updateWorker, workerDeps } from "./update-cli.ts";
 import { errText } from "../kinds/index.ts";
 
 /** The container files go; the release's next start writes each one again from the vault. */
-const localReposFor = (from: string) => (existsSync(join(from, LOCAL_REPOS_FOR)) ? readFileSync(join(from, LOCAL_REPOS_FOR), "utf8").trim() : null);
 const clearFolder = (dir: string) => {
   for (const f of existsSync(dir) ? readdirSync(dir) : []) rmSync(join(dir, f), { recursive: true, force: true });
 };
@@ -86,32 +85,25 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         return 0;
       }
       case "backup": {
-        // The dump an update makes before migrating, made now: copy the dumps folder and the master key off the server.
+        // A dump of the database now, with the local repositories, in a dumps folder of its own (`backup`): an update's dump never
+        // replaces it, and a backup that fails leaves the last good one. Copy the folder and the master key off the server.
         await withLock(w.dir, async () => {
           const s = await w.store.read();
           if (!s || !settled(s) || !runningOf(s)) throw new Error("no release is running and settled: nothing to back up");
-          // A rollback that failed may have half restored the database, and the dump is what `repair` restores from.
+          // A rollback that failed may have half restored the database: that is not backed up.
           if (s.phase === "failed_hard") throw new Error("the last rollback failed: run the installer again to repair it first; the dump on disk is the good one");
-          // A release that never started would be dumped over the rollback the failed update still needs.
-          if (s.phase === "failed_forward") throw new Error("the last update's release never started: restore its pre-upgrade dump first (`aidenhq-updater restore-dump`), so this dump is not replaced by the failed one");
+          // Nor the database of a release that never started.
+          if (s.phase === "failed_forward") throw new Error("the last update's release never started: fix it forward or restore its pre-upgrade dump (`aidenhq-updater restore-dump`) first");
           // The key on disk opens the vault (every row decrypts) before the dump that names it replaces the last one.
           if (!existsSync(masterKeyFile(w.paths))) throw new Error(`there is no master key at ${masterKeyFile(w.paths)}: a backup without it cannot be restored`);
           await w.secrets.get("auth_secret");
-          await w.host.dump();
-          // The local code host's repositories, which may be the only copy of the instance repository; none, none kept.
+          // The local code host's repositories, which may be the only copy of the instance repository, go into the same generation.
           const repos = localReposDir(w.paths.data);
           const image = runningOf(s)?.images.aidenhq;
           if (!image) throw new Error("the running release pins no kernel image");
-          // Never left from an earlier backup: the archive and the dump it was made with are written together or not at all.
-          for (const f of [LOCAL_REPOS_FILE, LOCAL_REPOS_FOR]) rmSync(join(w.paths.dumps, f), { force: true });
-          if (await backupLocalRepos(exec, image, { repos, out: w.paths.dumps, exists: existsSync(repos) })) {
-            const made = generationIn(w.paths.dumps);
-            const rec = made && readRecord(made);
-            if (!rec) throw new Error(`the dump just made in ${w.paths.dumps} has no record`);
-            writeWhole(join(w.paths.dumps, LOCAL_REPOS_FOR), `${rec.sha256} ${await sha256File(join(w.paths.dumps, LOCAL_REPOS_FILE))}\n`, { mode: 0o600 });
-          }
+          await w.host.dump(undefined, { into: backupDirOf(w.paths.dumps), add: (gen, sha256) => addLocalRepos(exec, image, { repos, exists: existsSync(repos), gen, sha256 }) });
         });
-        console.log(`the backup is the folder ${w.paths.dumps} (\`${POINTER}\`, the dump folder it names, and ${LOCAL_REPOS_FILE} with ${LOCAL_REPOS_FOR} when this install keeps repositories locally): copy it whole, and keep it with the master key ${masterKeyFile(w.paths)}`);
+        console.log(`the backup is the folder ${backupDirOf(w.paths.dumps)} (\`${POINTER}\` and the dump folder it names, with ${LOCAL_REPOS_FILE} when this install keeps repositories locally): copy it whole, and keep it with the master key ${masterKeyFile(w.paths)}`);
         return 0;
       }
       case "restore": {
@@ -132,7 +124,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         if (keyFingerprint(key) !== rec.key) throw new Error(`${KEY} is not the master key this dump was made with`);
         const dumped = rec.from;
         // An archive from another dump would put repositories missing commits the restored database names.
-        if ((existsSync(join(from, LOCAL_REPOS_FILE)) || existsSync(join(from, LOCAL_REPOS_FOR))) && localReposFor(from) !== `${rec.sha256} ${existsSync(join(from, LOCAL_REPOS_FILE)) ? await sha256File(join(from, LOCAL_REPOS_FILE)) : "missing"}`) throw new Error(`${LOCAL_REPOS_FILE} is missing, was not made with this dump, or was not copied whole: run \`aidenhq-updater backup\` again, or remove it to restore without the repositories`);
+        const repos = await pairedLocalRepos(from, g, rec);
         // The old encrypted vault, still mounted there, is the running release's own: its files are never cleared for a restore.
         if ((await exec(["mountpoint", "-q", w.paths.secrets])).code === 0) throw new Error(`${w.paths.secrets} is still the old encrypted vault: finish an update first, then restore`);
         await withLock(w.dir, async () => {
@@ -146,8 +138,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             // so a restore that fails leaves its own release's files (and the key they belong to) untouched and a rerun possible.
             // The local code host's repositories, before the database: a failure here leaves it untouched and the app boxes stopped, and a rerun starts over. The kernel
             // would otherwise provision an empty instance repository over them. A backup from before they were kept has none.
-            const repos = resolve(from, LOCAL_REPOS_FILE);
-            if (existsSync(repos)) {
+            if (repos) {
               const image = running.images.aidenhq;
               if (!image) throw new Error(`${running.release} pins no kernel image`);
               const into = localReposDir(w.paths.data);

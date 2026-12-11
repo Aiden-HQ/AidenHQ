@@ -122,7 +122,8 @@ Postgres container's own image, in its network namespace, with the dumps folder 
 same number of `pg_restore` processes. Its digest, its roles' digest and the master key's fingerprint go in the record,
 and every file and folder is fsynced. Only then is the `current` pointer renamed into place, and the previous generation
 deleted. A crash at any point leaves `current` naming a whole dump. Every reader resolves the dump through `current`:
-rollback, `restore-dump`, `backup`, `restore` and the secrets cutover's re-dump. Each checks the dump and its roles against
+rollback, `restore-dump`, `restore` and the secrets cutover's re-dump. The owner's `backup` is a generation in a folder of its
+own (`dumps/backup`), with the local repositories' archive inside it, so an update's dump never replaces or unpairs it. Each checks the dump and its roles against
 the record before it drops the database. `pg_restore -j` restores either format, so a host's older single-file `-Fc` dump
 (read when no pointer exists) stays restorable until the first new dump replaces it. Rollback is otherwise unchanged: it
 restores the dump taken with every writer stopped. A messaging adapter that gets SIGTERM closes its vendor session and exits the moment that ends, never past

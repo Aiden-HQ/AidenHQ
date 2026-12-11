@@ -991,10 +991,11 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     // The dump, as a new generation (dumps.ts): `pg_dump -Fd -j`, compressed per table with zstd level 1, decoded in full, with its
     // roles and record, all fsynced; only then does the pointer name it, and the one it replaced goes. A failure, or a kill at any
     // point, leaves the pointer on the good one; a generation a killed updater left behind is removed at the next dump.
-    async dump(of) {
+    async dump(of, x = {}) {
+      const into = x.into ?? paths.dumps;
       await stopPgTool();
-      sweep(paths.dumps);
-      const g = newGeneration(paths.dumps);
+      sweep(into);
+      const g = newGeneration(into);
       const gen = dirname(g.dump);
       try {
         // The roles the database names beside the dump (a database dump carries none, and its grants name the module and source
@@ -1029,10 +1030,11 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         // The record binds the dump, its roles and the master key, so every reader checks them before it drops anything.
         const meta = (await o.recordOf?.(of)) ?? { from: of ?? null };
         writeWhole(g.record, `${JSON.stringify({ from: meta.from, sha256, roles: await sha256File(g.roles), key: meta.key })}\n`, { mode: 0o600 });
-        publish(paths.dumps, g);
+        await x.add?.(gen, sha256);
+        publish(into, g);
       } catch (e) {
         await stopPgTool();
-        if (generationIn(paths.dumps)?.name !== g.name) rmSync(gen, { recursive: true, force: true });
+        if (generationIn(into)?.name !== g.name) rmSync(gen, { recursive: true, force: true });
         throw e;
       }
     },

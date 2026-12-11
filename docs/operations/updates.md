@@ -11,7 +11,7 @@ when it has migrations, moves to the new release and records each phase.
 | `sudo aidenhq-updater update <release>` | Update to a release. Does nothing when it already runs; `--force` re-runs it (after a restore). |
 | `sudo aidenhq-updater update --build <sha>` | Build a product main commit (full sha, `ci-required` green) on this server and update to it as the release `dev-<sha12>`. |
 | `sudo aidenhq-updater restore-dump` | Restore the one pre-upgrade dump, and stop the services. Then start the release it names. |
-| `sudo aidenhq-updater backup` | Dump the database now, with its roles and release record. |
+| `sudo aidenhq-updater backup` | Dump the database now, with its roles, release record and local repositories, into `/var/lib/aidenhq/dumps/backup` (an update's dump never replaces it). |
 | `sudo aidenhq-updater selftest` | Check the state file parses and print the manifest format this binary reads. |
 
 An update runs in its own systemd unit (`aidenhq-update-<time>`), so it carries on if the SSH session drops; the command
@@ -67,6 +67,6 @@ place, so a restore may go back further than the failed update. Restore only whe
 
 `sudo aidenhq-updater restore-dump` replaces the database and discards every write made since the dump. It prints the
 command that starts the earlier release (`install --release` or `update <release> --force`); run that command, then
-redeploy any app box it reports as not started. `backup` writes the dumps folder again, so do not run it while you decide.
+redeploy any app box it reports as not started. `backup` writes its own folder and leaves the pre-upgrade dump alone.
 
-Keep a copy of the dumps folder and the master key off the server (see [restore](restore.md)).
+Keep a copy of the backup folder and the master key off the server (see [restore](restore.md)).

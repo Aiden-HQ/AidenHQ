@@ -1,14 +1,17 @@
 # Back up and restore a core install
 
-A backup of a core install is the dumps folder, `/var/lib/aidenhq/dumps`, and a key:
+A backup of a core install is the backup folder, `/var/lib/aidenhq/dumps/backup`, and a key:
 
-- `current` names the dump folder to use, `gen-<time>-<id>/`. That folder holds three things:
+- `current` names the dump folder to use, `gen-<time>-<id>/`. That folder holds:
   - `db/`, the database dump (`pg_dump`'s directory format, one compressed file per table);
   - `roles.sql`;
-  - `release.json`, the dump's record.
-- `codehost-local.tar` and `codehost-local.tar.for` (which ties the archive to its dump), when the install keeps
-  repositories on this server;
+  - `release.json`, the dump's record;
+  - `codehost-local.tar` and `codehost-local.tar.for` (which ties the archive to its dump), when the install keeps
+    repositories on this server.
 - the master key, `/var/lib/aidenhq/master.key`.
+
+The backup folder is the owner's own. An update's pre-upgrade dump, which a rollback and `restore-dump` use, is kept in
+the same layout one level up (`/var/lib/aidenhq/dumps`), so an update never replaces or unpairs a backup.
 
 The dump holds the database: tasks, settings and every secret (sealed). The roles file holds the database logins the dump's
 grants name, with their passwords. The record names the release the dump belongs to, and the digests of the dump, the roles
@@ -16,7 +19,7 @@ file and the master key. The master key is the only way to read the secrets.
 
 Each dump is written to a new `gen-` folder, checked in full and fsynced. Only then does `current` switch to it, and the
 previous one is deleted. A dump that is cut short (a crash, a full disk) never replaces the good one. Its leftover folder
-is removed by the next dump. A backup made by an updater before this layout (`pre-upgrade.dump`,
+is removed by the next dump. A backup that fails partway keeps the last good one. A backup made by an updater before this layout (`pre-upgrade.dump`,
 `pre-upgrade.roles.sql` and `pre-upgrade.dump.release` side by side) is still restored, by the same commands.
 
 Keep the key in your password manager, not beside the dump. Without it, a restored database has no usable secrets, and
@@ -24,15 +27,14 @@ every connection, sign-in and pasted key must be made again.
 
 ## Make a backup
 
-Every update with migrations makes one, and a rollback restores it with its roles. To make one now:
+Every update with migrations makes its own pre-upgrade dump, and a rollback restores it with its roles. To make a backup:
 
 ```sh
 sudo aidenhq-updater backup
 ```
 
-Copy the whole dumps folder (`sudo cp -a` or `rsync -a`, keeping `current` beside the folder it names) and the master key
-off the server. `backup` refuses while a failed rollback awaits repair: the dump on
-disk is then the good one.
+Copy the whole backup folder (`sudo cp -a` or `rsync -a`, keeping `current` beside the folder it names) and the master key
+off the server. `backup` refuses while a failed rollback awaits repair, and after an update whose release never started.
 
 On an install that had the old encrypted vault folder, the first update that moves its secrets into the database makes a new
 dump holding them before it deletes that folder, so `restore-dump` never returns to a database without its secrets.
@@ -41,8 +43,8 @@ dump holding them before it deletes that folder, so `restore-dump` never returns
 
 1. Install the release the dump belongs to (`from.release` in the record, `<folder>/$(cat <folder>/current)/release.json`):
    `aidenhq-updater install --release <release>`.
-2. Copy the dumps folder (with `codehost-local.tar` and `codehost-local.tar.for`, if the backup has them) and `master.key`
-   into one folder on the new server.
+2. Copy the backup folder and `master.key` into one folder on the new server. (An older backup's files, with
+   `codehost-local.tar` and `codehost-local.tar.for` if it has them, go into one folder the same way.)
 3. Install the newest updater, then restore with it. The install in step 1 leaves that release's own updater in place, and
    an updater older than the dump's layout cannot read it. The newest one stays installed, so later `backup` and
    `restore-dump` runs read the same layout (it runs any older release, as it does after a rollback):

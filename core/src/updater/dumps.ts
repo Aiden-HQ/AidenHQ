@@ -11,6 +11,8 @@ import { CoreManifest } from "./decide.ts";
 import { fsyncPath, writeWhole } from "./durable.ts";
 
 export const POINTER = "current";
+/** The owner's `backup`, a dumps folder of its own beside the update's dump: an update never replaces it. */
+export const backupDirOf = (dumps: string) => join(dumps, "backup");
 const GEN = /^gen-[0-9A-Za-z-]+$/;
 /** The layout before generations; read when no pointer exists, removed once a generation is published. */
 const LEGACY = { dump: "pre-upgrade.dump", roles: "pre-upgrade.roles.sql", record: "pre-upgrade.dump.release" } as const;
@@ -82,14 +84,14 @@ export function newGeneration(dir: string, now = new Date()): Generation {
   return inGen(dir, name);
 }
 
-/** The generation made durable (every file, its `db` folder, the generation folder and `dir`), then named by the pointer; then
- *  every other generation and the older layout's files go. */
+/** The generation made durable (every file in it and in its `db` folder, both folders and `dir`), then named by the pointer;
+ *  then every other generation and the older layout's files go. */
 export function publish(dir: string, g: Generation): void {
   if (!g.name) throw new Error("only a generation can be published");
+  const gen = join(dir, g.name);
   if (statSync(g.dump).isDirectory()) for (const f of readdirSync(g.dump)) fsyncPath(join(g.dump, f));
-  fsyncPath(g.dump);
-  for (const f of [g.roles, g.record]) if (existsSync(f)) fsyncPath(f);
-  fsyncPath(join(dir, g.name));
+  for (const f of readdirSync(gen)) fsyncPath(join(gen, f));
+  fsyncPath(gen);
   fsyncPath(dir);
   writeWhole(join(dir, POINTER), `${g.name}\n`, { mode: 0o600 });
   sweep(dir);
