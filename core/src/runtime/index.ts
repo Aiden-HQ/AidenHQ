@@ -9,7 +9,7 @@ import { createIdentity, type Identity } from "../identity/index.ts";
 import type { HostPorts } from "../loop/index.ts";
 import { installLocalTools, installWebTools } from "../tool-rows/index.ts";
 import { CODE, refuse, secretValues, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId } from "../kinds/index.ts";
-import { moduleRetention, appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, markSignedOut, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { moduleRetention, appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, markSignedOut, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
@@ -58,8 +58,9 @@ type CoreDeps = {
   leaseSeconds?: number;
   retry?: { attempts: number; baseSeconds: number };
   replyExpiryMs?: number;
-  // The module host: loads modules, runs their workers and serves their tools; absent, `tools` (if any) serves them.
-  modules?: ModuleHostOpts;
+  // The module host: loads modules, runs their workers and serves their tools; absent, `tools` (if any) serves them. The
+  // runtime gives it the settings' secret check.
+  modules?: Omit<ModuleHostOpts, "checkSecret">;
   // The kernel's HTTP listener (sign-in routes and callbacks); absent, none is started.
   http?: { port: number; hostname?: string };
   // The reopen gate: a kernel on a release that has not reopened is held, so the claim loop, the scheduler, the subscription
@@ -253,6 +254,8 @@ export async function startCore(
         limits,
         mint: identity.mintCapToken,
         verify: identity.verifyCapToken,
+        // Every module secret save runs the settings' check first (its declared shape, then the module's own hook).
+        checkSecret: (s) => settings.checkSecret(mods.ws, s),
         // The loader writes manifest values through settings (a saved value is kept) and takes the install's timezone
         // from its saved row.
         seed: seedDefault,
@@ -887,7 +890,7 @@ export async function startCore(
     });
     if (gateDeps && appsPart) appsPart.mountAppRequests(http, { fromGate: gate.isGate, gate: gateDeps, host, work });
   }
-  if (sd && runSources && listeners && reader && http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
+  if (sd && runSources && listeners && reader && http) mountWebhooks(http, { ...sd, ws: runSources.ws, secret: (module, name) => readModuleSecret(runSources.vault, module, name) });
   // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
   // reopen row exists, so nothing is delivered while the kernel is gated.
   const replaySubscription = (ws: WorkspaceId, sub: string, position: bigint, ...rest: [by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>]) => (writers ? writers.consumer.replay(ws, sub, position, ...rest) : Promise.resolve(refuse("held", "the kernel is held until it reopens")));

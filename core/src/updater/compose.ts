@@ -260,7 +260,8 @@ export function adaptersOf(m: CoreManifest): { module: string; image: string; se
 export const adapterVolume = (module: string) => `${PROJECT}_${module}-data`;
 const VOLUME = /^([a-z][a-z0-9-]{0,40}):(\/[A-Za-z0-9._/-]*)(:ro)?$/;
 
-/** Where the kernel's vault holds a secret the owner pastes for a module (`writeSecret`): the adapter's mount of it. */
+/** Where the kernel's vault holds a secret the owner pastes for a module: the adapter's mount of it. A copy of
+ *  `moduleSecretName` (modhost/module-secrets.ts, the name's owner): the updater can't import modhost. */
 const pastedPath = (module: string, secret: string) => `secrets/${module}/${secret}`;
 
 /** What `aidenhq provision` must create before `up`: the gate's files (a release with a gate image) and each enabled adapter's service. */

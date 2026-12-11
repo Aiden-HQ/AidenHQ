@@ -4,6 +4,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { authOf } from "./connection.ts";
 import type { LoadedModule } from "./registry.ts";
+import { readModuleSecret } from "./module-secrets.ts";
 
 // The organisations catalogue: shared sign-in clients that an organisation (Polygon) offers its members. The product ships it
 // as `core/modules/organisations.json` (legacy's `modules/marketplace.json` `organisations`, same format): each `clients` key
@@ -71,6 +72,6 @@ export async function sharedApp(d: { store: Store; ws: WorkspaceId; vault: { get
   const chosen = rows[0]?.value;
   const org = typeof chosen === "string" && chosen ? d.orgs().find((o) => o.id === chosen) : undefined;
   const client = org?.clients.find((c) => c.module === module && c.secret === idSecret);
-  if (!org || !client || d.vault.get(`secrets/${module}/${idSecret}`) !== client.value) return undefined;
+  if (!org || !client || readModuleSecret(d.vault, module, idSecret) !== client.value) return undefined;
   return { read_only: org.read_only.includes(module), desktop: org.desktop.includes(module) };
 }

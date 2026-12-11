@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AttemptRef, SandboxId } from "../kinds/index.ts";
-import type { ModuleHost, Vault } from "../modhost/index.ts";
+import { readModuleSecret, type ModuleHost, type Vault } from "../modhost/index.ts";
 import { authorize, type LimitsOf } from "../policy/index.ts";
 import { hiddenMatcher, reassembles, spellings } from "../text/index.ts";
 import type { JobPort } from "../sandbox/index.ts";
@@ -183,7 +183,7 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits:
     if (!d.jobs || !d.image) return no(503, "this install runs no sign-ins: it has no computer image");
     let map: unknown;
     try {
-      map = JSON.parse(vault.get(`secrets/${module}/${s.secret}`) || "{}");
+      map = JSON.parse(readModuleSecret(vault, module, s.secret) || "{}");
     } catch {
       return no(403, `${s.secret} isn't a JSON map: set it again`);
     }

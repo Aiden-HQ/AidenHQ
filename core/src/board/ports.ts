@@ -69,3 +69,13 @@ export type BoardPorts = { boxProof?: BoxProofPort; skills?: SkillsPort; today?:
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */
 export type BoardDeps = { store: Store; settings: Settings; writes: Writes; work: WorkDeps; ports?: BoardPorts; summary?: SummaryDeps };
+
+/** A module's declared secrets in the module host's store: each save is checked there first (a clear may be refused: the
+ *  secret is in use), and a stored value is never read back. */
+export type SecretsPort = {
+  // An empty value clears the secret.
+  save(ws: WorkspaceId, module: string, secret: string, value: string): Promise<{ ok: true } | Refusal>;
+  // A JSON-map secret's keys, one entry at a time; null clears the key.
+  keys(ws: WorkspaceId, module: string, secret: string): Promise<string[]>;
+  putEntry(ws: WorkspaceId, module: string, secret: string, key: string, entry: Record<string, string> | null): Promise<{ ok: true } | Refusal>;
+};
