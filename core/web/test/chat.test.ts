@@ -7,9 +7,9 @@ import { openAsk, resetAskForTest } from "../src/AskAiden";
 import { clearCache } from "../src/cache";
 import { AgentChat } from "../src/ChatPane";
 import { refetchMounted, resetEventsForTest } from "../src/events";
-import { answer, home, key, mountApp } from "./app-fixture";
+import { answer, home, key, mountApp, settle } from "./app-fixture";
 import { stubGlobal } from "./stubs";
-import { mountNode, settle, typeInto } from "./render";
+import { mountNode, typeInto } from "./render";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const comment = (id: string, who: "me" | "agent" | "connector", body: string, at = "2026-12-06T08:00:00Z") => ({

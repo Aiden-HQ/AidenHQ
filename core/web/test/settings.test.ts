@@ -9,7 +9,6 @@ import { SettingsView } from "../src/Settings";
 import { stubGlobal } from "./stubs";
 import { fakeEvents, mountNode, typeInto } from "./render";
 
-
 type Decl = Record<string, unknown>;
 interface Row { key: string; subject: { kind: "setting"; key: string }; value: unknown; default?: unknown; rev: number; overridden: boolean; decl: Decl; active: boolean; host?: string }
 const row = (key: string, value: unknown, decl: Decl, extra: Partial<Row> = {}): Row => ({ key: `setting:${key}`, subject: { kind: "setting", key }, value, rev: 1, overridden: false, decl, active: true, ...extra });

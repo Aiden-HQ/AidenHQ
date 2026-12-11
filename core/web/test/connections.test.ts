@@ -8,7 +8,6 @@ import { resetEventsForTest } from "../src/events";
 import { stubGlobal } from "./stubs";
 import { fakeEvents, mountNode, settle, typeInto, unmount } from "./render";
 
-
 const tile = (name: string, view: object, more: object = {}) => ({
   name, module: name, title: name[0]!.toUpperCase() + name.slice(1), kind: "connection", view, account: null, lines: null, accounts: null,
   connectedAt: null, lastOkAt: null, signin: { id: name, mode: "redirect", offer: false }, setup: null, bulkIngest: false, tools: { read: 0, write: 0 }, usedBy: [], ...more,
@@ -623,7 +622,6 @@ describe("reopening a setup with an unconfirmed step", () => {
     });
     expect(el.querySelector(".setup-step.open h2")?.textContent).toContain("Point Slack at this instance");
   });
-
 
   // An HTTP setup's Events API step has no saved value to prove it ran: a reload before its confirm keeps it open, not the pairing.
   it("opens at the confirmation, not the pairing", async () => {

@@ -6,7 +6,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRoute } from "../src/App";
 
-
 // A `#/` literal opening a string; a ${…} template expression inside counts as one piece.
 const LINK = /["'`]#\/((?:\$\{[^}]*\}|[^"'`\s<>)\\])*)/g;
 const SRC = join(import.meta.dir, "../src");

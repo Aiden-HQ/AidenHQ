@@ -2,9 +2,7 @@
 // 404 from GET /api/pages (before the kernel serves it) is no Features, and `?text=` on a teammate's address fills its composer.
 import { describe, expect, it } from "bun:test";
 import { act } from "react";
-import { answer, key, mountApp } from "./app-fixture";
-import { settle } from "./render";
-
+import { answer, key, mountApp, settle } from "./app-fixture";
 
 const agent = (key: string, name: string, hasChat: boolean) => ({ id: `id-${key}`, key, name, model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat, ...(hasChat ? { teammate: { job: "PR reviewer", sample: "", staff: [], face: null } } : {}) });
 const agents = { roster: [agent("chief-of-staff", "Aiden", true), agent("max", "Max", true), agent("scout", "Scout", false)], attention: { failed: [], idle: [], behind: [] } };

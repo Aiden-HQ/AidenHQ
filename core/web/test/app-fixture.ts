@@ -3,9 +3,11 @@
 import { act, createElement, StrictMode } from "react";
 import { App } from "../src/App";
 import type { C, Of } from "../src/kernel";
-import { answer, mountNode, settle, stubApi, type Routes } from "./render";
+import { answer, mountNode, settle as wait, stubApi, type Routes } from "./render";
 
-export { answer, settle };
+export { answer };
+/** The whole App settles in 25 ms steps: its event refreshes are debounced for 250 ms. */
+export const settle = (n = 8) => wait(n, 25);
 export type { Sent } from "./render";
 
 export const board: Of<typeof C.Board> = {
@@ -43,7 +45,7 @@ export async function mountApp(hash: string, routes: Routes = () => undefined, o
     return answer({ error: `no route ${path}` }, 404);
   });
   const el = await mountNode(o.strict ? createElement(StrictMode, null, createElement(App)) : createElement(App));
-  await settle(8, 25);
+  await settle();
   return { el, sent };
 }
 

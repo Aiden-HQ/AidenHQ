@@ -7,7 +7,6 @@ import type { ScheduledRow } from "../src/kernel-ops";
 import { stubGlobal } from "./stubs";
 import { fakeEvents, mountNode, settle, typeInto } from "./render";
 
-
 const row: ScheduledRow = {
   id: "11111111-1111-4111-8111-111111111111",
   agent: { key: "aiden", name: "Aiden" },

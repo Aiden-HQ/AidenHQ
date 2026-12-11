@@ -5,8 +5,7 @@ import { act } from "react";
 import { MOVED, movedTo, openPendingAsk, parseRoute, type Route } from "../src/App";
 import { resetAskForTest } from "../src/AskAiden";
 import { sidebarOf } from "../src/Shell";
-import { answer, home, key, mountApp } from "./app-fixture";
-import { settle } from "./render";
+import { answer, home, key, mountApp, settle } from "./app-fixture";
 
 // [old address, where it lands, the page it opens]
 const CASES: [string, string, Route["kind"]][] = [
