@@ -192,8 +192,8 @@ describe("manifest", () => {
   });
 
   test("tier powers are one list", () => {
-    // One manifest fragment per entry of the list, so a new entry needs its own row here.
-    const productOnly: Record<(typeof PRODUCT_ONLY)[number]["key"], [string, Record<string, unknown>]> = {
+    // One manifest fragment per key of the list: a new key needs its own row here.
+    const productOnly: Record<(typeof PRODUCT_ONLY)[number], [string, Record<string, unknown>]> = {
       "connections.<name>.tools.review: none | owner": ["tools.review", { connections: { demo: conn({ tools: { read: [], write: [], destructive: ["wipe"], review: { wipe: "none" } }, sends: { wipe: { none: "no outward words here" } } }) } }],
       "connections.<name>.tools.gated": ["tools.gated", { connections: { demo: conn({ transport: { kind: "http", base: "https://api.example.com", auth: "none" }, tools: { read: [], write: [], destructive: ["wipe"], gated: ["wipe"] }, sends: { wipe: { recheck: true, none: "no outward words here" } } }) } }],
       "connections.<name>.tools.owner_actions": ["tools.owner_actions", { connections: { demo: conn({ tools: { read: [], write: ["post"], destructive: [], owner_actions: { post: ["pinned"] } } }) } }],
@@ -210,7 +210,6 @@ describe("manifest", () => {
       "prompts that reach other modules' agents": ["prompts", { prompts: [{ id: "p", text: "Be brief.", when: { fields: { module: "other" } } }] }],
       "default_grants that reach other modules' agents": ["default_grants", { default_grants: [{ id: "g", tools: ["demo.list"] }] }],
     };
-    expect(Object.keys(productOnly).sort()).toEqual(PRODUCT_ONLY.map((p) => p.key).sort());
     for (const [key, over] of Object.values(productOnly)) {
       const raw = base(over);
       expect(errorsOf(raw, "official")).toEqual([]);

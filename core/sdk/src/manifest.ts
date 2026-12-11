@@ -1179,30 +1179,47 @@ const reaching = (k: "prompts" | "default_grants") => (m: Manifest) => {
   return entries.flatMap((e, i) => (e.when?.fields?.module === m.name ? [] : [`${k}.${e.id ?? i}: reaches other modules' agents`]));
 };
 
-/** What only an official module may declare: each key, and where a manifest uses it. */
-export const PRODUCT_ONLY: readonly { key: string; uses: (m: Manifest) => string[] }[] = [
-  { key: "connections.<name>.tools.review: none | owner", uses: (m) => connections(m).flatMap(([c, def]) => Object.entries(def.tools.review ?? {}).flatMap(([t, v]) => (v === "none" || v === "owner" ? [`connections.${c}.tools.review.${t}: ${v}`] : []))) },
-  { key: "connections.<name>.tools.gated", uses: onConnection("tools.gated", (c) => Boolean(c.tools.gated?.length)) },
-  { key: "connections.<name>.tools.owner_actions", uses: onConnection("tools.owner_actions", (c) => c.tools.owner_actions !== undefined) },
-  { key: "connections.<name>.returns: trusted", uses: onConnection("returns: trusted", (c) => c.returns === "trusted") },
-  { key: "connections.<name>.channel", uses: onConnection("channel", (c) => c.channel !== undefined) },
-  { key: "connections.<name>.attests: true", uses: onConnection("attests: true", (c) => c.attests === true) },
-  { key: "connections.<name>.app", uses: onConnection("app", (c) => c.app !== undefined) },
-  { key: "provides", uses: declared("provides") },
-  { key: "publish_scope", uses: declared("publish_scope") },
-  { key: "powers", uses: (m) => (m.powers ?? []).map((p) => `powers: ${p}`) },
-  { key: "adapter_env", uses: declared("adapter_env") },
-  { key: "legacy_import", uses: declared("legacy_import") },
-  { key: "checks.<name>.images: true", uses: (m) => Object.entries(m.checks ?? {}).flatMap(([id, c]) => (c.images ? [`checks.${id}.images: true`] : [])) },
-  // Open when `when.fields.module` is the module's own name.
-  { key: "prompts that reach other modules' agents", uses: reaching("prompts") },
-  { key: "default_grants that reach other modules' agents", uses: reaching("default_grants") },
-];
+/** The manifest keys only an official module may declare. */
+export const PRODUCT_ONLY = [
+  "connections.<name>.tools.review: none | owner",
+  "connections.<name>.tools.gated",
+  "connections.<name>.tools.owner_actions",
+  "connections.<name>.returns: trusted",
+  "connections.<name>.channel",
+  "connections.<name>.attests: true",
+  "connections.<name>.app",
+  "provides",
+  "publish_scope",
+  "powers",
+  "adapter_env",
+  "legacy_import",
+  "checks.<name>.images: true",
+  "prompts that reach other modules' agents",
+  "default_grants that reach other modules' agents",
+] as const;
+// Where a manifest uses each of them; open when `when.fields.module` is the module's own name.
+const productOnlyUses: Record<(typeof PRODUCT_ONLY)[number], (m: Manifest) => string[]> = {
+  "connections.<name>.tools.review: none | owner": (m) => connections(m).flatMap(([c, def]) => Object.entries(def.tools.review ?? {}).flatMap(([t, v]) => (v === "none" || v === "owner" ? [`connections.${c}.tools.review.${t}: ${v}`] : []))),
+  "connections.<name>.tools.gated": onConnection("tools.gated", (c) => Boolean(c.tools.gated?.length)),
+  "connections.<name>.tools.owner_actions": onConnection("tools.owner_actions", (c) => c.tools.owner_actions !== undefined),
+  "connections.<name>.returns: trusted": onConnection("returns: trusted", (c) => c.returns === "trusted"),
+  "connections.<name>.channel": onConnection("channel", (c) => c.channel !== undefined),
+  "connections.<name>.attests: true": onConnection("attests: true", (c) => c.attests === true),
+  "connections.<name>.app": onConnection("app", (c) => c.app !== undefined),
+  provides: declared("provides"),
+  publish_scope: declared("publish_scope"),
+  powers: (m) => (m.powers ?? []).map((p) => `powers: ${p}`),
+  adapter_env: declared("adapter_env"),
+  legacy_import: declared("legacy_import"),
+  "checks.<name>.images: true": (m) => Object.entries(m.checks ?? {}).flatMap(([id, c]) => (c.images ? [`checks.${id}.images: true`] : [])),
+  "prompts that reach other modules' agents": reaching("prompts"),
+  "default_grants that reach other modules' agents": reaching("default_grants"),
+};
 
 function tierErrors(m: Manifest, tier: Tier): string[] {
   const errors: string[] = [];
   if (tier !== "official") {
-    for (const use of PRODUCT_ONLY.flatMap((p) => p.uses(m))) errors.push(`${use} is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it`);
+    for (const use of Object.values(productOnlyUses).flatMap((uses) => uses(m))) errors.push(`${use} is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it`);
   }
   // The connection's state is the release's own to read: only an official module's services are placed from it.
   if (tier !== "official") {

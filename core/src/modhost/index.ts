@@ -912,9 +912,10 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       registry,
       // The connection's own read tool, run as the owner's page reads run: `tool` of the connection, or `connection.tool` of another of its module.
       read: async (connection, ref, args) => {
-        const [own, tool] = ref.includes(".") ? ref.split(".") : [connection, ref];
+        const dot = ref.indexOf(".");
+        const [own, tool] = dot > 0 ? [ref.slice(0, dot), ref.slice(dot + 1)] : [connection, ref];
         const m = registry.connection(connection)?.module;
-        const r = await toolHost.readFor(undefined, { connection: own ?? connection, tool: tool ?? ref, args }, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
+        const r = await toolHost.readFor(undefined, { connection: own, tool, args }, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
         return r.kind === "ok" ? r.result : undefined;
       },
     }),
