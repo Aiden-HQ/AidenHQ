@@ -945,7 +945,7 @@ async function syncSource(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource,
       // credential is the owner's own fix) without restarting its `live_since` or its cursors. Only the account the event
       // named counts: the start-up sync of every account, or another account's sign-in, is not proof its credential changed.
       if (have.has(account)) {
-        if (reconnected.includes(account)) await resumeAuthorized(deps, ws, source, account);
+        if (reconnected.includes(account)) await clearAuthWait(deps, ws, source, account);
         continue;
       }
       const r = await connectAccount(deps, ws, source, account).catch((err: unknown) => refuse("failed", errText(err).slice(0, 500)));
@@ -1004,15 +1004,20 @@ export async function connectAccount(deps: SourcesDeps, ws: WorkspaceId, source:
     [ws, source, account, deps.now()],
   );
   // A reconnect is the owner clearing an authorization refusal: the account's scopes stop waiting and poll again now.
-  await resumeAuthorized(deps, ws, source, account);
+  await clearAuthWait(deps, ws, source, account);
   return reconcileScopes(deps, ws, source, account, { first: rows[0]?.first === true });
 }
+
+// An owner action's transaction (the settler's resync rechecks its authority): the claim first, so a refused one leaves
+// nothing of the action behind.
+type Claim = (tx: Tx) => Promise<void | Refusal>;
+const claimedTx = <T>(deps: Pick<SourcesDeps, "store">, claim: Claim | undefined, fn: (tx: Tx) => Promise<T>): Promise<T | Refusal> =>
+  deps.store.tx(async (tx) => (claim ? await claim(tx) : undefined) ?? fn(tx));
 
 // An owner's connect, reconnect or explicit reset clears a scope's authorization and failure backoff: it runs at its normal cadence
 // again at once (its cursors and rows are untouched; an account pause is separate and stays). One account's scopes, or the one scope a resync names. Through the state machine, so a
 // scope partway through a history walk stays constraint-valid.
-type Claim = (tx: Tx) => Promise<void | Refusal>;
-async function resumeAuthorized(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope?: string, claim?: Claim): Promise<void | Refusal> {
+async function clearAuthWait(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope?: string, claim?: Claim): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) return;
   const { rows } = await deps.store.pool.query(
@@ -1022,11 +1027,7 @@ async function resumeAuthorized(deps: SourcesDeps, ws: WorkspaceId, source: stri
   );
   for (const r of rows) {
     const key = keyOf(src, account, String(r.scope));
-    const done = await deps.store.tx(async (tx) => {
-      const refused = claim ? await claim(tx) : undefined;
-      if (refused) return refused;
-      return transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "resume" }, { decl: src.decl, now: deps.now() });
-    });
+    const done = await claimedTx(deps, claim, async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "resume" }, { decl: src.decl, now: deps.now() }));
     if ("kind" in done) return done;
   }
 }
@@ -1041,9 +1042,7 @@ export async function owe(deps: Pick<SourcesDeps, "store" | "now" | "source">, w
   const names = scopes ?? (await deps.store.pool.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 order by scope", [ws, source, account])).rows.map((r) => String(r.scope));
   for (const scope of [...names].sort()) {
     const key = keyOf(src, account, scope);
-    const refused = await deps.store.tx(async (tx) => {
-      const held = o.claim ? await o.claim(tx) : undefined;
-      if (held) return held;
+    const refused = await claimedTx(deps, o.claim, async (tx) => {
       // A resync's bulk restore commits with the debt it belongs to: it takes the connection row first, as the toggle and
       // reportStatus do, and a claim that failed leaves neither the restore nor the debt behind.
       if (o.restore) await o.restore(tx);
@@ -1087,9 +1086,10 @@ export async function scopesRowsGone(deps: SourcesDeps, q: RowsQuery, ws: Worksp
   return new Map(scopes.map((s) => [s, whole]));
 }
 
-// S7: an owner's resync. From `from` (default: the open gap's start) the range is owed and a recovery walk reads it back,
-// announcing what it owes. A retired scope (the bulk rule left it out) or one whose source tables hold no rows re-baselines
-// instead: its own cursor when it has one, and the source's silent history walk.
+// S7: an owner's resync, in one of three arms: a scope waiting on authorization clears the wait (`clearAuthWait`); one with an
+// uncovered range (an explicit `at`, else an unresolved `window_expired`) owes it, and a recovery walk reads it back
+// announcing it (`oweGap`); a retired scope (the bulk rule left it out) or one whose source tables hold no rows
+// re-baselines (`rebaseline`).
 export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope: string, at?: string, o: { claim?: Claim } = {}): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) return refuse("unknown_source", `source ${source} is not loaded`);
@@ -1099,9 +1099,7 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   // An explicit reset of a scope with a stored run of refusals: it polls again at its normal cadence, nothing else. The run
   // may be under the bound (state still `live`) or backed off, so the wait, not the state, decides; leaving a short run behind
   // would count the next refusal after the owner's fix as the bound.
-  if (at === undefined && s.auth !== null) {
-    return resumeAuthorized(deps, ws, source, account, scope, o.claim);
-  }
+  if (at === undefined && s.auth !== null) return clearAuthWait(deps, ws, source, account, scope, o.claim);
   const open = await deps.store.pool.query(
     "select detail from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'window_expired' and resolved_at is null order by at desc limit 1",
     [ws, key.source, key.account, key.scope],
@@ -1113,41 +1111,55 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   // An emptied scope is authorized by its own rows: another scope's rows in the same source (or its shared tables)
   // must not make a scope that lost its history look caught up.
   const empty = !retired && (s.state === "live" || s.state === "history") ? (await scopesRowsGone(deps, deps.store.pool, ws, source, [scope])).get(scope) === true : false;
-  // An empty scope that walks history needs bulk writes whether it re-baselines or walks a gap first.
-  let restoreBulk = empty && hasHistory(s.historyDays);
-  // The bulk intent is restored in the same transaction as the resync, taking the connection row before the event head:
-  // the order reportStatus and the ingest toggle take them, so a status write cannot deadlock it.
-  const Connection = z.object({ module: z.string(), bulk_ingest: z.boolean() });
-  const lockConnection = async (tx: Tx) => {
-    if (!restoreBulk) return undefined;
-    const { rows } = await tx.query("select module, bulk_ingest from core.connections where workspace_id = $1 and name = $2 for update", [ws, src.connection]);
-    return rows[0] ? Connection.parse(rows[0]) : undefined;
-  };
-  const restoreBulkIntent = async (tx: Tx, conn: z.infer<typeof Connection> | undefined) => {
-    if (!conn || conn.bulk_ingest === true) return;
-    await tx.query("update core.connections set bulk_ingest = true where workspace_id = $1 and name = $2", [ws, src.connection]);
-    await append(tx, ws, { source: "connections", sourceId: `${src.connection}:ingest:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: src.connection, module: conn.module, bulkIngest: true } });
-  };
+  // An empty scope that walks history needs bulk writes whether it re-baselines or walks a gap first: its tables declared
+  // none of the enabled features, so the walk would read rows `writesOf` discards.
+  const restoreBulk = empty && hasHistory(s.historyDays);
   const owedAt = at ?? (range.success ? range.data.from : undefined);
-  if (!retired && owedAt !== undefined) {
-    const t = new Date(owedAt);
-    if (Number.isNaN(t.getTime()) || t >= deps.now()) return refuse("bad_args", "from is an ISO 8601 instant before now");
-    return owe(deps, ws, source, account, [scope], {
-      at: t,
-      ...(o.claim ? { claim: o.claim } : {}),
-      ...(restoreBulk ? { restore: async (tx: Tx) => restoreBulkIntent(tx, await lockConnection(tx)) } : {}),
-    });
-  }
+  if (!retired && owedAt !== undefined) return oweGap(deps, ws, src, key, owedAt, { restoreBulk, ...(o.claim ? { claim: o.claim } : {}) });
   if (!retired && !empty) return refuse("nothing_to_resync", "the scope has no uncovered range and its tables hold rows");
-  // Pressing Resync on a retired scope is the owner asking to read it again, so the ingestion intent the bulk rule dropped
-  // is restored with it; otherwise the next reconcile would retire it at once.
-  // An empty scope that walks history needs those writes too: its tables declared none of the enabled features, so the
-  // history walk would read rows `writesOf` discards.
-  if (retired) {
+  return rebaseline(deps, ws, src, key, s, { retired, restoreBulk, ...(o.claim ? { claim: o.claim } : {}) });
+}
+
+// The bulk intent a resync restores, in its own transaction: the connection row is taken before the event head, the order
+// reportStatus and the ingest toggle take them, so a status write cannot deadlock it. `restore` runs once the resync's own
+// write is in, and tells the Connections page as the toggle does, so the "Ingest everything" switch does not stay off.
+function bulkIntent(ws: WorkspaceId, connection: string) {
+  const Connection = z.object({ module: z.string(), bulk_ingest: z.boolean() });
+  return {
+    async lock(tx: Tx) {
+      const { rows } = await tx.query("select module, bulk_ingest from core.connections where workspace_id = $1 and name = $2 for update", [ws, connection]);
+      return rows[0] ? Connection.parse(rows[0]) : undefined;
+    },
+    async restore(tx: Tx, conn: z.infer<typeof Connection> | undefined) {
+      if (!conn || conn.bulk_ingest === true) return;
+      await tx.query("update core.connections set bulk_ingest = true where workspace_id = $1 and name = $2", [ws, connection]);
+      await append(tx, ws, { source: "connections", sourceId: `${connection}:ingest:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, module: conn.module, bulkIngest: true } });
+    },
+  };
+}
+
+// The gap arm: the range from `owedAt` is owed, with the bulk intent it needs restored under the same claim.
+async function oweGap(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource, key: SourceKey, owedAt: string, o: { restoreBulk: boolean; claim?: Claim }): Promise<void | Refusal> {
+  const t = new Date(owedAt);
+  if (Number.isNaN(t.getTime()) || t >= deps.now()) return refuse("bad_args", "from is an ISO 8601 instant before now");
+  const bulk = bulkIntent(ws, src.connection);
+  return owe(deps, ws, key.source, key.account, [key.scope], {
+    at: t,
+    ...(o.claim ? { claim: o.claim } : {}),
+    ...(o.restoreBulk ? { restore: async (tx: Tx) => bulk.restore(tx, await bulk.lock(tx)) } : {}),
+  });
+}
+
+// The rebuild arm: a fresh history walk over the scope's window, keeping its live position when it has one. Pressing Resync
+// on a retired scope is the owner asking to read it again, so the ingestion intent the bulk rule dropped is restored with it;
+// otherwise the next reconcile would retire it at once.
+async function rebaseline(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource, key: SourceKey, s: ScopeState, o: { retired: boolean; restoreBulk: boolean; claim?: Claim }): Promise<void | Refusal> {
+  let restoreBulk = o.restoreBulk;
+  if (o.retired) {
     // A scope the source no longer declares has nothing to rebuild: the Board still lists it from its old retirement record,
     // and reviving it would let the scheduler read a repository the owner removed from coverage.
-    const declared = z.array(ScopeDecl).parse(await deps.calls.scopes(src, account, CALL_MS));
-    if (!declared.some((d) => d.scope === scope)) return refuse("not_declared", `the source no longer declares ${scope}: it stays retired`);
+    const declared = z.array(ScopeDecl).parse(await deps.calls.scopes(src, key.account, CALL_MS));
+    if (!declared.some((d) => d.scope === key.scope)) return refuse("not_declared", `the source no longer declares ${key.scope}: it stays retired`);
     const why = await deps.store.pool.query(
       "select detail->>'bulk' as bulk from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'retired' order by at desc limit 1",
       [ws, key.source, key.account, key.scope],
@@ -1171,10 +1183,9 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
     if (Date.parse(from) >= now.getTime()) return refuse("window_expired", `the vendor can list only from ${from}, after now`);
     history = started;
   }
-  const r = await deps.store.tx(async (tx) => {
-    const refused = o.claim ? await o.claim(tx) : undefined;
-    if (refused) return refused;
-    const conn = await lockConnection(tx);
+  const bulk = bulkIntent(ws, src.connection);
+  const r = await claimedTx(deps, o.claim, async (tx) => {
+    const conn = restoreBulk ? await bulk.lock(tx) : undefined;
     if (restoreBulk) await lockHead(tx, ws);
     // Keep the scope's own live position when it has one: the history walk fills the window, and a fresh cursor from now
     // would silently skip anything that arrived since the last poll. Its `liveSince` and module state go with it, or that
@@ -1182,17 +1193,16 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
     const locked = await loadScope(tx, ws, key, { lock: true });
     // A reconcile may have retired the scope while the vendor calls ran: only a resync that began on a retired scope revives it.
     if (!locked) return refuse("superseded", "the scope was removed while the resync ran");
-    if (!retired && locked.state === "retired") return refuse("superseded", "the scope was retired while the resync ran");
+    if (!o.retired && locked.state === "retired") return refuse("superseded", "the scope was retired while the resync ran");
     if (locked.liveRun !== null) return refuse("superseded", "a pass is running on the scope: resync after it ends");
     const kept = locked.live !== null;
     const live = locked.live ?? s.live ?? fresh;
-    if (!live) throw new Error(`resync ${source}/${account}/${scope}: no live cursor to rebuild from`);
+    if (!live) throw new Error(`resync ${key.source}/${key.account}/${key.scope}: no live cursor to rebuild from`);
     const liveSince = kept ? (locked.liveSince ?? now) : now;
     const step = await transition(tx, ws, key, locked, { kind: "rebuild", live, history, liveSince, from, to: now.toISOString(), kept }, { decl: src.decl, now, ...(kept ? {} : { moduleState: {} }) });
     if ("kind" in step || !restoreBulk) return step;
-    // The rebuild committed in this transaction: only now restore the bulk intent, and tell the Connections page as its own
-    // toggle does, so the "Ingest everything" switch does not stay off while the connection is ingesting.
-    await restoreBulkIntent(tx, conn);
+    // The rebuild committed in this transaction: only now restore the bulk intent.
+    await bulk.restore(tx, conn);
     return step;
   });
   if ("kind" in r) return r;
