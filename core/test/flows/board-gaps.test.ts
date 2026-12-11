@@ -4,7 +4,7 @@ import { z } from "zod";
 import { InputError, type ModelsPort } from "../../src/board/index.ts";
 import { AttemptId } from "../../src/kinds/index.ts";
 import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
-import { boardWorld, type BoardWorld } from "../board-fixture.ts";
+import { boardWorld, type BoardWorld } from "../board-world.ts";
 import { until } from "../until.ts";
 import { channelChat } from "../chat-fixture.ts";
 

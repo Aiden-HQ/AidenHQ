@@ -11,7 +11,7 @@ import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { memVault, testDecl } from "../sources-fixture.ts";
+import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { channelChat } from "../chat-fixture.ts";
 
 setDefaultTimeout(30_000);

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { boardHttp } from "../board-http.ts";
+import { boardHttp } from "../board-world.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

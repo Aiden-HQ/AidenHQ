@@ -1,7 +1,5 @@
 import { expect, test } from "bun:test";
 import { createPublicKey, verify } from "node:crypto";
-import { cpSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from "../../launcher/protocol.ts";
 import { type Actor } from "../../src/kinds/index.ts";
@@ -12,16 +10,16 @@ import type { AppImages } from "../../src/apps/index.ts";
 import { external } from "../fixture.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { sharedWorld } from "../shared-world.ts";
-import { memVault, testDecl } from "../sources-fixture.ts";
+import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { USERS } from "@aidenhq/core-sdk";
 import { USERS as GITHUB_USERS } from "../../modules/github/src/decl.ts";
+import { appsOfficial } from "../apps-world.ts";
 
 // Phase 3b Task 9, the apps platform's data tools: an app's own API (`app_query` reads, `app_api` callers), the warehouse reads
 // and each agent's own cursor, the in-app requests and each viewer's own thread, people roles, one-off scripts, the Studio's
 // build records and the librarian's identity decisions. Real module, real Postgres; the launcher and the app's own server are
 // faked at their ports.
 
-const MODULES = join(import.meta.dir, "../../modules");
 const OFFICIAL = join(fixtures, "apps-run/official");
 const LOCAL = join(fixtures, "apps-data/local");
 const noCalls = { scopes: async () => [], start: async () => ({}), fetch: async () => ({}), summonCheck: async () => "ok", webhook: async () => ({}), listen: async () => ({}) };
@@ -40,9 +38,7 @@ const usersDecl = (name: string) => ({
 });
 
 async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<void>; answerAfterMs?: number } = {}) {
-  const official = mkdtempSync(join(tmpdir(), "ahq-apps-data-"));
-  cpSync(OFFICIAL, official, { recursive: true });
-  cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
+  const official = appsOfficial(OFFICIAL);
   const sent: Sent[] = [];
   const answer0 = { status: 200, headers: { "content-type": "application/json", "set-cookie": "sid=secret", "x-app": "1" } as Record<string, string | string[]>, body: JSON.stringify({ items: [{ id: 1 }] }) };
   const answer = { ...answer0, headers: { ...answer0.headers } };

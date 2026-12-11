@@ -8,7 +8,7 @@ import type { SourceCalls, SourceWebhook } from "../../src/sources/index.ts";
 import { world, type World } from "../fixture.ts";
 import { dropModuleRoles } from "../harness.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
-import { memVault, testDecl } from "../sources-fixture.ts";
+import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 
 const SECRET = "slack-signing-secret";

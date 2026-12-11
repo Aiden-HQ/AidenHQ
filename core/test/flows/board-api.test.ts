@@ -9,7 +9,7 @@ import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/ind
 import { close, comment, createTask, drainUnarmed, type AttemptCtx } from "../../src/work/index.ts";
 import type { Models } from "../../src/models/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
-import { boardWorld, type BoardWorld } from "../board-fixture.ts";
+import { boardWorld, type BoardWorld } from "../board-world.ts";
 import { until } from "../until.ts";
 
 let w: BoardWorld | undefined;

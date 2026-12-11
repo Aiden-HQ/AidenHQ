@@ -8,7 +8,7 @@ import { fleetStatus } from "../../src/work/index.ts";
 import { scopesEmpty } from "../../src/store/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
-import { memVault, objectOf, testDecl } from "../sources-fixture.ts";
+import { memVault, objectOf, testDecl } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 import { boardPart, boardRoutes, connectionRoutes, isRaw, type Route } from "../../src/board/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";

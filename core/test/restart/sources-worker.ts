@@ -4,7 +4,7 @@ import { pingParent } from "../../src/proc/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { memVault, testDecl } from "../sources-fixture.ts";
+import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { inStep } from "./latch.ts";
 
 // A worker process for the sources restart test: the real runner over a fixed vendor (forty messages at a fixed time,

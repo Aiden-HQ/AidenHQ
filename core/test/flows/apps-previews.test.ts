@@ -1,6 +1,4 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { keptPort } from "../fakes/app-port.ts";
@@ -10,12 +8,12 @@ import type { AppImages } from "../../src/apps/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { z } from "zod";
+import { appsOfficial } from "../apps-world.ts";
 
 // Pull request previews (legacy apps-mcp previews.ts): the real apps platform says which PRs of a shared app preview, from the
 // change feed's events; the kernel builds and runs each at its head in the background, as `<app>-pr-<n>` with its parent's
 // declaration and the preview overrides, and the gate opens it at pr-<n>.<host> with the parent's access.
 
-const MODULES = join(import.meta.dir, "../../modules");
 const RUN = join(fixtures, "apps-run");
 const sha = (c: string) => c.repeat(40);
 const Emit = z.object({ position: z.string(), kind: z.literal("emit"), event: z.string() });
@@ -64,9 +62,7 @@ afterEach(async () => {
 }, 30_000);
 
 async function previewWorld() {
-  const official = mkdtempSync(join(tmpdir(), "ahq-previews-"));
-  cpSync(join(RUN, "official"), official, { recursive: true });
-  cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
+  const official = appsOfficial();
   const fake = fakePort();
   const built: { name: string; sha: string | undefined; repo: string | undefined; branch: string | undefined }[] = [];
   const held = new Map<string, () => void>();

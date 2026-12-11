@@ -10,7 +10,7 @@ import { createOTP } from "@better-auth/utils/otp";
 import { boardRoutes, indexTask, ownerMcp, pushRoutes } from "../../src/board/index.ts";
 import { TaskId, type UserId } from "../../src/kinds/index.ts";
 import { until } from "../until.ts";
-import { boardHttp } from "../board-http.ts";
+import { boardHttp } from "../board-world.ts";
 import { world } from "../fixture.ts";
 
 const OPS = join(import.meta.dir, "..", "..", "..", "ops", "operator");

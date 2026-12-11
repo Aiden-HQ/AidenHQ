@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { refuse } from "../../src/kinds/index.ts";
 import { appCode, githubPulls, gitCache, ownerTickets, PublishArgs, publishApp, publishRefusal, repoRefusal, type CodeHost, type PullApi } from "../../src/sandbox/index.ts";
+import { bareRepo, sh } from "../box-world.ts";
 
 // An app's code from the owner's Claude (`code.publish_app`, with `appCode`) on real git: the remotes are local bare repos, the
 // pull request side a recorder. The repository is `acme-agents/<name>`, as an agents-org repository is on GitHub.
@@ -12,13 +13,6 @@ const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const f of cleanup.splice(0).reverse()) f();
 });
-
-const sh = async (cwd: string, ...cmd: string[]) => {
-  const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null" } });
-  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  if (code !== 0) throw new Error(`${cmd.join(" ")}: ${err}`);
-  return out.trim();
-};
 
 const STARTER = { "package.json": '{ "name": "starter" }\n', "src/index.ts": "export {};\n", "catalog.html": "<p>catalog</p>\n", ".gitattributes": "catalog.html export-ignore\n.gitattributes export-ignore\n" };
 
@@ -34,15 +28,7 @@ async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "
   }
   /** A repository as GitHub makes one with auto_init: a README on its default branch. */
   const create = async (name: string, files: Record<string, string> = { "README.md": "# app\n" }) => {
-    const work = join(dir, `work-${name}`);
-    await sh(dir, "git", "init", "-q", "-b", "main", work);
-    for (const [p, t] of Object.entries(files)) {
-      mkdirSync(join(work, p, ".."), { recursive: true });
-      writeFileSync(join(work, p), t);
-    }
-    await sh(work, "git", "add", "-A");
-    await sh(work, "git", "commit", "-q", "-m", "initial");
-    await sh(dir, "git", "clone", "-q", "--bare", work, join(remotes, `${name}.git`));
+    await bareRepo(join(remotes, `${name}.git`), [files]);
     // A rule nothing could read beforehand: GitHub refuses any commit not made by itself, in its own words.
     if (o.signed === "hidden") {
       const hook = join(remotes, `${name}.git`, "hooks", "pre-receive");

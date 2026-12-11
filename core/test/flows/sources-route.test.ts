@@ -8,7 +8,7 @@ import { assign, close, syncModuleSubscriptions, type Delivered } from "../../sr
 import type { Executor } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { memVault, testDecl } from "../sources-fixture.ts";
+import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 
 // The summoning source: its connection attests, its manifest declares the 👀 reaction and one designated read tool.

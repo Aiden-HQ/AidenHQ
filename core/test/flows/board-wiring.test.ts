@@ -9,12 +9,11 @@ import { append, prune } from "../../src/events/index.ts";
 import { WriteId } from "../../src/kinds/index.ts";
 import { libraryCredential, libraryFetch } from "../../src/lifecycle/index.ts";
 import { syncModuleSubscriptions } from "../../src/work/index.ts";
-import { boardWorld } from "../board-fixture.ts";
-import { client, signIn } from "../board-signin.ts";
+import { boardWorld, client, signIn } from "../board-world.ts";
 import { world } from "../fixture.ts";
 import { hostWorld } from "../modhost-world.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { memVault, testDecl } from "../sources-fixture.ts";
+import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 import { boardPart } from "../../src/board/index.ts";
 

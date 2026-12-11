@@ -2,7 +2,7 @@
 // a task started with what it cost, the one-line pointers on a delegated card, and the routing description on an assignee.
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
-import { boardWorld, type BoardWorld } from "./../board-fixture.ts";
+import { boardWorld, type BoardWorld } from "../board-world.ts";
 import { createTask } from "../../src/work/index.ts";
 import { until } from "../until.ts";
 

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { MASK } from "../../src/text/index.ts";
-import { boardWorld, type BoardWorld } from "../board-fixture.ts";
+import { boardWorld, type BoardWorld } from "../board-world.ts";
 
 let w: BoardWorld | undefined;
 afterEach(async () => {
