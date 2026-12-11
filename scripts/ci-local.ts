@@ -19,7 +19,7 @@ const git = (...a: string[]) => execFileSync("git", a, { cwd: root, encoding: "u
 const lines = (s: string) => s.split("\n").filter(Boolean);
 
 function changedFiles(mergeBase: string) {
-  return [...new Set([...lines(git("diff", "--name-only", mergeBase)), ...lines(git("ls-files", "--others", "--exclude-standard"))])];
+  return [...new Set([...lines(git("diff", "--name-only", "--no-renames", mergeBase)), ...lines(git("ls-files", "--others", "--exclude-standard"))])];
 }
 
 export function select(files: string[]) {
@@ -28,11 +28,21 @@ export function select(files: string[]) {
   return { ...sel, suites: map.suites.filter((s: Suite) => sel.names.includes(s.name)) };
 }
 
-// `aidenhq ship checkout` records the PR's head branch as `ship.pr-<n>.branch` in the clone's git config: a clone holding it is a ship fix round's.
-const shipFixRound = () => { try { return git("config", "--get-regexp", "^ship\\.pr-[0-9]+\\.branch$") !== ""; } catch { return false; } };
+// `aidenhq ship checkout` records each PR's head as `refs/ship/base/pr-<n>` and its branch as `ship.pr-<n>.branch` in the clone's git config:
+// a checkout descending from one is a ship fix round's, and the round's diff starts there. A clone left for another branch is not.
+function shipFixBase(): string | undefined {
+  try {
+    for (const l of lines(git("config", "--get-regexp", "^ship\\.pr-[0-9]+\\.branch$"))) {
+      const ref = `refs/ship/base/pr-${/^ship\.pr-(\d+)\./.exec(l)?.[1]}`;
+      try { git("merge-base", "--is-ancestor", ref, "HEAD"); return git("rev-parse", ref); } catch { /* not this PR's */ }
+    }
+  } catch { /* no ship checkout in this clone */ }
+  return undefined;
+}
 
 async function main() {
-  const mergeBase = git("merge-base", base, "HEAD");
+  const fixBase = shipFixBase();
+  const mergeBase = fixBase ?? git("merge-base", base, "HEAD");
   if (!list) {
     // Shared copies are synced first, so the selection covers the diff this run leaves behind and drift never reaches CI.
     const before = new Set(lines(git("diff", "--name-only")));
@@ -42,7 +52,7 @@ async function main() {
   }
   const files = changedFiles(mergeBase);
   const sel = select(files);
-  console.log(`Diff against ${base} (merge-base ${mergeBase.slice(0, 12)}): ${files.length} file(s)`);
+  console.log(`Diff against ${fixBase ? "the PR head" : base} (merge-base ${mergeBase.slice(0, 12)}): ${files.length} file(s)`);
   console.log(sel.all ? `Every suite: ${sel.why}` : sel.names.length ? "Suites touched by the changed files" : "No suite needs testing");
   for (const s of sel.suites) console.log(`  ${s.name}: ${s.run ?? "bun run test"}`);
 
@@ -54,9 +64,9 @@ async function main() {
   const selectCore = (cmd: string) => execFileSync("node", [".github/ci/select.ts", cmd], { cwd: root, encoding: "utf8", env: { ...process.env, BASE: mergeBase } }).trim();
   const scope = selectCore("core-scope");
   if (!list && scope !== "none" && !existsSync(join(root, "core/node_modules"))) install("core");
-  const fix = shipFixRound();
+  const fix = fixBase !== undefined;
   const flows = scope === "none" ? [] : fix ? coreExtra(files, coreTests(join(root, "core"))).map((f) => `./${f}`) : lines(selectCore("core"));
-  if (fix) console.log("Ship fix round: only the changed tests and the touched modules' own run here; CI runs the rest of core's affected flows.");
+  if (fix) console.log("Ship fix round: what changed since the PR head; core flows are the changed tests and the touched modules' own, and CI runs the rest.");
   for (const f of flows) console.log(`  core flow ${f}`);
   console.log("  supply-chain (always): npm-age.ts, pins.ts");
   if (list) return;
