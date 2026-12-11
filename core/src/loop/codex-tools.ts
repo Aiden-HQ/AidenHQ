@@ -176,6 +176,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       });
     },
     async released(caller, name, args) {
+      // Evidence only: arguments the database cannot hold (jsonb takes no NUL) are left out, and the box still gets its answer.
       await store.tx(async (tx) => {
         const { rows } = await tx.query("select run_state from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 for update", [caller.ws, caller.sandbox, caller.gen]);
         if (!rows[0]) return;
@@ -185,7 +186,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         if (seen.length >= RELEASED_MAX || seen.some((c) => c.tool === name && hashOf(c.args) === hashOf(args))) return;
         s.released = [...seen, { tool: name, args, gen: caller.gen }];
         await tx.query("update core.sandboxes set run_state = $3 where workspace_id = $1 and id = $2", [caller.ws, caller.sandbox, JSON.stringify(s)]);
-      });
+      }).catch((e: unknown) => console.error("box call: its release was not kept", errText(e).slice(0, 200)));
     },
     async offers(caller, name) {
       return (await offered(caller))?.tools.some((t) => t.name === name) === true;
