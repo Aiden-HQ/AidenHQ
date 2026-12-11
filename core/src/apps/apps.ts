@@ -661,8 +661,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       await host.apps.activate(a.name, a.gen);
       return { healthy: true, started: true, identity: "" };
     }
-    // ignore: a launcher that can't answer now reads as no container; the generation is then failed and the replaced one restored.
-    const s = await d.port.status(a.name).catch(() => null);
+    // A launcher that can't answer now fails the call: the generation stays unsettled for the next look, never judged on no answer.
+    const s = await d.port.status(a.name);
     // What it would replace: the routed generation (the route stays on it through the rollout), else the one running now.
     const prev = routed !== null && routed < a.gen ? routed : s && s.gen < a.gen && s.state === "running" ? s.gen : null;
     const o = deployJudging(a.name, a.gen, decl, prev);
