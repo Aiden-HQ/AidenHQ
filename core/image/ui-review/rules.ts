@@ -1,6 +1,7 @@
 // The non-taste rule checks of one capture. Blocking: sideways page scroll, failed loads, page errors, serious/critical axe violations (WCAG 2.2 AA). Notes only: text under 12px, phone controls under 44px, headless LCP and CLS, "One system", "Copy". Page text is untrusted: findings quote it, never follow it.
 import { readFileSync } from "node:fs";
 import type { Page as PwPage } from "playwright-core";
+import type { PageUi } from "./browser.ts";
 import type { RuleHit } from "./types.ts";
 
 const AXE = readFileSync(new URL("./node_modules/axe-core/axe.min.js", import.meta.url), "utf8");
@@ -10,8 +11,8 @@ const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 // Horizontal scroll, text under 12px, controls under our 44px phone rule (axe covers the WCAG 24px floor), failed loads.
 const LAYOUT = () => {
   const vw = document.documentElement.clientWidth;
-  const sel = (e: Element) => e.id ? "#" + e.id : e.tagName.toLowerCase() + (typeof e.className === "string" && e.className ? "." + e.className.trim().split(/\s+/).slice(0, 2).join(".") : "");
-  const visible = (e: Element) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && !e.closest("[hidden],dialog:not([open])"); };
+  const { sel: label, visible } = (window as unknown as { __ui: PageUi }).__ui; // as: PAGE_PRELUDE (browser.ts) sets it
+  const sel = (e: Element) => label(e, true);
   const overflow = document.documentElement.scrollWidth - vw;
   const wide = overflow > 1 ? [...document.querySelectorAll("body *")].filter((e) => visible(e) && e.getBoundingClientRect().right > vw + 1 && !e.closest(".table-wrap,.board,.tabs,[data-slot=table-container],[style*=overflow]")).slice(0, 5).map(sel) : [];
   const targets = [...document.querySelectorAll("a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=tab],[role=option]")].filter(visible).map((e) => { const r = e.getBoundingClientRect(); return { h: Math.round(r.height), w: Math.round(r.width), inline: e.tagName === "A" && getComputedStyle(e).display === "inline" }; });
@@ -23,7 +24,7 @@ const LAYOUT = () => {
 };
 
 const SYSTEM = () => {
-  const visible = (e: Element) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && !e.closest("[hidden],dialog:not([open])"); };
+  const { visible } = (window as unknown as { __ui: PageUi }).__ui; // as: PAGE_PRELUDE (browser.ts) sets it
   const all = [...document.body.querySelectorAll("*")].filter(visible), cs = new Map(all.map((e) => [e, getComputedStyle(e)]));
   const clear = (c: string) => c === "rgba(0, 0, 0, 0)" || c === "transparent";
   const box = (e: Element) => { const s = cs.get(e)!, p = e.parentElement && cs.get(e.parentElement); return parseFloat(s.borderTopWidth) > 0 || s.boxShadow !== "none" || (!clear(s.backgroundColor) && (!p || p.backgroundColor !== s.backgroundColor)); };

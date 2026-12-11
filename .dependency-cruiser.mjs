@@ -44,7 +44,7 @@ export default {
     {
       name: "core-standalone",
       severity: "error",
-      comment: "Nothing under core/ imports a path outside core/ (the new core ships as its own image): copy the helper into core/ with its tests. [R:core.side-by-side]",
+      comment: "Nothing under core/ imports a path outside core/ (the new core ships as its own image): copy the helper into core/ with its tests.",
       from: { path: "^core/" },
       to: { dependencyTypes: ["local", "aliased"], pathNot: "^core/" },
     },
@@ -58,7 +58,7 @@ export default {
     {
       name: "sdk-standalone",
       severity: "error",
-      comment: "core/sdk is the MIT module SDK: it imports only zod and its own files, never core/src (AGPL). Move the shared part into core/sdk and import it from there. [R:core.side-by-side]",
+      comment: "core/sdk is the MIT module SDK: it imports only zod and its own files, never core/src (AGPL). Move the shared part into core/sdk and import it from there. [R:core.modules-through-sdk]",
       from: { path: "^core/sdk/" },
       to: { path: "^core/(src|test|modules)/" },
     },
@@ -72,7 +72,7 @@ export default {
     {
       name: "core-not-modules",
       severity: "error",
-      comment: "core/src never imports core/modules: a module's behaviour is a declaration or worker code the host loads, so move shared code into core/src or the module's own folder. Fix: delete the import. [R:core.side-by-side]",
+      comment: "core/src never imports core/modules: a module's behaviour is a declaration or worker code the host loads, so move shared code into core/src or the module's own folder. Fix: delete the import. [R:design.generic-core]",
       from: { path: "^core/src/" },
       to: { path: "^core/modules/" },
     },

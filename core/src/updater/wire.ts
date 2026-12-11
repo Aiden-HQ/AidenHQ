@@ -19,7 +19,7 @@ import { composeServices, createHealth, publicPing } from "./health.ts";
 import { createReboot, flagSince, kernelRebootTried, newerKernel, packageLocked } from "./reboot.ts";
 import { routeWatch } from "./overdue.ts";
 import { startDockerDf, textfileDir, writeAtomic, writeHostMetrics, type ContainerExits, type DockerDfState } from "./host-metrics.ts";
-import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, readSecretsCutover, rolesOf, secretsCutoverFile, writeWhole } from "./host.ts";
+import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, type Exec, readSecretsCutover, rolesOf, secretsCutoverFile, writeWhole } from "./host.ts";
 import { launcherPreparing, releaseDigests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource } from "./manifest.ts";
@@ -44,6 +44,84 @@ async function reclaimState(dir: string): Promise<ReclaimState | null> {
   return readReclaim(await Bun.file(reclaimStateFile(dir)).text().catch(() => null));
 }
 
+/** Module networks are the updater's (`joinModuleNetworks`), never the launcher's sweep: a kernel restart rejoins them itself. */
+const MODULE_NETWORK = /^aidenhq-mod-/;
+
+/** The restart verb: one compose service recreated, and back only once it holds its networks again (and, for Postgres, accepts
+ *  connections). Every wait has the same deadline, so a hung Docker daemon never keeps the lock. */
+export function serviceRestart(d: { exec: Exec; compose: string[]; joinModuleNetworks(): Promise<void>; now?: () => number; sleep?: (ms: number) => Promise<unknown>; deadlineMs?: number }) {
+  const { exec, compose } = d;
+  // A monotonic clock: a host clock step never turns a cut-off recreate into a refusal.
+  const now = d.now ?? (() => performance.now());
+  const sleep = d.sleep ?? Bun.sleep;
+  const deadline = d.deadlineMs ?? RESTART_MS;
+  // A compose recreate keeps only the networks the compose file declares; the launcher attaches app networks (and the gate's
+  // canary networks) by hand and rejoins them on its sweep.
+  const networksOf = async (service: string): Promise<string[] | null> => {
+    const ps = await exec([...compose, "ps", "-q", service], { timeoutMs: 30_000 });
+    if (ps.code !== 0) return null;
+    const id = ps.out.trim().split("\n")[0] ?? "";
+    if (!id) return [];
+    const r = await exec(["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", id], { timeoutMs: 30_000 });
+    if (r.code !== 0) return null;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(r.out || "{}");
+    } catch {
+      return null;
+    }
+    const parsed = z.record(z.string(), z.unknown()).nullable().safeParse(raw);
+    return parsed.success ? Object.keys(parsed.data ?? {}) : null;
+  };
+  // The kernel records the restart as done when this returns, so the service is only back once the launcher's sweep has
+  // rejoined the networks it held. A network whose run ended during the recreate is gone on purpose.
+  const rejoin = async (service: string, before: string[], at: number): Promise<void> => {
+    for (;;) {
+      const networks = await networksOf(service);
+      if (!networks) throw new RestartUnknown(`restarting ${service} may have happened, but the networks it holds could not be read`);
+      const held = new Set(networks);
+      const missing = before.filter((network) => !held.has(network));
+      const gone = new Set<string>();
+      for (const network of missing) {
+        const r = await exec(["docker", "network", "inspect", network], { timeoutMs: 10_000 });
+        if (r.code !== 0 && /no such network/i.test(r.err)) gone.add(network);
+      }
+      if (!missing.some((network) => !gone.has(network))) return;
+      if (now() - at >= deadline) throw new RestartUnknown(`restarting ${service} took over ${deadline / 60_000} minutes to rejoin its networks: it may have restarted`);
+      await sleep(1_000);
+    }
+  };
+  return async (service: string): Promise<void> => {
+    const at = now();
+    const before = await networksOf(service);
+    if (!before) throw new Refused(`restarting ${service} failed: the networks it holds could not be read`);
+    // Raced on its own timer too: a Compose plugin that outlives the killed CLI and holds its pipes never keeps the lock.
+    const r = await Promise.race([exec([...compose, "up", "-d", "--force-recreate", "--no-deps", service], { timeoutMs: deadline }), sleep(deadline + 5_000).then(() => null)]);
+    if (r?.code === 0) {
+      // Readiness gets its own window: a slow recreate must not leave it less than the launcher's sweep needs.
+      const ready = now();
+      // A recreated kernel starts without its module networks: they are joined here, as after any `up`.
+      // A failed join is logged (the health loop's minute sweep joins again); one cut off by the deadline may still be running.
+      if (service === "kernel") {
+        const join = d.joinModuleNetworks().then(() => true, (e: unknown) => (console.error("updater: joining the kernel to the module networks failed", e), true));
+        if (!(await Promise.race([join, sleep(deadline).then(() => false)]))) throw new RestartUnknown(`restarting kernel took over ${deadline / 60_000} minutes to join its module networks: it may have restarted`);
+      }
+      await rejoin(service, before.filter((network) => !MODULE_NETWORK.test(network)), ready);
+      // The kernel writes its result to Postgres as soon as this returns: a postgres recreate must accept connections first.
+      if (service === "postgres") {
+        for (;;) {
+          if ((await exec([...compose, "exec", "-T", "postgres", "pg_isready", "-h", "127.0.0.1"], { timeoutMs: 10_000 })).code === 0) return;
+          if (now() - ready >= deadline) throw new RestartUnknown(`restarting postgres took over ${deadline / 60_000} minutes to accept connections: it may have restarted`);
+          await sleep(1_000);
+        }
+      }
+      return;
+    }
+    if (!r || now() - at >= deadline) throw new RestartUnknown(`restarting ${service} took over ${deadline / 60_000} minutes and was cut off: it may have restarted`);
+    throw new Refused(`restarting ${service} failed: ${(r.err || r.out).trim().slice(0, 300)}`);
+  };
+}
+
 export const BIN = "/usr/local/lib/aidenhq/aidenhq-updater";
 const LOCAL: Exposure = { mode: "local", lan: false };
 /** sha256 hex of a file, streamed (a dump can be large). */
@@ -66,7 +144,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const cfg = configStore(dir);
   const kept = keptStore(dir);
   const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
-  const probe = () => hostProbe(exec, (k => (k ? { probeKey: k } : {}))(envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY")));
+  // The host facts a route check reads (`ss`, `tailscale`, `ufw`) are bounded: a hung one fails the check, never holds the health tick.
+  const probe = () => hostProbe(async (argv) => {
+    const r = await exec(argv, { timeoutMs: 30_000 });
+    // Unknown, never a fact: a `ufw status` cut off must not read as no firewall.
+    if (r.timedOut) throw new Error(`${argv.join(" ")} did not answer within 30 s`);
+    return r;
+  }, (k => (k ? { probeKey: k } : {}))(envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY")));
   const shipsGate = () => {
     try {
       return Boolean(CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8"))).images.gate);
@@ -262,42 +346,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   };
   let available: Available | null = null;
   let listing: Promise<string[]> | undefined;
-  // A compose recreate keeps only the networks the compose file declares; the launcher attaches app networks (and the gate's
-  // canary networks) by hand and rejoins them on its sweep.
-  const networksOf = async (service: string): Promise<string[] | null> => {
-    const ps = await exec([...compose, "ps", "-q", service], { timeoutMs: 30_000 });
-    if (ps.code !== 0) return null;
-    const id = ps.out.trim().split("\n")[0] ?? "";
-    if (!id) return [];
-    const r = await exec(["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", id], { timeoutMs: 30_000 });
-    if (r.code !== 0) return null;
-    let raw: unknown;
-    try {
-      raw = JSON.parse(r.out || "{}");
-    } catch {
-      return null;
-    }
-    const parsed = z.record(z.string(), z.unknown()).nullable().safeParse(raw);
-    return parsed.success ? Object.keys(parsed.data ?? {}) : null;
-  };
-  // The kernel records the restart as done when this returns, so the service is only back once the launcher's sweep has
-  // rejoined the networks it held. A network whose run ended during the recreate is gone on purpose.
-  const rejoin = async (service: string, before: string[], at: number): Promise<void> => {
-    for (;;) {
-      const networks = await networksOf(service);
-      if (!networks) throw new RestartUnknown(`restarting ${service} may have happened, but the networks it holds could not be read`);
-      const now = new Set(networks);
-      const missing = before.filter((network) => !now.has(network));
-      const gone = new Set<string>();
-      for (const network of missing) {
-        const r = await exec(["docker", "network", "inspect", network], { timeoutMs: 10_000 });
-        if (r.code !== 0 && /no such network/i.test(r.err)) gone.add(network);
-      }
-      if (!missing.some((network) => !gone.has(network))) return;
-      if (performance.now() - at >= RESTART_MS) throw new RestartUnknown(`restarting ${service} took over ${RESTART_MS / 60_000} minutes to rejoin its networks: it may have restarted`);
-      await Bun.sleep(1_000);
-    }
-  };
   const apiDeps: ApiDeps = {
     store,
     verify: async (release) => (release ? verified(release) : newest()),
@@ -380,30 +428,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         return r.out.split("\n").map((l) => l.trim()).filter((n) => n && !NOT_RESTARTABLE.has(n));
       })().finally(() => (listing = undefined))),
     // A deadline, so a hung Docker daemon never keeps the lock; a recreate cut off by it may have happened.
-    restart: async (service) => {
-      // A monotonic clock: a host clock step never turns a cut-off recreate into a refusal.
-      const at = performance.now();
-      const before = await networksOf(service);
-      if (!before) throw new Refused(`restarting ${service} failed: the networks it holds could not be read`);
-      // Raced on its own timer too: a Compose plugin that outlives the killed CLI and holds its pipes never keeps the lock.
-      const r = await Promise.race([exec([...compose, "up", "-d", "--force-recreate", "--no-deps", service], { timeoutMs: RESTART_MS }), Bun.sleep(RESTART_MS + 5_000).then(() => null)]);
-      if (r?.code === 0) {
-        // Readiness gets its own window: a slow recreate must not leave it less than the launcher's sweep needs.
-        const ready = performance.now();
-        await rejoin(service, before, ready);
-        // The kernel writes its result to Postgres as soon as this returns: a postgres recreate must accept connections first.
-        if (service === "postgres") {
-          for (;;) {
-            if ((await exec([...compose, "exec", "-T", "postgres", "pg_isready", "-h", "127.0.0.1"], { timeoutMs: 10_000 })).code === 0) return;
-            if (performance.now() - ready >= RESTART_MS) throw new RestartUnknown(`restarting postgres took over ${RESTART_MS / 60_000} minutes to accept connections: it may have restarted`);
-            await Bun.sleep(1_000);
-          }
-        }
-        return;
-      }
-      if (!r || performance.now() - at >= RESTART_MS) throw new RestartUnknown(`restarting ${service} took over ${RESTART_MS / 60_000} minutes and was cut off: it may have restarted`);
-      throw new Refused(`restarting ${service} failed: ${(r.err || r.out).trim().slice(0, 300)}`);
-    },
+    restart: serviceRestart({ exec, compose, joinModuleNetworks: () => host.joinModuleNetworks() }),
   };
 
   const probeKey = () => envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
@@ -565,7 +590,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     reboot: () => reboot.step(),
     store,
     now: () => Date.now(),
-    route: routeWatch(store, () => host.verifyRoute()),
+    // One look with no wait for a certificate (the two-failure rule is the patience): a failing hop never holds the health tick.
+    route: routeWatch(store, async () => {
+      const r = await verifyRoute(expo.read(), probe(), { gate: shipsGate(), waitMs: 0 });
+      return r.ok ? { ok: true } : { ok: false, hop: r.hop };
+    }),
     disk: apiDeps.disk,
     usage: () => {
       const s = statfsSync(paths.data);

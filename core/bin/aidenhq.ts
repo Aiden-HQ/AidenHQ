@@ -14,7 +14,7 @@
 //                               (the kernel's keys, adapter bearers, the send key, the gate's secret and key, module services' keys) and write each
 //                               mounted file from the vault; --prune removes the folder's other files the vault holds
 //   setup-link [--hash h] [--email e] [--name n]   a one-time /setup?token= path (--hash stores the caller's own token hash instead)
-//   reset <email>               end the account's sessions, clear its authenticator, print a setup link bound to its email
+//   reset <email>               end the account's sessions, devices and MCP grants, clear its authenticator, print a setup link bound to its email
 //   verify --from <legacy root> [--pc-schema s] [--warehouse-url u | --no-warehouse]   check the imported core against the frozen legacy stores
 //                               (the warehouse URL defaults to AIDENHQ_LEGACY_WAREHOUSE_URL); prints the report JSON,
 //                               writes it to cutover.report, exits 0 only when every check passes

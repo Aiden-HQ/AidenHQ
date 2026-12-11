@@ -3,7 +3,7 @@
 // count and health, and the cgroup id cAdvisor names it by), `docker.prom` (Docker's disk breakdown and the build-cache prune) and
 // `reclaim.prom` (the Docker reclaim's last run and its counts) and `http.prom` (the kernel's route timings). Only the updater holds the host's Docker and systemd, so it writes
 // them into the monitoring module's textfile volume (the one node-exporter mounts read-only) on its own 30 s loop, taking no lock.
-import { renameSync, writeFileSync } from "node:fs";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { PROJECT } from "./compose.ts";
@@ -16,6 +16,10 @@ import { maskLogText } from "./log-mask.ts";
 /** The docker volume node-exporter's `textfile` volume is (the release's `foreign.monitoring.services.node-exporter.volumes`; a test keeps them equal). */
 export const TEXTFILE_VOLUME = `${PROJECT}_${moduleVolume("monitoring", "textfile")}`;
 export const HOST_METRICS_MS = 30_000;
+/** Textfiles a past release wrote and this one no longer does: removed by name, or node-exporter keeps serving the last copy and
+ *  `HostMetricsStale` fires forever. Never "every name this round did not write": a failed source keeps its file on purpose, and the
+ *  kernel writes its own files in the same folder. */
+const RETIRED_TEXTFILES: readonly string[] = [];
 
 type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 
@@ -357,6 +361,8 @@ export type HostMetricsDeps = {
   timings?(): Promise<string | null>;
   /** The last secrets cutover outcome (`secrets-cutover.json`), null before one was recorded. */
   cutover?(): SecretsCutoverState | null;
+  /** The retired textfile names to remove (tests name their own). */
+  retired?: readonly string[];
 };
 
 /** One round: every file. A failing systemd or Docker source leaves its own file as it was (it goes stale, which `HostMetricsStale`
@@ -413,6 +419,7 @@ export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
     d.write(dir, "secrets.prom", renderSecretsCutover(d.cutover()));
     wrote.push("secrets.prom");
   }
+  for (const name of d.retired ?? RETIRED_TEXTFILES) rmSync(join(dir, name), { force: true });
   if (problems.length) throw new Error(`host metrics: ${problems.join("; ")}`);
   return wrote;
 }

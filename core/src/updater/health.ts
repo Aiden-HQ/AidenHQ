@@ -16,6 +16,8 @@ const CROWDED = 0.5;
 const DISK_USED_ALERT = 0.8;
 const FORECAST_FREE_LIMIT = 0.5;
 const FORECAST_MS = 24 * 60 * 60_000;
+/** DiskSpaceLow's `for: 15m`: the condition held that long (two disk ticks in a row) before the no-age sweep acts on it. */
+const DISK_ALERT_FOR_MS = 15 * 60_000;
 /** One sample per disk tick; 24 ticks cover the 6 h the alert's forecast reads. */
 const DISK_SAMPLES = 24;
 const USAGE_MS = 2 * 60_000;
@@ -46,7 +48,7 @@ export type HealthDeps = {
   networks?(): Promise<void>;
   /** The release's containers (the kernel's own is `live`'s): `core` marks the core's, as the module services are not. */
   services?(): Promise<{ name: string; running: boolean; core: boolean }[]>;
-  /** The route recheck while an update's route incident is open (overdue.ts routeWatch). */
+  /** The board route's 15-minute check (overdue.ts routeWatch). */
   route?(now: number): Promise<void>;
   /** The host's idle reboot (reboot.ts `createReboot().step`): a failure is logged, never fatal. */
   reboot?(): Promise<unknown>;
@@ -94,6 +96,7 @@ export function createHealth(d: HealthDeps) {
   let sweeping = false;
   let deadmanAt = Number.NEGATIVE_INFINITY;
   let downSince: number | null = null;
+  let diskAlertSince: number | null = null;
   const diskSamples: { at: number; free: number; total: number }[] = [];
   const stopped = new Map<string, number>();
   const told = new Set<string>();
@@ -162,7 +165,8 @@ export function createHealth(d: HealthDeps) {
           sample.free = disk.free;
           sample.total = disk.total ?? 0;
         }
-        if (!sweeping && diskAlerting(diskSamples, t)) {
+        diskAlertSince = diskAlerting(diskSamples, t) ? (diskAlertSince ?? t) : null;
+        if (!sweeping && diskAlertSince !== null && t - diskAlertSince >= DISK_ALERT_FOR_MS) {
           // The same steps as the 4 h reclaim with no age window, plus the build cache, whether or not the reserve prune
           // above ran; they stand in for this slot's routine runs, so those do not repeat them.
           reclaimAt = t;
@@ -177,6 +181,7 @@ export function createHealth(d: HealthDeps) {
           disk = await d.disk();
           sample.free = disk.free;
           sample.total = disk.total ?? 0;
+          if (!diskAlerting(diskSamples, t)) diskAlertSince = null;
         }
         const low = disk.free < disk.reserve;
         // Measured whenever the disk is crowded, so the fleet's operator reads where it goes (`usedBy`, the fleet read) whatever raised the alarm.
@@ -206,7 +211,7 @@ export function createHealth(d: HealthDeps) {
       // update has the kernel and services stopped on purpose.
       await checkPhases(d.store, t).catch((e: unknown) => console.error("updater: checking the update's phases failed", e));
       const updating = inDarkPhase(await d.store.read().catch(() => null));
-      await d.route?.(t).catch((e: unknown) => console.error("updater: checking the route again failed", e));
+      await d.route?.(t).catch((e: unknown) => console.error("updater: checking the route failed", e));
       if (updating) stopped.clear();
       if (updating || (await d.live())) downSince = null;
       else {

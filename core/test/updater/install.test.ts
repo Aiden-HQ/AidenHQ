@@ -135,6 +135,18 @@ test("a rerun of the running release only re-verifies; a rerun with another mode
   expect(w.log).toContain("switch public");
 });
 
+test("a running release left in failed_forward runs its upgrade again even when it answers, and ends good", async () => {
+  const w = world();
+  await install(w.deps, FLAGS);
+  const ran = w.log.filter((l) => l.startsWith("up ")).length;
+  const good = await w.store.read();
+  if (!good) throw new Error("no state after the install");
+  await w.store.write(state("failed_forward", { to: good.to, from: good.from }));
+  expect(await install(w.deps, FLAGS)).toBe(0);
+  expect(w.log.filter((l) => l.startsWith("up ")).length).toBe(ran + 1);
+  expect((await w.store.read())?.phase).toBe("good");
+});
+
 test("--one-click without the setup token's hash refuses before anything starts; a dry run never lets the manifest replace the updater", async () => {
   const w = world();
   expect(await install(w.deps, { ...FLAGS, oneClick: true })).toBe(1);

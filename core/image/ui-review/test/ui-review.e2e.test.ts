@@ -1,7 +1,8 @@
-// The ui-review engine's end-to-end tests. The ones that drive Chrome skip without AGENT_BROWSER_EXECUTABLE_PATH (so CI skips them).
-// Run them in the computer image against a throwaway copy of this worktree (WT = a fresh `git worktree add` or `cp -r` of it):
-//   docker run --rm --cpus 2 --memory 6g -v "$WT":/w aidenhq/computer:current sh -c 'cd /w/services/computer/image/ui-review && bun install --frozen-lockfile --ignore-scripts && cd /w/services/computer && perl -e "alarm shift; exec @ARGV" 900 node --test test/ui-review.e2e.test.ts'
-// The lanes add their tests below (capture, queue, measurements, references), each skipped without Chrome:
+// The ui-review engine's end-to-end tests. The ones that drive Chrome skip without AGENT_BROWSER_EXECUTABLE_PATH, so `bun test` on a host skips them;
+// CI runs them in the computer image (.github/workflows/tiers.yml, `core-ui-review`), which carries Chrome and the engine but not this folder.
+// Run them the same way, from the repository root, after `bun run image` (in core/):
+//   docker run --rm --user 1000:1000 --shm-size 1g -v "$PWD/core/image/ui-review/test:/opt/aidenhq/ui-review/test:ro" aidenhq-computer:<tag> sh -c 'cd /opt/aidenhq/ui-review && node --test test/ui-review.e2e.test.ts'
+// A Chrome test skips without Chrome like this:
 //   { skip: !process.env.AGENT_BROWSER_EXECUTABLE_PATH && "no Chrome" }
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -343,9 +344,11 @@ async function measuredCapture(url: string, width: number, theme: "light" | "dar
   const { chromium } = await import("../node_modules/playwright-core/index.mjs");
   const { measurePage } = await import("../measure.ts");
   const { measureMotion } = await import("../motion.ts");
+  const { PAGE_PRELUDE } = await import("../browser.ts");
   const b = await chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH });
   try {
     const ctx = await b.newContext({ viewport: { width, height: 900 }, colorScheme: theme });
+    await ctx.addInitScript(PAGE_PRELUDE); // the capture pipeline's contexts carry it (initScript)
     const p = await ctx.newPage();
     await p.goto(url);
     await p.waitForTimeout(400);

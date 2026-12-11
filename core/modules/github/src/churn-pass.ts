@@ -1,7 +1,7 @@
 import { readTool, z, type HostApi } from "@aidenhq/core-sdk";
 import { DEFAULT_CHURN_EXCLUDE, WINDOW_DAYS, churn, diffOf, type PrFile } from "./churn.ts";
 import { splitRepo, type GitHub } from "./client.ts";
-import { read, type Read } from "./tool.ts";
+import { read, within, type Read } from "./tool.ts";
 
 // The churn pass (docs/design/flow.md). The change feed's merge events (and the code host's own merge) only queue the PR here
 // (`queueMerges`, a row each, nothing else on the delivery); the module's one-minute tick works the queue a few at a time within a time
@@ -62,7 +62,7 @@ export async function churnTick(ctx: HostApi): Promise<void> {
     const repo = String(r.repo);
     const number = Number(r.number);
     try {
-      await Promise.race([readTool(ctx, "github", "flow_churn_merge", { repo, number }), new Promise((_, no) => setTimeout(() => no(new Error(`no answer in ${READ_MS / 1000} s`)), READ_MS))]);
+      await within(readTool(ctx, "github", "flow_churn_merge", { repo, number }), READ_MS);
       await ctx.db.query("delete from churn_queue where repo = $1 and number = $2", [repo, number]);
     } catch (e) {
       const tries = Number(r.tries) + 1;

@@ -339,6 +339,8 @@ const updateInput = z.object({
   base: branchArg.optional(),
   if_title: z.string().max(1024).optional().describe("The title the change was decided on: nothing is sent once the PR's title differs"),
 });
+/** A calling module's own stop label (Ship's per-repo `stop_label`): it holds the PR besides `ship:stop`, never instead of it. */
+const stopLabelArg = z.string().min(1).max(50).optional().describe("The calling module's own stop label: it holds the PR too, besides `ship:stop`");
 const mergeInput = z.object({
   repo: repoArg,
   number,
@@ -348,6 +350,7 @@ const mergeInput = z.object({
   pr_id: z.string().min(1).max(100).optional().describe("Set by the code host when the branch's merge queue is the way in"),
   ask: z.string().min(1).max(100).optional().describe("A module's own name for this ask (its event position): its merge's mark is its own"),
   stack: z.literal("merge_queue").optional().describe("Ask again after GitHub refused the queue entry because the PR is part of a stack: it goes in through GitHub's async merge API, as the owner's sign-in"),
+  stop_label: stopLabelArg,
 });
 const closeInput = z.object({
   repo: repoArg,
@@ -784,8 +787,8 @@ export const codehostWrites: Record<string, Write> = {
       const state = await mergeStateOf(gh, { owner, name, number: a.number });
       const path = await pathOf(gh, owner, name, state);
       // GitHub's side first: a PR that can't merge anyway says why without asking code review.
-      const pre = decide(state, a.head, "unchecked", path);
-      const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, (await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)).review, path) : pre;
+      const pre = decide(state, a.head, "unchecked", path, a.stop_label);
+      const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, (await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)).review, path, a.stop_label) : pre;
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
       if ((await appApprovals(ctx, `${owner}/${name}`, a.number, a.head)).stale) throw new Refused(`wait: ${owner}/${name}#${a.number} ${STALE_APPROVAL}`);
       const { mark: kept, pr_id: _id, ...rest } = a;

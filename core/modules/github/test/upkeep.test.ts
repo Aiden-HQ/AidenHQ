@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
 import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
+import { within } from "../src/tool.ts";
 
 // A PR's upkeep writes through the module's real worker against a fake GitHub: each gated one is bound to the head it was
 // decided at and checked again right before sending (the review hook runs in between, so a test moves GitHub there), and
@@ -541,3 +542,31 @@ test("a red run's refused re-run stops the plan before a queued run is cancelled
   expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/runs/82/rerun-failed-jobs"]);
   expect((await w.h.db.owner.pool.query('select run from "mod_github".rerun_queue')).rows).toEqual([]);
 }, 90_000);
+
+test("a call raced against its deadline leaves no timer behind, answered or not", async () => {
+  const live = new Set<ReturnType<typeof setTimeout>>();
+  const [set, clear] = [globalThis.setTimeout, globalThis.clearTimeout];
+  // Only this test's own deadlines (odd lengths), not the world's background timers.
+  const mine = (ms?: number) => ms === 61_234 || ms === 7;
+  globalThis.setTimeout = ((f: () => void, ms?: number) => {
+    const t = set(() => {
+      live.delete(t);
+      f();
+    }, ms);
+    if (mine(ms)) live.add(t);
+    return t;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((t?: ReturnType<typeof setTimeout>) => {
+    if (t) live.delete(t);
+    clear(t);
+  }) as typeof clearTimeout;
+  try {
+    expect(await within(Promise.resolve(7), 61_234)).toBe(7);
+    await expect(within(Promise.reject(new Error("no")), 61_234)).rejects.toThrow("no");
+    await expect(within(new Promise(() => {}), 7)).rejects.toThrow("no answer in 0.007 s");
+    expect(live.size).toBe(0);
+  } finally {
+    globalThis.setTimeout = set;
+    globalThis.clearTimeout = clear;
+  }
+});

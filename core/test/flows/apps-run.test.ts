@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
@@ -7,7 +7,9 @@ import { z } from "zod";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { keptPort } from "../fakes/app-port.ts";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
-import { appsPart, BuildFailed, retireApps, type AppImages } from "../../src/apps/index.ts";
+import { HELD_APPS_MAX_AGE_MS } from "../../src/kinds/index.ts";
+import { appImages, appsPart, BuildFailed, retireApps, type AppImages } from "../../src/apps/index.ts";
+import type { GitCache } from "../../src/sandbox/index.ts";
 import { replaceAsk } from "../../modules/apps-platform/src/main.ts";
 import type { ReviewHook } from "../../src/writes/index.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
@@ -104,7 +106,7 @@ function defaultImages(): AppImages {
   };
 }
 
-async function makeWorld(o: { launcher?: boolean }) {
+async function makeWorld(o: { launcher?: boolean; thirdParty?: string[] }) {
   branch.head = "a".repeat(40);
   const use: Use = { images: defaultImages(), review: undefined };
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-run-"));
@@ -133,7 +135,7 @@ async function makeWorld(o: { launcher?: boolean }) {
     const ended = p.then(() => undefined, () => undefined).finally(() => filings.delete(ended));
     filings.add(ended);
   };
-  const w = await hostWorld({ review, livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { parts: { apps: appsPart }, apps: { port: fake.port, images, dataDir, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS, onFiling } }) });
+  const w = await hostWorld({ review, livenessMs: 30_000, dirs: { official, local: join(RUN, "local"), ...(o.thirdParty ? { thirdParty: o.thirdParty } : {}) }, ...(o.launcher === false ? {} : { parts: { apps: appsPart }, apps: { port: fake.port, images, dataDir, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS, onFiling } }) });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
@@ -1032,6 +1034,19 @@ test("an app an update holds down is not judged while an exited app it does not 
   expect(await a.events("app.incident")).toHaveLength(before + 2);
 }, 60_000);
 
+test("a held-apps marker older than an update can run is ignored: an updater that died hides no outage", async () => {
+  const a = await runWorld();
+  await a.write("app_deploy", { name: "dash" });
+  await a.db.owner.pool.query(`update "mod_apps_platform".deploys set at = now() - interval '10 minutes'`);
+  const tick = await healthTicks(a);
+  await tick();
+  const before = (await a.events("app.incident")).length;
+  writeFileSync(join(a.dataDir, "held-apps.json"), JSON.stringify({ at: Date.now() - HELD_APPS_MAX_AGE_MS - 1, apps: ["dash"] }));
+  a.fake.now.delete("dash");
+  await tick();
+  expect(await a.events("app.incident")).toHaveLength(before + 1);
+}, 60_000);
+
 test("an app the update started back is held through its own startup grace, then judged once it passes", async () => {
   const a = await runWorld();
   await a.write("app_deploy", { name: "dash" });
@@ -1291,3 +1306,29 @@ test("a replacement names the ask it displaced in the same statement, and names 
     client.release();
   }
 }, 60_000);
+
+test("a third-party module's app deploys a digest-pinned image, untrusted, and never builds from its repository", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ahq-apps-tp-"));
+  const tp = join(root, "tp-mod");
+  mkdirSync(join(tp, "agents/tp-bot"), { recursive: true });
+  writeFileSync(join(tp, "agents/tp-bot/AGENTS.md"), "Owns tp-app.\n");
+  writeFileSync(join(tp, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: tp-mod\ntitle: Third\ndescription: A third-party module with an app that names a repository.\nagents:\n  tp-bot:\n    name: TP bot\n    description: Owns tp-app.\napps:\n  - name: tp-app\n    description: Names a repository it may not build from.\n    owner: tp-bot\n    repo: example-org/tp-app\n    port: 8080\n");
+  const a = await makeWorld({ thirdParty: [tp] });
+  try {
+    // The real image source over a git cache and a launcher that nothing may touch.
+    const touched: string[] = [];
+    const never = <T extends object>(what: string) => new Proxy({} as T, { get: (_t, k) => (touched.push(`${what}.${String(k)}`), () => Promise.reject(new Error("touched"))) });
+    a.use.images = appImages({ ws: a.ws, git: never<GitCache>("git"), builds: never<Parameters<typeof appImages>[0]["builds"]>("builds"), buildable: () => true });
+    // The reconcile pass gives it no first deploy.
+    expect(await (await healthTicks(a))()).toEqual([]);
+    expect(await a.write("app_deploy", { name: "tp-app" })).toMatchObject({ ok: false, detail: expect.stringContaining("digest-pinned images only") });
+    const pinned = `example.test/tp@sha256:${"7".repeat(64)}`;
+    expect(await a.write("app_deploy", { name: "tp-app", image: pinned })).toMatchObject({ ok: true, app: "tp-app", gen: 1, image: pinned });
+    expect(a.fake.starts.at(-1)?.spec).toMatchObject({ image: pinned, untrusted: true });
+    // Only the image cleanup after a deploy reaches the launcher; nothing reads git or builds.
+    expect(touched.filter((t) => t !== "builds.prune")).toEqual([]);
+  } finally {
+    await a.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 120_000);

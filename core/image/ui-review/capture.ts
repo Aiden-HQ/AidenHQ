@@ -206,17 +206,19 @@ async function diffShots(dp: PwPage, baseline: string, out: string, shots: strin
 }
 
 
-function source(commit: string | undefined, out: string): { commit?: string; tree?: string } {
+export function source(commit: string | undefined, out: string): { commit?: string; tree?: string } {
   if (commit) return { commit };
+  let dir: string | undefined;
   try {
     const git = (a: string[], env?: Record<string, string>) => execFileSync("git", a, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...env } }).trim();
     const head = git(["rev-parse", "HEAD"]);
-    const index = join(mkdtempSync(join(tmpdir(), "ui-review-tree-")), "index");
+    dir = mkdtempSync(join(tmpdir(), "ui-review-tree-"));
+    const index = join(dir, "index");
     git(["read-tree", "HEAD"], { GIT_INDEX_FILE: index });
     const top = git(["rev-parse", "--show-toplevel"]), rel = relative(realpathSync(top), realpathSync(out));
     git(["add", "-A", "--", top, ...(rel && !rel.startsWith("..") && !isAbsolute(rel) ? [`:(top,exclude,literal)${rel}`] : [])], { GIT_INDEX_FILE: index });
     return { commit: head, tree: git(["write-tree"], { GIT_INDEX_FILE: index }) };
-  } catch { return {}; }
+  } catch { return {}; } finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
 }
 
 function slugs(pages: Page[]): Map<string, string> {

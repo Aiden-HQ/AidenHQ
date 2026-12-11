@@ -3,7 +3,7 @@ import { errorDetail, HttpError, parse, Refused, request, splitRepo, writtenBy, 
 import { publishable } from "./codehost.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
-import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
+import { read, within, write, type Ctx, type Read, type Write } from "./tool.ts";
 
 // A PR's upkeep writes, made by a module's own code (Ship) as well as by agents. The destructive ones are gated
 // (`tools.gated`): each is bound to the head it was decided at and checked again right before sending, so a module that lists
@@ -413,7 +413,7 @@ export async function rerunTick({ ctx }: Ctx, position: string): Promise<RerunEf
     const drop = () => ctx.db.query("delete from rerun_queue where repo = $1 and run = $2", [repo, run]);
     let at: { head: string; status: string; conclusion?: string | null | undefined; attempt: number };
     try {
-      at = z.object({ head: z.string(), status: z.string(), conclusion: z.string().nullish(), attempt: z.number() }).parse(await Promise.race([readTool(ctx, "github", "github_rerun_state", { repo, run }), new Promise((_, no) => setTimeout(() => no(new Error(`no answer in ${RERUN_READ_MS / 1000} s`)), RERUN_READ_MS))]));
+      at = z.object({ head: z.string(), status: z.string(), conclusion: z.string().nullish(), attempt: z.number() }).parse(await within(readTool(ctx, "github", "github_rerun_state", { repo, run }), RERUN_READ_MS));
     } catch (err) {
       // An unread run waits for the next try; one that is gone is dropped by the hour-old cleanup.
       console.error(`github: run ${repo}#${number}@${head} was not read before its re-run: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);

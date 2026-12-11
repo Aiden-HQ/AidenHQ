@@ -77,7 +77,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
     try {
       await accountApi.changePassword({ current: changing.current, password: changing.next });
       setChanging(null);
-      setNotice("Password changed. Your other sessions were signed out.");
+      setNotice("Password changed. Pair your devices and sign your MCP clients in again.");
       void load();
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
@@ -136,7 +136,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
               </form>
             ) : (
               <>
-                <p className="st-hint">Changing it signs your other browsers out.</p>
+                <p className="st-hint">Changing it signs your other browsers out, unpairs your devices and signs your MCP clients out.</p>
                 <div className="st-inline"><Button onClick={() => (setNotice(""), setChanging({ current: "", next: "" }))}>Change password</Button></div>
               </>
             )}
@@ -200,7 +200,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
       <Dialog open={linked !== null} onClose={() => setLinked(null)} title="Password link" actions={<Button onClick={() => setLinked(null)}>Done</Button>}>
         {linked && (
           <>
-            <p>Send this to {linked.who.name || linked.who.email}. It works once, until {new Date(linked.expires).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}; they choose a new password and keep their authenticator. A newer link stops this one.</p>
+            <p>Send this to {linked.who.name || linked.who.email}. It works once, until {new Date(linked.expires).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}; they choose a new password and keep their authenticator, and their devices must pair again. A newer link stops this one.</p>
             <div className="st-inline">
               <Input readOnly aria-label="Password link" value={linked.link} onFocus={(e) => e.currentTarget.select()} />
               <Button variant="primary" onClick={() => void navigator.clipboard?.writeText(linked.link).then(() => setCopied(true), () => undefined)}>{copied ? "Copied" : "Copy link"}</Button>
@@ -220,7 +220,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
           </>
         }
       >
-        <p>{resetting?.name || resetting?.email} is signed out everywhere and their authenticator and backup codes are removed. Their password stays; they set up a new authenticator at the sign-in page.</p>
+        <p>{resetting?.name || resetting?.email} is signed out everywhere, their devices are unpaired, and their authenticator and backup codes are removed. Their password stays; they set up a new authenticator at the sign-in page.</p>
       </Dialog>
 
       {!company && (

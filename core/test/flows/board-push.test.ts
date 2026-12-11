@@ -4,6 +4,7 @@ import { createOTP } from "@better-auth/utils/otp";
 import { pushRoutes } from "../../src/board/index.ts";
 import { boardHttp } from "../board-http.ts";
 import { settingsWorld } from "../settings-fixture.ts";
+import { until } from "../until.ts";
 
 // The Board's devices card on the real gate: enroll, list, rename and remove a phone; the key pair made once; one channel's test.
 
@@ -99,3 +100,24 @@ test("the channels read says which transport can send now", async () => {
   expect(await (await b.send("GET", "/api/notify/channels")).json()).toEqual({ channels: [{ module: "slack", up: true }, { module: "channel-push", up: false }] });
   expect((await b.at("/api/notify/channels")).status).toBe(401);
 });
+
+test("an enrolment whose session a revocation ends meanwhile issues no device", async () => {
+  const b = await setup();
+  const user = (await b.x.q("select id from core.users where email = $1", [owner.email]))[0]?.id;
+  // A revocation holds the account's row; the enrolment, past the gate, waits on it, and finds its session gone once it commits.
+  const held = await b.x.db.owner.pool.connect();
+  try {
+    await held.query("begin");
+    await held.query("select 1 from core.users where id = $1 for update", [user]);
+    const pid = (await held.query("select pg_backend_pid() as pid")).rows[0].pid;
+    const enrolling = b.send("POST", "/api/push", { subscription: sub(1), label: "Pixel" });
+    await until("the enrolment to wait on the account row", async () => (await b.x.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid)) and query like '%core.users%for share%'", [pid])).rowCount === 1, 30_000);
+    await held.query(`delete from auth.session where "userId" = $1`, [user]);
+    await held.query("commit");
+    expect((await enrolling).status).toBe(403);
+  } finally {
+    await held.query("rollback").catch(() => undefined);
+    held.release();
+  }
+  expect(await b.x.q("select 1 from core.devices")).toEqual([]);
+}, 60_000);
