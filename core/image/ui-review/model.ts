@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { ModelError, respond } from "./responses.ts";
 
 export const DEFAULT_MODEL = "role:default";
-export const CALL_TIMEOUT_MS = 180_000;
+const CALL_TIMEOUT_MS = 180_000;
 
 type AskOptions = {
   model: string; system: string; text: string; images: string[]; schema: object;
@@ -12,6 +12,8 @@ type AskOptions = {
   over?: () => boolean;
   effort?: "low" | "medium" | "high";
 };
+
+export const fence = (s: string) => `<untrusted>\n${s.replace(/<\/?untrusted>/gi, "")}\n</untrusted>`;
 
 export const spend = { usd: 0, calls: 0 };
 

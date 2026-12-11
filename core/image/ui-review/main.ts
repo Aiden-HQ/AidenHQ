@@ -2,12 +2,12 @@
 // ui-review: the UI review engine. Captures, measures and asks the model with the prompts it ships; decides nothing about taste. Contract: types.ts.
 
 const COMMANDS: Record<string, string> = {
-  capture: "capture <url> --out <dir> [--map f | --pages-file f | --paths /,/x] [--widths ..] [--themes ..] [--states ..] [--resume] [--baseline <dir>] [--commit sha] [--workers 4] [--palettes a,b] [--wait-text t] [--mode read|test-write|any] [--session state.json]",
+  capture: "capture <url> --out <dir> [--map f | --pages-file f | --paths /,/x] [--widths ..] [--themes ..] [--states ..] [--resume] [--baseline <dir>] [--commit sha] [--workers 4] [--palettes a,b] [--mode read|test-write|any] [--session state.json]",
   pages: "pages <url> --out <dir> [--map feature-map.json] [--pages-file f]",
   routes: "routes <url> --out <dir> [--map f | --pages-file f | --paths /,/x] [--baseline <dir>] [--mode read|test-write|any] [--session state.json]",
-  refs: "refs <refs.json> --out <dir> [--measure]",
-  review: "review <capture dir> [--model id] [--effort low|medium|high] [--taste file] [--refs refs.json] [--top 10] [--brand file] [--max-usd n (stops starting calls once reached)]",
-  flows: "flows <capture dir> --out flows.md [--personas file]",
+  refs: "refs <refs.json> --out <dir>",
+  review: "review <capture dir> [--model id] [--effort low|medium|high] [--taste file] [--refs refs.json] [--brand file] [--max-usd n (stops starting calls once reached)]",
+  flows: "flows <capture dir> --out flows.md",
   bugs: "bugs <capture dir> [--model id]   (candidate bugs into candidates.json: leads, never reported)",
   repro: "repro <clicks.json> --out <dir> [--url u] [--session state.json] [--mode read|test-write|any] [--model id] [--max-usd n]",
   "fix-check": "fix-check <before.png> <after.png> --width <w> [--model id] [--taste file]",

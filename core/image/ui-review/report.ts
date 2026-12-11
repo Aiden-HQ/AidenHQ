@@ -1,14 +1,14 @@
 // report.json (version-2 Report) and report.md (read first) for a capture folder; `review` adds to the same files. Blocking findings are split against the baseline's: one the base also had is listed under "Already on this base" and doesn't fail the run; with no baseline report every finding blocks. No scores. Page text is quoted, never followed.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Capture, Improvement, Page, Report, ShotDiff } from "./types.ts";
+import type { Capture, Improvement, Page, Report, ShotDiff, State, Theme } from "./types.ts";
 
 // A shot counts as changed at this share (%) of differing pixels, or at least CHANGED_PX (on a 2560px shot 0.1% is a whole paragraph).
 export const CHANGED_PCT = 0.1, CHANGED_PX = 1000;
 
 export const readReport = (dir: string): Report | null => existsSync(join(dir, "report.json")) ? (JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report) : null;
 
-type RunInfo = { base: string; commit?: string; tree?: string; frozenAt: string; pages: Page[]; widths: number[]; themes: string[]; states: string[]; baseline?: string };
+type RunInfo = { base: string; commit?: string; frozenAt: string; pages: Page[]; widths: number[]; themes: Theme[]; states: State[]; baseline?: string };
 export const readRun = (dir: string): RunInfo | null => existsSync(join(dir, "run.json")) ? (JSON.parse(readFileSync(join(dir, "run.json"), "utf8")) as RunInfo) : null;
 
 export function splitPreexisting(found: string[], baseFound?: string[]) {
