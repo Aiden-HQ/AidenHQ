@@ -26,20 +26,24 @@ test("a pause stops the scheduler's passes", async () => {
   }
 });
 
-// A kernel the updater already drained spends only what is left of the grace on SIGTERM.
+// A kernel the updater already drained spends only what is left of the grace on SIGTERM: the timer it sets is that long.
 test("the SIGTERM drain takes the grace left since /v1/drain began", async () => {
   const never = { pause() {}, close: () => new Promise<void>(() => undefined) };
-  markDrain(performance.now() - 700);
-  const t = performance.now();
-  await drain(never, 1_000);
-  expect(performance.now() - t).toBeLessThan(900);
-  forgetDrain();
-  const t2 = performance.now();
-  await drain(never, 400);
-  expect(performance.now() - t2).toBeGreaterThanOrEqual(380);
-  forgetDrain();
-  markDrain(performance.now() - 5_000);
-  const t3 = performance.now();
-  await drain(never, 1_000);
-  expect(performance.now() - t3).toBeLessThan(800);
+  const delays: number[] = [];
+  const timer = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => (delays.push(ms ?? 0), fn(), 0)) as never);
+  try {
+    markDrain(performance.now() - 700);
+    await drain(never, 1_000);
+    forgetDrain();
+    await drain(never, 400);
+    forgetDrain();
+    markDrain(performance.now() - 5_000);
+    await drain(never, 1_000);
+  } finally {
+    timer.mockRestore();
+  }
+  expect(delays[0]).toBeGreaterThan(200);
+  expect(delays[0]).toBeLessThanOrEqual(300);
+  expect(delays[1]).toBeCloseTo(400, 0);
+  expect(delays[2]).toBe(0);
 });
