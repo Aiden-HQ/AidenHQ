@@ -9,7 +9,7 @@ import { LABEL } from "../../launcher/protocol.ts";
 import type { AppRun, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { podName, Problem, RuntimeFailed, type Box, type HostedApps, type LaunchInputs, type Placement } from "../../launcher/runtime.ts";
 import type { KubeClient, Obj } from "./client.ts";
-import { APP_LABEL, APP_PREFIX, APP_ROLE, DATA_CLAIM, DATA_ROOT, NAME_LABEL, OWNER, OWNER_LABEL, PART_LABEL, ROLE_LABEL, RUN_ANNOTATION, WANT_ANNOTATION, dnsLabel } from "./names.ts";
+import { COMPONENT_LABEL, APP_LABEL, APP_PREFIX, APP_ROLE, DATA_CLAIM, DATA_ROOT, NAME_LABEL, OWNER, OWNER_LABEL, PART_LABEL, ROLE_LABEL, RUN_ANNOTATION, WANT_ANNOTATION, dnsLabel } from "./names.ts";
 import { boxImage, containerOf, keptLabels, owned, placed } from "./pods.ts";
 
 type AppsOpts = {
@@ -102,12 +102,12 @@ export function kubeApps(k: KubeClient, o: AppsOpts): HostedApps & { boxes(id?: 
     const kept = await ids.get(key);
     if (kept) return kept;
     if (!ACCOUNT.test(name) || (group && !ACCOUNT.test(group))) throw new Problem(400, "refused", `user ${user} is not a user name`);
-    const pod = dnsLabel(`aidenhq-uid-${digest?.slice(0, 12) ?? "x"}-${name}`);
+    const pod = dnsLabel(`aidenhq-uid-${digest?.slice(0, 12) ?? "x"}-${name}-${crypto.randomUUID().slice(0, 6)}`);
     await k.delete("pods", pod, { graceSeconds: 0 });
     await k.create("pods", {
       apiVersion: "v1",
       kind: "Pod",
-      metadata: { name: pod, labels: owned(pod, "oneshot", o.gen?.() ?? 0) },
+      metadata: { name: pod, labels: owned(pod, "oneshot", o.gen?.() ?? 0, { [COMPONENT_LABEL]: "ids" }) },
       spec: placed({ restartPolicy: "Never", activeDeadlineSeconds: 60, containers: [{ name: "ids", image: boxImage(image, o.registry), command: ["sh", "-c", LOOKUP, "sh", name, group], resources: { requests: { cpu: "10m", memory: "16Mi" }, limits: { cpu: "1", memory: "64Mi" } }, securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } } }] }, o.placement),
     });
     let phase = "";

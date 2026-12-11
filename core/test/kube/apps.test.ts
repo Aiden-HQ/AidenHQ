@@ -202,13 +202,14 @@ describe("apps on Kubernetes", () => {
 
   test("a user given by name is read once per image digest from a short pod of that image, and the Deployment runs as its ids; an unknown name is refused", async () => {
     const k = fakeApi();
-    const lookups = () => k.writes.filter((w) => w === "create pods/aidenhq-uid-aaaaaaaaaaaa-node").length;
+    const lookups = () => k.writes.filter((w) => w.startsWith("create pods/aidenhq-uid-aaaaaaaaaaaa-node-")).length;
     k.podPhase = (pod) => (pod.metadata.name.startsWith("aidenhq-uid-") ? { phase: pod.metadata.name.includes("ghost") ? "Failed" : "Succeeded" } : { phase: "Running" });
-    k.podLogs.set("aidenhq-uid-aaaaaaaaaaaa-node", "ids=1000:1000\n");
+    const logs = k.logs.bind(k);
+    k.logs = (pod, o) => (pod.startsWith("aidenhq-uid-") ? (async function* () { yield "ids=1000:1000\n"; })() : logs(pod, o));
     const a = kubeApps(k, { placement, registry: "", dataRoot: root, waitMs: 1000, pollMs: 5 });
     const named = { ...spec, user: "node" };
     await a.start("app-notes", 1, named, { ...inputs(1), user: "node" });
-    expect(k.objects.has("pods/aidenhq-uid-aaaaaaaaaaaa-node")).toBe(false);
+    expect([...k.objects.keys()].some((n) => n.startsWith("pods/aidenhq-uid-"))).toBe(false);
     expect(lookups()).toBe(1);
     const sc = k.must("deployments", "app--app-notes-g1").spec.template.spec.containers[0].securityContext;
     expect([sc.runAsUser, sc.runAsGroup, sc.runAsNonRoot]).toEqual([1000, 1000, true]);
