@@ -844,9 +844,10 @@ export async function startCore(
   // Held: no scheduler pass, no reconcile (it settles sends) and no subscription position moves until the reopen row exists.
   let writers: ReturnType<typeof startWriters> | undefined;
   let closing = false;
+  let paused = false;
   if (deps.reopen)
     void opened.then(async () => {
-      if (closing) return;
+      if (closing || paused) return;
       writers = startWriters();
       await startModulesLive();
     }).catch((err: unknown) => console.error("runtime: waiting for the reopen failed", err));
@@ -1003,32 +1004,47 @@ export async function startCore(
       await writers?.consumer.pass();
       await writers?.scheduler.pass();
     },
-    // No more claims (a drain); `close` still waits for what is running.
+    // No more starts (a drain): claims, source passes, the consumer and the scheduler. `close` still waits for what is running.
     pause() {
+      paused = true;
       started.pause();
       if (sourcesDeps) pausePasses(sourcesDeps);
+      for (const w of [writers?.consumer, writers?.scheduler]) void w?.close().catch((err: unknown) => console.error("runtime: pausing a writer failed", err));
     },
     async close() {
       closing = true;
-      await http?.stop();
-      await listeners?.stop();
-      await board?.close();
-      await prebuilder?.close();
-      await reconciler?.close();
-      await runners?.close();
-      await writers?.hostApply.close();
-      await view.close();
-      await writers?.health?.close();
-      await writers?.consumer.close();
-      await writers?.scheduler.close();
-      if (sourcesDeps) await drainPasses(sourcesDeps);
-      await Promise.all(settling);
-      await sourcesReconciling;
-      await started.close();
-      await notices?.stop();
-      await modulesLive?.close();
-      await host?.stop();
-      await reader?.close();
+      // A stage slower than a second names itself while it is still running, and again with its time when it ends: the SIGTERM
+      // drain may give up on it first.
+      const stage = async (name: string, run: () => Promise<unknown> | undefined) => {
+        const began = performance.now();
+        const slow = setTimeout(() => console.warn(JSON.stringify({ msg: "close stage still running", stage: name, ms: 1000 })), 1000);
+        try {
+          await run();
+        } finally {
+          clearTimeout(slow);
+        }
+        const ms = Math.round(performance.now() - began);
+        if (ms >= 1000) console.warn(JSON.stringify({ msg: "close stage", stage: name, ms }));
+      };
+      await stage("http", () => http?.stop());
+      await stage("listeners", () => listeners?.stop());
+      await stage("board", () => board?.close());
+      await stage("prebuilder", () => prebuilder?.close());
+      await stage("reconciler", () => reconciler?.close());
+      await stage("runners", () => runners?.close());
+      await stage("host apply", () => writers?.hostApply.close());
+      await stage("view", () => view.close());
+      await stage("delivery health", () => writers?.health?.close());
+      await stage("consumer", () => writers?.consumer.close());
+      await stage("scheduler", () => writers?.scheduler.close());
+      await stage("source passes", () => (sourcesDeps ? drainPasses(sourcesDeps) : undefined));
+      await stage("settling", () => Promise.all(settling));
+      await stage("sources reconciling", () => sourcesReconciling);
+      await stage("work claims", () => started.close());
+      await stage("notices", () => notices?.stop());
+      await stage("modules live", () => modulesLive?.close());
+      await stage("module host", () => host?.stop());
+      await stage("reader", () => reader?.close());
       await store.close();
     },
   };

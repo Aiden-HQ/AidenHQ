@@ -64,6 +64,7 @@ const TaskRow = z.object({
   live_run: z.string().nullable(),
   parked: z.boolean(),
   created_by: ActorSchema,
+  filed_by: z.string().nullable(),
 });
 
 export async function emit(w: Pick<W, "tx" | "ws">, kind: string, o: { actor?: Actor; task?: TaskId; body?: unknown; sourceId?: string } = {}) {
@@ -210,27 +211,20 @@ export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Dat
   return next.liveRun && next.liveRun !== p.liveRun ? { revision: next.revision, spawn: next.liveRun } : { revision: next.revision };
 }
 
-// Who filed the task, for the owner's answer to reach: an agent's `task_create`, or a module's subscriber (the first
-// subscriber input names it, as box-ops reads it). Anything else (the owner, a connector, a schedule) has no filer.
-async function filerOf(w: Pick<W, "tx" | "ws">, task: TaskId, by: Actor): Promise<Filer | undefined> {
-  if (by.kind === "agent") return { kind: "agent", agent: by.agent };
-  if (by.kind !== "system") return undefined;
+// Who filed the task, for the owner's answer to reach: an agent's `task_create`, or a module (an owner filing it holds, else
+// the subscriber that filed the task). Anything else (the owner, a connector, a schedule) has no filer.
+async function filerOf(w: Pick<W, "tx" | "ws">, task: TaskId, r: z.infer<typeof TaskRow>): Promise<Filer | undefined> {
+  if (r.created_by.kind === "agent") return { kind: "agent", agent: r.created_by.agent };
+  if (r.created_by.kind !== "system") return undefined;
   // A module's filing makes the task its own, whatever input it carries (an owner task gets none).
   const owner = await w.tx.query("select filer from core.task_markers where workspace_id = $1 and task_id = $2 and role = 'owner' order by marker limit 1", [w.ws, task]);
-  const filer = z.string().optional().parse(owner.rows[0]?.filer);
-  if (filer) return { kind: "module", module: filer };
-  const { rows } = await w.tx.query(
-    `select i.body->>'module' as module from core.inputs i
-     where i.workspace_id = $1 and i.task_id = $2 and i.body->>'kind' = 'subscriber' order by i.revision limit 1`,
-    [w.ws, task],
-  );
-  const module = z.string().optional().parse(rows[0]?.module);
+  const module = z.string().optional().parse(owner.rows[0]?.filer) ?? r.filed_by;
   return module ? { kind: "module", module } : undefined;
 }
 
 async function loadTask(w: W, task: TaskId): Promise<TaskState> {
   const { rows } = await w.tx.query(
-    `select t.status, t.assignee_agent_id, t.assignee_user_id, t.waiting_on, p.live_run, t.created_by,
+    `select t.status, t.assignee_agent_id, t.assignee_user_id, t.waiting_on, p.live_run, t.created_by, t.filed_by,
             exists (select 1 from core.team_routes r where r.workspace_id = t.workspace_id and r.task_id = t.id and r.blocked) as parked
      from core.tasks t left join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id
      where t.workspace_id = $1 and t.id = $2 for no key update of t`,
@@ -239,7 +233,7 @@ async function loadTask(w: W, task: TaskId): Promise<TaskState> {
   const r = TaskRow.parse(rows[0]);
   const assignee: Assignee = r.assignee_agent_id ? { agent: r.assignee_agent_id } : { user: UserId.parse(r.assignee_user_id) };
   // Only an owner-held task needs its filer: an agent assignee is woken on the task itself.
-  const filer = r.assignee_agent_id ? undefined : await filerOf(w, task, r.created_by);
+  const filer = r.assignee_agent_id ? undefined : await filerOf(w, task, r);
   return { status: r.status, assignee, waiting: r.waiting_on, run: r.live_run, ...(r.parked ? { parked: true } : {}), ...(filer ? { filer } : {}) };
 }
 
@@ -657,6 +651,8 @@ export async function createTask(
     // A filing: the task already carrying `file.key` as a filing (open, or in any status with `closed`) is returned instead of
     // a new one; a new task carries the key as its filing row.
     file?: Filing;
+    // The module whose own subscriber files this task: stored on the task only when this call inserts it.
+    filedBy?: string;
     // Told the task's id only when this call inserted it (not when an effect replay or a filing returned an earlier one).
     inserted?: (task: TaskId) => void;
   },
@@ -685,9 +681,9 @@ export async function createTask(
   const labels = [...new Set((b.labels ?? []).map((l) => l.trim()).filter(Boolean))].sort();
   for (const name of labels) await w.tx.query("insert into core.labels (workspace_id, name) values ($1, $2) on conflict do nothing", [w.ws, name]);
   const { rows } = await w.tx.query(
-    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of, conversation, conversation_channel, conversation_thread, conversation_url, labels, priority, owner_decision)
+    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of, conversation, conversation_channel, conversation_thread, conversation_url, labels, priority, owner_decision, filed_by)
      values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3,
-             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
      returning id, number`,
     [
       w.ws,
@@ -711,6 +707,7 @@ export async function createTask(
       labels,
       b.priority ?? "none",
       b.ownerDecision === true,
+      b.filedBy ?? null,
     ],
   );
   const id = TaskId.parse(rows[0]?.id);
@@ -996,38 +993,6 @@ async function tellBlocked(w: W, task: TaskId, record: string): Promise<void> {
   const text = `Task #${number} is blocked: ${why.replace(/^Blocked: /, "")} Enable a member, or give it to someone else.`;
   await tellRequester(w, task, { key: `team-blocked:${task}`, item: "", title: `Team has no member for task #${number}`, body: { kind: "child.blocked", child: task, number, why: text }, notice: { kind: "alert", text }, by: { kind: "system" }, authority: "external", noticeDirectOwner: true });
 }
-/** SQL: task `t` was filed by module `param`'s own subscriber: a create_task effect names it, either through the input that
- *  filing put on it (the effect's own key) or through the subscription id in that key. Only the effect that inserted the task
- *  counts: it shares its transaction with the task row, so `fx.at = t.created_at`, while an effect that merely deduplicated
- *  onto another filer's task (an attached evidence key filed again as a create_task) runs later and proves no ownership.
- *  Input a module later enqueues on a task never makes the task its own; an agent's task_create may set any marker, so its
- *  tasks never count. */
-export const filedByModule = (param: string) =>
-  `exists (select 1 from core.effects fx
-     where fx.workspace_id = t.workspace_id and fx.kind = 'create_task' and fx.ref_id = t.id::text and fx.at = t.created_at
-       and (exists (select 1 from core.inputs fi where fi.workspace_id = fx.workspace_id and fi.task_id = t.id and fi.key = fx.effect_key
-              and fi.body->>'kind' = 'subscriber' and fi.body->>'module' = ${param})
-         -- A parked filing enqueues no input; its key still names the subscription that filed it (sub:<subscription>:<position>:<n>).
-         or exists (select 1 from core.subscriptions s where s.workspace_id = fx.workspace_id and s.owner_kind = 'module' and s.module = ${param}
-              and fx.effect_key like 'sub:' || s.id::text || ':%')))`;
-
-/** The module whose own subscriber filed `task` (the create_task effect that inserted it, whose input or key names the
- *  module), or undefined. A deduplicated filing's effect runs later than the task row and names no filer. */
-export async function filerModule(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<string | undefined> {
-  const { rows } = await w.tx.query(
-    `select coalesce(fi.body->>'module', s.module) as module
-     from core.effects fx
-     join core.tasks t on t.workspace_id = fx.workspace_id and t.id::text = fx.ref_id
-     left join core.inputs fi on fi.workspace_id = fx.workspace_id and fi.task_id = $2 and fi.key = fx.effect_key and fi.body->>'kind' = 'subscriber'
-     left join core.subscriptions s on s.workspace_id = fx.workspace_id and s.owner_kind = 'module' and fx.effect_key like 'sub:' || s.id::text || ':%'
-     where fx.workspace_id = $1 and fx.kind = 'create_task' and fx.ref_id = $2::text and t.id = $2 and fx.at = t.created_at
-       and coalesce(fi.body->>'module', s.module) is not null
-     order by fx.at, fx.effect_key limit 1`,
-    [w.ws, task],
-  );
-  return z.string().optional().parse(rows[0]?.module ?? undefined);
-}
-
 const EARLIER_MAX = 10;
 /** What a task's agents said on it (their comments and notices), with the authority and run each was said under, oldest first (the newest EARLIER_MAX). */
 export async function saidOn(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<{ body: string; authority: Authority; by: Actor }[]> {

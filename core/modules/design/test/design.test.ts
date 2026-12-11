@@ -163,9 +163,9 @@ function computers() {
 }
 // A pass's task as a subscriber (`filer`'s) files it (by the system, with its markers) or as an agent's task_create could, held by a
 // live attempt of `agent` as a session's work item is. `filed`: how `filer`'s subscriber touched it, as the kernel records it:
-//   input     it filed the task (the inserting create_task effect, keyed by the input it put on it);
-//   parked    it filed the task onto a team no member can take (the inserting effect, keyed by its subscription, and no input);
-//   enqueued  it only put input on a task someone else made (no create_task effect of its own).
+//   input     it filed the task (stamped `filed_by`, with the input it put on it);
+//   parked    it filed the task onto a team no member can take (stamped, and no input);
+//   enqueued  it only put input on a task someone else made (not stamped).
 async function heldTask(x: HostWorld, agent: string, by: { kind: string; agent?: string }, markers: string[], filer = "design", filed: "input" | "parked" | "enqueued" = "input") {
   const q = (sql: string, args: unknown[]) => x.db.owner.pool.query(sql, args);
   const task = String((await q("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), 'pass', $2, $3, 'owner') returning id", [x.ws, agent, JSON.stringify(by)])).rows[0]?.id);
@@ -174,12 +174,9 @@ async function heldTask(x: HostWorld, agent: string, by: { kind: string; agent?:
   const attempt = `run-${task}`;
   await q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, item, agent, task]);
   await q("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, $4, $5)", [x.ws, agent, task, item, attempt]);
-  const sub = String((await q("select id from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 order by id limit 1", [x.ws, filer])).rows[0]?.id ?? randomUUID());
-  const key = filed === "parked" ? `sub:${sub}:1:0` : `in-${task}`;
-  // Only the system files a subscriber's task, in the transaction that inserts it (so the effect's time is the task's).
-  if (filed !== "enqueued" && by.kind === "system")
-    await q("insert into core.effects (workspace_id, effect_key, work_item, kind, ref_id, at) values ($1, $2, $3, 'create_task', $4, (select created_at from core.tasks where id = $5))", [x.ws, key, `sub:${sub}`, task, task]);
-  if (filed !== "parked") await q("insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body) values ($1, $2, $3, 1, $4, '{\"kind\":\"system\"}', 'owner', $5)", [x.ws, agent, task, key, JSON.stringify({ kind: "subscriber", module: filer, position: "1" })]);
+  // Only the system files a subscriber's task, and the kernel stamps the filer on the task it inserts.
+  if (filed !== "enqueued" && by.kind === "system") await q("update core.tasks set filed_by = $1 where id = $2", [filer, task]);
+  if (filed !== "parked") await q("insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body) values ($1, $2, $3, 1, $4, '{\"kind\":\"system\"}', 'owner', $5)", [x.ws, agent, task, `in-${task}`, JSON.stringify({ kind: "subscriber", module: filer, position: "1" })]);
   await x.db.owner.pool.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 1)", [x.ws, attempt, agent, task, item]);
   return { ws: x.ws, agent, task, attempt, fence: 1, authority: "owner" };
 }

@@ -38,7 +38,7 @@ async function family() {
 
 // Module-filed tasks and their `task.unarmed` subscribers.
 const filedFor = async (agent: AgentId, key: string, module: string) =>
-  w.tx((x) => createTask(x, { title: key, assignee: { agent }, by: { kind: "system" }, authority: "owner", effect: { key, item: `sub:${module}` }, input: { key, body: { kind: "subscriber", module, position: "1" } } }));
+  w.tx((x) => createTask(x, { title: key, assignee: { agent }, by: { kind: "system" }, authority: "owner", effect: { key, item: `sub:${module}` }, input: { key, body: { kind: "subscriber", module, position: "1" } }, filedBy: module }));
 const subscribe = async (...modules: string[]) => {
   const filter = Selector.parse({ connection: "core", kind: [UNARMED_EVENT] });
   for (const m of modules) await w.q("insert into core.subscriptions (workspace_id, owner_kind, module, handler, filter) values ($1, 'module', $2, 'on_unarmed', $3)", [w.ws, m, JSON.stringify(filter)]);

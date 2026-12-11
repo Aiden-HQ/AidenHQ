@@ -2,12 +2,20 @@
 // running resumes from the journal when its lease expires.
 export const DRAIN_MS = 20_000;
 
+// When the pause began (`POST /v1/drain` or this drain, whichever came first): a kernel the updater already drained spends only
+// what is left of the grace on SIGTERM.
+let began: number | undefined;
+export const markDrain = (at = performance.now()) => void (began ??= at);
+export const forgetDrain = () => void (began = undefined);
+
 export async function drain(core: { pause(): void; close(): Promise<void> }, graceMs = DRAIN_MS): Promise<void> {
+  markDrain();
   core.pause();
+  const left = Math.max(0, graceMs - (performance.now() - (began ?? performance.now())));
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
     core.close().catch((err: unknown) => console.error("lifecycle: closing failed", err)),
-    new Promise<void>((resolve) => (timer = setTimeout(resolve, graceMs))),
+    new Promise<void>((resolve) => (timer = setTimeout(resolve, left))),
   ]);
   clearTimeout(timer);
 }

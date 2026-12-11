@@ -183,10 +183,10 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   (`questionRoute` in `src/work/requester.ts`) and the settler's own is refused, so it decides and acts; a dropped call is
   logged. The digest says each line once and leaves out a line whose subject (`connection:<name>[:<need>]`) a delivered alert
   already told. Every run carries the owner's decisions (`ownerDecisionsBlock` in `src/kinds`: the profile's "Owner decisions" lines, the newest kept past 6,000 characters), and `core.owner_profile` reads the whole profile.
-- Core task tools (`src/loop/tools.ts`, `src/loop/task-tools.ts`): every run has the task basics plus `task_update`, `task_schedule`,
+- Core task tools (declared in `src/tool-rows/core.ts`, handled in `src/loop/tools/`): every run has the task basics plus `task_update`, `task_schedule`,
   the files (`task_files`, `task_file_read`: text, a PDF as its text (poppler's pdftotext, run in the module workers' bwrap sandbox: no network, no vault, no kernel env), or a PNG/JPEG/GIF/WebP up to 5 MB the model sees as an `input_image` part after the call batch; `task_file_upload`), `task_block` (first-class blockers, `core.task_blockers`: the
   blocked task's agent runs again when the last one closes), `task_handoff`, `task_join` and `task_approvals`. The rest are granted
-  per agent like any connection's tools (`core: [<tool>]`, rows written at start; a tool's `granted` and `settler` flags in `src/loop/tools.ts` and `src/loop/task-tools.ts`): the chief of staff's
+  per agent like any connection's tools (`core: [<tool>]`, rows written at start; a tool's `granted` and `settler` flags in `src/tool-rows/core.ts`): the chief of staff's
   fleet reads and `fleet_control`, `chat_open`, `task_stale`, and the Researcher's `task_recurring`,
   `task_merge` and `task_pass_on`. A tool that carries the owner's words (`task_pass_on`, `chat_open`,
   `fleet_control`'s quote) takes the id of the owner's own comment and copies it as theirs, never text from the agent. A module tool that does
