@@ -635,6 +635,7 @@ jobs:
               + (if ($hashes | length) > 0 and ($plan | length) == 0 then ["no leg reported the planned file list"] else [] end)
               + ($plan - $ran | map("no leg ran " + .)) | .[]')
           if [ -n "$gaps" ]; then echo "$gaps"; exit 1; fi
+          echo "$RESULTS" | jq -r '(.["core-pg"].outputs // {} | to_entries) as $o | "core-pg coverage: \([$o[] | select(.key | startswith("ran_")) | select(.value != "")] | length) legs ran \([$o[] | select(.key | startswith("ran_")).value | split(" ")[] | select(. != "")] | length) of \([$o[] | select(.key == "all").value | split(" ")[] | select(. != "")] | length) planned files"'
           echo "$RESULTS" | jq -e '(.images.result == "success") and (.policy.result == "success") and (.["helm-core"].result == "success") and ([.suites, .["core-pg"], .tiers, .["core-tier"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
 
   # A red nightly (or any red full run of main) is loud: one open issue labelled nightly-ci collects the failures.
