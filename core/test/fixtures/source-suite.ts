@@ -63,6 +63,8 @@ export async function checkExpected(w: SourceWorld, expected: Expected) {
       expect(Object.fromEntries(Object.keys(row).map((c) => [c, hit?.[c]]))).toEqual(row);
     }
   }
+  // The schema the host installed carries every declared table and view (the host adds its own change table beside them).
+  expect(Object.keys(await w.relations())).toEqual(expect.arrayContaining([...tables.map((t) => t.name), ...(w.impl.decl.views ?? []).map((v) => v.name)]));
   const events = (await w.events()).map((e) => `${w.connection}:${String(e.source_id)}`).sort();
   expect(events).toEqual([...expected.events].sort());
 }
