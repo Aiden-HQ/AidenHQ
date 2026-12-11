@@ -30,14 +30,16 @@ journalctl CONTAINER_NAME=aidenhq-kernel-1
 An unfinished update resumes by itself. Do not run `restore-dump` while it is still in progress: the command refuses, and
 says so.
 
-## A failed update and rollback
+## A failed update
 
-A failed update records its phase and reason, which `status` shows. Then:
+`status` shows the update's phase and the reason. Two phases need a decision:
 
-1. Read the reason and the log above.
-2. Run `sudo aidenhq-updater restore-dump` only when the database needs the pre-upgrade dump. It stops the services and
-   prints the exact command to start the earlier release (`install --release` or `update <release> --force`).
-3. Run that command. Redeploy any app box it reports as not started.
+- `failed_forward`: the new release stays and is fixed forward. Read the log, fix the cause and let the update finish.
+- `failed_hard`: the rollback itself did not finish. Follow the alert's text.
+
+Use `sudo aidenhq-updater restore-dump` only to return deliberately to the pre-upgrade database. It replaces the database
+and discards every write made since the dump. It prints the command that starts the earlier release (`install --release`
+or `update <release> --force`); run that command, then redeploy any app box it reports as not started.
 
 `backup` refuses while a failed rollback awaits repair, because the dump on disk is then the good one.
 

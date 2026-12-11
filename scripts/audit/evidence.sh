@@ -1,6 +1,8 @@
 #!/bin/bash
 # Rerunnable evidence for the simplification audit. Usage: evidence.sh <worktree> <outdir> [since=2026-12-01]
-set -u; WT=$1; OUT=$2; SINCE=${3:-2026-12-01}; cd "$WT" || exit 1
+set -u; WT=$(cd "$1" && pwd) || exit 1; OUT=$(cd "$2" 2>/dev/null && pwd) || { echo "no output folder: $2" >&2; exit 1; }
+[ -w "$OUT" ] || { echo "output folder not writable: $OUT" >&2; exit 1; }
+SINCE=${3:-2026-12-01}; cd "$WT" || exit 1
 EXT='\.(ts|tsx|mjs|js|sql|css|sh)$'; TEST='\.test\.|/test/|/tests/|/fixtures/'
 # 1. per-file lines + kind
 git ls-files | grep -E "$EXT" | grep -v node_modules | while read f; do n=$(wc -l <"$f"); k=P; echo "$f" | grep -qE "$TEST" && k=T; echo "$n $k $f"; done | sort -rn > "$OUT/files.txt"
@@ -12,8 +14,10 @@ git log --since="$SINCE" --pretty=tformat:COMMIT --name-only | awk -v ext="$EXT"
  /^COMMIT$/{n=0; delete s; next} $0~ext && $0!~tst {split($0,p,"/"); a=p[1]"/"p[2]"/"p[3]; if(!(a in s)){s[a]=1; for(x in s) if(x!=a){k=(x<a)?x" <> "a:a" <> "x; pair[k]++}}}
  END{for(k in pair) if(pair[k]>=8) print pair[k], k}' | sort -rn | head -120 > "$OUT/cochange.txt"
 # 4. special cases
-grep -rnE --include='*.ts' --include='*.tsx' 'setTimeout\(|sleep\(|retry|retries|catch *(\([^)]*\))? *\{ *\}|\.skip\(|test\.todo|// *TODO|FIXME|HACK|workaround' core/src core/modules core/sdk core/launcher core/web/src 2>/dev/null | grep -vE "$TEST" > "$OUT/special-cases.txt"
-grep -rnoiE --include='*.ts' '"(slack|github|google|telegram|whatsapp|jira|notion|hubspot|linear|microsoft|primer)"' core/src 2>/dev/null | grep -vE "$TEST" > "$OUT/vendor-names-in-kernel.txt"
+SRC=$(git ls-files -- core/src core/modules core/sdk core/launcher core/web/src | grep -E '\.(ts|tsx)$' | grep -vE "$TEST")
+git grep -nE 'setTimeout\(|sleep\(|retry|retries|catch *(\([^)]*\))? *\{ *\}|\.skip\(|test\.todo|// *TODO|FIXME|HACK|workaround' -- $SRC 2>/dev/null > "$OUT/special-cases.txt"
+git grep -noiE '"(slack|github|google|telegram|whatsapp|jira|notion|hubspot|linear|microsoft|primer)"' -- $(git ls-files -- core/src | grep -E '\.ts$' | grep -vE "$TEST") 2>/dev/null > "$OUT/vendor-names-in-kernel.txt"
 # 5. ratio per area
-awk '{split($3,p,"/"); a=p[1]"/"p[2]; if(p[2]=="modules"||p[2]=="src"||p[2]=="test") a=a"/"p[3]; if($2=="P") pp[a]+=$1; else tt[a]+=$1} END{for(a in pp) printf "%d %d %.2f %s\n", pp[a], tt[a], (pp[a]?tt[a]/pp[a]:0), a}' "$OUT/files.txt" | sort -rn > "$OUT/areas.txt"
+# Test-only buckets get their own rows (no production lines to divide by): flow tests cover several areas, so no mapping is made.
+awk '{split($3,p,"/"); a=p[1]"/"p[2]; if(p[2]=="modules"||p[2]=="src"||p[2]=="test") a=a"/"p[3]; if($2=="P") pp[a]+=$1; else tt[a]+=$1} END{for(a in pp) printf "%d %d %s %s\n", pp[a], tt[a], (pp[a]?sprintf("%.2f",tt[a]/pp[a]):"-"), a; for(a in tt) if(!(a in pp)) printf "0 %d - %s\n", tt[a], a}' "$OUT/files.txt" | sort -rn > "$OUT/areas.txt"
 echo done

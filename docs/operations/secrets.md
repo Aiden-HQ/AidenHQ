@@ -5,21 +5,22 @@ board's Connect fields are the normal way to set a secret. Use the command below
 
 ## Rotate a secret
 
-The value is read from stdin, never from the command line. Run the kernel's `secret put` in its container, with the new
-value in a file that is removed afterwards:
+The value is read from stdin, never from the command line. Put the new value in a root-only file, then run the kernel's
+`secret put` in its container as root, and remove the file only after it succeeds:
 
 ```sh
-sudo docker compose -p aidenhq -f /opt/aidenhq/compose.yaml run --rm -T kernel secret put <name> < /root/new-secret
-sudo rm /root/new-secret
+sudo sh -c 'umask 077; cat > /root/new-secret'   # paste the value, then Ctrl-D
+sudo sh -c 'docker compose -p aidenhq -f /opt/aidenhq/compose.yaml run --rm -T kernel secret put <name> < /root/new-secret' \
+  && sudo rm -f /root/new-secret
 ```
+
+The board's Connect fields are the normal way to set a secret; use this only when a field is not available.
 
 ## Lost master key
 
-The master key is the only way to read the sealed secrets. Without it, a restored database has no usable secrets. Keep a
-copy in a password manager, as described in [restore](restore.md).
+The master key is the only way to read the sealed secrets. Keep a copy in a password manager, as described in
+[restore](restore.md). A replacement key does not help: the vault must decrypt its existing rows before it accepts new
+ones.
 
-If the key is lost and no copy exists:
-
-1. The sealed secrets cannot be read again. Nothing in them can be recovered.
-2. Connect each service again on the board, which stores new secrets.
-3. Check that each connection works from the board before relying on it.
+If the key is lost and no copy exists, the sealed secrets cannot be read again. The way forward is a fresh install: its
+database and its key are new, and each connection is connected again on that install.
