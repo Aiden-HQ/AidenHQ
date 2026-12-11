@@ -9,6 +9,7 @@ import { migrate, openStore } from "../../src/store/index.ts";
 import { LOCAL_REPOS_FILE, LOCAL_REPOS_FOR, adopt, backupDirOf, dockerHost, dumpDigest, exec, generationIn, Paths, pairedLocalRepos, readRecord, restorableRoles, sha256File, sweep, type Exec, type Host } from "../../src/updater/index.ts";
 import { compose, pgTest } from "../gates.ts";
 import { until } from "../until.ts";
+import { h, manifest } from "./world.ts";
 
 // Real Postgres 18 from core/compose.dev.yaml (CI job core-pg): the updater's dump and restore run inside the container.
 // CORE_PG_COMPOSE and CORE_PG_PROJECT point it at a private copy (its own project and port) so a local run never shares the
@@ -401,6 +402,22 @@ test("files of the older layout written after the pointer (an updater from befor
   sweep(dir);
   expect(readdirSync(dir).sort()).toEqual(["pre-upgrade.dump"]);
   rmSync(dir, { recursive: true });
+});
+
+test("an adopted backup records the manifest this server runs it on: a rebuilt dev build's own image ids", () => {
+  const backup = mkdtempSync(join(tmpdir(), "ahq-backup-"));
+  const gen = "gen-20261212T000000Z-00000002";
+  mkdirSync(join(backup, gen, "db"), { recursive: true });
+  writeFileSync(join(backup, gen, "db", "toc.dat"), "x");
+  writeFileSync(join(backup, gen, "roles.sql"), "");
+  const old = manifest({ release: `dev-${h("a", 12)}`, kernel: h("a", 40), base: "core-2026.12.13" });
+  writeFileSync(join(backup, gen, "release.json"), JSON.stringify({ from: old, sha256: h("9"), roles: h("8"), key: "k" }));
+  writeFileSync(join(backup, "current"), `${gen}\n`);
+  const here = { ...old, images: { ...old.images, aidenhq: `ghcr.io/aiden-hq/aidenhq@sha256:${h("7")}` } };
+  const into = mkdtempSync(join(tmpdir(), "ahq-adopted-"));
+  const g = adopt(into, generationIn(backup) ?? (undefined as never), here);
+  expect(readRecord(g)).toEqual({ from: here, sha256: h("9"), roles: h("8"), key: "k" });
+  for (const d of [backup, into]) rmSync(d, { recursive: true });
 });
 
 pgTest("a backup is its own folder: an update's dump and migration never touch it, it restores whole, and a failed backup keeps the last good one", async () => {

@@ -154,7 +154,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             writeWhole(masterKeyFile(w.paths), `${key}\n`, { mode: 0o640 });
             if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
             // Then the dump this server keeps for its own rollback: the backup's, copied in as a new generation and published.
-            adopt(w.paths.dumps, g);
+            adopt(w.paths.dumps, g, running);
             // This server's own container files go; the release's start writes each one again from the restored vault.
             clearFolder(w.paths.secrets);
             // The installed manifest, not the record's copy, and every container recreated: none keeps a single-file mount of the
