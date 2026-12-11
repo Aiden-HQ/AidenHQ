@@ -31,14 +31,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.x
-      # The product's checksummed Bun download (supply-chain/bun.sh). Not a check: the PR's own copy, so a PR that bumps Bun tests with it
-      # (the PR's code runs in this job anyway, and the Supply chain step dates the new version).
-      - name: Bun
-        run: |
-          . .github/supply-chain/bun.sh && ensureBun
-          bin=$(dirname "$(command -v bun)")
-          [ -e "$bin/bunx" ] || ln -s bun "$bin/bunx"
-          echo "$bin" >> "$GITHUB_PATH"
       # Everything is pinned, and what this PR adds or bumps (lockfile entries, images, actions, global installs) is 7+ days old or a security exception in
       # .github/supply-chain-exceptions.yaml. The checks come from the base commit, so a PR can't loosen its own; the exceptions file is the head's.
       - name: Supply chain
@@ -59,6 +51,14 @@ jobs:
           [ -z "$bad" ] || { echo "::error::.aidenhq/out/ takes only screenshots and reports (png, jpg, webp, gif, json, txt): $(printf '%s' "$bad" | head -5 | tr '\n' ' ')"; exit 1; }
           refs=$(git grep -l -F '.aidenhq/out' "$HEAD_SHA" -- . ':(exclude).aidenhq/**' ':(exclude).github/**' ':(exclude,glob)**/*.md' ':(exclude)e2e/**' ':(exclude,glob)playwright.config.*' ':(exclude).gitignore' ':(exclude).dockerignore' | sed "s/^$HEAD_SHA://" || true)
           [ -z "$refs" ] || { echo "::error::app code may not read an agent's evidence in .aidenhq/out/ (it is not reviewed as code): $(printf '%s' "$refs" | head -5 | tr '\n' ' ')"; exit 1; }
+      # The product's checksummed Bun download (supply-chain/bun.sh). Not a check: the PR's own copy, so a PR that bumps Bun tests with it
+      # (the PR's code runs in this job anyway, and the Supply chain step dates the new version).
+      - name: Bun
+        run: |
+          . .github/supply-chain/bun.sh && ensureBun
+          bin=$(dirname "$(command -v bun)")
+          [ -e "$bin/bunx" ] || ln -s bun "$bin/bunx"
+          echo "$bin" >> "$GITHUB_PATH"
       - name: Test
         run: bun install --frozen-lockfile --ignore-scripts && bun run --if-present lint && bun run test
 
