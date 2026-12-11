@@ -16,10 +16,10 @@ const newSession = () => ({
   endpoints: {
     newSession: createAuthEndpoint.serverOnly({ method: "POST", body: z.object({ user: z.uuid() }) }, async (ctx) => {
       const user = await ctx.context.internalAdapter.findUserById(ctx.body.user);
-      if (!user) return ctx.json({ ok: false });
+      if (!user) return ctx.json({ ok: false, session: null });
       const session = await ctx.context.internalAdapter.createSession(user.id);
       await setSessionCookie(ctx, { session, user });
-      return ctx.json({ ok: true });
+      return ctx.json({ ok: true, session: session.id });
     }),
   },
 });

@@ -250,7 +250,8 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
   // (tokens, consents and unredeemed authorization codes), so each device pairs and each MCP client consents again. The
   // account's row is taken first, as a device's issue takes it (holdSession), so a device issued by a session this ends is
   // either revoked here or refused there. An owner's push subscriptions carried from the legacy kernel have no device and go too.
-  const endGrants = async (tx: Tx, ws: WorkspaceId, user: UserId) => {
+  // It runs in the caller's transaction, beside the credential write it belongs to; `revoking` wraps it with the cache and notice.
+  const revokeIn = async (tx: Tx, ws: WorkspaceId, user: UserId) => {
     const { rows } = await tx.query("select role from core.users where workspace_id = $1 and id = $2 for no key update", [ws, user]);
     if (rows[0]?.role === "owner") await tx.query("delete from core.push_subscriptions where workspace_id = $1 and device_id is null", [ws]);
     await endMcp(tx, user);
@@ -325,7 +326,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
         await tx.query(`delete from auth.session where "userId" = $1`, [user]);
         await tx.query(`delete from auth.two_factor where "userId" = $1`, [user]);
         await tx.query("update core.users set two_factor_enabled = false, updated_at = now() where id = $1", [user]);
-        await endGrants(tx, WorkspaceId.parse(rows[0].workspace_id), user);
+        await revokeIn(tx, WorkspaceId.parse(rows[0].workspace_id), user);
         await after?.(tx, user);
         return user;
       });
@@ -373,7 +374,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
           const user = UserId.parse(rows[0].id);
           await tx.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential'`, [user, hash]);
           await tx.query(`delete from auth.session where "userId" = $1`, [user]);
-          await endGrants(tx, ws, user);
+          await revokeIn(tx, ws, user);
           await tx.query("delete from core.invites where workspace_id = $1 and email = $2", [ws, claim.email]);
           return { ok: true as const };
         });
@@ -502,22 +503,28 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
         const s = await auth.api.getSession({ headers: new Headers({ cookie }) }).catch(refused);
         if (s?.user.id !== user) return wrong;
         const hash = await ctx.password.hash(b.password);
-        const fresh = await revoking(async (tx) => {
-          // The account's row first, as every revocation and a device's issue take it; then the session and the password are
-          // checked again, as either may have changed while this waited.
-          await tx.query("select 1 from core.users where id = $1 for no key update", [user]);
-          if (!(await tx.query(`select 1 from auth.session where id = $1 and "expiresAt" > now()`, [s.session.id])).rowCount) return undefined;
-          const set = await tx.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential' and password = $3`, [user, hash, old]);
-          if (!set.rowCount) return undefined;
-          await tx.query(`delete from auth.session where "userId" = $1`, [user]);
-          await endGrants(tx, ws, user);
-          // The replacement session is made while the row is held (its insert takes only a key lock), so a revocation that
-          // waits on the row ends it too.
-          return cookiesOf((await auth.api.newSession({ body: { user }, returnHeaders: true })).headers);
-        });
-        if (fresh === undefined) return wrong;
+        // The replacement session is made first and kept only if the change commits; a revocation after it ends it too.
+        const made = await auth.api.newSession({ body: { user }, returnHeaders: true });
+        const fresh = z.object({ session: z.string() }).parse(made.response).session;
+        let changed = false;
+        try {
+          changed = await revoking(async (tx) => {
+            // The account's row first, as every revocation and a device's issue take it; then the session and the password are
+            // checked again, as either may have changed while this waited.
+            await tx.query("select 1 from core.users where id = $1 for no key update", [user]);
+            if (!(await tx.query(`select 1 from auth.session where id = $1 and "expiresAt" > now()`, [s.session.id])).rowCount) return false;
+            const set = await tx.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential' and password = $3`, [user, hash, old]);
+            if (!set.rowCount) return false;
+            await tx.query(`delete from auth.session where "userId" = $1 and id <> $2`, [user, fresh]);
+            await revokeIn(tx, ws, user);
+            return true;
+          });
+        } finally {
+          if (!changed) await store.pool.query("delete from auth.session where id = $1", [fresh]);
+        }
+        if (!changed) return wrong;
         fails.delete(key);
-        return { cookie: fresh };
+        return { cookie: cookiesOf(made.headers) };
       });
     },
 
@@ -551,7 +558,12 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
         const s = req.headers.get("cookie") ? await auth.api.getSession({ headers: req.headers }).catch(refused) : undefined;
         const client = s ? await clientOf(req) : null;
         const res = await oauthFor(origin).handler(req);
-        if (s && client && !(await store.pool.query("select 1 from auth.session where id = $1", [s.session.id])).rowCount) await store.tx((tx) => endClient(tx, s.user.id, client));
+        if (!s || !client) return res;
+        // The account's row first, so a revocation still in flight is waited for and its ended session seen.
+        await store.tx(async (tx) => {
+          await tx.query("select 1 from core.users where id = $1 for share", [s.user.id]);
+          if (!(await tx.query("select 1 from auth.session where id = $1", [s.session.id])).rowCount) await endClient(tx, s.user.id, client);
+        });
         return res;
       },
     }),
@@ -580,7 +592,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     async revokeMcpClient(user: UserId, id: string, after?: (tx: Tx) => Promise<void>): Promise<boolean> {
       if (!z.uuid().safeParse(id).success) return false;
       return store.tx(async (tx) => {
-        const { rows } = await tx.query(`select "clientId" from auth.oauth_consent where id = $1 and "userId" = $2`, [id, user]);
+        const { rows } = await tx.query(`delete from auth.oauth_consent where id = $1 and "userId" = $2 returning "clientId"`, [id, user]);
         if (!rows[0]) return false;
         await endClient(tx, user, z.string().parse(rows[0].clientId));
         await after?.(tx);
@@ -652,7 +664,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     async revokeAll(tx: Tx, ws: WorkspaceId, user: UserId): Promise<void> {
       forget();
       await tx.query(`delete from auth.session where "userId" = $1`, [user]);
-      await endGrants(tx, ws, user);
+      await revokeIn(tx, ws, user);
       // Fires when the caller's transaction commits, so no other process accepts the account after it is disabled.
       await announceIn(tx);
     },
