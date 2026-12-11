@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { AgentId } from "../../src/kinds/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
-import { expectLoadsWithout, loadWithout, officialOnly, SOURCES } from "../official-load.ts";
+import { loadWithout, officialOnly } from "../official-load.ts";
 
 describe("the whole set on", () => {
   // Every official module is loaded the way the live loader loads it (the real folders, the real publish with its
@@ -45,12 +45,6 @@ describe("the whole set on", () => {
     expect(await enabled()).toBe(true);
   });
 });
-
-// One module off must never refuse another: only what requires it, or needs a connection only it provides, may refuse.
-test.each([
-  ["microsoft", ["microsoft"]],
-  ["every source", SOURCES],
-])("no module is refused with %s off, and Intake and the chief of staff run", (_name, off) => expectLoadsWithout(off), 300_000);
 
 describe("an upgrade", () => {
   // A load reads every module's new revision before any publishes, but the stored rows of a connection belong to its

@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installCoreTools } from "../../src/settings/index.ts";
 import { runAfterSetup } from "../../src/work/index.ts";
-import type { HostWorld } from "../modhost-world.ts";
-import { loadWithout } from "../official-load.ts";
+import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { officialOnly } from "../official-load.ts";
 
-// The declaration-only modules and the 15 recipes, loaded from core/modules/ as they ship, on the same full official load as
-// `official-modules-load`, so each test proves the real manifest, handbook, skills and prompts load and run.
+// The declaration-only modules and the 15 recipes, loaded from core/modules/ as they ship, on a load of just those and the Google
+// module whose tools their agents hold (`official-modules-load` loads the whole set), so each test proves the real manifest, handbook, skills and prompts load and run.
 
 const MODULES = join(import.meta.dir, "../../modules");
 const DECLARED = ["chief-of-staff", "open-loops", "engineering", "agent-builder", "memory", "model-tools", "board", "platform"];
@@ -28,10 +28,10 @@ const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is
 
 let h: HostWorld;
 beforeAll(async () => {
-  ({ h } = await loadWithout([]));
+  h = await hostWorld({ dirs: { official: officialOnly([...PORTED, "apps-platform", "github", "google", "jira", "ship", "slack", "tasks"]) } });
   // The recipes' routines wait on the connections they need: no sign-in is made here, so every one reads as connected.
   await h.q("update core.connections set status = 'connected'");
-}, 300_000);
+}, 120_000);
 afterAll(async () => {
   await h?.close();
 });
