@@ -20,6 +20,11 @@ const DAY = 86_400_000;
 const STALE_DAYS = 14;
 /** How long a routine's pre-check may take before its slot runs without an answer. */
 const CHECK_MS = 60_000;
+/** How long one scheduler pass step may take before it is abandoned and logged. */
+const STEP_MS = 60_000;
+/** Server-side bounds for a scheduler transaction, so a query behind a killed run's lock aborts instead of holding the lane. */
+const STATEMENT_MS = 55_000;
+const LOCK_MS = 15_000;
 /** How long spend rows (and the other run records) are kept: the Board's cost windows reach no further. */
 export const RECORD_DAYS = 62;
 /** A finished work item's model outputs (transcripts) are kept this long: the run-history rule, shorter than the record's own window. */
@@ -225,7 +230,45 @@ export async function retryTrial(w: W, module: string, agents: AgentId[]): Promi
 
 // `due` adds another module's due pass to this one loop (the source runner's spawns), and `retain` its hourly retention.
 export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolean; backstopMs?: number; owner?: Store; reconcile?: () => Promise<void>; due?: () => Promise<void>; retain?: () => Promise<void> } = {}) {
-  const inWs = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) => store.tx((tx) => fn({ ...deps, tx, ws }));
+  const inWs = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) =>
+    store.tx(async (tx) => {
+      await tx.query(`set local statement_timeout = '${STATEMENT_MS} ms'`);
+      await tx.query(`set local lock_timeout = '${LOCK_MS} ms'`);
+      return fn({ ...deps, tx, ws });
+    });
+  // One step under its own deadline. Abandoned or failed work is logged with the step's duration and the pass goes on: the
+  // schedule lane must never wait for an earlier step, and a stall must name itself.
+  const step = async <T>(name: string, budgetMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> => {
+    const began = performance.now();
+    const ctl = new AbortController();
+    const over = Promise.withResolvers<true>();
+    const timer = setTimeout(() => {
+      over.resolve(true);
+      ctl.abort(new Error(`${name} ran past its ${budgetMs} ms bound`));
+    }, Math.max(1, budgetMs));
+    timer.unref?.();
+    try {
+      const work = run(ctl.signal);
+      work.catch(() => undefined);
+      const first = await Promise.race([
+        work.then((value) => ({ done: true as const, value })),
+        over.promise.then(() => ({ done: false as const })),
+      ]);
+      const ms = Math.round(performance.now() - began);
+      if (!first.done) {
+        console.warn(JSON.stringify({ msg: "scheduler step", step: name, ms, outcome: "overran", budget_ms: budgetMs }));
+        return undefined;
+      }
+      console.info(JSON.stringify({ msg: "scheduler step", step: name, ms, outcome: "ok" }));
+      return first.value;
+    } catch (err) {
+      const ms = Math.round(performance.now() - began);
+      console.warn(JSON.stringify({ msg: "scheduler step", step: name, ms, outcome: "failed", error: err instanceof Error ? err.message : String(err) }));
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   let lastRetention = 0;
   let lastReconcile = 0;
   let lastStale = 0;
@@ -330,10 +373,11 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   // Every missed slot fires once: the schedule row is locked, each slot files one task, and the cursor moves with it.
   // A slot passes without a task while the schedule is paused, its agent is disabled, or any connection the routine
   // needs is not connected: catch-up covers downtime, never time the routine was turned off.
-  const schedules = async () => {
+  const schedules = async (signal?: AbortSignal) => {
     const now = deps.now();
     const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1", [now]);
     for (const r of rows.map((x) => Key.pick({ workspace_id: true }).extend({ id: z.uuid() }).parse(x))) {
+      if (signal?.aborted) return;
       // A tool pre-check (Drive, a vendor) runs once for the pass, before the row's lock is taken: it can take seconds.
       const checked = await precheck(r.workspace_id, r.id);
       await inWs(r.workspace_id, async (w) => {
@@ -531,8 +575,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   const loop = serialPass(
     "scheduler",
     async () => {
-      await wakes();
-      await due();
+      await step("wakes", STEP_MS, () => wakes());
+      await step("due", STEP_MS, () => due());
       // A module's wait probe can take seconds: the unarmed checks run beside the pass, never overlapping themselves.
       if (!unarming) {
         const net = Date.now() - lastNet >= 3_600_000;
@@ -544,18 +588,17 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
             unarming = undefined;
           });
       }
-      await schedules();
-      if (o.ticks !== false) await ticks();
-      await beat();
+      if (o.ticks !== false) await step("ticks", STEP_MS, () => ticks());
+      await step("beat", STEP_MS, () => beat());
       if (Date.now() - lastStale >= 3_600_000) {
         lastStale = Date.now();
-        await stale();
+        await step("stale", STEP_MS, () => stale());
       }
       if (Date.now() - lastRetired >= 60_000) {
         lastRetired = Date.now();
-        await closeRetiredRoutineTasks(store, deps);
+        await step("retired routines", STEP_MS, () => closeRetiredRoutineTasks(store, deps));
       }
-      if (o.due) await o.due();
+      if (o.due) await step("module due", STEP_MS, o.due);
       // Reconciliation waits on vendors, so it runs beside the pass: a slow vendor never holds up due work or routines.
       if (o.reconcile && !reconciling && Date.now() - lastReconcile >= 60_000) {
         lastReconcile = Date.now();
@@ -568,18 +611,23 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       }
       if (Date.now() - lastRetention >= 3_600_000) {
         lastRetention = Date.now();
-        await retention();
+        await step("retention", STEP_MS * 2, () => retention());
       }
     },
     o.backstopMs ?? 1000,
   );
+  // Routines file on their own single-flight lane: a step ahead of them that stalls (a lock a killed run left, a slow vendor)
+  // can never hold a due slot, while `for update skip locked` and the slot's input key still make two schedulers file once.
+  const routines = serialPass("scheduler.schedules", () => step("schedules", STEP_MS + CHECK_MS, (signal) => schedules(signal)), o.backstopMs ?? 1000);
   return {
-    pass: loop.run,
+    pass: async () => {
+      await Promise.all([loop.run(), routines.run()]);
+    },
     ticks,
     retention,
     stale,
     async close() {
-      await loop.close();
+      await Promise.all([loop.close(), routines.close()]);
       await reconciling;
       await unarming;
     },
