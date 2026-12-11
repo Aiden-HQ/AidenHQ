@@ -4,11 +4,11 @@
 import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { HomeView } from "../src/Home";
-import { clearCache, load } from "../src/cache";
+import { clearCache, load, readAgain } from "../src/cache";
 import { QUERIES } from "../src/queries";
 import type { Home } from "../src/kernel-home";
 import { stubGlobal } from "./stubs";
-import { mountNode, settle, typeInto, unmount } from "./render";
+import { mountNode, settle, toastAction, toastTexts, typeInto, unmount } from "./render";
 
 const task = (n: number, title: string) => ({ id: `t${n}`, identifier: `WOR-${n}`, title });
 const agent = { key: "iris", name: "Iris" };
@@ -50,11 +50,9 @@ async function mount(route: (path: string, method: string, body: unknown) => unk
   }));
   // The Since card counts as seen once it is in view: the stub says it is, at once.
   stubGlobal("IntersectionObserver", class { constructor(private cb: (e: { isIntersecting: boolean }[]) => void) {} observe() { this.cb([{ isIntersecting: true }]); } disconnect() {} });
-  const toasts: string[] = [];
-  const toastActions: { label: string; run: () => void }[] = [];
-  const el = await mountNode(createElement(HomeView, { name: "Alex", onSignIn: () => {}, toast: (t, a) => (toasts.push(t), a && toastActions.push(a)), mobile: false, timezone: "UTC", front: true, ...extra }));
+  const el = await mountNode(createElement(HomeView, { name: "Alex", timezone: "UTC", front: true, ...extra }));
   await settle();
-  return { el, sent, toasts, toastActions };
+  return { el, sent };
 }
 const post = (sent: Sent[], path: string) => sent.filter((s) => s.path === path && s.method === "POST");
 
@@ -116,7 +114,7 @@ describe("Home", () => {
 
   it("puts a row off on S until 08:00 tomorrow, and Undo in the toast brings it back", async () => {
     const hidden = new Set<string>();
-    const { el, sent, toasts, toastActions } = await mount(
+    const { el, sent } = await mount(
       (path, method, body) => {
         if (path === "/api/home/snooze") {
           const b = body as { ref: string; until: string | null };
@@ -135,8 +133,8 @@ describe("Home", () => {
     const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
     expect(post(sent, "/api/home/snooze")[0]?.body).toEqual({ ref: "task:t2", until: `${tomorrow}T08:00:00.000Z` });
     expect(el.querySelector("#need-answer-t2")).toBeNull();
-    expect(toasts.at(-1)).toBe("Hidden until tomorrow");
-    await act(async () => toastActions.at(-1)!.run());
+    expect(toastTexts().at(-1)).toBe("Hidden until tomorrow");
+    await act(async () => toastAction()!.run());
     await settle();
     expect(post(sent, "/api/home/snooze").at(-1)?.body).toEqual({ ref: "task:t2", until: null });
     expect(el.querySelector("#need-answer-t2")).not.toBeNull();
@@ -206,12 +204,12 @@ describe("Home", () => {
   });
 
   it("says a replaced question changed and reads Home again, keeping the typed answer", async () => {
-    const { el, sent, toasts } = await mount((path, method) => (path === "/api/tasks/t2/comments" && method === "POST" ? answer({ code: "stale", why: "the task no longer waits on that" }, 409) : undefined));
+    const { el, sent } = await mount((path, method) => (path === "/api/tasks/t2/comments" && method === "POST" ? answer({ code: "stale", why: "the task no longer waits on that" }, 409) : undefined));
     const drawer = await typeAnswer(el, "Last week");
     const reads = sent.filter((s) => s.path === "/api/home").length;
     await sendAnswer(drawer);
     await settle();
-    expect(toasts).toContain("This question changed: read the new one");
+    expect(toastTexts()).toContain("This question changed: read the new one");
     expect(sent.filter((s) => s.path === "/api/home").length).toBeGreaterThan(reads);
   });
 
@@ -224,7 +222,7 @@ describe("Home", () => {
     expect(el.querySelector("#need-answer-t2")?.textContent).toContain("Sent: Last week");
     // Rhea asks again on the same task: a newer wait.
     asked = { ...base, needs: { ...base.needs, rows: base.needs.rows.map((r) => (r.kind === "answer" ? { ...r, since: "2026-12-07T08:05:00Z", question: { text: "Which day?", untrusted: true } } : r)) } };
-    await act(async () => void (await load(QUERIES.home.key, QUERIES.home.fetch, QUERIES.home.persist, true)));
+    await act(async () => void (await readAgain(QUERIES.home.key)));
     await settle();
     const row = el.querySelector("#need-answer-t2")!;
     expect(row.textContent).not.toContain("Sent: Last week");
@@ -236,7 +234,7 @@ describe("Home", () => {
     const { el, sent } = await mount(undefined, () => (++calls === 1 ? base : { ...base, since: { ...base.since, items: [] } }));
     expect(post(sent, "/api/home/seen")).toEqual([{ path: "/api/home/seen", method: "POST", body: { position: "40" } }]);
     window.dispatchEvent(new Event("focus"));
-    await act(async () => void (await load(QUERIES.home.key, QUERIES.home.fetch, false, true)));
+    await act(async () => void (await readAgain(QUERIES.home.key)));
     await settle();
     expect(el.textContent).toContain("Done: Chase Jonas");
     expect(post(sent, "/api/home/seen")).toHaveLength(1);
@@ -400,7 +398,7 @@ describe("Home", () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => (release = r));
     // The kept entry is what the device holds before the first read.
-    await load(QUERIES.home.key, async () => kept, false);
+    await load({ ...QUERIES.home, fetch: async () => kept, persist: false });
     const { el } = await mount((path) => (path === "/api/home" ? gate.then(() => answer(base)) : undefined));
     expect(el.querySelector("h1")?.textContent).toContain("Three things need you");
     expect(el.textContent).toContain("Showing what this device last saw");
@@ -566,7 +564,7 @@ describe("Home", () => {
         await settle();
         expect(post(sent, "/api/get-started/skip")[0]?.body).toEqual({ step: "teammate", skipped: true });
         state = gs({ steps: [{ id: "model", state: "done" }, { id: "teammate", state: "skipped" }, { id: "reach", state: "todo" }] });
-        await act(async () => void (await load(QUERIES.home.key, QUERIES.home.fetch, QUERIES.home.persist, true)));
+        await act(async () => void (await readAgain(QUERIES.home.key)));
         await settle();
         const items = [...el.querySelectorAll(".gs-item")];
         expect(items[1]!.querySelector(".gs-state")?.textContent).toBe("Skipped");

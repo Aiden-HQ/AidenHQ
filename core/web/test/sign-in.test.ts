@@ -5,9 +5,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "bun:te
 import { act, createElement } from "react";
 import { frameApi } from "../src/kernel-frame";
 import { Consent, SignIn, nextOf } from "../src/SignIn";
-import { answer as reply, mountApp } from "./app-fixture";
+import { answer as reply, mountApp, settle } from "./app-fixture";
 import { stubGlobal } from "./stubs";
-import { renderView, typeInto } from "./render";
+import { fakeEvents, renderView, typeInto } from "./render";
 
 const body = (data: unknown, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
 // `next` is checked against the page origin, which happy-dom leaves as about:blank.
@@ -121,5 +121,32 @@ describe("a member and an invitation", () => {
     expect(buttons.map((b) => b.textContent)).toEqual(["Sign out"]);
     await act(async () => buttons[0]!.click());
     expect(sent.some((x) => x.path === "/api/sign-out" && x.method === "POST")).toBe(true);
+  });
+});
+
+describe("a session that ends", () => {
+  it("shows Sign in once, and nothing asks the kernel again: not an event, not a reset", async () => {
+    const events = fakeEvents();
+    let ended = false;
+    const { el, sent } = await mountApp("#/", (path) =>
+      path === "/api/sign-in" ? reply({ login: "password", issuer: null }) : ended ? reply({ code: "signed_out", why: "sign in" }, 401) : undefined);
+    expect(el.querySelector(".topnav")).not.toBeNull();
+    ended = true;
+    await events.emit("reset");
+    await settle();
+    expect(el.querySelector("form")?.textContent).toContain("Password");
+    const asked = sent.length;
+    for (const name of ["home", "approvals", "tasks", "fleet", "settings", "connections", "reset"]) await events.emit(name);
+    await settle();
+    expect(sent.slice(asked).filter((s) => s.path !== "/api/sign-in")).toEqual([]);
+    expect(el.querySelector("form")?.textContent).toContain("Password");
+  });
+
+  it("a device last used by another account shows this account's board once the session is read (the cache is cleared under it)", async () => {
+    localStorage.setItem("aidenhq.cache.account", "u0");
+    const { el } = await mountApp("#/");
+    expect(el.querySelector(".app.boot")).toBeNull();
+    expect(el.querySelector(".topnav")).not.toBeNull();
+    expect(localStorage.getItem("aidenhq.cache.account")).toBe("u1");
   });
 });

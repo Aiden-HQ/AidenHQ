@@ -3,8 +3,8 @@
 import { useEffect, useState } from "react";
 import { HttpStatusError } from "./kernel";
 import { connectionsApi, type SourceRow } from "./kernel-connections";
-import { useEvents } from "./events";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES } from "./queries";
+import { useQuery } from "./cache";
 import { Button, Section, StatusDot, safeHref } from "./ui";
 import { ago, stamp } from "./util";
 
@@ -25,9 +25,8 @@ function standingOf(s: SourceRow): Standing {
 }
 
 /** The sources the warehouse reads from; nothing when no module brings one in. */
-export function SourcesSection({ onSignIn }: { onSignIn: () => void }) {
-  const q = useQuery(QUERIES.sources, onSignIn);
-  useEvents(["connections"], q.reload);
+export function SourcesSection() {
+  const q = useQuery(QUERIES.sources);
   // A pass that succeeds or fails leaves no event of its own: the panel reads again each minute while it is open.
   useEffect(() => {
     const t = setInterval(() => void q.reload(), 60_000);

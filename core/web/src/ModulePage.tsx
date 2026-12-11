@@ -1,18 +1,17 @@
 // A module's page (#/agents/modules/<name>/<tab>): what it is and whether it runs, its pages, its contents (connections, routines,
 // README), its settings and what changed.
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { HttpStatusError, SignInRequired } from "./kernel";
-import { settingsApi, type RevisionRow } from "./kernel-settings";
+import { useState, type ReactNode } from "react";
+import { HttpStatusError } from "./kernel";
 import { displayName } from "./connection-groups";
 import { actionOf } from "./Connections";
 import { modulesApi, type ModuleContents } from "./kernel-modules";
 import { cronText } from "./settings-format";
-import { useEvents } from "./events";
 import { ModuleSettings } from "./module-settings";
 import { ModuleShare } from "./ModuleShare";
 import { AdvisoryBanner, ModuleStatus, moduleState, pinned, publisher, useModuleSwitch } from "./ModuleParts";
 import { SavedReceipt, type useLiveSave } from "./live-save";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES, moduleContentsQuery, moduleRevisionsQuery, settingsQuery } from "./queries";
+import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { Banner, Button, Disclosure, EmptyState, Monogram, PageHeader, Section, StatusDot, Tabs, hueClass, type StatusTone } from "./ui";
 import { ago } from "./util";
@@ -29,13 +28,11 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleTab; go?: (hash: string) => void; onSignIn: () => void }) {
-  const q = useQuery(QUERIES.modules, onSignIn);
-  const pages = useQuery(QUERIES.pages, onSignIn).data?.pages ?? [];
-  useEvents(["settings", "fleet"], q.reload);
-  const sw = useModuleSwitch(q.reload, onSignIn);
-  const conns = useQuery(QUERIES.connections, onSignIn);
-  useEvents(["connections"], conns.reload);
+export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
+  const q = useQuery(QUERIES.modules);
+  const pages = useQuery(QUERIES.pages).data?.pages ?? [];
+  const sw = useModuleSwitch(q.reload);
+  const conns = useQuery(QUERIES.connections);
   const [updating, setUpdating] = useState(false);
   const [problem, setProblem] = useState("");
   const m = q.data?.modules.find((x) => x.name === name);
@@ -65,8 +62,7 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
       sw.live.adopt((await modulesApi.update(m.name, m.newer)).revision);
       await q.reload();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else {
+      {
         setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
         if (e instanceof HttpStatusError && e.code === "moved") await q.reload();
       }
@@ -137,9 +133,9 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
           </div>
         </div>
       )}
-      {tab === "contents" && <Contents name={m.name} live={sw.live} onSignIn={onSignIn} share={m.tier === "local" ? <Section title="Share"><ModuleShare m={m} onSignIn={onSignIn} /></Section> : undefined} />}
-      {tab === "settings" && <ModuleSettings scope={m.name} onSignIn={onSignIn} />}
-      {tab === "changes" && <ModuleChanges name={m.name} title={m.title} onSignIn={onSignIn} />}
+      {tab === "contents" && <Contents name={m.name} live={sw.live} share={m.tier === "local" ? <Section title="Share"><ModuleShare m={m} /></Section> : undefined} />}
+      {tab === "settings" && <ModuleSettings scope={m.name} />}
+      {tab === "changes" && <ModuleChanges name={m.name} title={m.title} />}
     </main>
   );
 }
@@ -147,29 +143,20 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
 const shown = (v: unknown) => (v === null || v === undefined || v === "" ? "nothing" : typeof v === "string" ? v : JSON.stringify(v));
 
 /** The module's own revisions: its on/off and every one of its settings, newest first, with who and where it was made. */
-function ModuleChanges({ name, title, onSignIn }: { name: string; title: string; onSignIn: () => void }) {
-  const [rows, setRows] = useState<{ revision: RevisionRow; titles: Map<string, string> }[] | null>(null);
-  const [error, setError] = useState("");
-  const load = useCallback(async () => {
-    try {
-      const [scope, own] = await Promise.all([settingsApi.read(name), settingsApi.revisions(`module:${name}`)]);
-      const titles = new Map(scope.rows.map((r) => [r.key, r.decl?.title ?? r.key]));
-      const byId = new Map([...scope.revisions, ...own.revisions].map((r) => [r.id, r]));
-      setRows([...byId.values()].sort((a, b) => b.seq - a.seq).map((revision) => ({ revision, titles })));
-      setError("");
-    } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(e instanceof Error ? e.message : String(e));
-    }
-  }, [name, onSignIn]);
-  useEffect(() => void load(), [load]);
-  useEvents(["settings"], load);
+function ModuleChanges({ name, title }: { name: string; title: string }) {
+  const scopeQ = useQuery(settingsQuery(name));
+  const ownQ = useQuery(moduleRevisionsQuery(name));
+  const scope = scopeQ.data;
+  const own = ownQ.data;
+  const error = scopeQ.error || ownQ.error;
+  const titles = new Map(scope?.rows.map((r) => [r.key, r.decl?.title ?? r.key]));
+  const rows = scope && own ? [...new Map([...scope.revisions, ...own.revisions].map((r) => [r.id, r])).values()].sort((a, b) => b.seq - a.seq) : null;
   if (error) return <EmptyState><strong>Couldn't load the changes.</strong> {error}</EmptyState>;
   if (!rows) return <SkeletonLines lines={3} />;
   if (!rows.length) return <EmptyState><strong>No changes yet.</strong> Turning {title} on or off, or changing one of its settings, shows up here.</EmptyState>;
   return (
     <ul className="mod-changes">
-      {rows.map(({ revision: r, titles }) => (
+      {rows.map((r) => (
         <li key={r.id}>
           <span className="mod-change-what">
             {r.changes.map((c) => (c.subject === `module:${name}` ? `${title} turned ${(c.after as { on?: boolean } | null)?.on ? "on" : "off"}` : `${titles.get(c.subject) ?? c.subject}: ${shown(c.before)} → ${shown(c.after)}`)).join("; ")}
@@ -185,12 +172,11 @@ function ModuleChanges({ name, title, onSignIn }: { name: string; title: string;
 const CONN: Record<ModuleContents["connections"][number]["status"], [StatusTone, string]> = { connected: ["ok", "Connected"], needs_connect: ["needs", "Needs connecting"], problem: ["failed", "Problem"], disabled: ["idle", "Off"] };
 
 /** What the module brings: its connections (each opens the Connections door), its routines (Pause and Resume save at once) and its README. */
-function Contents({ name, live, onSignIn, share }: { name: string; live: ReturnType<typeof useLiveSave>; onSignIn: () => void; share?: ReactNode }) {
-  const [c, setC] = useState<ModuleContents | null>(null);
-  const [error, setError] = useState("");
-  const load = useCallback(() => modulesApi.contents(name).then((r) => (setC(r), setError("")), (e) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)))), [name, onSignIn]);
-  useEffect(() => void load(), [load]);
-  useEvents(["connections", "settings", "fleet"], load);
+function Contents({ name, live, share }: { name: string; live: ReturnType<typeof useLiveSave>; share?: ReactNode }) {
+  const q = useQuery(moduleContentsQuery(name));
+  const c = q.data ?? null;
+  const error = q.error;
+  const load = q.reload;
   if (error) return <EmptyState><strong>Couldn't load what this module brings.</strong> {error}</EmptyState>;
   if (!c) return <SkeletonLines lines={5} />;
   const pause = async (r: ModuleContents["routines"][number]) => {

@@ -1,7 +1,7 @@
 // The Tasks page's search field: the kernel's hybrid task search (GET /api/search), 250 ms after the last keystroke. The last
 // answer stays in force while the next is on its way, so the lists never flash empty; `busy` marks the field meanwhile.
 import { useEffect, useRef, useState } from "react";
-import { useEvents } from "./events";
+import { subscribe } from "./events";
 import { tasksApi, type SearchFilter, type SearchResult } from "./kernel-tasks";
 
 export type TaskSearch = {
@@ -37,7 +37,7 @@ export function useTaskSearch(text: string, filter?: SearchFilter): TaskSearch {
   const [changed, setChanged] = useState(0);
   const later = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(later.current), []);
-  useEvents(["tasks"], () => q && (clearTimeout(later.current), (later.current = setTimeout(() => setChanged((n) => n + 1), INDEX_LAG_MS))));
+  useEffect(() => (q ? subscribe(["tasks"], () => (clearTimeout(later.current), (later.current = setTimeout(() => setChanged((n) => n + 1), INDEX_LAG_MS)))) : undefined), [q]);
   useEffect(() => {
     const n = ++seq.current;
     if (!q) return setA(NONE);

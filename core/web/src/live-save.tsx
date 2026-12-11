@@ -2,7 +2,7 @@
 // base reads "Changed elsewhere" with the current value, never a bare reload. Used by an agent's fields and a module's
 // settings; Settings' cards keep a draft and one Save bar.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { HttpStatusError, SignInRequired, type RefusalBody } from "./kernel";
+import { HttpStatusError, type RefusalBody } from "./kernel";
 import "./live-save.css";
 import { settingsApi, type Change } from "./kernel-settings";
 
@@ -18,9 +18,9 @@ const saveProblem = (e: unknown) =>
 
 /**
  * `save` files the changes and resolves true when they landed (`onChange` then refetches the page); `receipt` is the
- * revision Undo restores until it lapses; `error` is the last refusal. A 401 goes to `onSignIn`.
+ * revision Undo restores until it lapses; `error` is the last refusal.
  */
-export function useLiveSave(onChange: () => unknown, onSignIn?: () => void) {
+export function useLiveSave(onChange: () => unknown) {
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -30,11 +30,10 @@ export function useLiveSave(onChange: () => unknown, onSignIn?: () => void) {
   useEffect(() => () => clearTimeout(timer.current), []);
   const fail = useCallback(
     (e: unknown) => {
-      if (e instanceof SignInRequired) return onSignIn?.();
       setConflict(e instanceof HttpStatusError && e.code === "stale_base" ? e.body : null);
       setError(saveProblem(e));
     },
-    [onSignIn],
+    [],
   );
   /** Offers Undo for a revision filed elsewhere (an install). */
   const adopt = useCallback((revision: string) => {

@@ -12,7 +12,7 @@ const row = (value: string, suggestion?: string): SettingRow =>
 async function mount(r: SettingRow) {
   stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => "{}" })));
   stubGlobal("EventSource", class { addEventListener() {} close() {} });
-  const el = await mountNode(createElement(SettingsCard, { rows: [r], reload: async () => {}, onSignIn: () => {} }));
+  const el = await mountNode(createElement(SettingsCard, { rows: [r], reload: async () => {} }));
   return el;
 }
 

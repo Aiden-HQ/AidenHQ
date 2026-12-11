@@ -1,11 +1,12 @@
 // The task page (#/t/<id or identifier>): a task's actions, facts, description, sub-tasks, the cards waiting on it, files, its
 // repeat, attempts and the thread with a comment box. Over the page it was opened from; Escape or the close button goes back.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApprovalCard } from "./ApprovalCard";
 import { AssignPicker } from "./AssignPicker";
 import { AssignTrigger } from "./AssignTrigger";
 import { CloseIcon } from "./components";
-import { useEvents } from "./events";
+import { useQuery } from "./cache";
+import { taskQuery } from "./queries";
 import { BUCKETS, numberOf, prefixOf, tasksApi, type Board, type IssueView, type TaskPlan } from "./kernel-tasks";
 import { assignable, personOf, shortName } from "./own-tasks";
 import { Repeats } from "./TaskRepeats";
@@ -14,17 +15,16 @@ import { BringBack, MoveMenu } from "./TaskPlanning";
 import { SideChat } from "./SideChat";
 import { TaskEdit } from "./TaskEdit";
 import { LaterButton, MergeButton, TaskBody } from "./Tasks";
-import type { TasksState, Toast } from "./tasks-state";
+import type { TasksState } from "./tasks-state";
 import { Button } from "./ui";
 import { Icon } from "./ui/icons";
 import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
 import { ago, dayDate, fileSize, when } from "./util";
+import { toast } from "./toast";
 
 const MAX_FILE = 25 * 1024 * 1024;
 
-export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId: string; t: TasksState; onClose: () => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
-  const [issue, setIssue] = useState<IssueView | null>(null);
-  const [error, setError] = useState("");
+export function TaskPage({ refId, t, onClose }: { refId: string; t: TasksState; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [assign, setAssign] = useState<HTMLElement | null>(null);
   const [editing, setEditing] = useState(false);
@@ -33,10 +33,10 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
   const prefix = prefixOf(t.board);
   const n = numberOf(refId);
   const known = t.board ? [...BUCKETS.flatMap((b) => t.board!.buckets[b]), ...t.board.work, ...t.board.done].find((c) => c.id === refId || c.identifier === refId || (n !== undefined && numberOf(c.identifier) === n))?.id : undefined;
-  const load = useCallback(() => (known ? tasksApi.task(known) : tasksApi.find(refId, prefix)).then((v) => (setIssue(v), setError("")), (e: Error) => setError(e.message)), [refId, known, prefix]);
-  useEffect(() => void load(), [load]);
-  // The task's own events, and its sub-tasks': a child's change names the child, and the list here is the parent's.
-  useEvents(["tasks", "approvals"], load, issue ? [issue.id, ...issue.children.map((c) => c.id), ...(issue.lineage?.rows.map((r) => r.task.id) ?? [])] : undefined);
+  const q = useQuery(known ? taskQuery(known) : taskQuery(refId, prefix));
+  const issue = q.data ?? null;
+  const error = q.error;
+  const load = q.reload;
   // Opening a task reads it: its unread mark goes.
   const id = issue?.id;
   useEffect(() => void (id && tasksApi.read(id).catch(() => {})), [id]);
@@ -91,7 +91,8 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
               {mine && board && <MergeButton card={issue} targets={BUCKETS.flatMap((b) => board.buckets[b])} onPick={(into) => void t.actions.merge(issue, into).then(onClose)} />}
               {failed && <Button disabled={busy} onClick={() => void run("retry", () => tasksApi.retry(issue.id), "Trying again")}>Try again</Button>}
               {issue.lane === "working" && <Button variant="danger" disabled={busy || !running} onClick={() => running && void run("stop", async () => toast((await tasksApi.stop(issue.id, running)).stopped ? "Stopped" : "Nothing was running"))}>Stop</Button>}
-              {!editing && <Button disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
+              {/* An edit starts from the fresh read: the edit has no revision check, so a copy from an earlier visit could overwrite a newer one. */}
+              {!editing && <Button disabled={busy || q.stale} onClick={() => setEditing(true)}>Edit</Button>}
               <Button disabled={busy} onClick={() => void run("dismiss", () => tasksApi.close(issue.id, "cancelled"), "Dismissed")}>Dismiss</Button>
             </>
           )}
@@ -104,7 +105,7 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
           {issue && (
             <div className="tk-d">
               {editing ? (
-                <TaskEdit key={issue.id} issue={issue} projects={board?.projects ?? []} busy={busy} save={(e) => run("save", () => tasksApi.edit(issue.id, e), "Saved")} cancel={() => setEditing(false)} onSignIn={onSignIn} />
+                <TaskEdit key={issue.id} issue={issue} projects={board?.projects ?? []} busy={busy} save={(e) => run("save", () => tasksApi.edit(issue.id, e), "Saved")} cancel={() => setEditing(false)} />
               ) : (
                 <h2 className="tk-title">{issue.title}</h2>
               )}
@@ -119,7 +120,7 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
                 {issue.lines.map((l) => <div key={l.id} className="tk-line-row"><dt>{l.label}</dt><dd className={l.tone ? `tk-line ${l.tone}` : undefined}>{l.text}</dd></div>)}
               </dl>
               {open && <Fields issue={issue} busy={busy} plan={(p) => run("save", () => tasksApi.plan(issue.id, p), "Saved")} />}
-              {open && mine && board && !issue.parent && !issue.recurring && <BringBack issue={issue} board={board} busy={busy} toast={toast} onDone={() => (void load(), void t.reload())} />}
+              {open && mine && board && !issue.parent && !issue.recurring && <BringBack issue={issue} board={board} busy={busy} onDone={() => (void load(), void t.reload())} />}
               {issue.decisions.length > 0 && (
                 <section className="tk-area">
                   <h3>Waiting on your decision</h3>
@@ -142,13 +143,13 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
                   </ul>
                 </section>
               )}
-              {!issue.asideOf && <SideChat key={issue.id} issue={issue} mobile={mobile} go={(h) => (location.hash = h)} onSignIn={onSignIn} toast={toast} onChanged={() => void load()} />}
-              <TaskBody issue={issue} prefix={prefixOf(board)} toast={toast} onChanged={() => void load().then(() => t.reload())} />
+              {!issue.asideOf && <SideChat key={issue.id} issue={issue} onChanged={() => void load()} />}
+              <TaskBody issue={issue} prefix={prefixOf(board)} onChanged={() => void load().then(() => t.reload())} />
             </div>
           )}
         </div>
       </aside>
-      {assign && issue && board && <AssignPicker card={issue} anchor={assign} board={board} mobile={mobile} onAssign={(to, note) => void t.actions.assign(issue, to, note).then(load)} onClose={() => setAssign(null)} />}
+      {assign && issue && board && <AssignPicker card={issue} anchor={assign} board={board} onAssign={(to, note) => void t.actions.assign(issue, to, note).then(load)} onClose={() => setAssign(null)} />}
     </div>
   );
 }

@@ -3,10 +3,10 @@
 // with Undo. Hiring is the page's one primary action.
 import { useEffect, useState, type CSSProperties } from "react";
 import { teammateNameProblem } from "../../sdk/src/setting-checks";
-import { useLive } from "./events";
 import { agentChange, agentRev, agentsApi, enabledRev, isTeammate, teammateOf, type RosterAgent } from "./kernel-agents";
 import { SavedReceipt, useLiveSave } from "./live-save";
-import { QUERIES, useQuery, useHome } from "./queries";
+import { QUERIES, useHome } from "./queries";
+import { useQuery } from "./cache";
 import { FleetSkeleton } from "./Skeleton";
 import { BuildCard } from "./modules/apps-platform/BuildCard";
 import { APP_QUERIES, usePoll } from "./modules/apps-platform/hooks";
@@ -93,12 +93,11 @@ export function AgentMenu({ agent, roster, live }: { agent: RosterAgent; roster:
   );
 }
 
-export function TeamView({ onSignIn }: { go?: (h: string) => void; onSignIn: () => void }) {
-  const rosterQ = useQuery(QUERIES.roster, onSignIn);
-  const home = useHome(onSignIn).data;
-  useLive(["fleet"], rosterQ.reload);
-  const live = useLiveSave(rosterQ.reload, onSignIn);
-  const hires = useQuery(APP_QUERIES.teammateBuilds, onSignIn);
+export function TeamView() {
+  const rosterQ = useQuery(QUERIES.roster);
+  const home = useHome().data;
+  const live = useLiveSave(rosterQ.reload);
+  const hires = useQuery(APP_QUERIES.teammateBuilds);
   usePoll(hires.reload, 10_000);
   const roster = rosterQ.data?.roster;
   const header = <PageHeader title="Your team" sub="Each teammate owns one part of your work. Talk to them by name; the agents behind them do the rest." actions={<LinkButton variant="primary" href="#/agents/hire">Hire a teammate</LinkButton>} />;

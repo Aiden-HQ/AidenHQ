@@ -2,14 +2,14 @@
 // Memory, the owner's profile, secrets and setting values are never module files, and the kernel scans the files before it shows them.
 import { useRef, useState } from "react";
 import { repoName } from "../../sdk/src/repo-name";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { HttpStatusError } from "./kernel";
 import { modulesApi, type ModuleRow, type SharePreview } from "./kernel-modules";
 import { Banner, Button, Disclosure, Field, Input, LinkButton } from "./ui";
 
 const kb = (n: number) => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} KB`);
 const files = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
 
-export function ModuleShare({ m, onSignIn }: { m: ModuleRow; onSignIn: () => void }) {
+export function ModuleShare({ m }: { m: ModuleRow }) {
   const [repo, setRepo] = useState("");
   const [ref, setRef] = useState("main");
   const [p, setP] = useState<SharePreview | null>(null);
@@ -18,7 +18,7 @@ export function ModuleShare({ m, onSignIn }: { m: ModuleRow; onSignIn: () => voi
   const [done, setDone] = useState<{ repo: string; ref: string; commit: string | null; count: number } | null>(null);
   // A preview is for one destination: editing it drops the preview, and an answer for an older one is ignored.
   const asked = useRef("");
-  const fail = (e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof HttpStatusError ? e.body.why : (e as Error).message));
+  const fail = (e: unknown) => (setError(e instanceof HttpStatusError ? e.body.why : (e as Error).message));
   const edit = (set: (v: string) => void) => (e: { target: { value: string } }) => (set(e.target.value), setP(null), setDone(null), (asked.current = ""));
   const preview = () => {
     const name = repoName(repo);

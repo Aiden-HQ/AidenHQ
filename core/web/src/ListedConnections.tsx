@@ -4,7 +4,7 @@
 // sends none, so the kernel keeps the stored one.
 import { same } from "./format";
 import { useEffect, useRef, useState } from "react";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { HttpStatusError } from "./kernel";
 import { accessOf, addedApi, grantsOf, saveAdded, type Access, type AddedTile, type Grants } from "./kernel-added";
 import { ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
 import { canWriteGrants, cleanGrants, GUIDE_MAX } from "./AddConnection";
@@ -17,7 +17,7 @@ const changedTools = (was: ToolRow[], now: { name: string; class: string; on: bo
   was.filter((t) => t.on && !now.some((n) => n.name === t.name && n.on && n.class === t.class)).map((t) => t.name).concat(dropsGet ? ["get"] : []);
 
 /** `primary`: Save changes is the dialog's one primary action only when the connection needs nothing else from the owner. */
-export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { tile: AddedTile; primary: boolean; reload: () => Promise<void>; onRemoved: () => void; onSignIn: () => void }) {
+export function ListedPanel({ tile, primary, reload, onRemoved }: { tile: AddedTile; primary: boolean; reload: () => Promise<void>; onRemoved: () => void }) {
   const { def, name } = tile;
   // An HTTP API's tools are served in fixed classes (get reads, request is reviewed): the editor shows those, not a choice.
   const shown = (d: AddedTile["def"]): ToolRow[] => d.tools.map((t) => (d.kind === "http" ? { ...t, class: t.name === "get" ? "read" : "destructive" } : t));
@@ -48,7 +48,7 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [confirm, setConfirm] = useState(false);
-  const fail = (e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(message(e)));
+  const fail = (e: unknown) => (setError(message(e)));
 
   // Who holds what now, as the kernel lists it: read on opening and after a save that left nothing unsaved.
   const loadAccess = async () => {

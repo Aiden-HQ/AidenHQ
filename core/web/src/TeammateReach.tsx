@@ -4,7 +4,8 @@
 import type { CSSProperties } from "react";
 import { Icon, type IconName } from "./ui/icons";
 import { SectionCard, StatusDot, type StatusTone } from "./ui";
-import { reachQuery, useQuery } from "./queries";
+import { reachQuery } from "./queries";
+import { useQuery } from "./cache";
 
 interface Line { id: string; icon: IconName; tone: number; title: string; detail: string; state: { tone: StatusTone; word: string }; fix?: string }
 

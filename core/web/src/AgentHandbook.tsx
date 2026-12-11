@@ -1,7 +1,6 @@
 // An agent's Handbook tab: Your rules (what you want it to keep doing), the handbook it works from, and the change history.
 // Both are text saved at once with "Saved · Undo"; Reset returns each to what its module ships. Memory is the agent's own: read-only.
 import { useEffect, useState } from "react";
-import { SignInRequired } from "./kernel";
 import { agentChange, agentRev, agentsApi, type AgentMemory, type AgentPage } from "./kernel-agents";
 import { settingsApi, type RevisionRow } from "./kernel-settings";
 import type { useLiveSave } from "./live-save";
@@ -10,7 +9,7 @@ import { Button, Disclosure, Section } from "./ui";
 import { ago } from "./util";
 import "./modules.css";
 
-export function AgentHandbook({ page, live, onSignIn }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; onSignIn: () => void }) {
+export function AgentHandbook({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiveSave> }) {
   const key = page.profile.key;
   const name = page.profile.name;
   return (
@@ -27,7 +26,7 @@ export function AgentHandbook({ page, live, onSignIn }: { page: AgentPage; live:
         rows={6}
       />
       <TextField title="Handbook" hint={`How ${name} works. Your module ships it; edit it only when you want your own wording.`} field="handbook" base={agentRev(page, "handbook")} agentId={page.profile.id} value={page.handbook} resetNote="Back to what the module ships" live={live} rows={14} />
-      <Memory agentKey={key} name={name} onSignIn={onSignIn} />
+      <Memory agentKey={key} name={name} />
       <History page={page} live={live} />
     </div>
   );
@@ -93,7 +92,7 @@ function History({ page, live }: { page: AgentPage; live: ReturnType<typeof useL
               <li key={r.id}>
                 <span className="mod-change-what">{r.changes.filter((c) => mine.has(c.subject)).map((c) => (c.subject.endsWith(":rules") ? "Rules" : "Handbook")).join(", ")} {r.undoes ? "restored" : r.changes.some((c) => mine.has(c.subject) && c.after === null) ? "reset to the default" : "changed"}</span>
                 <span className="mod-change-who">{r.by.name}, {ago(r.at)}</span>
-                {r.changes.filter((c) => mine.has(c.subject)).map((c) => (current.get(c.subject) === r.seq || typeof c.after !== "string" ? null : <Button key={c.subject} size="sm" variant="quiet" disabled={live.busy} title="Put this version back as a new change" onClick={() => void restore(c.subject.endsWith(":rules") ? "rules" : "handbook", c.after)}>Restore this version</Button>))}
+                {r.changes.filter((c) => mine.has(c.subject)).map((c) => current.get(c.subject) === r.seq || typeof c.after !== "string" ? null : <Button key={c.subject} size="sm" variant="quiet" disabled={live.busy} title="Put this version back as a new change" onClick={() => void restore(c.subject.endsWith(":rules") ? "rules" : "handbook", c.after)}>Restore this version</Button>)}
               </li>
             ))}
           </ul>
@@ -104,10 +103,10 @@ function History({ page, live }: { page: AgentPage; live: ReturnType<typeof useL
 }
 
 /** The agent's memory, read-only: each fact with its date and its source (a link when it is one). */
-function Memory({ agentKey, name, onSignIn }: { agentKey: string; name: string; onSignIn: () => void }) {
+function Memory({ agentKey, name }: { agentKey: string; name: string }) {
   const [m, setM] = useState<AgentMemory | null>(null);
   const [error, setError] = useState("");
-  useEffect(() => void agentsApi.memory(agentKey).then(setM, (e) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)))), [agentKey, onSignIn]);
+  useEffect(() => void agentsApi.memory(agentKey).then(setM, (e) => setError(e instanceof Error ? e.message : String(e))), [agentKey]);
   const hint = `What ${name} has learned, in every run's handbook. Ask it to remember or forget something to change it.`;
   return (
     <Section title="Memory" hint={m?.updated ? `${hint} Updated ${ago(m.updated)}.` : hint}>

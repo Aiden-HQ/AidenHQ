@@ -3,13 +3,13 @@
 // digest its decision covers. Each decision is its own POST; a refused one stays listed with why.
 import { useCallback, useState } from "react";
 import { ExplainPanel, asks } from "./ApprovalCard";
-import { SignInRequired } from "./kernel";
 import { homeApi, type NeedRow } from "./kernel-home";
+import { SignInRequired } from "./kernel";
 import { Button, Dialog } from "./ui";
 
 export type CardRow = NeedRow & { kind: "approval" };
 
-export function BatchReview({ rows, onClose, onDecided, onSignIn }: { rows: CardRow[]; onClose: () => void; onDecided: (row: CardRow, as: "approve" | "reject") => void; onSignIn: () => void }) {
+export function BatchReview({ rows, onClose, onDecided }: { rows: CardRow[]; onClose: () => void; onDecided: (row: CardRow, as: "approve" | "reject") => void }) {
   // The digest each request was shown whole with, by write id.
   const [shown, setShown] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -30,8 +30,9 @@ export function BatchReview({ rows, onClose, onDecided, onSignIn }: { rows: Card
         setDone((s) => new Set(s).add(r.decision.id));
         onDecided(r, "approve");
       } catch (e) {
-        if (e instanceof SignInRequired) return (setBusy(false), onSignIn());
         setErrors((x) => ({ ...x, [r.decision.id]: (e as Error).message }));
+        // Signed out: the rest are not sent.
+        if (e instanceof SignInRequired) break;
       }
     }
     setBusy(false);
@@ -55,7 +56,7 @@ export function BatchReview({ rows, onClose, onDecided, onSignIn }: { rows: Card
         {open.map((r) => (
           <section key={r.decision.id} className="home-batch-item" aria-label={asks(r.decision)}>
             <h3>{r.agent ? `${r.agent.name}: ` : ""}{asks(r.decision)}</h3>
-            <Whole write={r.decision.id} mark={mark} onSignIn={onSignIn} />
+            <Whole write={r.decision.id} mark={mark} />
             {errors[r.decision.id] && <p className="decide-error" role="alert">{errors[r.decision.id]}</p>}
           </section>
         ))}
@@ -65,7 +66,7 @@ export function BatchReview({ rows, onClose, onDecided, onSignIn }: { rows: Card
 }
 
 /** One request, read whole; `onShown` is stable so the read runs once. */
-function Whole({ write, mark, onSignIn }: { write: string; mark: (write: string, digest: string) => void; onSignIn: () => void }) {
+function Whole({ write, mark }: { write: string; mark: (write: string, digest: string) => void }) {
   const shown = useCallback((digest: string) => mark(write, digest), [write, mark]);
-  return <ExplainPanel write={write} onSignIn={onSignIn} onShown={shown} />;
+  return <ExplainPanel write={write} onShown={shown} />;
 }

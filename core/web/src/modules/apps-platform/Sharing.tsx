@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { useQuery } from "../../queries";
+import { useQuery } from "../../cache";
 import { appsApi } from "./apps-api";
 import { APP_QUERIES } from "./hooks";
 import { Banner, Button, Card, Facts, Field, Input, Select, Tag, Tags } from "../../ui";
 import type { AppAccess } from "./data";
+import { toast } from "../../toast";
 
 // The roles an app understands are its own (it keys its rules on `user.role`): these are the ones every app can use, and a role the
 // app's people already hold still shows as itself.
@@ -15,7 +16,7 @@ const DEFAULT_WORD: Record<string, string> = { blocked: "No one else", member: "
  * Who may open one app besides you: the address it is shared at, what everyone with an account gets, and the people with a
  * role of their own. The owner's own session writes these rows (the Board's /api/apps/:app/access); the gate reads them.
  */
-export function Sharing({ app, access, toast }: { app: string; access?: AppAccess; toast: (t: string) => void }) {
+export function Sharing({ app, access }: { app: string; access?: AppAccess }) {
   const { reload } = useQuery(APP_QUERIES.access);
   // The app list carries each app's address: a new host changes it.
   const { reload: reloadApps } = useQuery(APP_QUERIES.apps);

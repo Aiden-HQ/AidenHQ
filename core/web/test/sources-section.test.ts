@@ -27,7 +27,7 @@ describe("warehouse sources", () => {
       sent.push({ path, method: init?.method ?? "GET" });
       return { ok: true, status: 200, text: async () => JSON.stringify(path === "/api/connections/sources" ? { sources } : { ok: true }) };
     }));
-    const el = await mountNode(createElement(SourcesSection, { onSignIn: () => {} }));
+    const el = await mountNode(createElement(SourcesSection, {}));
     await wait();
     const li = (name: string) => [...el.querySelectorAll("li")].find((x) => x.textContent?.startsWith(name))!;
     expect(li("github").textContent).toContain("Up to date");
@@ -59,7 +59,7 @@ describe("warehouse sources", () => {
     ];
     stubGlobal("EventSource", class { addEventListener() {} close() {} });
     stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ sources }) })));
-    const el = await mountNode(createElement(SourcesSection, { onSignIn: () => {} }));
+    const el = await mountNode(createElement(SourcesSection, {}));
     await wait();
     const li = (name: string) => [...el.querySelectorAll("li")].find((x) => x.textContent?.startsWith(name))!;
     expect(li("hubspot").textContent).toContain("Baseline: all history.");

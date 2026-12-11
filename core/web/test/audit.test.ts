@@ -37,7 +37,7 @@ function kernel(pages: unknown[]): Sent[] {
 }
 const settle = async (n = 8) => { for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 5)))); };
 async function mount() {
-  const el = await mountNode(createElement(AuditView, { onSignIn: () => {} }));
+  const el = await mountNode(createElement(AuditView, {}));
   await settle();
   return el;
 }

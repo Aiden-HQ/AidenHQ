@@ -6,7 +6,9 @@ import { afterEach, vi } from "bun:test";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { clearCache } from "../src/cache";
-import { resetEventsForTest } from "../src/events";
+import { listen, resetEventsForTest } from "../src/events";
+import { resetSignedOutForTest } from "../src/kernel";
+import { dismissToast, toastsNow } from "../src/toast";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -73,6 +75,10 @@ export const typeInto = (field: HTMLInputElement | HTMLTextAreaElement, value: s
 export const button = (el: ParentNode, word: string, nth = 0) => [...el.querySelectorAll("button")].filter((b) => b.textContent === word)[nth] as HTMLButtonElement;
 /** Re-renders into the mounted root (a new route, a changed prop). */
 export const rerender = (element: ReactElement) => act(async () => root!.render(element));
+/** The words of the toasts on screen now, oldest first. */
+export const toastTexts = () => toastsNow().map((t) => t.text);
+/** The newest toast's action (Undo). */
+export const toastAction = () => toastsNow().findLast((t) => t.action)?.action;
 /** Unmounts the view now (a remount inside one test); the afterEach also restores the globals and caches. */
 export function unmount() {
   act(() => root?.unmount());
@@ -97,9 +103,10 @@ class FakeEventSource {
   }
   close() {}
 }
-/** Replaces EventSource; `emit` pushes a named event down the stream the view opened last. */
+/** Replaces EventSource and opens the stream (App's frame opens it on the board); `emit` pushes a named event down it. */
 export function fakeEvents() {
   stubGlobal("EventSource", FakeEventSource);
+  listen();
   return { emit: (name: string, data: unknown = {}) => act(async () => FakeEventSource.last!.emit(name, JSON.stringify(data))) };
 }
 
@@ -108,6 +115,8 @@ function reset() {
   location.hash = "";
   unstubAllGlobals();
   resetEventsForTest();
+  resetSignedOutForTest();
+  for (const t of toastsNow()) dismissToast(t.id);
   clearCache();
   localStorage.clear();
 }

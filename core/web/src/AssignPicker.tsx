@@ -11,6 +11,7 @@ import { shortName } from "./own-tasks";
 import { Button, Kbd } from "./ui";
 import { Icon } from "./ui/icons";
 import { useGlobalKey } from "./ui/keys";
+import { useMobile } from "./util";
 
 const STOP = new Set(["the", "and", "for", "with", "that", "this", "your", "from", "into", "agent", "agents", "task", "tasks", "work", "after", "about", "when", "what", "then", "have", "will", "make", "each", "every", "other"]);
 const stem = (w: string) => (w.length > 4 ? w.replace(/(ing|es|ed|s)$/, "") : w);
@@ -29,15 +30,15 @@ export function suggestFor(title: string, agents: Assignee[]): Assignee | undefi
 
 interface Opt { key: string; who: Assignee; active: number; current: boolean }
 
-export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }: {
+export function AssignPicker({ card, anchor, board, onAssign, onClose }: {
   card: Card;
   anchor: HTMLElement;
   board: Board;
-  mobile: boolean;
   /** `to`: "me" or an agent's key. */
   onAssign: (to: string, note?: string) => void;
   onClose: () => void;
 }) {
+  const mobile = useMobile();
   const [query, setQuery] = useState("");
   const [hi, setHi] = useState(0);
   const [chosen, setChosen] = useState<Assignee | null>(null);

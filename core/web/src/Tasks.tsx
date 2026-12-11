@@ -19,13 +19,14 @@ import { NOTE_TEXT, searchKey, useTaskSearch } from "./search";
 import { FilterChips, FilterSheet } from "./TaskFilterBar";
 import { chipCount, matches, withChip, type Filters } from "./task-filters";
 import { hintOf as keysHint, useTaskKeys, type TaskAction } from "./task-keys";
-import type { TasksState, Toast } from "./tasks-state";
+import type { TasksState } from "./tasks-state";
 import { Button, Dialog, DigestRow, Kbd, Monogram, RowDrawer, buttonClass } from "./ui";
 import type { DigestItem } from "./ui/DigestList";
 import { Icon, type IconName } from "./ui/icons";
-import { addDays, ago, agoLabel, clockTime, dayDate, todayIn, when } from "./util";
+import { addDays, ago, agoLabel, clockTime, dayDate, todayIn, when, useMobile } from "./util";
 import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
 import "./tasks.css";
+import { toast } from "./toast";
 
 export type TasksTab = "mine" | "delegated" | "planning" | "all";
 const TAB_KEY = "aidenhq.tasks.tab";
@@ -213,8 +214,6 @@ function QuickAdd({ bucket, draft, setDraft, onAdd }: { bucket: Bucket; draft: s
 
 interface TasksPageProps {
   t: TasksState;
-  mobile: boolean;
-  toast: Toast;
   /** The view a link named (#/tasks?view=…); the address then drops it. */
   view?: TasksTab;
   /** Home's "View all" of You're waiting on: Mine, on the waiting-on tasks. */
@@ -224,7 +223,8 @@ interface TasksPageProps {
   onCreate?: () => void;
 }
 
-export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: TasksPageProps) {
+export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
+  const mobile = useMobile();
   const board = t.board!;
   const [tab, setTabState] = useState<TasksTab>(() => view ?? readTab());
   const setTab = (v: TasksTab) => (keepTab(v), setTabState(v));
@@ -599,7 +599,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
           onClose={() => setOpen(null)}
           onAssign={onAssign}
           assigning={assigning?.card.id}
-          toast={toast}
+         
         />
       )}
       {later && (
@@ -607,14 +607,14 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
           <LaterItems timezone={board.timezone} onDate={(d) => void t.actions.later(later.card, d)} onSomeday={later.noSomeday ? undefined : () => void t.actions.someday(later.card)} done={() => setLater(null)} />
         </Popover>
       )}
-      {assigning && <AssignPicker key={assigning.card.id} card={assigning.card} anchor={assigning.anchor} board={board} mobile={mobile} onAssign={(to, note) => void t.actions.assign(assigning.card, to, note)} onClose={() => setAssigning(null)} />}
+      {assigning && <AssignPicker key={assigning.card.id} card={assigning.card} anchor={assigning.anchor} board={board} onAssign={(to, note) => void t.actions.assign(assigning.card, to, note)} onClose={() => setAssigning(null)} />}
       {creating > 0 && <NewTask key={creating} board={board} onClose={() => setCreating(0)} onCreated={(title, agent) => (setCreating((cur) => (cur === creating ? 0 : cur)), toast(agent ? `Added · ${agent} is on it` : `Added ${title} to New`), void t.reload())} />}
     </>
   );
 }
 
 /** The slide-over a row opens: the task's actions and facts, its description, sub-tasks and activity, and a comment box. */
-function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, assigning, toast }: {
+function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, assigning }: {
   card: Card;
   board: Board;
   t: TasksState;
@@ -623,7 +623,6 @@ function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, 
   onClose: () => void;
   onAssign: AssignOpen;
   assigning?: string;
-  toast: Toast;
 }) {
   const [issue, setIssue] = useState<IssueView | null>(null);
   const [error, setError] = useState("");
@@ -672,14 +671,14 @@ function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, 
         <dl className="tk-fields">{facts.filter(([, v]) => v).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}{issue?.lines.map((l) => <div key={l.id} className="tk-line-row"><dt>{l.label}</dt><dd className={l.tone ? `tk-line ${l.tone}` : undefined}>{l.text}</dd></div>)}</dl>
         {error && <p className="alert">{error}</p>}
         {!issue && !error && <p className="tk-none">Loading…</p>}
-        {issue && <TaskBody issue={issue} prefix={prefix} toast={toast} onChanged={() => void load().then(t.reload)} />}
+        {issue && <TaskBody issue={issue} prefix={prefix} onChanged={() => void load().then(t.reload)} />}
       </div>
     </RowDrawer>
   );
 }
 
 /** A task's description, sub-tasks and activity with the comment box: the drawer's and the task page's. */
-export function TaskBody({ issue, prefix, toast, onChanged }: { issue: IssueView; prefix: string; toast: Toast; onChanged: () => void }) {
+export function TaskBody({ issue, prefix, onChanged }: { issue: IssueView; prefix: string; onChanged: () => void }) {
   const about = !!issue.description || issue.children.length > 0 || !!issue.parentRef;
   return (
     <div className={about ? "tk-cols" : undefined}>
@@ -710,7 +709,7 @@ export function TaskBody({ issue, prefix, toast, onChanged }: { issue: IssueView
           </section>
         )}
       </div>}
-      <Activity issue={issue} prefix={prefix} toast={toast} onChanged={onChanged} />
+      <Activity issue={issue} prefix={prefix} onChanged={onChanged} />
     </div>
   );
 }
@@ -730,7 +729,7 @@ const useCommentDraft = (id: string) => {
 const FOLD_AT = 8;
 const FOLD_KEEP = 5;
 
-function Activity({ issue, prefix, toast, onChanged }: { issue: IssueView; prefix: string; toast: Toast; onChanged: () => void }) {
+function Activity({ issue, prefix, onChanged }: { issue: IssueView; prefix: string; onChanged: () => void }) {
   const [text, setText] = useCommentDraft(issue.id);
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);

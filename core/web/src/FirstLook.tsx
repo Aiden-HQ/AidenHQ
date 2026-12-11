@@ -1,22 +1,21 @@
-// A teammate's first look after Start: while it runs, a progress line (polled); when it lands, what it found; when it fails,
+// A teammate's first look after Start: while it runs, a progress line (read again on each task event); when it lands, what it found; when it fails,
 // Retry (the kernel runs the failed routines again) or Go on without it.
-import { useCallback, useEffect, useState } from "react";
-import { useEvents } from "./events";
-import { SignInRequired } from "./kernel";
+import { useCallback, useState } from "react";
+import { useQuery } from "./cache";
+import { trialQuery } from "./queries";
 import { agentsApi, type TeammateRow } from "./kernel-agents";
 import { Bone } from "./Skeleton";
 import { Button } from "./ui";
 
-export function FirstLook({ row, onSignIn }: { row: TeammateRow; onSignIn: () => void }) {
-  const [trial, setTrial] = useState<Awaited<ReturnType<typeof agentsApi.trial>> | null>(null);
-  const [error, setError] = useState("");
+export function FirstLook({ row }: { row: TeammateRow }) {
+  const q = useQuery(trialQuery(row.ref));
+  const trial = q.data ?? null;
+  const [failed, setError] = useState("");
+  const error = failed || q.error;
   const [without, setWithout] = useState(false);
   const [busy, setBusy] = useState(false);
-  const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e))), [onSignIn]);
-  const look = useCallback(() => agentsApi.trial(row.ref).then(setTrial, fail), [row.ref, fail]);
-  useEffect(() => void look(), [look]);
-  // A run's progress is a task event: the look is read again when one lands, not on a timer.
-  useEvents(["tasks"], look);
+  const fail = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
+  const look = q.reload;
   const retry = async () => {
     setBusy(true);
     setError("");

@@ -3,7 +3,7 @@
 // prefilled (name, kind, url, header, guide); a secret never rides in a link, and one typed here goes to the kernel in the
 // request body of Test or Save, then leaves this page's state. Docs: docs/design/connections-simple.md.
 import { useEffect, useRef, useState } from "react";
-import { HttpStatusError, SignInRequired, type C, type In } from "./kernel";
+import { HttpStatusError, type C, type In } from "./kernel";
 import { agentsApi } from "./kernel-agents";
 import { connectionsApi } from "./kernel-connections";
 import { addedApi, saveGrants, type AgentChoice, type Grants, type ToolClass } from "./kernel-added";
@@ -56,7 +56,7 @@ export function cleanGrants(grants: Grants, tools: { name: string; class: ToolCl
   }));
 }
 
-export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill: URLSearchParams; onDone: (name: string, signIn: boolean) => void; onCancel: () => void; onSignIn: () => void }) {
+export function AddConnection({ prefill, onDone, onCancel }: { prefill: URLSearchParams; onDone: (name: string, signIn: boolean) => void; onCancel: () => void }) {
   const [agents, setAgents] = useState<AgentChoice[]>([]);
   const [taken, setTaken] = useState<string[]>([]);
   const [name, setName] = useState((prefill.get("name") ?? "").toLowerCase());
@@ -90,7 +90,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
         setAgents(a.roster.map((r) => ({ id: r.id, name: r.name, ...(r.teammate?.job ? { job: r.teammate.job } : {}) })));
         setTaken([...c.tiles, ...c.added].map((t) => t.name));
       },
-      (e) => (e instanceof SignInRequired ? onSignIn() : setProblem(message(e))),
+      (e) => setProblem(message(e)),
     );
   }, []);
 
@@ -140,7 +140,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
           setNote({ ok: true, text: found.length ? `It works: ${found.length} tool${found.length === 1 ? "" : "s"} found.` : "It answered, but lists no tools." });
         } else setNote({ ok: true, text: "It answered.", ...(r.sample ? { sample: r.sample } : {}) });
       },
-      (e) => (e instanceof SignInRequired ? onSignIn() : current.current === mine && setNote({ ok: false, text: message(e) })),
+      (e) => current.current === mine && setNote({ ok: false, text: message(e) }),
     ).finally(() => setBusy(""));
   };
 
@@ -164,8 +164,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
       setValue("");
       setClientSecret("");
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setProblem(message(e));
+      setProblem(message(e));
       setBusy("");
       return;
     }
@@ -175,8 +174,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
       await saveGrants(name, picked);
       onDone(name, mode === "oauth");
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else {
+      {
         setProblem(`${name} is saved, but who uses it wasn't: ${message(e)}. Open it in Connections to choose.`);
         setSaved(true);
       }

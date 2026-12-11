@@ -43,14 +43,23 @@ Also `#/help`, `#/sign-in` and `#/consent` (no door).
   `kernel-<area>.ts` per area (`-agents`, `-chat`, `-connections`, `-home`, `-modules`, `-settings`, `-tasks`, …). The web
   imports the contract as types only (`core/src/board/contract.ts`; dependency-cruiser `web-contract-only`), so a shape
   lives once, in the contract. A component calls a client function, never `fetch`.
-- **Cache:** `queries.ts` names the reads, `cache.ts` holds them; a view shows its last answer while it refetches.
-- **Live updates:** `events.ts` keeps one `EventSource` on `GET /api/events`. An event names what changed, ids only:
-  `approvals`, `tasks`, `chat`, `fleet`, `connections`, `setup`, `home` or `settings`, with the task (and for
-  `connections`, the connection and module) it is about. Views subscribe through `useEvents` / `useLive` and refetch
-  their usual reads; a burst refetches once. On `reset` (the server's log moved past what the stream can replay) every
-  mounted view refetches. While nothing has been heard for 60 s (refused, signed out, buffered by a proxy) one shared
-  backstop refetches the mounted views of a visible page. Live chat text is a second stream per task
-  (`GET /api/tasks/:id/stream`).
+- **Cache:** `queries.ts` names the reads (`QUERIES` and factories such as `taskQuery(id)` or `settingsQuery(scope)`), each
+  with the live events that change it (`on`); `cache.ts` holds them and `useQuery(query)` reads one. A view shows its last
+  answer while it refetches.
+- **Live updates:** `events.ts` keeps one `EventSource` on `GET /api/events`, opened by the signed-in frame. An event names
+  what changed, ids only: `approvals`, `tasks`, `chat`, `fleet`, `connections`, `setup`, `home`, `settings`, `updates` or
+  `apps`, with the task (and for `connections`, the connection and module) it is about. It refetches the active queries
+  that list it, after their `settleMs` of quiet (a burst refetches once, at least every 6 s); a `scoped` query (a task, a
+  chat) ignores an event naming another task. A refetch that finds a read still running waits for it, then reads once
+  more. A view that needs the event itself (a sign-in waiting on its own connection) uses `subscribe`. On `reset` (the
+  server's log moved past what the stream can replay) every active query refetches. While nothing has been heard for
+  60 s (refused, signed out, buffered by a proxy) one shared backstop refetches them on a visible page. Live chat text is
+  a second stream per task (`GET /api/tasks/:id/stream`).
+- **Sign-out:** a 401 `signed_out` from any read (`kernel.ts` `onSignedOut`) makes App show Sign in in place of the whole
+  frame, so nothing is left to ask the kernel again; the cache is cleared. A sign-in reloads the page. A form's wrong
+  password answers 401 with its own code and stays the form's answer.
+- **Frame services:** `go` (route.ts), `useMobile()` (util.ts) and `toast` (toast.ts, drawn by the frame) are imports,
+  not props.
 - **Saves:** every setting, agent field, grant, schedule and module toggle saves through `POST /api/settings`, carrying the
   `base` revision of each subject the page showed. A card keeps one local draft and one Save/Discard bar; after Save the
   bar is a receipt ("Saved", with Undo for 30 s and in the page's History row; `POST /api/settings/undo`). A stale `base`

@@ -3,9 +3,9 @@
 // address brings the tab back and the `connections` event closes this dialog), a device code, or a QR link. While one is
 // open the dialog asks the kernel where it stands (`/test`) until the connection says connected.
 import { useEffect, useRef, useState } from "react";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { HttpStatusError } from "./kernel";
 import { connectionsApi, type ConnectionTile, type ConnectStarted, type PairStep } from "./kernel-connections";
-import { useEvents } from "./events";
+import { subscribe } from "./events";
 import { QrCode } from "./qr";
 import { Banner, Button, Dialog, Field, Input, OptionCard, type ButtonVariant } from "./ui";
 import "./setup-flow.css";
@@ -122,7 +122,7 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
         setError(r.problem ?? "The sign-in ended before it finished.");
       } else if (r.problem) setError(r.problem);
     } catch (e) {
-      if (!(e instanceof SignInRequired)) setError(message(e));
+      setError(message(e));
     }
   };
 
@@ -173,14 +173,13 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
       await connectionsApi.finish(c.id, address.trim());
       await check();
     } catch (e) {
-      if (e instanceof SignInRequired) return;
       setError(e instanceof HttpStatusError ? e.body.why : message(e));
     } finally {
       setBusy(false);
     }
   };
 
-  useEvents(["connections"], () => void check());
+  useEffect(() => subscribe(["connections"], () => void check()), []);
   // A device sign-in has no address that returns here: ask the kernel while it is open.
   const waiting = started && "device" in started;
   useEffect(() => {
@@ -254,7 +253,6 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
 }
 
 const minutes = (ms: number) => (ms < 60_000 ? "under a minute" : `${Math.ceil(ms / 60_000)} minutes`);
-const SESSION_ENDED = "Your session ended. Sign in again, then press Connect.";
 
 /**
  * An adapter's pairing (`POST /api/connections/:id/connect` answers a `pair` step; `GET .../pair` follows it): a QR code that
@@ -277,7 +275,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
   const [every, setEvery] = useState(2);
   const [copied, setCopied] = useState(false);
   const lastOk = useRef(Date.now());
-  const say = (e: unknown) => setProblem(e instanceof SignInRequired ? SESSION_ENDED : message(e));
+  const say = (e: unknown) => setProblem(message(e));
 
   const start = () => {
     setBusy(true);
@@ -319,13 +317,12 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
             if (p.why) setWrong(p.why);
           } else setSecret(null);
         },
-        (e) => {
-          // A blip keeps polling while it answered lately (a QR code refreshes); an ended session stops.
-          const ended = e instanceof SignInRequired;
-          if (!ended && Date.now() - lastOk.current < 60_000) return;
+        () => {
+          // A blip keeps polling while it answered lately (a QR code refreshes).
+          if (Date.now() - lastOk.current < 60_000) return;
           setStarted(false);
           setTyped(null);
-          setProblem(ended ? SESSION_ENDED : "Couldn't check the sign-in. Get a new code to try again.");
+          setProblem("Couldn't check the sign-in. Get a new code to try again.");
         },
       );
     }, Math.max(2, every) * 1000);
@@ -341,7 +338,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     if (!value || busy) return;
     setBusy(true);
     setWrong("");
-    connectionsApi.pairSubmit(c.id, value).then(() => undefined, (e) => (e instanceof SignInRequired ? say(e) : setWrong(message(e)))).finally(() => (setValue(""), setBusy(false)));
+    connectionsApi.pairSubmit(c.id, value).then(() => undefined, (e) => setWrong(message(e))).finally(() => (setValue(""), setBusy(false)));
   };
   const clean = number.replace(/[\s-]/g, "");
   const validNumber = /^\+[1-9][0-9]{6,14}$/.test(clean);
@@ -352,7 +349,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     setNumberWrong("");
     connectionsApi.pairStart(c.id, clean).then(
       (r) => setTyped({ code: r.pair.value ?? "", until: r.pair.expiresAt ?? Date.now() + 160_000 }),
-      (e) => (e instanceof SignInRequired ? say(e) : setNumberWrong(message(e))),
+      (e) => setNumberWrong(message(e)),
     ).finally(() => setBusy(false));
   };
 

@@ -7,18 +7,18 @@ import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";
 import { CloseIcon } from "./components";
 import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, ranFor, shortTitle, type Line, type Stream } from "./conversation";
-import { useEvents } from "./events";
 import { isTeammate } from "./kernel-agents";
 import { StaleAnswer } from "./kernel-tasks";
 import { chatApi, sendRequests, streamPath, type Thread } from "./kernel-chat";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { Markdown } from "./markdown";
-import { QUERIES, chatsQuery, threadQuery, useQuery } from "./queries";
+import { QUERIES, chatsQuery, threadQuery } from "./queries";
+import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { Face, Tag } from "./ui";
-import { MAX_FILE, clockTime as clock, elapsed, fileSize, stamp } from "./util";
-
-type Toast = (text: string) => void;
+import { MAX_FILE, clockTime as clock, elapsed, fileSize, stamp, useMobile } from "./util";
+import { toast } from "./toast";
+import { go } from "./route";
 
 function dayLabel(iso: string): string {
   const d = new Date(iso);
@@ -28,8 +28,8 @@ function dayLabel(iso: string): string {
 }
 
 /** Whom "@" offers: the teammates (hidden staff never). */
-export function useMates(onSignIn: () => void): Mate[] {
-  const roster = useQuery(QUERIES.chatAgents, onSignIn).data?.roster ?? [];
+export function useMates(): Mate[] {
+  const roster = useQuery(QUERIES.chatAgents).data?.roster ?? [];
   return useMemo(() => roster.filter(isTeammate).map((a) => ({ key: a.key, name: a.name, job: a.teammate!.job })), [roster]);
 }
 
@@ -38,7 +38,7 @@ const Speaker = ({ name, size, mates }: { name: string; size: number; mates: Mat
 
 // ------------------------------------------------------------------ the conversation
 
-type Chat = { agent: { key: string; name: string }; mobile: boolean; mates: Mate[]; go: (h: string) => void; onSignIn: () => void; toast: Toast; /** Ask Aiden: the header drops the agent's face. */ compact?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode; /** A draft key whose words seed this chat's composer when its own key is empty (a channel chat keeps its first-message draft). */ draftFrom?: string };
+type Chat = { agent: { key: string; name: string }; mates: Mate[]; /** Ask Aiden: the header drops the agent's face. */ compact?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode; /** A draft key whose words seed this chat's composer when its own key is empty (a channel chat keeps its first-message draft). */ draftFrom?: string };
 
 /** A send whose outcome the page can't know (a network failure may still have landed): the words stay a draft and the note says to check. */
 export class UnconfirmedSend extends Error {}
@@ -75,17 +75,15 @@ export function PendingBubble({ text, files, state, error, failedLabel = "Not se
 }
 
 /** One chat's thread, with its composer, live reply text and the Settle / Bring back button. */
-export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, toast, compact, intercept, seed, onSeeded, starters, empty, draftFrom }: Chat & { task: string }) {
-  const query = useQuery(threadQuery(task), onSignIn);
+export function Conversation({ agent: asked, task, mates, compact, intercept, seed, onSeeded, starters, empty, draftFrom }: Chat & { task: string }) {
+  const mobile = useMobile();
+  const query = useQuery(threadQuery(task));
   const thread = query.data ?? null;
   // Whom the chat is with: what the kernel says once the thread is read, else who the caller opened it for.
   const agent = thread?.chat?.agent ?? asked;
   const load = query.reload;
   // Cards shown from an earlier load can't be decided until the fresh copy lands.
   const hold = query.stale;
-  // Changes arrive at once (events.ts): a message from either side, the run starting or ending, a card filed or decided.
-  useEvents(["chat", "tasks"], load, task);
-  useEvents(["approvals"], load);
   const [sheet, setSheet] = useState(false);
   const [sending, setSending] = useState<{ id: number; text: string; files: string[] }[]>([]);
   const replies = thread ? agentReplies(thread) : 0;
@@ -133,9 +131,6 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
       if (text.trim()) await chatApi.say(task, text, requests.current.idFor(text));
       requests.current.landed();
       await Promise.resolve(load());
-    } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      throw e;
     } finally {
       setSending((p) => p.filter((x) => x.id !== id));
     }
@@ -155,8 +150,7 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
       await chatApi.settle(task, settled);
       await Promise.resolve(load());
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else toast(`Couldn't ${settled ? (compact ? "archive" : "settle") : "bring back"} this chat: ${(e as Error).message}`);
+      toast(`Couldn't ${settled ? (compact ? "archive" : "settle") : "bring back"} this chat: ${(e as Error).message}`);
     } finally {
       setSettling(false);
     }
@@ -170,7 +164,6 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
       await Promise.resolve(load());
       return r.stopped ? "" : "Nothing was running.";
     } catch (e) {
-      if (e instanceof SignInRequired) return onSignIn(), "";
       return e instanceof HttpStatusError ? e.message : `Couldn't stop: ${(e as Error).message}`;
     }
   };
@@ -179,11 +172,10 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
       chatApi.notRight(task, text, reply).then(
         () => void load(),
         (e: Error) => {
-          if (e instanceof SignInRequired) onSignIn();
           throw e;
         },
       ),
-    [task, load, onSignIn],
+    [task, load],
   );
 
   const lines = useMemo(() => foldNotes((thread?.comments ?? []).map(lineOf)), [thread?.comments]);
@@ -274,7 +266,7 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
       </div>
     );
 
-  const details = <Details thread={thread} go={(h) => (setSheet(false), go(h))} />;
+  const details = <Details thread={thread} open={(h) => (setSheet(false), go(h))} />;
   return (
     <div className="chatpane">
       <section className="ws-main conv">
@@ -314,7 +306,7 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
         </div>
         {!atEnd && <button className="jump-end" onClick={toEnd} aria-label="Jump to the latest message">↓</button>}
         <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} why={thread.attempts[0]?.why} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} paused={thread.modelPaused} />
-        <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} draftFrom={draftFrom} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
+        <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} draftFrom={draftFrom} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
       </section>
       {!mobile && sheet && (
         <aside className="ws-panel" aria-label="Details">
@@ -336,8 +328,7 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
 
 /** The agent's current chat: its chat task, found through the agent. `compact` (Ask Aiden) drops the header's face. */
 export function AgentChat({ agent, ...rest }: Chat) {
-  const chats = useQuery(chatsQuery(agent.key), rest.onSignIn);
-  useEvents(["chat"], chats.reload);
+  const chats = useQuery(chatsQuery(agent.key));
   // The chat task is made by the first message (the kernel's POST /api/agents/:key/chat): until then `current` is null.
   const [made, setMade] = useState<string | null>(null);
   // The first message's chat can appear while its files are still landing: replacing the composer would lose them, and the
@@ -364,7 +355,8 @@ export function AgentChat({ agent, ...rest }: Chat) {
 const filesOnly = (n: number) => (n === 1 ? "Attached a file" : `Attached ${n} files`);
 
 /** A chat that doesn't exist yet: the composer alone. Its first message makes the chat, then the pane shows the thread. */
-function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeeded, starters, empty, started, onOpening }: Chat & { started: (task: string) => void; /** True while the first message's files are still landing. */ onOpening: (opening: boolean) => void }) {
+function FirstMessage({ agent, mates, intercept, seed, onSeeded, starters, empty, started, onOpening }: Chat & { started: (task: string) => void; /** True while the first message's files are still landing. */ onOpening: (opening: boolean) => void }) {
+  const mobile = useMobile();
   const requests = useRef(sendRequests());
   // The words the kernel has taken: the composer drops them from its own state at once, not only from storage.
   const [accepted, setAccepted] = useState<{ text: string; n: number } | undefined>(undefined);
@@ -426,7 +418,6 @@ function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeede
         throw new UnconfirmedSend("Couldn't confirm a file reached Aiden; check the chat before sending again.");
       }
       setPending((now) => (now?.id === p.id ? { ...now, state: "failed", error: (e as Error).message } : now));
-      if (e instanceof SignInRequired) onSignIn();
       // The words went through, so the chat exists: keep its composer for the failed file, but let the owner into it. A
       // send that failed outright may still have made a chat, so stop holding the pane on the composer in that case.
       if (task) setUnattached(task);
@@ -454,13 +445,14 @@ function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeede
         <div className="alert">Your message was sent, but a file didn't attach. <button className="link-btn" onClick={() => started(unattached)}>Open the chat</button></div>
       )}
       {notice && <div className="alert" role="status">{notice}</div>}
-      <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:first:${agent.key}`} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} accepted={accepted} locked={pending?.state === "sending"} />
+      <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={starters} placeholder={`Message ${agent.name}`} draftKey={`draft:first:${agent.key}`} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} accepted={accepted} locked={pending?.state === "sending"} />
     </>
   );
 }
 
 /** A chat with no messages yet (`#/agents/<key>/c/new`): the composer alone. Its first message makes the chat, beside the agent's others. */
-export function NewChat({ agent, mobile, mates, onSignIn, started }: Pick<Chat, "agent" | "mobile" | "mates" | "onSignIn"> & { started: (task: string) => void }) {
+export function NewChat({ agent, mates, started }: Pick<Chat, "agent" | "mates"> & { started: (task: string) => void }) {
+  const mobile = useMobile();
   // The chat is opened only if this view is still the one showing: the owner may have moved on while the first message was in flight.
   const here = useRef(true);
   const requests = useRef(sendRequests());
@@ -517,7 +509,6 @@ export function NewChat({ agent, mobile, mates, onSignIn, started }: Pick<Chat, 
         throw new UnconfirmedSend("Couldn't confirm a file reached Aiden; check the chat before sending again.");
       }
       setPending((now) => (now?.id === p.id ? { ...now, state: "failed", error: (e as Error).message } : now));
-      if (e instanceof SignInRequired) onSignIn();
       if (made) setUnattached(made);
       throw e;
     } finally {
@@ -546,7 +537,7 @@ export function NewChat({ agent, mobile, mates, onSignIn, started }: Pick<Chat, 
           <div className="alert">Your message was sent, but a file didn't attach. <button className="link-btn" onClick={() => started(unattached)}>Open the chat</button></div>
         )}
         {notice && <div className="alert" role="status">{notice}</div>}
-        <Composer key={agent.key} placeholder={`Message ${agent.name}`} draftKey={`draft:new:${agent.key}`} mobile={mobile} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} locked={pending?.state === "sending"} />
+        <Composer key={agent.key} placeholder={`Message ${agent.name}`} draftKey={`draft:new:${agent.key}`} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} locked={pending?.state === "sending"} />
       </section>
     </div>
   );
@@ -701,17 +692,17 @@ function LiveRow({ state, name, since, why, streaming, retry, stop, decisions, p
 // ------------------------------------------------------------------ the right panel
 
 /** The details sheet: state, what is on you, where the chat came from, the work it handed out, and its files. */
-function Details({ thread, go }: { thread: Thread; go: (h: string) => void }) {
+function Details({ thread, open }: { thread: Thread; open: (hash: string) => void }) {
   const state = liveOf(thread);
   const onYou = thread.decisions.length ? `${thread.decisions.length} approval${thread.decisions.length > 1 ? "s" : ""}` : state === "asking" ? "a reply" : "";
   const quiet = !thread.children.length && !thread.files.length;
-  const link = (t: { identifier: string; title: string }) => <a href={`#/t/${t.identifier}`} title={t.identifier} onClick={(e) => (e.preventDefault(), go(`#/t/${t.identifier}`))}>{t.title}</a>;
+  const link = (t: { identifier: string; title: string }) => <a href={`#/t/${t.identifier}`} title={t.identifier} onClick={(e) => (e.preventDefault(), open(`#/t/${t.identifier}`))}>{t.title}</a>;
   return (
     <div className="panel">
       <dl className="panel-context" aria-label="Context">
         <div><dt>State</dt><dd>{{ working: "working", queued: "queued", failed: "stopped", asking: "waiting for you", idle: "idle" }[state]}</dd></div>
         <div><dt>On you</dt><dd className={onYou ? "needs" : ""}>{onYou || "nothing"}</dd></div>
-        {thread.attempts.length > 0 && <div className="panel-run"><dt>Run</dt><dd><a href={`#/r/${thread.attempts[0]!.id}`} onClick={(e) => (e.preventDefault(), go(`#/r/${thread.attempts[0]!.id}`))}>the latest</a></dd></div>}
+        {thread.attempts.length > 0 && <div className="panel-run"><dt>Run</dt><dd><a href={`#/r/${thread.attempts[0]!.id}`} onClick={(e) => (e.preventDefault(), open(`#/r/${thread.attempts[0]!.id}`))}>the latest</a></dd></div>}
         {thread.parentRef && <div className="wide"><dt>From</dt><dd>{link(thread.parentRef)}</dd></div>}
       </dl>
       {thread.children.length > 0 && (
@@ -779,7 +770,8 @@ export function carryDraft(from: string, to: string, sent: string) {
   }
 }
 
-export function Composer({ initialText, onSeeded, placeholder, draftKey, draftFrom, accepted, mobile, crew = [], autoFocus, onSend, starters = [], dropZone, locked }: { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; /** A draft key whose words seed the box when its own key is empty, then move to its own key (a channel chat that has just been made). */ draftFrom?: string; /** Words the kernel has accepted (a bumped `n` clears them again): an attachment that failed after them keeps its file. */ accepted?: { text: string; n: number }; mobile: boolean; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean; /** A send the composer didn't start (a pending bubble's Retry) is in flight: nothing new is typed or attached meanwhile. */ locked?: boolean }) {
+export function Composer({ initialText, onSeeded, placeholder, draftKey, draftFrom, accepted, crew = [], autoFocus, onSend, starters = [], dropZone, locked }: { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; /** A draft key whose words seed the box when its own key is empty, then move to its own key (a channel chat that has just been made). */ draftFrom?: string; /** Words the kernel has accepted (a bumped `n` clears them again): an attachment that failed after them keeps its file. */ accepted?: { text: string; n: number }; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; dropZone?: boolean; /** A send the composer didn't start (a pending bubble's Retry) is in flight: nothing new is typed or attached meanwhile. */ locked?: boolean }) {
+  const mobile = useMobile();
   // The words taken from `draftFrom`, removed from it once they are saved under this box's own key.
   const migrated = useRef<string | null>(null);
   // A fallback that only arrives after the box mounts (the chat list naming this the current chat) seeds an empty box once.

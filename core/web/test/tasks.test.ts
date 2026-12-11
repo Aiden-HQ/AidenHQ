@@ -9,7 +9,7 @@ import { cardsOf, delegatedOf, upcomingGroups } from "../src/own-tasks";
 import { TasksPage, type TasksTab } from "../src/Tasks";
 import { useTasks } from "../src/tasks-state";
 import { stubGlobal } from "./stubs";
-import { fakeEvents, mountNode, settle as wait, typeInto } from "./render";
+import { fakeEvents, mountNode, settle as wait, toastAction, toastTexts, typeInto } from "./render";
 
 const TODAY = new Date().toISOString().slice(0, 10);
 const plus = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
@@ -56,11 +56,11 @@ const click = async (el: Element | null | undefined) => {
 
 /** How often the task page asked to close. */
 let closes = 0;
-function Page({ view, toast }: { view: TasksTab | "task"; toast: (t: string, a?: { label: string; run: () => void }) => void }) {
-  const t = useTasks(toast, () => {});
+function Page({ view }: { view: TasksTab | "task" }) {
+  const t = useTasks();
   if (!t.board) return null;
   // "task": the task page (#/t/<id>) on the first card.
-  return view === "task" ? createElement(TaskPage, { refId: uuid(1), t, onClose: () => closes++, onSignIn: () => {}, toast, mobile: false }) : createElement(TasksPage, { t, mobile: false, toast, view });
+  return view === "task" ? createElement(TaskPage, { refId: uuid(1), t, onClose: () => closes++ }) : createElement(TasksPage, { t, view });
 }
 
 /** Mounts Tasks on a view against a stub kernel; `route` answers first (return undefined to fall through). */
@@ -80,12 +80,10 @@ async function mount(view: TasksTab | "task", route: (path: string, method: stri
     if (method === "POST") return answer({ ok: true });
     return answer({ code: "not_found", why: "no route" }, 404);
   }));
-  const toasts: string[] = [];
-  const actions: { label: string; run: () => void }[] = [];
   location.hash = "#/tasks";
-  const el = await mountNode(createElement(Page, { view, toast: (t, a) => (toasts.push(t), a && actions.push(a)) }));
+  const el = await mountNode(createElement(Page, { view }));
   await settle();
-  return { el, sent, toasts, actions };
+  return { el, sent };
 }
 const posts = (sent: Sent[]) => sent.filter((s) => s.method === "POST").map((s) => ({ path: s.path, body: s.body }));
 const section = (el: Element, name: string) => [...el.querySelectorAll<HTMLElement>(".tk-grp, .aw-lane")].find((s) => (s.querySelector(".tk-sh b, .aw-lane-h h2")?.textContent ?? "") === name)!;
@@ -107,14 +105,14 @@ describe("Tasks › Mine", () => {
 
   it("plans a card dropped on a column there, and Undo plans it back", async () => {
     localStorage.setItem("aidenhq.tasks.mine", "board");
-    const { el, sent, actions } = await mount("mine", (path) => (path === "/api/board/order" ? answer({ undo: { bucket: "triage", planOn: null, rank: null, labels: [], priority: "none", since: null } }) : undefined));
+    const { el, sent } = await mount("mine", (path) => (path === "/api/board/order" ? answer({ undo: { bucket: "triage", planOn: null, rank: null, labels: [], priority: "none", since: null } }) : undefined));
     const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
     Object.defineProperty(drop, "dataTransfer", { value: { getData: () => uuid(1) } });
     await act(async () => void section(el, "Today").dispatchEvent(drop));
     await settle();
     // Dropped on the column among its other card: it lands last, in the one write that also plans it there.
     expect(sent.find((s) => s.path === "/api/board/order")?.body).toEqual({ ids: [uuid(2), uuid(1)], move: { task: uuid(1), bucket: "today", planOn: null } });
-    await act(async () => actions.at(-1)!.run());
+    await act(async () => toastAction()!.run());
     await settle();
     // Undo is one write: the task back in its bucket and day, at the place it held among the cards it left.
     expect(posts(sent).at(-1)).toEqual({ path: "/api/board/order", body: { ids: [uuid(1)], move: { task: uuid(1), bucket: "triage", planOn: null, since: null } } });
@@ -143,13 +141,13 @@ describe("Tasks › ranking", () => {
 
   it("Shift+J and Shift+K rank the selected task one place down or up its column, and Undo puts the order back", async () => {
     localStorage.setItem("aidenhq.tasks.mine", "list");
-    const { sent, actions } = await mount("mine", route);
+    const { sent } = await mount("mine", route);
     await key("j");
     await key("j");
     expect(document.querySelector(".ui-digest-open:focus")?.textContent).toBe("Write the plan");
     await key("J", true);
     expect(orders(sent)).toEqual([[uuid(7), uuid(2), uuid(8)]]);
-    await act(async () => actions.at(-1)!.run());
+    await act(async () => toastAction()!.run());
     await settle();
     expect(orders(sent).at(-1)).toEqual([uuid(2), uuid(7), uuid(8)]);
     // The top task cannot go higher: nothing is sent.
@@ -322,7 +320,7 @@ describe("Tasks › All", () => {
 
 describe("assigning a task", () => {
   it("hands one of yours to an agent with a note after a confirm, and Undo hands it back into its bucket", async () => {
-    const { el, sent, toasts, actions } = await mount("mine");
+    const { el, sent } = await mount("mine");
     await click(section(el, "Today").querySelector('button[aria-label="Assign Write the plan"]'));
     await click([...document.querySelectorAll<HTMLElement>(".ap-opt")].find((b) => b.textContent?.includes("Iris")));
     // A task of yours handed to an agent asks first, with a note.
@@ -332,8 +330,8 @@ describe("assigning a task", () => {
     expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(2)}/assign`, body: { to: "iris", note: "Start with the outline" } });
     // Nothing is read first: the hand-over's own answer carries the place it cleared, so Undo can put it all back.
     expect(posts(sent).filter((p) => p.path.endsWith("/plan"))).toEqual([]);
-    expect(toasts.at(-1)).toBe("Write the plan · handed to Iris");
-    await act(async () => actions.at(-1)!.run());
+    expect(toastTexts().at(-1)).toBe("Write the plan · handed to Iris");
+    await act(async () => toastAction()!.run());
     await settle();
     expect(posts(sent).slice(-2)).toEqual([
       { path: `/api/tasks/${uuid(2)}/assign`, body: { to: "me" } },
@@ -641,11 +639,11 @@ describe("New task", () => {
   });
 
   it("creates for you, or starts an agent with instructions", async () => {
-    const { el, sent, toasts } = await mount("mine");
+    const { el, sent } = await mount("mine");
     await open(el, "Plan the offsite");
     await click(create());
     expect(posts(sent)).toContainEqual({ path: "/api/tasks", body: { title: "Plan the offsite", assignee: "me" } });
-    expect(toasts.at(-1)).toBe("Added Plan the offsite to New");
+    expect(toastTexts().at(-1)).toBe("Added Plan the offsite to New");
     expect(document.querySelector(".new-title")).toBeNull();
   });
 });
