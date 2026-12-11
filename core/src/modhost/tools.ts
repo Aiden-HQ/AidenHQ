@@ -115,7 +115,10 @@ function schemaAt(schema: unknown, field: string): unknown {
     const each = seg.endsWith("[]");
     const obj = deref(at);
     at = isMap(obj) && isMap(obj.properties) ? obj.properties[each ? seg.slice(0, -2) : seg] : undefined;
-    if (each) at = isMap(deref(at)) ? (deref(at) as Record<string, unknown>).items : undefined;
+    if (each) {
+      const list = deref(at);
+      at = isMap(list) ? list.items : undefined;
+    }
   }
   return at;
 }

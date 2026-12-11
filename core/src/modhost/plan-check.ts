@@ -546,7 +546,8 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     const sent = plan.requests.flatMap((r) => leaves(r.body));
     for (const path of signedPaths(signs).slice(1)) {
       for (const at of expandField(args, path)) {
-        const i = sent.indexOf(fieldAt(args, at) as string);
+        const text = fieldAt(args, at);
+        const i = typeof text === "string" ? sent.indexOf(text) : -1;
         if (i < 0) return `the signed text at ${at} is not in the request`;
         sent.splice(i, 1);
       }
