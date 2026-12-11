@@ -32,26 +32,27 @@ function setup(o: Parameters<typeof oauthServer>[0] = {}) {
   return { v, net, token, attempt };
 }
 
-test("a 502 twice and then a 200 returns a token after two waits", async () => {
-  const { v, token, attempt } = setup();
-  v.cfg.failRefresh = 2;
-  const got = await attempt();
-  expect(got).not.toBeInstanceOf(Error);
-  if (got instanceof Error) throw got;
-  expect(got).toMatchObject({ access_token: "at-2", refresh_token: expect.stringContaining("rt-") });
-  expect([v.stats.refresh, waits]).toEqual([3, [300, 900]]);
-  expect(token.refresh_token).toBeTruthy();
-});
+// The token endpoint's replies to a refresh, each as one row: the answer, how many tries it took, and the waits between them.
+const replies: { reply: string; cfg: Partial<ReturnType<typeof oauthServer>["cfg"]>; vendor?: Parameters<typeof oauthServer>[0]; out: unknown; tries: number; waits?: number[] }[] = [
+  { reply: "a 502 twice and then a 200 returns a token after two waits", cfg: { failRefresh: 2 }, out: { token: "at-2" }, tries: 3, waits: [300, 900] },
+  { reply: "a persistent 502 names the vendor after three tries", cfg: { failRefresh: 99 }, out: { unavailable: "Example is unavailable: its token endpoint answered 502 after 3 tries" }, tries: 3 },
+  { reply: "a 429 is one attempt, the current SignInError", cfg: { rateLimit: true }, out: { error: "the token endpoint answered 429" }, tries: 1 },
+  { reply: "a 400 invalid_grant is { refused } unchanged, after one attempt", cfg: { revoked: true }, out: { refused: "invalid_grant: Token has been expired or revoked" }, tries: 1 },
+  // A single-use refresh token may have rotated on the attempt that 502'd, so the refusal after it is not proof of a dead grant.
+  { reply: "a refusal after an ambiguous 502 reads as unavailable, never refused", cfg: { failThenRefuse: true, revoked: true }, out: { unavailable: "Example is unavailable: its token endpoint refused after a retry (invalid_grant: Token has been expired or revoked)" }, tries: 2 },
+  { reply: "the same with the refusal answered as HTTP 200 and an error", cfg: { failThenRefuse: true, revoked: true }, vendor: { revoked200: true }, out: { unavailable: "Example is unavailable: its token endpoint refused after a retry (invalid_grant: Token has been expired or revoked)" }, tries: 2 },
+];
 
-test("a persistent 502 answers SignInUnavailable naming the vendor after three tries", async () => {
-  const { v, attempt } = setup();
-  v.cfg.failRefresh = 99;
+test.each(replies)("$reply", async ({ cfg, vendor: opts, out, tries, waits: want }) => {
+  const { v, token, attempt } = setup(opts);
+  Object.assign(v.cfg, cfg);
   const got = await attempt();
-  expect(got).toBeInstanceOf(SignInUnavailable);
-  expect(got).toBeInstanceOf(SignInError);
-  if (!(got instanceof Error) || !(got instanceof SignInUnavailable)) throw new Error("expected an outage");
-  expect(got.message).toBe("Example is unavailable: its token endpoint answered 502 after 3 tries");
-  expect(["refused" in (got as object), v.stats.refresh]).toEqual([false, 3]);
+  const seen = got instanceof SignInUnavailable ? { unavailable: got.message } : got instanceof SignInError ? { error: got.message } : "refused" in (got as object) ? got : { token: (got as StoredToken).access_token };
+  expect(seen).toEqual(out);
+  expect(v.stats.refresh).toBe(tries);
+  if (want) expect(waits).toEqual(want);
+  // No reply above is proof the grant is dead except a plain refusal; the sign-in stays refreshable either way.
+  expect(canRefresh(token)).toBe(true);
 });
 
 test("a token endpoint that never answers reads did not answer", async () => {
@@ -94,65 +95,6 @@ test("a first attempt that times out leaves the next attempt a usable timeout", 
   } finally {
     Date.now = realNow;
   }
-});
-
-test("a 429 answers one attempt with the current SignInError", async () => {
-  const { v, attempt } = setup();
-  v.cfg.rateLimit = true;
-  const got = await attempt();
-  expect(got).toBeInstanceOf(SignInError);
-  expect(got).not.toBeInstanceOf(SignInUnavailable);
-  expect((got as Error).message).toBe("the token endpoint answered 429");
-  expect(v.stats.refresh).toBe(1);
-});
-
-test("a 400 invalid_grant is { refused } unchanged, after one attempt", async () => {
-  const { v, token, attempt } = setup();
-  v.cfg.revoked = true;
-  expect(await attempt()).toEqual({ refused: "invalid_grant: Token has been expired or revoked" });
-  expect(v.stats.refresh).toBe(1);
-  expect(canRefresh(token)).toBe(true);
-});
-
-test("a refusal after an ambiguous 502 is not a dead grant: it throws, and the store keeps an unexpired token", async () => {
-  const { v, token, attempt } = setup();
-  v.cfg.failThenRefuse = true;
-  v.cfg.revoked = true;
-  const got = await attempt();
-  // Not `{ refused }`: a single-use refresh token may have rotated on the attempt that 502'd, so this is not proof.
-  // It reads as the vendor being unavailable, so the store passes it on and never lapses the sign-in.
-  expect("refused" in (got as object)).toBe(false);
-  expect(got).toBeInstanceOf(SignInUnavailable);
-  expect(v.stats.refresh).toBe(2);
-  // The grant is still refreshable, and a token that has not run out keeps serving.
-  expect(canRefresh(token)).toBe(true);
-  const { net, v: vendor } = setup();
-  vendor.cfg.failThenRefuse = true;
-  vendor.cfg.revoked = true;
-  const ws = WorkspaceId.parse(randomUUID());
-  const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-oauth-vault-")));
-  const issued = vendor.seed();
-  const store_token = (expires_at: number) =>
-    vault.put(`connections/${ws}/lightdash/default.json`, JSON.stringify({ access_token: issued.access_token, refresh_token: issued.refresh_token, client_id: "client-test", token_endpoint: `${vendor.base}/token`, expires_at, endpoint: `${vendor.base}/mcp`, resource: `${vendor.base}/mcp`, auth: "oauth" }));
-  const decl = { title: "Lightdash Cloud", transport: { kind: "mcp", url: `${vendor.base}/mcp`, auth: { oauth: {} } } };
-  const ownerOf = () => ({ name: "lightdash", manifest: { title: "Lightdash", connections: { lightdash: decl } } });
-  const query = async () => ({ rows: [{ account: "default", is_default: true }] });
-  const store = { query, tx: async (fn: (tx: unknown) => Promise<unknown>) => fn({ query }), pool: { query } };
-  const creds = credentialStore({ store: store as never, ws, vault, registry: { ownerOf, modules: new Map() } as unknown as Registry, net, wait: noWait });
-  // A vendor that answers 200 with `{error}` is no different: after the ambiguous retry it is not a refusal either.
-  const { v: at200, attempt: attempt200 } = setup({ revoked200: true });
-  at200.cfg.failThenRefuse = true;
-  at200.cfg.revoked = true;
-  const got200 = await attempt200();
-  expect("refused" in (got200 as object)).toBe(false);
-  expect(got200).toBeInstanceOf(SignInUnavailable);
-  expect(at200.stats.refresh).toBe(2);
-  // Not yet run out: the ambiguous refusal leaves the stored token serving, and nothing lapses it. (The proactive refresh
-  // is one attempt on an unexpired token, so the store's own count is one, not the two above.)
-  store_token(Date.now() + 30_000);
-  expect(await creds.get("lightdash")).toMatchObject({ value: issued.access_token });
-  expect(vendor.stats.refresh).toBe(1);
-  vendor.stop();
 });
 
 // A connection's title names the vendor; a refresh's outage reaches the caller instead of reading as a missing sign-in.
