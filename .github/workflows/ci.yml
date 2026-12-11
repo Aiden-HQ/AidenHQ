@@ -205,7 +205,8 @@ jobs:
         with:
           name: core-ran-${{ matrix.leg }}
           path: ${{ runner.temp }}/ran
-          retention-days: 1
+          overwrite: true # a rerun of the run replaces the leg's list; a failed-jobs rerun keeps the passing legs' lists
+          retention-days: 7
       - if: steps.files.outputs.run && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
