@@ -539,6 +539,15 @@ test("a wedged earlier step never holds a due routine: its lane files and starts
   const record = (...args: unknown[]) => void said.push(args.map(String).join(" "));
   const info = spyOn(console, "info").mockImplementation(record);
   const warn = spyOn(console, "warn").mockImplementation(record);
+  const stepRecords = () =>
+    said.flatMap((line) => {
+      try {
+        const p = z.object({ msg: z.string(), step: z.string().optional(), ms: z.number().optional(), outcome: z.string().optional() }).safeParse(JSON.parse(line));
+        return p.success && p.data.msg === "scheduler step" ? [p.data] : [];
+      } catch {
+        return [];
+      }
+    });
   const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false }, { backstopMs: 100 });
   try {
     const run = await until(
@@ -554,15 +563,8 @@ test("a wedged earlier step never holds a due routine: its lane files and starts
     );
     expect(run).toBeDefined();
     // The schedule lane recorded its own duration while the lane ahead of it was still wedged on the row lock.
-    const steps = said.flatMap((line) => {
-      try {
-        const p = z.object({ msg: z.string(), step: z.string().optional(), ms: z.number().optional(), outcome: z.string().optional() }).safeParse(JSON.parse(line));
-        return p.success && p.data.msg === "scheduler step" ? [p.data] : [];
-      } catch {
-        return [];
-      }
-    });
-    expect(steps.find((r) => r.step === "schedules" && r.outcome === "ok")?.ms).toEqual(expect.any(Number));
+    const recorded = await until("the schedules step's duration", async () => stepRecords().find((r) => r.step === "schedules" && r.outcome === "ok"), 5_000);
+    expect(recorded.ms).toEqual(expect.any(Number));
     // Release the earlier step; a further pass files nothing more.
     await release();
     await s.pass();
