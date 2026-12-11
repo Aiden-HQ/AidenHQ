@@ -894,7 +894,7 @@ test("ship:stop pauses it, an assignee changes nothing, and a non-member's /ship
   expect(await feed(h, event("check_run.completed", { head: "h7", prs: [9] }))).toEqual([]);
 });
 
-test("a repo with a custom stop label: that label stops Ship and the note and the merge name it", async () => {
+test("a repo with a custom stop label: it stops Ship besides ship:stop, and the note and the merge name it", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { stop_label: "halt" } } });
   await h.facts({ checks: { state: "pending", failing: 0 } });
@@ -903,6 +903,10 @@ test("a repo with a custom stop label: that label stops Ship and the note and th
   await feed(h, event("pull_request.labeled", { number: 9, label: "halt", actor: "maya" }));
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("stopped");
   await feed(h, event("pull_request.unlabeled", { number: 9, label: "halt" }));
+  // A task's hold (`pr_hold` puts `ship:stop` on) stops Ship on such a repo too.
+  await feed(h, event("pull_request.labeled", { number: 9, label: "ship:stop", actor: "maya" }));
+  expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("stopped");
+  await feed(h, event("pull_request.unlabeled", { number: 9, label: "ship:stop" }));
   await h.facts({ head: "h5" });
   expect(calls(await feed(h, event("check_run.completed", { head: "h5", prs: [9] })), "pr_merge")).toEqual([expect.objectContaining({ stop_label: "halt" })]);
 });
