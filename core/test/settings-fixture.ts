@@ -31,7 +31,8 @@ export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: Revie
   const validateCalls: { module: string; input: unknown }[] = [];
   let validator: Validate = async () => ({ ok: true });
   const ports: SettingsPorts = {
-    modules: () => facts,
+    // A fresh list each read: the test edits `facts` in place, and the catalog is built once per list.
+    modules: () => [...facts],
     ceilingOf: async (_tx, _ws, agent, tools) => {
       const c = ceilings.get(agent);
       return c ? tools.filter((t) => c.has(t)) : tools;

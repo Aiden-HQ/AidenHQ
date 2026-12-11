@@ -599,6 +599,21 @@ test("a fix row with no task never takes the opener's push, and a close without 
   expect(ended.some((x) => String(x.body).includes("Close this task"))).toBe(false);
 });
 
+test("codehost:facts links a filed fix from the task's own marker before its task.created event", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  await feed(h, event("pull_request.opened", { number: 16, head: "h1" }, { author: "aidenhq" }));
+  // Filed with no task: the task's `task.created` event has not linked the row yet.
+  const marker = `ship:fix:${REPO}#16:h1:g1:review`;
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed) values ($1, 'acme/api', 16, 'h1', 1, true)", [marker]);
+  const pushes = await op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "fix16", markers: [marker] });
+  expect(pushes).toMatchObject({ ship: { filedOn: ["fix16"] } });
+  expect(await rows(h, `select task from mod_ship.fixes where marker = '${marker}'`)).toEqual([{ task: "fix16" }]);
+  // A task Ship did not file for this PR is not filed on by the row's marker.
+  expect(await op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "other" })).toMatchObject({ ship: { filedOn: ["fix16"] } });
+});
+
 test("a blocker outside the repo's fixes is a repair hold that admits the opener and clears itself", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { fix: ["conflicts"] } } });

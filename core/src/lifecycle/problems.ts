@@ -89,6 +89,21 @@ async function refusedModules(q: Q, ws: WorkspaceId): Promise<Problem[]> {
   }));
 }
 
+/**
+ * A module's settings the catalog left out (a secret-looking key, an undeclared writer tool, a key another module declares).
+ * An official module's error is filed, with any other module's name in it that is not official taken out; the other
+ * tiers' are only counted.
+ */
+function settingErrors(errors: DeclError[], tiers: Map<string, Tier>): Problem[] {
+  const official = errors.filter((e) => tiers.get(e.module) === "official");
+  const others = new Set(errors.filter((e) => tiers.get(e.module) !== "official").map((e) => e.module));
+  const scrub = (e: DeclError) => (e.others ?? []).filter((n) => tiers.get(n) !== "official").reduce((w, n) => w.split(`both ${n} and ${e.module}`).join(`both another module and ${e.module}`), e.why);
+  return group([
+    ...official.map((e) => ({ key: fp("settings", e.module), module: e.module, title: `Upgrade: the ${e.module} module's settings are left out`, check: "the settings catalog the loaded modules' declarations build", line: loadError(scrub(e)) })),
+    ...(others.size ? [{ key: fp("settings", "local"), module: "kernel", title: "Upgrade: a local module's settings are left out", check: "the settings catalog the loaded modules' declarations build", line: `${others.size} local or third-party ${others.size === 1 ? "module declares" : "modules declare"} settings the catalog leaves out` }] : []),
+  ]);
+}
+
 /** The cutover's import report, on the release the cutover opened: what legacy had that was not carried as legacy ran it. */
 async function cutoverRows(q: Q, ws: WorkspaceId, c: { decl: Decl; tiers: Map<string, Tier>; agents: Map<string, string>; connections: Map<string, string> }): Promise<Problem[]> {
   const { decl, tiers, agents, connections } = c;
@@ -204,14 +219,14 @@ function compose(p: Problem, o: { release: string; product: string; modules: str
 }
 
 /** Everything the check sees now. `cutover`: the running release is the one the cutover opened (its report is read). */
-async function collectProblems(store: Store, ws: WorkspaceId, o: { opened: Date; now: Date; cutover: boolean; decl: Decl; before: string[] }): Promise<{ scope: "release" | "cutover"; problem: Problem }[]> {
+async function collectProblems(store: Store, ws: WorkspaceId, o: { opened: Date; now: Date; cutover: boolean; decl: Decl; before: string[]; declErrors: DeclError[] }): Promise<{ scope: "release" | "cutover"; problem: Problem }[]> {
   const q: Q = async (sql, params) => (await store.pool.query(sql, params)).rows;
   const tiers = new Map((await q("select name, tier from core.modules where workspace_id = $1", [ws])).map((r) => [String(r.name), Tiers.parse(r.tier)]));
   const agents = new Map((await q("select key, module from core.agents where workspace_id = $1 and module is not null", [ws])).map((r) => [String(r.key), String(r.module)]));
   const connections = new Map((await q("select name, module from core.connections where workspace_id = $1", [ws])).map((r) => [String(r.name), String(r.module)]));
   // A connection is judged once the release has run half an hour: one still starting (an adapter being placed) is not broken.
   const settled = o.now.getTime() - o.opened.getTime() >= SETTLE_MS;
-  const live = [...(await refusedModules(q, ws)), ...(settled ? await brokenConnections(q, ws, o.before) : []), ...(await stuckSchedules(q, ws, o.now)), ...(await failedRuns(q, ws, o.opened))];
+  const live = [...(await refusedModules(q, ws)), ...settingErrors(o.declErrors, tiers), ...(settled ? await brokenConnections(q, ws, o.before) : []), ...(await stuckSchedules(q, ws, o.now)), ...(await failedRuns(q, ws, o.opened))];
   const cut = o.cutover ? await cutoverRows(q, ws, { decl: o.decl, tiers, agents, connections }) : [];
   return [...live.map((problem) => ({ scope: "release" as const, problem })), ...cut.map((problem) => ({ scope: "cutover" as const, problem }))];
 }
@@ -225,7 +240,8 @@ function issueLink(repo: string, b: Pick<ProblemBody, "fingerprint" | "title" | 
   return url(body);
 }
 
-type ProblemDeps = { store: Store; ws: WorkspaceId; owner: OwnerNotice; decl: Decl; repo(): string; now(): Date };
+type DeclError = { module: string; why: string; others?: string[] };
+type ProblemDeps = { store: Store; ws: WorkspaceId; owner: OwnerNotice; decl: Decl; repo(): string; now(): Date; /** Module settings the catalog left out (settings `catalogErrors`). */ declErrors?(): DeclError[] };
 
 /**
  * The check, run from the update loop while a release is healthy. Single-flight; any error is logged and the next tick tries
@@ -245,7 +261,7 @@ export function upgradeProblems(d: ProblemDeps) {
     // The cutover's report is read on the release it opened (the first one this database reopened), never again.
     const first = (await q("select release from core_meta.reopened order by at limit 1", []))[0]?.release;
     const cutover = first === release && (await q("select 1 from cutover.report where workspace_id = $1 limit 1", [d.ws])).length > 0;
-    const found = await collectProblems(d.store, d.ws, { opened, now, cutover, decl: d.decl, before });
+    const found = await collectProblems(d.store, d.ws, { opened, now, cutover, decl: d.decl, before, declErrors: d.declErrors?.() ?? [] });
     if (found.length) {
       const mods = await q("select name, tier, version from core.modules where workspace_id = $1 and enabled and state = 'loaded' order by name", [d.ws]);
       const ctx = {

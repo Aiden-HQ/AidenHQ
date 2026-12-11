@@ -1,5 +1,6 @@
 import { isoZ, DAY_MS, type Cursor, type Item, type Json, type Page } from "@aidenhq/core-sdk";
-import { edgeWait, READ_ATTEMPTS, sec, Yield, type Config, type Gh, type Read, type Tuning } from "./api.ts";
+import { OVERLAP_MS, sec, Yield, type Config, type Gh, type Read, type Tuning } from "./api.ts";
+import { edgeWait, READ_ATTEMPTS } from "./rate.ts";
 import { dig, isRec, list, str, type Row } from "./json.ts";
 import { completed, previousPaths } from "./complete.ts";
 import { commitRow, deploymentRow, jobRow, prRows, releaseRow, runRow, wholeLists } from "./rows.ts";
@@ -17,7 +18,6 @@ import { commitRow, deploymentRow, jobRow, prRows, releaseRow, runRow, wholeList
 // walk keeps its window start and its phase in the scope's module state, committed with each page: a page cursor GitHub
 // rejects restarts that phase of the window (the host drops the page), never the year.
 const PAGE = 25;
-const OVERLAP_MS = 2 * 3_600_000;
 const WINDOW_RESULTS = 1000;
 const REFRESH_RUNS = 20;
 const PART_PAGE = 50;
@@ -25,18 +25,30 @@ const RUN_DAYS = 147;
 const JOBS_DAYS = 30;
 const JOB_RUNS = 10;
 const JOB_PAGE = 100;
-const NEXT: Record<string, string | undefined> = { p: "c", c: "r", r: "d", d: "w", w: "j" };
-const DOCUMENT: Record<string, string> = { c: "commits", r: "releases", d: "deployments" };
-// The head of each list a live phase reads, at a fixed address, and the time of its newest item. A phase whose last live read
-// found nothing in its window, with a head older than the window, asks it first, conditional on that head: GitHub answers 304
-// (free of the rate limit) while nothing was added or changed, and the window is still empty. Most repos are quiet, so a live
-// pass of one costs no GraphQL points.
-const HEAD: Record<string, { path: string; at: (body: unknown) => unknown }> = {
-  p: { path: "pulls?state=all&sort=updated&direction=desc&per_page=1", at: (b) => dig(list(b)[0], "updated_at") },
-  c: { path: "commits?per_page=1", at: (b) => dig(list(b)[0], "commit", "committer", "date") },
-  r: { path: "releases?per_page=1", at: (b) => dig(list(b)[0], "created_at") },
-  d: { path: "deployments?per_page=1", at: (b) => dig(list(b)[0], "created_at") },
-  w: { path: "actions/runs?per_page=1", at: (b) => dig(list(dig(b, "workflow_runs"))[0], "created_at") },
+// The walk's phases in order: pull requests, commits, releases, deployments, workflow runs, their jobs. Each names the phase
+// after it, the head of the list it reads live, and what a live walk that ends it has read through (`through`, a coverage_repo
+// column). The three GraphQL list phases name their query document, the connection in its answer, each node's time and its row.
+// The head is a fixed address and the time of its newest item: a phase whose last live read found nothing in its window, with
+// a head older than the window, asks it first, conditional on that head: GitHub answers 304 (free of the rate limit) while
+// nothing was added or changed, and the window is still empty. Most repos are quiet, so a live pass of one costs no GraphQL points.
+type Phase = {
+  next?: string;
+  head?: { path: string; at: (body: unknown) => unknown };
+  through?: string;
+  list?: { doc: string; conn: (data: unknown) => unknown; at: string; table: string; row: (repo: string, node: unknown) => Row };
+};
+const PHASES: Record<string, Phase> = {
+  p: { next: "c", head: { path: "pulls?state=all&sort=updated&direction=desc&per_page=1", at: (b) => dig(list(b)[0], "updated_at") } },
+  c: {
+    next: "r",
+    head: { path: "commits?per_page=1", at: (b) => dig(list(b)[0], "commit", "committer", "date") },
+    through: "commits_through",
+    list: { doc: "commits", conn: (d) => dig(d, "repository", "defaultBranchRef", "target", "history"), at: "committedDate", table: "repo_commit", row: commitRow },
+  },
+  r: { next: "d", head: { path: "releases?per_page=1", at: (b) => dig(list(b)[0], "created_at") }, through: "releases_through", list: { doc: "releases", conn: (d) => dig(d, "repository", "releases"), at: "createdAt", table: "gh_release", row: releaseRow } },
+  d: { next: "w", head: { path: "deployments?per_page=1", at: (b) => dig(list(b)[0], "created_at") }, through: "deployments_through", list: { doc: "deployments", conn: (d) => dig(d, "repository", "deployments"), at: "createdAt", table: "deployment", row: deploymentRow } },
+  w: { next: "j", head: { path: "actions/runs?per_page=1", at: (b) => dig(list(dig(b, "workflow_runs"))[0], "created_at") }, through: "runs_through" },
+  j: {},
 };
 
 const when = (v: unknown, orElse: string) => (typeof v === "string" && v ? v : orElse);
@@ -82,7 +94,7 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
   // reads empty. A head inside the window (an item the read may not list yet: search lags, or it came after the read's end)
   // is not kept, so the next walk reads the window again.
   const probe = async (phase: string, start: string): Promise<{ skip: boolean; tag: string }> => {
-    const head = HEAD[phase];
+    const head = PHASES[phase]?.head;
     if (!(phase in quiet) || !head) return { skip: false, tag: "" };
     const got = await gh.read(`/repos/${repo}/${head.path}`, quiet[phase] || undefined);
     if (got.status === 304) return { skip: true, tag: quiet[phase] ?? "" };
@@ -102,7 +114,8 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
   // never moves the watermark back. `upper` is the run cursor's frozen upper bound.
   const covered = (phase: string, upper: string): Record<string, Json> => {
     if (mode === "history") return phase === "p" ? { prs_from: since, ...(lostP ? {} : { prs_done: true }), prs_read: rows.p ? "rows" : "empty", ...(gap || lostP ? {} : { details_done: true }) } : phase === "c" ? { commits_read: rows.c ? "rows" : "empty" } : phase === "j" ? (lostP || lostJ ? {} : { baselined: true }) : {};
-    return phase === "c" ? { commits_through: through } : phase === "r" ? { releases_through: through } : phase === "d" ? { deployments_through: through } : phase === "w" ? { runs_through: upper } : {};
+    const column = PHASES[phase]?.through;
+    return column ? { [column]: phase === "w" ? upper : through } : {};
   };
   const out = (items: Item[], next: Cursor | undefined, done: boolean, at: Where = { phase: "p" }, o: { ended?: string; upper?: string; set?: Record<string, Json> } = {}): { page: Page } => {
     // The reserve is read after the page's requests: only then has the client seen GitHub's headers.
@@ -230,40 +243,41 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
     if (more) return out(items, cursor(`${phase}|${n + 1}|${lo}|${hi}${tail}`), false, { phase, hist: committed }, kept());
     // A range that was halved goes on with the older rest of it.
     if (lo > floor) return out(items, cursor(`${phase}|1|${floor}|${isoZ(Date.parse(lo) - 1000)}${tail}`), false, { phase, hist: committed }, kept());
-    const next = NEXT[phase];
+    const next = PHASES[phase]?.next;
     // The runs of a repo whose Actions can't be listed are not read: its run coverage doesn't advance.
     return out(items, cursor(next ? `${next}|` : undefined, top), !next, { phase: next ?? phase, hist: committed }, { ...(phase === "w" && !listable ? {} : { ended: phase, upper }), ...kept() });
   }
 
   if (phase !== "p") {
     const first = tuning.page ?? PART_PAGE;
-    const doc = DOCUMENT[phase];
-    if (!doc) throw new Error(`velocity scope: no page ${from.page ?? phase}`);
+    const part = PHASES[phase]?.list;
+    if (!part) throw new Error(`velocity scope: no page ${from.page ?? phase}`);
+    const { doc } = part;
+    const next = PHASES[phase]?.next;
     const after = from.page ? a : "";
     const opening = mode === "live" && !after;
     const lower = phase === "d" ? isoZ(Date.parse(since) - DAY_MS) : since;
     const head = opening ? await probe(phase, lower) : { skip: false, tag: "" };
-    if (head.skip) return out([], cursor(`${NEXT[phase]}|`), false, { phase: NEXT[phase] ?? phase, hist: committed }, { ended: phase });
+    if (head.skip) return out([], cursor(`${next}|`), false, { phase: next ?? phase, hist: committed }, { ended: phase });
     const vars: Record<string, unknown> = { owner, name, first, after: after || null, ...(phase === "c" ? { since, until: windowEnd ?? null } : {}) };
     const r = await gh.graphql(doc, vars);
-    const conn = phase === "c" ? dig(r.data, "repository", "defaultBranchRef", "target", "history") : dig(r.data, "repository", phase === "r" ? "releases" : "deployments");
+    const conn = part.conn(r.data);
     // A repo with no default branch (empty) has no commits.
     if (!conn && !(phase === "c" && dig(r.data, "repository") !== undefined && dig(r.data, "repository") !== null)) throw new Error(`GitHub answered no ${doc} connection for ${repo}`);
     const items: Item[] = [];
     let oldest = "";
     for (const node of list(dig(conn, "nodes"))) {
-      const at = when(dig(node, phase === "c" ? "committedDate" : "createdAt"), isoZ(now));
+      const at = when(dig(node, part.at), isoZ(now));
       oldest = oldest && oldest < at ? oldest : at;
       // Newest-first lists run past the window's end (history): what is newer is read by the live walk.
       if (phase !== "c" && windowEnd !== undefined && at > windowEnd) continue;
       if (phase !== "c" && at < lower) continue;
-      items.push({ at, table: phase === "c" ? "repo_commit" : phase === "r" ? "gh_release" : "deployment", row: phase === "c" ? commitRow(repo, node) : phase === "r" ? releaseRow(repo, node) : deploymentRow(repo, node) });
+      items.push({ at, table: part.table, row: part.row(repo, node) });
     }
     if (phase === "c" && items.length) rows.c = true;
     const more = dig(conn, "pageInfo", "hasNextPage") === true && (phase === "c" || oldest >= lower);
     if (opening) settle(phase, !more && !items.length, head.tag);
     if (more) return out(items, cursor(`${phase}|${str(dig(conn, "pageInfo", "endCursor"))}`), false, { phase, hist: committed });
-    const next = NEXT[phase];
     if (next) return out(items, cursor(`${next}|`), false, { phase: next, hist: committed }, { ended: phase });
     return out(items, cursor(undefined, top), true);
   }

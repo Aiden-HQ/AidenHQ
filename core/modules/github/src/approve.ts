@@ -1,5 +1,6 @@
 import { RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
-import { errorDetail, HttpError, parse, Refused, request, splitRepo } from "./client.ts";
+import { errorDetail, HttpError, Refused, request, SHA, splitRepo } from "./client.ts";
+import { parse } from "./json.ts";
 import { publishable, reviewOf } from "./codehost.ts";
 import { holdLabel } from "./merge-rule.ts";
 import { write, type Write } from "./tool.ts";
@@ -8,7 +9,6 @@ import { write, type Write } from "./tool.ts";
 // here, since the owner's own approval would count as a person's (a code owner's included). Ship's alone to file (no agent is granted
 // it); each App approval's review id is recorded (`app_approvals`, by `recordApproval` in codehost.ts) so only those are the App's.
 
-const SHA = /^[0-9a-f]{40}$/;
 const DISMISS = "Ship: this approval was made on another commit; the current head is approved afresh once it is ready";
 const Pull = z.looseObject({ state: z.string(), user: z.looseObject({ type: z.string().optional() }).nullish(), labels: z.array(z.looseObject({ name: z.string() })).optional(), head: z.looseObject({ sha: z.string() }) });
 const Review = z.looseObject({ state: z.string() });

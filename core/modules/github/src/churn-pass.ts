@@ -1,4 +1,4 @@
-import { readTool, z, type HostApi } from "@aidenhq/core-sdk";
+import { backoff, readTool, z, type HostApi } from "@aidenhq/core-sdk";
 import { DEFAULT_CHURN_EXCLUDE, WINDOW_DAYS, churn, diffOf, type PrFile } from "./churn.ts";
 import { splitRepo, type GitHub } from "./client.ts";
 import { read, within, type Read } from "./tool.ts";
@@ -66,7 +66,7 @@ export async function churnTick(ctx: HostApi): Promise<void> {
       await ctx.db.query("delete from churn_queue where repo = $1 and number = $2", [repo, number]);
     } catch (e) {
       const tries = Number(r.tries) + 1;
-      await ctx.db.query("update churn_queue set tries = $3, retry_at = now() + make_interval(mins => $4) where repo = $1 and number = $2", [repo, number, tries, Math.min(5 * 2 ** (tries - 1), 360)]);
+      await ctx.db.query("update churn_queue set tries = $3, retry_at = now() + make_interval(mins => $4) where repo = $1 and number = $2", [repo, number, tries, backoff(tries - 1, { firstMs: 5, maxMs: 360 })]);
       console.error(`github: churn for ${repo}#${number} was not counted (try ${tries}): ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
     }
   }

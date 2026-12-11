@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { ACTIONS, AUTHORITIES, BUILD_LABEL, closedIssues, DECISION_LABEL, entriesOf, labelIs, parseRepos, readMaintainedRepos, RepoInput, TRIAGE, TRUST_ROLES, VERDICT_LABELS, VERDICTS, z, type HostApi, type MaintainedRepo } from "@aidenhq/core-sdk";
-import { HttpError, Refused, request, type GitHub } from "./client.ts";
+import { HttpError, MEMBERS, Refused, request, type GitHub } from "./client.ts";
 import { decisionGate, CITE_HELP } from "./decision-gate.ts";
 import { filedReport, instanceOrigin, signedClean } from "./product.ts";
 import { labelNames } from "./reads.ts";
 import { cleaned, outside, publicText } from "./scrub.ts";
+import { endsLinkingUs } from "./signed.ts";
 import { publicTerms } from "./product.ts";
 import { graduate } from "./graduate.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
@@ -15,7 +16,6 @@ import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
 const PAGE_CAP = 10;
 // GitHub's author associations that mean the author belongs to the repo.
-const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const ISSUE_CAP = 200;
 const TREE_CAP = 5000;
 const TREE_DEPTH = 20;
@@ -319,7 +319,6 @@ export const maintainerReads: Record<string, Read> = {
 };
 
 const Comment = z.object({ issue_url: z.string().optional(), user: z.object({ login: z.string().optional(), type: z.string().optional() }).nullable().optional(), performed_via_github_app: z.unknown().optional(), body: z.string().optional(), created_at: z.string().optional(), html_url: z.string().optional(), node_id: z.string().optional() });
-const FOOTER = /\(https:\/\/aidenhq\.ai\)[^\n]*\s*$/;
 
 async function decisionComment(gh: GitHub, r: MaintainedRepo, number: number, comment: number) {
   const no = (reason: string) => ({ repo: r.repo, number, comment, trusted: false, reason });
@@ -334,7 +333,7 @@ async function decisionComment(gh: GitHub, r: MaintainedRepo, number: number, co
   const author = String(k.user?.login ?? "");
   const text = String(k.body ?? "");
   if (!author || k.user?.type === "Bot" || author.endsWith("[bot]") || k.performed_via_github_app) return no("an App or bot wrote it");
-  if (FOOTER.test(text)) return no("an agent wrote it");
+  if (endsLinkingUs(text)) return no("an agent wrote it");
   if (!(await trustedRole(gh, r, author))) return no(`${author} is not a collaborator with one of the repo's trusted roles`);
   let issue: GhIssue;
   try {

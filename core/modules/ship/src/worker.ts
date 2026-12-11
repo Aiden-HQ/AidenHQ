@@ -43,7 +43,7 @@ export default defineModule({
     // this branch as the code host's Ship type, or nothing when Ship does not hold it.
     "codehost": async (rest, input, ctx) => {
       if (rest !== "facts") throw new Error(`ship has no op codehost:${rest}`);
-      const q = z.object({ repo: z.string(), branch: z.string(), task: z.string().optional(), open: z.array(z.object({ number: z.number(), repo: z.string() })).default([]) }).parse(input);
+      const q = z.object({ repo: z.string(), branch: z.string(), task: z.string().optional(), open: z.array(z.object({ number: z.number(), repo: z.string() })).default([]), markers: z.array(z.string()).default([]) }).parse(input);
       const r = (await ctx.db.query("select number, generation, head, head_ref, state, needs_handoff, task, fork, head_repo, can_modify from adoptions where repo = $1 and head_ref = $2 and state <> 'closed'", [q.repo.toLowerCase(), q.branch])).rows[0];
       if (!r) return {};
       // The push lands on every open PR of the branch: Ship vouches only when its adoption is the only one.
@@ -58,6 +58,8 @@ export default defineModule({
       // task has no end Ship can know, so it counts only at the hand-off its row names; otherwise a task finished before the
       // import would take the opener's push away for good. With no fix at work the opener's task pushes, and a row without a task
       // names no task that could push, so it never takes the opener's push away.
+      // A fix filed moments ago can reach its first push before its `task.created` event links it: the task's own marker links it now.
+      if (q.task) await ctx.db.query("update fixes set task = $2 where marker = any($1) and task is null and filed and run <> 'ended'", [q.markers, q.task]);
       const filedRows = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and (filed or generation = $3) and task is not null and run <> 'ended'", [q.repo.toLowerCase(), r.number, r.generation])).rows;
       const fixes = [...new Set(filedRows.map((x) => String(x.task)))];
       const filed = typeof r.task === "string" && !fixes.length ? [r.task] : fixes;
