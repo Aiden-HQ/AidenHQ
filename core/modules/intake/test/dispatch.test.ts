@@ -90,7 +90,8 @@ test("waiting files the owner's obligation once per thing owed; the same promise
   // A party the item does not name is refused: the item waits.
   expect(await call(x, "intake_decide", { decisions: [{ item: item("m4"), outcome: "waiting", waiting: [{ party: "sam@acme.com", title: "Sam: the contract", text: "Sam owes the contract." }] }] }, ref)).toMatchObject({ decided: 0, refused: [{ item: item("m4") }] });
   const two = [
-    { party: "dana@acme.com", title: "Dana: the contract by Friday", text: "Dana promised the contract by Friday." },
+    // Who owes it and its sentence default to the item's author and the title.
+    { title: "Dana: the contract by Friday" },
     { party: "lee@acme.com", title: "Lee: the budget", text: "Lee will send the budget." },
   ];
   expect(await call(x, "intake_decide", { decisions: [{ item: item("m4"), outcome: "waiting", waiting: two }] }, ref)).toMatchObject({ decided: 1 });
