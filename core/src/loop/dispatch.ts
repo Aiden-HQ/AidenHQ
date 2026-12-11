@@ -12,12 +12,10 @@ import { refOf } from "./core-kit.ts";
 import { WEB } from "../tool-rows/index.ts";
 import { runWeb } from "./web.ts";
 import { TOOL_RESULT_MAX } from "../kinds/index.ts";
-import { scheduled } from "./scheduled.ts";
 
-export { scheduled };
 
-// One granted tool call, as every runtime runs it: the loop's own turns and a Codex box's MCP calls go through this, so
-// grants, fencing, the write record's gates and the signature are the same whoever asks. [R:core.fence-untrusted]
+// One granted tool call, as a Codex box's MCP call runs it: grants, fencing, the write record's gates and the signature apply
+// whoever asks. [R:core.fence-untrusted]
 
 export type CallOutcome = {
   // What the model reads back: capped, fenced when the tool's output is untrusted, errors typed.

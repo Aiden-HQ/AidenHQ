@@ -17,7 +17,7 @@ import { cap, fence, head, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
 import type { Facts, ToolView } from "./render.ts";
 import { billedTurn } from "./billing.ts";
-import { coreTool, error, formMarker, Num, ok, Questions, refOf, stale, taskByNumber, type CoreResult, type CoreTool, type CoreToolView, type ToolEnv } from "./core-kit.ts";
+import { coreTool, error, formMarker, Num, ok, Questions, refOf, stale, infoByNumber, type CoreResult, type CoreTool, type CoreToolView, type ToolEnv } from "./core-kit.ts";
 import { TASK_TOOLS } from "./task-tools.ts";
 import { FLEET_TOOLS } from "./fleet-tools.ts";
 import { scheduled } from "./scheduled.ts";
@@ -259,7 +259,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     text: "Comment on a task (by number; this task when omitted): its agent reads it as new input. To take up a closed task you asked for, comment on it with `reopen: true`: it opens again and its agent is woken with your comment, rather than a new task for the same work. The answer says when it starts no work there (only the task's asker, the owner or a fleet overseer start work). `note: true` posts a line for the record that wakes no one (a log line on a task of your own, a fact for whoever reads the task next): without it, a comment from a scheduled run on your own task wakes you again. task_get reads a task's comments.",
     schema: z.object({ task: Num.optional(), body: z.string().min(1).max(20_000), reopen: z.boolean().optional(), note: z.boolean().optional() }).refine((p) => !(p.note && p.reopen), "a note wakes no one, so it cannot reopen a task"),
     run: async ({ a, store, ws, name }, p) => {
-      const t = p.task === undefined ? { id: a.task, number: 0, status: "open" } : await store.tx((tx) => taskByNumber(tx, ws, p.task ?? 0));
+      const t = p.task === undefined ? { id: a.task, number: 0, status: "open" } : await store.tx((tx) => infoByNumber(tx, ws, p.task ?? 0));
       if (!t) return error("unknown_task", `no task #${p.task}`);
       // A check-in's run task takes one comment, its final message: a separate comment there would post twice. A routine's
       // second schedule line is keyed `<key>#2`, so compare the routine's key rather than the line's.
@@ -270,42 +270,34 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         ));
         if (rowCount) return error("check_in_own_task", "a check-in run's own task takes one comment, its final message (the close note): put this update in your reply and do not post a separate task_comment (a note is still a second comment)");
       }
-      // Legacy's `reopen`: a closed task the caller asked for opens again, the comment its new request. One keyed action, the
-      // status read under the task's lock, so a retry replays its first answer. [legacy tasks-mcp task_comment]
-      if (p.reopen) {
-        const said = await a.act(name, async (w, by) => {
-          const { rows } = await w.tx.query("select status from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, t.id]);
-          const shut = z.object({ status: z.string() }).parse(rows[0]).status;
-          const closed = shut === "done" || shut === "cancelled";
-          // Whoever's comment starts work there may take it up, the comment then the assignee's request; its own assignee asks nothing of itself.
-          const starts = await startsWork(w, t.id, a.agent);
+      // One keyed action, the status read under the task's lock, so a retry replays its first answer. `reopen` (legacy tasks-mcp
+      // task_comment): a closed task the caller asked for opens again, the comment its new request; only the owner's word
+      // reopens a task otherwise. [legacy tasks-mcp task_comment]
+      const said = await a.act(name, async (w, by) => {
+        const { rows } = await w.tx.query("select status from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, t.id]);
+        const shut = z.string().parse(rows[0]?.status);
+        const closed = shut === "done" || shut === "cancelled";
+        // Whoever's comment starts work there may take it up, the comment then the assignee's request; its own assignee asks nothing of itself.
+        const starts = await startsWork(w, t.id, a.agent);
+        if (closed && p.reopen) {
           // A check-in (a scheduled task's run) comments on its agent's other tasks as new input, as the comment itself does.
           const own = await w.tx.query(
             `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3 and not (t.created_by->>'kind' = 'agent' and t.created_by->>'agent' = $3::text)
                and not exists (select 1 from core.tasks r where r.workspace_id = t.workspace_id and r.id = $4 and r.id <> t.id and r.created_by->>'kind' = 'schedule')`,
             [ws, t.id, a.agent, a.task],
           );
-          if (closed && (!starts || own.rowCount)) return { error: `task #${t.number} is not one you asked for, so your comment can't take it up: ask whoever asked for it, or file a new task for anything still wanted` };
+          if (!starts || own.rowCount) return { error: `task #${t.number} is not one you asked for, so your comment can't take it up: ask whoever asked for it, or file a new task for anything still wanted` };
           // Opened first, so the comment that follows is the assignee's new request, as any delegator's comment is.
-          if (closed) await reopen(w, t.id, { by: by.actor, authority: by.authority });
-          await comment(w, t.id, { body: p.body, by: by.actor, effect: by.effect });
-          if (closed) return { ok: `commented, and task #${t.number} is open again: its agent is woken with your comment` };
-          return { ok: starts ? "commented" : NO_START };
-        });
-        const r = z.object({ ok: z.string() }).or(z.object({ error: z.string() })).parse(said);
-        return "ok" in r ? ok(r.ok) : error("not_delegated", r.error);
-      }
-      // One keyed action: the comment, and its answer from the task as it stands in the same transaction (only the owner's word
-      // reopens a closed task), so a replay says what the first run did.
-      const said = await a.act(name, async (w, by) => {
+          await reopen(w, t.id, { by: by.actor, authority: by.authority });
+        }
         await comment(w, t.id, { body: p.body, by: by.actor, effect: by.effect, ...(p.note ? { attach: true } : {}) });
-        const { rows } = await w.tx.query("select status from core.tasks where workspace_id = $1 and id = $2", [ws, t.id]);
-        const now = z.string().parse(rows[0]?.status);
-        if (p.note) return "noted: it wakes no one";
-        if (now === "done" || now === "cancelled") return `commented, but task #${t.number} is ${now} and stays closed; to take it up again, comment with \`reopen: true\` on a task you asked for, or file a new task`;
-        return (await startsWork(w, t.id, a.agent)) ? "commented" : NO_START;
+        if (p.note) return { ok: "noted: it wakes no one" };
+        if (closed && p.reopen) return { ok: `commented, and task #${t.number} is open again: its agent is woken with your comment` };
+        if (closed) return { ok: `commented, but task #${t.number} is ${shut} and stays closed; to take it up again, comment with \`reopen: true\` on a task you asked for, or file a new task` };
+        return { ok: starts ? "commented" : NO_START };
       });
-      return ok(z.string().parse(said));
+      const r = z.object({ ok: z.string() }).or(z.object({ error: z.string() })).parse(said);
+      return "ok" in r ? ok(r.ok) : error("not_delegated", r.error);
     },
   }),
   report: coreTool({
@@ -400,7 +392,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     text: "Reassign this task, or a task under it, to another agent by key (`to`; left out, the agent that holds it now, and then `comment` is needed), with your `comment` (what is decided and what to do next), which wakes that agent. The fleet's settler may put any stuck open agent task back in work this way (a closed one, done or cancelled, stays closed; a standing chat stays put), and may hand it a task the owner holds, naming the agent that does the work (`to`): to hand it to the agent that does the work, or to restart an agent's own task. `unblock: true` (the settler's) drops the task's blockers too (a cycle of tasks blocked on each other, broken at this one).",
     schema: z.object({ task: Num, to: z.string().min(1).optional(), comment: z.string().min(1).max(20_000).optional(), unblock: z.boolean().optional() }),
     run: async ({ a, store, ws, name }, p) => {
-      const t = await store.tx((tx) => taskByNumber(tx, ws, p.task));
+      const t = await store.tx((tx) => infoByNumber(tx, ws, p.task));
       if (!t) return error("unknown_task", `no task #${p.task}`);
       const own = t.id === a.task || t.parent_id === a.task;
       // The settler settles stuck work with its delegator's authority: it may move any open task, not only its own. [legacy task_route]
@@ -418,7 +410,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         // The settler moves open tasks only, an owner-held one included [legacy task_route]; the step checks again under its lock.
         if (!own && (t.status === "done" || t.status === "cancelled")) return error("closed_task", `task #${t.number} is ${t.status}: a closed task stays closed, and new work is a new task`);
         // Legacy's route always carried the decision: a task the owner holds goes to an agent with the comment that says why.
-        if (!own && !(await agentHeld(store, ws, t.id))) return error("comment_needed", `task #${t.number} is with the owner: say in a \`comment\` what is decided and what the agent does`);
+        if (!own && t.assignee_agent_id === null) return error("comment_needed", `task #${t.number} is with the owner: say in a \`comment\` what is decided and what the agent does`);
         await a.assign(name, t.id, to);
         return ok(`task #${t.number} reassigned to ${p.to}`);
       }
@@ -648,8 +640,7 @@ ${fence(r.reply, "answer")}`);
         const q = p.query;
         const search = e.searchTasks;
         if (!search) return error("unavailable", "this install searches no tasks by words");
-        const found = await read((tx) => search(tx, ws, q, { limit: p.limit ?? 10, open: p.closed !== true }));
-        const hits = found;
+        const hits = await read((tx) => search(tx, ws, q, { limit: p.limit ?? 10, open: p.closed !== true }));
         return ok(hits.map((r) => `${r.identifier} [${r.status}] ${r.title}`).join("\n") || (p.closed ? "No task matches those words." : "No open task matches those words."));
       }
       const rows = await read(async (tx) =>
@@ -673,7 +664,7 @@ ${fence(r.reply, "answer")}`);
     run: async ({ ws, name, read }, p) => {
       const from = p.from ?? 0;
       const out = await read(async (tx) => {
-        const t = await taskByNumber(tx, ws, p.task);
+        const t = await infoByNumber(tx, ws, p.task);
         if (!t) return null;
         const { rows } = await tx.query("select id, name, mime, octet_length(bytes) as size from core.attachments where workspace_id = $1 and task_id = $2 order by name, id", [ws, t.id]);
         const files = z.array(z.object({ id: z.string(), name: z.string(), mime: z.string(), size: z.coerce.number() })).parse(rows);
@@ -719,7 +710,7 @@ ${fence(r.reply, "answer")}`);
     text: "Close a task as done or cancelled, with an optional note: one call, the note in it (on the task you are working on, the note is posted when your run ends without a reply; a reply is the record otherwise). `task` closes that numbered task (only when closing it is the job); leave `task` out to close the task you are working on, which closes when your run ends. In a standing chat, your reply ends the turn instead.",
     schema: z.object({ task: Num.optional(), status: z.enum(["done", "cancelled"]), note: z.string().max(4_000).optional() }),
     run: async ({ e, a, store, ws, name }, p) => {
-      const t = p.task === undefined ? undefined : await store.tx((tx) => taskByNumber(tx, ws, p.task ?? 0));
+      const t = p.task === undefined ? undefined : await store.tx((tx) => infoByNumber(tx, ws, p.task ?? 0));
       if (p.task !== undefined && !t) return error("unknown_task", `no task #${p.task}`);
       if (!t || t.id === a.task) {
         if (e.standing) return error("standing_task", "end the turn with your reply");
@@ -884,8 +875,6 @@ for (const [n, t] of CORE_TOOLS) if (t.granted && !Object.hasOwn(LOCAL_TOOL_ROWS
 
 /** The core tool `tool` names, if it is one. */
 export const coreToolOf = (tool: string): CoreTool | undefined => CORE_TOOLS.get(tool);
-/** A core tool the loop runs itself; the others on connection `core` (the settings tools) are grant-checked writes. */
-export const isLocalCore = (tool: string): boolean => CORE_TOOLS.has(tool);
 
 const schemaOf = (t: CoreTool): Record<string, unknown> => inputSchema(t.schema);
 
@@ -898,8 +887,6 @@ export function coreTools(): CoreToolView[] {
     outcome: t.outcome === true,
   }));
 }
-/** The local core tools every run of an agent is offered (before a recipe scope), by name. */
-export const offeredCore = (settler: boolean): string[] => [...CORE_TOOLS].filter(([, t]) => !t.granted || (settler && t.settler)).map(([n]) => n);
 
 
 const standingTask = async (store: Store, ws: string, id: TaskId) =>
@@ -969,8 +956,6 @@ function fitted(v: unknown, first: Record<string, unknown> = {}): string {
   return text;
 }
 
-const agentHeld = async (store: Store, ws: string, task: TaskId) =>
-  ((await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id is not null", [ws, task]))).rowCount ?? 0) > 0;
 const isSettler = async (store: Store, ws: string, agent: AgentId) =>
   ((await store.tx((tx) => tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, agent]))).rowCount ?? 0) > 0;
 

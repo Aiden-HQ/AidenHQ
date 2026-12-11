@@ -43,7 +43,7 @@ import {
 } from "../work/index.ts";
 import { AgentKey, CommentId, LOCAL_TOOL_ROWS } from "../tool-rows/index.ts";
 import { isPdf, pdfText } from "./pdf.ts";
-import { choicesText, coreTool, error, formMarker, Num, ok, Questions, taskByNumber, type CoreCall, type CoreResult, type CoreTool, type CoreToolDecl, type SetupGuide } from "./core-kit.ts";
+import { choicesText, coreTool, error, formMarker, infoById, infoByNumber, Num, ok, Questions, type CoreCall, type Info, type CoreResult, type CoreTool, type CoreToolDecl, type SetupGuide } from "./core-kit.ts";
 import { cap, FENCE_OPEN, stripHidden } from "./fence.ts";
 
 // The core's task tools beyond create, comment, assign, list, get, search and close: editing and planning a task, its
@@ -76,32 +76,6 @@ const plain = (v: string) => v.replace(/[^\w ./-]/g, "_").slice(0, 60);
 const READ_CHUNK = 12_000;
 const LIST_MAX = 50;
 
-// A task's who and where, for the authority checks.
-const Info = z.object({
-  id: TaskId,
-  number: z.coerce.number(),
-  title: z.string(),
-  status: z.string(),
-  parent_id: TaskId.nullable(),
-  assignee_agent_id: AgentId.nullable(),
-  assignee_user_id: UserId.nullable(),
-  created_by: Actor,
-  bucket: z.string().nullable(),
-  schedule_id: z.string().nullable(),
-  owner_held: z.boolean(),
-});
-type Info = z.infer<typeof Info>;
-const INFO = `select t.id, t.number, t.title, t.status, t.parent_id, t.assignee_agent_id, t.assignee_user_id, t.created_by, t.bucket, t.schedule_id,
-  exists (select 1 from core.users u where u.workspace_id = t.workspace_id and u.id = t.assignee_user_id and u.role = 'owner') as owner_held
-  from core.tasks t where t.workspace_id = $1`;
-async function infoByNumber(tx: Tx, ws: string, n: number): Promise<Info | undefined> {
-  const { rows } = await tx.query(`${INFO} and t.number = $2`, [ws, n]);
-  return rows[0] ? Info.parse(rows[0]) : undefined;
-}
-async function infoById(tx: Tx, ws: string, id: string): Promise<Info | undefined> {
-  const { rows } = await tx.query(`${INFO} and t.id = $2`, [ws, id]);
-  return rows[0] ? Info.parse(rows[0]) : undefined;
-}
 // A handoff that waits on an answer is the task's open question, as an `ask` is: the Board reads the question and its
 // one-tap choices from the newest `ask` effect's comment.
 const asked = async (w: W, effect: { key: string; item: string }, comment: string) => {
@@ -331,7 +305,7 @@ export const TASK_TOOLS = {
         act(async (w, by) => {
           const ids: TaskId[] = [];
           for (const n of p.blocked_by) {
-            const t = await taskByNumber(w.tx, ws, n);
+            const t = await infoByNumber(w.tx, ws, n);
             if (!t) return refused("unknown_task", `no task #${n}`);
             ids.push(t.id);
           }
@@ -642,11 +616,14 @@ export const TASK_TOOLS = {
           ]);
           let quoted: string | undefined;
           for (const r of rows) {
-            const words = quoted ? undefined : await ownerWords(w, String(r.id), on, true);
-            if (!words || isRefusal(words)) continue;
+            const words = await ownerWords(w, String(r.id), on, true);
+            if (isRefusal(words)) continue;
             // The quote read in its place: "don't run the daily brief now" never authorizes "run the daily brief now".
             const at = words.body.indexOf(p.quote);
-            if (at >= 0 && asksToRun(words.body.toLowerCase(), at, p.quote.toLowerCase())) quoted = String(r.id);
+            if (at >= 0 && asksToRun(words.body.toLowerCase(), at, p.quote.toLowerCase())) {
+              quoted = String(r.id);
+              break;
+            }
           }
           if (!quoted) return refused("not_quoted", "`quote` must be the owner's exact words asking for it, from their own message here in the last 2 hours");
           if (!(await claimOnce(w, `fleet_control:${quoted}:${schedule}`, by.effect.item, "fleet_control"))) return refused("already", "that message already ran this routine");

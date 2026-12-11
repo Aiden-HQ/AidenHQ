@@ -8,7 +8,9 @@ import { cap, cutComment, fence, head, leftOut, stripHidden } from "./fence.ts";
 
 export type Item = Record<string, unknown>;
 
-export const TASK_MAX = 12_000;
+const TASK_MAX = 12_000;
+/** A task as a prompt block: its title and text, cut to length. */
+export const taskText = (t: { title: string; body: string }) => cap(`Title: ${t.title}\n\n${stripHidden(t.body).trim()}`, TASK_MAX);
 
 // A tool as offered and persisted: the request's function schema plus what the loop needs to run it on replay.
 export const ToolView = z.object({
@@ -155,7 +157,6 @@ function tailBlock(tail: readonly ToolView[]): string {
  * these same blocks, so a line added here reaches every run.
  */
 export function contextBlocks(c: Context): string[] {
-  const taskText = (t: { title: string; body: string }) => cap(`Title: ${t.title}\n\n${stripHidden(t.body).trim()}`, TASK_MAX);
   const task = [`## Task\n\n${fence(taskText(c.task), "TASK")}`, c.task.parent ? `## The task this is part of\n\n${fence(taskText(c.task.parent), "PARENT")}` : "", c.task.about ? `## The task the owner is asking about\n\n${fence(taskText(c.task.about), "ABOUT")}` : ""];
   return [
     factsLine(c.facts, c.now),
