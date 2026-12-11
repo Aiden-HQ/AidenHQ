@@ -257,9 +257,13 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     return Number(rows[0]?.n ?? 0);
   };
 
+  // One deadline covers the key's read and the kernel's answer: a stalled API server never holds the drain past it.
   const probe = async (path: string, method: "GET" | "POST", timeoutMs: number) => {
-    const key = b64((await k.get("secrets", KERNEL_ENV_SECRET))?.data?.AIDENHQ_PROBE_KEY ?? "");
-    return fetch(new URL(path, kernel), { method, signal: AbortSignal.timeout(timeoutMs), headers: key ? { "x-aidenhq-probe": key } : {} });
+    const signal = AbortSignal.timeout(timeoutMs);
+    const expired = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    expired.catch(() => undefined);
+    const key = b64((await Promise.race([k.get("secrets", KERNEL_ENV_SECRET), expired]))?.data?.AIDENHQ_PROBE_KEY ?? "");
+    return fetch(new URL(path, kernel), { method, signal, headers: key ? { "x-aidenhq-probe": key } : {} });
   };
 
   const host: KubeHost = {

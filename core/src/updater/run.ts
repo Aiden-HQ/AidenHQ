@@ -2,7 +2,7 @@
 // it, and feeds the result to the reducer. The rollback rule: before `reopening` a failure goes back to the previous release;
 // from `reopening` on it only recovers forward. Callers hold the updater lock (withLock) around runUpgrade and resume.
 import { createHash } from "node:crypto";
-import { DRAIN_MS } from "../lifecycle/drain.ts";
+import { DRAIN_MS } from "../kinds/index.ts";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, isDev, nightFiling, next, phaseSeconds, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";

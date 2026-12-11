@@ -28,6 +28,8 @@ export const HeldApps = z.object({
 });
 export type HeldApps = z.infer<typeof HeldApps>;
 export const HELD_APPS_MAX_AGE_MS = 2 * 60 * 60_000;
+/** The kernel's grace for its in-flight steps when it stops (its SIGTERM drain), and the updater's `draining` deadline. */
+export const DRAIN_MS = 20_000;
 export const HELD_APPS_FILE = "held-apps.json";
 
 export const WorkspaceId = z.uuid().brand<"WorkspaceId">();
