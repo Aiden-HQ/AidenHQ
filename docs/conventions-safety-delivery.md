@@ -52,7 +52,8 @@ Part 3 of 3; [conventions-code.md](conventions-code.md) (rule ids, how to cite t
 - **[R:delivery.deploy-together]** Changes that must deploy together go in one PR, or merge in dependency order with each
   PR safe on main alone.
 - **[R:delivery.checkpoints]** Upgrades go through required stops ([R:core.release-stops]). An install upgrades from any
-  release at or after a stop, and the updater hops through the stops by itself (`min_from` in the distro's `stable.json`).
+  release at or after a stop, and the updater hops through the stops by itself (a release manifest's `min_from`; the distro's
+  `stable.json` lists the stops, `docs/design/core-releases.md`).
   Code that converts stored data at apply or start stays until a stop contains it; the PR that deletes it names that stop,
   and keeps what a hop doesn't convert (a module that was off then, links or buttons in sent messages).
 - **[R:delivery.debt]** SHOULD: debt is named by type (code, architecture, test, dependency, documentation, infrastructure) and
