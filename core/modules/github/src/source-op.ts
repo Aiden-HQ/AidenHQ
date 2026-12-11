@@ -3,6 +3,7 @@ import { client as sourceClient, type Config } from "./api.ts";
 import type { GitHub } from "./client.ts";
 import { watched } from "./needs.ts";
 import { rates } from "./rate.ts";
+import { signatureOf } from "./signed.ts";
 import { githubSource, watchedRepos } from "./source.ts";
 
 // The github source's ops (decl, scopes, start, fetch), answered from the source mapping over the host's http.fetch.
@@ -71,6 +72,7 @@ export function configOf(ctx: HostApi): Config {
     coverage: () => get("github_warehouse_coverage"),
     repos: async () => [...new Map([...(await named()), ...(await get("github_repos")), ...Object.keys(await enabled()), ...(await shipFleet()).repos].map((r) => [r.toLowerCase(), r])).values()],
     queued: enabled,
+    signature: () => signatureOf(ctx),
     deployBranches,
   };
 }
