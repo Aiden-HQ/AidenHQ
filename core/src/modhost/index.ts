@@ -8,7 +8,7 @@ import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index
 import type { Store } from "../store/index.ts";
 import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../writes/index.ts";
 import { addedConnections, type Added } from "./added.ts";
-import { ADDED_MODULE } from "./raw-http.ts";
+import { ADDED_MODULE } from "./module.ts";
 import { appsAccess, type Apps } from "./apps.ts";
 import type { AppMints } from "./app-account.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
@@ -22,6 +22,8 @@ import { catalogue, type Facts } from "./suggest.ts";
 import { tooShort } from "./redact.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
 import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
+import { authOf, signingSecret } from "./connection.ts";
+import { TIER } from "./module.ts";
 import { codeRefused, KERNEL_DIGEST, loadModules, lockDeclarations, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { dropParked } from "../work/index.ts";
 import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
@@ -45,7 +47,7 @@ import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type 
 import { errText } from "../kinds/index.ts";
 
 export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient } from "./adapter-client.ts";
-export { ADDED_MODULE } from "./raw-http.ts";
+export { ADDED_MODULE } from "./module.ts";
 export { ADDED_CALLBACK, propose, type Added, type AddedAuth, type AddedDef, type AddedTool } from "./added.ts";
 export { appLogin, appSchema, appSources, appTokenSecret, mountAppCalls, type Apps } from "./apps.ts";
 export { accessView, knownRoles, log as logRole, lockRole, setRole } from "./app-roles.ts";
@@ -67,8 +69,10 @@ export { ownerAction } from "./setup.ts";
 export { readOrganisations } from "./organisations.ts";
 export { ceilingOf, readRoutineEvent, readSkillTools, syncTeams, type Seed, type Subject } from "./declarations.ts";
 export { type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
+export { TIER } from "./module.ts";
 export { callbackOrigin, redirectOf, resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Route, type RouteInput } from "./route.ts";
-export { hasSettingRef, KERNEL_DIGEST, loadModules, notReadOnly, readNamed, refuseModule, reservedNameClaim, seedKernelModule } from "./registry.ts";
+export { authOf, hasSettingRef, resolveConnections, signingSecret, type ConnectionAuth, type ResolvedConnection } from "./connection.ts";
+export { KERNEL_DIGEST, loadModules, notReadOnly, readNamed, refuseModule, reservedNameClaim, seedKernelModule } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
 export { catalogue, suggestions, type Facts, type Suggestion } from "./suggest.ts";
@@ -181,7 +185,7 @@ export type ModuleHost = {
   pairing: Pairing;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
   review(inner: ReviewHook): ReviewHook;
-  registerHostFn(name: string, args: z.ZodType, run: (call: LiveCall, args: unknown) => Promise<unknown>, declared: HostFn["declared"]): void;
+  registerHostFn(name: string, args: z.ZodType, run: (call: LiveCall, args: unknown) => Promise<unknown>, declared: HostFn["declared"], db?: HostFn["db"]): void;
   registerOpNamespace(prefix: string, rest: z.ZodType): void;
   // The apps modules declare: their logins, source grants and caller credentials (apps.ts).
   apps: Apps;
@@ -192,17 +196,12 @@ export type ModuleHost = {
   stop(): Promise<void>;
 };
 
-// A tool call's bound unless its connection sets `timeout_s`: the manifest's own ceiling, so a slow vendor tool is not cut early.
-const TOOL_MS = 300_000;
-
 /** The secrets the owner may paste for a module: its host-bound `secrets`, its sign-in clients' values and its setup
  *  flows' paste steps. */
 export function pasteableSecrets(m: Pick<LoadedModule, "manifest">): string[] {
   const clients = Object.values(m.manifest.connections ?? {}).flatMap((c) => {
-    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-    if (typeof auth !== "object") return [];
-    if ("oauth" in auth) return [auth.oauth.client?.id_secret, auth.oauth.client?.secret_secret];
-    return "path_token" in auth ? [auth.path_token] : "secret" in auth ? [auth.secret] : [];
+    const auth = authOf(c);
+    return auth.kind === "oauth" ? [auth.oauth.client?.id_secret, auth.oauth.client?.secret_secret] : [signingSecret(auth)];
   });
   const pasted = (m.manifest.setup_flows ?? []).flatMap((f) => f.steps.map((s) => s.secret));
   return [...new Set([...Object.keys(m.manifest.secrets ?? {}), ...clients, ...pasted].filter((s): s is string => typeof s === "string"))];
@@ -249,11 +248,15 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // The install's timezone as saved now: routines that name none (or `${settings.timezone}`) run in it.
   const decl = { seed: o.seed, ...(o.instance ? { instance: o.instance } : {}), timezone: await o.timezone(), now: o.now ?? (() => new Date()) };
   // A module's own setting only: as saved (`o.settings`), else its declared default.
+  const settingOf = (m: LoadedModule, key: string): string | undefined => {
+    const d = m.manifest.settings?.[key];
+    if (!d) return undefined;
+    return o.settings?.get(m.name, key) ?? asText(d.default);
+  };
   const declaredSetting: SettingsView = {
     get(module, key) {
-      const d = modules?.get(module)?.manifest.settings?.[key];
-      if (!d) return undefined;
-      return o.settings?.get(module, key) ?? asText(d.default);
+      const m = modules?.get(module);
+      return m && settingOf(m, key);
     },
   };
   let modules: Map<string, LoadedModule> | undefined;
@@ -262,8 +265,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // or a value it can't read, which keeps the row's strictest.
   const liveReview = (connection: string, tool: string): "ai" | "owner" | "none" | undefined => {
     for (const m of modules?.values() ?? []) {
-      // Only an official module's rule follows a setting: the loader keeps `none` for the product's own modules.
-      if (m.tier !== "official") continue;
+      // The loader keeps `none` for the product's own modules.
+      if (!TIER[m.tier].liveReviewSetting) continue;
       const declared = m.manifest.connections?.[connection]?.tools.review?.[tool];
       const key = declared === undefined ? undefined : /^\$\{settings\.([A-Za-z0-9_.-]+)\}$/.exec(declared)?.[1];
       if (!key) continue;
@@ -312,7 +315,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   );
   if (addedTaken) console.error(`modhost: ${addedTaken}`);
   const registry = await loadModules(store, o.ws, await dirsNow(), {
-    settings: declaredSetting,
+    setting: settingOf,
     bundles,
     sandbox,
     decl,
@@ -373,6 +376,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if (!("ok" in r)) return r;
       code.commit();
       registry.modules.set(m.name, m);
+      registry.resolve();
       // A provider turned on, or one dropping its last connection, settles what other admitted modules declared against it.
       await settleDeclarations(store, o.ws, registry.modules, decl.seed);
       skills = skillIndex();
@@ -395,6 +399,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if ("refused" in code) throw new Error(`modhost: stopping module ${m.name}'s code failed: ${code.refused}`);
       code.commit();
       registry.modules.delete(m.name);
+      registry.resolve();
       unfinished.delete(m.name);
       skills = skillIndex();
       await apps.reconcile();
@@ -540,8 +545,6 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   };
   const fns = new Map<string, HostFn>();
   const ops = opNamespaces();
-  const ownerConn = (c: string) => registry.ownerOf(c);
-  const timeoutOf = (connection: string) => (ownerConn(connection)?.manifest.connections?.[connection]?.timeout_s ?? TOOL_MS / 1000) * 1000;
 
   // Module code calling a connection's tool: as the attempt the call carries, through `authorize`; with none, as the
   // module's `calls.as` agent. Reads run at once; a write from module code inside an attempt lands with the write arms
@@ -609,10 +612,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // that is connected again once its accounts fit once more.
   // A secret map's entries are its accounts and need no sign-in: a row left `needs_connect` (carried, or made by an earlier load) while
   // the map holds an entry is connected, as nothing else would ever read it.
-  const mapped = (name: string) => {
-    const t = registry.ownerOf(name)?.manifest.connections?.[name]?.transport;
-    return (t?.kind === "mcp" || t?.kind === "http") && typeof t.auth === "object" && "secret_map" in t.auth;
-  };
+  const mapped = (name: string) => registry.connection(name)?.auth.kind === "secret_map";
   const reconcileBindings = async () => {
     const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and (status in ('connected', 'needs_connect')) and module = any($2)", [o.ws, [...registry.modules.keys()]]);
     for (const r of rows) {
@@ -624,7 +624,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       await store.tx(async (tx) => {
         const now = await tx.query("select status, unbound from core.connections where workspace_id = $1 and name = $2 for update", [o.ws, name]);
         const row = now.rows[0];
-        if (row?.status === "connected" && !fits) await reportStatus(tx, o.ws, name, { status: "needs_connect", unbound: true, ...(changed ? { problem: `Your ${registry.ownerOf(name)?.manifest.connections?.[name]?.title ?? registry.ownerOf(name)?.manifest.title ?? name} app changed since it was connected: Connect again` } : {}) });
+        if (row?.status === "connected" && !fits) await reportStatus(tx, o.ws, name, { status: "needs_connect", unbound: true, ...(changed ? { problem: `Your ${registry.connection(name)?.decl.title ?? registry.connection(name)?.module.manifest.title ?? name} app changed since it was connected: Connect again` } : {}) });
         else if (row?.status === "needs_connect" && fits && (row.unbound === true || mapped(name))) await reportStatus(tx, o.ws, name, { status: "connected" });
       });
     }
@@ -652,6 +652,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   for (const [k, f] of Object.entries(stagedFns({ store, ws: o.ws }))) fns.set(k, f);
   // The entries other modules contribute to one of the calling module's own points.
   fns.set("points.read", {
+    db: true,
     args: z.object({ point: z.string() }),
     declared: (m) => m.manifest.points !== undefined,
     run: async (call, a) => {
@@ -666,6 +667,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // through that source's designated read tools; one without, through any of its read tools.
   const Directory = z.object({ connections: z.array(z.string().min(1)).max(50).default([]) });
   fns.set("agents.directory", {
+    db: true,
     args: Directory,
     declared: (m) => m.manifest.agents !== undefined || m.manifest.calls !== undefined,
     run: async (_call, a) => {
@@ -718,16 +720,15 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     net,
     credentials,
     target: (connection) => {
-      const t = ownerConn(connection)?.manifest.connections?.[connection]?.transport;
-      if (t?.kind !== "mcp") return undefined;
-      const owner = ownerConn(connection);
-      return { url: t.url, headers: t.headers ?? {}, credential: t.auth !== "none", timeoutMs: timeoutOf(connection), ...(owner && ownServiceUrl(owner.name, owner.manifest.services, t.url) ? { own: true } : {}) };
+      const c = registry.connection(connection);
+      if (c?.transport !== "mcp" || c.endpoint === undefined) return undefined;
+      return { url: c.endpoint, headers: c.headers, credential: c.auth.kind !== "none", timeoutMs: c.timeoutMs, ...(ownServiceUrl(c.module.name, c.module.manifest.services, c.endpoint) ? { own: true } : {}) };
     },
   });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
-  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, ...(o.board ? { board: httpsBoard(o.board).origin } : {}), timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => ownSecret(module, name, value) });
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
+  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, ...(o.board ? { board: httpsBoard(o.board).origin } : {}), ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => ownSecret(module, name, value) });
   const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();
   if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
@@ -757,11 +758,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   });
 
   // The connections of a module that sign with one of its secrets (a key header or a path token).
-  const signingWith = (module: string, name: string) =>
-    Object.entries(registry.modules.get(module)?.manifest.connections ?? {}).filter(([, c]) => {
-      const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-      return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("secret" in auth && auth.secret === name));
-    });
+  const signingWith = (module: string, name: string) => Object.entries(registry.modules.get(module)?.manifest.connections ?? {}).filter(([, c]) => signingSecret(authOf(c)) === name);
   // A secret a connection signs with is a credential, held to a credential's shortest length; an empty one clears it.
   const shortCredential = (module: string, name: string, value: string): Refusal | undefined => {
     const why = value && signingWith(module, name).length ? tooShort(value) : undefined;
@@ -826,6 +823,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       return "refused" in got ? got : { digest: got.digest };
     },
     settingsChanged: async () => {
+      registry.resolve();
       mcp.reset();
       await toolHost.refresh();
       await reconcileBindings();
@@ -885,7 +883,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       }
     },
     async pairedAccounts(connection) {
-      if (registry.ownerOf(connection)?.manifest.connections?.[connection]?.transport.kind !== "adapter") return undefined;
+      if (registry.connection(connection)?.transport !== "adapter") return undefined;
       const { rows } = await store.pool.query("select status, account from core.connections where workspace_id = $1 and name = $2", [o.ws, connection]);
       const r = z.object({ status: z.string(), account: z.string().nullable() }).safeParse(rows[0]);
       if (!r.success) return undefined;
@@ -900,7 +898,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       // The connection's own read tool, run as the owner's page reads run: `tool` of the connection, or `connection.tool` of another of its module.
       read: async (connection, ref, args) => {
         const [own, tool] = ref.includes(".") ? ref.split(".") : [connection, ref];
-        const m = registry.ownerOf(connection);
+        const m = registry.connection(connection)?.module;
         const r = await toolHost.readFor(undefined, { connection: own ?? connection, tool: tool ?? ref, args }, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
         return r.kind === "ok" ? r.result : undefined;
       },
@@ -916,15 +914,15 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if (review === "none") return { decision: "approve", reason: "this tool is declared to need no review" };
       return inner(r);
     },
-    registerHostFn(name, args, run, declared) {
+    registerHostFn(name, args, run, declared, db) {
       if (fns.has(name)) throw new Error(`host function ${name} is already registered`);
-      fns.set(name, { args, declared, run });
+      fns.set(name, { args, declared, run, ...(db ? { db } : {}) });
     },
     apps,
     readAs: (by, c, authority) => readAs(by, c, authority),
     // The owner's own page read: the module it asks acts for the owner (`OWNER_CALL`), never for an agent.
     readOwner(c) {
-      const m = registry.ownerOf(c.connection);
+      const m = registry.connection(c.connection)?.module;
       return toolHost.readFor(undefined, c, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
     },
     registerOpNamespace(prefix, rest) {

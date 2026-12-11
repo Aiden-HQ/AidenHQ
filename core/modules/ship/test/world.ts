@@ -148,7 +148,7 @@ export async function shipWorld(o: { carry?: boolean } = {}): Promise<ShipWorld>
   const checks: Checks = { runs: [], view: { state: "running", result: null, receipt: null }, kept: { none: true } };
   const declared = (m: { manifest: { checks?: unknown } }) => m.manifest.checks !== undefined;
   h.host.registerHostFn("checks.run", z.unknown(), async (_c, a) => (checks.runs.push(z.record(z.string(), z.unknown()).parse(a)), { id: `chk_${checks.runs.length}`, hash: "recipe" }), declared);
-  h.host.registerHostFn("checks.result", z.unknown(), async () => checks.view, declared);
+  h.host.registerHostFn("checks.result", z.unknown(), async () => checks.view, declared, true);
   h.host.registerHostFn("checks.kept", z.unknown(), async () => checks.kept, declared);
   h.host.registerHostFn("checks.verify", z.unknown(), async () => ({ ok: true }), declared);
   // Journeys hand Ship its events themselves: the kernel never delivers to it beside them (a saved setting's `settings.changed`

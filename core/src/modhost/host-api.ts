@@ -12,6 +12,8 @@ import { reportNeed } from "./status.ts";
 import type { ModDb, Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { entryField } from "./secret-maps.ts";
+import type { ResolvedConnection } from "./connection.ts";
+import { TIER } from "./module.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { redactText, secretsOf } from "./redact.ts";
 import { HostRefused, HostUnauthorized, type HostFn, type LiveCall } from "./workers.ts";
@@ -65,22 +67,22 @@ const refuse = (why: string): never => {
 // for one account never reads another's records under its own cursor.
 export function ownSourceRead(registry: Registry, call: LiveCall, c: { connection: string; tool: string }): boolean {
   if (call.ref || opParts(call.op)?.ns !== "source" || call.bound?.connection !== c.connection) return false;
-  const owner = registry.ownerOf(c.connection);
-  return owner?.name === call.module.name && owner.manifest.connections?.[c.connection]?.tools.read.includes(c.tool) === true;
+  const owner = registry.connection(c.connection);
+  return owner?.module.name === call.module.name && owner.decl.tools.read.includes(c.tool);
 }
 // The one read a source run may make outside its own connection: a read tool its `calls` list, on a connection that
 // declares `compute` (its tools only compute on their input, here, and keep nothing: a voice note's audio becomes text),
 // on a module with no http hosts, secrets or calls. Neither module is third-party. Undefined when the target connection is not loaded (the caller hears "unavailable").
 export function localComputeRead(registry: Registry, call: LiveCall, c: { connection: string; tool: string }): boolean | undefined {
-  if (call.ref || opParts(call.op)?.ns !== "source" || !call.bound || call.module.tier === "third-party") return false;
+  if (call.ref || opParts(call.op)?.ns !== "source" || !call.bound || !TIER[call.module.tier].computeReads) return false;
   const listed = call.module.manifest.calls && c.connection !== "as" && Object.hasOwn(call.module.manifest.calls, c.connection) ? call.module.manifest.calls[c.connection] : undefined;
   if (!Array.isArray(listed) || !listed.includes(c.tool)) return false;
-  const target = registry.ownerOf(c.connection);
-  if (!target) return undefined;
-  const conn = target.manifest.connections?.[c.connection];
+  const resolved = registry.connection(c.connection);
+  if (!resolved) return undefined;
+  const { module: target, decl: conn } = resolved;
   // A module that could pass what it is given on (http hosts, secrets, calls of its own) never qualifies, whatever it declares.
   const sealed = !target.manifest.http && !Object.keys(target.manifest.secrets ?? {}).length && !target.manifest.calls;
-  return target.name !== call.module.name && target.tier !== "third-party" && sealed && conn?.compute === true && conn.tools.read.includes(c.tool);
+  return target.name !== call.module.name && TIER[target.tier].computeReads && sealed && conn.compute === true && conn.tools.read.includes(c.tool);
 }
 const remaining = (c: LiveCall) => Math.max(1, c.deadline - Date.now());
 
@@ -102,14 +104,9 @@ export function hostMatches(pattern: string, host: string, port: string): boolea
   return p === h;
 }
 
-type Conn = NonNullable<LoadedModule["manifest"]["connections"]>[string];
-// The hosts a connection's credential may go to: its transport's own host and the hosts it declares.
-function connectionHosts(c: Conn): string[] {
-  // An address still waiting on its setting names no host yet.
-  const hostOf = (u: string) => (URL.canParse(u) ? [new URL(u).host] : []);
-  const own = c.transport.kind === "mcp" ? hostOf(c.transport.url) : c.transport.kind === "http" ? hostOf(c.transport.base) : [];
-  return [...own, ...(c.hosts ?? [])];
-}
+// The hosts a connection's credential may go to: its transport's own host and the hosts it declares. An address still
+// waiting on its setting names no host yet.
+const connectionHosts = (c: ResolvedConnection): string[] => [...(c.endpoint !== undefined && URL.canParse(c.endpoint) ? [new URL(c.endpoint).host] : []), ...c.hosts];
 
 const Fetch = z.strictObject({
   url: z.string(),
@@ -136,8 +133,8 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: 
   const m = call.module.manifest;
   // The module's own connection with its settings resolved: the worker's copy of the manifest still holds placeholders.
   const ownConnection = (name: string) => {
-    const owner = d.registry.ownerOf(name);
-    return owner?.name === call.module.name ? owner.manifest.connections?.[name] : undefined;
+    const owner = d.registry.connection(name);
+    return owner?.module.name === call.module.name ? owner : undefined;
   };
   let url: URL;
   try {
@@ -174,7 +171,8 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: 
     const missing = (): never => {
       throw new HostUnauthorized(`connection ${bound.connection} has no credential for account ${bound.account}: connect it`);
     };
-    if (conn.transport.kind === "http" && conn.transport.auth !== "none" && "path_token" in conn.transport.auth) {
+    const auth = conn.auth;
+    if (conn.transport === "http" && auth.kind === "path_token") {
       // The token goes only into the path's `<token>` slot (`/bot<token>/getUpdates`), filled after every check, never
       // seen by the worker, and only for a method the connection declares a read.
       const [before, after, ...more] = url.pathname.split(TOKEN_SLOT);
@@ -182,38 +180,38 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: 
       // Exactly `/bot<token>/<declared read>`, or, where the connection declares `files`, `/file/bot<token>/<file path>`
       // (a file path the vendor gave, in plain segments).
       if (before === "/file/bot") {
-        if (conn.transport.auth.files !== true) refuse(`${bound.connection} declares no file downloads`);
+        if (auth.files !== true) refuse(`${bound.connection} declares no file downloads`);
         if (!/^(\/[A-Za-z0-9_.-]{1,200}){1,4}$/.test(after ?? "") || (after ?? "").split("/").some((x) => x === "." || x === "..")) refuse(`${after ?? ""} is not a plain file path`);
         download = true;
-      } else if (before !== "/bot" || !(conn.transport.auth.reads ?? []).includes((after ?? "").replace(/^\//, ""))) {
+      } else if (before !== "/bot" || !(auth.reads ?? []).includes((after ?? "").replace(/^\//, ""))) {
         refuse(`${bound.connection} declares no read ${after ?? ""}: a token call that is not a declared read is a planned write`);
       }
       // A read that has a short list of query parameters sends no others (a bare acknowledgement carries no words to anyone).
-      const only = conn.transport.auth.read_queries?.[(after ?? "").replace(/^\//, "")];
+      const only = auth.read_queries?.[(after ?? "").replace(/^\//, "")];
       if (only && [...url.searchParams.keys()].some((k) => !only.includes(k))) refuse(`a read of ${(after ?? "").replace(/^\//, "")} on ${bound.connection} sends only ${only.join(", ")}`);
       if ((a.method !== undefined && a.method !== "GET") || a.graphql || a.body !== undefined || a.body_base64 !== undefined) refuse(`a read on ${bound.connection} is a GET`);
       // A part of an answer could carry part of the token past the redaction: a token request is answered whole.
       if (Object.keys(a.headers ?? {}).some((h) => h.toLowerCase() === "range")) refuse(`a read on ${bound.connection} asks for the whole answer`);
       // A third-party module's own word that a token call only reads isn't enough to send it with the token.
-      if (call.module.tier === "third-party") refuse(`a third-party module's token calls are planned, so the kernel sends them`);
+      if (TIER[call.module.tier].plannedCredentialedCalls) refuse(`a third-party module's token calls are planned, so the kernel sends them`);
       token = (await d.credentials.pathToken?.(bound)) ?? missing();
     } else {
       // The App where it covers this read (a REST read of one repository it is installed on with the permission), else
       // the connection's own sign-in; a broken App fails the read rather than switch identity. A call bound to the App
       // (a write's recheck) reads as the owner where the App can't; an `owner` retry goes straight to the sign-in.
-      const need = !o.owner && conn.app && !a.graphql && (method === "GET" || method === "HEAD") ? appNeed(conn, method, url) : undefined;
+      const need = !o.owner && conn.decl.app && !a.graphql && (method === "GET" || method === "HEAD") ? appNeed(conn.decl, method, url) : undefined;
       const mint = need ? d.mints?.[need.identity] : undefined;
       let minted: { token: string; app: string } | undefined;
       if (need && mint) minted = await mint.token(need.target, need.permissions).catch((err: unknown) => refuse(`${bound.connection}'s App can't be used: ${errText(err)}`));
       // An App-only connection has no sign-in to fall back on: a read its App can't send is refused.
-      if (conn.app?.only && !minted) refuse(need ? `app_required: the ${need.identity} App is not installed on ${need.target}, or is not set up` : `app_required: ${bound.connection} is the ${conn.app.identity ?? "install"} App's alone, and this request is not a repository read it can send`);
-      if (minted && need) asApp = { id: minted.app, target: need.target, identity: need.identity, ...(conn.app?.only ? { only: true as const } : {}) };
+      if (conn.decl.app?.only && !minted) refuse(need ? `app_required: the ${need.identity} App is not installed on ${need.target}, or is not set up` : `app_required: ${bound.connection} is the ${conn.decl.app.identity ?? "install"} App's alone, and this request is not a repository read it can send`);
+      if (minted && need) asApp = { id: minted.app, target: need.target, identity: need.identity, ...(conn.decl.app?.only ? { only: true as const } : {}) };
       const creds = minted ? { authorization: `Bearer ${minted.token}` } : ((await d.credentials.headers(appOf(bound.account) !== undefined ? { connection: bound.connection, account: "default" } : bound)) ?? missing());
       for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
       Object.assign(headers, creds);
       // What the vendor echoes of the credential sent is cut out of its answer, as the executor cuts it; the App's token and
       // a secret map's entry whatever their length.
-      const entry = typeof conn.transport.kind === "string" && (conn.transport.kind === "http" || conn.transport.kind === "mcp") && typeof conn.transport.auth === "object" && "secret_map" in conn.transport.auth ? creds[conn.transport.auth.header]?.split(" ").at(-1) : undefined;
+      const entry = auth.kind === "secret_map" ? creds[auth.header]?.split(" ").at(-1) : undefined;
       redact = [...secretsOf(creds), ...[minted?.token, entry].filter((v): v is string => Boolean(v))];
     }
     injected = true;
@@ -243,7 +241,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: 
     // A declared graphql endpoint takes only named documents; any other declared read POST takes its body.
     if (method !== "POST" || !post || post.graphql) refuse(`${method} ${url.pathname} with a credential is a write: plan it, so the kernel sends it`);
     // A third-party module's own word that a POST only reads isn't enough to send it with a credential.
-    if (call.module.tier === "third-party") refuse(`a third-party module's credentialed POST is planned, so the kernel sends it`);
+    if (TIER[call.module.tier].plannedCredentialedCalls) refuse(`a third-party module's credentialed POST is planned, so the kernel sends it`);
   }
   const body = a.body_base64 !== undefined ? Buffer.from(a.body_base64, "base64") : a.body !== undefined ? Buffer.from(a.body) : undefined;
   // The same spelling the executor sends: the token's `:` stays literal, as Telegram expects.
@@ -271,8 +269,8 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   const streams = new WeakMap<LiveCall, Map<string, { close(): void; send?(text: string): Promise<void> }>>();
   const slotsOf = (call: LiveCall) => streams.get(call) ?? streams.set(call, new Map()).get(call) ?? new Map();
   const fns = new Map<string, HostFn>();
-  const add = <S extends z.ZodType>(name: string, args: S, declared: (m: LoadedModule) => boolean, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) =>
-    fns.set(name, { args, declared, run: (call, a) => run(call, args.parse(a)) });
+  const add = <S extends z.ZodType>(name: string, args: S, declared: (m: LoadedModule) => boolean, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>, db?: true) =>
+    fns.set(name, { args, declared, run: (call, a) => run(call, args.parse(a)), ...(db ? { db } : {}) });
   const hasDb = (m: LoadedModule) => m.manifest.migrations === true;
   const hasHttp = (m: LoadedModule) => Boolean(m.manifest.http) || Object.values(m.manifest.connections ?? {}).some((c) => c.transport.kind !== "worker");
 
@@ -280,7 +278,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     const t = a.tx ? txs.get(a.tx) : undefined;
     if (a.tx && t?.call !== call) refuse("no open transaction with that id on this call");
     return d.db.query(call.module.name, a.sql, a.params, call.deadline, { ...(t ? { tx: t.client } : {}), alive: () => !call.ended && Date.now() < call.deadline });
-  });
+  }, true);
   add("db.tx", z.strictObject({ op: z.enum(["begin", "commit", "rollback"]), tx: z.string().optional() }), hasDb, async (call, a) => {
     if (a.op === "begin") {
       const client = await d.db.begin(call.module.name, call.deadline);
@@ -308,7 +306,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       t.client.release();
     }
     return null;
-  });
+  }, true);
 
   // The App a connection writes as, for module code to recognise its own bot's label events: the id and bot login, one
   // cached read. No App set up answers null; a failed read throws, so a caller never treats an unreadable identity as trust.
@@ -639,10 +637,10 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     "connection.need",
     z.strictObject({ key: z.string().regex(/^[A-Za-z0-9_.:\/-]{1,120}$/).optional(), label: z.string().min(1).max(80).optional(), value: z.string().min(1).max(300).optional(), hint: z.url({ protocol: /^https$/ }).max(500).optional(), clear: z.literal(true).optional() }),
     // Its words become a kernel notice to the owner: never a third-party module's.
-    (m) => m.tier !== "third-party" && hasHttp(m),
+    (m) => TIER[m.tier].ownerNotices && hasHttp(m),
     async (call, a) => {
       const bound = call.bound ?? refuse("a need is raised only from a call bound to one of the module's connections");
-      if (d.registry.ownerOf(bound.connection)?.name !== call.module.name) refuse(`connection ${bound.connection} is not this module's`);
+      if (d.registry.connection(bound.connection)?.module.name !== call.module.name) refuse(`connection ${bound.connection} is not this module's`);
       if (a.key === undefined) {
         const { rows } = await d.store.pool.query("select lines from core.connections where workspace_id = $1 and name = $2", [d.ws, bound.connection]);
         return { keys: z.array(z.object({ key: z.string().optional() }).loose()).nullable().parse(rows[0]?.lines ?? null)?.flatMap((l) => (l.key ? [l.key] : [])) ?? [] };

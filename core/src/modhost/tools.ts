@@ -10,7 +10,8 @@ import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { SignInUnavailable } from "./oauth.ts";
-import { ADDED_MODULE, RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
+import { RAW_TOOLS, rawGet, rawPlan } from "./raw-http.ts";
+import { TOOL_MS, type ResolvedConnection } from "./connection.ts";
 import { bindRequest, checkPlan, Plan, Verify, type Rendered } from "./plan-check.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
@@ -56,7 +57,7 @@ type ToolHost = {
   refreshStrict(module: string): Promise<void>;
   stop(): Promise<void>;
 };
-type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; mints?: AppMints; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
+type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; mints?: AppMints; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
 
 const sizeOf = (v: unknown) => Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? null));
 /** A result an agent is handed, at most MAX_RESULT bytes: over it, the notice that the call ran. */
@@ -183,12 +184,12 @@ export async function listAll(mcp: Pick<Mcp, "request">, connection: string): Pr
 }
 
 export function createToolHost(d: Deps): ToolHost {
-  const owner = (connection: string): { m: LoadedModule; c: Connection } | undefined => {
-    const m = d.registry.ownerOf(connection);
-    const c = m?.manifest.connections?.[connection];
-    return m && c ? { m, c } : undefined;
+  const owner = (connection: string): { m: LoadedModule; c: Connection; r: ResolvedConnection } | undefined => {
+    const r = d.registry.connection(connection);
+    return r && { m: r.module, c: r.decl, r };
   };
-  const left = (b: Bounds | undefined, connection: string) => (b ? Math.min(d.timeoutOf(connection), b.deadline - Date.now()) : d.timeoutOf(connection));
+  const timeoutOf = (connection: string) => d.registry.connection(connection)?.timeoutMs ?? TOOL_MS;
+  const left = (b: Bounds | undefined, connection: string) => (b ? Math.min(timeoutOf(connection), b.deadline - Date.now()) : timeoutOf(connection));
   const over = (b: Bounds | undefined) => Boolean(b && (b.signal.aborted || Date.now() >= b.deadline));
   const cancelled = (): Refusal => refuse("cancelled", "the calling module's call ended");
   // The headers a credential lookup answers, or the vendor's unavailable sentence when its token endpoint is down.
@@ -215,7 +216,7 @@ export function createToolHost(d: Deps): ToolHost {
     let account: string | undefined;
     // A connection that sends a secret map's entries has its account pinned by the module's own hook from who is asking: an
     // `account` argument names nothing there.
-    const mapped = o.c.transport.kind === "http" && typeof o.c.transport.auth === "object" && "secret_map" in o.c.transport.auth;
+    const mapped = o.r.auth.kind === "secret_map";
     const selects = !mapped && (o.c.transport.kind !== "mcp" || isSelector(row.input_schema));
     if (o.c.accounts === "many" && selects && isMap(args) && args.account !== undefined && typeof args.account !== "string") return refuse("bad_args", "account: name the connected account as text");
     if (o.c.accounts === "many" && !mapped && (c.account !== undefined || (selects && isMap(args) && typeof args.account === "string"))) {
@@ -299,7 +300,7 @@ export function createToolHost(d: Deps): ToolHost {
     const accounts = await d.creds.accounts(c.connection).catch(() => []);
     if (accounts.length < 2) return readOne(ref, c, b, by);
     const end = new AbortController();
-    const shared: Bounds = b ?? { deadline: Date.now() + d.timeoutOf(c.connection), signal: end.signal };
+    const shared: Bounds = b ?? { deadline: Date.now() + timeoutOf(c.connection), signal: end.signal };
     const args = isMap(c.args) ? c.args : {};
     const each = await Promise.all(accounts.map(async ({ account }) => ({ account, r: await readOne(ref, { ...c, args: { ...args, account } }, shared, by) })));
     const first = each[0]?.r;
@@ -341,11 +342,10 @@ export function createToolHost(d: Deps): ToolHost {
     let out: ToolResult;
     switch (o.c.transport.kind) {
       case "http":
-        if (o.m.name === ADDED_MODULE) {
+        if (o.r.raw) {
           // An owner-added API: the built-in `get`, with the connection's credential.
           if (c.tool !== "get") return refuse("unknown_tool", `${c.connection}.${c.tool} is not a read`);
-          const auth = o.c.transport.auth;
-          const headers = auth === "none" ? {} : await headersOrOutage(bound.connection, bound.account);
+          const headers = o.r.auth.kind === "none" ? {} : await headersOrOutage(bound.connection, bound.account);
           if (typeof headers === "string") return refuse("unavailable", headers);
           if (!headers) return { kind: "failed", error: `${c.connection} has no credential for ${bound.account}: connect it in Settings → Connections`, unauthorized: true };
           out = await rawGet(o.c, p.args, { net: d.net, headers, timeoutMs: left(b, c.connection), ...signal });
@@ -402,13 +402,13 @@ export function createToolHost(d: Deps): ToolHost {
     const tool = RenderRow.safeParse(rows[0]);
     if (!tool.success) return refuse("unknown_tool", `${c.connection}.${c.tool} is not offered`);
     let planned: unknown;
-    if (o.m.name === ADDED_MODULE) {
+    if (o.r.raw) {
       // An owner-added API: the built-in `request` renders the agent's own args.
       const raw = rawPlan(o.c, c.tool, c.args, d.net.allowHttp);
       if (typeof raw === "string") return refuse("plan_failed", raw);
       planned = raw;
     } else {
-      const r = await d.workers.invoke(o.m.name, `plan:${c.connection}.${c.tool}`, c.args, d.timeoutOf(c.connection), { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: c.account ?? "default" } });
+      const r = await d.workers.invoke(o.m.name, `plan:${c.connection}.${c.tool}`, c.args, timeoutOf(c.connection), { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: c.account ?? "default" } });
       if (!("ok" in r)) return refuse(r.error === "no_handler" ? "no_plan" : "plan_failed", `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`);
       planned = r.value;
     }
@@ -462,7 +462,7 @@ export function createToolHost(d: Deps): ToolHost {
     const hook = () => stop.abort();
     parent.cleanup.push(hook);
     try {
-      return await readIn(ref, c, { deadline: c.ownTimeout ? Date.now() + d.timeoutOf(c.connection) : parent.deadline, signal: stop.signal }, by);
+      return await readIn(ref, c, { deadline: c.ownTimeout ? Date.now() + timeoutOf(c.connection) : parent.deadline, signal: stop.signal }, by);
     } finally {
       const i = parent.cleanup.indexOf(hook);
       if (i >= 0) parent.cleanup.splice(i, 1);
@@ -471,16 +471,16 @@ export function createToolHost(d: Deps): ToolHost {
 
   // One connection's tool list: the vendor's complete tools/list for MCP, or the worker's `hook:tools` for code
   // connections. Undefined when it can't be had whole, so a partial list never counts as the vendor's.
-  async function listOf(name: string, m: LoadedModule, c: Connection, timeoutMs?: number): Promise<Listed[] | "no_list" | undefined> {
+  async function listOf(name: string, { module: m, decl: c, raw }: ResolvedConnection, timeoutMs?: number): Promise<Listed[] | "no_list" | undefined> {
     if (c.transport.kind === "mcp") {
       const tools = await listAll(d.mcp, name);
       if (!tools) return undefined;
       const deny = c.deny ? new RegExp(c.deny) : undefined;
       return tools.filter((t) => !deny?.test(t.name));
     }
-    if (c.transport.kind === "http" && m.name === ADDED_MODULE) return RAW_TOOLS;
+    if (raw) return RAW_TOOLS;
     if (!m.bundle || c.transport.kind === "adapter") return undefined;
-    const r = await d.workers.invoke(m.name, "hook:tools", {}, timeoutMs ?? d.timeoutOf(name), {});
+    const r = await d.workers.invoke(m.name, "hook:tools", {}, timeoutMs ?? timeoutOf(name), {});
     // The hook is optional: a module with none keeps its stored schemas, and that is not a list that failed to load.
     if ("error" in r && r.error === "no_handler") return "no_list";
     const declared = "ok" in r ? Declared.safeParse(r.value) : undefined;
@@ -510,13 +510,14 @@ export function createToolHost(d: Deps): ToolHost {
     await reportStatus(tx, d.ws, name, { status: was.status, problem, ...(got.rows[0].unbound === true ? { unbound: true as const } : {}), lines: lines.length ? lines : null, keepSuccess: true });
   }
 
-  async function refreshOne(name: string, m: LoadedModule, c: Connection, o: { live: boolean; deadline?: number }): Promise<void> {
+  async function refreshOne(name: string, r: ResolvedConnection, o: { live: boolean; deadline?: number }): Promise<void> {
+    const { module: m, decl: c } = r;
     const { live, deadline } = o;
     const vendor = c.transport.kind === "mcp";
     // A worker's list is local module code, not a vendor: read it in the non-live pass so its schemas land before start
     // returns. That pass is bounded by `deadline`; a list it could not read leaves the tools unavailable until a refresh.
-    const startupLeft = !live && c.transport.kind === "worker" && deadline !== undefined ? Math.min(d.timeoutOf(name), deadline - Date.now()) : undefined;
-    const got = (live || c.transport.kind === "worker") && (startupLeft === undefined || startupLeft > 0) ? await listOf(name, m, c, startupLeft) : undefined;
+    const startupLeft = !live && c.transport.kind === "worker" && deadline !== undefined ? Math.min(timeoutOf(name), deadline - Date.now()) : undefined;
+    const got = (live || c.transport.kind === "worker") && (startupLeft === undefined || startupLeft > 0) ? await listOf(name, r, startupLeft) : undefined;
     const listedNow = Array.isArray(got) ? got : undefined;
     const noList = got === "no_list";
     await d.store.tx(async (tx) => {
@@ -613,7 +614,9 @@ export function createToolHost(d: Deps): ToolHost {
         if (only.connection !== undefined && name !== only.connection) continue;
         // Only the connections whose tools the revision's worker lists; vendors' lists stay on the background refresh.
         if (only.module !== undefined && (c.transport.kind === "mcp" || c.transport.kind === "adapter")) continue;
-        const run = lane(name, () => refreshOne(name, m, c, { live, ...(deadline === undefined ? {} : { deadline }) })).catch((err: unknown) => {
+        const r = d.registry.connection(name);
+        if (!r) continue;
+        const run = lane(name, () => refreshOne(name, r, { live, ...(deadline === undefined ? {} : { deadline }) })).catch((err: unknown) => {
           if (strict) throw err;
           // One vendor's failure never stops the others; the next pass tries again.
           console.error(`modhost: refreshing ${name}'s tools failed`, err);

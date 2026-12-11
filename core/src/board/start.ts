@@ -23,7 +23,7 @@ import { isMap, refuse, type Actor, type Refusal, type UserId, type WorkspaceId 
 import { createStream } from "../loop/index.ts";
 import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
-import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, redirectOf, resolveRoute, savedMarketplaces, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { ADDED_MODULE, authOf, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, redirectOf, resolveRoute, savedMarketplaces, signinOrigin, signingSecret, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { APP_BOUNDS, MODULE_BOUNDS, ownRepo, proposalRefusal, type AppCode, type OwnerTickets } from "../sandbox/index.ts";
 import { appState } from "../code/index.ts";
 import { publishAppCode } from "./app-publish.ts";
@@ -97,12 +97,6 @@ type Parts = {
 };
 
 
-// The secret an owner pastes for a connection: its header or path token, the credential a setup flow's paste step asks for.
-const pastedSecret = (c: Connection): string | undefined => {
-  const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : undefined;
-  return typeof auth !== "object" ? undefined : "secret" in auth ? auth.secret : "path_token" in auth ? auth.path_token : undefined;
-};
-
 /**
  * A module's setup flows that fit its settings now: a flow's `when` names values of the module's own settings (Slack's bot has a
  * Socket Mode way and an Events API way). `setting` reads one as saved, else its declared default; without it (the chat's guide and
@@ -130,14 +124,14 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
       const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const, ...(c.optional ? { optional: true } : {}), ...(pending?.pairs ? { pairs: pending.pairs } : {}), ...(c.accounts === "many" ? { many: true } : {}), ...(added ? { added: true } : {}) };
       const s = (m.manifest.signins ?? []).find((x) => x.connection === name);
       if (!s) {
-        const secret = pastedSecret(c);
+        const secret = signingSecret(authOf(c));
         const flow = secret ? flowsNow(m.name, m.manifest, setting).find((f) => f.steps.some((x) => x.kind === "paste" && x.secret === secret)) : undefined;
         if (flow) return { ...base, ...(c.why ? { why: c.why } : {}), setup: { flow: flow.id, done: false } };
         return added ? base : { ...base, internal: true };
       }
-      const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-      const adapter = c.transport.kind === "adapter";
-      const oauth = typeof auth === "object" && "oauth" in auth ? auth.oauth : undefined;
+      const auth = authOf(c);
+      const adapter = auth.kind === "pairing";
+      const oauth = auth.kind === "oauth" ? auth.oauth : undefined;
       const redirect = redirectOf(s.route, oauth?.register, board, (key) => setting?.(m.name, key) ?? m.manifest.settings?.[key]?.default);
       const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
       const mode = adapter ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
@@ -156,8 +150,8 @@ const SETUP_MS = 30_000;
 /** The scopes a module's sign-ins always ask for, one per line as code, for a step's `{scopes}` (a vendor's console wants them pasted). */
 function scopesOf(manifest: Manifest | undefined): string {
   const asked = Object.values(manifest?.connections ?? {}).flatMap((c) => {
-    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : undefined;
-    return typeof auth === "object" && "oauth" in auth ? (auth.oauth.scopes.always) : [];
+    const auth = authOf(c);
+    return auth.kind === "oauth" ? auth.oauth.scopes.always : [];
   });
   return [...new Set(asked)].map((x) => `\`${x}\``).join("\n   ");
 }
@@ -497,7 +491,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
           // Only the apps platform's own `apps` connection: another module that claims the name never gets these calls.
           tool: async (ws, user, c) =>
             ws !== m.registry.ws ? { kind: "refused" as const, code: "not_found", why: "no such workspace" }
-            : m.registry.ownerOf("apps")?.name !== "apps-platform" ? { kind: "refused" as const, code: "not_wired", why: "the apps platform is not running" }
+            : m.registry.connection("apps")?.module.name !== "apps-platform" ? { kind: "refused" as const, code: "not_wired", why: "the apps platform is not running" }
             : c.key ? p.writes.ownerWrite(ws, { connection: "apps", tool: c.tool, args: c.args, user, key: c.key })
             : m.readOwner({ connection: "apps", tool: c.tool, args: c.args }),
         }

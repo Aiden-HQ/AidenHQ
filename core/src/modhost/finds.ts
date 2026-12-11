@@ -24,6 +24,7 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
     // The task of the earliest delivered write of the module's own connections, by one of `tools`, whose vendor answer holds `contains` as a whole id
     // (an id the vendor made for it, not a part of a longer one): who published the document, who made the thread.
     "writes.found": {
+      db: true,
       args: Found,
       declared,
       async run(call, args): Promise<Hit> {
@@ -44,6 +45,7 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
     // Whether a write of the module's own connections by one of `tools` is still being made (filed or sending) whose request names
     // `contains`: its answer, and the id in it, are not recorded yet, so an event about it cannot yet be told from someone else's.
     "writes.pending": {
+      db: true,
       args: Found,
       declared,
       async run(call, args): Promise<boolean> {
@@ -59,6 +61,7 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
     // Whether text the module's source reports at `target` is the echo of one of its own connections' writes (N16): `own` once
     // that write's answer names the target and its text matches, `pending` while a write with that text is still being sent.
     "writes.echo": {
+      db: true,
       args: Echo,
       declared,
       async run(call, args): Promise<{ echo: "own" | "pending" | "none"; task?: string }> {
@@ -72,6 +75,7 @@ export function findFns(d: { store: Store; ws: WorkspaceId }): Record<string, Ho
     // its status, assignee (an agent's key, or "owner"), labels and filings; a filing's evidence (origin, counterparty, due) is
     // told only to an official or local module, and a third-party module finds only tasks it filed.
     "tasks.find": {
+      db: true,
       args: Find,
       declared: () => true,
       async run(call, args): Promise<{ tasks: FoundTask[]; next?: string }> {

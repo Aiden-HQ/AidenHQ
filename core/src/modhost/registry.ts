@@ -8,7 +8,8 @@ import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
-import type { LoadedModule } from "./module.ts";
+import { TIER, type LoadedModule } from "./module.ts";
+import { authOf, resolveConnections, signsIn, type ResolvedConnection } from "./connection.ts";
 
 export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
@@ -24,7 +25,10 @@ export type Registry = {
   refused: Map<string, string>;
   // Only a connection an official module declares `attests: true` can carry owner authority.
   attests(connection: string): boolean;
-  ownerOf(connection: string): LoadedModule | undefined;
+  // The served connection by that name, as its module and settings resolve it now.
+  connection(name: string): ResolvedConnection | undefined;
+  // Builds every connection again from `modules` and the settings: after a publish, an unpublish or a setting change.
+  resolve(): void;
 };
 /** A module folder fetched at its pinned source (fetch.ts `pinnedRoots`), its manifest naming `name`; or why its source can't be had. */
 export type PinnedDir = { name: string; tier: "local" | "third-party" } & ({ dir: string } | { refused: string; /** The source could not be reached or identified yet (a fetch failed, a setting is not loaded): the host tries the pin again, unlike a refusal about what the pin names. */ retry?: true });
@@ -117,7 +121,7 @@ function graphqlOf(dir: string, m: Manifest): Map<string, string> | Refused {
 /** Why module code of this tier may not run under this sandbox, if it may not: the loader's and a live publish's one rule. */
 export function codeRefused(tier: Tier, sandbox: Sandbox | { unavailable: string }): string | undefined {
   if ("unavailable" in sandbox) return `sandbox unavailable: ${sandbox.unavailable}`;
-  if (tier === "third-party" && !sandbox.untrustedOk) return "third-party module code runs only in the Linux sandbox";
+  if (TIER[tier].buildInSandbox && !sandbox.untrustedOk) return "third-party module code runs only in the Linux sandbox";
   return undefined;
 }
 
@@ -125,13 +129,13 @@ async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: stri
   const refused = codeRefused(m.tier, sandbox);
   if (refused || "unavailable" in sandbox) return { refused: refused ?? "sandbox unavailable" };
   // The build policy is part of the key: a bundle built in the kernel never answers for one that must be built in the sandbox.
-  const key = createHash("sha256").update(m.tier === "third-party" ? "sandboxed" : "kernel").update(m.digest).update(readFileSync(b.sdk)).update(readFileSync(b.builder)).digest("hex").slice(0, 24);
+  const key = createHash("sha256").update(TIER[m.tier].buildInSandbox ? "sandboxed" : "kernel").update(m.digest).update(readFileSync(b.sdk)).update(readFileSync(b.builder)).digest("hex").slice(0, 24);
   const out = join(b.out, `${m.name}-${key}.js`);
   if (existsSync(out)) return out;
   mkdirSync(b.out, { recursive: true });
   const stage = mkdtempSync(join(b.out, `.stage-${m.name}-`));
   try {
-    if (m.tier !== "third-party") {
+    if (!TIER[m.tier].buildInSandbox) {
       const r = await buildModule({ entry: m.entry, root: m.dir, sdk: b.sdk, out: join(stage, "bundle.js") });
       if (!r.ok) return { refused: `build failed: ${r.why}` };
     } else {
@@ -198,12 +202,11 @@ function folders(dirs: ModuleDirs): { dir: string; tier: Tier; pin?: string; ref
 }
 
 // A worker connection is served by the module's own code: declared without a worker, it stays visibly unavailable.
+// A secret map's entries are the accounts, held in the vault already: there is nothing to connect.
 const transportStatus = (m: LoadedModule, t: Connection): { status: "connected" | "needs_connect" | "problem"; problem: string | null } => {
   if (t.transport.kind === "worker") return m.manifest.worker ? { status: "connected", problem: null } : { status: "problem", problem: `module ${m.name} has no worker yet: these tools are not implemented` };
-  if ((t.transport.kind === "mcp" || t.transport.kind === "http") && t.transport.auth === "none") return { status: "connected", problem: null };
-  // A secret map's entries are the accounts, held in the vault already: there is nothing to connect.
-  if ((t.transport.kind === "mcp" || t.transport.kind === "http") && typeof t.transport.auth === "object" && "secret_map" in t.transport.auth) return { status: "connected", problem: null };
-  return { status: "needs_connect", problem: null };
+  const auth = authOf(t);
+  return signsIn(auth) || auth.kind === "pairing" ? { status: "needs_connect", problem: null } : { status: "connected", problem: null };
 };
 
 // One transaction per module revision: every check first (a connection, agent, setting, label or contribution another
@@ -373,32 +376,23 @@ export function publishOrder(mods: LoadedModule[]): LoadedModule[] {
 // A module's setting as the install holds it now; phase 5 binds the live rows, until then the declared default.
 export type SettingsView = { get(module: string, key: string): string | undefined };
 
-const SETTING_REF = /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
-/** Whether `text` still holds a `${settings.x}` placeholder, which is not an address or a header value yet. */
-export const hasSettingRef = (text: string): boolean => new RegExp(SETTING_REF.source).test(text);
-
-/** The module with every `${settings.x}` of a connection's address, base and headers replaced by the setting's value; a setting with no value stays a placeholder, which no request is sent for. */
-function withSettings(m: LoadedModule, view: SettingsView): LoadedModule {
-  const conns = m.manifest.connections;
-  if (!conns) return m;
-  const sub = (text: string) => text.replace(SETTING_REF, (all, key: string) => view.get(m.name, key) ?? all);
-  const connections = Object.fromEntries(
-    Object.entries(conns).map(([name, c]) => {
-      const t = c.transport;
-      // A public OAuth client id may be a setting too (GitHub's device client).
-      const auth = t.kind === "mcp" || t.kind === "http" ? t.auth : undefined;
-      const client = typeof auth === "object" && "oauth" in auth ? auth.oauth.client : undefined;
-      const withAuth = client?.id && typeof auth === "object" && "oauth" in auth ? { auth: { oauth: { ...auth.oauth, client: { ...client, id: sub(client.id) } } } } : {};
-      if (t.kind === "mcp") return [name, { ...c, transport: { ...t, url: sub(t.url), ...(t.headers ? { headers: Object.fromEntries(Object.entries(t.headers).map(([k, v]) => [k, sub(v)])) } : {}), ...withAuth } }];
-      if (t.kind === "http") return [name, { ...c, transport: { ...t, base: sub(t.base), ...withAuth } }];
-      return [name, c];
-    }),
-  );
-  return { ...m, manifest: { ...m.manifest, connections } };
+/** The registry over a live module map: its connections are resolved again by `resolve()`. */
+export function registryOf(ws: WorkspaceId, modules: Map<string, LoadedModule>, refused: Map<string, string>, setting: (m: LoadedModule, key: string) => string | undefined): Registry {
+  let connections = resolveConnections(modules.values(), setting);
+  return {
+    ws,
+    modules,
+    refused,
+    attests: (c) => connections.get(c)?.attests === true,
+    connection: (name) => connections.get(name),
+    resolve() {
+      connections = resolveConnections(modules.values(), setting);
+    },
+  };
 }
 
 type LoadOpts = {
-  settings: SettingsView;
+  setting(m: LoadedModule, key: string): string | undefined;
   bundles: Bundles;
   sandbox: Sandbox | { unavailable: string };
   decl: DeclOpts;
@@ -575,19 +569,5 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     if (!refusedAny) break;
     await settleDeclarations(store, ws, modules, o.decl.seed);
   }
-  // Read from the live map, so a published revision's connections are served at once.
-  const ownerOf = (c: string) => {
-    const m = [...modules.values()].find((x) => x.manifest.connections && Object.hasOwn(x.manifest.connections, c));
-    return m && withSettings(m, o.settings);
-  };
-  return {
-    ws,
-    modules,
-    refused,
-    attests: (c) => {
-      const m = ownerOf(c);
-      return m?.tier === "official" && m.manifest.connections?.[c]?.attests === true;
-    },
-    ownerOf,
-  };
+  return registryOf(ws, modules, refused, o.setting);
 }

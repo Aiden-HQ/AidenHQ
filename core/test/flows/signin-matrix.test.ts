@@ -137,6 +137,7 @@ test("a sign-in whose destination moves while it refreshes is not restored as co
   const use = s.w.host.registry.modules.get("sgnvendor")?.manifest.connections?.["sgn-use"];
   if (!use) throw new Error("sgn-use is not loaded");
   use.hosts = ["api.example"];
+  s.w.host.registry.resolve();
   release();
   expect(await pass).toEqual({ resumed: [], retry: [] });
   expect(await s.status("sgn-lend")).toEqual({ status: "needs_connect", problem: null });

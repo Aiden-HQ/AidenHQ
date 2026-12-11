@@ -35,7 +35,7 @@ export function ownerCode(d: {
   const seen = new Map<string, { code: string; at: number; observed: Promise<string[]> }>();
   return {
     async mint(connection) {
-      if (!d.registry.ownerOf(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
+      if (!d.registry.connection(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
       if (!d.registry.attests(connection)) return refuse("no_pairing", `${connection} does not attest its sender, so it has no owner to pair`);
       const code = randomBytes(16).toString("base64url");
       const expires = new Date(Date.now() + PAIR_CODE_MS);
@@ -46,7 +46,7 @@ export function ownerCode(d: {
         [d.ws, hash(code), connection, expires],
       );
       // A link that can't be made (the bot's token is not saved yet) leaves the code alone: the owner can still send it by hand.
-      const decl = d.registry.ownerOf(connection)?.manifest.connections?.[connection];
+      const decl = d.registry.connection(connection)?.decl;
       const got = decl?.pair_link ? PairLink.safeParse(await d.read?.(connection, decl.pair_link, {}).catch(() => undefined)) : undefined;
       const link = got?.success ? (got.data.label ? got.data.link : `${got.data.link}${code}`) : undefined;
       return {
@@ -58,7 +58,7 @@ export function ownerCode(d: {
       };
     },
     async status(connection) {
-      if (!d.registry.ownerOf(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
+      if (!d.registry.connection(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
       if (!d.registry.attests(connection)) return refuse("no_pairing", `${connection} does not attest its sender, so it has no owner to pair`);
       const { rows } = await d.store.pool.query("select paired_at from core.connection_owners where workspace_id = $1 and connection = $2", [d.ws, connection]);
       const owner = rows[0] ? { paired: true, paired_at: new Date(String(rows[0].paired_at)).toISOString() } : { paired: false };
@@ -67,7 +67,7 @@ export function ownerCode(d: {
       if (!live.rows[0]) return owner;
       const since = new Date(new Date(String(live.rows[0].expires_at)).getTime() - PAIR_CODE_MS);
       if (Date.now() - since.getTime() < STALL_MS) return owner;
-      const tool = d.registry.ownerOf(connection)?.manifest.connections?.[connection]?.pair_stalled;
+      const tool = d.registry.connection(connection)?.decl?.pair_stalled;
       const code = String(live.rows[0].hash);
       const known = seen.get(connection);
       // One look at a time per code: a slow vendor answer is shared by the polls that arrive while it is out.
