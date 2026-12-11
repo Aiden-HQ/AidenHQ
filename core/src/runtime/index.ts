@@ -264,8 +264,6 @@ export async function startCore(
       })
     : undefined;
   loadedHost = host;
-  // Its connections resolve again against the settings catalog that now knows the loaded modules' keys and conditions.
-  host?.registry.resolve();
   const settling = new Set<Promise<unknown>>();
   if (host) {
     const ws = host.registry.ws;
@@ -277,6 +275,8 @@ export async function startCore(
       const p = run.catch(failed).finally(() => settling.delete(p));
       settling.add(p);
     };
+    // The settings catalog knows the loaded modules' keys and conditions only now: connections resolve and are reconciled against it.
+    applying(host.settingsChanged());
     view.onChange((w, keys) => {
       if (w !== ws) return;
       if (keys.includes("timezone")) applying(host.timezoneChanged());
