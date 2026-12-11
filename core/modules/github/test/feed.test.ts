@@ -619,6 +619,21 @@ test("authorship: a new signature template judges cached PRs again, quoted or ov
   expect(edits.map((e) => [e.data?.number, e.data?.author_kind, e.data?.author_kind_before])).toEqual([[1, "outside", "owner"], [2, "owner", "outside"]]);
 });
 
+test("authorship: a template opening with the name skips quoted copies; CRLF bodies match a template over several lines", async () => {
+  for (const [signature, body, kind] of [
+    ["{agent} — AidenHQ", "Thanks!\n\n> Engineer — AidenHQ\n\nmy words", "owner"],
+    ["{agent} — AidenHQ", "Done.\n\nEngineer — AidenHQ", "outside"],
+    ["--\n{agent}, via AidenHQ", "Done.\r\n\r\n--\r\nEngineer, via AidenHQ\r\n", "outside"],
+  ] as const) {
+    const s = authorship(signature);
+    const mine = { ...pr(1, { user: "owner" }), author_association: "OWNER", body };
+    s.gh.quietRepo("o/r", { pulls: [mine] });
+    s.gh.head("o/r", mine.head.sha, 1);
+    s.gh.head("o/r", "a".repeat(40), 0);
+    expect((levels(await s.scope.pass())[0]?.data?.prs as { author_kind: string }[])[0]?.author_kind).toBe(kind);
+  }
+});
+
 test("text Postgres can't store (a NUL, half an emoji from a clip) is made storable, so the pass's other events commit with it", async () => {
   const s = setup();
   s.gh.quietRepo(s.repo, { pulls: [] });
