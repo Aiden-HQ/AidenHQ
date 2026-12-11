@@ -57,7 +57,8 @@ async function call<T>(method: string, path: string, body?: unknown, timeoutMs?:
   try {
     for (;;) {
       try {
-        return await once<T>(method, path, body, timeoutMs);
+        // A retry that connects but stalls ends with the window too.
+        return await once<T>(method, path, body, timeoutMs ?? (counted ? Math.max(until - Date.now(), 1) : undefined));
       } catch (e) {
         if (!(e instanceof Restarting)) throw e;
         if (Date.now() + reconnect.everyMs > until) throw e.error;
@@ -110,7 +111,9 @@ async function once<T>(method: string, path: string, body?: unknown, timeoutMs?:
   // The held kernel says so; any other gateway answer without a refusal body is the proxy's, not the kernel's.
   const updating = refusal?.code === "updating" || (GATEWAY.has(res.status) && !refusal);
   if (updating && method === "GET") throw new Restarting(new HttpStatusError(res.status, refusal ?? { code: "http_error", why: `the board answered ${res.status}` }));
-  if (updating) throw new Error(refusal?.code === "updating" ? "AidenHQ is updating. Nothing was sent; try again in a moment." : UNCONFIRMED);
+  // The held kernel refused before running anything, so unlike a dropped answer this write can simply be sent again.
+  if (refusal?.code === "updating") throw new HttpStatusError(res.status, { code: "updating", why: "AidenHQ is updating. Nothing was sent; try again in a moment." });
+  if (updating) throw new Error(UNCONFIRMED);
   if (!res.ok) throw new HttpStatusError(res.status, isBody(data) ? data : { code: "http_error", why: `the board answered ${res.status}` });
   return data as T;
 }

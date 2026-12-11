@@ -84,7 +84,7 @@ function match(parts: string[], path: string): Record<string, string> | undefine
 // door reaches a writer before the reopen row exists.
 const ALWAYS_UP = new Set(["/live", "/ready"]);
 
-// What a browser sees while the kernel is held: the page checks every 3 s whether the Board is back and reloads when it is,
+// What a browser sees while the kernel is held: the page checks /ready every 3 s (a side-effect-free read) to see whether the Board is back and reloads when it is,
 // and after 90 s stops and offers a Reload button. Colours meet WCAG AA in light and dark.
 const UPDATING_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AidenHQ is updating</title>
 <style>:root{color-scheme:light dark;--bg:#fff;--fg:#1a1a1a;--muted:#4d4d4d;--btn:#1f4fd8}@media(prefers-color-scheme:dark){:root{--bg:#121212;--fg:#f2f2f2;--muted:#b8b8b8;--btn:#8fb0ff}}
@@ -94,7 +94,7 @@ button{font:inherit;padding:8px 16px;border-radius:6px;border:2px solid var(--bt
 <body><main role="status"><h1>AidenHQ is updating</h1><p id="wait">This page reloads by itself when the Board is back.</p>
 <p id="gone" hidden>This is taking longer than usual.</p><button id="reload" hidden onclick="location.reload()">Reload</button></main>
 <script>var t=Date.now(),h=setInterval(function(){if(Date.now()-t>90000){clearInterval(h);wait.hidden=true;gone.hidden=false;reload.hidden=false;return}
-fetch(location.href,{cache:"no-store",headers:{accept:"text/html"}}).then(function(r){if(r.status!==503&&r.status!==502)location.reload()},function(){})},3000)</script></body></html>`;
+fetch("/ready",{cache:"no-store"}).then(function(r){if(r.ok)location.reload()},function(){})},3000)</script></body></html>`;
 
 /** The answer while held: a page for a browser navigation, the refusal shape for the Board's own calls, plain text otherwise. */
 const heldAnswer = (req: Request): Response => {

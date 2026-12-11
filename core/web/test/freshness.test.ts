@@ -39,7 +39,7 @@ it("warns when a mounted read could not refresh, keeps its data, and clears when
 });
 
 it("shows one quiet Reconnecting line while a read waits out a restart", async () => {
-  const { kernel, reconnect } = await import("../src/kernel");
+  const { kernel, reconnect, reconnecting } = await import("../src/kernel");
   const saved = { ...reconnect };
   Object.assign(reconnect, { everyMs: 20, forMs: 5_000 });
   let up = false;
@@ -48,7 +48,7 @@ it("shows one quiet Reconnecting line while a read waits out a restart", async (
   try {
     const el = await mountNode(createElement(FreshnessStrip));
     const read = kernel.get("/api/x");
-    await tick(60);
+    for (let i = 0; i < 100 && !reconnecting.get(); i++) await tick(10);
     expect(el.querySelector(".fresh")?.textContent).toBe("Reconnecting…");
     up = true;
     await act(async () => void (await read));

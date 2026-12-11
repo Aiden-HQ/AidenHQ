@@ -58,7 +58,8 @@ describe("kernel across a restart", () => {
     sequence([502, "Bad Gateway"]);
     expect(((await kernel.put("/api/x", {}).catch((e: unknown) => e)) as Error).message).toContain("Couldn't confirm");
     sequence([503, JSON.stringify({ code: "updating", why: "AidenHQ is updating" })]);
-    expect(((await kernel.patch("/api/x", {}).catch((e: unknown) => e)) as Error).message).toContain("Nothing was sent");
+    const held = (await kernel.patch("/api/x", {}).catch((e: unknown) => e)) as HttpStatusError;
+    expect([held.code, held.message]).toEqual(["updating", expect.stringContaining("Nothing was sent")]);
     expect(f).toHaveBeenCalledTimes(1);
   });
 });
