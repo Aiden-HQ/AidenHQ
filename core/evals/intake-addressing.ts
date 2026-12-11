@@ -233,11 +233,13 @@ async function main() {
   const conc = Number(values.concurrency ?? 8);
   const labelsFile = join(dir, "labels.json");
   const labels: Record<string, { asked: boolean; reason: string }> = existsSync(labelsFile) ? JSON.parse(readFileSync(labelsFile, "utf8")) : {};
-  const todo = picked.filter((i) => labels[i.id] === undefined);
+  // A label is kept by its message and the exact text the labeler read: evidence that changed is labelled afresh.
+  const labelKey = (i: Item) => `${i.id}:${createHash("sha256").update(describe(i, owner, { facts: false, reply: true })).digest("hex").slice(0, 12)}`;
+  const todo = picked.filter((i) => labels[labelKey(i)] === undefined);
   let n = 0;
   await pool(todo, conc, async (i) => {
     const l = await ask(models, values.labeler ?? "role:checker", LABEL_PROMPT, describe(i, owner, { facts: false, reply: true }), `label:${i.id}`, Label);
-    if (l) labels[i.id] = l;
+    if (l) labels[labelKey(i)] = l;
     if (++n % 25 === 0) writeFileSync(labelsFile, JSON.stringify(labels), { mode: 0o600 });
   });
   writeFileSync(labelsFile, JSON.stringify(labels), { mode: 0o600 });
@@ -266,7 +268,7 @@ async function main() {
     writeFileSync(armsFile, JSON.stringify({ ...prior, ...decided }), { mode: 0o600 });
   }
   const rows: Row[] = picked.flatMap((i) => {
-    const l = labels[i.id];
+    const l = labels[labelKey(i)];
     if (!l) return [];
     return [{ kind: i.kind, asked: l.asked, weight: weight.get(i.stratum) ?? 1, heldOut: i.heldOut, arms: { today: i.today, today_gate: i.today && !i.gated, ...(decided[i.id] ? { ...decided[i.id], model_facts_gate: decided[i.id]?.model_facts === true && !i.gated } : {}) } }];
   });
@@ -276,13 +278,13 @@ async function main() {
     return [k, { n: sub.length, asked: sub.filter((r) => r.asked).length, ...Object.fromEntries(arms.map((a) => [a, metrics(sub.filter((r) => a.startsWith("model") ? r.arms[a] !== undefined : true), a)])) }];
   }));
   // The gate's own cost, where it could cost an ask: wide, unaddressed messages the owner answered, labelled asked.
-  const gatedAsked = picked.filter((i) => i.gated && labels[i.id]?.asked).map((i) => ({ kind: i.kind, today: i.today, replied: i.replied }));
+  const gatedAsked = picked.filter((i) => i.gated && labels[labelKey(i)]?.asked).map((i) => ({ kind: i.kind, today: i.today, replied: i.replied }));
   const report = { group_gate: GROUP_GATE, strata, labelled: rows.length, held_out: table(rows.filter((r) => r.heldOut)), dev: table(rows.filter((r) => !r.heldOut)), gated_but_asked: { n: gatedAsked.length, filed_today: gatedAsked.filter((g) => g.today).length, by_kind: Object.fromEntries(["channel", "group6+"].map((k) => [k, gatedAsked.filter((g) => g.kind === k).length])) } };
   // The gate's group-size boundary swept over the dev half: what the filed tasks keep at each size.
   const sweep = values.sweep
     ? Object.fromEntries([4, 5, 6, 7, 8, 10].map((g) => {
         const again = new Map(build(dir, owner, notHuman, g).map((i) => [i.id, i.gated]));
-        const labelled = picked.filter((i) => labels[i.id]);
+        const labelled = picked.filter((i) => labels[labelKey(i)]);
         const rs = rows.map((r, n) => ({ ...r, arms: { ...r.arms, today_gate: r.arms.today === true && !(again.get(labelled[n]?.id ?? "") ?? false) } }));
         return [String(g), { dev: metrics(rs.filter((r) => !r.heldOut), "today_gate"), dev_today: metrics(rs.filter((r) => !r.heldOut), "today") }];
       }))

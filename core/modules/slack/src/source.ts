@@ -482,7 +482,8 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       for await (const m of pages(call, "conversations.replies", { channel, ts, ...(week ? {} : { oldest: fromTs }), ...(latest ? { latest } : {}) }, "messages")) all.push(m);
       const mine = week ? false : await participates(all.find((m) => m.ts === ts), all, ts);
       // The parent comes back with every page.
-      for (const m of all) if (m.ts !== ts) await add(m, mine, owner !== undefined && all.some((x) => x.user === owner && !x.bot_id && Number(x.ts) < Number(m.ts)));
+      const ownerFirst = Math.min(...all.filter((x) => owner !== undefined && x.user === owner && !x.bot_id).map((x) => Number(x.ts)));
+      for (const m of all) if (m.ts !== ts) await add(m, mine, Number(m.ts) > ownerFirst);
       threads.add(ts);
     } catch (err) {
       if (!(err instanceof SlackError && GONE_THREAD.test(err.code))) throw err;
