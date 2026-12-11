@@ -3,7 +3,7 @@
 // cannot say (the vault files a service reads, its read-only host mounts, a loopback port) and the updater renders it; the kernel
 // only switches the module on (`foreign_enabled`) and sends the values of the settings the entries name (`foreign_settings`).
 // Each module gets its own network, which the kernel joins: there a service answers to its short name (Prometheus scrapes
-// `alertmanager:9093`) and to `serviceName(module, service)`, the address the kernel's `services.call` derives.
+// `node-exporter:9100`) and to `serviceName(module, service)`, the address the kernel's `services.call` derives.
 import { z } from "zod";
 import { ModuleServiceSpec, placement, serviceName } from "../kinds/index.ts";
 import type { CoreManifest } from "./decide.ts";

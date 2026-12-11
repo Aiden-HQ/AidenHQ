@@ -1,4 +1,4 @@
-# Alerts. Alertmanager holds them and the monitoring module raises each as the fleet's incident (a critical one also tells the owner once);
+# Alerts. Prometheus fires them and the monitoring module raises each as the fleet's incident (a critical one also tells the owner once);
 # it closes only once Prometheus, scraping every target and evaluating every group, no longer fires it.
 # Disk is never critical: the kernel's disk sweep tightens itself over 80% and Aiden works the rest. Names are identifiers (the board shows no other).
 groups:

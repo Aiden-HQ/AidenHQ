@@ -61,8 +61,8 @@ export const tierFor = (map: AreaMap, tier: string, files: string[] | null) =>
 // lists, a non-TypeScript file under core/src), the SDK workspace package (Bun's graph does not follow it), and the package files.
 // A module's own directory also runs its tests and the flows that load it, which the graph cannot see (manifests, handbooks).
 const CORE_ALL = [/^core\/src\/(kinds|store)\//, /^core\/src\/.*(?<!\.tsx?)$/, /^core\/(sdk|migrations|prompts|test\/fixtures)\//, /^core\/(package\.json|bun\.lock|bunfig\.toml|tsconfig\.json|compose\.dev\.yaml)$/, /^core\/modules\/[^/]+$/];
-// Not core's flow tests: the Board web (its own suite), the tiers' tests, the image and release pins, the timings, docs.
-const CORE_NONE = [/^core\/web\//, /^core\/test\/(sandbox|image|restart|bench)\//, /^core\/image\//, /^core\/(Dockerfile[^/]*|release-pins\.json|test\/timings\.json)$/];
+// Not core's flow tests: the Board web (its own suite), the tiers' tests, the image and release pins, docs.
+const CORE_NONE = [/^core\/web\//, /^core\/test\/(sandbox|image|restart|bench)\//, /^core\/image\//, /^core\/(Dockerfile[^/]*|release-pins\.json)$/];
 const coreFile = (f: string) => f.startsWith("core/") && !CORE_NONE.some((r) => r.test(f)) && (!f.endsWith(".md") || runtimeMarkdown(f));
 
 /** none | some | all: whether these changed files (null: no diff) run core's flow tests, and whether all of them. */
@@ -97,8 +97,8 @@ export function coreTests(core: string): string[] {
     .split(/\s+/).filter((t) => t.startsWith("./")).map((t) => t.replace(/^\.\//, "").replace(/\/$/, ""));
   const found = roots.flatMap((r) => r.endsWith(".ts") ? [r] : readdirSync(join(core, r), { recursive: true, encoding: "utf8" })
     .filter((f) => /\.test\.tsx?$/.test(f) && !/(^|\/)node_modules\//.test(f)).map((f) => `${r}/${f}`));
-  // The app starter is its own package with its own suite (areas.json), outside core's `bun test`.
-  return found.filter((f) => !f.startsWith("modules/apps-platform/starter/")).sort();
+  // The app starter and the CI template's tests are their own suites (areas.json), outside the flow legs.
+  return found.filter((f) => !f.startsWith("modules/apps-platform/starter/") && !f.startsWith("modules/ci/template/test/")).sort();
 }
 
 // Listing runs before the job installs what tests need (Chromium): a file that refuses to load on CI without it (CI set) must

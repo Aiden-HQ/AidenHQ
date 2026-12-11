@@ -5,21 +5,14 @@
 import { createHash } from "node:crypto";
 import { authorKind, DEFAULT_RULES, parseRules, REPO_CLASSES, TIERS, type AuthorKind, type RepoClass, type Rule, type Tier } from "../recipe/tiers.ts";
 import { isMap, REPO_NAME, text } from "@aidenhq/core-sdk";
+import { COMBO_ENGINES, ENGINES, isComboEngine, MODEL, type ComboEngine } from "../recipe/engine-types.ts";
 
-export const ENGINES = {
-  codex: { efforts: ["minimal", "low", "medium", "high", "xhigh"] },
-  "claude-code": { efforts: ["low", "medium", "high", "xhigh", "max"] },
-  codegenie: { efforts: ["low", "medium", "high", "xhigh", "max"] },
-  "codex-native": { efforts: ["minimal", "low", "medium", "high", "xhigh"] },
-} as const;
-export type Engine = keyof typeof ENGINES;
-/** What a run can be made by: a combo's engine, or deepsec, which only a repository audit runs (it sets a repo up and scans it; never a PR's reviewer). */
-export type RunEngine = Engine | "deepsec";
-/** The efforts each run engine takes, as the recipe checks them (recipe/engines.ts ENGINES): deepsec has no `max`. */
-export const RUN_EFFORTS: Record<RunEngine, readonly string[]> = { codex: ENGINES.codex.efforts, "claude-code": ENGINES["claude-code"].efforts, codegenie: ENGINES.codegenie.efforts, "codex-native": ENGINES["codex-native"].efforts, deepsec: ["minimal", "low", "medium", "high", "xhigh"] };
+export type Engine = ComboEngine;
+/** The efforts each engine a combo may name takes, as the board and the tools list them. */
+export const comboEfforts = (): Record<string, readonly string[]> => Object.fromEntries(COMBO_ENGINES.map((e) => [e, ENGINES[e].efforts]));
 
 /** One review run's reviewer. A mandatory combo's review gates the repo's merges. */
-export type Combo = { engine: Engine; model: string; effort: string; mandatory: boolean; harness?: string };
+export type Combo = { engine: Engine; model: string; effort: string; mandatory: boolean };
 const MOMENTS = ["on_open", "on_push"] as const;
 export type Moment = "open" | "push";
 export type TierCfg = {
@@ -45,12 +38,20 @@ export type Entry = {
 /** `fleet`: the fleet's GitHub org (lower case, or ""): a repo in it is reviewed with the default entry unless the setting lists it (legacy). */
 export type Config = { repos: Entry[]; errors: string[]; fleet: string; named: string[] };
 
+/** Whether the module reviews a head by itself: a draft only when the entry reviews drafts, a fork only when it reviews forks automatically. */
+export const reviewsItself = (entry: Entry, p: { draft: boolean; fork: boolean }): boolean => !(p.draft && !entry.drafts) && !(p.fork && entry.forks === "manual");
+
 /** The author kind a stored PR row was classified with, from the facts the row keeps. */
 export const rowAuthorKind = (r: { author?: unknown; association?: unknown; own?: unknown; fork?: unknown }): AuthorKind =>
   authorKind(text(r.author), text(r.association), r.own === true, r.fork === true);
 
 /** A stored tier's cache key: the entry hash (repo class and rules) and the author kind it was classified with. */
 export const tierStamp = (entry: Entry, author: AuthorKind): string => `${entry.hash}:${author}`;
+
+/** The tier a PR row stored for `head`, when it was read under the entry's present rules (and, unless `author` says otherwise, the row's own author kind). */
+export function storedTier(entry: Entry, row: Record<string, unknown> | undefined, head: string, author: AuthorKind = rowAuthorKind(row ?? {})): { name: Tier; cfg: TierCfg } | undefined {
+  return row?.tier_head === head && row.tier_config === tierStamp(entry, author) ? tierOf(entry, text(row.tier)) : undefined;
+}
 
 /** The repo's entry: the one the setting lists, else the default entry for a repo of the fleet's org, else none (not watched). */
 export function entryOf(cfg: Config, repo: string): Entry | undefined {
@@ -91,7 +92,6 @@ export const PRESETS = {
 } satisfies Record<string, Record<Tier, TierCfg>>;
 export type Preset = keyof typeof PRESETS;
 
-const isEngine = (v: unknown): v is Engine => typeof v === "string" && Object.hasOwn(ENGINES, v);
 const isPreset = (v: unknown): v is Preset => typeof v === "string" && Object.hasOwn(PRESETS, v);
 const isClass = (v: unknown): v is RepoClass => REPO_CLASSES.some((c) => c === v);
 const isTier = (v: unknown): v is Tier => TIERS.some((t) => t === v);
@@ -109,15 +109,13 @@ export const gatesAny = (e: Entry) => TIERS.some((t) => gated(e.tiers[t]));
 export const label = (c: { engine: string; model: string; effort: string }) => `${c.engine} · ${c.model} · ${c.effort}`;
 export const sameCombo = (a: Pick<Combo, "engine" | "model" | "effort">, b: Pick<Combo, "engine" | "model" | "effort">) => a.engine === b.engine && a.model === b.model && a.effort === b.effort;
 
-// An OpenRouter id (vendor/name, or a ~alias), a role (`role:checker`), or a bare id.
-export const MODEL = /^(~?[\w.-]+\/[\w.:~-]+|role:(default|checker|advisor)|[\w.:-]{1,100})$/;
 const MAX_COMBOS = 4;
 
 export function combo(raw: unknown): Combo | { error: string } {
   if (!isMap(raw)) return { error: "a combo is { engine, model, effort }" };
   const extra = Object.keys(raw).filter((k) => !["engine", "model", "effort", "mandatory"].includes(k));
   if (extra.length) return { error: `unknown field ${extra.join(", ")} (a combo is engine, model, effort and optionally mandatory)` };
-  if (!isEngine(raw.engine)) return { error: `engine is one of ${Object.keys(ENGINES).join(", ")}` };
+  if (!isComboEngine(raw.engine)) return { error: `engine is one of ${COMBO_ENGINES.join(", ")}` };
   if (typeof raw.model !== "string" || !MODEL.test(raw.model)) return { error: "model is a model id such as ~deepseek/deepseek-flash-latest, or a role (role:checker)" };
   const efforts: readonly string[] = ENGINES[raw.engine].efforts;
   if (typeof raw.effort !== "string" || !efforts.includes(raw.effort)) return { error: `effort for ${raw.engine} is one of ${efforts.join(", ")}` };

@@ -1,16 +1,14 @@
-import { callingAgent, readSetting, z, type PlanRequest, type PlanResult } from "@aidenhq/core-sdk";
-import { write } from "./calendar-writes.ts";
-import { GoogleApiError, request, Refused, type Google } from "./client.ts";
+import { callingAgent, readSetting, SEND_HEADER, z, type PlanRequest, type PlanResult } from "@aidenhq/core-sdk";
+import { GoogleApiError, gmailRoot, request, Refused, unlessGone, type Google } from "./client.ts";
 import { threadMessageIds } from "./gmail.ts";
 import { GmailMessage, header } from "./mail.ts";
 import { createHash } from "node:crypto";
-import { fromOwner, isEmail, mailboxesIn, mayUse, parseAddresses, SEND_HEADER } from "./mail-map.ts";
-import { account, type Ctx, type Write } from "./tool.ts";
+import { fromOwner, isEmail, mailboxesIn, mayUse, parseAddresses } from "./mail-map.ts";
+import { account, write, type Ctx, type Write } from "./tool.ts";
 
 // Gmail drafts, sends and label changes as plans. A change to messages names exactly the ids the agent read (batchModify), never
 // the thread, so a reply that arrives between the read and the send is left alone.
 
-const gmail = (g: Google) => `${g.api.gmail}/gmail/v1/users/me`;
 const emails = z.array(z.email().max(320)).max(100);
 const threadId = z.string().min(5).max(200);
 // The ids gmail_read_thread answered: the plan re-reads the thread and refuses if one is gone (archive, trash and mark-read
@@ -137,7 +135,7 @@ function replyAll(m: GmailMessage, mine: Set<string>): { to: string[]; cc: strin
 /** The summoning message and the newest message anyone received in its thread (what a person's reply-all would answer): a later message
  *  narrows the audience, never widens it past the summoning message's. The summoning message must be in the thread. */
 async function messagesOf(c: Ctx, at: { thread: string; anchor: string }): Promise<{ summoned: GmailMessage; last: GmailMessage }> {
-  const t = await c.g.get(Thread, `${gmail(c.g)}/threads/${encodeURIComponent(at.thread)}`, { format: "metadata" }).catch((err) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
+  const t = await unlessGone(c.g.get(Thread, `${gmailRoot(c.g)}/threads/${encodeURIComponent(at.thread)}`, { format: "metadata" }));
   const all = t?.messages ?? [];
   const summoned = all.find((m) => m.id === at.anchor);
   if (!summoned) throw new Refused(all.length ? "that message is not in the conversation's thread" : "the message being answered is gone");
@@ -147,7 +145,7 @@ async function messagesOf(c: Ctx, at: { thread: string; anchor: string }): Promi
 }
 /** One message, refused unless it is in the thread (the plan's own read of the message the hook froze). */
 async function messageIn(c: Ctx, thread: string, id: string): Promise<GmailMessage> {
-  const m = await c.g.get(GmailMessage, `${gmail(c.g)}/messages/${encodeURIComponent(id)}`, { format: "metadata" }).catch((err) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
+  const m = await unlessGone(c.g.get(GmailMessage, `${gmailRoot(c.g)}/messages/${encodeURIComponent(id)}`, { format: "metadata" }));
   if (!m) throw new Refused("the message being answered is gone");
   if (m.threadId !== thread) throw new Refused("that message is not in the conversation's thread");
   return m;
@@ -158,7 +156,7 @@ async function sendingAs(c: Ctx, address: string): Promise<void> {
   const who = await callingAgent(c.ctx);
   const mine = parseAddresses(await readSetting(c.ctx, "google_agent_addresses")).find((x) => x.address === address);
   if (!who || mine?.agent !== who.key) throw new Refused(`${address} is not this agent's email address`);
-  const list = (await c.g.get(SendAsList, `${gmail(c.g)}/settings/sendAs`)).sendAs ?? [];
+  const list = (await c.g.get(SendAsList, `${gmailRoot(c.g)}/settings/sendAs`)).sendAs ?? [];
   const senders = list.map((x) => ({ email: x.sendAsEmail.toLowerCase(), primary: x.isPrimary === true, verified: x.isPrimary === true || x.verificationStatus === undefined || x.verificationStatus === "accepted" }));
   if (!mayUse(senders, address)) throw new Refused(`the mailbox cannot send as ${address}: add it as a verified "Send mail as" address in Gmail settings`);
 }
@@ -179,7 +177,7 @@ const Held = z.object({ threadId: z.string().optional() }).loose();
 async function outgoing(g: Google, m: Mail): Promise<{ raw: string; threadId?: string }> {
   let reply: { inReplyTo?: string | undefined; references?: string | undefined; subject?: string | undefined } = {};
   if (m.thread_id) {
-    const t = await g.get(Thread, `${gmail(g)}/threads/${encodeURIComponent(m.thread_id)}`, { format: "metadata" });
+    const t = await g.get(Thread, `${gmailRoot(g)}/threads/${encodeURIComponent(m.thread_id)}`, { format: "metadata" });
     // A draft is text nobody received: a reply anchors on the last message that actually went out.
     const last = (t.messages ?? []).filter((x) => !(x.labelIds ?? []).includes("DRAFT")).at(-1);
     if (!last) throw new Refused(`thread ${m.thread_id} has no message anyone received, so a reply can't be kept in it: send a new message instead`);
@@ -209,18 +207,18 @@ async function assertNoneMissing(g: Google, thread: string, ids: string[]): Prom
 
 /** Before a permanent delete: every message the thread holds now was read, and every id named belongs to this thread (or is already gone, as after a partial attempt). */
 async function assertDeletable(g: Google, thread: string, ids: string[]): Promise<void> {
-  const now = await threadMessageIds(g, thread).catch((err) => (err instanceof GoogleApiError && err.status === 404 ? [] : Promise.reject(err)));
+  const now = (await unlessGone(threadMessageIds(g, thread))) ?? [];
   const read = new Set(ids);
   if (now.some((id) => !read.has(id))) throw new Refused("the thread gained a message since you read it: re-read it and ask the owner again");
   const current = new Set(now);
   for (const id of ids) {
     if (current.has(id)) continue;
-    const held = await g.get(Held, `${gmail(g)}/messages/${encodeURIComponent(id)}`, { format: "minimal" }).catch((err) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
+    const held = await unlessGone(g.get(Held, `${gmailRoot(g)}/messages/${encodeURIComponent(id)}`, { format: "minimal" }));
     if (held && held.threadId !== thread) throw new Refused(`message ${id} is not in thread ${thread}: nothing was deleted`);
   }
 }
 
-const batchModify = (g: Google, ids: string[], change: { addLabelIds?: string[]; removeLabelIds?: string[] }) => request("POST", `${gmail(g)}/messages/batchModify`, { body: { ids, ...change } });
+const batchModify = (g: Google, ids: string[], change: { addLabelIds?: string[]; removeLabelIds?: string[] }) => request("POST", `${gmailRoot(g)}/messages/batchModify`, { body: { ids, ...change } });
 
 /** A label change on exactly the read messages, after the thread is checked to hold only them. */
 const onMessages = (description: string, change: (a: Record<string, unknown>) => { addLabelIds?: string[]; removeLabelIds?: string[] }, extra: z.ZodRawShape = {}): Write =>
@@ -251,7 +249,7 @@ const restoreWrite = (description: string, done: "restored" | "untrashed", chang
         requests: [
           batchModify(c.g, threads.flatMap((t) => t.message_ids), change(c)),
           // Each read-back's `why` names its thread, so the failure says which one Gmail left unrestored.
-          ...threads.map((t): PlanRequest => ({ ...request("GET", `${gmail(c.g)}/messages/${encodeURIComponent(t.message_ids[0] ?? "")}`, { query: { format: "minimal" } }), expect: { at: "/labelIds", omitted: "empty", includes: expect.includes, why: `${expect.why} (thread ${t.thread_id})`.slice(0, 200) } })),
+          ...threads.map((t): PlanRequest => ({ ...request("GET", `${gmailRoot(c.g)}/messages/${encodeURIComponent(t.message_ids[0] ?? "")}`, { query: { format: "minimal" } }), expect: { at: "/labelIds", omitted: "empty", includes: expect.includes, why: `${expect.why} (thread ${t.thread_id})`.slice(0, 200) } })),
         ],
         // The result says which threads were restored and which were left out and why, beside Gmail's own (empty) answer.
         report: { [done]: threads.map((t) => t.thread_id), failed: a.failed ?? [] },
@@ -291,24 +289,24 @@ export const gmailWrites: Record<string, Write> = {
   gmail_draft: write("Save an email as a draft in your Gmail (a new message, or a reply in thread_id) for you to send yourself. Reviewed before it runs.", Mail, async (a, c) => {
     if (a.draft_id !== undefined) throw new Refused("draft_id is a gmail_send argument: leave it out of gmail_draft");
     const { raw, threadId: t } = await outgoing(c.g, a);
-    return { requests: [request("POST", `${gmail(c.g)}/drafts`, { body: { message: { raw, ...(t ? { threadId: t } : {}) } } })] };
+    return { requests: [request("POST", `${gmailRoot(c.g)}/drafts`, { body: { message: { raw, ...(t ? { threadId: t } : {}) } } })] };
   }),
 
   gmail_draft_delete: write(
     "Delete exactly one Gmail draft, by the draft id gmail_draft returned (its `draft_id`, or a core connection's unchanged Gmail Draft object's `id`): its message leaves Drafts and nothing else changes (no message is deleted and the thread stays). Reviewed before it runs.",
     z.object({ draft_id: z.string().min(1).max(400), account }),
-    async (a, c) => ({ requests: [request("DELETE", `${gmail(c.g)}/drafts/${encodeURIComponent(a.draft_id)}`)] }),
+    async (a, c) => ({ requests: [request("DELETE", `${gmailRoot(c.g)}/drafts/${encodeURIComponent(a.draft_id)}`)] }),
   ),
 
   gmail_send: write(
     "Send an email from your account (a new message, or a reply in thread_id). Pass draft_id (the id gmail_draft returned) to send through that draft: Gmail's drafts/send sends the approved text and removes the draft, so it is not left behind to be sent twice; the draft's own thread and subject are kept. An agent's body ends with its signature, added by code: end it with your last line of content. The body is sent as plain text exactly as given. Reviewed before it runs.",
     Mail,
     async (a, c) => {
-      if (a.draft_id === undefined) return { requests: [request("POST", `${gmail(c.g)}/messages/send`, { body: await outgoing(c.g, a) })] };
+      if (a.draft_id === undefined) return { requests: [request("POST", `${gmailRoot(c.g)}/messages/send`, { body: await outgoing(c.g, a) })] };
       // The draft's own stored thread and subject keep the sent message in its conversation. The approved (signed) text replaces the
       // draft's body as drafts/send sends it; Gmail deletes the draft as it sends, so nothing is left to be sent again.
       const Draft = z.object({ message: z.object({ threadId: z.string(), payload: z.object({ headers: z.array(z.object({ name: z.string(), value: z.string() }).loose()) }).loose().optional() }).loose().optional() }).loose();
-      const d = await c.g.get(Draft, `${gmail(c.g)}/drafts/${encodeURIComponent(a.draft_id)}`, { format: "metadata" });
+      const d = await c.g.get(Draft, `${gmailRoot(c.g)}/drafts/${encodeURIComponent(a.draft_id)}`, { format: "metadata" });
       const held = d.message;
       if (!held) throw new Refused(`draft ${a.draft_id} has no message: nothing was sent`);
       if (a.thread_id !== undefined && a.thread_id !== held.threadId) throw new Refused(`draft ${a.draft_id} is in thread ${held.threadId}, not ${a.thread_id}: nothing was sent`);
@@ -319,7 +317,7 @@ export const gmailWrites: Record<string, Write> = {
       // The draft's own reply headers are kept, so a draft written as a reply still quotes the message it answers.
       const inReplyTo = heldHeader("in-reply-to"), references = heldHeader("references");
       const raw = mimeMessage({ to: a.to, cc: a.cc, bcc: a.bcc, subject, body: a.body, ...(inReplyTo ? { inReplyTo } : {}), ...(references ? { references } : {}) });
-      return { requests: [request("POST", `${gmail(c.g)}/drafts/send`, { body: { id: a.draft_id, message: { raw, threadId: held.threadId } } })] };
+      return { requests: [request("POST", `${gmailRoot(c.g)}/drafts/send`, { body: { id: a.draft_id, message: { raw, threadId: held.threadId } } })] };
     },
   ),
 
@@ -342,7 +340,7 @@ export const gmailWrites: Record<string, Write> = {
         to: a.to, cc: a.cc, subject: /^re:/i.test(subject) ? subject : `Re: ${subject || "(no subject)"}`, body: a.text,
         ...(msgId ? { inReplyTo: msgId } : {}), references: [header(m, "References"), msgId].filter(Boolean).join(" ") || undefined,
       });
-      return { requests: [request("POST", `${gmail(c.g)}/messages/send`, { body: { raw, threadId: m.threadId } })] };
+      return { requests: [request("POST", `${gmailRoot(c.g)}/messages/send`, { body: { raw, threadId: m.threadId } })] };
     },
     async (a, c, recheck) => {
       const at = summonedAt(a);
@@ -380,14 +378,14 @@ export const gmailWrites: Record<string, Write> = {
     z.object({ thread_id: threadId, add: z.array(z.string().min(1).max(225)).max(10).default([]), remove: z.array(z.string().min(1).max(225)).max(10).default([]), account }),
     async (a, c) => {
       if (!a.add.length && !a.remove.length) throw new Refused("nothing to change: name a label to add or remove");
-      const own = new Map(((await c.g.get(Labels, `${gmail(c.g)}/labels`)).labels ?? []).filter((l) => l.type === "user").map((l) => [l.name.toLowerCase(), l.id]));
+      const own = new Map(((await c.g.get(Labels, `${gmailRoot(c.g)}/labels`)).labels ?? []).filter((l) => l.type === "user").map((l) => [l.name.toLowerCase(), l.id]));
       const ids = (names: string[]) =>
         names.map((n) => {
           const id = own.get(n.toLowerCase());
           if (id === undefined) throw new Refused(`no label of yours is named "${n}": only your own existing labels can be changed, never system ones (Inbox, Unread, Trash, Spam)`);
           return id;
         });
-      return { requests: [request("POST", `${gmail(c.g)}/threads/${encodeURIComponent(a.thread_id)}/modify`, { body: { addLabelIds: ids(a.add), removeLabelIds: ids(a.remove) } })] };
+      return { requests: [request("POST", `${gmailRoot(c.g)}/threads/${encodeURIComponent(a.thread_id)}/modify`, { body: { addLabelIds: ids(a.add), removeLabelIds: ids(a.remove) } })] };
     },
   ),
 
@@ -425,7 +423,7 @@ export const gmailWrites: Record<string, Write> = {
     async (a, c): Promise<PlanResult> => {
       if (a.mode === "permanent") {
         await assertDeletable(c.g, a.thread_id, a.message_ids);
-        return { requests: [request("POST", `${gmail(c.g)}/messages/batchDelete`, { body: { ids: a.message_ids } })] };
+        return { requests: [request("POST", `${gmailRoot(c.g)}/messages/batchDelete`, { body: { ids: a.message_ids } })] };
       }
       await assertSame(c.g, a.thread_id, a.message_ids);
       // batchModify may apply TRASH, and touches exactly the read messages (threads/trash would take a reply that arrived meanwhile).

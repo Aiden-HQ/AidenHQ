@@ -8,14 +8,14 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { parse } from "yaml";
-import { bases, ignored, main, meets, plan, readAccepted, readExceptions } from "../../core/modules/ci/template/.github/supply-chain/image-scan.ts";
+import { bases, ignored, main, meets, plan, readAccepted, readExceptions } from "../.github/supply-chain/image-scan.ts";
 
-const root = join(import.meta.dirname, "../..");
+declare const Bun: { YAML: { parse(text: string): any } }; // the tests run under Bun; the scripts typecheck sees Node types only
+const root = join(import.meta.dirname, "../../../../..");
 // The product's CI: its `find` step (.github/ci/find-images.sh), run in the scratch repository from this checkout's script.
 const findStep = () => `bash "${join(root, ".github/ci/find-images.sh")}"`;
 // The app CI template's selection step (the same discovery bug bit it: a starter `Dockerfile.dockerignore` selected as a Dockerfile).
-const templateFindStep = () => { const { jobs } = parse(readFileSync(join(root, "core/modules/ci/template/.github/workflows/ci.yml"), "utf8")); return jobs["image-changes"].steps.find((s: { id: string }) => s.id === "find").run; };
+const templateFindStep = () => { const { jobs } = Bun.YAML.parse(readFileSync(join(root, "core/modules/ci/template/.github/workflows/ci.yml"), "utf8")); return jobs["image-changes"].steps.find((s: { id: string }) => s.id === "find").run; };
 // A scratch repository of its own, with a git and a put bound to it.
 const scratch = (t: { after: (f: () => void) => void }) => {
   const dir = mkdtempSync(join(tmpdir(), "image-scan-"));

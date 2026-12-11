@@ -2,7 +2,8 @@
 // `approval_carry_dismiss` is the module's one action: it records the request, and the module's own subscriber dismisses.
 import { RepoInput, repoNumberArgs, text, z, type HostApi } from "@aidenhq/core-sdk";
 import * as gh from "./checker.ts";
-import { bindingOf, waitingForApp } from "./evaluate.ts";
+import { waitingForApp } from "./queue.ts";
+import { bindingOf } from "./verdict.ts";
 import { allRepos, DEFAULT_MODEL, readSetting, repoSetting, validate } from "./settings.ts";
 
 const PrShape = { repo: z.string(), number: z.number().int().positive().optional() };

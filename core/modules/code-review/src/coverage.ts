@@ -1,10 +1,11 @@
 // What a PR head still needs from code review: one pure decision read by both the merge gate (rubric.ts `verdict`) and the
-// scheduler (subscriber.ts `reconcile`), so the two can never disagree about which reviews a head waits on.
+// scheduler (schedule.ts `reconcile`), so the two can never disagree about which reviews a head waits on.
 //
 // A head's obligations are chosen first, from the tier and the PR's history; only then does each one's newest attempt at the
 // head give its state. The head owes its opening reviews (every `on_open` combo the PR lacks, or the ones it already ran
 // here): one head gets one review (legacy `decide`). Otherwise it owes its push reviews, unless the tier reviews only on
 // open or the PR's posted push reviews already reached `push_rounds`: then it stands on the PR's earlier reviews.
+import { backoff } from "@aidenhq/core-sdk";
 import { gated, sameCombo, type Combo, type Moment, type TierCfg } from "./config.ts";
 
 export type Run = {
@@ -96,15 +97,20 @@ export function need(cfg: TierCfg, runs: Run[], head: string, auto: boolean): Ne
   return { moment: "push", slots: mandatory(cfg.on_push).map((c) => slotOf("push", c, at, auto)), holds, rounds };
 }
 
-/** The backoff steps: 5 minutes, doubling to an hour. The scheduler's SQL (`postOwed`) reads the same two numbers. */
-export const RETRY_FIRST_MIN = 5;
-export const RETRY_CAP_MIN = 60;
+/** The one backoff schedule: 5 minutes, doubling to an hour, for a failed review, a refused post and a thread resolve that did not land. */
+const RETRY = { firstMs: 5 * 60_000, maxMs: 60 * 60_000 };
+/** The wait after the failure or refusal that `n` earlier ones preceded (0: the first). */
+export const backoffMs = (n: number): number => backoff(n, RETRY);
+/** The same wait in SQL seconds, over a column that counts the earlier ones. */
+export const backoffSecs = (n: string): string => `least(${RETRY.maxMs / 1000}, ${RETRY.firstMs / 1000} * power(2, ${n}))`;
 
 /** How long a sent post waits for its outcome before the marker on the PR decides it. */
 export const POST_CONFIRM_MS = 60 * 60_000;
+/** The same bound as a SQL interval. */
+export const POST_CONFIRM = `${POST_CONFIRM_MS / 60_000} minutes`;
 
 /** How long after a slot's `n`th failure it is tried again: the first at once, then the backoff steps. No cap on tries. */
-export const retryAfterMs = (n: number): number => (n <= 1 ? 0 : Math.min(RETRY_CAP_MIN, RETRY_FIRST_MIN * 2 ** (n - 2)) * 60_000);
+export const retryAfterMs = (n: number): number => (n <= 1 ? 0 : backoffMs(n - 2));
 
 /** How long after a post's `sends`th send was refused it is sent again: a post never sent goes at once, then the backoff steps from the first send. */
-export const postRetryMs = (sends: number): number => retryAfterMs(sends + 1);
+export const postRetryMs = (sends: number): number => (sends < 1 ? 0 : backoffMs(sends - 1));

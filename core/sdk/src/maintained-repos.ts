@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { HostApi } from "./module.ts";
 
 // `maintainer_repos`: the repos the Maintainer looks after (issues only; pull requests are Ship's), each duty opt-in. Parsed by the github module's tools and by the Maintainer's handlers (which read the setting, `read_by: [maintainer]`, and make no tool call).
 
@@ -66,3 +67,14 @@ export function parseRepos(value: unknown): MaintainedRepo[] {
   });
 }
 
+
+/** Whether a label is `target`: the two fixed decision-flow labels match exactly (the owner's word is `agent-build`, not a case variant); a repo's own label keeps GitHub's case-insensitive reading. */
+export function labelIs(label: string, target: string): boolean {
+  return target === BUILD_LABEL || target === DECISION_LABEL ? label === target : label.toLowerCase() === target.toLowerCase();
+}
+
+/** The maintained repos as the install lists them now: the `maintainer_repos` setting through `parseRepos`, no tool call (an event delivery makes none). A value that doesn't parse throws naming the problem. */
+export async function readMaintainedRepos(ctx: HostApi): Promise<MaintainedRepo[]> {
+  const got = z.object({ maintainer_repos: z.object({ value: z.unknown() }).optional() }).parse(await ctx.host("settings.read", { keys: ["maintainer_repos"] }));
+  return parseRepos(got.maintainer_repos?.value);
+}

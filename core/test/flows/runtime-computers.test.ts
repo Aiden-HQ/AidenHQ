@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { computersOpts, listedRepos, provisionInstanceRepo } from "../../src/code/index.ts";
+import { computersOpts, githubCodeHost, listedRepos, provisionInstanceRepo } from "../../src/code/index.ts";
 
 import type { Models } from "../../src/models/index.ts";
 import { fileVault } from "../file-vault.ts";
@@ -14,7 +14,7 @@ const vault = fileVault(join(dir, "vault"));
 vault.put("openrouter_key", "fake-openrouter-key");
 const models = { catalog: () => ({ provider: "openrouter", models: [{ id: "deepseek/flash", in: 1, cachedIn: 0.1, out: 2, output: 8000 }] }) } as unknown as Models;
 const env = { AIDENHQ_COMPUTER_IMAGE: "ghcr.io/aiden-hq/aidenhq-computer@sha256:" + "a".repeat(64), AIDENHQ_LAUNCHER_URL: "http://10.231.10.1:8201", AIDENHQ_LAUNCHER_BOX_URL: "http://10.231.10.1:8200", AIDENHQ_LAUNCHER_KEY_FILE: keyFile };
-const o = { vault, models, dataDir: join(dir, "data"), agentsOrgs: () => ["aidenhq-demo"], instanceRepo: () => undefined, productRepo: () => undefined };
+const o = { vault, github: githubCodeHost((n) => vault.get(n)), models, dataDir: join(dir, "data"), agentsOrgs: () => ["aidenhq-demo"], instanceRepo: () => undefined, productRepo: () => undefined };
 
 test("the launcher's address and key, the box address, the image, the model key and price, and the repo scope are what the release says", () => {
   const s = computersOpts(env, o);
@@ -80,10 +80,10 @@ test("a fresh install's local instance repository is created once, with a commit
   const { localCodeHost } = await import("../../src/sandbox/index.ts");
   const local = join(mkdtempSync(join(tmpdir(), "ahq-inst-")), "codehost-local");
   await provisionInstanceRepo(local, "acme/instance");
-  expect(await localCodeHost(local).reach("local/aidenhq-instance")).toBe(false);
+  expect(await localCodeHost(local).reachable("local/aidenhq-instance")).toBe(false);
   await provisionInstanceRepo(local, "local/aidenhq-instance");
   const host = localCodeHost(local);
-  expect(await host.reach("local/aidenhq-instance")).toBe(true);
+  expect(await host.reachable("local/aidenhq-instance")).toBe(true);
   expect(await host.defaultBranch("local/aidenhq-instance")).toBe("main");
   const rev = () => Bun.spawnSync(["git", "--git-dir", join(local, "aidenhq-instance.git"), "rev-parse", "--verify", "main^{commit}"]);
   expect(rev().exitCode).toBe(0);

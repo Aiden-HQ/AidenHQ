@@ -27,7 +27,7 @@
 //   write (skills find the repo, history and report folders from their cwd). Same sandbox and token rules as the harness's engine; only that
 //   skill (never the repo's) is loaded. Which files it read isn't tracked (a note, never partial coverage).
 // deepsec: Vercel's scanner (deepsec.ts) on its pi backend through the gateway: scan, process and revalidate (or `process --diff`).
-import type { Call, EngineResult } from "./engine-types.ts";
+import { ENGINES, engineSpec, MODEL, type Call, type EngineResult } from "./engine-types.ts";
 export type { Call, EngineResult } from "./engine-types.ts";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -41,16 +41,7 @@ import type { Severity } from "./brief.ts";
 import { place } from "./scope.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-export const ENGINES: Record<string, { efforts: string[]; asks: boolean }> = {
-  codex: { efforts: ["minimal", "low", "medium", "high", "xhigh"], asks: true },
-  "claude-code": { efforts: ["low", "medium", "high", "xhigh", "max"], asks: true },
-  codegenie: { efforts: ["low", "medium", "high", "xhigh", "max"], asks: false },
-  "codex-native": { efforts: ["minimal", "low", "medium", "high", "xhigh"], asks: false },
-  deepsec: { efforts: ["minimal", "low", "medium", "high", "xhigh"], asks: false },
-};
 const HARNESSES = ["claude-code", "codex"];
-/** An OpenRouter id, a role (the gateway resolves it on the active provider) or a plan's bare id: the service's own check (config.ts). */
-const MODEL = /^(~?[\w.-]+\/[\w.:~-]+|role:(default|checker|advisor)|[\w.:-]{1,100})$/;
 
 export interface Combo {
   engine: string; model: string; effort: string; ignore?: string[] | undefined; max_nits?: number | undefined; mandatory?: boolean | undefined;
@@ -96,7 +87,7 @@ export function comboProblem(c: Combo | null | undefined) {
   const skill = typeof c.engine === "string" && c.engine.startsWith("skill:");
   if (skill && (!HARNESSES.includes(c.harness as string) || !Array.isArray(c.skills) || !c.skills.length || c.skills.some((x) => typeof x?.skill !== "string" || typeof x.args !== "string" || (x.also !== undefined && !Array.isArray(x.also)) || (x.uncommitted !== undefined && typeof x.uncommitted !== "boolean") || (x.tree !== undefined && x.tree !== false && typeof x.tree !== "string")))) return `a skill engine names its harness (${HARNESSES.join(" or ")}) and skills`;
   if (c.tools !== undefined && (!Array.isArray(c.tools) || c.tools.some((t) => !["Skill", "Workflow"].includes(t)))) return "tools are Skill and/or Workflow";
-  const e = skill ? ENGINES[c.harness!] : ENGINES[c.engine];
+  const e = engineSpec(skill ? c.harness! : c.engine);
   if (!e) return `engine is one of ${Object.keys(ENGINES).join(", ")}, skill:<option>`;
   if (typeof c.model !== "string" || !MODEL.test(c.model)) return "model is a model id (e.g. ~deepseek/deepseek-flash-latest) or a role (role:checker)";
   if (!e.efforts.includes(c.effort)) return `effort for ${skill ? c.harness : c.engine} is one of ${e.efforts.join(", ")}`;
@@ -112,8 +103,9 @@ export function plan(c: Combo) {
 /** The engine that answers our prompts for this combo, and at what effort: its own, or codex on the same model (max is its xhigh). */
 export function asker(c: Pick<Combo, "engine" | "effort" | "harness">) {
   if (c.engine.startsWith("skill:")) return { engine: c.harness!, effort: c.effort };
-  if (ENGINES[c.engine]?.asks) return { engine: c.engine, effort: c.effort };
-  return { engine: "codex", effort: ENGINES.codex!.efforts.includes(c.effort) ? c.effort : "xhigh" };
+  if (engineSpec(c.engine)?.asks) return { engine: c.engine, effort: c.effort };
+  const codexEfforts: readonly string[] = ENGINES.codex.efforts;
+  return { engine: "codex", effort: codexEfforts.includes(c.effort) ? c.effort : "xhigh" };
 }
 
 export async function runEngine(engine: string, i: EngineInput): Promise<EngineResult> {

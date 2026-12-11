@@ -1,4 +1,4 @@
-import { type SourceImpl } from "@aidenhq/core-sdk";
+import { SEND_HEADER, type SourceImpl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { expectedMicrosoft } from "../../../test/fixtures/expected-microsoft.ts"
 import { checkExpected } from "../../../test/fixtures/source-suite.ts";
 import { sourceWorld, tapedHttp, type SourceWorld } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
-import { microsoftSource, SEND_HEADER } from "../src/source.ts";
+import { microsoftSource } from "../src/source.ts";
 
 // The connect time of every synthetic tape: its mail is dated from here, and its recorded requests carry times from here.
 const AT = new Date("2030-06-01T00:00:00Z");
@@ -150,6 +150,18 @@ test("microsoft: an account with no `mail` is named by its sign-in address", asy
     await s.close();
   }
 }, 30_000);
+
+test("microsoft: a throttled read waits the HTTP date Graph names, and a dropped delta link restarts the walk", async () => {
+  const answers = [
+    { status: 429, headers: { "Retry-After": "Sat, 01 Jun 2030 00:00:30 GMT" }, body: JSON.stringify({ error: { code: "TooManyRequests", message: "slow down" } }) },
+    { status: 410, headers: {}, body: JSON.stringify({ error: { code: "syncStateNotFound", message: "gone" } }) },
+  ];
+  const impl = microsoftSource({ now: () => AT });
+  const ctx = { http: { fetch: async () => answers.shift()! } } as never;
+  const read = () => impl.fetch({ account: "acct", scope: "drive" }, { token: deltaLink("n0") }, "live", { email: MAIL }, ctx);
+  await expect(read()).rejects.toMatchObject({ name: "Error", message: "Graph throttled the read", retryAfterMs: 30_000 });
+  await expect(read()).rejects.toThrow("Graph dropped the delta link");
+});
 
 test("microsoft: a OneDrive-only connection polls no Outlook folder", () =>
   graph("graph-no-mail", undefined, async (s) => {

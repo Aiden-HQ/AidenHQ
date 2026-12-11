@@ -3,8 +3,13 @@
 // `plain`, and only this file writes the markers (run, finding, counts) that other code reads back. The github tool's own
 // args step scrubs credentials and instance details and appends the signature.
 import { createHash } from "node:crypto";
-import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
-import { plain } from "./comment-text.ts";
+import { isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
+import { fence, plain } from "./comment-text.ts";
+import { backoffSecs, POST_CONFIRM, POST_CONFIRM_MS } from "./coverage.ts";
+import { storeTail } from "./delivery.ts";
+import { NoRoom, hasRoom, readWithin } from "./room.ts";
+import { setupCall } from "./setup.ts";
+import { cover, markDue, type Tx } from "./state.ts";
 import type { CallEffect } from "./status.ts";
 
 const ICON = { important: "\u{1F534}", nit: "\u{1F7E1}", pre_existing: "\u{1F7E3}" } as const;
@@ -20,10 +25,6 @@ export type Stored = { id: string; severity: Sev; path: string; line: number; ti
 type PostArgs = { repo: string; number: number; commit_id: string; event: "comment"; body: string; comments?: { finding: string; path: string; line?: number; body: string }[] };
 
 const code = (s: string) => `\`${s.replace(/[`\r\n]/g, "")}\``;
-const fence = (s: string) => {
-  const f = "`".repeat(Math.max(3, ...[...s.matchAll(/`+/g)].map((m) => m[0].length + 1)));
-  return `${f}\n${s}\n${f}`;
-};
 
 /** What a reader sees under a finding: its failure scenario alone when the model gave one (a plain account of what goes wrong, the way legacy posted it), else its reasoning. */
 export function whyOf(why: string): string {
@@ -100,7 +101,7 @@ export function render(r: Review, findings: Stored[]): PostArgs {
 const stored = (x: Record<string, unknown>): Stored => ({ id: text(x.id), severity: x.severity === "nit" || x.severity === "pre_existing" ? x.severity : "important", path: text(x.path), line: Number(x.line), title: text(x.title), why: text(x.why), evidence: text(x.evidence), place: x.place === "line" || x.place === "file" ? x.place : undefined });
 
 /** The posts a finished PR review owes, read from the run's own rows (none for an audit or an unknown run): the review with its body, then each placed finding as its own line or file comment, so one GitHub can't place refuses that comment alone (see `unplacedOf`). */
-export async function postOf(ctx: HostApi, run: string, position: string, tries: number, tx: { query: HostApi["db"]["query"] }): Promise<CallEffect[]> {
+async function postOf(ctx: HostApi, run: string, position: string, tries: number, tx: { query: HostApi["db"]["query"] }): Promise<CallEffect[]> {
   const got = await (async () => ({
     r: (await tx.query("select repo, number, head, partial, mandatory, model, effort, review->>'incremental_from' as since, review->>'full' as full, (select tier from prs where prs.repo = runs.repo and prs.number = runs.number and tier_head = runs.head) as tier, (select tier_why from prs where prs.repo = runs.repo and prs.number = runs.number and tier_head = runs.head) as tier_why, not exists (select 1 from runs o where o.repo = runs.repo and o.number = runs.number and o.id <> runs.id and (o.posted = 'posted' or (o.status in ('queued', 'running', 'done') and o.id < runs.id))) as first from runs where id = $1", [run])).rows[0],
     rows: (await tx.query("select id, severity, path, line, title, why, evidence, place from run_findings where run = $1 order by id", [run])).rows,
@@ -131,4 +132,143 @@ export async function unplacedOf(ctx: HostApi, run: string, finding: string, pos
   if (!got.r || !got.f || Number(got.r.number) < 1) return undefined;
   const body = ["### Aiden review", "", "A line comment could not be placed on the diff:", "", block(stored(got.f))].join("\n");
   return { position, kind: "call", connection: "github", tool: "github_issue_comment", ref: `${run}:late:${finding}`, args: { repo: text(got.r.repo), number: Number(got.r.number), body } };
+}
+
+/**
+ * The post step: every finished PR review whose post is owed is sent (claimed at this position with its send count, so the
+ * outcome is fenced to this send), and every send left unsettled past its bound, or answered `unknown`, is decided by the
+ * markers on the PR (`pr_review_runs`): there at the run's head, posted; absent, sent again (only what is missing). A review
+ * of a head the PR has moved past is never sent (GitHub takes a review only at the current head): it is refused as such.
+ * A marker read that fails is tried again in five minutes, the gate still waiting. A PR closed unmerged has nothing to post
+ * to: what was never sent is settled skipped, and a sent post is skipped too once its markers show it did not land.
+ */
+export async function postOwed(ctx: HostApi, position: string, room: () => boolean, budget: number): Promise<CallEffect[]> {
+  const out: CallEffect[] = [];
+  // The only automatic retry of a refused post, whatever its kind (mandatory, advisory or one-off), as often as it is refused:
+  // sent again after the backoff `retryAfterMs` names, the run's own review with no new model run. Its PR is marked due, so its
+  // status stops saying the post failed. A review at a head the PR has left is never sent again (GitHub takes a review only at
+  // the current head).
+  await ctx.db.query(
+    `with reset as (update runs set posted = 'pending', why = null, post_position = null
+     where status = 'done' and posted = 'refused' and receipt is not null
+       and (kind = 'oneoff' or head = (select p.head from prs p where p.repo = runs.repo and p.number = runs.number))
+       and not exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open and not p.merged)
+       and coalesce(post_claimed_at, ended_at, created_at) + case when post_tries < 1 then interval '0'
+         else make_interval(secs => ${backoffSecs("post_tries - 1")}) end <= now()
+     returning repo, number)
+     insert into due (repo, number) select distinct r.repo, r.number from reset r join prs p on p.repo = r.repo and p.number = r.number
+     on conflict (repo, number) do update set ready_at = least(due.ready_at, now())`,
+  );
+  const rows = (await ctx.db.query(
+    `select r.id, r.repo, r.number, r.head, r.kind, r.engine, r.post_tries, (r.post_tries > 0 or r.post_position is not null) as sent, r.post_position is not null as claimed, p.head as current, p.open as open, p.merged as merged from runs r left join prs p on p.repo = r.repo and p.number = r.number
+     where r.status = 'done' and r.posted = 'pending' and r.receipt is not null and (r.post_position is null or r.post_claimed_at < now() - interval '${POST_CONFIRM}')
+     order by r.ended_at limit 50`,
+  )).rows;
+  const marks = new Map<string, { reviews: Set<string>; comments: Set<string> } | Error>();
+  for (const r of rows) {
+    if (!room()) break;
+    const run = { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head) };
+    // A PR closed unmerged keeps its head, so a moved head is not the only way an owed post has nowhere to go.
+    const closed = r.open === false && r.merged === false;
+    const skipClosed = async (tx: Tx) => {
+      // The update re-reads the PR: a reopen that won the race must send its post, not lose it to the state read above.
+      await tx.query("update runs set status = 'skipped', posted = null, why = 'the PR was closed before the review was posted', post_position = null, post_claimed_at = null where id = $1 and status = 'done' and posted = 'pending' and exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open and not p.merged)", [run.id]);
+      await markDue(tx, run);
+    };
+    // deepsec's setup PR is an audit's only post.
+    if (run.number === 0) {
+      if (!hasRoom(ctx)) break;
+      try {
+        const calls = await ctx.db.tx(async (tx) => {
+          const claim = (await tx.query("update runs set posted = 'posted', post_position = $2 where id = $1 and posted = 'pending' returning review->'setup' as setup", [run.id, position])).rows[0];
+          const calls = r.engine === "deepsec" && claim ? await setupCall(ctx, run.repo, claim.setup, position) : [];
+          await storeTail(tx, position, calls);
+          return calls;
+        });
+        out.push(...calls);
+      } catch (e) {
+        // The setup PR's read ran out of room: the claim rolled back, so the continuation asks again.
+        if (e instanceof NoRoom) break;
+        throw e;
+      }
+      continue;
+    }
+    const moved = r.kind !== "oneoff" && text(r.current) !== run.head;
+    let have: { reviews: Set<string>; comments: Set<string> } | undefined;
+    // A post sent before (its outcome lost, or refused while some of its line comments landed) is checked on the PR first.
+    if (r.sent === true) {
+      const key = `${run.repo}#${run.number}`;
+      if (!marks.has(key)) {
+        // The markers are a network read per item: its post stays owed, unclaimed, for the continuation pass.
+        if (!hasRoom(ctx)) break;
+        marks.set(key, await markers(ctx, run).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))));
+      }
+      const got = marks.get(key);
+      if (got instanceof NoRoom) break;
+      if (got instanceof Error) {
+        // The post may have landed even though its markers cannot be read now: settle nothing, so a later read can still
+        // confirm it posted (and its findings gate) or show it never landed.
+        console.warn(`code-review: the posts on ${key} could not be read, tried again in 5 minutes: ${got.message.slice(0, 200)}`);
+        await ctx.db.tx(async (tx) => {
+          // Claimed again (by this pass) with its bound five minutes off, so an unclaimed re-send waits too.
+          await tx.query(`update runs set post_position = coalesce(post_position, $2), post_claimed_at = now() - interval '${POST_CONFIRM}' + interval '5 minutes' where id = $1`, [run.id, position]);
+          await markDue(tx, run, new Date(Date.now() + 5 * 60_000));
+        });
+        continue;
+      }
+      have = got;
+    }
+    // The review landed at its head: it is posted, and its line comments still missing (if any) are sent below.
+    const landed = have?.reviews.has(`${run.id}@${run.head}`) === true;
+    if (closed && !landed) {
+      await ctx.db.tx(skipClosed);
+      continue;
+    }
+    // The claim's time marks the last send: an answer waiting on a line comment re-sent here keeps waiting for it (resolveThreads).
+    const settle = (tx: Tx) => tx.query("update runs set posted = 'posted', post_claimed_at = now() where id = $1 and posted = 'pending'", [run.id]).then(async (u) => {
+      if (u.rowCount) {
+        await cover(tx, run);
+        await markDue(tx, run);
+      }
+    });
+    if (landed && moved) {
+      await ctx.db.tx(settle);
+      continue;
+    }
+    if (moved) {
+      await ctx.db.tx(async (tx) => {
+        await tx.query("update runs set posted = 'refused', why = 'the pull request moved on before the review was posted' where id = $1 and posted = 'pending'", [run.id]);
+        await markDue(tx, run);
+      });
+      continue;
+    }
+    const sent = await ctx.db.tx(async (tx) => {
+      // Still owed as selected (another pass may have claimed it meanwhile): unclaimed, or its claim past the bound, at the same send.
+      const tries = Number((await tx.query(`select post_tries from runs where id = $1 and posted = 'pending' and post_tries = $2 and (post_position is null or post_claimed_at < now() - interval '${POST_CONFIRM}') for update`, [run.id, Number(r.post_tries)])).rows[0]?.post_tries ?? -1);
+      if (tries < 0) return [];
+      const calls = (await postOf(ctx, run.id, position, tries + 1, tx)).filter((c) => (c.tool === "github_pr_review" ? !landed : !have?.comments.has(c.ref ?? "")));
+      // A reply holds a bounded number of effects: a post that doesn't fit waits for the next pass, unclaimed.
+      if (out.length + calls.length > budget) return undefined;
+      // Its review is on the PR (the findings with it, in its body): posted now, the missing line comments sent once more.
+      if (landed) {
+        await settle(tx);
+        await storeTail(tx, position, calls);
+        return calls;
+      }
+      await tx.query("update runs set post_position = $2, post_claimed_at = now(), post_tries = post_tries + 1 where id = $1", [run.id, position]);
+      await storeTail(tx, position, calls);
+      await markDue(tx, run, new Date(Date.now() + POST_CONFIRM_MS));
+      return calls;
+    });
+    if (!sent) break;
+    out.push(...sent);
+  }
+  return out;
+}
+
+/** The review and line-comment markers this install posted on the PR (github's `pr_review_runs`): reviews as `run@commit`, line comments as their call refs. */
+async function markers(ctx: HostApi, at: { repo: string; number: number }): Promise<{ reviews: Set<string>; comments: Set<string> }> {
+  const got = await readWithin(ctx, "reading a PR's posted reviews", () => readTool(ctx, "github", "pr_review_runs", { repo: at.repo, number: at.number }));
+  const list = (k: string) => (isMap(got) && Array.isArray(got[k]) ? got[k].filter(isMap) : []);
+  return { reviews: new Set(list("reviews").map((x) => `${text(x.run)}@${text(x.commit)}`)), comments: new Set(list("comments").map((x) => `${text(x.run)}${LINE}${text(x.finding)}`)) };
 }

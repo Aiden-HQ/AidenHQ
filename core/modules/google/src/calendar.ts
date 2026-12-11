@@ -5,7 +5,7 @@ import {
   blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, findTimes, HISTORY_DAYS, hhmm, inferHours, locationsOf, LOOKBACK_MS, minutes, windowOf,
   type AttendeeFreebusy, type AttendeeStatus, type FindTimesArgs, type LocationDay, type PersonInput, type PersonView,
 } from "./find-times.ts";
-import { account, type Ctx, type Read } from "./tool.ts";
+import { account, read, type Ctx, type Read } from "./tool.ts";
 
 
 // Calendar reads. Every tool runs on the one account the kernel bound; a person's calendar other than the owner's is
@@ -284,9 +284,6 @@ const weekday = z.enum(["mon", "tue", "wed", "thu", "fri", "sat", "sun"]);
 const peopleLocal = z.record(email, z.object({ timezone: z.string().max(64).optional(), hours: z.tuple([hhmmText, hhmmText]).optional() })).optional().describe("What you know of each person (Slack profile, memory): IANA timezone and, if known, their own working hours. Leave out what you don't know: no zone or hours are guessed. A person with a zone and no hours whose calendar is visible has hours inferred from their last 28 days of busy time (8+ busy days, a 4-14 h span), else the defaults; `hours.source` says which");
 const iso = (what: string) => z.string().describe(`${what}: ISO-8601 date-time with offset, e.g. 2026-12-02T00:00:00+04:00`);
 const PEOPLE = "Each person is read from their own calendar's free/busy when the owner allowed it (used) and Google shows it (external people usually not: not_visible; not_granted when the owner has not allowed it yet). A person we can't read is unknown, never an error.";
-
-/** A read whose `run` takes the arguments already parsed by its own input schema. */
-const read = <S extends z.ZodType>(description: string, input: S, run: (a: z.output<S>, c: Ctx) => Promise<unknown>): Read => ({ description, input, run: (a, c) => run(input.parse(a), c) });
 
 export const calendarReads: Record<string, Read> = {
   calendar_list_events: read(

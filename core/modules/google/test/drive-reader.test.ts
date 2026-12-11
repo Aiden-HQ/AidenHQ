@@ -159,6 +159,8 @@ test("a listing cursor saved before the partitioned reader starts that listing o
   await world(script({ list: { user: { files: [file("p1")] } } }), async (s) => {
     const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { since: "2030-05-01T00:00:00Z", page: "oldbaretoken" }, "history", {}, s.ctx);
     expect(page.items).toHaveLength(1);
+    // The listing started over in today's form: its answer names the next corpus.
+    expect(page.next).toMatchObject({ page: "shared|" });
   });
 }, 60_000);
 

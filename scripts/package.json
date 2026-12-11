@@ -7,9 +7,6 @@
     "test": "bun test --parallel --timeout=60000 ./test/",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
-  "dependencies": {
-    "yaml": "2.9.1"
-  },
   "devDependencies": {
     "@types/node": "24.19.2",
     "typescript": "7.0.2"

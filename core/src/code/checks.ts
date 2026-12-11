@@ -3,9 +3,9 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "no
 import { join, relative, sep } from "node:path";
 import { z } from "zod";
 import type { CheckRecipe } from "@aidenhq/core-sdk";
-import { checkInputKey, errText, SandboxId, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { checkInputKey, errText, Repo, SandboxId, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { CHECK_INPUT_MAX, HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { CheckSpec, KEPT_MAX, LocalRefused, storedKept, type GitCache, publishScopeRefusal, repoScope, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
+import { CheckSpec, KEPT_MAX, LocalRefused, storedKept, type GitCache, INSTANCE_WHY, isInstance, publishScopeRefusal, repoScope, taskBranchRefusal, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
 // The module host's side of check runs (phase 6's `runCheck`, `checkResult` and `verifyReceipt`), for any module that declares
@@ -29,7 +29,6 @@ export type Checks = {
 // kept none past its own cap.
 const REPLY_MAX = 15 * 1024 * 1024;
 
-const Repo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "owner/name");
 const Sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");
 const RunArgs = z.strictObject({ check: z.string().min(1).max(100), repo: Repo, sha: Sha, spec: z.record(z.string(), z.string()).optional(), key: z.string().min(1).max(200).optional() });
 // A repo's head is read within this, so a module call (whose own deadline is 30 s) always gets an answer for every repo.
@@ -224,7 +223,7 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       let got = (await storedKept(d.store, d.ws, id))?.kept;
       if (got === undefined) {
         got = await d.checks.kept(id, KEPT_MAX).catch((e: unknown) => {
-          throw new HostRefused(`check ${id}'s kept file could not be read: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
+          throw new HostRefused(`check ${id}'s kept file could not be read: ${errText(e).slice(0, 200)}`);
         });
         if (got === undefined) got = (await storedKept(d.store, d.ws, id))?.kept;
       }
@@ -285,7 +284,7 @@ export function bindLocalRepoFns(host: ModuleHost, d: { store: Store; ws: Worksp
   const writing = (call: LiveCall, repo: string, dry: boolean | undefined) => {
     if (!dry && !call.execute) throw new HostRefused("the local repos change only through the module's own write");
     if (!d.scope) throw new HostRefused("changes need the install's publish settings (its protected repos), as pushes do");
-    if (d.scope.instanceRepo()?.toLowerCase() === repo.toLowerCase()) throw new HostRefused("the instance repo changes only through apply");
+    if (isInstance(d.scope.instanceRepo(), repo)) throw new HostRefused(INSTANCE_WHY);
     return d.scope;
   };
   host.registerHostFn(
@@ -315,7 +314,8 @@ export function bindLocalRepoFns(host: ModuleHost, d: { store: Store; ws: Worksp
         if (!scope.platform(ref.agent)) {
           const n = z.coerce.number().safeParse((await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [d.ws, task])).rows[0]?.number);
           if (!n.success) return "the call's task is gone";
-          if (!a.branch.startsWith(`agent/${n.data}/`)) return `\`${a.branch}\` isn't this task's branch: name it \`agent/${n.data}/<topic>\` and publish again`;
+          const outside = taskBranchRefusal(a.branch, n.data);
+          if (outside) return outside;
         }
         return (await publishScopeRefusal(tx, d.ws, task, a.repo, scope, listed))?.why;
       });

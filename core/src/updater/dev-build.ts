@@ -24,7 +24,7 @@ export const DEV_IMAGES: { key: string; file: string; ctx: string; repo: string 
   { key: "whatsapp-adapter", file: "core/modules/whatsapp/adapter/Dockerfile", ctx: "core", repo: "ghcr.io/aiden-hq/aidenhq-whatsapp-adapter" },
   { key: "gate", file: "core/modules/apps-platform/gate/Dockerfile", ctx: "core", repo: "ghcr.io/aiden-hq/aidenhq-gate" },
   { key: "computer", file: "core/image/Dockerfile", ctx: ".", repo: "ghcr.io/aiden-hq/aidenhq-computer" },
-  ...["prometheus", "alertmanager", "grafana", "node-exporter", "cadvisor", "mcp-grafana"].map((n) => ({ key: `monitoring-${n}`, file: `core/modules/monitoring/${n}/Dockerfile`, ctx: `core/modules/monitoring/${n}`, repo: `ghcr.io/aiden-hq/monitoring-${n}` })),
+  ...["prometheus", "grafana", "node-exporter", "cadvisor", "mcp-grafana"].map((n) => ({ key: `monitoring-${n}`, file: `core/modules/monitoring/${n}/Dockerfile`, ctx: `core/modules/monitoring/${n}`, repo: `ghcr.io/aiden-hq/monitoring-${n}` })),
   { key: "server-manager-ssh", file: "core/modules/server-manager/service/Dockerfile", ctx: "core/modules/server-manager/service", repo: "ghcr.io/aiden-hq/server-manager-ssh" },
   { key: "primer-server", file: "core/modules/primer/server/Dockerfile", ctx: "core/modules/primer/server", repo: "ghcr.io/aiden-hq/primer-server" },
   { key: "ci-runner", file: "core/modules/ci/runner/Dockerfile", ctx: "core/modules/ci/runner", repo: "ghcr.io/aiden-hq/ci-runner" },

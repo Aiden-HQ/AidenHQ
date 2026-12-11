@@ -75,8 +75,8 @@ jobs:
         run: |
           { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
           for ref in $(grep -ohE '(FROM |--from=)[^ ]+@sha256:[0-9a-f]{64}' core/test/sandbox/fake/*Dockerfile | sed -E 's/^(FROM |--from=)//' | sort -u); do docker pull -q "$ref" > /dev/null 2>&1 & done
-          # nft is on the runner image (no apt on the hot path: its index is the intermittent failure, see .github/ci/poppler.sh).
-          command -v nft > /dev/null || { echo "::error::nft is not on this runner image any more: add it to the image's installed packages (a cached .deb as in ci.yml's core-pg)"; exit 1; }
+          # nft is on the runner image (no apt on the hot path: its index is the intermittent failure).
+          command -v nft > /dev/null || { echo "::error::nft is not on this runner image any more: add it to the image's installed packages"; exit 1; }
           sudo bash core/launcher/computer-net.sh
       - id: bun
         if: steps.tier.outputs.run
@@ -93,7 +93,7 @@ jobs:
           cd core && bun install --frozen-lockfile --ignore-scripts --silent
           until [ -f "$RUNNER_TEMP/pg.done" ]; do sleep 0.5; done
           [ "$(cat "$RUNNER_TEMP/pg.done")" = 0 ] || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
-          bun test --timeout 180000 --timings test/timings.json --shard="$LEG/5" ./test/sandbox/
+          bun test --timeout 180000 --shard="$LEG/5" ./test/sandbox/
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

@@ -75,6 +75,10 @@ export const NOTICE_CHANNELS: readonly string[] = ["slack", "channel-telegram", 
 
 /** A plain JSON object (not null, not an array). */
 export const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
+/** A repository as `owner/name`: each part up to 100 letters, digits, `_`, `.` or `-`. */
+export const Repo = z.string().regex(REPO, "owner/name");
+export const isRepo = (v: string): boolean => REPO.test(v);
 /** What a caught value says: an Error's message, anything else as text. */
 export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 

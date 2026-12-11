@@ -2,20 +2,10 @@ import { z, type PlanResult, renderInZone } from "@aidenhq/core-sdk";
 import { GoogleApiError, request, Refused } from "./client.ts";
 import { conflictRange, eventIdFor, eventsUrl, GEvent, ownerCanModify, rawEvents, RECURRENCE_LINE, RECURRENCE_LINE_CHARS, RECURRENCE_LINES } from "./events.ts";
 import { blocksOf, conflictWith } from "./find-times.ts";
-import { account, type Ctx, type Write } from "./tool.ts";
+import { account, write, type Ctx, type Write } from "./tool.ts";
 
 
 // Calendar changes as plans: each tool decides here, at intent time, what the kernel will send; no module code runs at send time.
-
-/** A write whose arguments are parsed by its own schema. `args` runs before signing and leaves arguments it cannot parse to the call itself. */
-export function write<S extends z.ZodType>(description: string, input: S, plan: (a: z.infer<S>, c: Ctx) => Promise<PlanResult>, args?: (a: z.infer<S>, c: Ctx, recheck?: boolean) => Promise<Record<string, unknown>>): Write {
-  return {
-    description,
-    input,
-    plan: (a, c) => plan(input.parse(a), c),
-    ...(args ? { args: async (a, c, recheck) => { const p = input.safeParse(a); return p.success ? args(p.data, c, recheck) : a; } } : {}),
-  };
-}
 
 const emails = z.array(z.email().max(320)).max(100);
 const guests = z.array(z.union([z.email().max(320), z.object({ email: z.email().max(320), optional: z.boolean().optional() })])).max(100).describe("Emails, or {email, optional: true} for a guest Google marks optional");

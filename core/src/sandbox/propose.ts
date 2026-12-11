@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isMap, literalCredential, refuse, secretIn, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { errText, isMap, literalCredential, refuse, secretIn, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
 import type { Store } from "../store/index.ts";
 import type { CodeHost } from "./codehost.ts";
@@ -153,7 +153,7 @@ export function proposalRefusal(p: z.infer<typeof ProposeArgs>): Refusal | undef
     raw = Bun.YAML.parse(yaml);
   } catch (e) {
     // Its message can quote the manifest.
-    return refuse("bad_proposal", secretIn(yaml) ? "manifest.yaml: not YAML" : `manifest.yaml: not YAML (${e instanceof Error ? e.message.slice(0, 200) : String(e)})`);
+    return refuse("bad_proposal", secretIn(yaml) ? "manifest.yaml: not YAML" : `manifest.yaml: not YAML (${errText(e).slice(0, 200)})`);
   }
   const { declared, literal, left } = walkManifest(raw);
   if (left < 0) return refuse("bad_proposal", "manifest.yaml: too many nodes (aliases included)");
@@ -212,7 +212,7 @@ export function proposeModule(d: ProposeDeps) {
         const b = await build(ws, args.data, reviewed);
         return "kind" in b ? b : { args: { ...args.data, ...b } };
       } catch (e) {
-        return refuse("proposal_unavailable", `the proposal could not be checked, so nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
+        return refuse("proposal_unavailable", `the proposal could not be checked, so nothing was written: ${errText(e).slice(0, 300)}`);
       }
     },
     // Rebuilt and rechecked right before sending: the same commit, the main still at `base`, nothing outside the module.

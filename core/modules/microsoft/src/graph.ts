@@ -1,4 +1,4 @@
-import { z, type HostApi, type PlanRequest } from "@aidenhq/core-sdk";
+import { retryAfterMs, z, type HostApi, type PlanRequest } from "@aidenhq/core-sdk";
 
 // Microsoft Graph as module code reaches it: reads through the kernel's `http.fetch` with the invocation's own
 // credential, writes as planned requests the kernel checks and sends. The worker never holds a token.
@@ -18,22 +18,45 @@ export type Graph = {
   download(url: string): Promise<string>;
 };
 
-function problem(status: number, body: string): Error {
-  // Graph's own words for the common account problems, so the agent can say what the owner should change.
-  const hint = status === 401 ? " The Microsoft 365 sign-in lapsed: reconnect it in Settings → Connections." : status === 403 ? " Microsoft refused: the sign-in may lack the scope (reconnect and allow it), or an admin must approve it." : "";
-  return new Error(`Microsoft Graph ${status}: ${body.slice(0, 300)}${hint}`);
+/** A Graph answer that was not a success: its HTTP status, Graph's own error code, and the wait `Retry-After` named. */
+export class GraphError extends Error {
+  readonly status: number;
+  readonly code: string | undefined;
+  readonly retryAfterMs: number | undefined;
+  constructor(status: number, message: string, code?: string, retryAfterMs?: number) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.retryAfterMs = retryAfterMs;
+  }
 }
 
+const ErrorBody = z.looseObject({ error: z.looseObject({ message: z.string().optional(), code: z.string().optional() }) });
+
+function problem(status: number, body: string, headers: Record<string, string>, now: number): GraphError {
+  let said = body;
+  let code: string | undefined;
+  try {
+    const e = ErrorBody.safeParse(JSON.parse(body));
+    if (e.success) [said, code] = [e.data.error.message ?? body, e.data.error.code];
+  } catch {
+    // A body that is not JSON is reported as text.
+  }
+  // Graph's own words for the common account problems, so the agent can say what the owner should change.
+  const hint = status === 401 ? " The Microsoft 365 sign-in lapsed: reconnect it in Settings → Connections." : status === 403 ? " Microsoft refused: the sign-in may lack the scope (reconnect and allow it), or an admin must approve it." : "";
+  return new GraphError(status, `Microsoft Graph ${status}: ${said.slice(0, 300)}${hint}`, code, retryAfterMs(headers, now));
+}
+
+// Immutable ids (a message keeps its id when a rule or the owner moves it), bodies as text, times in UTC.
 const PREFER = 'IdType="ImmutableId", outlook.body-content-type="text", outlook.timezone="UTC", odata.maxpagesize=200';
 
-export function client(ctx: HostApi, api: Api): Graph {
+export function client(ctx: Pick<HostApi, "http">, api: Api, now: () => Date = () => new Date()): Graph {
   return {
     api,
     async get(schema, path) {
-      // Immutable ids (a message keeps its id when a rule or the owner moves it), bodies as text, times in UTC.
       const url = path.startsWith("/") ? `${api.graph}${path}` : path;
       const res = await ctx.http.fetch({ url, credential: true, headers: { accept: "application/json", prefer: PREFER } });
-      if (res.status < 200 || res.status > 299) throw problem(res.status, res.body);
+      if (res.status < 200 || res.status > 299) throw problem(res.status, res.body, res.headers, now().getTime());
       const r = schema.safeParse(res.body ? JSON.parse(res.body) : undefined);
       if (!r.success) throw new Error(`Microsoft Graph answered in an unexpected shape: ${r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 300)}`);
       return r.data;

@@ -53,7 +53,7 @@ The module reads and writes only through the GitHub module's App-only connection
 In the Approval carry-forward page (or the `approval_carry` setting) enable one repository. A new repository starts in
 **observe**: the check is posted as `aidenhq/approval-holds (observe)`, always `neutral` (GitHub counts neutral as passing, so it
 is never required), and nothing is repaired, requested or dismissed on it. The judge rates every post-approval push and the
-module records the rating beside what people did next (re-approved without comment, or asked for changes).
+module stores each rating, so you can compare them with what people did next.
 
 ## The ruleset change
 
