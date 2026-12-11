@@ -56,3 +56,12 @@ test("ci-required fails a test file that no core-pg leg ran", () => {
   assert.equal(gate({ ...legs, 2: { "plan.txt": "y\n", "ran.txt": "test/b.test.ts\ntest/c.test.ts\n" } }).status, 1, "legs dealt from different lists");
   assert.equal(gate({ 2: { "plan.txt": "x\n", "ran.txt": "" } }).status, 1, "a leg dealt a list but none arrived");
 });
+
+test("the core-pg files step waits for Postgres before selecting files", () => {
+  const run = workflow.jobs["core-pg"]!.steps!.find((step) => step.run?.includes(".github/ci/select.ts core >"))?.run;
+  assert.ok(run, "a core-pg step runs select.ts core");
+  const wait = run.indexOf('until [ -f "$RUNNER_TEMP/pg.done" ]; do sleep 0.5; done');
+  assert.ok(wait >= 0, "the files step waits for pg.done");
+  assert.ok(run.indexOf('cat "$RUNNER_TEMP/pg.done"') > wait, "it fails when Postgres did not start");
+  assert.ok(wait < run.indexOf("node .github/ci/select.ts core >"), "the wait comes before select.ts core lists the files");
+});
