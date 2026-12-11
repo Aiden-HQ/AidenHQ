@@ -202,7 +202,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           // What an earlier turn did still stands: its close, and its report or close note. A close answers the comments those turns read;
           // with none, they stay owed.
           if (carried?.close) await settleReads(turn - 1);
-          return stopWith({ said: `**Couldn't start:** ${end.why}. ${AGAIN}`, key: `refused:${T(turn)}`, close: carried?.close, unfinished: { why: `couldn't start: ${head(end.why, 300)}`, cause: "failed" }, record: carried?.reported ?? carried?.closeNote });
+          return await stopWith({ said: `**Couldn't start:** ${end.why}. ${AGAIN}`, key: `refused:${T(turn)}`, close: carried?.close, unfinished: { why: `couldn't start: ${head(end.why, 300)}`, cause: "failed" }, record: carried?.reported ?? carried?.closeNote });
         }
         const own = RunState.parse(end.runState ?? {});
         const state = mergeRunState(carried, own);
@@ -249,7 +249,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             continueWith(MARKUP_CONTINUE);
             continue;
           }
-          return stopWith({ said: `${MARKUP_STOPPED} ${AGAIN}`, key: `outcome:${T(turn)}`, close: state.close, unfinished: { why: "wrote a tool call as text instead of making it", cause: "failed" }, record: state.reported ?? state.closeNote });
+          return await stopWith({ said: `${MARKUP_STOPPED} ${AGAIN}`, key: `outcome:${T(turn)}`, close: state.close, unfinished: { why: "wrote a tool call as text instead of making it", cause: "failed" }, record: state.reported ?? state.closeNote });
         }
         // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
         if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && turn <= CONTINUE_TRIES) {
@@ -268,7 +268,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             continueWith(NO_WORK_CONTINUE);
             continue;
           }
-          return stopWith({ said: NO_CALL_STOPPED, key: `outcome:${T(turn)}`, close: undefined, unfinished: { why: "only wrote a message, with no tool call", cause: "failed" } });
+          return await stopWith({ said: NO_CALL_STOPPED, key: `outcome:${T(turn)}`, close: undefined, unfinished: { why: "only wrote a message, with no tool call", cause: "failed" } });
         }
         const out = codexOutcome(end, state, scheduled(a.inputs));
         // Lost to the machinery: the item runs again by itself, so this run answers nothing (a tool's own note still stands).
@@ -277,7 +277,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           // A second no-progress stop of the item in a row, with no change made in between, is a failure that repeats (owner,
           // 2026-12-10): the notice goes out and the item parks. The first resumes after the backoff.
           const repeated = end.stopReason === "progress" && !state.wrote && !state.created && (await stalledBefore(a, T(turn)));
-          if (repeated) return stopWith({ said: out.notice ?? stalledWhy(state), key: `outcome:${T(turn)}`, close: out.close, unfinished: { why: out.failed, cause: "failed" } });
+          if (repeated) return await stopWith({ said: out.notice ?? stalledWhy(state), key: `outcome:${T(turn)}`, close: out.close, unfinished: { why: out.failed, cause: "failed" } });
           if (state.reported) await a.notice(`${T(turn)}:note`, state.reported);
           return { ...closing, unfinished: { why: out.failed, cause: "interrupted" as const } };
         }
@@ -290,7 +290,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             if (state.reported) await a.notice(`${T(turn)}:note`, state.reported);
             return { ...closing, unfinished };
           }
-          return stopWith({ said: out.notice ?? out.failed, key: `outcome:${T(turn)}`, close: out.close, unfinished });
+          return await stopWith({ said: out.notice ?? out.failed, key: `outcome:${T(turn)}`, close: out.close, unfinished });
         }
         // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
         // run starts for them. A run that failed leaves them owed.
