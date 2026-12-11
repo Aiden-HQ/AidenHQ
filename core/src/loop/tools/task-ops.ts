@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CODE, CODING_TOOLS } from "../../sandbox/index.ts";
 import { AgentId, TaskId, Actor, UserId, type Authority, type Refusal } from "../../kinds/index.ts";
 
 
@@ -259,10 +260,10 @@ export const TASK_OPS = {
         if (!from.owner_held || !into.owner_held) return refused("owner_task_only", "you merge only the owner's tasks");
         if (closed(from) || closed(into)) return refused("closed", "both tasks must be open");
         if (from.schedule_id) return refused("recurring", `task #${from.number} repeats; stop its schedule first`);
-        // An Engineer's work (its workspace and branches) doesn't move.
+        // A coding agent's work (its workspace and branches) doesn't move: an open part held by an agent granted a coding tool.
         const working = await w.tx.query(
-          "select 1 from core.tasks t join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id where t.workspace_id = $1 and t.parent_id = $2 and g.module = 'engineering' and t.status not in ('done', 'cancelled')",
-          [ws, from.id],
+          "select 1 from core.tasks t where t.workspace_id = $1 and t.parent_id = $2 and t.status not in ('done', 'cancelled') and exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = t.assignee_agent_id and g.connection = $3 and g.tool = any($4::text[]))",
+          [ws, from.id, CODE, CODING_TOOLS],
         );
         if (working.rowCount) return refused("agent_work", `an Engineer still works under task #${from.number}: merge the other task into it instead`);
         const r = await merge(w, from.id, into.id, by.actor);

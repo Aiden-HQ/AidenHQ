@@ -1,5 +1,3 @@
-// Copied from modules/meetings/connections/ops-mcp/src/util/time.ts (both copies take any fix until phase 9).
-
 const partsCache = new Map<string, Intl.DateTimeFormat>();
 
 function formatter(tz: string): Intl.DateTimeFormat {

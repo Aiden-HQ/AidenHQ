@@ -60,7 +60,7 @@ const quote = (a: string) => (/^[A-Za-z0-9_@%+=:,.\/-]+$/.test(a) ? a : `'${a}'`
 
 const commandWordOk = (a: string) => SAFE_WORD.test(a);
 
-/** The words as the host's shell receives them: ssh joins them with single spaces, so `quoteWords(argv).join(" ")` is what the host parses (test/live-apt.test.ts runs that line). */
+/** The words as the host's shell receives them: ssh joins them with single spaces, so `quoteWords(argv).join(" ")` is what the host parses. */
 const quoteWords = (argv: string[]) => argv.map(quote);
 
 const HOST_KEY_CHANGED = /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/i;

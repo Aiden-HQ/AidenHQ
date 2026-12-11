@@ -1,0 +1,76 @@
+// Routing's pure rules: what the router does with one logged event, and which teammates a message summons.
+
+// What the router does with one logged event, in this order (rule 0 first). The shell loads the inputs.
+export type Teammate = { id: string; key: string; name: string };
+export type OpenClaim = { id: string; agent: string; state: "pending" | "filed"; message: string; taskOpen: boolean };
+export type RouteInput = {
+  // A copy the settle run appended (its `summon_releases` row exists): a host fact, never a worker field.
+  released: boolean;
+  attests: boolean;
+  // The event's source declares a summon reaction and the event is a person's message.
+  summonable: boolean;
+  // The owner's `summon` setting, read in the router's transaction: off opens no new claim (existing ones still hold their lines).
+  on: boolean;
+  // The agent's own reply coming back (a sent message's id, or the owner's text ending with the signature).
+  echo: boolean;
+  // `owner`: the logged sender is the owner as the attesting connection verified it (the actor, never the body).
+  owner: boolean;
+  fields: { from_owner?: unknown; to_agent?: unknown; entry?: unknown; text?: string };
+  claims: OpenClaim[];
+  roster: Teammate[];
+};
+export type Route =
+  | { route: "released" }
+  // `declined`: summons are off and this message would have opened a claim.
+  | { route: "deliver"; strip: boolean; close: string[]; declined?: true }
+  | { route: "echo"; strip: boolean }
+  // `ack`: the message names a teammate who already holds the conversation; its line goes to that claim, and it still takes its own 👀.
+  | { route: "pending"; strip: boolean; attach: string[]; open: Teammate[]; filed: string[]; close: string[]; declined?: true; ack?: true }
+  | { route: "held"; strip: boolean; filed: string[]; close: string[]; declined?: true; ack?: true };
+
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// The teammates a message summons, by key: `cc <Name>`, `cc: <Name>`, `@<Name>` (each optionally `@AidenHQ` after the
+// name) or a bare `<Name>@AidenHQ`, case-insensitive and word-bounded. With `vocative` (the owner's own words only), a message
+// that opens by calling the teammate by name also summons it: `<Name>, …` or `<Name>: …` (after an optional "hey" or "hi").
+// A plain mention of a name never summons.
+export function matchSummons(text: string, roster: readonly Pick<Teammate, "key" | "name">[], o: { vocative?: boolean } = {}): string[] {
+  const out: string[] = [];
+  for (const t of roster) {
+    const names = [...new Set([t.name.trim(), t.name.replace(/\s+/g, "")])].filter(Boolean).map((n) => esc(n).replace(/ +/g, "\\s+"));
+    if (!names.length) continue;
+    const n = `(?:${names.join("|")})`;
+    const end = "(?![\\w@-]|\\.\\w)";
+    const re = new RegExp(`(?:^|[^\\w@.])(?:cc(?:\\s*:\\s*|\\s+)@?${n}(?:@aidenhq)?|@${n}(?:@aidenhq)?|${n}@aidenhq)${end}`, "iu");
+    const called = o.vocative === true && new RegExp(`^\\s*(?:(?:hey|hi)\\s+)?${n}\\s*[,:]`, "iu").test(text);
+    if ((called || re.test(text)) && !out.includes(t.key)) out.push(t.key);
+  }
+  return out;
+}
+
+export function route(i: RouteInput): Route {
+  if (i.released) return { route: "released" };
+  const f = i.fields;
+  // Owner fields from a connection that does not attest are dropped (and recorded); routing goes on without them.
+  const strip = !i.attests && (f.from_owner !== undefined || f.to_agent !== undefined || f.entry !== undefined);
+  const owner = i.attests && i.owner;
+  const reach = i.attests && typeof f.to_agent === "string" && f.to_agent ? f.to_agent : undefined;
+  if (i.echo) return { route: "echo", strip };
+  if (!i.summonable) return { route: "deliver", strip, close: [] };
+  // A filed claim whose task closed no longer holds its conversation.
+  const close = i.claims.filter((c) => c.state === "filed" && !c.taskOpen).map((c) => c.id);
+  const open = i.claims.filter((c) => !close.includes(c.id));
+  const busy = new Set(open.map((c) => c.agent));
+  const named = owner && !reach ? matchSummons(f.text ?? "", i.roster, { vocative: true }) : reach === "*" ? matchSummons(f.text ?? "", i.roster, { vocative: owner }) : [];
+  const keys = reach && reach !== "*" ? [reach] : named;
+  const wanted = i.roster.filter((t) => keys.includes(t.key) && !busy.has(t.id));
+  const opens = i.on ? wanted : [];
+  // A line reaches every teammate holding the conversation: attached to each pending claim, a comment on each filed task.
+  const pending = open.filter((c) => c.state === "pending").map((c) => c.id);
+  const filed = open.filter((c) => c.state === "filed").map((c) => c.id);
+  const declined = wanted.length && !i.on ? { declined: true as const } : {};
+  const ack = i.on && i.roster.some((t) => keys.includes(t.key) && busy.has(t.id)) ? { ack: true as const } : {};
+  if (opens.length || pending.length) return { route: "pending", strip, attach: pending, open: opens, filed, close, ...declined, ...ack };
+  if (filed.length) return { route: "held", strip, filed, close, ...declined, ...ack };
+  return { route: "deliver", strip, close, ...declined };
+}

@@ -65,7 +65,7 @@ agents:
       - tasks.delegate-work
       - tasks.owner-triage
     connections:
-      open-loops: [loops_due, loop_decide]
+      open-loops: write
       apps?:
         - web_view
         - app_view
@@ -121,7 +121,6 @@ routines:
   open-loops-work:
     title: Open loops
     agent: open-loops
-    wake: live
     concurrency: skip_if_active
     description: |
       Today is {{date}}, now {{timestamp}}. Open loops are due. Follow your instructions with the claim your input names, then

@@ -205,7 +205,7 @@ test("task_handoff: an owner's task goes back to them, the agent's part waits fo
   // The box records its call after the commit that supersedes the run: `run` below counts calls from now.
   await until("the hand-back call is recorded", async () => l.calls(rhea).length >= 1);
   expect(await l.q("select assignee_agent_id, assignee_user_id from core.tasks where id = $1", [given])).toEqual([{ assignee_agent_id: null, assignee_user_id: l.ownerId }]);
-  expect((await l.comments(given)).map((c) => c.body)).toEqual(["Two venues fit; pick one.\n\n**Which venue?**\n- Hilltop (recommended)\n- Lakeside"]);
+  expect((await l.comments(given)).map((c) => c.body)).toEqual(["Two venues fit; pick one.\n\n**1. Which venue?**\n- a) Hilltop (recommended)\n- b) Lakeside"]);
   expect((await l.attempts(given)).map((x) => x.state)).toEqual(["superseded"]);
   // The agent's part of the owner's task stays its own and waits for the owner's reply, which wakes it.
   const part = await run(l, rhea, () => agentTask(l, rhea, { title: "my part", parent: owners, by: { kind: "agent", agent: rhea, attempt: AttemptId.parse("x") }, authority: "owner" }), ["task_handoff", { comment: "Drafted; send it?" }]);
@@ -286,6 +286,26 @@ test("granted tools: task_stale, task_recurring and task_merge work only by gran
 
   const p = await run(l, plain, () => agentTask(l, plain), ["task_stale", {}]);
   expect(p.out[0]).toContain("unknown_tool");
+}, 30_000);
+
+test("task_merge refuses an owner task a coding agent still works under, whatever its module", async () => {
+  const l = (w = await loopWorld());
+  const rhea = await l.agent("rhea");
+  const coder = await l.agent("coder");
+  const crew = await l.agent("crew");
+  await grantCore(l, rhea, "task_merge");
+  await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'publish'), ($1, $3, 'code', 'library_change')", [l.ws, coder, crew]);
+  const weekly = await ownerTask(l, "Weekly team update");
+  const coded = await ownerTask(l, "Weekly team update (again)");
+  const drafted = await ownerTask(l, "Weekly team update (draft)");
+  const parts = [await agentTask(l, coder, { parent: coded }), await agentTask(l, crew, { parent: drafted })];
+  for (const part of parts) await l.settled(part);
+  await l.q("update core.tasks set status = 'open' where id = any($1::uuid[])", [parts]);
+  const r = await run(l, rhea, () => agentTask(l, rhea), ["task_merge", { task: await numberOf(l, coded), into: await numberOf(l, weekly) }], ["task_merge", { task: await numberOf(l, drafted), into: await numberOf(l, weekly) }]);
+  expect(r.out[0]).toContain("agent_work");
+  expect(await l.q("select status, merged_into from core.tasks where id = $1", [coded])).toEqual([{ status: "open", merged_into: null }]);
+  // A crew agent's own-skills grant makes no coding agent: its open part does not hold the merge.
+  expect(r.out[1]).toContain("merged");
 }, 30_000);
 
 test("owner-only tools: a run on outside input cannot snooze, schedule or merge the owner's tasks", async () => {

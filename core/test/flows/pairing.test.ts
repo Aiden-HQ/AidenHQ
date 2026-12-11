@@ -83,12 +83,12 @@ const WRONG = "wrong guess 12345";
 // that moves to a password step) or WhatsApp-like (a QR, or a code for a number).
 type TgStep = "idle" | "qr" | "password" | "linked" | "reconnecting" | "failed";
 type WaStep = "idle" | "qr" | "code" | "linked" | "reconnecting" | "failed";
-type FakeState = { tg: { step: TgStep; why?: string; unreachable: boolean; missing: boolean }; wa: { step: WaStep; why?: string; unreachable: boolean; missing: boolean } };
+type FakeState = { tg: { step: TgStep; why?: string; unreachable: boolean; missing: boolean; ownerFails: boolean }; wa: { step: WaStep; why?: string; unreachable: boolean; missing: boolean; ownerFails: boolean } };
 function fakeAdapters() {
   const log: { service: string; tool: string; args: unknown }[] = [];
   const fresh = (): FakeState => ({
-    tg: { step: "idle", unreachable: false, missing: false },
-    wa: { step: "idle", unreachable: false, missing: false },
+    tg: { step: "idle", unreachable: false, missing: false, ownerFails: false },
+    wa: { step: "idle", unreachable: false, missing: false, ownerFails: false },
   });
   const s = fresh();
   const reset = () => {
@@ -131,7 +131,7 @@ function fakeAdapters() {
       case ACCOUNT_TOOL:
         return text({ account: service === "tg" ? "telegram:42" : "whatsapp:111" });
       case "owner":
-        return text({ account: service === "tg" ? "telegram:42" : "whatsapp:111" });
+        return a.ownerFails ? error("the owner call failed") : text({ account: service === "tg" ? "telegram:42" : "whatsapp:111" });
       default:
         return error(`no tool ${c.tool}`);
     }
@@ -275,6 +275,15 @@ test("a carried session: an adapter already signed in is attested by Test and th
   expect((await call("POST", TEST, { id: "pair_tg" })).body).toMatchObject({ status: "problem" });
   expect((await call("POST", TEST, { id: "pair_wa" })).body).toMatchObject({ status: "needs_connect" });
   expect(w.ws).toBeTruthy();
+});
+
+test("a carried session whose health check fails reads problem, not connected", async () => {
+  const { fake, call, row } = await world();
+  fake.s.tg.step = "linked"; // the session came with the move: attestation passes, then its own health read must too
+  fake.s.tg.ownerFails = true;
+  const out = await call("POST", "/api/connections/:id/test", { id: "pair_tg" });
+  expect(out.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("owner failed") });
+  expect(await row("pair_tg")).toMatchObject({ status: "problem" });
 });
 
 test("a carried session needs no owner visit: asking the adapters reads a signed-in one connected, starts its source's account, and leaves an unlinked one alone", async () => {

@@ -9,7 +9,7 @@ export const IDENTITY_HEADER = "x-aidenhq-identity";
 const APPS_KEY = "identity/apps.pem";
 const TTL_S = 300;
 /** What a token lets its bearer do at the app: a role, the methods it may use and, for one API call, the path it names. */
-export type Scope = { role: "admin" | "member"; methods: string[]; path?: string };
+type Scope = { role: "admin" | "member"; methods: string[]; path?: string };
 /** app_view and an app session: a member that only reads. */
 export const READ_ONLY_MEMBER: Scope = { role: "member", methods: ["GET", "HEAD"] };
 

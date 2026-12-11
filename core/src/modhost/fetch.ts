@@ -175,6 +175,8 @@ async function bareRepo(url: string, owned: boolean, f: FetchOpts): Promise<stri
   return repo;
 }
 
+const gitFetch = (f: FetchOpts, repo: string, url: string, refspec: string, net: Parameters<typeof git>[3]) => git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, refspec], net);
+
 /** The bare cache repository of `w.url` for `w`'s trust, holding `w.sha` (fetched by sha, else every branch) and checked to be that commit. */
 async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string> {
   if (!SHA.test(w.sha)) throw new Error(`${w.url}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)`);
@@ -183,9 +185,9 @@ async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string
   if (!(await has(f, repo, w.sha))) {
     const net = () => ({ owned: w.owned === true, timeoutMs: netMs(deadline), url: w.url });
     try {
-      await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", w.url, w.sha], net());
+      await gitFetch(f, repo, w.url, w.sha, net());
     } catch {
-      await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", w.url, "+refs/heads/*:refs/remotes/source/*"], net());
+      await gitFetch(f, repo, w.url, "+refs/heads/*:refs/remotes/source/*", net());
     }
   }
   if (!(await has(f, repo, w.sha)) || (await git(f, repo, ["rev-parse", "--verify", `${w.sha}^{commit}`])).toString().trim() !== w.sha) throw new Error(`${w.url} has no commit ${w.sha}`);
@@ -206,7 +208,7 @@ export async function resolveRef(f: FetchOpts, url: string, ref: string, now: ()
     // Into a ref of its own: FETCH_HEAD is shared by every fetch into this cache.
     const tmp = `refs/resolve/${randomBytes(8).toString("hex")}`;
     try {
-      await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, `${ref}:${tmp}`], { owned: true, timeoutMs: NET_MS, url });
+      await gitFetch(f, repo, url, `${ref}:${tmp}`, { owned: true, timeoutMs: NET_MS, url });
       let sha = (await git(f, repo, ["rev-parse", "--verify", `${tmp}^{commit}`])).toString().trim();
       if (!SHA.test(ref)) {
         const old = (await git(f, repo, ["log", "-1", "--format=%H", `--before=${new Date(now() - MIN_PIN_AGE_MS).toISOString()}`, tmp])).toString().trim();
@@ -491,6 +493,14 @@ export type Instance = { url: string };
 /** Where a local pin's repository (`<owner>/<repo>`, the pin's own) is fetched from: the install's instance repository only, undefined for any other. */
 export type InstanceAt = (repo: string) => Instance | undefined;
 
+/** The staged local module under `parent`, at the folder named by its digest: where a module loads from. */
+function placeTree(stage: string, parent: string): { dir: string; digest: string } {
+  const digest = digestOf(stage);
+  const dest = join(parent, digest.slice("sha256:".length));
+  place(stage, dest);
+  return { dir: join(dest, "module"), digest };
+}
+
 /**
  * A local module from the instance repository at `sha`: its `modules/<name>/` folder (in `module/`) and the
  * `agents/<key>.md` rules of each agent its manifest declares (in `rules/`), extracted to `<root>/local/<name>/<hex>/`
@@ -516,10 +526,7 @@ export async function fetchLocal(f: FetchOpts, root: string, instance: Instance,
       if (!/^100(644|755) blob /.test(entry)) return { refused: `${name}: agents/${key}.md is not a plain file` };
       writeFileSync(join(stage, "rules", `${key}.md`), await git(f, repo, ["cat-file", "blob", `${sha}:agents/${key}.md`]));
     }
-    const digest = digestOf(stage);
-    const dest = join(parent, digest.slice("sha256:".length));
-    place(stage, dest);
-    return { dir: join(dest, "module"), digest };
+    return placeTree(stage, parent);
   } catch (e) {
     return { refused: errText(e) };
   } finally {
@@ -549,10 +556,7 @@ export function placeLocal(root: string, name: string, from: { module: string; r
       if (!lstatSync(file).isFile()) return { refused: `${name}: agents/${key}.md is not a plain file` };
       cpSync(file, join(stage, "rules", `${key}.md`));
     }
-    const digest = digestOf(stage);
-    const dest = join(parent, digest.slice("sha256:".length));
-    place(stage, dest);
-    return { dir: join(dest, "module"), digest };
+    return placeTree(stage, parent);
   } catch (e) {
     return { refused: errText(e) };
   } finally {

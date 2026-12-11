@@ -1,5 +1,4 @@
-// Copied from modules/meetings/connections/ops-mcp/src/sources/parse.ts (both copies take any fix until phase 9): the
-// Google Meet document title hints; local transcript filenames are gone with local transcripts.
+// Google Meet document title hints.
 import { localParts, zonedToEpoch } from "./time.ts";
 
 type TitleHints = { title?: string | undefined; startMs?: number; date?: string };

@@ -6,7 +6,7 @@ import { report, runDetail } from "./detail.ts";
 import legacyImport from "./legacy-import.ts";
 import { overview } from "./overview.ts";
 import page from "./page.html" with { type: "text" };
-import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewRepoOptions, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewResolve, gate, reviewModels, reviewTargets } from "./tools.ts";
+import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewRepoOptions, codeReviewDismiss, codeReviewFindings, codeReviewResolve, gate, reviewModels, reviewTargets } from "./tools.ts";
 import { onCheckFinished } from "./runs.ts";
 import { onHeadChanged, onPostOutcome, onPrState, onPullRequest, reviewFork } from "./subscriber.ts";
 
@@ -121,7 +121,7 @@ export default defineModule({
       code_review_repo_options: codeReviewRepoOptions,
       code_review_combos: codeReviewCombos,
       code_review_findings: codeReviewFindings,
-      code_review_gate: codeReviewGate,
+      code_review_gate: gate,
       code_review_resolve: codeReviewResolve,
       code_review_dismiss: codeReviewDismiss,
       code_review_audit: audit,

@@ -1,4 +1,3 @@
-// Copied from modules/slack/connections/slack-live/src/manifests.json (generated from modules/slack/slack-app-manifest.yml).
 export const MANIFESTS = {
   "basic": {
     "display_information": {

@@ -1,5 +1,5 @@
 // Shared by the native-patch tests: the pinned Codex, a recording model endpoint, and a two-commit repository.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -72,4 +72,17 @@ export async function review(repo: string, base: string, files: string[], model:
   process.env.OPENROUTER_BASE_URL = model.url;
   process.env.OPENROUTER_API_KEY = "test-token";
   return runEngine("codex-native", { prompt: "", instructions: "x", model: "m/m", effort: "low", root: repo, base, files, left, minutes: 3, scratch: mkdtempSync(join(tmpdir(), "native-scratch-")), own: true });
+}
+
+const SELF_REVIEW = join(import.meta.dirname, "../../recipe/self-review.ts");
+/** `self-review.ts <args>` run in `repo` (asynchronously: the model endpoint is this process's); `model` is the recording endpoint it reaches, none for an unreachable gateway. null: the pinned codex is not there and can't be fetched. */
+export async function selfReview(repo: string, args: string[], model?: Awaited<ReturnType<typeof endpoint>>) {
+  const dir = model ? codexDir() : "";
+  if (dir === null) return null;
+  const env = { ...process.env, ...(dir ? { PATH: `${dir}:${process.env.PATH}` } : {}), AIDENHQ_GATEWAY_URL: model ? model.url.replace(/\/api\/v1$/, "") : "http://127.0.0.1:9", AIDENHQ_SANDBOX_TOKEN: "test-token" };
+  return new Promise<{ status: number | null; stdout: string }>((ok) => {
+    const c = spawn("node", [SELF_REVIEW, ...args], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = ""; c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stdout += d));
+    c.on("close", (status) => ok({ status, stdout }));
+  });
 }

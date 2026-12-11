@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { z } from "zod";
 import { coreTools } from "../../src/loop/index.ts";
 import { applies, PromptApplies } from "../../src/kinds/index.ts";
-import { replyFor, validateDecl } from "../../src/sources/index.ts";
+import { replyFor } from "../../src/conversation/index.ts";
+import { validateDecl } from "../../src/sources/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 
 // The product's real core/modules on a fresh database. A module's optional grant on a connection another module

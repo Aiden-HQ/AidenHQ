@@ -152,9 +152,10 @@ export type Handlers = { [K in CoreToolName]: Handler<K> };
 /** A core tool as the context offers it: its view, and who is offered it beyond a recipe's scope. */
 export type CoreToolView = { view: ToolView; granted: boolean; settler: boolean; outcome: boolean };
 
-/** The choices as plain text, for a question whose task carries no answer form (an owner's task handed back to them). */
+/** Choices as plain text, wherever the reader answers in words (every notice channel, an owner's task handed back to them):
+ *  numbered, each option lettered, the first marked recommended. */
 export const choicesText = (q: z.infer<typeof Questions> | undefined): string =>
-  q ? q.map((x) => `\n\n**${x.question}**${x.multi ? " (pick any)" : ""}\n${x.options.map((o, i) => `- ${o}${i === 0 ? " (recommended)" : ""}`).join("\n")}`).join("") : "";
+  (q ?? []).map((x, n) => [`\n\n**${n + 1}. ${x.question}**${x.multi ? " (pick any)" : ""}`, ...x.options.map((o, i) => `- ${String.fromCharCode(97 + i)}) ${o}${i === 0 ? " (recommended)" : ""}`)].join("\n")).join("");
 /** The choices as the Board's form marker on the question's comment: one line, unable to close the comment early. */
 export const formMarker = (q: z.infer<typeof Questions> | undefined): string => (q ? `\n<!-- aidenhq-questions:${JSON.stringify(q).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->` : "");
 

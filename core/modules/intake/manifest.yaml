@@ -84,7 +84,6 @@ routines:
   intake-work:
     title: Intake
     agent: inbox-agent
-    wake: live
     concurrency: skip_if_active
     description: |
       Today is {{date}}. Your user's email address is ${settings.owner_email}. Each input names its work: `intake.judgment`

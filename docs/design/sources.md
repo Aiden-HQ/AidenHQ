@@ -44,6 +44,11 @@ Each connection's account has a scope per table or feed it reads (`core.source_s
 `live`, `needs_authorization` or `retired`; the Board's Connections page lists each with its state and whether it is
 behind or has a gap.
 
+- **Passes.** The scheduler's due pass claims each due scope in one transaction (`live_run`, plus a `live_until` the pass's
+  heartbeat renews) and runs the pass in the kernel, at most 16 at a time. A pass reads live first, then history (a first
+  sync, a baseline or a recovery walk) for the rest of its 10-minute budget, and a wait ends it with the scope due when the
+  wait ends. A kernel killed mid-pass leaves its claim to expire (2 minutes); the sweep then releases the scope, and the next
+  pass resumes from the committed cursors and state.
 - **Coverage (C1).** A scope keeps three facts apart: activation (`live_since`, which a reconnect never moves), verified
   coverage (`covered_to`, where the last complete, read live page sequence began) and owed (`owed_from`, one merged range
   to now). Every gap widens the owed range from the last proven boundary: a disconnect or reconnect, a dead cursor (a fresh

@@ -19,7 +19,8 @@ import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fl
 import { bindIncidents } from "./incidents.ts";
 import { installSourceReplayTools, sourceReplayOps, SOURCE_REPLAY } from "./source-replay.ts";
 import { validZone } from "../schedule/index.ts";
-import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
+import { isSummonReply, reactions, reactTarget, settleSummon, spawnSettle, startRouter, summonReplyTo } from "../conversation/index.ts";
+import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, sourceReader, sourcesRetention, warehouseReader, startListeners, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -574,7 +575,6 @@ export async function startCore(
       if (!runSources) return { attempt, summon };
       const s: SourcesDeps = {
         store,
-        engine,
         calls: runSources.calls,
         needs: deps.sourceNeeds ?? loadedModules,
         now: base.now,
@@ -585,7 +585,7 @@ export async function startCore(
         ...(origin ? { connectLink: (connection: string) => `${origin}/#/settings/connections?connect=${encodeURIComponent(connection)}` } : {}),
       };
       sourcesDeps = s;
-      return { attempt, summon, source: sourceHandler(s), accounts: accountsHandler(s, signedIn) };
+      return { attempt, summon, accounts: accountsHandler(s, signedIn) };
     },
     { leaseSeconds: deps.leaseSeconds ?? LEASE_SECONDS, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
   );
@@ -844,9 +844,10 @@ export async function startCore(
   // Held: no scheduler pass, no reconcile (it settles sends) and no subscription position moves until the reopen row exists.
   let writers: ReturnType<typeof startWriters> | undefined;
   let closing = false;
+  let paused = false;
   if (deps.reopen)
     void opened.then(async () => {
-      if (closing) return;
+      if (closing || paused) return;
       writers = startWriters();
       await startModulesLive();
     }).catch((err: unknown) => console.error("runtime: waiting for the reopen failed", err));
@@ -963,7 +964,7 @@ export async function startCore(
     ...(runners ? { runners } : {}),
     ...(notices ? { notices } : {}),
     ...(deps.updates ? { updates: deps.updates } : {}),
-    ...(sd && listeners ? { sources: sourcesApi(sd, listeners) } : {}),
+    ...(sd && listeners ? { sources: sourcesApi(sd, listeners, started.engine) } : {}),
     ...(http ? { http } : {}),
     ...(code && reconciler && sb
       ? {
@@ -1003,32 +1004,47 @@ export async function startCore(
       await writers?.consumer.pass();
       await writers?.scheduler.pass();
     },
-    // No more claims (a drain); `close` still waits for what is running.
+    // No more starts (a drain): claims, source passes, the consumer and the scheduler. `close` still waits for what is running.
     pause() {
+      paused = true;
       started.pause();
       if (sourcesDeps) pausePasses(sourcesDeps);
+      for (const w of [writers?.consumer, writers?.scheduler]) void w?.close().catch((err: unknown) => console.error("runtime: pausing a writer failed", err));
     },
     async close() {
       closing = true;
-      await http?.stop();
-      await listeners?.stop();
-      await board?.close();
-      await prebuilder?.close();
-      await reconciler?.close();
-      await runners?.close();
-      await writers?.hostApply.close();
-      await view.close();
-      await writers?.health?.close();
-      await writers?.consumer.close();
-      await writers?.scheduler.close();
-      if (sourcesDeps) await drainPasses(sourcesDeps);
-      await Promise.all(settling);
-      await sourcesReconciling;
-      await started.close();
-      await notices?.stop();
-      await modulesLive?.close();
-      await host?.stop();
-      await reader?.close();
+      // A stage slower than a second names itself while it is still running, and again with its time when it ends: the SIGTERM
+      // drain may give up on it first.
+      const stage = async (name: string, run: () => Promise<unknown> | undefined) => {
+        const began = performance.now();
+        const slow = setTimeout(() => console.warn(JSON.stringify({ msg: "close stage still running", stage: name, ms: 1000 })), 1000);
+        try {
+          await run();
+        } finally {
+          clearTimeout(slow);
+        }
+        const ms = Math.round(performance.now() - began);
+        if (ms >= 1000) console.warn(JSON.stringify({ msg: "close stage", stage: name, ms }));
+      };
+      await stage("http", () => http?.stop());
+      await stage("listeners", () => listeners?.stop());
+      await stage("board", () => board?.close());
+      await stage("prebuilder", () => prebuilder?.close());
+      await stage("reconciler", () => reconciler?.close());
+      await stage("runners", () => runners?.close());
+      await stage("host apply", () => writers?.hostApply.close());
+      await stage("view", () => view.close());
+      await stage("delivery health", () => writers?.health?.close());
+      await stage("consumer", () => writers?.consumer.close());
+      await stage("scheduler", () => writers?.scheduler.close());
+      await stage("source passes", () => (sourcesDeps ? drainPasses(sourcesDeps) : undefined));
+      await stage("settling", () => Promise.all(settling));
+      await stage("sources reconciling", () => sourcesReconciling);
+      await stage("work claims", () => started.close());
+      await stage("notices", () => notices?.stop());
+      await stage("modules live", () => modulesLive?.close());
+      await stage("module host", () => host?.stop());
+      await stage("reader", () => reader?.close());
       await store.close();
     },
   };
@@ -1051,7 +1067,7 @@ function gateListeners(sd: SourcesDeps): { listeners: Listeners; open(): void } 
   };
 }
 
-function sourcesApi(d: SourcesDeps, listeners: Listeners) {
+function sourcesApi(d: SourcesDeps, listeners: Listeners, engine: Engine) {
   return {
     connect: (ws: WorkspaceId, source: string, account: string) => connectAccount(d, ws, source, account),
     disconnect: (ws: WorkspaceId, source: string, account: string) => disconnectAccount(d, ws, source, account),
@@ -1062,7 +1078,7 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
     due: () => dueNow(d),
     // A doorbell's ring for an account (what `sources.wake` does for the listen holding its lease).
     wake: (ws: WorkspaceId, source: string, account: string) => wake(d, ws, source, account, listeners.holder),
-    spawnSettle: (tx: Tx, ws: WorkspaceId, claim: string) => spawnSettle(d.engine, tx, ws, claim),
+    spawnSettle: (tx: Tx, ws: WorkspaceId, claim: string) => spawnSettle(engine, tx, ws, claim),
     // The lease keeper's pass, and its holder id (a listen push carries it).
     keep: () => listeners.pass(),
     holder: listeners.holder,

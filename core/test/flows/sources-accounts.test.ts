@@ -20,7 +20,6 @@ test("more concurrent account syncs than pooled connections all finish", async (
     const src: LoadedSource = { module: "test", connection: "test", decl: SourceDecl.parse(decl), listen: false, reads: [] };
     const deps: SourcesDeps = {
       store: w.core.store,
-      engine: w.core.engine,
       calls: vendor.calls,
       needs: NEEDS,
       now: () => new Date(),
@@ -47,7 +46,6 @@ test("a saved sign-in clears a backoff only for the account it names", async () 
     const src: LoadedSource = { module: "test", connection: "test", decl: SourceDecl.parse(decl), listen: false, reads: [] };
     const deps: SourcesDeps = {
       store: w.core.store,
-      engine: w.core.engine,
       calls: vendor.calls,
       needs: NEEDS,
       now: () => new Date(),
@@ -94,7 +92,6 @@ test("a saved sign-in clears a run of refusals before it reaches the bound", asy
     const src: LoadedSource = { module: "test", connection: "test", decl: SourceDecl.parse(decl), listen: false, reads: [] };
     const deps: SourcesDeps = {
       store: w.core.store,
-      engine: w.core.engine,
       calls: vendor.calls,
       needs: NEEDS,
       now: () => new Date(),

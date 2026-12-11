@@ -4,11 +4,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { patchGroups } from "../../recipe/engines.ts";
-import { PIN, codexDir, endpoint, lines, patchOf, repoWith, review, sent, sh } from "./native-patch-kit.ts";
+import { PIN, codexDir, endpoint, lines, patchOf, repoWith, review, selfReview, sent, sh } from "./native-patch-kit.ts";
 
 test("an ordinary change goes out in one request holding the exact patch, its last hunk included", { timeout: 240_000 }, async (t) => {
   const { repo, base } = repoWith({ "big.txt": (v) => lines(300, v, 25), "s.txt": (v) => `s${v}\n`, "gone.txt": (v) => (v ? "" : "x\n") });
@@ -58,16 +57,10 @@ test("self-review exits 2 when some part of the patch could not be reviewed, wha
   sh(repo, "update-ref", "refs/remotes/origin/main", base);
   const model = await endpoint([2], join(realpathSync(repo), "a.txt")); // the first part finds an important bug, the second fails
   try {
-    const dir = codexDir();
-    if (dir === null) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
     const branch = sh(repo, "rev-parse", "--abbrev-ref", "HEAD");
-    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_SANDBOX_TOKEN: "test-token" };
     // Asynchronous: the model endpoint is this process's.
-    const run = (...args: string[]) => new Promise<{ status: number | null; stdout: string }>((ok) => {
-      const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), ...args], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
-      let stdout = ""; c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stdout += d));
-      c.on("close", (status) => ok({ status, stdout }));
-    });
+    if (codexDir() === null) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
+    const run = async (...args: string[]) => (await selfReview(repo, args, model))!;
     const r = await run("main", branch);
     assert.equal(r.status, 2, r.stdout);
     assert.match(r.stdout, /it breaks/, "the finding is still printed");

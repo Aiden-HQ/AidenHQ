@@ -1,6 +1,8 @@
-import { z, type HostApi, type Page } from "@aidenhq/core-sdk";
+import { z, type HostApi, type HttpRequest, type HttpResponse, type Page } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { client } from "../src/api.ts";
+import { Rates } from "../src/rate.ts";
 import { sourceOp } from "../src/source-op.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub, pr, scopeDriver } from "./fake-github.ts";
@@ -212,35 +214,52 @@ test("merge queue: a group commit is announced once with every entry up to it, a
   expect(rebuilt.filter((e) => e.kind === "merge_group.closed")).toHaveLength(130);
 });
 
+// The feeds a connection's settings name, through the module's own source op (what to watch comes from settings.read; a setting
+// whose module is not installed is refused to this one and reads as nothing).
+type Scope = { scope: string; requiredBy?: string[] | undefined };
+async function scopesOf(settings: Record<string, unknown>, o: { refuse?: string; gh?: ReturnType<typeof fakeGithub> } = {}): Promise<Scope[]> {
+  const ctx = {
+    http: { fetch: (o.gh ?? fakeGithub()).http },
+    host: async (fn: string, a: { keys: string[] }) => {
+      if (fn === "codehost.deploy_branches") return [];
+      if (o.refuse && a.keys.includes(o.refuse)) throw new Error(`module github reads only its own settings, not ${o.refuse}`);
+      return Object.fromEntries(a.keys.map((k) => [k, { value: settings[k] ?? (k === "github_fleet_org" ? "" : k.startsWith("github_") || k === "ship_fleet" ? [] : undefined), rev: 0 }]));
+    },
+  } as unknown as HostApi;
+  return z.array(z.object({ scope: z.string(), requiredBy: z.array(z.string()).optional() })).parse(await sourceOp("github.scopes", { account: "a" }, ctx));
+}
+const feeds = (scopes: Scope[]) => scopes.map((s) => s.scope).filter((s) => s.startsWith("feed:")).sort();
+
 test("the feed also reads the repos approval-carry enabled, so the module receives their events", async () => {
-  const settings: Record<string, unknown> = { github_repos: ["o/r"], approval_carry: { repos: { "o/enabled": { enabled: true, mode: "observe" }, "o/off": { enabled: false } } } };
-  const ctx = { http: { fetch: fakeGithub().http }, host: async (fn: string, a: { keys: string[] }) => (fn === "codehost.deploy_branches" ? [] : Object.fromEntries(a.keys.map((k) => [k, { value: settings[k] ?? [], rev: 0 }]))) } as unknown as HostApi;
-  const scopes = z.array(z.object({ scope: z.string(), requiredBy: z.array(z.string()).optional() })).parse(await sourceOp("github.scopes", { account: "a" }, ctx));
-  expect(scopes.map((s) => s.scope).sort()).toEqual(["feed:o/enabled", "feed:o/r"]);
+  const scopes = await scopesOf({ github_repos: ["o/r"], approval_carry: { repos: { "o/enabled": { enabled: true, mode: "observe" }, "o/off": { enabled: false } } } });
+  expect(feeds(scopes)).toEqual(["feed:o/enabled", "feed:o/r"]);
   expect(scopes.every((s) => s.requiredBy?.includes("approval-carry"))).toBe(true);
   // The chief of staff's github_wait ends on the feed, so the feed runs while it is on.
   expect(scopes.every((s) => s.requiredBy?.includes("chief-of-staff"))).toBe(true);
 });
 
 test("with no github_repos, the feed reads the repos code review, Ship and the Maintainer list and the product repo, as legacy watched them", async () => {
-  // A migrated install: its features carry their repo lists, github_repos is unset. A setting whose module is not installed is
-  // refused to the github module and reads as nothing.
-  const settings: Record<string, unknown> = {
-    github_product_repo: "Acme/Product",
-    maintainer_repos: { repos: ["acme/maintained", { repo: "Acme/Product", triage: "new" }] },
-    code_review: { repos: [{ repo: "Acme/Reviewed", by_tier: {} }] },
-    ship: { defaults: "full", repos: { "Acme/Shipped": { preset: "full" } } },
-  };
-  const ctx = {
-    http: { fetch: fakeGithub().http },
-    host: async (fn: string, a: { keys: string[] }) => {
-      if (fn === "codehost.deploy_branches") return [];
-      if (a.keys.includes("approval_carry")) throw new Error("module github reads only its own settings, not approval_carry");
-      return Object.fromEntries(a.keys.map((k) => [k, { value: settings[k] ?? (k.startsWith("github_") ? [] : undefined), rev: 0 }]));
+  // A migrated install: its features carry their repo lists, github_repos is unset.
+  const scopes = await scopesOf(
+    {
+      github_product_repo: "Acme/Product",
+      maintainer_repos: { repos: ["acme/maintained", { repo: "Acme/Product", triage: "new" }] },
+      code_review: { repos: [{ repo: "Acme/Reviewed", by_tier: {} }] },
+      ship: { defaults: "full", repos: { "Acme/Shipped": { preset: "full" } } },
     },
-  } as unknown as HostApi;
-  const scopes = z.array(z.object({ scope: z.string() })).parse(await sourceOp("github.scopes", { account: "a" }, ctx));
-  expect(scopes.map((s) => s.scope).sort()).toEqual(["feed:acme/maintained", "feed:acme/product", "feed:acme/reviewed", "feed:acme/shipped"]);
+    { refuse: "approval_carry" },
+  );
+  expect(feeds(scopes)).toEqual(["feed:acme/maintained", "feed:acme/product", "feed:acme/reviewed", "feed:acme/shipped"]);
+});
+
+test("Ship's fleet entries are watched: an exact repo, and every live repo of an `org/*`; a `*/…` entry names nobody", async () => {
+  const gh = fakeGithub();
+  gh.set("/users/fleet", { type: "Organization" });
+  gh.set("/orgs/fleet/repos?type=all", [{ full_name: "fleet/one" }, { full_name: "fleet/fork", fork: true }]);
+  const settings = { github_repos: ["o/r"], ship_fleet: ["Acme/Exact", "fleet/*", "*/anything"] };
+  expect(feeds(await scopesOf(settings, { gh }))).toEqual(["feed:acme/exact", "feed:fleet/one", "feed:o/r"]);
+  // A refused read (a Ship install older than its `read_by`) is exactly what `one()` expects: the other feeds stay.
+  expect(feeds(await scopesOf(settings, { gh, refuse: "ship_fleet" }))).toEqual(["feed:o/r"]);
 });
 
 test("a push lists every commit the move brought, page by page", async () => {
@@ -485,20 +504,6 @@ test("an author judged outside on a failed permission read is judged again, not 
   expect(kinds(await s.scope.pass())).toEqual([]);
 });
 
-test("Ship's fleet entries are watched: an exact repo, and every live repo of an `org/*`; a `*/…` entry names nobody", async () => {
-  const gh = fakeGithub();
-  gh.set("/users/fleet", { type: "Organization" });
-  gh.set("/orgs/fleet/repos?type=all", [{ full_name: "fleet/one" }, { full_name: "fleet/fork", fork: true }]);
-  const settings: Record<string, unknown> = { github_repos: ["o/r"], ship_fleet: ["Acme/Exact", "fleet/*", "*/anything"] };
-  const host = async (fn: string, a: { keys: string[] }) => (fn === "codehost.deploy_branches" ? [] : Object.fromEntries(a.keys.map((k) => [k, { value: settings[k] ?? (k === "github_fleet_org" ? "" : []), rev: 0 }])));
-  const ctx = { http: { fetch: gh.http }, host } as unknown as HostApi;
-  const scopes = z.array(z.object({ scope: z.string() })).parse(await sourceOp("github.scopes", { account: "a" }, ctx));
-  expect(scopes.map((s) => s.scope).filter((s) => s.startsWith("feed:")).sort()).toEqual(["feed:acme/exact", "feed:fleet/one", "feed:o/r"]);
-  // A refused read (a Ship install older than its `read_by`) is exactly what `one()` expects: the other feeds stay.
-  const refused = { ...ctx, host: async (fn: string, a: { keys: string[] }) => (a.keys?.includes("ship_fleet") ? Promise.reject(new Error("module github reads only its own settings, not ship_fleet")) : host(fn, a)) } as unknown as HostApi;
-  expect(z.array(z.object({ scope: z.string() })).parse(await sourceOp("github.scopes", { account: "a" }, refused)).map((s) => s.scope)).toEqual(["feed:o/r"]);
-});
-
 test("a 403 or 404 on a permission read is asked again hourly (the sign-in may later see collaborators), an outage after 5 minutes", async () => {
   const s = setup();
   s.gh.quietRepo(s.repo, { pulls: [] });
@@ -671,4 +676,71 @@ test("whether the feed watches one repo fails loudly when its org can't be liste
   const c = client({ http: gh.http, now: () => T0 }, new Rates(), "call");
   expect(await watchedRepos(c, cfg, undefined, "o/r")).toEqual(["o/r"]);
   await expect(watchedRepos(c, cfg, undefined, "fleet/x")).rejects.toThrow();
+});
+
+// Behaviours the legacy feed and client had to fix, held in the new source.
+const HEAD = "b".repeat(40);
+const stamp = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+// The default branch's tip has its own check lists.
+const tip = (s: ReturnType<typeof setup>) => s.gh.head(s.repo, "a".repeat(40), 0);
+
+// The legacy feed once jumped to the newest item, and issues GitHub listed late were never triaged.
+test("an issue GitHub lists late is announced once", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo);
+  tip(s);
+  await s.scope.pass();
+  s.clock.now += 60_000;
+  expect(all(await s.scope.pass())).toEqual([]);
+  // Created before the last pass, listed only now.
+  s.clock.now += 60_000;
+  const issue = { id: 90, number: 90, created_at: stamp(T0 + 30_000), user: { login: "rep" }, author_association: "NONE", title: "late", body: "", labels: [], state: "open", html_url: `https://github.com/${s.repo}/issues/90` };
+  s.gh.set(`/repos/${s.repo}/issues?state=all&sort=created&direction=desc`, [issue]);
+  s.gh.set(`/repos/${s.repo}/collaborators/rep/permission`, { permission: "read" });
+  expect(all(await s.scope.pass()).map((e) => [e.kind, e.data?.["number"]])).toEqual([["issues.opened", 90]]);
+  s.clock.now += 60_000;
+  expect(all(await s.scope.pass())).toEqual([]);
+});
+
+// A check run and a commit status are both news for the PR at that head.
+test("a check run and a commit status at a PR head both reach its PR", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [pr(1, { head: HEAD })] });
+  s.gh.head(s.repo, HEAD, 1);
+  tip(s);
+  await s.scope.pass();
+  s.clock.now += 60_000;
+  const at = stamp(s.clock.now - 5_000);
+  s.gh.head(s.repo, HEAD, 1, {
+    runs: [{ id: 5, name: "ci-required", check_suite: { id: 1 }, status: "completed", conclusion: "success", started_at: at, completed_at: at }],
+    statuses: [{ id: 6, context: "aidenhq/review", state: "success", created_at: at }],
+  });
+  const got = all(await s.scope.pass()).filter((e) => e.kind === "check_run.completed" || e.kind === "status");
+  expect(got.map((e) => [e.kind, e.data?.["head"], e.data?.["prs"]])).toEqual([
+    ["check_run.completed", HEAD, [1]],
+    ["status", HEAD, [1]],
+  ]);
+});
+
+// One 502 from GitHub's edge once cut a whole pass.
+test("a read GitHub's edge fails is sent again, a bounded number of times", async () => {
+  const answers = (statuses: number[]) => {
+    const sent: HttpRequest[] = [];
+    const http = async (req: HttpRequest): Promise<HttpResponse> => {
+      sent.push(req);
+      const status = statuses[Math.min(sent.length - 1, statuses.length - 1)] ?? 200;
+      return { status, headers: {}, body: status === 200 ? JSON.stringify({ data: { ok: true } }) : "" };
+    };
+    return { sent, gh: client({ http, now: () => T0 }, new Rates(), "bulk") };
+  };
+  const once = answers([502, 504, 200]);
+  expect(await once.gh.graphql("q", {})).toEqual({ data: { ok: true }, errors: [] });
+  expect(once.sent).toHaveLength(3);
+  const down = answers([502]);
+  await expect(down.gh.graphql("q", {})).rejects.toThrow("502");
+  expect(down.sent).toHaveLength(3);
+  // A refusal is an answer, never sent again.
+  const refused = answers([404]);
+  expect((await refused.gh.read("/repos/o/r")).status).toBe(404);
+  expect(refused.sent).toHaveLength(1);
 });

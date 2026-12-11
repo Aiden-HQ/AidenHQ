@@ -289,10 +289,10 @@ const DownRow = z.object({
   accounts: z.array(z.object({ id: z.string(), label: z.string(), state: z.enum(["ok", "expired", "unknown"]) })).nullable(),
 });
 
-/** The offered tools' connections that say when to use them, Glean first (one search beats searching each system). */
+/** The offered tools' connections that say when to use them, by name. */
 function sourcesOf(tools: ToolView[], guides: ReadonlyMap<string, string>): { connection: string; guide: string }[] {
   const names = [...new Set(tools.map((t) => t.connection))].filter((n) => guides.has(n));
-  return names.sort((a, b) => (a === "glean" ? -1 : b === "glean" ? 1 : a < b ? -1 : a > b ? 1 : 0)).map((connection) => ({ connection, guide: guides.get(connection) ?? "" }));
+  return names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((connection) => ({ connection, guide: guides.get(connection) ?? "" }));
 }
 
 /** The offered tools' connections that are down now (their status row; an account that expired while others work is named). */

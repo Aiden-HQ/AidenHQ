@@ -74,20 +74,6 @@ export function onto(theirs: unknown, ours: unknown, key = ""): unknown {
   return ours;
 }
 
-/** The app's manifest without our retired `/aiden` command (channel binding is gone): other commands stay, and `commands` leaves the bot scopes only when none remain. */
-export function retired(manifest: unknown): unknown {
-  if (!isMap(manifest)) return manifest;
-  const features = isMap(manifest.features) ? manifest.features : undefined;
-  if (!features || !Array.isArray(features.slash_commands)) return manifest;
-  const rest = features.slash_commands.filter((c) => !(isMap(c) && c.command === "/aiden"));
-  if (rest.length === features.slash_commands.length) return manifest;
-  const { slash_commands: _s, ...others } = features;
-  const oauth = isMap(manifest.oauth_config) ? manifest.oauth_config : {};
-  const scopes = isMap(oauth.scopes) ? oauth.scopes : {};
-  const bot = Array.isArray(scopes.bot) && rest.length === 0 ? scopes.bot.filter((x) => x !== "commands") : scopes.bot;
-  return { ...manifest, features: rest.length ? { ...others, slash_commands: rest } : others, ...(bot ? { oauth_config: { ...oauth, scopes: { ...scopes, bot } } } : {}) };
-}
-
 /** What the press asks for: the instance's app (`part`) or an agent's (`agent`), and the board's https callback for a sign-in app. */
 function wanted(a: Record<string, unknown>): { manifest: Manifest; agent?: { key: string; name: string } } {
   const agent = isMap(a.agent) ? { key: str(a.agent, "key") ?? "", name: (str(a.agent, "name") ?? "").trim() } : undefined;
@@ -140,7 +126,7 @@ export async function updateApp(input: unknown, ctx: HostApi): Promise<PlanResul
   const current = answer.manifest;
   const hasBot = isMap(current.features) && isMap(current.features.bot_user);
   const overlay = hasBot ? withoutBotName(w.manifest) : w.agent ? agentNamed(w.manifest, w.agent.name) : named(w.manifest, slugOf(str(a, "name") ?? ""));
-  return { requests: [{ method: "POST", path: "/apps.manifest.update", headers: JSON_HEADERS, body: { app_id: appId, manifest: JSON.stringify(retired(onto(current, overlay))) } }] };
+  return { requests: [{ method: "POST", path: "/apps.manifest.update", headers: JSON_HEADERS, body: { app_id: appId, manifest: JSON.stringify(onto(current, overlay)) } }] };
 }
 
 function withoutBotName(manifest: Manifest): Manifest {

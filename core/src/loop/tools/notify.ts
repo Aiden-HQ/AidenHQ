@@ -5,7 +5,7 @@ import { TaskId } from "../../kinds/index.ts";
 import { notifyBrake, recentNotices } from "../../notify/index.ts";
 import { holds } from "../../policy/index.ts";
 import { annotateClosedTasks, ownerGate, subjectOf } from "../../work/index.ts";
-import { error, ok, refOf, stale, type Args, type Handlers } from "../core-kit.ts";
+import { choicesText, error, ok, refOf, stale, type Args, type Handlers } from "../core-kit.ts";
 
 
 // Telling the owner: a notice on their channels, and what they were told lately.
@@ -15,22 +15,15 @@ const RECENT_PAGE = 50;
 const RECENT_PAGE_CHARS = 12_000;
 const RECENT_ENTRY_CHARS = 6_000;
 const NOTICE_TEXT = 4_000;
-// The questions as text, for every channel: numbered, each option lettered, the first marked recommended.
-type Asked = { question: string; options: string[]; multi?: boolean | undefined }[];
-const asked = (q: Args<"notify">["questions"]): Asked | undefined => (q && q.every((x) => typeof x !== "string") ? q : undefined);
-const labels = (q: Args<"notify">["questions"]): string[] | undefined => (q && q.every((x) => typeof x === "string") ? q : undefined);
-const spellOut = (q: Asked | undefined): string =>
-  (q ?? []).map((x, n) => [`\n\n**${n + 1}. ${x.question}**${x.multi ? " (pick any)" : ""}`, ...x.options.map((o, i) => `- ${String.fromCharCode(97 + i)}) ${o}${i === 0 ? " (recommended)" : ""}`)].join("\n")).join("");
 /** The notice a `notify` records: its words, the detail quoted and the questions spelled out under them, and its one-tap
  *  answers (the actions, else a single single-choice question's options). */
 function noticeOf(p: Args<"notify">, kind: z.infer<typeof AgentNotice>["kind"]): z.infer<typeof AgentNotice> | { tooLong: number } {
   const quoted = p.detail ? `\n\n${p.detail.split("\n").map((l) => `> ${l}`).join("\n")}` : "";
-  const questions = asked(p.questions);
   // Never cut: the owner answers what they read, so a decision over the limit is refused for the agent to shorten.
-  const text = `${p.text}${quoted}${spellOut(questions)}`;
+  const text = `${p.text}${quoted}${choicesText(p.questions)}`;
   if (text.length > NOTICE_TEXT) return { tooLong: text.length };
-  const one = questions?.length === 1 ? questions[0] : undefined;
-  const taps = p.actions ?? labels(p.questions) ?? (one && !one.multi ? one.options.map((o) => o.slice(0, 200)) : undefined);
+  const one = p.questions?.length === 1 ? p.questions[0] : undefined;
+  const taps = p.actions ?? (one && !one.multi ? one.options.map((o) => o.slice(0, 200)) : undefined);
   // The same words with other one-tap answers are a new notice, never the 10-minute repeat.
   const key = p.dedupe_key ?? (taps?.length ? `taps:${createHash("sha256").update(JSON.stringify([text, taps])).digest("hex")}` : undefined);
   return { kind, text, ...(key ? { dedupe_key: key } : {}), ...(taps?.length ? { questions: taps } : {}) };
@@ -38,11 +31,11 @@ function noticeOf(p: Args<"notify">, kind: z.infer<typeof AgentNotice>["kind"]):
 
 export const NOTIFY_HANDLERS = {
   notify: async ({ e, a, store, ws, name }, p) => {
-    const kind = asked(p.questions)?.length ? "decision" : p.kind;
+    const kind = p.questions?.length ? "decision" : p.kind;
     // A closed task the message names, in its words, detail or question texts, carries its status now (one-tap answers stay the owner's words).
     const noted = await store.tx(async (tx) => {
       const note = (t: string) => annotateClosedTasks(tx, ws, t);
-      const questions = p.questions && asked(p.questions) ? await Promise.all(asked(p.questions)?.map(async (q) => ({ ...q, question: await note(q.question) })) ?? []) : p.questions;
+      const questions = p.questions ? await Promise.all(p.questions.map(async (q) => ({ ...q, question: await note(q.question) }))) : undefined;
       return { ...p, text: await note(p.text), ...(p.detail ? { detail: await note(p.detail) } : {}), ...(questions ? { questions } : {}) };
     });
     const notice = noticeOf(noted, kind);

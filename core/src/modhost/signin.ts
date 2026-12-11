@@ -64,9 +64,11 @@ export type Signin = {
    * kernel was held refreshes now and reads connected again. A vendor outage is returned in `retry`, for a later pass; a
    * refusal is left for the owner.
    */
-  resumeSignins(o?: { only?: string[] }): Promise<{ resumed: string[]; retry: string[] }>;
+  resumeSignins(o?: { only?: string[]; /** Names already checked this pass; added to as each is checked. */ checked?: Set<string> }): Promise<{ resumed: string[]; retry: string[] }>;
   /** Asks each adapter connection still `needs_connect` whether its adapter is signed in already (a carried session): those that are read connected. Returns them. */
-  attestAdapters(): Promise<string[]>;
+  attestAdapters(o?: { checked?: Set<string> }): Promise<string[]>;
+  /** The minute pass's recovery: problem rows that worked once get the normal check again. Returns the names checked. */
+  recheckProblems(o?: { skip?: ReadonlySet<string> }): Promise<string[]>;
   stop(): void;
 };
 
@@ -130,9 +132,10 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     return ACCOUNT.test(name) ? name : refuse("bad_account", "an account name is letters, digits, '.', '_' and '-'");
   };
   // The bot install belongs to the main account: a second workspace signs in as the user only, asking no admin to approve the bot.
-  const isDefaultAccount = async (connection: string, account: string) => {
+  // `first`: the sign-in about to save the first account counts as the main one.
+  const isDefaultAccount = async (connection: string, account: string, first: boolean) => {
     const saved = await d.creds.accounts(connection);
-    return saved.length === 0 || saved.some((a) => a.account === account && a.isDefault);
+    return (first && saved.length === 0) || saved.some((a) => a.account === account && a.isDefault);
   };
   // The organisation's shared app, while it is this sign-in's client: a Desktop one takes loopback only, a read-only one asks no optional scopes.
   const sharedOf = async (t: Target) => (t.oauth.client?.id_secret ? d.shared?.(t.m.name, t.oauth.client.id_secret) : undefined);
@@ -215,7 +218,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     return d.pair ? { decl, pair: d.pair } : refuse("not_wired", `${connection}'s adapter isn't placed on this install`);
   };
   const isAdapter = (connection: string) => d.registry.ownerOf(connection)?.manifest.connections?.[connection]?.transport.kind === "adapter";
-  const setProblem = (connection: string, problem: string) => d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "problem", problem }));
+  const setProblem = (connection: string, problem: string, observedAt: number) => d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "problem", problem, observedAt }));
 
   const startDevice = async (t: Target, account: string, groups?: string[]): Promise<StartResult | Refusal> => {
     const connection = t.decl.connection;
@@ -279,13 +282,98 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   const pairStatus: Signin["pairStatus"] = async (connection) => {
     const a = adapterPair(connection);
     if ("kind" in a) return a;
+    const observedAt = Date.now();
     const r = await a.pair.status(connection);
     // The account the adapter signs writes for is the one the connection records: a writes' account binding reads the same name.
     if ("state" in r && r.state === "linked" && r.account) {
       const account = r.account;
-      await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account }));
+      await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account, observedAt }));
     }
     return r;
+  };
+
+  // One connection's live check. Its writes carry when the check began, so a newer sign-in or check is never overwritten.
+  // `selfOnly` (a problem recheck) writes this row alone: it proves nothing about the rows that borrow the sign-in.
+  const checkConnection = async (connection: string, o: { selfOnly?: true } = {}): Promise<SigninCheck> => {
+    const observedAt = Date.now();
+    const only = o.selfOnly ? { selfOnly: true as const } : {};
+    const m = d.registry.ownerOf(connection);
+    const c = m?.manifest.connections?.[connection];
+    if (!c) return { ok: false, problem: `no loaded module serves ${connection}`, fix: "install or enable the module that provides it" };
+    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+    // A pairing is the adapter's to prove, and it proves it by its own pairing status (never through the gated health read: a
+    // carried session starts `needs_connect`, which that read refuses, so it could never be proven). Signed in means connected.
+    if (c.transport.kind === "adapter") {
+      const a = adapterPair(connection);
+      if ("kind" in a) return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
+      // A link that held and can't be proven now reads as not working; one never made is not a failure.
+      const downgradeHeld = (problem: string) =>
+        d.store.tx(async (tx) => {
+          const held = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected' for update", [d.ws, connection]);
+          if (held.rowCount) await reportStatus(tx, d.ws, connection, { status: "problem", problem, observedAt });
+        });
+      const r = await a.pair.status(connection);
+      if ("kind" in r) {
+        // A placed adapter that is not answering is an outage; one never placed will not answer on its own.
+        if (r.code === "adapter_unreachable") return { ok: false, waiting: true, problem: `${connection}'s adapter is not answering`, fix: "wait for it to come back, or restart it" };
+        if (r.code === "no_adapter") {
+          const problem = `${connection}'s adapter is not placed on this install`;
+          await downgradeHeld(problem);
+          return { ok: false, problem, fix: "install or enable the module that provides it" };
+        }
+        const problem = `${connection}'s pairing can't be verified until its adapter attests it`;
+        await downgradeHeld(problem);
+        return { ok: false, problem, fix: "pair it from its setup page" };
+      }
+      if (r.state === "linked" && r.account) {
+        const account = r.account;
+        // `at` is this check's own observation start, so its health result below is not read as older than its own attestation.
+        await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account, at: new Date(observedAt), observedAt }));
+        // Attested: the connection's own health read is no longer refused, and still has to pass.
+        if (c.health) {
+          const h = await d.probe(connection, c.health.tool, c.health.args ?? {});
+          if (h.kind === "failed" || h.kind === "refused") {
+            const problem = `${c.health.tool} failed: ${(h.kind === "failed" ? h.error : h.why).slice(0, 300)}`;
+            await setProblem(connection, problem, observedAt);
+            return { ok: false, problem, fix: "pair it from its setup page" };
+          }
+        }
+        return { ok: true };
+      }
+      if (r.state === "waiting") {
+        // A pairing step waits for the owner; only a step-less wait is the adapter resuming a carried session by itself.
+        if (r.step) return { ok: false, problem: `${connection} is waiting for its sign-in step`, fix: "finish or cancel the sign-in on its setup page" };
+        return { ok: false, waiting: true, problem: `${connection}'s adapter is reconnecting`, fix: "wait for it to reconnect" };
+      }
+      const problem = r.state === "failed" && r.why ? `${connection}'s adapter is not signed in: ${r.why}` : `${connection}'s pairing can't be verified until its adapter attests it`;
+      await downgradeHeld(problem);
+      return { ok: false, problem, fix: "pair it from its setup page" };
+    }
+    if (auth !== "none") {
+      let cred;
+      try {
+        // A secret map has no default entry to ask for: its connection is signed in while the map holds an entry.
+        cred = typeof auth === "object" && "secret_map" in auth ? (await d.creds.accounts(connection))[0] : await d.creds.get(connection);
+      } catch (err) {
+        // An outage is not a sign-out: say so, and never mark it `needs_connect` (the grant is fine).
+        if (err instanceof SignInUnavailable) return { ok: false, problem: err.message, fix: "try again when the vendor is back; no need to reconnect", outage: true };
+        throw err;
+      }
+      if (!cred) {
+        await d.creds.setStatus(connection, "needs_connect", undefined, { observedAt, ...only });
+        return { ok: false, problem: `${connection} is not connected`, fix: "connect it in Settings → Connections" };
+      }
+    }
+    if (c.health) {
+      const r = await d.probe(connection, c.health.tool, c.health.args ?? {});
+      if (r.kind === "failed" || (r.kind === "refused" && r.code !== "not_wired")) {
+        const problem = `${c.health.tool} failed: ${(r.kind === "failed" ? r.error : r.why).slice(0, 300)}`;
+        await setProblem(connection, problem, observedAt);
+        return { ok: false, problem, fix: "reconnect it in Settings → Connections" };
+      }
+    }
+    await d.creds.setStatus(connection, "connected", undefined, { observedAt, ...only });
+    return { ok: true };
   };
 
   return {
@@ -328,7 +416,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
           }
         }
         const resource = d.creds.binding(connection).resource;
-        const install = installs(t, redirectUri, shared) && (await isDefaultAccount(connection, account));
+        const install = installs(t, redirectUri, shared) && (await isDefaultAccount(connection, account, true));
         const p = await authorize(ep, {
           client: client.id,
           redirectUri,
@@ -424,8 +512,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         [d.ws, row.connection, row.client_id, new URL(row.redirect_uri).origin],
       );
       // What the install added (Slack's bot token) belongs to the default account only: a second workspace never replaces it.
-      const isDefault = (await d.creds.accounts(row.connection)).some((a) => a.account === row.account && a.isDefault);
-      const installed = isDefault && !replaced() && installs(t, row.redirect_uri, await sharedOf(t));
+      const installed = (await isDefaultAccount(row.connection, row.account, false)) && !replaced() && installs(t, row.redirect_uri, await sharedOf(t));
       for (const [at, secret] of installed ? Object.entries(t.oauth.install?.save ?? {}) : []) {
         const value = pointerGet(answer, at);
         if (typeof value !== "string" || !value) continue;
@@ -456,84 +543,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       return "kind" in a ? a : a.pair.cancel(connection);
     },
 
-    async check(connection) {
-      const m = d.registry.ownerOf(connection);
-      const c = m?.manifest.connections?.[connection];
-      if (!c) return { ok: false, problem: `no loaded module serves ${connection}`, fix: "install or enable the module that provides it" };
-      const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-      // A pairing is the adapter's to prove, and it proves it by its own pairing status (never through the gated health read: a
-      // carried session starts `needs_connect`, which that read refuses, so it could never be proven). Signed in means connected.
-      if (c.transport.kind === "adapter") {
-        const a = adapterPair(connection);
-        if ("kind" in a) return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
-        // A link that held and can't be proven now reads as not working; one never made is not a failure.
-        const downgradeHeld = (problem: string) =>
-          d.store.tx(async (tx) => {
-            const held = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected' for update", [d.ws, connection]);
-            if (held.rowCount) await reportStatus(tx, d.ws, connection, { status: "problem", problem });
-          });
-        const r = await a.pair.status(connection);
-        if ("kind" in r) {
-          // A placed adapter that is not answering is an outage; one never placed will not answer on its own.
-          if (r.code === "adapter_unreachable") return { ok: false, waiting: true, problem: `${connection}'s adapter is not answering`, fix: "wait for it to come back, or restart it" };
-          if (r.code === "no_adapter") {
-            const problem = `${connection}'s adapter is not placed on this install`;
-            await downgradeHeld(problem);
-            return { ok: false, problem, fix: "install or enable the module that provides it" };
-          }
-          const problem = `${connection}'s pairing can't be verified until its adapter attests it`;
-          await downgradeHeld(problem);
-          return { ok: false, problem, fix: "pair it from its setup page" };
-        }
-        if (r.state === "linked" && r.account) {
-          const account = r.account;
-          await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account }));
-          // Attested: the connection's own health read is no longer refused, and still has to pass.
-          if (c.health) {
-            const h = await d.probe(connection, c.health.tool, c.health.args ?? {});
-            if (h.kind === "failed" || h.kind === "refused") {
-              const problem = `${c.health.tool} failed: ${(h.kind === "failed" ? h.error : h.why).slice(0, 300)}`;
-              await setProblem(connection, problem);
-              return { ok: false, problem, fix: "pair it from its setup page" };
-            }
-          }
-          return { ok: true };
-        }
-        if (r.state === "waiting") {
-          // A pairing step waits for the owner; only a step-less wait is the adapter resuming a carried session by itself.
-          if (r.step) return { ok: false, problem: `${connection} is waiting for its sign-in step`, fix: "finish or cancel the sign-in on its setup page" };
-          return { ok: false, waiting: true, problem: `${connection}'s adapter is reconnecting`, fix: "wait for it to reconnect" };
-        }
-        const problem = r.state === "failed" && r.why ? `${connection}'s adapter is not signed in: ${r.why}` : `${connection}'s pairing can't be verified until its adapter attests it`;
-        await downgradeHeld(problem);
-        return { ok: false, problem, fix: "pair it from its setup page" };
-      }
-      if (auth !== "none") {
-        let cred;
-        try {
-          // A secret map has no default entry to ask for: its connection is signed in while the map holds an entry.
-          cred = typeof auth === "object" && "secret_map" in auth ? (await d.creds.accounts(connection))[0] : await d.creds.get(connection);
-        } catch (err) {
-          // An outage is not a sign-out: say so, and never mark it `needs_connect` (the grant is fine).
-          if (err instanceof SignInUnavailable) return { ok: false, problem: err.message, fix: "try again when the vendor is back; no need to reconnect", outage: true };
-          throw err;
-        }
-        if (!cred) {
-          await d.creds.setStatus(connection, "needs_connect");
-          return { ok: false, problem: `${connection} is not connected`, fix: "connect it in Settings → Connections" };
-        }
-      }
-      if (c.health) {
-        const r = await d.probe(connection, c.health.tool, c.health.args ?? {});
-        if (r.kind === "failed" || (r.kind === "refused" && r.code !== "not_wired")) {
-          const problem = `${c.health.tool} failed: ${(r.kind === "failed" ? r.error : r.why).slice(0, 300)}`;
-          await setProblem(connection, problem);
-          return { ok: false, problem, fix: "reconnect it in Settings → Connections" };
-        }
-      }
-      await d.creds.setStatus(connection, "connected");
-      return { ok: true };
-    },
+    check: checkConnection,
 
     async device(connection, account) {
       const now = Date.now();
@@ -568,10 +578,11 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       if (!(await d.creds.setDefault(connection, account))) return refuse("unknown_account", `${connection} has no account ${account}`);
       // The status follows the new main account: a healthy backup clears the reconnect the lapsed one raised, and the reverse.
       // A refresh can take a while: the status is set only if this account is still the main one when it lands.
+      const observedAt = Date.now();
       try {
         const cred = await d.creds.get(connection);
         const still = (await d.creds.accounts(connection)).find((a) => a.isDefault)?.account === account;
-        if (still) await d.creds.setStatus(connection, cred ? "connected" : "needs_connect");
+        if (still) await d.creds.setStatus(connection, cred ? "connected" : "needs_connect", undefined, { observedAt });
       } catch (err) {
         if (!(err instanceof SignInUnavailable)) throw err;
       }
@@ -623,7 +634,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const defaultAccount = accounts.find((a) => a.isDefault)?.account;
       return { readOnly, ...(Object.keys(granted).length ? { granted } : {}), ...(defaultAccount ? { defaultAccount } : {}), ...(accounts.length ? { accounts: accounts.map((a) => a.account) } : {}) };
     },
-    async resumeSignins(o: { only?: string[] } = {}) {
+    async resumeSignins(o: { only?: string[]; checked?: Set<string> } = {}) {
       const { rows } = await d.store.pool.query(
         `select c.name, a.account from core.connections c
            join core.connection_accounts a on a.workspace_id = c.workspace_id and a.connection = c.name and a.is_default
@@ -646,6 +657,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
         if (auth === "none" || (typeof auth === "object" && "secret_map" in auth)) continue;
         // An outage or an unreadable token leaves the row as it is and is tried again; a refusal (no credential) waits for the owner.
+        o.checked?.add(name);
+        const observedAt = Date.now();
         const cred = await d.creds.get(name).catch((err: unknown) => {
           if (!(err instanceof SignInUnavailable)) console.error(`modhost: re-checking ${name}'s saved sign-in failed`, err);
           retry.push(name);
@@ -654,11 +667,11 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         if (!cred) continue;
         // Only a positive answer, and only to rows still signed out with the account saved when it lands. A borrowing
         // connection has no account of its own, so its row is restored with the lending one.
-        if (await d.creds.resume(name)) resumed.push(name);
+        if (await d.creds.resume(name, observedAt)) resumed.push(name);
       }
       return { resumed, retry };
     },
-    async attestAdapters() {
+    async attestAdapters(o: { checked?: Set<string> } = {}) {
       const adapters = [...d.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).filter(([, c]) => c.transport.kind === "adapter").map(([name]) => name));
       if (!adapters.length) return [];
       // Only rows that read signed out: a slow resume can never demote a connected one, and a disconnect (which signs the adapter out first) stays disconnected.
@@ -669,18 +682,43 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         const a = adapterPair(name);
         if ("kind" in a) continue;
         // Only a positive answer is applied, and only to a row still signed out when it lands: a pairing finished or a disconnect made meanwhile is never overwritten by this sweep.
+        o.checked?.add(name);
+        const observedAt = Date.now();
         const seen = await a.pair.status(name).catch(() => undefined);
         if (!seen || !("state" in seen) || seen.state !== "linked" || !seen.account) continue;
         const account = seen.account;
         const done = await d.store.tx(async (tx) => {
           const cur = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'needs_connect' for update", [d.ws, name]);
           if (!cur.rowCount) return false;
-          await reportStatus(tx, d.ws, name, { status: "connected", account });
+          await reportStatus(tx, d.ws, name, { status: "connected", account, observedAt });
           return true;
         });
         if (done) attested.push(name);
       }
       return attested;
+    },
+    async recheckProblems(o: { skip?: ReadonlySet<string> } = {}) {
+      const { rows } = await d.store.pool.query(
+        "select name from core.connections where workspace_id = $1 and status = 'problem' and last_ok_at is not null order by name",
+        [d.ws],
+      );
+      const checked: string[] = [];
+      for (const r of rows) {
+        const name = z.string().parse(r.name);
+        if (o.skip?.has(name) || checked.includes(name)) continue;
+        const c = d.registry.ownerOf(name)?.manifest.connections?.[name];
+        if (!c) continue;
+        const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+        // Nothing here can prove this row healthy: an adapter attests its own pairing, a probe answers for itself, and a
+        // sign-in's saved credential is read. A worker with no probe, an unprobed route with no sign-in (the App-only
+        // github_approve), or one that borrows another's credential has no such proof: reporting it connected would clear a
+        // problem the module raised (and, for a borrow, rows this check never observed).
+        const borrows = typeof auth === "object" && "credential" in auth;
+        if (!c.health && (c.transport.kind === "worker" || (c.transport.kind !== "adapter" && (auth === "none" || borrows)))) continue;
+        checked.push(name);
+        await checkConnection(name, { selfOnly: true }).catch((err: unknown) => console.error(`modhost: re-checking ${name}'s problem failed`, err));
+      }
+      return checked;
     },
 
     stop() {

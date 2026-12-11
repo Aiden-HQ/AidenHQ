@@ -14,7 +14,7 @@ import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRep
 import { mountOps, readAgents, startMetrics } from "../ops/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
-import { drain } from "./drain.ts";
+import { drain, markDrain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { checkPinDrift, checkRefusedModules } from "./module-compat.ts";
 import { ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
@@ -325,7 +325,7 @@ export async function runKernel(env: Env): Promise<void> {
   let canary: ReturnType<typeof startCanary> | undefined;
   let proofs: ReturnType<typeof startBoxProof> | undefined;
   mountBusy(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, store: core.store, ws });
-  mountDrain(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, pause: () => core.pause() });
+  mountDrain(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, pause: () => (markDrain(), core.pause()) });
   // The operator API (`ops_key`) rides the board's listener; `/metrics` has its own (`metrics_key`, 9464) so no public route can reach it.
   const metrics = startMetrics({ port: Number(env.AIDENHQ_METRICS_PORT ?? 9464), key: () => vault.get("metrics_key"), read: () => readAgents(core.store, ws) });
   mountOps(core.http, { store: core.store, ws, key: () => vault.get("ops_key"), settings: core.settings, work: () => core.work, identity: core.identity, ...(core.modules ? { signin: core.modules.signin } : {}), transport: (c) => core.modules?.registry.ownerOf(c)?.manifest.connections?.[c]?.transport.kind, ...(updater ? { updater } : {}) });
@@ -400,10 +400,10 @@ export async function runKernel(env: Env): Promise<void> {
       // vendor outage there is tried again on the minute pass while it lasts, never left signed out.
       let outages: string[] = [];
       let retryAll = false;
-      const resume = async () => {
+      const resume = async (checked?: Set<string>) => {
         if (!host) return;
         try {
-          outages = (await host.signin.resumeSignins(outages.length ? { only: outages } : undefined)).retry;
+          outages = (await host.signin.resumeSignins({ ...(outages.length ? { only: outages } : {}), ...(checked ? { checked } : {}) })).retry;
           retryAll = false;
         } catch (err) {
           // A pass that failed before naming its rows is tried again whole on the minute pass.
@@ -420,6 +420,7 @@ export async function runKernel(env: Env): Promise<void> {
       if (!host) return;
       let busy = false;
       let drifting = false;
+      let rechecking = false;
       const attest = () => {
         // A local module whose files on the instance's main moved past its running pin is the fleet's to pin, reviewed. Its own
         // pass: a slow instance repository never holds up the sign-in checks, nor they it.
@@ -433,8 +434,18 @@ export async function runKernel(env: Env): Promise<void> {
         if (busy) return;
         busy = true;
         void (async () => {
-          if (outages.length || retryAll) await resume().catch((err: unknown) => console.error("kernel: re-checking a saved sign-in failed", err));
-          await host.signin.attestAdapters().catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err));
+          const checked = new Set<string>();
+          if (outages.length || retryAll) await resume(checked).catch((err: unknown) => console.error("kernel: re-checking a saved sign-in failed", err));
+          await host.signin.attestAdapters({ checked }).catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err));
+          // A connection that worked once and now reads a problem gets the normal check again, so a transient probe failure never sticks.
+          // Its probes run beside the pass: one slow vendor never holds the sign-in and refused-module work of the next minute.
+          if (!rechecking) {
+            rechecking = true;
+            void host.signin
+              .recheckProblems({ skip: checked })
+              .catch((err: unknown) => console.error("kernel: re-checking a connection's problem failed", err))
+              .finally(() => (rechecking = false));
+          }
           // A module the install added that is refused at load is the fleet's incident, whether or not the updater answers.
           await checkRefusedModules({ store: core.store, ws, run: core.incidents }).catch((err: unknown) => console.error("kernel: checking the refused modules failed", err));
         })().finally(() => (busy = false));

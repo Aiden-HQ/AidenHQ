@@ -1,4 +1,3 @@
-// Copied from modules/aria/service/src/prefill.ts (both copies take any fix until phase 9).
 // What Aria proposes for a new owner's settings from their last weeks of meetings: working hours per weekday and the calendars that block time. Pure code: the model hands the meetings here and never does this arithmetic.
 import { DAYS } from "./settings.ts";
 

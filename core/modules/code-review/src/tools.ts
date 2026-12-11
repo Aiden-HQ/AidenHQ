@@ -12,10 +12,6 @@ import { announce, headOf } from "./status.ts";
 import { askPass } from "./runs.ts";
 import { factsFor } from "./state.ts";
 
-
-async function config(ctx: HostApi) {
-  return loadConfig(ctx);
-}
 // `repo` is owner/name in any form people paste, or the pull request's full address (then `number` may be left out).
 function ref(a: unknown): { repo: string; number: number } {
   // Number 0 is the whole-repository reviews (audits): their findings are read with it.
@@ -38,14 +34,14 @@ export async function gate(input: unknown, ctx: HostApi) {
   const at = ref(input);
   const head = isMap(input) ? text(input.head) : "";
   if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Refused("give the head's sha");
-  const cfg = await config(ctx);
+  const cfg = await loadConfig(ctx);
   const entry: Entry | undefined = entryOf(cfg, at.repo);
   // A pure read: every state change marks its PR for the work pass, so nothing here schedules.
   return verdict(await ctx.db.tx((tx) => factsFor(tx, entry, at, head, cfg.errors)));
 }
 
 export const codeReviewConfig = async (_a: unknown, ctx: HostApi) => {
-  const c = await config(ctx);
+  const c = await loadConfig(ctx);
   return { repos: c.repos.map((r) => ({ repo: r.repo, preset: r.preset, repo_class: r.repo_class, drafts: r.drafts, forks: r.forks, tiers: r.tiers })), errors: c.errors, engines: Object.fromEntries(Object.entries(ENGINES).map(([k, v]) => [k, v.efforts])) };
 };
 
@@ -56,7 +52,7 @@ export const codeReviewCombos = async (a: unknown, ctx: HostApi) => {
   const given = isMap(a) && Array.isArray(a.files) ? a.files : undefined;
   if (!repo || !base || !given || given.length > TOO_MANY_FILES + 1) throw new Refused(`repo is a GitHub repository (for example ${REPO_EXAMPLE}), base a branch and files a list`);
   const files: FileChange[] = given.flatMap((f) => (isMap(f) && typeof f.path === "string" ? [{ path: f.path, ...(typeof f.previous === "string" ? { previous: f.previous } : {}), additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 }] : []));
-  const cfg = await config(ctx);
+  const cfg = await loadConfig(ctx);
   const entry = entryOf(cfg, repo) ?? readConfig({ repos: [{ repo }] }).repos[0];
   if (!entry) throw new Refused("repo is owner/name");
   // The instance's own App opens an Engineer's PR: a member's.
@@ -67,7 +63,7 @@ export const codeReviewCombos = async (a: unknown, ctx: HostApi) => {
 
 /** Every model a gating review of any watched repo or tier runs, the default entry's too: what an Engineer's box may call for its self-review (the op `review:models`). */
 export async function reviewModels(ctx: HostApi): Promise<string[]> {
-  const cfg = await config(ctx);
+  const cfg = await loadConfig(ctx);
   const entries = [...cfg.repos, ...(readConfig({ repos: [{ repo: "owner/name" }] }).repos)];
   const out = new Set<string>();
   for (const e of entries) for (const t of Object.values(e.tiers)) for (const c of [...t.on_open, ...t.on_push]) if (c.mandatory) out.add(c.model);
@@ -78,7 +74,7 @@ export type ReviewTarget = { engine: string; model: string; harness?: string | u
 
 /** Every combo any watched repo or tier runs, mandatory or not, the default entry's too: what the model canary probes on each engine's route (the op `review:targets`). */
 export async function reviewTargets(ctx: HostApi): Promise<ReviewTarget[]> {
-  const cfg = await config(ctx);
+  const cfg = await loadConfig(ctx);
   const entries = [...cfg.repos, ...(readConfig({ repos: [{ repo: "owner/name" }] }).repos)];
   const out = new Map<string, ReviewTarget>();
   for (const e of entries) for (const t of Object.values(e.tiers)) for (const c of [...t.on_open, ...t.on_push]) {
@@ -150,8 +146,6 @@ export const codeReviewFindings = async (a: unknown, ctx: HostApi) => {
   const { rows } = await ctx.db.query("select id, severity, path, line, title, outcome, outcome_reason from findings where repo = $1 and number = $2 order by (outcome is null) desc, id", [at.repo, at.number]);
   return { findings: rows };
 };
-
-export const codeReviewGate = gate;
 
 /** A finding's outcome changed: the PR's current head's status may too. */
 async function answered(ctx: HostApi, at: { repo: string; number: number; id: string }): Promise<void> {
