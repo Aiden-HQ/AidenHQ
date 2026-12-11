@@ -398,14 +398,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       skills = skillIndex();
       for (const name of admitted) unfinished.add(name);
       if (o2.start) return out;
-      try {
-        // A provider turned on, or one dropping its last connection, settles what other admitted modules declared against it.
-        await settleDeclarations(store, o.ws, registry.modules, decl.seed);
-      } catch (err) {
-        // Its code and rows run: the next pass finishes it (it stays unfinished).
-        for (const name of admitted) out.set(name, { error: err });
-        return out;
-      }
+      // A provider turned on, or one dropping its last connection, settles what other admitted modules declared against it;
+      // a settle that fails is run again by each pass until it succeeds.
+      await settleDeclarations(store, o.ws, registry.modules, decl.seed).catch((err: unknown) => {
+        regrant = true;
+        console.error("modhost: the declarations were not settled after a publish; they are tried again", err);
+      });
       for (const name of admitted) await finish(name).catch((err: unknown) => void out.set(name, { error: err }));
       return out;
     });
@@ -478,6 +476,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const results = await publishPass(kept, { rivals: claimed.kept, ...(a.start ? { start: a.start } : {}) }).catch((err: unknown) => new Map(kept.map((m) => [m.name, { error: err }])));
       for (const m of kept) {
         const r = results.get(m.name) ?? { error: new Error(`module ${m.name} was not published`) };
+        // At start, a revision that did not publish is nothing a later declaration may name (a later try puts it back).
+        if (!("ok" in r)) a.start?.all.delete(m.name);
         if ("ok" in r) {
           registry.refused.delete(m.name);
           changed.push(m.name);
