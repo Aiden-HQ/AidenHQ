@@ -141,6 +141,22 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
   expect(after.body).toMatchObject({ needs: { total: 3 }, waiting: { total: 0, rows: [] } });
 });
 
+test("needs you keeps a waiting question after effect retention prunes its ask", async () => {
+  const x = await open();
+  const scout = await x.agent("scout");
+  const other = await x.agent("other");
+  const ask = await x.tx((t) => createTask(t, { title: "Which vendor?", assignee: { agent: scout }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r1", wait: "o:reply:q", requester: { kind: "owner" } } }));
+  const said = (await x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'external', 'Which vendor?') returning id", [x.ws, ask, JSON.stringify({ kind: "agent", agent: scout })]))[0].id;
+  await x.q("insert into core.effects (workspace_id, effect_key, work_item, kind, ref_id) values ($1, 'ask:durable', $2, 'ask', $3)", [x.ws, `task:${ask}`, String(said)]);
+  // Another agent's later note is not the question.
+  await x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'external', 'unrelated note')", [x.ws, ask, JSON.stringify({ kind: "agent", agent: other })]);
+  // The retention job deletes the run's ask effect 62 days after it ended; the task and its question comment remain.
+  await x.q("delete from core.effects where workspace_id = $1 and effect_key = 'ask:durable'", [x.ws]);
+  const home = z.object({ needs: z.object({ total: z.number(), rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable(), question: z.object({ text: z.string() }).optional() })) }) }).parse((await x.call("GET", "/api/home")).body);
+  expect(home.needs.total).toBe(1);
+  expect(home.needs.rows.find((r) => r.task?.id === ask)?.question?.text).toBe("Which vendor?");
+});
+
 test("an agent's page lists the needs the board attributes to it, including a card on a chat task its task list leaves out", async () => {
   const { x, agent, task, decision } = await cardWorld();
   await x.q("update core.tasks set chat_agent = $2 where workspace_id = $1 and id = $3", [x.ws, agent, task]);

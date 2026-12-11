@@ -20,12 +20,16 @@ const NEEDS_BODY = `with n as (
       t.waiting_on->>'wait' as wait
     from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
       -- The question is the comment the open ask posted (its effect's ref), not whatever an agent said since; an imported wait has no ask,
-      -- so its question is the last outside comment. A wait with no question at all is not an ask.
+      -- so its question is the last outside comment. A live ask's effect is pruned with its run after 62 days, but the comment stays, so
+      -- fall back to the assignee's own last comment. A wait with no question at all is not an ask.
       join lateral (select body from (
           (select c.body, 0 as rank, e.at from core.effects e join core.comments c on c.workspace_id = e.workspace_id and c.id::text = e.ref_id
             where e.workspace_id = t.workspace_id and e.kind = 'ask' and c.task_id = t.id order by e.at desc limit 1)
           union all
           (select c.body, 1, c.at from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.authority = 'external' and t.waiting_on->>'wait' like 'import:reply:%' order by c.at desc limit 1)
+          union all
+          (select c.body, 2, c.at from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.kind = 'comment' and c.authority = 'external'
+            and t.assignee_agent_id is not null and c.author->>'agent' = t.assignee_agent_id::text order by c.at desc limit 1)
         ) c order by rank, at desc limit 1) q on btrim(q.body) <> ''
     where t.workspace_id = $1 and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner' and t.merged_into is null and ${awake("'task:' || t.id")}
     union all
