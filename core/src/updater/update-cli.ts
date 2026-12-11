@@ -3,10 +3,11 @@
 // follows the unit's log and exits with the update's result. The worker queues behind any running update, does nothing when the
 // host already runs the target, runs `runUpgrade`, and prints the phase timings.
 import { createHash } from "node:crypto";
+import { statfsSync } from "node:fs";
 import { join } from "node:path";
 import { CORE_NAME, type CoreManifest, type UpdaterState, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
-import { DEV_IMAGES, buildDev, forward } from "./dev-build.ts";
-import { Refused } from "./manifest.ts";
+import { DEV_IMAGES, buildDev, devOnto, forward, skippedStop } from "./dev-build.ts";
+import { Refused, github, readChannel } from "./manifest.ts";
 import { Restart, archKey, runUpgrade, type Host } from "./run.ts";
 import { Busy, withLock, type StateStore } from "./state.ts";
 import { exec } from "./host.ts";
@@ -65,6 +66,8 @@ export type WorkerDeps = {
   build(sha: string, running: CoreManifest): Promise<{ manifest: CoreManifest; sha256: string }>;
   /** The forward-only check against the product's history (dev-build.ts `forward`). */
   forward(running: CoreManifest | null, target: CoreManifest): Promise<void>;
+  /** The release line's required stops (the distro's stable channel). */
+  stops(): Promise<string[]>;
   /** After the updater replaced its binary: the service restarts and carries the run on. */
   restartService(): Promise<void>;
   pollMs?: number;
@@ -84,7 +87,12 @@ export function workerDeps(w: ReturnType<typeof wire>): WorkerDeps {
         dir: join(w.paths.data, "dev-builds"),
         selfDigest: () => w.host.selfDigest(),
         arch: archKey(),
-        disk: () => w.host.disk(),
+        // The room where Docker keeps images and build cache, which may be another filesystem than the install's data.
+        disk: async () => {
+          const root = (await exec(["docker", "info", "--format", "{{.DockerRootDir}}"])).out.trim() || "/var/lib/docker";
+          const f = statfsSync(root);
+          return { free: f.bavail * f.bsize, total: f.blocks * f.bsize };
+        },
         say: (l) => console.log(l),
         images: DEV_IMAGES,
       }, sha, running);
@@ -92,6 +100,7 @@ export function workerDeps(w: ReturnType<typeof wire>): WorkerDeps {
       return built;
     },
     forward: (running, target) => forward(fetch, running, target),
+    stops: async () => (await readChannel(github())).stops,
     restartService: async () => void (await exec(["systemctl", "restart", "aidenhq-updater.service"])),
   };
 }
@@ -122,11 +131,18 @@ function decide(s: UpdaterState | null, req: UpdateRequest): { noop: string } | 
   const running = s ? runningOf(s) : null;
   if (!running) return null;
   const same = req.build ? running.kernel === req.sha : running.release === req.release;
+  // As for a release (runUpgrade): `--force` re-runs only what runs, never another commit.
+  if (!same && req.build && req.force) throw new Refused(`--force re-runs only the running build: ${req.sha.slice(0, 12)} is not running (${running.release} is)`);
   if (!same) return null;
   if (!req.force) return good(s) ? { noop: `${running.release} already runs ${req.build ? req.sha.slice(0, 12) : "here"}: nothing to do (--force re-runs it)` } : null;
   // A release's own commit is re-run as that release, so its reopen record always names a release this host has opened.
   if (req.build && !isDev(running.release)) throw new Refused(`${req.sha.slice(0, 12)} is ${running.release}'s commit: re-run it with \`aidenhq-updater update ${running.release} --force\``);
   return req.build ? { rerun: running } : null;
+}
+
+async function noSkippedStop(d: WorkerDeps, running: CoreManifest): Promise<void> {
+  const stop = skippedStop(running, await d.stops());
+  if (stop) throw new Refused(`the release line's required stop ${stop} is ahead of this host: \`aidenhq-updater update ${stop}\` first, then build`);
 }
 
 /** Every phase's seconds and the result, the result last (a caller reads the final line). */
@@ -145,22 +161,26 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
     const s = await d.store.read();
     const running = s ? runningOf(s) : null;
     if (!running) throw new Refused("no release is installed here: install one first");
-    // Nothing to build for a no-op or a re-run; the decision is taken again under the lock.
-    if (!decide(s, req)) built = await d.build(req.sha, running);
+    // Nothing to build for a no-op or a re-run; the decisions are taken again under the lock.
+    if (!decide(s, req)) {
+      await noSkippedStop(d, running);
+      built = await d.build(req.sha, running);
+    }
   }
-  let attempt = "";
   let target = "";
   try {
     const end = await queued(d, async (s) => {
       const what = decide(s, req);
       if (what && "noop" in what) return what.noop;
       const running = s ? runningOf(s) : null;
-      const next = what ? { manifest: what.rerun, sha256: createHash("sha256").update(JSON.stringify(what.rerun)).digest("hex") } : req.build ? built : await d.verified(req.release);
-      if (!next) throw new Refused("what runs here changed while this update was built: run the command again");
-      target = next.manifest.release;
-      // Another update may have run while this one waited or built: the target must still contain what runs now.
-      if (running && !what && (isDev(running.release) || isDev(target))) await d.forward(running, next.manifest);
-      attempt = new Date().toISOString();
+      const picked = what ? what.rerun : req.build ? built?.manifest : (await d.verified(req.release)).manifest;
+      if (!picked || !running) throw new Refused("what runs here changed while this update was built: run the command again");
+      // A dev manifest takes what runs now (another update may have run while this one waited or built): its base and updater.
+      const manifest = isDev(picked.release) ? devOnto(picked, running, await d.host.selfDigest(), archKey()) : picked;
+      target = manifest.release;
+      if (!what && (isDev(running.release) || isDev(target))) await d.forward(running, manifest);
+      if (!what && isDev(target)) await noSkippedStop(d, running);
+      const next = { manifest, sha256: createHash("sha256").update(JSON.stringify(manifest)).digest("hex") };
       // `--force` on a release re-runs the running one (after `restore-dump` stopped it, it has no newer version to update to).
       return runUpgrade(d.host, d.store, next.manifest, { origin: "cli", manifestSha256: next.sha256, force: what !== null || (!req.build && req.force) });
     });
@@ -172,13 +192,20 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
   } catch (e) {
     if (!(e instanceof Restart)) throw e;
     // The new binary is on disk and the run is recorded: the service restarts and carries it on; this unit waits for its end.
+    const attempt = (await d.store.read())?.attempt;
     await d.restartService();
     console.log("the updater replaced itself; its service carries the update on");
     for (;;) {
       await Bun.sleep(d.pollMs ?? QUEUE_POLL_MS);
       const s = await d.store.read();
-      if (!s || s.to.release !== target || s.attempt < attempt) continue;
-      if (settled(s)) return report(s);
+      if (s && s.attempt === attempt) {
+        if (settled(s)) return report(s);
+        continue;
+      }
+      // A queued update started once this one settled: its outcome is the notice it left (an update that ends good says so).
+      const ok = (await d.store.alerts()).some((a) => a.id === `${target}:${attempt}:good`);
+      console.log(`${target}: ${ok ? "good" : "failed"} (a queued update has started since; \`aidenhq-updater status\` and \`journalctl -u aidenhq-updater\` have this one's phases)`);
+      return ok ? 0 : 1;
     }
   }
 }

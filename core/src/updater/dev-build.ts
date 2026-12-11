@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { CoreManifest, isDev, preflight, untrustedImage } from "./decide.ts";
+import { CoreManifest, compareCore, isDev, preflight, untrustedImage } from "./decide.ts";
 import { Refused, rateLimited } from "./manifest.ts";
 import { writeWhole, type Exec } from "./host.ts";
 
@@ -31,6 +31,7 @@ export const DEV_IMAGES: { key: string; file: string; ctx: string; repo: string 
   { key: "voice-whisper", file: "core/modules/voice/whisper/Dockerfile", ctx: "core/modules/voice/whisper", repo: "ghcr.io/aiden-hq/voice-whisper" },
   { key: "primer-db", file: "core/modules/primer/db/Dockerfile", ctx: "core/modules/primer/db", repo: "ghcr.io/aiden-hq/primer-db" },
   { key: "postgres", file: "core/postgres/Dockerfile", ctx: "core/postgres", repo: "ghcr.io/aiden-hq/aidenhq-postgres" },
+  { key: "caddy", file: "core/caddy/Dockerfile", ctx: "core/caddy", repo: "ghcr.io/aiden-hq/aidenhq-caddy" },
 ];
 
 export type DevDeps = {
@@ -77,6 +78,18 @@ export async function forward(get: typeof fetch, running: CoreManifest | null, t
   throw new Refused(`${target.release} (${target.kernel.slice(0, 12)}) does not contain the running ${running.release} (${running.kernel.slice(0, 12)}): an update only moves forward along ${PRODUCT} main${isDev(running.release) ? `; take a release cut at or after ${running.kernel.slice(0, 12)}, or restore the pre-upgrade dump first (aidenhq-updater restore-dump)` : ""}`);
 }
 
+/** A dev manifest bound to what runs now: its base release (which stands for it in a later release's `min_from`) and this host's
+ *  updater, the running binary (a dev build does not rebuild the updater, and nothing publishes one for it). */
+export function devOnto(m: CoreManifest, running: CoreManifest, digest: string, arch: DevDeps["arch"]): CoreManifest {
+  return CoreManifest.parse({ ...m, base: isDev(running.release) ? running.base : running.release, updater: { ...running.updater, [arch]: digest } });
+}
+
+/** A required stop of the release line past the release the host has reached: a dev build would jump it. */
+export function skippedStop(running: CoreManifest, stops: string[]): string | null {
+  const base = isDev(running.release) ? running.base : running.release;
+  return stops.filter((s) => base && compareCore(s, base) > 0).sort(compareCore)[0] ?? null;
+}
+
 /** Every image key a foreign service names (`foreign.<m>.image`, `foreign.<m>.services.<s>.image`). */
 function foreignImages(foreign: Record<string, unknown>): string[] {
   const Mod = z.object({ image: z.string().optional(), services: z.record(z.string(), z.object({ image: z.string().optional() }).passthrough()).optional() }).passthrough();
@@ -99,12 +112,13 @@ export async function buildDev(d: DevDeps, sha: string, running: CoreManifest): 
   const sizes = await Promise.all(Object.values(running.images).map(async (ref) => Number((await d.run(["docker", "image", "inspect", "--format", "{{.Size}}", ref])).out.trim()) || 0));
   const room = preflight({ ...(await d.disk()), missingImages: sizes.reduce((a, b) => a + b, 0), dbBytes: 0, dumpDue: false });
   if (!room.ok) throw new Refused(`not enough disk to build ${name}: ${room.why}`);
-  const src = join(d.dir, `src-${sha}`);
+  // Per process: two requests for one commit never share (or delete) each other's source.
+  const src = join(d.dir, `src-${sha}-${process.pid}`);
   rmSync(src, { recursive: true, force: true });
   mkdirSync(src, { recursive: true });
   const started = Date.now();
   try {
-    const tarball = join(d.dir, `src-${sha}.tar.gz`);
+    const tarball = `${src}.tar.gz`;
     const r = await d.get(`https://github.com/${PRODUCT}/archive/${sha}.tar.gz`, { headers: { "user-agent": "aidenhq-updater" }, signal: AbortSignal.timeout(600_000) });
     if (!r.ok) throw new Error(`downloading ${PRODUCT}@${sha.slice(0, 12)}: ${r.status}`);
     await Bun.write(tarball, r);
@@ -134,14 +148,13 @@ export async function buildDev(d: DevDeps, sha: string, running: CoreManifest): 
     }
     const aidenhq = built.aidenhq;
     if (!aidenhq) throw new Error("core/Dockerfile is missing: nothing to run");
-    const schema = Number((await d.run(["docker", "run", "--rm", "--network", "none", aidenhq, "schema", "--packaged"], { timeoutMs: 120_000 })).out.trim());
-    if (!Number.isInteger(schema) || schema < 0) throw new Error(`${name}'s image does not say how many migrations it packages`);
+    const probe = await d.run(["docker", "run", "--rm", "--network", "none", aidenhq, "schema", "--packaged"], { timeoutMs: 120_000 });
+    if (probe.code !== 0 || !/^\d+$/.test(probe.out.trim())) throw new Error(`${name}'s image does not say how many migrations it packages (exit ${probe.code}): ${(probe.err || probe.out).trim().slice(0, 300)}`);
+    const schema = Number(probe.out.trim());
     const images = { ...pins.images, ...built };
     const missing = foreignImages(pins.foreign).filter((k) => !images[k]);
     if (missing.length) throw new Error(`${name} names module images it neither builds nor pins: ${missing.join(", ")} (dev-build.ts DEV_IMAGES is behind release-core.yml)`);
-    const updater = { ...running.updater, [d.arch]: await d.selfDigest() };
-    const base = isDev(running.release) ? running.base : running.release;
-    const manifest = CoreManifest.parse({ release: name, format: 1, kernel: sha, images, foreign: pins.foreign, updater, schema, min_from: null, upgrade: "auto", notes: [`dev build of ${PRODUCT}@${sha}`], base });
+    const manifest = devOnto({ release: name, format: 1, kernel: sha, images, foreign: pins.foreign, updater: running.updater, schema, min_from: null, upgrade: "auto", notes: [`dev build of ${PRODUCT}@${sha}`] }, running, await d.selfDigest(), d.arch);
     const outside = untrustedImage(manifest);
     if (outside) throw new Refused(`${name}'s ${outside} is outside the official registry`);
     const bytes = `${JSON.stringify(manifest, null, 2)}\n`;

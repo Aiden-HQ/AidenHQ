@@ -35,7 +35,7 @@ const github: typeof fetch = (async (input: string | URL | Request) => {
   return new Response("", { status: 404 });
 }) as typeof fetch;
 
-type Docker = { classic?: boolean; foreign?: Record<string, unknown> };
+type Docker = { classic?: boolean; foreign?: Record<string, unknown>; noSchema?: boolean };
 /** Docker and tar as the build drives them: the tarball unpacks a product tree, a build tags an id, and the containerd store
  *  resolves the official name at that id (the classic store does not). */
 function fakeDocker(o: Docker = {}): { run: Exec; stream: DevDeps["stream"]; built: string[] } {
@@ -61,7 +61,7 @@ function fakeDocker(o: Docker = {}): { run: Exec; stream: DevDeps["stream"]; bui
       const byDigest = [...ids.values()].includes(ref.split("@")[1] ?? "");
       return byDigest && !o.classic ? ok(ref.split("@")[1] ?? "") : { code: 1, out: "", err: "No such image" };
     }
-    if (argv[1] === "run") return ok("19\n");
+    if (argv[1] === "run") return o.noSchema ? { code: 125, out: "", err: "no such entrypoint" } : ok("19\n");
     throw new Error(`unexpected ${argv.join(" ")}`);
   };
   const stream: DevDeps["stream"] = async (argv) => {
@@ -89,6 +89,7 @@ function world(at: UpdaterState | null, o: Docker = {}) {
       { key: "monitoring-prometheus", file: "core/modules/monitoring/prometheus/Dockerfile", ctx: "core/modules/monitoring/prometheus", repo: "ghcr.io/aiden-hq/monitoring-prometheus" },
     ],
   };
+  const stops: string[] = [];
   const releases: Record<string, CoreManifest> = { [RELEASE.release]: RELEASE, [OLD.release]: OLD };
   const deps: WorkerDeps = {
     store, dir, host, pollMs: 5,
@@ -99,10 +100,11 @@ function world(at: UpdaterState | null, o: Docker = {}) {
     },
     build: (sha, running) => buildDev(dev, sha, running),
     forward: (running, target) => forward(github, running, target),
+    stops: async () => stops,
     restartService: async () => void (await resume(host, store)),
   };
   const run = (args: string[]) => updateWorker(deps, updateRequest(args));
-  return { dir, store, host, log, docker, deps, run, releases };
+  return { dir, store, host, log, docker, deps, run, releases, stops };
 }
 
 const ON_PREVIOUS = state("good", { to: PREVIOUS, from: null, settled: true, origin: "install" });
@@ -199,4 +201,21 @@ test("a self-update during the run: the service carries it on and the worker rep
   const out = await output(() => w.run([RELEASE.release]));
   expect(out.lines).toContain("the updater replaced itself; its service carries the update on");
   expect(out.lines.at(-1)).toBe(`${RELEASE.release}: good`);
+});
+
+test("guards: the installer, a forced other commit, a skipped stop, a failed schema probe; a re-run takes the installed updater", async () => {
+  const w = world(ON_PREVIOUS);
+  await output(() => w.run(["--build", DEV_A]));
+  const dev = (await w.store.read())?.to as CoreManifest;
+  await expect(runUpgrade(w.host, w.store, RELEASE, { origin: "install", manifestSha256: h("9") })).rejects.toThrow(`this host runs the dev build ${dev.release}`);
+  await expect(w.run(["--build", DEV_B, "--force"])).rejects.toThrow(`--force re-runs only the running build: ${DEV_B.slice(0, 12)} is not running`);
+  w.stops.push("core-2026.12.14");
+  await expect(w.run(["--build", DEV_B])).rejects.toThrow("the release line's required stop core-2026.12.14 is ahead of this host");
+  await expect(world(ON_PREVIOUS, { noSchema: true }).run(["--build", DEV_A])).rejects.toThrow("does not say how many migrations it packages (exit 125): no such entrypoint");
+  // The dev build recorded an updater since replaced (a release ran, then its dump was restored): the re-run binds the running one.
+  const arch = process.arch === "arm64" ? "linux-arm64" : "linux-amd64";
+  const r = world(state("good", { to: { ...dev, updater: { ...dev.updater, [arch]: `sha256:${h("7")}` } }, from: PREVIOUS, settled: true }));
+  expect((await output(() => r.run(["--build", DEV_A, "--force"]))).code).toBe(0);
+  expect(r.log).not.toContain("selfReplace");
+  expect((await r.store.read())?.to.updater[arch]).toBe(r.host.digest);
 });

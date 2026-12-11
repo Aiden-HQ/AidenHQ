@@ -159,6 +159,8 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
       case "verified": {
         const want = s.to.updater[archKey()];
         if ((await host.selfDigest()) === want) return { ok: true };
+        // Nothing publishes an updater for a dev build: it runs the installed one (update-cli.ts binds it).
+        if (isDev(s.to.release)) return { ok: false, why: `${s.to.release} runs the installed updater, not ${want}` };
         if (s.replaced) return { ok: false, why: `the updater replaced itself but is still not ${s.to.release}'s binary` };
         await host.selfReplace(s.to.release, want);
         return { ok: true, restart: true };
@@ -339,10 +341,11 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   if (cur?.phase === "failed_hard") throw new Refused(`the update to ${cur.to.release} failed hard: run the installer again to repair first`);
   const from = cur ? runningOf(cur) : null;
   const force = o.force === true;
-  // A dev build is the owner's own: nothing automatic (the kernel's night or Update now, a platform's reconcile) installs one or
-  // moves a host off one. Its order against a release is the product's git history, which the root command checks (dev-build.ts).
+  // A dev build is the owner's own: nothing else (the kernel's night or Update now, a platform's reconcile, the installer) installs
+  // one or moves a host off one. Its order against a release is the product's git history, which the root command checks
+  // (dev-build.ts `forward`).
   const onDev = from !== null && isDev(from.release);
-  if ((onDev || isDev(target.release)) && o.origin === "kernel") throw new Refused(onDev ? `this host runs the dev build ${from.release}: only the root \`aidenhq-updater update <release>\` moves it` : `${target.release} is a dev build: only the root \`aidenhq-updater update --build\` installs it`);
+  if ((onDev || isDev(target.release)) && o.origin !== "cli") throw new Refused(onDev ? `this host runs the dev build ${from.release}: only the root \`aidenhq-updater update <release>\` moves it` : `${target.release} is a dev build: only the root \`aidenhq-updater update --build\` installs it`);
   if (target.upgrade === "manual" && o.origin !== "install") throw new Refused(`${target.release} is a manual upgrade: run the installer to perform it`);
   // A dev build stands for its base release in a later release's prerequisite.
   const ran = from && (onDev ? from.base : from.release);

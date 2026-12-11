@@ -179,7 +179,7 @@ export function releaseChoice(d: { source: ReleaseSource; running(): Promise<{ r
     // A dev build is left only by the owner naming a release: no check offers one, and an installer rerun asks for it.
     const dev = (await d.running())?.release;
     if (dev && isDev(dev)) {
-      if (forInstall) throw new Refused(`this host runs the dev build ${dev}: name the release to install with --release`);
+      if (forInstall) throw new Refused(`this host runs the dev build ${dev}: leave it with the root \`aidenhq-updater update <release>\``);
       return null;
     }
     const { run, ok: listed, stops } = await promoted(forInstall);
