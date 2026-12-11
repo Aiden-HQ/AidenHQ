@@ -2,7 +2,7 @@
 // who works behind it. A tile opens the teammate's page (#/agents/<key>); Rename and Pause are on its menu and save at once,
 // with Undo. Hiring is the page's one primary action.
 import { useEffect, useState, type CSSProperties } from "react";
-import { teammateNameProblem } from "@aidenhq/sdk/teammate-name";
+import { teammateNameProblem } from "../../sdk/src/setting-checks";
 import { useLive } from "./events";
 import { agentChange, agentRev, agentsApi, enabledRev, isTeammate, teammateOf, type RosterAgent } from "./kernel-agents";
 import { SavedReceipt, useLiveSave } from "./live-save";
