@@ -149,3 +149,15 @@ test("what a reaction scan may show follows the sign-in's scopes, and a set that
   expect(await serveReactionSearch(plan, signedIn(ALL_SEARCH, async () => json({ ok: false, error: "missing_scope", needed: "reactions:read" })))).toMatchObject({ refuse: expect.stringContaining("missing the reactions:read permission") });
   expect(await serveReactionSearch(plan, signedIn(ALL_SEARCH, async () => ({ status: 500, headers: {}, body: "" })))).toMatchObject({ refuse: expect.stringContaining("HTTP 500") });
 });
+
+test("a scan stays inside the reply's byte budget and a continuation recovers the rest", async () => {
+  const { slack } = fakeSlackByCursor({ start: page(Array.from({ length: 8 }, (_, i) => item(`C${i}`, `${i}.1`, "pushpin", [ME], { text: "x".repeat(400) }))) });
+  const first = await scanMyReactions({ emoji: "pushpin" }, { slack, userId: ME }, { budget: 1_500 });
+  if (!first.ok || typeof first.nextCursor !== "string") throw new Error("no continuation");
+  expect(first.messages.length).toBeGreaterThan(0);
+  expect(first.messages.length).toBeLessThan(8);
+  const rest = await scanMyReactions({ emoji: "pushpin", cursor: first.nextCursor }, { slack, userId: ME }, { budget: 100_000 });
+  if (!rest.ok) throw new Error(rest.detail);
+  expect(rest.nextCursor).toBeNull();
+  expect(first.messages.length + rest.messages.length).toBe(8);
+});

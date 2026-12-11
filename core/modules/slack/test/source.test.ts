@@ -115,6 +115,7 @@ test("a gap sync of the tape leaves the expected rows and events", async () => {
   const rows = (table: string) => [...new Map(rowsOf(all, table).map((r) => [keyOf(r, decl.tables.find((t) => t.name === table)?.key ?? []), r])).values()];
   const events = new Map<string, SourceEvent>();
   for (const i of news(all)) for (const e of i.events ?? []) events.set(`${e.id}${e.revision ? `:${e.revision}` : ""}`, e);
+  expect([...events.values()].every((e) => e.connection === "slack")).toBe(true);
   await checkExpected(
     {
       connection: "slack",
