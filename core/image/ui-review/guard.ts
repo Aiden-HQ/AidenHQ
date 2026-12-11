@@ -22,7 +22,10 @@ export function refuses(mode: Mode, method: string, url: string): boolean {
   if (mode === "read") return m !== "GET" && m !== "HEAD";
   let path = url;
   try { path = new URL(url).pathname; } catch { /* ignore: not a URL: the whole string */ }
-  return m === "DELETE" || (!["GET", "HEAD", "OPTIONS"].includes(m) && DESTRUCTIVE.test(path));
+  // The server sees the decoded path (`/api/%64elete`); a malformed escape can't be read, so it counts as destructive.
+  let decoded = "";
+  try { decoded = decodeURIComponent(path); } catch { decoded = "delete"; }
+  return m === "DELETE" || (!["GET", "HEAD", "OPTIONS"].includes(m) && DESTRUCTIVE.test(decoded));
 }
 
 const where = (url: string) => { try { const u = new URL(url); return { origin: u.origin, path: u.pathname }; } catch { return { origin: "", path: url.slice(0, 200) }; } };

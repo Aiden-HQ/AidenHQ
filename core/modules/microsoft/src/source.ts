@@ -15,7 +15,7 @@ const GRAPH = "https://graph.microsoft.com/v1.0";
 const SELECT = "id,receivedDateTime,sentDateTime,conversationId,subject,from,sender,toRecipients,ccRecipients,bccRecipients,isDraft,inferenceClassification,internetMessageHeaders,uniqueBody,webLink";
 // Immutable ids keep a message's id when a rule or the owner moves it, which the event ids depend on; text bodies.
 const PREFER = 'IdType="ImmutableId", outlook.body-content-type="text", outlook.timezone="UTC", odata.maxpagesize=200';
-const SEND_HEADER = "X-AidenHQ-Token";
+export const SEND_HEADER = "X-AidenHQ-Token";
 // The delta feeds' positions: a first connect reads from `latest`; a repair lists the whole drive from its start.
 const DRIVE = "/me/drive/root/delta";
 const FROM_LATEST = "/me/drive/root/delta?token=latest";
