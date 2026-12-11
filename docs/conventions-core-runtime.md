@@ -1,0 +1,78 @@
+# Conventions: core, runtime
+
+The core's rules for tool policy and delivery, the model request and the agent loop. Read it with [conventions-code.md](conventions-code.md) (rule ids and how to
+cite them) for any change under `core/` that touches them; the other areas are `conventions-core-*.md`.
+
+- **[R:core.parts-opt-in]** The Board, the apps, the cutover and the code part (computers, code sessions, pushes, checks,
+  CI runners) are optional parts, handed to the runtime as values (`parts: { board, apps, cutover, code }`; the loop comes as
+  `loop`); `core/src/runtime/index.ts` and `core/test/fixture.ts` import them, the sandbox and the loop as types only, so a
+  flow's import graph reaches only the parts it boots. Enforced by: dependency-cruiser `parts-opt-in`.
+- **[R:core.policy-one-check]** Every tool call goes through `policy.authorize`, the only caller of `check`, inside the
+  transaction that acts on it: fence and assignment, then the grant, then owner authority, then spend, all read fresh from
+  the attempt, task, agent, grant, tool and spend rows. A write rechecks at its intent and again at its claim; a read's
+  result is released only if authority still holds after it returns. Every paid call reserves spend before it runs,
+  against the install's day and month limits (summed over every workspace) and, for an attempt, its task's cap
+  (`ModelStep`, `billedCall`, `reserveKeyed`); a call refused before any generation started settles at zero. The day and
+  month limits read the kernel's running total (`core/src/policy/meter.ts`, ADR 0032), with no lock and no database read: a
+  kernel may pass a limit by about its concurrent calls times the largest call. Enforced by: `core/test/flows/policy.test.ts`, `core/test/flows/amendments.test.ts`.
+- **[R:core.authority-from-sender]** Authority follows the verified sender (`authorityOf`): the owner's own session, or a
+  connector that attests the owner; an agent carries the authority of the attempt that acted. An attempt runs with the
+  lowest authority among its inputs, a reply only lowers it, and the stored attempt row is never raised by its caller. Enforced by: `core/test/flows/policy.test.ts`.
+- **[R:core.destructive-only-review]** Only a destructive tool goes to review; reversible writes run with no review and no
+  decision. An escalation opens a decision bound to the write's digest with a deadline, and only the owner (a session or a
+  paired device) decides it. Enforced by: `core/test/flows/writes.test.ts`.
+- **[R:core.signed-writes]** A tool that declares `signs` gets the agent's signature appended in code to that field before
+  the digest is taken, so review, the owner's decision and the vendor see the same text; empty text is refused. Enforced by: `core/test/flows/writes.test.ts`.
+- **[R:core.delivery-unknown]** A write is an intent row under its effect key, then one claim to `sending`, then the vendor
+  call. A process that dies after the claim leaves the write `unknown` unless the executor's `status` proves the outcome;
+  a claim no run will replay (any origin) is reconciled once it is older than any vendor call, and a retry that is not
+  the claim's own run leaves a recent claim alone. Nothing re-sends, and only the owner resolves `unknown`, bar a doubt a cutover
+  imported that the system of record proves (a pull request or merge on GitHub, a closed task: `core/src/cutover/doubts.ts`). Sending
+  again is a new write. A write that has not settled outlives retention, with the attempt that resolving it reads. An attempt's write
+  never stays in `intent`: a review the task's or the install's spend cap refuses leaves it `refused` with the cap's words, and one
+  still in `intent` an hour after its run ended, with no decision, no self-task and no live run of its item, is refused by the
+  reconciler (`core/test/flows/writes.test.ts`).
+  Enforced by: `core/test/restart/gate-*.test.ts`, `core/test/flows/amendments.test.ts`, `core/test/flows/cutover-effects.test.ts`.
+- **[R:core.zdr-one-builder]** One provider-neutral builder, `models` `buildRequest`, makes every model request body,
+  for every caller; a provider's `send` only finishes that body for its vendor. The routing every OpenRouter body carries
+  is one value, `models` `ZDR_ROUTING` (`{ zdr: true }`): the OpenRouter provider writes it last, and the sandbox gateway,
+  which passes a box's harness requests through unbuilt, overwrites any `provider` the box sent with it (adding only the
+  upstreams its run learned to avoid). Enforced by: `core/test/flows/models.test.ts`, `core/test/flows/providers.test.ts`,
+  `core/test/flows/sandbox-gateway.test.ts`.
+- **[R:core.stable-prefix]** A model request's prefix is byte-stable per agent: the rules and loop (or chat) prompt, the
+  `first` module prompts, the handbook, the other module prompts that apply, the skills index and the tools sorted by
+  name, each sorted in byte order. Everything that varies (the time, memory, the task, the thread, the inputs) follows as
+  input items. Enforced by: `core/test/flows/context.test.ts`.
+- **[R:core.context-per-item]** A work item's context is written once, by its first attempt (`core.contexts`: the time it
+  was rendered at, its prefix stored once per distinct text in `core.context_prefixes`), and every later attempt of the item
+  sends that prefix and renders its input as of that time: a changed handbook, prompt, grant or memory never alters a retried item. Grants are rechecked when a tool runs, and the
+  tools offered are the persisted list less those of a connection that needs connecting or is disabled at that read, so a reconnect brings them back.
+  Enforced by: `core/test/flows/context.test.ts`.
+- **[R:core.fence-untrusted]** Only the owner principal's words reach the model as user turns. Everything else goes in
+  a labelled `fence` block: an agent's comment (whatever authority it carries), a notice, connector input, a fenced
+  tool's result, and the task and parent text (hidden comments stripped, at most 12,000 characters). Enforced by:
+  `core/test/flows/context.test.ts`.
+- **[R:core.loop-steps]** The agent loop is the attempt body. Every effect sits in a durable step or behind an effect-key
+  claim. The reply and the own-task close are committed by `finish`. A child wakes its requester when it really closes,
+  whoever closes it (`child.done`, once per close, from `close`; a requester still blocked on other open tasks keeps it owed
+  until its last blocker closes), when its work parks (`child.failed`, once per parked item) or when it asks something
+  (`child.needs`). A reply (or silent note) from a child that stays open wakes no one: a later close or failure carries what
+  it said before (`earlier`; `child.done` also carries the answer that closed it). Streamed text is an in-memory preview,
+  never a record.
+  Enforced by: `core/test/flows/loop.test.ts`, `core/test/flows/amendments.test.ts`, `core/test/flows/work-lifecycle.test.ts`.
+- **[R:core.strict-output]** Model output is parsed strictly and never repaired. A call's arguments go through its
+  tool's `input_schema`; a bad call gets a typed `error:` result, and a bad final gets one corrective user turn. After a
+  tool turn, the history holds the model's own output items, then one `function_call_output` per `call_id`, in the same
+  order. Three malformed turns in a row fail the attempt, and the receipt still settles. Enforced by:
+  `core/test/flows/loop.test.ts`.
+- **[R:core.no-chat-suspension]** A chat task never waits on a timer, a decision or a delivery. A reminder is a timed
+  wake (`core.wakes`) that runs the agent again on its task, and one set in the chat follows the chat across a rollover; each wake's
+  life is in the event log (`wake.set`, `wake.fired`, `wake.dropped` with why: the task closed, was reassigned or is gone);
+  checks are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
+  escalated one, to a self-task. The chat waits only on the owner's own reply to `ask` and on a plan-limit pause.
+  Enforced by: `core/test/flows/chat.test.ts`.
+- **[R:core.evals-on-recorded-tasks]** A change to a prompt file, a model pick or the loop's render cites an eval
+  report on recorded tasks (`core/evals`, `bun run eval`), run on the owner's Mac from the private fixture store with the
+  capped eval key and OpenRouter ZDR: it matches or beats today on the pass rules fixed in `core/evals/score.ts`, at 80%
+  coverage or more; the report informs and does not block, and is re-run as tape days arrive; each task is scored against its recorded outcome, an owner correction in the capture overriding it. Reports hold counts only; no case text enters a repo, a log or CI. See ADR 0020. Enforced by:
+  `core/test/flows/evals.test.ts`.

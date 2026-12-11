@@ -11,6 +11,7 @@ agents:
     title: "Chief of Staff: your single point of contact; delegates and follows up."
     description: "The owner's single point of contact: answers from what it can read, delegates each request to the agent that owns it, follows it to a verified result and sends the daily brief."
     skills:
+      - chief-of-staff.delegation-and-approvals
       - chief-of-staff.library
       - chief-of-staff.connect-something
       - chief-of-staff.daily-brief

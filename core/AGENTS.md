@@ -12,7 +12,7 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   [R:code.test-world], [R:code.test-determinism], [R:code.test-budget], [R:code.test-tiers].
 - Lint and boundaries are the repo root's: `bun run lint` (oxlint bans of `any`, `as`, suppressions) and
   `bun run boundaries` (dependency-cruiser). The pre-commit hook runs the staged `core/` checks.
-- Rules: [R:code.module-entries], [R:code.tests-through-entries] and `docs/conventions-core.md`; the conventions and the core design hold the rest.
+- Rules: [R:code.module-entries], [R:code.tests-through-entries] and `docs/conventions-core-{store,runtime,modules,sandbox}.md` (read the area you change); the conventions and the core design hold the rest.
 - `core/web/` is the Board web, on the kernel's Board contract
   (`core/src/board/contract.ts`, imported as types only; `core/web/src/kernel.ts` is its one fetch wrapper). It has its own
   package, lint config and tests: `cd core/web && bun run typecheck && bun run lint && bun run test`. `bun run dev:board`

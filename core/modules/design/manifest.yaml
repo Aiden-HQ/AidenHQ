@@ -115,6 +115,7 @@ agents:
     model: ~deepseek/deepseek-flash-latest
     reports_to: chief-of-staff
     skills:
+      - design.ui-design-work
       - apps-platform.design-system
       - engineering.supply-chain
       - engineering.engineering-standards

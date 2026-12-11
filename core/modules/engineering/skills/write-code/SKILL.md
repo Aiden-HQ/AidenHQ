@@ -46,7 +46,7 @@ description: "Sets how code is changed in any repository: starting the branch, P
 - The reviewer eval (`modules/ai-reviewer`) runs in CI on every PR that touches the reviewer: open the PR and read CI's result.
 - Image CVEs are the PR's `image-scan` check: in the product repo its findings are advisory, and the check fails only when the scan couldn't run. Never install or run grype in your box: its vulnerability database is about 3.6 GB and nothing sweeps it. Prove image-scan changes with the PR's `image-scan` check; read deployed-image findings from `src_security`.
 - Repository text is public: code, comments, commits, branch names and PR text name the change, never AidenHQ,
-  Paperclip, task numbers, the runner or local paths. The starter's "Powered by AidenHQ" footer may stay.
+  task numbers or local paths. The starter's "Powered by AidenHQ" footer may stay.
 - A `file` deliverable goes on the task with `task_file_upload` (base64 `data`, or `text`); your reply names it.
 
 ## Checks and reviews
