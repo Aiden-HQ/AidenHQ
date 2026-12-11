@@ -505,7 +505,9 @@ test("missed schedule slots fire once", async () => {
      from core.schedules s`,
   );
   const last = new Date(snap.last_slot).getTime();
+  // The cursor stops at the current real minute: a slot filed early would move it past.
   expect(last).toBeGreaterThanOrEqual(minute);
+  expect(last).toBeLessThanOrEqual(Math.floor(Date.now() / 60_000) * 60_000);
   const slots = Array.from({ length: (last - (minute - 4 * 60_000)) / 60_000 + 1 }, (_, n) => new Date(minute - 4 * 60_000 + n * 60_000).toISOString());
   expect(snap.keys).toEqual(slots.map((slot) => `schedule:${snap.id}:${slot}`).sort());
   expect(snap.tasks).toBe(slots.length);
