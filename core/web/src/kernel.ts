@@ -67,8 +67,22 @@ const GATEWAY = new Set([502, 503, 504]);
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const UNCONFIRMED = "Couldn't confirm. Check before sending again.";
 
-async function call<T>(method: string, path: string, body?: unknown, timeoutMs?: number): Promise<T> {
+// Reads of a path that are waiting out a restart: a poll of the same path joins that wait instead of starting its own, so a page polling every
+// few seconds during an outage holds one retry loop, not one per tick.
+const waitingReads = new Map<string, Promise<unknown>>();
+
+function call<T>(method: string, path: string, body?: unknown, timeoutMs?: number): Promise<T> {
   if (method !== "GET") return once<T>(method, path, body, timeoutMs);
+  const joined = timeoutMs === undefined ? waitingReads.get(path) : undefined;
+  if (joined) return joined as Promise<T>;
+  const read: Promise<T> = retrying<T>(path, body, timeoutMs, () => timeoutMs === undefined && waitingReads.set(path, read));
+  const done = () => waitingReads.get(path) === read && waitingReads.delete(path);
+  read.then(done, done);
+  return read;
+}
+
+async function retrying<T>(path: string, body: unknown, timeoutMs: number | undefined, onWait: () => void): Promise<T> {
+  const method = "GET";
   let counted = false;
   // This read's own window: it starts at this read's first restart-like failure.
   let outageStart: number | null = null;
@@ -83,7 +97,7 @@ async function call<T>(method: string, path: string, body?: unknown, timeoutMs?:
         if (!(e instanceof Restarting)) throw e;
         outageStart ??= Date.now();
         if (Date.now() + reconnect.everyMs > outageStart + reconnect.forMs) throw e.error;
-        if (!counted) (counted = true), setWaiting(1);
+        if (!counted) (counted = true), setWaiting(1), onWait();
         await sleep(reconnect.everyMs);
       }
     }
