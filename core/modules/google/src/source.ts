@@ -315,8 +315,8 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
     return { items, ...(r.nextPageToken ? { next: r.nextPageToken } : {}) };
   }
 
-  // The Gmail page token inside a listing cursor: `m|<token>`.
-  const listToken = (page: string | undefined) => page?.replace(/^m\|/, "");
+  // The Gmail page token inside a recovery listing's cursor: `m|<token>`.
+  const listToken = (page: string | undefined) => mailPage(page)?.replace(/^m\|/, "");
 
   // A cursor page inside a label walk: `snap|<label id>|<Gmail page token>`; the mail listing's is `m|<token>`.
   const snapRef = (page: string | undefined) => {
@@ -365,7 +365,6 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
         const held = state[slot];
         const snapState = SnapState.parse(typeof held === "object" && held !== null ? held : {});
         const seeded = wasSeeded(state);
-        const page = mailPage(from.page);
         async function walk(rev: string, w: Watched, token: string | undefined, seen: string[], done: string[], todo: Watched[]): Promise<{ next?: string; items: Item[] }> {
           const r = await snapshot(email, w, tracked, seen, token, rev, seeded && (() => touchedSince((page) => historyPage(rev, page), w.id)));
           if (r.next) {
@@ -391,22 +390,22 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
           if (!("until" in from)) throw new Error("a history read names a window");
           const { reach, patch: reachPatch } = await reachOf(state);
           Object.assign(patch, reachPatch);
-          const r = await listing(email, from.since, listToken(page), await known(), reach, from.until);
+          const r = await listing(email, from.since, listToken(from.page), await known(), reach, from.until);
           if (!r.next && synced.size) patch.synced = [];
           return out({ items: r.items, done: !r.next, ...(r.next ? { next: { kind: "token", token: "history", page: `m|${r.next}` } } : {}) });
         }
         if (!("token" in from)) throw new Error("the mail source reads token cursors in a live walk");
         const { reach, patch: reachPatch } = await reachOf(state);
         Object.assign(patch, reachPatch);
-        const ref = snapRef(page);
-        const first = ref ? watched.find((x) => x.id === ref.label) : page === undefined ? watched.find((w) => !synced.has(w.id)) : undefined;
+        const ref = snapRef(from.page);
+        const first = ref ? watched.find((x) => x.id === ref.label) : from.page === undefined ? watched.find((w) => !synced.has(w.id)) : undefined;
         if (first) {
           const r = await walk(from.token, first, ref?.token, ref?.token ? snapState.seen : [], snapState.done, watched.filter((w) => !synced.has(w.id)));
           // The label walk is not the poll: the walk goes on into History from the same token, so a poll never ends having read none.
           return out({ items: r.items, next: { kind: "token", token: from.token, ...(r.next ? { page: r.next } : {}) }, done: false });
         }
         // A walk of a label no longer tracked ends here: the history read starts over from the committed token.
-        const r = await history(email, from.token, ref ? undefined : page, known, reach, watched, tracked, synced);
+        const r = await history(email, from.token, ref ? undefined : from.page, known, reach, watched, tracked, synced);
         if (r.changed) patch.tracked = trackedJson(tracked);
         return out({ items: r.items, next: r.next === undefined ? { kind: "token", token: r.historyId ?? from.token } : { kind: "token", token: from.token, page: r.next }, done: r.next === undefined });
       });
