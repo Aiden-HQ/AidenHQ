@@ -64,7 +64,7 @@ test("the codex catalog names the OpenRouter default alias and its argv points a
   expect(flags).toContain(`model_catalog_json=${JSON.stringify(CODEX_MODEL_CATALOG)}`);
   const Catalog = z.object({ models: z.array(z.object({
     slug: z.string(), display_name: z.string(), shell_type: z.literal("unified_exec"), visibility: z.literal("list"),
-    supported_in_api: z.boolean(), priority: z.number(), support_verbosity: z.boolean(), apply_patch_tool_type: z.literal("freeform"),
+    supported_in_api: z.boolean(), priority: z.number(), support_verbosity: z.boolean(), apply_patch_tool_type: z.literal("freeform"), supports_search_tool: z.literal(false),
     supported_reasoning_levels: z.array(z.object({ effort: z.string() })), truncation_policy: z.object({ mode: z.literal("tokens"), limit: z.number() }),
     experimental_supported_tools: z.array(z.string()), base_instructions: z.string().min(1),
   })) });

@@ -51,7 +51,7 @@
         "text",
         "image"
       ],
-      "supports_search_tool": true,
+      "supports_search_tool": false,
       "supports_reasoning_effort_updates": false
     }
   ]
