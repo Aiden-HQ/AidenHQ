@@ -109,7 +109,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     // A feed has no history to read: a history walk names the range it could not serve.
     if (r.mode === "history") return unserved(r.from);
     const queue = (await deps.config.queued?.())?.[name.toLowerCase()] ?? null;
-    const pass = await feedPass(r.gh, name, parseState(r.state["feed"]), t, queue, deps.appLogin, await deps.config.signature?.());
+    const pass = await feedPass(r.gh, name, parseState(r.state["feed"]), t, queue, deps.appLogin, await deps.config.signature?.(), deps.echo);
     // The host drops an item it refuses whole and still commits the state: an event it would refuse fails the pass instead (eventOf).
     const events = pass.events.map(eventOf);
     // The time of the read, with its milliseconds: an event is news only when it is not before the scope started.
