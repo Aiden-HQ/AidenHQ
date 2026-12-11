@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { EMBEDDING_MODEL, createModels, createOpenRouter, type Models } from "../../src/models/index.ts";
-import { SearchResult, queryVector, search, startSearchIndexer, type SearchPorts } from "../../src/board/index.ts";
+import { SearchResult, queryVector, search, searchTasks, startSearchIndexer, type SearchPorts } from "../../src/board/index.ts";
 import { close, comment, createAgent, createTask, importHistory, reopen } from "../../src/work/index.ts";
 import { indexTask } from "../../src/board/index.ts";
 import { AttemptId } from "../../src/kinds/index.ts";
@@ -98,6 +98,8 @@ test("the project, label and agent filters apply before the page is cut, so an o
   await w.q("update core.tasks set labels = '{ops}' where id = $1", [other]);
   await s.indexer.pass();
   const ids = async (filter: { project?: string[]; label?: string[]; agent?: string[] }) => (await w.core.store.tx((tx) => search(tx, w.ws, "ledger audit", { limit: 1, model: EMBEDDING_MODEL, filter }))).rows.map((r) => r.id);
+  // The live route reads through searchTasks, which must carry the chips too.
+  expect((await searchTasks(w.core.store, s.ports, w.ws, "ledger audit", { limit: 1, filter: { label: ["finance"] }, requestId: crypto.randomUUID() })).rows.map((r) => r.id)).toEqual([old]);
   expect(await ids({ project: [project!.id] })).toEqual([old]);
   expect(await ids({ label: ["finance"] })).toEqual([old]);
   expect(await ids({ agent: [agent] })).toEqual([old]);

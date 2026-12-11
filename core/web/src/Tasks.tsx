@@ -15,7 +15,7 @@ import { cap } from "./format";
 import { Markdown } from "./markdown";
 import { cronText } from "./settings-format";
 import { DELEGATED, NEW_ROWS, SECTIONS, assignable, cardsOf, delegatedCount, delegatedOf, filerOf, mineCount, nextWeekOf, personOf, progressOf, sectionOf, shortName, sourceOf, upcomingGroups, waitingOf, type Section } from "./own-tasks";
-import { NOTE_TEXT, useTaskSearch } from "./search";
+import { NOTE_TEXT, searchKey, useTaskSearch } from "./search";
 import { FilterChips, FilterSheet } from "./TaskFilterBar";
 import { chipCount, matches, withChip, type Filters } from "./task-filters";
 import { hintOf as keysHint, useTaskKeys, type TaskAction } from "./task-keys";
@@ -277,7 +277,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   // All's Done lane is hidden while Done is off, so its tasks are not held there: search lists them under Older matches instead.
   const allWork = tab === "all" && !showDone ? board.work.filter((c) => c.lane !== "done_today") : board.work;
   const held = new Set([...BUCKETS.flatMap((b) => board.buckets[b]), ...allWork, ...((tab === "planning" || tab === "all") && showDone ? board.done : [])].map((c) => c.id));
-  const olderOn = !!query.trim() && !filters.state?.length && !filters.priority?.length && !filters.updated;
+  const olderOn = !!query.trim() && found.key === searchKey(searchFilter) && !filters.state?.length && !filters.priority?.length && !filters.updated;
   const elsewhere = olderOn ? found.rows.filter((r) => !held.has(r.id)) : [];
   // What the filter counts are taken over: the cards of the tab on screen. All is the union of the owner's plan and the agents' work,
   // counting their done today only while its column is on.

@@ -587,5 +587,5 @@ export async function queryVector(store: Store, p: SearchPorts, ws: WorkspaceId,
 
 export async function searchTasks(store: Store, p: SearchPorts, ws: WorkspaceId, q: string, o: { limit: number; offset?: number; filter?: SearchFilter | undefined; requestId: string }): Promise<{ rows: SearchRow[]; semantic: boolean; more: boolean }> {
   const vector = await queryVector(store, p, ws, q, o.requestId);
-  return store.tx((tx) => search(tx, ws, q, { limit: o.limit, ...(o.offset ? { offset: o.offset } : {}), vector, model: p.model }));
+  return store.tx((tx) => search(tx, ws, q, { limit: o.limit, ...(o.offset ? { offset: o.offset } : {}), ...(o.filter ? { filter: o.filter } : {}), vector, model: p.model }));
 }

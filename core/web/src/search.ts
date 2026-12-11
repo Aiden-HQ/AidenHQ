@@ -10,6 +10,8 @@ export type TaskSearch = {
   /** Every hit, for the matches the board doesn't hold (closed a while ago). */
   rows: SearchResult["rows"];
   busy: boolean;
+  /** The filter these rows were asked with: rows asked under another one are stale for the chips now on. */
+  key?: string;
   /** Matches rank past the rows held: `more()` reads the next page. */
   more?: () => void;
   /** "keyword": no meaning search, keyword hits only; "unavailable": the search failed, so the text hides nothing. */
@@ -23,9 +25,11 @@ const PAGE = 100;
 const NONE: TaskSearch = { rows: [], busy: false, note: null };
 
 /** `filter`: the chips the server applies before it cuts the page, so an older match is never dropped by a chip. */
+export const searchKey = (filter?: SearchFilter) => JSON.stringify(filter ?? null);
+
 export function useTaskSearch(text: string, filter?: SearchFilter): TaskSearch {
   const q = text.trim();
-  const fkey = JSON.stringify(filter ?? null);
+  const fkey = searchKey(filter);
   const [a, setA] = useState<TaskSearch>(NONE);
   const seq = useRef(0);
   const held = useRef<TaskSearch["rows"]>([]);
@@ -46,7 +50,7 @@ export function useTaskSearch(text: string, filter?: SearchFilter): TaskSearch {
       );
     const timer = setTimeout(() => {
       tasksApi.search(q, PAGE, 0, filter).then(
-        (r) => n === seq.current && setA({ hits: new Set(r.rows.map((h) => h.id)), rows: r.rows, busy: false, note: r.semantic ? null : "keyword", ...(r.more ? { more: next } : {}) }),
+        (r) => n === seq.current && setA({ hits: new Set(r.rows.map((h) => h.id)), rows: r.rows, busy: false, key: fkey, note: r.semantic ? null : "keyword", ...(r.more ? { more: next } : {}) }),
         () => n === seq.current && setA({ ...NONE, note: "unavailable" }),
       );
     }, DEBOUNCE_MS);
