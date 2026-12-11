@@ -728,6 +728,72 @@ test("a re-ask no upstream can serve replays the first answer and leaves the mod
   expect(w.or.requests).toHaveLength(3);
 });
 
+test("a re-ask that stalls past the hold replays the first answer and learns nothing", async () => {
+  const w = await world({ gw: { holdMs: 800, idleMs: 2_000 } });
+  const ns = (n: number) => ({ type: "namespace", name: "mcp__aidenhq", tools: Array.from({ length: n }, (_, i) => ({ type: "function", name: `t${i}`, parameters: { type: "object", properties: {} } })) });
+  const exec = { type: "function", name: "exec_command", parameters: { type: "object", properties: { cmd: { type: "string" } }, required: ["cmd"] } };
+  const lost = sse(
+    { type: "response.created", response: { id: "gen-lost2" } },
+    { type: "response.output_item.done", item: fnCall("c1", "exec_command", "{}") },
+    { type: "response.completed", response: { id: "gen-lost2", usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } },
+  );
+  w.or.served("gen-lost2", "SlowHost", "slowhost");
+  w.or.reply(
+    { ...lost, headers: { "x-generation-id": "gen-lost2" } },
+    // The fallback opens with a tool call and then stalls: its answer is judged only when the hold ends, and the hold times out
+    // before the stream's own idle cut.
+    // Three events scripted, two sent: the third never comes, so the stream stays open past the hold.
+    { events: [{ type: "response.created", response: { status: "in_progress" } }, { type: "response.output_item.done", item: fnCall("c9", "exec_command", "{}") }, { type: "response.completed", response: { usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } }], hangAfter: 2 },
+    { events: answer("later") },
+  );
+  const first = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools: [exec, ns(99)] });
+  const text = await first.text();
+  // The stalled fallback never reached the box; the completed first answer did.
+  expect(text).toContain("c1");
+  expect(text).not.toContain("gen-stall");
+  expect(w.or.requests).toHaveLength(2);
+  // A timeout is not a release on visible text: the run learned no upstream to avoid.
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true })).text();
+  expect(w.or.requests[2]?.body["provider"]).toEqual({ ...ZDR_ROUTING });
+});
+
+test("a run whose learned exclusion leaves no route asks again without it", async () => {
+  const w = await world({ gw: { holdMs: 2_000 } });
+  const ns = (n: number) => ({ type: "namespace", name: "mcp__aidenhq", tools: Array.from({ length: n }, (_, i) => ({ type: "function", name: `t${i}`, parameters: { type: "object", properties: {} } })) });
+  const exec = { type: "function", name: "exec_command", parameters: { type: "object", properties: { cmd: { type: "string" } }, required: ["cmd"] } };
+  const lost = sse(
+    { type: "response.created", response: { id: "gen-lost3" } },
+    { type: "response.output_item.done", item: fnCall("c1", "exec_command", "{}") },
+    { type: "response.completed", response: { id: "gen-lost3", usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } },
+  );
+  const fixed = sse(
+    { type: "response.created", response: { id: "gen-good3" } },
+    { type: "response.output_item.done", item: fnCall("c2", "exec_command", JSON.stringify({ cmd: "ls" })) },
+    { type: "response.completed", response: { id: "gen-good3", usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } },
+  );
+  w.or.served("gen-lost3", "BadHost", "badhost");
+  w.or.reply(
+    { ...lost, headers: { "x-generation-id": "gen-lost3" } },
+    fixed,
+    // The remembered exclusion has left only an upstream that is down: no route.
+    { status: 404, body: JSON.stringify({ error: { code: 404, message: "No allowed providers" } }) },
+    { events: answer("recovered") },
+    { events: answer("still fine") },
+  );
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools: [exec, ns(99)] })).text();
+  expect(w.or.requests[1]?.body["provider"]).toEqual({ ...ZDR_ROUTING, ignore: ["badhost"] });
+  // The next call carries the learned exclusion, and its no-route answer is asked again without it.
+  const later = await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true });
+  expect(later.status).toBe(200);
+  expect(await later.text()).toContain("recovered");
+  expect(w.or.requests[2]?.body["provider"]).toEqual({ ...ZDR_ROUTING, ignore: ["badhost"] });
+  expect(w.or.requests[3]?.body["provider"]).toEqual({ ...ZDR_ROUTING });
+  // The no-route was the run's own exclusion, not the model's account-wide availability: later calls still run.
+  const after = await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true });
+  expect(after.status).toBe(200);
+  expect(await after.text()).toContain("still fine");
+});
+
 // Last in the file: an account that refuses the protocol is remembered for the process.
 test("OpenRouter is asked to defer none of a run's tools, unless there are too many or its account refuses the ask", async () => {
   const w = await world();

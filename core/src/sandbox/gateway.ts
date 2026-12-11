@@ -415,11 +415,13 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it failed: passed on as it came`);
       return replay(first, held);
     }
-    // A 200 can still be a failed stream: judged before the box is promised the fallback.
+    // A 200 can still be a failed stream, and a hold that timed out never judged the fallback at all: judged before the box is
+    // promised the fallback. Only the release on visible text carries a fallback on unjudged.
     const retried = await hold(second.res.body, d.holdMs ?? HOLD_MS);
-    if (retried.failed !== undefined || (retried.whole && second.inspect?.().failure !== undefined)) {
+    const judged = retried.failed === undefined && (retried.whole ? second.inspect?.().failure === undefined : retried.why === "visible");
+    if (!judged) {
       await retried.reader.cancel().catch(() => undefined);
-      console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it failed in its stream: passed on as it came`);
+      console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it ${retried.whole ? "failed in its stream" : "did not finish in time"}: passed on as it came`);
       return replay(first, held);
     }
     rememberAvoided(avoidKey, upstream);
@@ -520,6 +522,12 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
         return { reask: true };
       }
       if (kind === "transient") return { retry: { afterMs: retryAfterMs(res.headers.get("retry-after")) } };
+      // A no-route answer may be this run's own learned exclusion's doing (the only other upstream is down): forget the
+      // learned upstreams and ask once more without them, rather than ending the run on a route it could still take.
+      if (kind === "model_unavailable" && !quiet && ignored.length) {
+        AVOIDED.delete(avoidKey);
+        return { reask: true };
+      }
       // Our own exclusion may be the only reason a route is gone: that is not the model's account-wide availability.
       if (kind === "model_unavailable" && !quiet && !ignored.length) memory.set(scope("unavailable"), model, r.message);
       return { res: await terminal(kind, r.message, { upstream_status: status }) };
@@ -618,6 +626,12 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
           if (r.kind === "transient") {
             await d.store.tx((tx) => releaseUnstarted(tx, c, rec("transient", res.status)));
             return { retry: { afterMs: retryAfterMs(res.headers.get("retry-after")) } };
+          }
+          // A no-route failure in the stream may be this run's own learned exclusion's doing: ask once more without them.
+          if (r.kind === "model_unavailable" && !quiet && ignored.length) {
+            await d.store.tx((tx) => releaseUnstarted(tx, c, rec(r.kind, res.status)));
+            AVOIDED.delete(avoidKey);
+            return { reask: true };
           }
           // Quota, a lost sign-in or a refusal: its failure event goes on to the box, which ends the turn.
           if (!(r.kind === "quota" || r.kind === "auth")) {
@@ -724,9 +738,10 @@ function rememberAvoided(key: string, upstream: string): void {
 
 // Text the model writes for a reader ends the hold at once (its harness shows it live): that answer goes on unjudged.
 const VISIBLE_TEXT = "response.output_text.delta";
-type Held = { chunks: Uint8Array[]; whole: boolean; reader: ReadableStreamDefaultReader<Uint8Array>; pending?: ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> | undefined; failed?: unknown };
+type Held = { chunks: Uint8Array[]; whole: boolean; why?: "visible" | "timeout" | "size"; reader: ReadableStreamDefaultReader<Uint8Array>; pending?: ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> | undefined; failed?: unknown };
 // An answer read ahead before any of it goes on: `whole` when it ended inside the bound, else what is left to read (`pending`:
-// the read in flight when the time ran out; `failed`: the stream broke).
+// the read in flight when the time ran out; `why`: the intentional release on visible text, the hold bound, or the size bound;
+// `failed`: the stream broke).
 async function hold(body: ReadableStream<Uint8Array>, ms: number): Promise<Held> {
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
@@ -743,15 +758,15 @@ async function hold(body: ReadableStream<Uint8Array>, ms: number): Promise<Held>
       let timer: ReturnType<typeof setTimeout> | undefined;
       const r = left > 0 ? await Promise.race([pending, new Promise<undefined>((ok) => (timer = setTimeout(() => ok(undefined), left)))]) : undefined;
       clearTimeout(timer);
-      if (!r) return { chunks, whole: false, reader, pending };
+      if (!r) return { chunks, whole: false, why: "timeout", reader, pending };
       pending = undefined;
       if (r.done) return { chunks, whole: true, reader };
       chunks.push(r.value);
       size += r.value.byteLength;
       parser.feed(dec.decode(r.value, { stream: true }));
-      if (visible) return { chunks, whole: false, reader };
+      if (visible) return { chunks, whole: false, why: "visible", reader };
     }
-    return { chunks, whole: false, reader };
+    return { chunks, whole: false, why: "size", reader };
   } catch (failed) {
     return { chunks, whole: false, reader, failed };
   }
