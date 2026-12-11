@@ -50,7 +50,9 @@ async function main() {
     const synced = lines(git("diff", "--name-only")).filter((f: string) => !before.has(f));
     if (synced.length) console.log(`sync-shared updated ${synced.length} copied file(s): commit them\n  ${synced.join("\n  ")}`);
   }
-  const files = changedFiles(mergeBase);
+  // A round that merged main in holds what main brought too: the fix is what also differs from the base's own merge-base.
+  const own = fixBase === undefined ? undefined : new Set(changedFiles(git("merge-base", base, "HEAD")));
+  const files = changedFiles(mergeBase).filter((f) => own?.has(f) ?? true);
   const sel = select(files);
   console.log(`Diff against ${fixBase ? "the PR head" : base} (merge-base ${mergeBase.slice(0, 12)}): ${files.length} file(s)`);
   console.log(sel.all ? `Every suite: ${sel.why}` : sel.names.length ? "Suites touched by the changed files" : "No suite needs testing");

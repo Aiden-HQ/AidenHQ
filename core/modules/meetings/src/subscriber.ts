@@ -20,7 +20,7 @@ const LEASE = "30 minutes";
 export type Delivered = { position: string; source: string; connection?: string; kind: string; body: unknown; at?: string };
 type Out =
   | { kind: "enqueue"; agent: string; routine: string; body: Record<string, unknown>; of?: string[] }
-  | { kind: "create_task"; owner: true; title: string; body: string; key: string; dedupe_closed: true; labels: string[]; priority: "low" | "medium" | "high"; evidence: Record<string, unknown>; of?: string[] }
+  | ({ kind: "create_task"; title: string; body: string; key: string; dedupe_closed: true; labels: string[]; priority: "low" | "medium" | "high"; evidence: Record<string, unknown>; of?: string[] } & ({ owner: true } | { agent: string }))
   | { kind: "emit"; event: string; body: Record<string, unknown> };
 export type Effect = { position: string } & Out;
 
@@ -46,12 +46,31 @@ function ownerMatches(actionOwner: string | null, ownerName: string | undefined)
 }
 
 type Attendee = { name?: string; email?: string };
-/** The one attendee a commitment's owner text names (every word of it in the attendee's name); none or several: only the name. */
-function counterpartyOf(who: string, attendees: Attendee[]): { name: string; address?: string } {
+/** The attendees a commitment's owner text names (every word of it in the attendee's name). */
+function attendeesNamed(who: string, attendees: Attendee[]): Attendee[] {
   const want = who.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1);
-  const hit = want.length ? attendees.filter((p) => p.name && want.every((w) => (p.name ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).includes(w))) : [];
+  return want.length ? attendees.filter((p) => p.name && want.every((w) => (p.name ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).includes(w))) : [];
+}
+
+/** The one attendee a commitment's owner text names; none or several: undefined, the commitment's person is not verified. */
+function counterpartyOf(who: string, attendees: Attendee[]): { name: string; address?: string } | undefined {
+  const hit = attendeesNamed(who, attendees);
   const [one] = hit;
-  return hit.length === 1 && one ? { name: one.name ?? who, ...(one.email ? { address: one.email.toLowerCase() } : {}) } : { name: who };
+  return hit.length === 1 && one?.name ? { name: one.name, ...(one.email ? { address: one.email.toLowerCase() } : {}) } : undefined;
+}
+
+type Teammate = { key: string; name: string };
+/** The one enabled teammate whose whole name an action's owner text is (case-insensitive); none or several: undefined. */
+function teammateOf(who: string | null, roster: Teammate[]): Teammate | undefined {
+  const want = (who ?? "").trim().toLowerCase();
+  const hit = want ? roster.filter((t) => t.name.trim().toLowerCase() === want) : [];
+  return hit.length === 1 ? hit[0] : undefined;
+}
+
+/** The install's enabled agents, from the core's team directory. */
+async function teamRoster(host: HostApi["host"]): Promise<Teammate[]> {
+  const raw = await host("agents.directory", { connections: [] });
+  return (Array.isArray(raw) ? raw : []).flatMap((t) => (isMap(t) && t.enabled === true && typeof t.key === "string" && typeof t.name === "string" ? [{ key: t.key, name: t.name }] : []));
 }
 
 type Found = { key: string; open: boolean };
@@ -81,13 +100,23 @@ async function ownerSettings(host: HostApi["host"]): Promise<{ name?: string; ti
 
 const dateIn = (ms: number, timezone: string): string => new Intl.DateTimeFormat("en-CA", { timeZone: timezone }).format(new Date(ms));
 
-/** One action as the task code files for it: the owner's own (`meeting-action`), or another person's commitment (`waiting-on`). */
-export function taskFor(a: Action, m: { id: string; title: string; start_at: string; attendees: Attendee[]; html_link?: string | undefined }, owner: { name?: string; timezone: string }, legacy: boolean, position: string | null): Out | undefined {
+/**
+ * One action as the task code files for it: the owner's own (`meeting-action`), or another person's commitment (`waiting-on`),
+ * filed only when the owner organised the meeting or is owed the deliverable, and only for the one attendee its owner text names.
+ * An action the owner gave to a teammate by name (they ran the meeting, or the extraction says they asked) is that agent's task.
+ */
+export function taskFor(a: Action, m: { id: string; title: string; start_at: string; attendees: Attendee[]; html_link?: string | undefined; organized_by_owner?: boolean | undefined; dated?: boolean | undefined }, owner: { name?: string; timezone: string }, legacy: boolean, position: string | null, roster: Teammate[] = []): Out | undefined {
   if (!a.key) return undefined;
-  if (Date.now() - Date.parse(m.start_at) > MAX_FILING_AGE_DAYS * 86_400_000) return undefined;
+  if (m.dated === false || Date.now() - Date.parse(m.start_at) > MAX_FILING_AGE_DAYS * 86_400_000) return undefined;
   const mine = a.mine ?? ownerMatches(a.owner, owner.name);
   // Publications made before `mine` existed file only the owner's own actions: others' commitments start from the switch.
   if (!mine && (legacy || !a.owner)) return undefined;
+  const teammate = mine ? undefined : teammateOf(a.owner, roster);
+  // An explicit `asked_by_owner: false` stands, and a name that is also one or several attendees' is no verified teammate.
+  const given = teammate !== undefined && a.asked_by_owner !== false && (m.organized_by_owner === true || a.asked_by_owner === true) && attendeesNamed(a.owner ?? "", m.attendees).length === 0;
+  const who = mine || given ? undefined : counterpartyOf(a.owner ?? "", m.attendees);
+  // Another person's commitment needs a verified person, and a reason for the owner to follow it: they ran the meeting or are owed it.
+  if (!mine && !given && (!who || (a.mine === undefined && ownerMatches(a.owner, owner.name)) || !(m.organized_by_owner === true || a.owed_to_owner === true))) return undefined;
   const due = typeof a.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(a.due) ? a.due : undefined;
   const day = dateIn(Date.parse(m.start_at), owner.timezone);
   const body = [
@@ -99,11 +128,11 @@ export function taskFor(a: Action, m: { id: string; title: string; start_at: str
     "",
     "## Reason",
     "",
-    mine ? "The owner took this on in the meeting." : `${inline(a.owner ?? "Someone")} took this on in the meeting.`,
+    mine ? "The owner took this on in the meeting." : given ? `The owner asked ${inline(teammate.name)} to take this on in the meeting.` : `${inline(a.owner ?? "Someone")} took this on in the meeting.`,
     "",
     "## Suggested action",
     "",
-    mine ? inline(a.action) : "Check it was done; Open Loops follows it up.",
+    mine || given ? inline(a.action) : "Check it was done; Open Loops follows it up.",
   ].join("\n");
   const origin = { connection: "meetings", account: "", conversation: m.id, at: m.start_at, ...(m.html_link ? { url: m.html_link } : {}) };
   const soon = due !== undefined && due <= dateIn(Date.now() + 86_400_000, owner.timezone);
@@ -111,7 +140,8 @@ export function taskFor(a: Action, m: { id: string; title: string; start_at: str
   if (mine) {
     return { kind: "create_task", owner: true, title: inline(a.action).slice(0, 500), body, key: filingKey(m.id, a.key), dedupe_closed: true, labels: ["meeting-action"], priority: soon ? "high" : "medium", evidence: { origin, ...(due ? { due } : {}) }, ...of };
   }
-  const who = counterpartyOf(a.owner ?? "", m.attendees);
+  if (given) return { kind: "create_task", agent: teammate.key, title: inline(a.action).slice(0, 500), body, key: filingKey(m.id, a.key), dedupe_closed: true, labels: ["meeting-action"], priority: soon ? "high" : "medium", evidence: { origin, ...(due ? { due } : {}) }, ...of };
+  if (!who) return undefined;
   return { kind: "create_task", owner: true, title: inline(`${who.name}: ${a.action}`).slice(0, 500), body, key: filingKey(m.id, a.key), dedupe_closed: true, labels: ["waiting-on"], priority: "low", evidence: { origin, counterparty: who, ...(due ? { due } : {}) }, ...of };
 }
 
@@ -125,18 +155,19 @@ async function file(q: Query, host: HostApi["host"], out: Out[]): Promise<boolea
   );
   if (!rows.length) return false;
   const owner = await ownerSettings(host);
+  const roster = await teamRoster(host);
   let more = false;
   for (const r of rows) {
     if (out.length >= PASS_EFFECTS) {
       more = true;
       break;
     }
-    const { rows: ms } = await q("select id, title, start_at, attendees, html_link, deleted from meetings where id = $1", [r.meeting_id]);
+    const { rows: ms } = await q("select id, title, start_at, attendees, html_link, organized_by_owner, dated, deleted from meetings where id = $1", [r.meeting_id]);
     const m = ms[0];
     const actions = Array.isArray(r.actions) ? stored<Action[]>(r.actions) : [];
-    const meeting = m && { id: String(m.id), title: String(m.title), start_at: m.start_at instanceof Date ? m.start_at.toISOString() : String(m.start_at), attendees: Array.isArray(m.attendees) ? stored<Attendee[]>(m.attendees) : [], ...(str(m.html_link) ? { html_link: str(m.html_link) } : {}) };
+    const meeting = m && { id: String(m.id), title: String(m.title), start_at: m.start_at instanceof Date ? m.start_at.toISOString() : String(m.start_at), attendees: Array.isArray(m.attendees) ? stored<Attendee[]>(m.attendees) : [], ...(str(m.html_link) ? { html_link: str(m.html_link) } : {}), organized_by_owner: m.organized_by_owner === true, dated: m.dated !== false };
     // A meeting that lost its last source is retired: its publication settles without filing anything.
-    const wanted = meeting && m?.deleted !== true ? actions.flatMap((a) => { const t = taskFor(a, meeting, owner, r.legacy === true, str(r.position) ?? null); return t && t.kind === "create_task" ? [t] : []; }) : [];
+    const wanted = meeting && m?.deleted !== true ? actions.flatMap((a) => { const t = taskFor(a, meeting, owner, r.legacy === true, str(r.position) ?? null, roster); return t && t.kind === "create_task" ? [t] : []; }) : [];
     const have = await found(host, wanted.map((t) => t.key));
     const missing = wanted.filter((t) => !have.has(t.key));
     const fails = Number(r.fails) || 0;
