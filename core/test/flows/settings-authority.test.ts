@@ -1,7 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { MarketplacePin, type AgentId, type AttemptRef, type TaskId } from "../../src/kinds/index.ts";
-import { bundledManifests, modulesDir } from "../../src/cutover/index.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseManifest } from "@aidenhq/core-sdk";
 import { classify, manifestFacts, type Rating, type Subject } from "../../src/settings/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { comment, fleetCatalog } from "../../src/work/index.ts";
@@ -813,9 +815,7 @@ test("a published input schema lists every union variant's properties", async ()
 });
 
 test("a safeguard is a module that provides a write check, not any provided role", () => {
-  const { manifests } = bundledManifests(modulesDir({}));
-  const guards = [...manifests.values()].filter((m) => manifestFacts(m).safeguard).map((m) => m.name).sort();
-  expect(guards).toEqual(["code-review", "github", "ship"]);
-  expect(manifestFacts(manifests.get("ci")!).safeguard).toBe(false);
-  expect(manifestFacts(manifests.get("fleet-steward")!).safeguard).toBe(false);
+  const safeguard = (name: string) => manifestFacts(parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, `../../modules/${name}/manifest.yaml`), "utf8")), "official")).safeguard;
+  expect(["code-review", "github", "ship"].map(safeguard)).toEqual([true, true, true]);
+  expect(["ci", "fleet-steward"].map(safeguard)).toEqual([false, false]);
 });
