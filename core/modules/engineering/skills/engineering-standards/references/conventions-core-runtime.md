@@ -38,7 +38,7 @@ cite them) for any change under `core/` that touches them; the other areas are `
   is one value, `models` `ZDR_ROUTING` (`{ zdr: true }`): the OpenRouter provider writes it last, and the sandbox gateway,
   which passes a box's harness requests through unbuilt, overwrites any `provider` the box sent with it (adding only the
   upstreams its run learned to avoid). Enforced by: `core/test/flows/models.test.ts`, `core/test/flows/providers.test.ts`,
-  `core/test/flows/sandbox-gateway.test.ts`.
+  `core/test/flows/gateway-model.test.ts`.
 - **[R:core.stable-prefix]** A model request's prefix is byte-stable per agent: the rules and loop (or chat) prompt, the
   `first` module prompts, the handbook, the other module prompts that apply, the skills index and the tools sorted by
   name, each sorted in byte order. Everything that varies (the time, memory, the task, the thread, the inputs) follows as
