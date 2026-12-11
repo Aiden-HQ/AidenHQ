@@ -520,6 +520,25 @@ test("merge waits and fails by the merge rule and code review's verdict, then me
   expect(json(puts[0])).toEqual({ sha: HEAD, merge_method: "squash", commit_message: expect.stringMatching(/^AidenHQ-Merge: [0-9a-f-]{36}$/) });
 }, 90_000);
 
+test("pr_merge sends nothing while GitHub holds the merge and merges once it reads CLEAN; pr_state shows the checks as the rule judged them", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  let state = mergeState({ merge: "BLOCKED" });
+  w.vendor.state.answer = (r) => filesAnswer(r) ?? (path(r) === "/graphql" ? { status: 200, body: state } : { status: 200, body: { merged: true, sha: "c".repeat(40) } });
+  const merge = () => w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD });
+  // The merge may be sent as an identity that can bypass the branch rules: a state GitHub has not settled is a wait, never a send.
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", settling: true } } });
+  expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("wait:") });
+  expect(sent(w)).toHaveLength(0);
+  state = mergeState();
+  expect(await merge()).toMatchObject({ kind: "ok", result: { merged: true } });
+  // Ship reads these: an informational check is marked, an aggregate whose only run was cancelled is still to finish.
+  state = mergeState({ checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }, { name: "legacy-tree", conclusion: "FAILURE", required: false }] });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ result: { checks: [{ name: "ci-required", status: "SUCCESS" }, { name: "legacy-tree", status: "FAILURE", required: false }] } });
+  state = mergeState({ checks: [{ name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", conclusion: "CANCELLED" }, { name: "build", conclusion: "SUCCESS" }] });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ result: { checks: expect.arrayContaining([{ name: "ci-required", status: "PENDING" }]), merge: { do: "wait" } } });
+}, 90_000);
+
 test("a caller's own stop label holds the merge besides ship:stop, and the default label still holds", async () => {
   g = await world("main", MAIN);
   const w = g;

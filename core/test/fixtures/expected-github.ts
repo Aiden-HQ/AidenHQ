@@ -45,6 +45,12 @@ export const github: Expected = {
       {"repo": "o/r", "pr_number": 5, "event_id": "RRE_2", "kind": "review_requested", "actor": "dev", "subject": "core", "at": "2026-11-27T11:00:00.000Z"},
       {"repo": "o/r", "pr_number": 5, "event_id": "HRF_1", "kind": "head_ref_force_pushed", "actor": "dev", "subject": "1".repeat(40), "at": "2026-11-27T11:00:00.000Z"},
       {"repo": "o/r", "pr_number": 5, "event_id": "BRC_1", "kind": "base_ref_changed", "actor": "dev", "subject": "dev->main", "at": "2026-11-27T11:00:00.000Z"},
+      {"repo": "o/r", "pr_number": 5, "event_id": "RFR_1", "kind": "ready_for_review", "actor": "dev", "subject": null, "at": "2026-11-27T11:00:00.000Z"},
+      {"repo": "o/r", "pr_number": 5, "event_id": "ME_1", "kind": "merged", "actor": "dev", "subject": null, "at": "2026-11-27T11:00:00.000Z"},
+      {"repo": "o/r", "pr_number": 5, "event_id": "CE_1", "kind": "closed", "actor": "dev", "subject": null, "at": "2026-11-27T11:00:00.000Z"},
+      {"repo": "o/r", "pr_number": 5, "event_id": "LE_1", "kind": "labeled", "actor": "dev", "subject": "perf", "at": "2026-11-27T11:00:00.000Z"},
+      {"repo": "o/r", "pr_number": 5, "event_id": "RDE_1", "kind": "review_dismissed", "actor": "dev", "subject": "lead", "at": "2026-11-27T11:00:00.000Z"},
+      {"repo": "o/r", "pr_number": 5, "event_id": "AE_1", "kind": "assigned", "actor": "dev", "subject": "lead", "at": "2026-11-27T11:00:00.000Z"},
     ] },
     pr_comment: { n: 4, has: [
       {"repo": "o/r", "pr_number": 5, "comment_id": "IC_2", "kind": "issue", "review_id": null, "author": "dependabot[bot]", "author_type": "Bot", "path": null, "in_reply_to": null, "thread_id": null, "created_at_src": "2026-11-27T13:00:00.000Z"},
