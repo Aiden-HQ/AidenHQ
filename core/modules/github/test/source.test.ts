@@ -1,12 +1,16 @@
+import { readOwn, z, type HostApi, type SourceImpl } from "@aidenhq/core-sdk";
 import { sourceReader, validateDecl, type SourceCalls } from "../../../src/sources/index.ts";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { world } from "../../../test/fixture.ts";
+import { github as expected } from "../../../test/fixtures/expected-github.ts";
 import { memVault } from "../../../test/fixtures/source-world.ts";
+import { sourceSuite, type SourceSuite } from "../../../test/fixtures/source-suite.ts";
 import { until } from "../../../test/until.ts";
 import { authNeed, forbiddenNeed, orgLevelForbidden } from "../src/api.ts";
+import { DECL } from "../src/decl.ts";
 import { githubSource } from "../src/source.ts";
-import { config, fakeGithub } from "./fake-github.ts";
+import { config, fakeGithub, type FakeGithub } from "./fake-github.ts";
 import { boardPart } from "../../../src/board/index.ts";
 
 const MIN = 60_000;
@@ -95,39 +99,14 @@ async function run(o: Opts, fn: (s: S) => Promise<void>) {
   }
 }
 
-// The golden outputs (`<input>.legacy.json`) come from the legacy mappers at df9722227 on the same synthetic input. Complete key
-// sets per table and every vendor column: a missing key, an extra key and a differing column each fail, listed.
-type Golden = { tables: Record<string, { key: string[]; rows: Record<string, unknown>[] }> };
-// A time as an instant: the store prints it with an offset where the vendor wrote a Z.
-const norm = (v: unknown) => (typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/.test(v) ? new Date(v).toISOString() : (v ?? null));
-function differs(golden: Golden, got: Record<string, Record<string, unknown>[]>): string[] {
-  const out: string[] = [];
-  for (const [name, g] of Object.entries(golden.tables)) {
-    const rows = got[name] ?? [];
-    const keyOf = (r: Record<string, unknown>) => JSON.stringify(g.key.map((k) => r[k] ?? null));
-    const want = new Map(g.rows.map((r) => [keyOf(r), r]));
-    const have = new Map(rows.map((r) => [keyOf(r), r]));
-    for (const k of want.keys()) if (!have.has(k)) out.push(`${name}: missing ${k}`);
-    for (const k of have.keys()) if (!want.has(k)) out.push(`${name}: extra ${k}`);
-    for (const [k, w] of want) {
-      const h = have.get(k);
-      if (!h) continue;
-      for (const c of new Set([...Object.keys(w), ...Object.keys(h)])) if (JSON.stringify(norm(w[c])) !== JSON.stringify(norm(h[c]))) out.push(`${name} ${k} ${c}: legacy ${JSON.stringify(w[c] ?? null)} ported ${JSON.stringify(h[c] ?? null)}`);
-    }
-  }
-  return out;
-}
-
-// ---- the synthetic org and repo the goldens were made from
-const ORG_TABLES = ["issue", "project", "project_item", "users"];
-const PR_TABLES = ["pr_stat", "pr_review", "pr_event", "ci_check", "pr_comment", "pr_thread", "pr_file", "users", "repo_commit", "gh_release", "deployment"];
+// ---- the synthetic org and repo the scenario is made from
 
 // What search answers: the items inside the query's `updated:` window, oldest change first, a page at a time.
 const windowOf = (q: string) => {
   const m = /updated:(?:>=(\S+)|(\S+?)\.\.(\S+))/.exec(q);
   return { from: m?.[1] ?? m?.[2] ?? "", to: m?.[3] ?? "9999" };
 };
-function serveOrg(s: S, input: ReturnType<typeof tape>) {
+function serveOrg(s: { gh: FakeGithub }, input: ReturnType<typeof tape>) {
   s.gh.set("/users/o", { type: input.account.type });
   s.gh.set("/orgs/o/repos?type=all", []);
   s.gh.serve("/search/issues", (u) => {
@@ -146,7 +125,7 @@ function connection(list: unknown[], v: Record<string, unknown>) {
   const end = Math.min(list.length, off + Number(v["first"]));
   return { pageInfo: { hasNextPage: end < list.length, endCursor: String(end) }, nodes: list.slice(off, end) };
 }
-function servePrs(s: S, nodes: () => Record<string, unknown>[], dead?: (v: Record<string, unknown>) => boolean) {
+function servePrs(s: { gh: FakeGithub }, nodes: () => Record<string, unknown>[], dead?: (v: Record<string, unknown>) => boolean) {
   const parts = tape("velocity.input.json");
   const newestFirst = (xs: Record<string, unknown>[], key: string) => [...xs].sort((a, b) => String(b[key]).localeCompare(String(a[key])));
   s.gh.gql("commits", (v) => {
@@ -175,7 +154,7 @@ function servePrs(s: S, nodes: () => Record<string, unknown>[], dead?: (v: Recor
 }
 
 // The REST workflow runs of o/r, newest first, filtered the way GitHub filters a list: `created` range, `status`, `branch`, a page at a time.
-function serveRuns(s: S, input: { runs: Record<string, unknown>[]; jobs: Record<string, unknown[]> }): string[] {
+function serveRuns(s: { gh: FakeGithub }, input: { runs: Record<string, unknown>[]; jobs: Record<string, unknown[]> }): string[] {
   const asked: string[] = [];
   s.gh.serve("/repos/o/r/actions/runs", (u) => {
     asked.push(`${u.search}`);
@@ -188,36 +167,67 @@ function serveRuns(s: S, input: { runs: Record<string, unknown>[]; jobs: Record<
     return { total_count: runs.length, workflow_runs: runs.slice((page - 1) * size, page * size) };
   });
   for (const r of input.runs) {
+    // A run still going is asked for by itself on a later pass.
+    s.gh.set(`/repos/o/r/actions/runs/${String(r["id"])}`, r);
     s.gh.serve(`/repos/o/r/actions/runs/${String(r["id"])}/attempts/${String(r["run_attempt"] ?? 1)}/jobs`, () => ({ total_count: 0, jobs: input.jobs[String(r["id"])] ?? [] }));
   }
   return asked;
 }
 
-test("relations match legacy", () =>
-  run({}, async (s) => {
-    const golden = tape("legacy-relations.json");
-    const { rows } = await s.w.db.owner.pool.query(
-      `select c.relname as rel, c.relkind as kind, a.attname as col, format_type(a.atttypid, a.atttypmod) as type from pg_class c join pg_namespace n on n.oid = c.relnamespace
-       join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped where n.nspname = 'src_github' and c.relkind in ('r', 'v') order by c.relname, a.attnum`,
-    );
-    const got: Record<string, { kind: string; columns: [string, string][] }> = {};
-    for (const r of rows) (got[r.rel] ??= { kind: r.kind === "v" ? "view" : "table", columns: [] }).columns.push([r.col, r.type]);
-    // The only differences: the leading workspace_id on each table, and the per-schema `scope` table (cursors live in core.source_scopes).
-    // The host's `change` table keeps its sequence first.
-    const lead = (name: string, cols: [string, string][]): [string, string][] => (name === "change" ? [cols[0] ?? ["seq", "bigint"], ["workspace_id", "uuid"], ...cols.slice(1)] : [["workspace_id", "uuid"], ...cols]);
-    const want = Object.fromEntries(Object.entries(golden.relations as Record<string, { kind: string; columns: [string, string][] }>).map(([name, r]) => [name, r.kind === "table" ? { ...r, columns: lead(name, r.columns) } : r]));
-    const { scope: _scope, ...ported } = got;
-    expect(ported).toEqual(want);
-    const comments = (await s.w.db.owner.pool.query("select c.relname as rel, d.description as text from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_description d on d.objoid = c.oid and d.objsubid = 0 where n.nspname = 'src_github' and c.relkind = 'v'")).rows;
-    expect(Object.fromEntries(comments.map((r) => [r.rel, r.text]))).toEqual(golden.viewComments);
-  }));
+// The github source as the runner runs it, over the world's `http.fetch`, which the synthetic GitHub answers.
+const githubImpl = (now: () => Date): SourceImpl => {
+  const source = (ctx: HostApi, at: { now?: Date | undefined }) =>
+    githubSource({
+      http: ctx.http.fetch,
+      now: () => (at.now ?? now()).getTime(),
+      config: { ...config({ orgs: ["o"], coverage: ["o/r"] }), jobsRead: async (repo, ids) => z.array(z.object({ run_id: z.string(), jobs_attempt: z.number() })).parse(await readOwn(ctx, "jobs_read", [repo, ids])) },
+    });
+  const page = (r: Awaited<ReturnType<ReturnType<typeof githubSource>["fetch"]>>) => {
+    if (!("page" in r)) throw new Error(`fetch answered ${JSON.stringify(r)}`);
+    return r.page;
+  };
+  return {
+    decl: DECL,
+    scopes: (account, ctx) => source(ctx, {}).scopes(account),
+    start: (at, since, ctx) => source(ctx, at).start(at.scope, since),
+    fetch: async (at, from, mode, state, ctx) => page(await source(ctx, at).fetch(at.scope, from, mode, state)),
+  };
+};
+// o's issues, pull requests and Roadmap board; o/r's pull requests, commits, releases, deployments and workflow runs.
+function githubVendor() {
+  const gh = fakeGithub();
+  const v = { gh, org: tape("org.input.json"), answer: (tool: string): never => { throw new Error(`github reads no tool (${tool})`); } };
+  gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
+  serveOrg(v, v.org);
+  servePrs(v, () => tape("velocity.input.json").nodes);
+  serveRuns(v, tape("runs.input.json"));
+  return v;
+}
+const suite: SourceSuite<ReturnType<typeof githubVendor>> = {
+  module: "github",
+  connection: "github",
+  impl: githubImpl,
+  vendor: githubVendor,
+  http: (v) => v.gh.http,
+  moves: { coverage_repo: ["commits_through", "releases_through", "deployments_through", "runs_through"] },
+  at: new Date(T),
+  async play(w, v) {
+    await w.connect();
+    await w.settle();
+    // The board loses an item; the next passes read it again.
+    v.org.items["1"] = v.org.items["1"].slice(0, 2);
+    serveOrg(v, v.org);
+    await w.advance(2 * 3_600_000 + 20 * MIN);
+  },
+  expected,
+};
+sourceSuite(suite);
 
-test("org: same input, same rows as legacy; a second replay changes nothing", () =>
+test("org: a replay of the whole window changes nothing, and an item gone from the board is removed, not deleted", () =>
   run({ orgs: ["o"] }, async (s) => {
     serveOrg(s, tape("org.input.json"));
     await s.connect();
     await s.idle("org:o");
-    expect(differs(tape("org.legacy.json"), await s.dump(ORG_TABLES))).toEqual([]);
     const seq = (await s.w.q("select max(seq) as n from src_github.issue"))[0].n;
     const changes = (await s.w.q("select count(*)::int as n from src_github.change"))[0].n;
     // The cursor rewound over the whole window: every item is read again, and nothing is written.
@@ -225,8 +235,6 @@ test("org: same input, same rows as legacy; a second replay changes nothing", ()
     await s.nextPass("org:o");
     expect((await s.w.q("select max(seq) as n from src_github.issue"))[0].n).toBe(seq);
     expect((await s.w.q("select count(*)::int as n from src_github.change"))[0].n).toBe(changes);
-    expect(differs(tape("org.legacy.json"), await s.dump(ORG_TABLES))).toEqual([]);
-    // The board read again, an item gone from it is removed, not deleted.
     const input = tape("org.input.json");
     input.items["1"] = input.items["1"].slice(0, 2);
     serveOrg(s, input);
@@ -238,16 +246,6 @@ test("org: same input, same rows as legacy; a second replay changes nothing", ()
     expect(items).toEqual([{ item_id: "PVTI_1", removed: false }, { item_id: "PVTI_2", removed: false }, { item_id: "PVTI_3", removed: true }]);
   }));
 
-test("velocity: same input, same rows as legacy", () =>
-  run({ coverage: ["o/r"] }, async (s) => {
-    const input = tape("velocity.input.json");
-    s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
-    servePrs(s, () => input.nodes);
-    await s.connect();
-    await s.idle("velocity:o/r");
-    expect(differs(tape("velocity.legacy.json"), await s.dump(PR_TABLES))).toEqual([]);
-  }));
-
 test("a repo declared in mixed case is written in lowercase, rows and coverage alike", () =>
   run({ coverage: ["O/R"] }, async (s) => {
     s.gh.set("/repos/o/r", { full_name: "O/R", default_branch: "main" });
@@ -257,14 +255,13 @@ test("a repo declared in mixed case is written in lowercase, rows and coverage a
     expect(await s.w.q("select distinct repo from src_github.pr_stat union select repo from src_github.coverage_repo")).toEqual([{ repo: "o/r" }]);
   }));
 
-test("workflow runs and jobs: the same rows as legacy, jobs only for completed default-branch runs of the last 30 days", () =>
+test("workflow runs and jobs: jobs only for completed default-branch runs of the last 30 days", () =>
   run({ coverage: ["o/r"] }, async (s) => {
     s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
     servePrs(s, () => []);
     const asked = serveRuns(s, tape("runs.input.json"));
     await s.connect();
     await s.idle("velocity:o/r");
-    expect(differs(tape("runs.legacy.json"), await s.dump(["wf_run", "wf_job"]))).toEqual([]);
     // Runs are listed over the 147 days behind the walk's end, jobs over 30 days of one branch and completed runs only.
     const runs = asked.filter((q) => !q.includes("branch="));
     const jobs = asked.filter((q) => q.includes("branch=main"));
@@ -542,39 +539,36 @@ test("a GraphQL SSO refusal names the org the query asked for, never a word from
     expect((await s.scope("org:o")).auth).toMatchObject({ cause: "sso", url: "https://github.com/orgs/o/sso" });
   }));
 
-test("a 403 on one repository is that repo's grant, not the credential's; a credential-level 403 is a need", () => {
-  // The App loses access to one repo: a per-repo read 403s and stays an ordinary failed pass, so the owner grants the repo
-  // and the next pass reads it (no whole-scope backoff for a day).
-  expect(authNeed(403, {}, { message: "Resource not accessible by integration" }, "/repos/o/r/actions/runs")).toBeUndefined();
-  expect(authNeed(403, {}, { message: "Resource not accessible by integration" }, "/repos/o/r/pulls/1/files")).toBeUndefined();
-  // A credential-level read (an org, a search, the account) is the sign-in's, so it is a need.
-  expect(authNeed(403, {}, { message: "Resource not accessible by integration" }, "/users/o")).toMatchObject({ cause: "forbidden" });
-  expect(authNeed(403, {}, { message: "Resource not accessible by integration" }, "/search/issues?q=x")).toMatchObject({ cause: "forbidden" });
-});
-
-test("a 404 on an org read is the App not installed; a 404 on a repo or another path is a gone object", () => {
-  const need = authNeed(404, {}, { message: "Not Found" }, "/orgs/o/repos");
-  expect(need).toMatchObject({ cause: "app_not_installed", url: "https://github.com/organizations/o/settings/installations" });
-  expect(authNeed(404, {}, { message: "Not Found" }, "/repos/o/gone")).toBeUndefined();
-  expect(authNeed(404, {}, { message: "Not Found" }, "/users/nobody")).toBeUndefined();
+// What a refusal makes of a read: a need (the owner must act) or an ordinary failure (a repo's own grant, a gone object).
+const BARE = { type: "FORBIDDEN", message: "Resource not accessible by integration" };
+const forbidden = (path: string) => authNeed(403, {}, { message: BARE.message }, path);
+const missing = (path: string) => authNeed(404, {}, { message: "Not Found" }, path);
+// The App loses access to one repo: a per-repo read 403s and stays an ordinary failed pass, so the owner grants the repo and the next
+// pass reads it (no whole-scope backoff for a day); a credential-level read (an org, a search, the account) is the sign-in's.
+// A board the signed-in user lost access to answers a bare FORBIDDEN: no OAuth policy, no SSO, no IP allow-list. The need must not
+// guess the org's OAuth policy page (it cannot restore the user's access), so it carries no `url` and the kernel falls back to the
+// connection's Connect dialog. An OAuth restriction GitHub does name still gets the policy page.
+const NEEDS: { name: string; need: { url?: string | undefined } | undefined; want: object | undefined }[] = [
+  { name: "a 403 on a repo's runs is that repo's grant", need: forbidden("/repos/o/r/actions/runs"), want: undefined },
+  { name: "a 403 on a repo's files is that repo's grant", need: forbidden("/repos/o/r/pulls/1/files"), want: undefined },
+  { name: "a 403 on an account is a need", need: forbidden("/users/o"), want: { cause: "forbidden" } },
+  { name: "a 403 on a search is a need", need: forbidden("/search/issues?q=x"), want: { cause: "forbidden" } },
+  { name: "a 404 on an org read is the App not installed", need: missing("/orgs/o/repos"), want: { cause: "app_not_installed", url: "https://github.com/organizations/o/settings/installations" } },
+  { name: "a 404 on a repo is a gone object", need: missing("/repos/o/gone"), want: undefined },
+  { name: "a 404 on another path is a gone object", need: missing("/users/nobody"), want: undefined },
+  { name: "a plain GraphQL refusal keeps GitHub's own words and names no policy page", need: forbiddenNeed(BARE, "x", "o"), want: { cause: "forbidden", message: BARE.message } },
+  { name: "an OAuth restriction names the org's policy page", need: forbiddenNeed({ ...BARE, message: `${BARE.message}: OAuth App access restrictions` }, "x", "o"), want: { cause: "restricted", url: "https://github.com/orgs/o/settings/oauth_application_policy" } },
+];
+test.each(NEEDS)("auth needs: $name", ({ need, want }) => {
+  if (want === undefined) expect(need).toBeUndefined();
+  else expect(need).toMatchObject(want);
+  if (want && !("url" in want)) expect(need?.url).toBeUndefined();
 });
 
 test("a per-repo GraphQL FORBIDDEN stays an ordinary failure; an org-level one is a need", () => {
-  const bare = { type: "FORBIDDEN", message: "Resource not accessible by integration" };
-  expect(orgLevelForbidden(bare, { owner: "o", name: "r" })).toBe(false);
-  expect(orgLevelForbidden(bare, { org: "o" })).toBe(true);
-  expect(orgLevelForbidden({ ...bare, extensions: { saml_failure: true } }, { owner: "o", name: "r" })).toBe(true);
-});
-
-test("a plain GraphQL refusal keeps GitHub's own words and names no org policy page", () => {
-  // A board the signed-in user lost access to answers a bare FORBIDDEN: no OAuth policy, no SSO, no IP allow-list. The need
-  // must not guess the org's OAuth policy page (it cannot restore the user's access), so it carries no `url` and the kernel
-  // falls back to the connection's Connect dialog. An OAuth restriction GitHub does name still gets the policy page.
-  const plain = forbiddenNeed({ type: "FORBIDDEN", message: "Resource not accessible by integration" }, "x", "o");
-  expect(plain).toMatchObject({ cause: "forbidden", message: "Resource not accessible by integration" });
-  expect(plain.url).toBeUndefined();
-  const oauth = forbiddenNeed({ type: "FORBIDDEN", message: "Resource not accessible by integration: OAuth App access restrictions" }, "x", "o");
-  expect(oauth).toMatchObject({ cause: "restricted", url: "https://github.com/orgs/o/settings/oauth_application_policy" });
+  expect(orgLevelForbidden(BARE, { owner: "o", name: "r" })).toBe(false);
+  expect(orgLevelForbidden(BARE, { org: "o" })).toBe(true);
+  expect(orgLevelForbidden({ ...BARE, extensions: { saml_failure: true } }, { owner: "o", name: "r" })).toBe(true);
 });
 
 test("a board the credential may no longer read is an authorization need with GitHub's own reason, not a failed pass", () =>

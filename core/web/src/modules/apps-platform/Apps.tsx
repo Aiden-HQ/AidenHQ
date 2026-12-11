@@ -1,9 +1,8 @@
 import { useRef, useState } from "react";
 import { useBuildInClaude } from "./build-in-claude";
-import { useQuery } from "../../queries";
+import { useQuery } from "../../cache";
 import { appsApi } from "./apps-api";
 import { APP_QUERIES } from "./hooks";
-import { useEvents } from "../../events";
 import { LaunchBar, type LaunchSection } from "./LaunchBar";
 import { appStatus, lately, matching, needsYou, openBuilds, titleOf } from "./apps-model";
 import { whoOpens, type AppAccess, type AppRow, type AppsData } from "./data";
@@ -12,24 +11,23 @@ import { Studio, type ThreadProps } from "./Studio";
 import { Banner, EmptyState, Monogram, Page, Tile } from "../../ui";
 import { agoLabel } from "../../util";
 import "./apps.css";
+import { go } from "../../route";
 
 // Apps (#/agents/m/apps): a launcher. One bar opens an app or describes a new one; cards for the builds under way and the apps that
 // run; what changed lately; ideas to start from. Each app opens into its Studio (#/agents/m/apps/<name>, Studio.tsx).
 
 const IDEAS: [string, number][] = [["Team velocity from GitHub", 0], ["Customer asks from Slack", 3], ["Hiring pipeline from email", 1], ["On-call load from incidents", 5]];
 
-export function AppsView({ app, onSignIn, ...thread }: { app?: string; onSignIn: () => void } & ThreadProps) {
-  const { data, error, reload } = useQuery(APP_QUERIES.apps, onSignIn);
-  const { data: acc } = useQuery(APP_QUERIES.access, onSignIn);
-  // A deploy, an outage or a recovery is an event: the page reads its apps again then, never on a timer.
-  useEvents(["apps"], reload);
+export function AppsView({ app, ...thread }: { app?: string } & ThreadProps) {
+  const { data, error, reload } = useQuery(APP_QUERIES.apps);
+  const { data: acc } = useQuery(APP_QUERIES.access);
   const access = (name: string) => acc?.find((x) => x.app === name);
-  if (app) return <Studio name={app} data={data} error={error} access={access(app)} onSignIn={onSignIn} {...thread} />;
-  return <Launcher data={data} error={error} access={access} reload={reload} onSignIn={onSignIn} go={thread.go} />;
+  if (app) return <Studio name={app} data={data} error={error} access={access(app)} {...thread} />;
+  return <Launcher data={data} error={error} access={access} reload={reload} />;
 }
 
-function Launcher({ data, error, access, reload, onSignIn, go }: { data?: AppsData; error: string; access: (name: string) => AppAccess | undefined; reload: () => Promise<unknown>; onSignIn: () => void; go: (h: string) => void }) {
-  const { data: builders } = useQuery(APP_QUERIES.builders, onSignIn);
+function Launcher({ data, error, access, reload }: { data?: AppsData; error: string; access: (name: string) => AppAccess | undefined; reload: () => Promise<unknown> }) {
+  const { data: builders } = useQuery(APP_QUERIES.builders);
   const claude = useBuildInClaude("app");
   const [q, setQ] = useState("");
   const [filing, setFiling] = useState<"" | "busy" | string>("");

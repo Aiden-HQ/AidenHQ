@@ -15,13 +15,13 @@ import { clearDelivered, hereId, pushSupported } from "./phone";
 import { GetStartedCard, HomeAsk, ModelPauseCard, Tips } from "./GettingStarted";
 import { Bone } from "./Skeleton";
 import { Banner, Button, Input, LinkButton, DigestList, DigestRow, type DigestItem, Face, faceProps, Kbd, Monogram, Page, SectionCard, Tile, type FaceState } from "./ui";
-import { addDays, ago, clockOpts, todayIn, untilLabel } from "./util";
+import { addDays, ago, clockOpts, todayIn, untilLabel, useMobile } from "./util";
 import "./home.css";
+import { toast } from "./toast";
 
 /** How long a handled row shows its receipt before it slides away (home.css `need-out`). */
 const NOTIFY_KEY = "aidenhq.notify-ask";
 const RECEIPT_MS = 1800;
-type Toast = (text: string, action?: { label: string; run: () => void }) => void;
 /** What the detail drawer shows: a Needs row (by its key), a You're waiting on row (by its task's id), or a card that isn't in Needs (#/approvals/<id>). */
 type Pane = { kind: "row"; key: string } | { kind: "waiting"; id: string } | { kind: "card"; id: string } | null;
 
@@ -63,7 +63,7 @@ function useVisitSince(data: Home | undefined, fresh: boolean): Visit | null {
 /** The full Needs you list ("View all N"): pages of 100 read from the top, refreshed whenever Home is, until `want` rows are in. */
 const NEEDS_PAGE = 100;
 const NO_ROWS: NeedRow[] = [];
-function useAllNeeds(open: boolean, asOf: string | undefined, onSignIn: () => void) {
+function useAllNeeds(open: boolean, asOf: string | undefined) {
   const [rows, setRows] = useState<NeedRow[]>([]);
   const [total, setTotal] = useState(0);
   const [want, setWant] = useState(NEEDS_PAGE);
@@ -81,16 +81,17 @@ function useAllNeeds(open: boolean, asOf: string | undefined, onSignIn: () => vo
         if (!page.rows.length) break;
       } while (got.length < Math.min(want, all));
       if (live) (setRows(got), setTotal(all), setError(""));
-    })().catch((e) => live && (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)));
+    })().catch((e) => live && (setError((e as Error).message)));
     return () => void (live = false);
-  }, [open, asOf, want, onSignIn]);
+  }, [open, asOf, want]);
   return { rows: open ? rows : NO_ROWS, total, error, more: open && rows.length < total, showMore: () => setWant((w) => w + NEEDS_PAGE) };
 }
 
 /** `front`: Home is the page in front, no overlay (a task, a run) over it: only then do its keys work. `day`: the owner's tasks
  * (Your day); `onDone` checks one off, as Tasks does. */
-export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front, day, onDone }: { card?: string; name?: string; onSignIn: () => void; toast: Toast; mobile: boolean; timezone: string; front: boolean; day?: Day; onDone?: (id: string) => void }) {
-  const q = useHome(onSignIn);
+export function HomeView({ card, name, timezone, front, day, onDone }: { card?: string; name?: string; timezone: string; front: boolean; day?: Day; onDone?: (id: string) => void }) {
+  const mobile = useMobile();
+  const q = useHome();
   const data = q.data;
   const reload = q.reload;
   const [pane, setPane] = useState<Pane>(null);
@@ -118,13 +119,13 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
     } catch {}
   };
   const [viewAll, setViewAll] = useState(false);
-  const allNeeds = useAllNeeds(viewAll, data?.asOf, onSignIn);
+  const allNeeds = useAllNeeds(viewAll, data?.asOf);
   // The newest rows Home read, then (View all) the rest of the list below them.
   const listedNeeds = useMemo(() => {
     const top = data?.needs.rows ?? [];
     return [...top, ...allNeeds.rows.filter((r) => !top.some((n) => needKey(n) === needKey(r)))];
   }, [data?.needs.rows, allNeeds.rows]);
-  const waitingOn = useWaitingOn(data?.waiting.rows ?? null, timezone, toast, reload, pane?.kind === "waiting" ? pane.id : null, (id) => setPane({ kind: "waiting", id }), onSignIn);
+  const waitingOn = useWaitingOn(data?.waiting.rows ?? null, timezone, reload, pane?.kind === "waiting" ? pane.id : null, (id) => setPane({ kind: "waiting", id }));
   // The live refresh is App's (one settled read of this same query serves its badge and this page).
   // A snapshot loaded before this visit (an earlier one's) shows while this visit's own read runs; only a read of this visit is marked seen.
   const fresh = !!data && !q.stale;
@@ -222,7 +223,6 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   }, [timezone, reload, data?.asOf]);
 
   const fail = (e: unknown, what: string) => {
-    if (e instanceof SignInRequired) return onSignIn();
     if (e instanceof StaleAnswer) toast(e.message);
     else if (e instanceof HttpStatusError && e.status === 409) toast("Already handled, or it changed");
     else toast(`Couldn't ${what}: ${(e as Error).message}`);
@@ -330,11 +330,11 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   // A row opens in a right drawer over the page (a full-screen sheet on a phone): Home underneath keeps its layout.
   const detail =
     pane?.kind === "row" && paneRow ? (
-      <RowDetail key={`row:${pane.key}`} row={paneRow} timezone={timezone} onClose={closePane} onSignIn={onSignIn} receipt={receipts.get(needKey(paneRow))} acts={acts} />
+      <RowDetail key={`row:${pane.key}`} row={paneRow} timezone={timezone} onClose={closePane} receipt={receipts.get(needKey(paneRow))} acts={acts} />
     ) : pane?.kind === "waiting" && paneWaiting ? (
-      <WaitingDetail key={`waiting:${pane.id}`} w={paneWaiting} timezone={timezone} onClose={closePane} onSignIn={onSignIn} close={waitingOn.close} later={waitingOn.later} />
+      <WaitingDetail key={`waiting:${pane.id}`} w={paneWaiting} timezone={timezone} onClose={closePane} close={waitingOn.close} later={waitingOn.later} />
     ) : pane?.kind === "card" ? (
-      <CardAlone key={`card:${pane.id}`} write={pane.id} onClose={closePane} onSignIn={onSignIn} />
+      <CardAlone key={`card:${pane.id}`} write={pane.id} onClose={closePane} />
     ) : null;
 
   return (
@@ -348,7 +348,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
           Get a notification on this device when something needs you.
         </Banner>
       )}
-      {gs && <GetStartedCard gs={gs} reload={reload} onSignIn={onSignIn} />}
+      {gs && <GetStartedCard gs={gs} reload={reload} />}
       {/* A pause stays on Home through setup and after it, until the cause is fixed, not only a notice that goes once seen. */}
       {gs && <ModelPauseCard model={gs.model} />}
       {gs && gs.phase === "open" && <HomeAsk secondary />}
@@ -418,7 +418,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
       {gs && <Tips gs={gs} reload={reload} />}
       <TeamRow team={data.team} />
       {detail}
-      {reviewing && picked.length > 0 && <BatchReview rows={picked} onClose={() => setReviewing(false)} onDecided={(r, as) => acts.decided(r, as)} onSignIn={onSignIn} />}
+      {reviewing && picked.length > 0 && <BatchReview rows={picked} onClose={() => setReviewing(false)} onDecided={(r, as) => acts.decided(r, as)} />}
     </Page>
   );
 }
@@ -610,11 +610,11 @@ function SinceCard({ visit, reopen, markSeen }: { visit: Visit; reopen: (task: s
 }
 
 /** You're waiting on: the owner's open waiting-on tasks as a card (null when there are none), closed or put off in place. The kernel lists the longest quiet first. */
-function useWaitingOn(waiting: Waiting[] | null, timezone: string, toast: Toast, reload: () => Promise<void>, opened: string | null, open: (id: string) => void, onSignIn: () => void) {
+function useWaitingOn(waiting: Waiting[] | null, timezone: string, reload: () => Promise<void>, opened: string | null, open: (id: string) => void) {
   // Rows the owner closed here: hidden at once, back with the error if the close is refused.
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const forget = (id: string) => setClosed((s) => (s.delete(id), new Set(s)));
-  const refused = (e: unknown, what: string, id: string) => (forget(id), e instanceof SignInRequired ? onSignIn() : toast(`Couldn't ${what}: ${(e as Error).message}`));
+  const refused = (e: unknown, what: string, id: string) => (forget(id), toast(`Couldn't ${what}: ${(e as Error).message}`));
   // The row hides at once; the read after the close is the truth, so the entry is dropped then (a task reopened later shows again).
   const close = (w: Waiting, as: "done" | "cancelled") => {
     setClosed((s) => new Set(s).add(w.id));

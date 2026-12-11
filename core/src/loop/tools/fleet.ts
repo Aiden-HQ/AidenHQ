@@ -1,0 +1,188 @@
+import { z } from "zod";
+import { AgentId } from "../../kinds/index.ts";
+import { view as memoryView } from "../../memory/index.ts";
+import { holds } from "../../policy/index.ts";
+import type { Tx } from "../../store/index.ts";
+import { agentReview, fleetStatus, type AttemptCtx, CATALOG_SECTIONS, claimOnce, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
+import { error, ok, refOf, stale, type Handlers, infoById, type SetupGuide, task, answer, isRefusal, refused } from "../core-kit.ts";
+
+// The fleet's tools: its status, cost, catalog and control, and the settler's own tools, ported from the legacy Fleet
+// Steward with its descriptions and limits (the cards that reached the owner, the review due list and record, and the owner-task
+// recheck), offered only to the settler.
+
+/** The call still holds its task and its agent is still the enabled settler, checked in the transaction that reads or acts
+ * (a module update may take the settler role away after the call was let in). */
+async function settlerNow(tx: Tx, a: AttemptCtx): Promise<void> {
+  if (!(await holds(tx, refOf(a)))) throw stale();
+  const r = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [a.ws, a.agent]);
+  if (!r.rowCount) throw stale();
+}
+
+/** A module's setup as chat reads it: its ways first, then one way's steps (the step markers `{#id}` dropped, the board links kept). */
+function setupText(module: string, g: SetupGuide, way: string | undefined): string {
+  const plain = (t: string) => t.replace(/\{#[a-z_]+\} ?/g, "");
+  const chosen = way ? g.flows.find((f) => f.id === way) : g.flows.length === 1 ? g.flows[0] : undefined;
+  if (way && !chosen) return `error: unknown_way: ${module} has no way ${way.slice(0, 60)}; its ways: ${g.flows.map((f) => f.id).join(", ")}`;
+  if (!chosen) return [`${module} can be set up these ways: ask the owner which fits, then read one with query "${module}/<way>".`, ...g.flows.map((f) => `- ${f.id}: ${f.label} (${f.steps.length} steps)`)].join("\n");
+  // The steps carry the address to register for the Board's configured address; the setup page shows the one for the address the owner opened it at.
+  const returns = g.redirect ? "\nAn address a step names to register is the one for the Board's configured address; the setup page shows the one for the address the owner opened the Board at (a tunnel on localhost differs): tell them to register what the page shows." : "";
+  return [
+    `${module}, way ${chosen.id} (${chosen.label}). The owner pastes secrets and presses the buttons on the board's setup page #/connections/setup/${module}?flow=${chosen.id}, never in chat.${returns}`,
+    ...chosen.steps.map((s, i) => `\nStep ${i + 1}: ${s.title ?? s.id} (${s.kind}${s.secret ? `, pastes ${s.secret}` : ""}${s.kind === "action" ? ", a button the owner presses on the board's setup page" : ""})${s.text ? `\n${plain(s.text)}` : ""}`),
+  ].join("\n");
+}
+
+// Legacy's owner-words gate for running a routine: a run verb in the quote, and no negation in the 3 words before it within
+// its clause of the owner's message ("don't run the brief" never asks; "don't forget to run it" does).
+const RUN_ASK = /\b(run|start|trigger)\b/gi;
+const NEGATION = /\b(don['’]?t|do not|never|no|not|stop|cancel|hold off on|avoid)\b/i;
+function asksToRun(text: string, at: number, quote: string): boolean {
+  for (const m of quote.matchAll(RUN_ASK)) {
+    const clause = text.slice(0, at + m.index).split(/[.,;:!?\n]|\b(?:and|then|but)\b/i).pop() ?? "";
+    if (!NEGATION.test(clause.replace(/\b(don['’]?t|do not) (forget|hesitate) to\b/gi, "").trim().split(/\s+/).slice(-3).join(" "))) return true;
+  }
+  return false;
+}
+// A fleet read stays whole JSON inside one tool reply: the longest list gives up its last rows (marked `more`) until it fits.
+const FLEET_REPLY_MAX = 14_000;
+// `first`: fields shown first and never cut (the live deploy).
+function fitted(v: unknown, first: Record<string, unknown> = {}): string {
+  const whole = (lists: unknown) => JSON.stringify(typeof lists === "object" && lists !== null ? { ...first, ...lists } : lists);
+  let text = whole(v);
+  const lists = z.record(z.string(), z.object({ items: z.array(z.unknown()), more: z.boolean() })).safeParse(v);
+  if (!lists.success) return text;
+  const out = lists.data;
+  while (text.length > FLEET_REPLY_MAX) {
+    const longest = Object.values(out).reduce((a, b) => (b.items.length > a.items.length ? b : a));
+    if (!longest.items.length) break;
+    longest.items.pop();
+    longest.more = true;
+    text = whole(out);
+  }
+  return text;
+}
+
+export const FLEET_HANDLERS = {
+  fleet_status: async ({ e, a, store, ws, name }, p) => {
+    // One transaction: the attempt still holds its task and its agent is still the settler when the read is taken, and a
+    // replay returns the journaled answer of that same check.
+    const fleetRead = async (tx: Tx) => {
+      if (!(await holds(tx, refOf(a)))) throw stale();
+      if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after, e.fleet ? { gate: e.fleet } : {}) };
+      const settler = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, a.agent]);
+      if (!settler.rowCount) return { refused: true };
+      return { agent: (await agentReview(tx, ws, p.agent, { memory: (id) => memoryView(tx, ws, AgentId.parse(id), e.now()), from: p.from ?? 0, now: e.now() })) ?? null };
+    };
+    // The fleet read carries the live deploy: the updater's answer, read in the same journaled step.
+    const out = await a.step(name, async () => {
+      const deploy = p.agent === undefined && e.deploy ? await e.deploy().catch((err: unknown) => `unreadable: ${err instanceof Error ? err.message.slice(0, 200) : "the updater did not answer"}`) : null;
+      const r = await store.tx(fleetRead);
+      return "status" in r ? { ...r, deploy } : r;
+    });
+    const r = z.object({ refused: z.literal(true).optional(), status: z.unknown().optional(), agent: z.unknown().optional(), deploy: z.unknown().optional() }).parse(out);
+    if (r.refused) return error("not_the_settler", "only the fleet's settler reviews one agent");
+    if (p.agent !== undefined && r.agent === null) return error("unknown_agent", `no agent with key ${p.agent.slice(0, 60)}; core__team lists them, and fleet_status with no arguments reads the whole fleet`);
+    return ok(p.agent === undefined ? fitted(r.status, { deploy: r.deploy ?? "not known: this install has no updater" }) : fitted(r.agent));
+  },
+  fleet_costs: task(async ({ e, ws, read }, p) => {
+    const rows = await read((tx) => fleetCosts(tx, ws, e.now(), p.days ?? 7));
+    return ok(JSON.stringify(rows));
+  }),
+  fleet_catalog: task(async ({ e, a, ws, name, read }, p) => {
+    if (p.section === "setup") {
+      const [module = "", way] = (p.query ?? "").trim().split("/");
+      if (!module) return error("need_module", "name the module in `query`: \"google\", or \"google/create\" for one way's steps");
+      // Journaled like every read here: a resumed attempt sees the guide its model turn saw.
+      const port = e.setupGuide;
+      const guide = port ? await a.step(name, () => port(module)) : undefined;
+      return guide ? ok(setupText(module, guide, way)) : error("unknown_module", `no module ${module.slice(0, 60)} with setup steps`);
+    }
+    if (p.section === "grants") {
+      const connection = (p.query ?? "").trim();
+      if (!connection) return error("need_connection", "name the connection in `query` (a name from section \"connections\"): the answer lists the agents holding its tools");
+      const who = await read((tx) => connectionGrants(tx, ws, connection));
+      return "unknown" in who ? error("unknown_connection", `no connection ${connection.slice(0, 60)}; the connections are ${who.unknown.join(", ")}`) : ok(JSON.stringify(who));
+    }
+    const all = await read((tx) => fleetCatalog(tx, ws));
+    const q = p.query?.toLowerCase();
+    const keep = (rows: unknown[]) => (q ? rows.filter((r) => JSON.stringify(r).toLowerCase().includes(q)) : rows);
+    const sections = p.section ? [p.section] : CATALOG_SECTIONS;
+    const catalog = z.record(z.string(), z.array(z.unknown())).parse(all);
+    return ok(JSON.stringify(Object.fromEntries(sections.map((s) => [s, keep(catalog[s] ?? [])]))));
+  }),
+  fleet_control: task(async ({ a, ws, name, read, act }, p) => {
+    return answer(
+      act(async (w, by) => {
+        const { rows: found } = await w.tx.query(
+          "select id, key, task_template->>'title' as title from core.schedules where workspace_id = $1 and (key = $2 or id::text = $2 or lower(task_template->>'title') like '%' || lower($2) || '%') order by key limit 2",
+          [ws, p.routine],
+        );
+        if (found.length !== 1) return refused("unknown_routine", found.length ? `more than one routine matches ${p.routine.slice(0, 60)}: name its key` : `no routine ${p.routine.slice(0, 60)}; fleet_catalog lists them`);
+        const schedule = String(found[0]?.id);
+        // The owner's exact words, in their own fresh message here, naming the routine as they did: an agent never runs one on
+        // its own say-so, and one message runs it once.
+        if (!p.quote.toLowerCase().includes(p.routine.toLowerCase())) return refused("not_named", "`quote` must name the routine as the owner did (`routine` is their words for it)");
+        // The words ask for a run: a mention, or a refusal ("don't run the brief today"), never starts one.
+        if (p.quote.trim().length < 12) return refused("not_quoted", "`quote` must be the owner's exact words (at least 12 characters)");
+        if (!/\b(run|start|trigger)\b/i.test(p.quote)) return refused("not_a_request", "the owner's words must ask for it (run, start, trigger)");
+        const on = [a.task, ...(await myChat(w.tx, ws, a.agent))];
+        const { rows } = await w.tx.query("select id from core.comments where workspace_id = $1 and task_id = any($2::uuid[]) and kind = 'comment' and authority = 'owner' and at > $3 and position($4 in body) > 0 order by at desc", [
+          ws,
+          on,
+          new Date(w.now().getTime() - FRESH_MS),
+          p.quote,
+        ]);
+        let quoted: string | undefined;
+        for (const r of rows) {
+          const words = await ownerWords(w, String(r.id), on, true);
+          if (isRefusal(words)) continue;
+          // The quote read in its place: "don't run the daily brief now" never authorizes "run the daily brief now".
+          const at = words.body.indexOf(p.quote);
+          if (at >= 0 && asksToRun(words.body.toLowerCase(), at, p.quote.toLowerCase())) {
+            quoted = String(r.id);
+            break;
+          }
+        }
+        if (!quoted) return refused("not_quoted", "`quote` must be the owner's exact words asking for it, from their own message here in the last 2 hours");
+        if (!(await claimOnce(w, `fleet_control:${quoted}:${schedule}`, by.effect.item, "fleet_control"))) return refused("already", "that message already ran this routine");
+        const run = await runNow(w, schedule, { request: by.effect.key, by: by.actor });
+        if (!run) return refused("unknown_routine", "that routine is gone");
+        const n = await infoById(w.tx, ws, run);
+        return { text: `${String(found[0]?.title)} runs now as task #${n?.number ?? "?"}` };
+      }),
+    );
+  }),
+  fleet_owner_cards: async ({ a, ws, read }, p) => ok(JSON.stringify(await read(async (tx) => (await settlerNow(tx, a), ownerCards(tx, ws, p.after, p.limit ?? 20))))),
+  coach_due: async ({ e, a, ws, read }, p) =>
+    ok(JSON.stringify(await read(async (tx) => (await settlerNow(tx, a), p.history ? reviewHistory(tx, ws, a.agent, e.now(), p.before ? new Date(p.before) : undefined) : coachDue(tx, ws, a.agent, e.now()))))),
+  coach_record: async ({ a, name }, p) => {
+    const r = z
+      .union([z.object({ recorded: z.literal(true), agent_key: z.string(), outcome: z.string() }), z.object({ refused: z.string() })])
+      .parse(
+        await a.act(name, async (w) => {
+          await settlerNow(w.tx, a);
+          return recordReview(w.tx, a.ws, { agent: a.agent, attempt: a.attempt }, { agent_key: p.agent_key, outcome: p.outcome, findings: p.findings, filed: p.filed ?? [], window_from: p.window_from, window_to: p.window_to, note: p.note });
+        }),
+      );
+    return "refused" in r ? error("not_recorded", r.refused) : ok(JSON.stringify(r));
+  },
+  // The stamps and the slice commit with the step's answer in one transaction, so a replay returns the same slice; the linked
+  // items are read after it (live, off the transaction) under one deadline: a source that cannot answer leaves them unstated.
+  owner_tasks_recheck: async ({ e, a, name }) => {
+    const slice = RecheckSlice.parse(
+      await a.act(name, async (w) => {
+        await settlerNow(w.tx, a);
+        return ownerRecheck(w.tx, a.ws, e.now());
+      }),
+    );
+    // The read is a journaled step of its own: a replay returns what the source said and never asks it again.
+    const asks = linkedAsks(slice);
+    const read = e.linkedState && asks.length ? await a.step(`${name}:linked`, () => readLinked(e.linkedState!, asks)) : undefined;
+    const said = linkedSaid(read);
+    // A task the source did not get to (its deadline, or the source did not answer) was not checked: it stays due for the next run.
+    // Only this slice's own stamp is undone, so a later check of the task stands.
+    const unchecked = said.unavailable ? asks.map((t) => t.task) : [...said.skipped.keys()];
+    if (unchecked.length) await a.act(`${name}:retry`, (w) => unstampRecheck(w.tx, a.ws, unchecked, slice.stamped_at));
+    return ok(JSON.stringify(recheckRows(slice, said)));
+  },
+} satisfies Partial<Handlers>;

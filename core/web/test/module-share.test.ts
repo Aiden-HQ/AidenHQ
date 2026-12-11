@@ -24,7 +24,7 @@ function api(answer: (path: string, body: any) => unknown): Sent[] {
 }
 const settle = async () => act(async () => void (await new Promise((r) => setTimeout(r, 10))));
 async function mount() {
-  const el = await mountNode(createElement(ModuleShare, { m, onSignIn: () => {} }));
+  const el = await mountNode(createElement(ModuleShare, { m }));
   return el;
 }
 const button = (el: Element, re: RegExp) => [...el.querySelectorAll("button")].find((b) => re.test(b.textContent ?? "")) as HTMLButtonElement | undefined;

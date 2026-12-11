@@ -4,10 +4,10 @@ import { AuditView } from "./Audit";
 import { accountApi } from "./kernel-account";
 import { PoweredBy } from "./components";
 import { ModelProviderPage } from "./ModelProvider";
-import { SignInRequired } from "./kernel";
 import { pushApi } from "./kernel-push";
 import { PhoneApp } from "./PhoneApp";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES, channelsQuery, updateQuery } from "./queries";
+import { peek, useQuery } from "./cache";
 import { AutonomyPage, SkillsPage, SpendPage } from "./SettingsAgents";
 import { settingsApi } from "./kernel-settings";
 import { SettingsCard, History, pick, type RowOpts } from "./SettingsForm";
@@ -16,8 +16,8 @@ import { Page, useSettingsRead, type SettingsHook } from "./settings-ui";
 import "./settings.css";
 import { Banner, Button, Disclosure, FieldRow, Segmented, Select, StatusDot, safeHref } from "./ui";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
-import { useEvents } from "./events";
-import { clockTime } from "./util";
+import { clockTime, useMobile } from "./util";
+import { go } from "./route";
 
 // Settings: categories in a side nav (a selector at phone width), each a page of cards (#/settings/<category>). A card
 // keeps one draft and one Save: the change is live at once, with a receipt and Undo, and the page's History lists the last
@@ -30,14 +30,12 @@ const codexConnect = (origin: string) => `codex mcp add aidenhq --url ${origin}/
 
 interface Props {
   cat: Category | null;
-  mobile: boolean;
-  go: (hash: string) => void;
-  onSignIn: () => void;
 }
 
-export function SettingsView({ cat, mobile, go, onSignIn }: Props) {
+export function SettingsView({ cat }: Props) {
+  const mobile = useMobile();
   const current: Category = cat ?? "general";
-  const settings = useSettingsRead("core", onSignIn);
+  const settings = useSettingsRead("core");
   return (
     <div className={`st-shell${mobile ? " phone" : ""}`}>
       {mobile ? (
@@ -74,7 +72,7 @@ export function SettingsView({ cat, mobile, go, onSignIn }: Props) {
           </Banner>
         )}
         <div className="st-page-in" key={current}>
-          <Pane cat={current} settings={settings} onSignIn={onSignIn} />
+          <Pane cat={current} settings={settings} />
         </div>
         <PoweredBy />
       </div>
@@ -82,9 +80,9 @@ export function SettingsView({ cat, mobile, go, onSignIn }: Props) {
   );
 }
 
-function Pane({ cat, settings, onSignIn }: { cat: Category; settings: SettingsHook; onSignIn: () => void }) {
-  const session = useQuery(QUERIES.session, onSignIn);
-  const board = useQuery(QUERIES.board, onSignIn);
+function Pane({ cat, settings }: { cat: Category; settings: SettingsHook }) {
+  const session = useQuery(QUERIES.session);
+  const board = useQuery(QUERIES.board);
   const owner = session.data?.role === "owner";
   const { data, reload } = settings;
   const rows = data?.rows ?? [];
@@ -95,17 +93,17 @@ function Pane({ cat, settings, onSignIn }: { cat: Category; settings: SettingsHo
   useEffect(() => {
     if (cat === "general" && owner) void accountApi.people().then((r) => setSignInEmail(r.people.find((p) => p.role === "owner")?.email ?? null), () => {});
   }, [cat, owner]);
-  if (cat === "accounts") return session.data ? <AccountsView session={session.data} onSignIn={onSignIn} /> : null;
-  if (cat === "audit") return <AuditView onSignIn={onSignIn} />;
-  if (cat === "model") return <ModelProviderPage owner={owner} models={models} settings={settings} onSignIn={onSignIn} />;
-  if (cat === "autonomy") return <AutonomyPage settings={settings} onSignIn={onSignIn} />;
-  if (cat === "skills") return <SkillsPage settings={settings} onSignIn={onSignIn} />;
-  if (cat === "spend") return <SpendPage settings={settings} spend={board.data?.spend ?? null} onSignIn={onSignIn} />;
+  if (cat === "accounts") return session.data ? <AccountsView session={session.data} /> : null;
+  if (cat === "audit") return <AuditView />;
+  if (cat === "model") return <ModelProviderPage owner={owner} models={models} settings={settings} />;
+  if (cat === "autonomy") return <AutonomyPage settings={settings} />;
+  if (cat === "skills") return <SkillsPage settings={settings} />;
+  if (cat === "spend") return <SpendPage settings={settings} spend={board.data?.spend ?? null} />;
   if (!data) return <Page title={title} sub="Loading…"><p className="muted">Loading…</p></Page>;
   const card = (page: keyof typeof PAGE_SETTINGS, opts?: Record<string, RowOpts>, extra?: Partial<React.ComponentProps<typeof SettingsCard>>) => (
-    <SettingsCard rows={pick(rows, PAGE_SETTINGS[page])} reload={reload} onSignIn={onSignIn} opts={opts} {...extra} />
+    <SettingsCard rows={pick(rows, PAGE_SETTINGS[page])} reload={reload} opts={opts} {...extra} />
   );
-  const history = (page: keyof typeof PAGE_SETTINGS) => <History rows={pick(rows, PAGE_SETTINGS[page])} revisions={data.revisions} reload={reload} onSignIn={onSignIn} />;
+  const history = (page: keyof typeof PAGE_SETTINGS) => <History rows={pick(rows, PAGE_SETTINGS[page])} revisions={data.revisions} reload={reload} />;
   switch (cat) {
     case "general": {
       const all = pick(rows, PAGE_SETTINGS.general);
@@ -118,7 +116,7 @@ function Pane({ cat, settings, onSignIn }: { cat: Category; settings: SettingsHo
               <SettingsCard
                 rows={all.slice(0, 2)}
                 reload={reload}
-                onSignIn={onSignIn}
+               
                 opts={{
                   owner_name: { sub: "Handbooks say “the owner”; this is the name they use for you." },
                   owner_email: { sub: "Your board sign-in. Ask Aiden how to change it.", readonly: typeof email?.value === "string" && email.value ? email.value : signInEmail ?? "—" },
@@ -130,7 +128,7 @@ function Pane({ cat, settings, onSignIn }: { cat: Category; settings: SettingsHo
               <SettingsCard
                 rows={all.slice(2)}
                 reload={reload}
-                onSignIn={onSignIn}
+               
                 lead={<ThemeRow />}
                 opts={{
                   timezone: { sub: `Schedules, spend limits and your day reset at midnight here. Today and Tomorrow on the board use ${board.data?.timezone ?? "the board's timezone"}.`, control: (v, set) => <TimezoneInput value={String(v ?? "")} set={set} /> },
@@ -144,13 +142,13 @@ function Pane({ cat, settings, onSignIn }: { cat: Category; settings: SettingsHo
       );
     }
     case "notifications":
-      return <NotificationsPage core={settings} owner={owner} onSignIn={onSignIn} />;
+      return <NotificationsPage core={settings} owner={owner} />;
     case "updates":
       return (
         <Page title="Updates" sub="Whether new releases install by themselves.">
           {card("updates", { auto_update: { sub: "New releases install overnight; turn it off to install when you choose.", labels: { on: "On", off: "Off" } } })}
-          {owner && <VersionRow onSignIn={onSignIn} />}
-          {owner && <RefusedUpdateRow onSignIn={onSignIn} />}
+          {owner && <VersionRow />}
+          {owner && <RefusedUpdateRow />}
           {history("updates")}
         </Page>
       );
@@ -209,7 +207,7 @@ const TRANSPORT_NAMES: Record<string, string> = { slack: "Slack", "channel-teleg
 const transportName = (id: string) => TRANSPORT_NAMES[id] ?? id.replace(/^channel-/, "").replace(/^./, (c) => c.toUpperCase());
 
 /** The channels a message tries, in order: move one up or down, take one out, add one back. */
-function OrderControl({ value, set, candidates, ready, owner, onSignIn }: { value: string[]; set: (v: string[]) => void; candidates: string[]; ready: (id: string) => boolean | undefined; owner: boolean; onSignIn: () => void }) {
+function OrderControl({ value, set, candidates, ready, owner }: { value: string[]; set: (v: string[]) => void; candidates: string[]; ready: (id: string) => boolean | undefined; owner: boolean }) {
   // Each channel's own test (the phone app has its own, above): a message to that channel alone, whatever the order.
   const [tests, setTests] = useState<Record<string, string>>({});
   const test = async (id: string) => {
@@ -219,7 +217,6 @@ function OrderControl({ value, set, candidates, ready, owner, onSignIn }: { valu
       const r = await pushApi.test(id);
       say(r.sent ? `Sent to ${transportName(id)}.` : `Not sent: ${r.off ? "not set up yet" : (r.reason ?? "it wasn't delivered")}.`);
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
       say(`Not sent: ${(e as Error).message}.`);
     }
   };
@@ -247,35 +244,31 @@ function OrderControl({ value, set, candidates, ready, owner, onSignIn }: { valu
 }
 
 /** Where Aiden and the agents reach you: the channel order and FYI mute, summoning and the signature (the core's settings). */
-function NotificationsPage({ core, owner, onSignIn }: { core: SettingsHook; owner: boolean; onSignIn: () => void }) {
+function NotificationsPage({ core, owner }: { core: SettingsHook; owner: boolean }) {
   const rows = core.data ? pick(core.data.rows, PAGE_SETTINGS.notifications) : [];
   // Which installed channels can send now: the dot beside each; unknown (no dot) until the kernel answers.
-  const [up, setUp] = useState<Record<string, boolean> | undefined>(undefined);
-  const readChannels = () => {
-    if (owner) pushApi.channels().then((r) => setUp(Object.fromEntries(r.channels.map((c) => [c.module, c.up]))), (e) => e instanceof SignInRequired && onSignIn());
-  };
-  useEffect(readChannels, [owner]);
-  useEvents(["connections"], readChannels);
+  const channels = useQuery(channelsQuery).data;
+  const up = owner && channels ? Object.fromEntries(channels.channels.map((c) => [c.module, c.up])) : undefined;
   const ready = (id: string) => (up ? (up[id] ?? false) : undefined);
   const transports = rows.find((r) => r.key === "setting:channels");
   const candidates = [...new Set([...([transports?.default] as unknown[]).flat(), ...([transports?.value] as unknown[]).flat()].filter((x): x is string => typeof x === "string"))];
   return (
     <Page title="Notifications" sub="Where Aiden and the agents reach you, and where you can tap approvals.">
-      <PhoneApp owner={owner} onSignIn={onSignIn} />
+      <PhoneApp owner={owner} />
       {core.data && (
         <>
           <SettingsCard
             rows={rows}
             reload={core.reload}
-            onSignIn={onSignIn}
+           
             opts={{
-              channels: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={Array.isArray(v) ? v.map(String) : []} set={set} candidates={candidates} ready={ready} owner={owner} onSignIn={onSignIn} /> },
+              channels: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={Array.isArray(v) ? v.map(String) : []} set={set} candidates={candidates} ready={ready} owner={owner} /> },
               notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },
               summon: { sub: "Let your own chats summon an agent.", labels: { on: "On", off: "Off" } },
               agent_signature: { sub: "The line every message an agent sends ends with; {agent} is its name.", required: true },
             }}
           />
-          <History rows={rows} revisions={core.data.revisions} reload={core.reload} onSignIn={onSignIn} />
+          <History rows={rows} revisions={core.data.revisions} reload={core.reload} />
         </>
       )}
     </Page>
@@ -283,30 +276,26 @@ function NotificationsPage({ core, owner, onSignIn }: { core: SettingsHook; owne
 }
 
 /** The running version, whether a newer one is available, and Update now (the owner's own request: whatever the hour, even with automatic updates off). */
-function VersionRow({ onSignIn }: { onSignIn: () => void }) {
-  const [status, setStatus] = useState<Awaited<ReturnType<typeof settingsApi.updateStatus>> | undefined>(undefined);
+function VersionRow() {
+  const q = useQuery(updateQuery);
+  const status = q.data;
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [failed, setError] = useState<string | null>(null);
+  const error = failed ?? (q.error || null);
+  // A status that changed since says what is true now: an earlier request's error goes.
+  useEffect(() => setError(null), [status]);
   // After Update now is accepted the row reads the updater again until that run settles (finishes or fails): the outcome is the
   // status, not the acknowledgment. `seen`: the run has been seen under way; one never seen within 30 s had already settled.
   const run = useRef<{ seen: boolean; at: number } | undefined>(undefined);
   const read = () =>
-    settingsApi.updateStatus().then(
-      (r) => {
-        setStatus(r);
-        setError(null);
-        const watching = run.current;
-        if (!watching) return;
-        if (r && !r.settled) watching.seen = true;
-        else if (watching.seen || Date.now() - watching.at > 30_000) (run.current = undefined, setSaid(null));
-      },
-      (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)),
-    );
-  useEffect(() => void read(), []);
-  // Saving or undoing the automatic-updates setting changes what the banner promises.
-  // The release that settled, the updater's alert or a problem an update found change the row too.
-  useEvents(["settings", "updates"], () => void read());
+    q.reload().then(() => {
+      const watching = run.current;
+      const r = peek<typeof status>(updateQuery.key)?.data;
+      if (!watching || r === undefined) return;
+      if (r && !r.settled) watching.seen = true;
+      else if (watching.seen || Date.now() - watching.at > 30_000) (run.current = undefined, setSaid(null));
+    });
   useEffect(() => {
     if (!said?.startsWith("updating")) return;
     const timer = setInterval(() => void read(), 4_000);
@@ -326,7 +315,6 @@ function VersionRow({ onSignIn }: { onSignIn: () => void }) {
       setSaid(asked);
       await read();
     } catch (e) {
-      if (e instanceof SignInRequired) return onSignIn();
       setError((e as Error).message);
     } finally {
       setBusy(false);
@@ -366,7 +354,7 @@ function VersionRow({ onSignIn }: { onSignIn: () => void }) {
 }
 
 /** The update the reviewer refused, with Retry: the loop re-runs that release through the review as the owner's own request. */
-function RefusedUpdateRow({ onSignIn }: { onSignIn: () => void }) {
+function RefusedUpdateRow() {
   const [refused, setRefused] = useState<{ release: string; manifestSha256: string; reason: string; at: string } | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
@@ -375,10 +363,10 @@ function RefusedUpdateRow({ onSignIn }: { onSignIn: () => void }) {
     let live = true;
     settingsApi.refusedUpdate().then(
       (r) => live && setRefused(r),
-      (e) => (e instanceof SignInRequired ? onSignIn() : live && setError((e as Error).message)),
+      (e) => live && setError((e as Error).message),
     );
     return () => void (live = false);
-  }, [onSignIn]);
+  }, []);
   if (refused === undefined && !error) return null;
   if (!refused && !said && !error) return null;
   const retry = async () => {
@@ -391,7 +379,6 @@ function RefusedUpdateRow({ onSignIn }: { onSignIn: () => void }) {
       // The updater may not have started it (busy, refused again): read the refusal again, so Retry stays only while it stands.
       setRefused(await settingsApi.refusedUpdate());
     } catch (e) {
-      if (e instanceof SignInRequired) return onSignIn();
       setError((e as Error).message);
     } finally {
       setBusy(false);

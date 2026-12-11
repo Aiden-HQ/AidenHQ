@@ -6,7 +6,6 @@
 import { hasBounds, numberProblem, urlProblem } from "../../sdk/src/setting-checks";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { repoValue } from "../../sdk/src/repo-name";
-import { SignInRequired } from "./kernel";
 import { useLiveSave } from "./live-save";
 import { settingsApi, type Change, type SettingRow } from "./kernel-settings";
 import { effective, hostWords, rowTitle, valueText } from "./settings-format";
@@ -193,7 +192,7 @@ const hostLine = (r: SettingRow) => (r.decl?.apply === "host" ? hostWords(r) : n
  * collapsed Advanced row; `lead` and `trail` are rows of their own in the same card. `reload` re-reads the rows after a save
  * or an Undo; a refetch in between replaces the rows and leaves the draft, and its bases, alone.
  */
-export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead, trail, reload, onSignIn }: { rows: SettingRow[]; advanced?: SettingRow[]; opts?: Record<string, RowOpts>; agents?: string[]; lead?: ReactNode; trail?: ReactNode; reload: () => unknown; onSignIn: () => void }) {
+export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead, trail, reload }: { rows: SettingRow[]; advanced?: SettingRow[]; opts?: Record<string, RowOpts>; agents?: string[]; lead?: ReactNode; trail?: ReactNode; reload: () => unknown }) {
   // What the owner has typed or picked, by row key, as the control holds it (raw text for an input).
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   // The revision each touched row had when the owner first touched it: what Save is checked against.
@@ -201,7 +200,7 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
   // The save, its receipt (Undo for 30 s) and a stale base's newer value are live-save's; `saved` keeps what the receipt says.
   // The reload that follows a save is waited for at most 8 s: a stalled read leaves the card usable, with the receipt's Undo.
   const settle = useCallback(() => Promise.race([Promise.resolve(reload()), new Promise((r) => setTimeout(r, 8_000))]), [reload]);
-  const live = useLiveSave(settle, onSignIn);
+  const live = useLiveSave(settle);
   const [settling, setSettling] = useState(false);
   const busy = live.busy || settling;
   const c = live.conflict;
@@ -345,7 +344,7 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
 export const pick = (rows: SettingRow[], keys: readonly string[]) => keys.flatMap((k) => rows.filter((r) => r.key === `setting:${k}`));
 
 /** Recent revisions of this page's settings, newest first; Undo on the newest. */
-export function History({ rows, revisions, reload, onSignIn }: { rows: SettingRow[]; revisions: { id: string; at: string; by: { name: string }; undoes: string | null; changes: { subject: string; before: unknown; after: unknown }[] }[]; reload: () => unknown; onSignIn: () => void }) {
+export function History({ rows, revisions, reload }: { rows: SettingRow[]; revisions: { id: string; at: string; by: { name: string }; undoes: string | null; changes: { subject: string; before: unknown; after: unknown }[] }[]; reload: () => unknown }) {
   const keys = useMemo(() => new Set(rows.map((r) => r.key)), [rows]);
   const mine = revisions.filter((r) => r.changes.some((c) => keys.has(c.subject))).slice(0, 8);
   const [error, setError] = useState("");
@@ -357,8 +356,7 @@ export function History({ rows, revisions, reload, onSignIn }: { rows: SettingRo
       setError("");
       await reload();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(e instanceof Error ? e.message : String(e));
+      setError(e instanceof Error ? e.message : String(e));
     }
   };
   const newest = mine.find((r) => r.undoes === null);

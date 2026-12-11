@@ -1,15 +1,14 @@
 // An agent's Settings tab: its model (the pick for the provider in use), how many jobs it runs at once, its routines and what it may
 // touch. Each control is an `agent`, `schedule` or `grant` subject saved at once; the receipt under the page's title offers Undo,
 // and a save that lost to another change shows the current value.
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { AgentGrants } from "./AgentGrants";
-import { useLive } from "./events";
-import { SignInRequired } from "./kernel";
 import type { AgentPage } from "./kernel-agents";
-import { opsApi, type ScheduledRow } from "./kernel-ops";
+import { type ScheduledRow } from "./kernel-ops";
 import { providerName } from "./kernel-provider";
 import { settingsApi, type RevisionRow, type SettingRow } from "./kernel-settings";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES, settingsQuery } from "./queries";
+import { useQuery } from "./cache";
 import { titleOf } from "./shared/library-title";
 import type { useLiveSave } from "./live-save";
 import { ScheduleField } from "./ScheduleField";
@@ -21,25 +20,27 @@ const EFFORTS = ["low", "medium", "high", "max"] as const;
 type Models = Record<string, { model: string; effort: string } | undefined>;
 const field = (page: AgentPage, name: string): SettingRow | undefined => page.settings.find((r) => r.subject.kind === "agent" && r.subject.field === name);
 
-export function AgentSettings({ page, live, reload, onSignIn }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; reload: () => unknown; onSignIn: () => void }) {
+export function AgentSettings({ page, live, reload }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; reload: () => unknown }) {
   return (
     <div className="agp-settings">
-      <Model page={page} live={live} onSignIn={onSignIn} />
+      <Model page={page} live={live} />
       <Parallel page={page} live={live} />
       <Described page={page} live={live} />
-      <Routines page={page} live={live} reload={reload} onSignIn={onSignIn} />
+      <Routines page={page} live={live} reload={reload} />
       <AgentGrants page={page} live={live} />
-      <Details page={page} onSignIn={onSignIn} />
+      <Details page={page} />
       <Recent page={page} live={live} />
     </div>
   );
 }
 
 /** The provider in use: the model pick is per provider, so switching provider keeps each one's pick. */
-function Model({ page, live, onSignIn }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; onSignIn: () => void }) {
-  const [provider, setProvider] = useState<string | null>(null);
-  // Read again on every settings change: a provider switched in another tab must move the pick this Save edits.
-  useLive(["settings"], () => settingsApi.read("core").then((r) => setProvider(String(r.rows.find((x) => x.key === "setting:model_provider")?.value ?? "openrouter")), (e) => e instanceof SignInRequired && onSignIn()));
+function Model({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiveSave> }) {
+  // Read again on every settings change: a provider switched in another tab must move the pick this Save edits. A copy from an
+  // earlier visit waits for the fresh read, so a save never lands under a provider that has changed since.
+  const coreQ = useQuery(settingsQuery("core"));
+  const core = coreQ.stale ? undefined : coreQ.data;
+  const provider = core ? String(core.rows.find((x) => x.key === "setting:model_provider")?.value ?? "openrouter") : null;
   const row = field(page, "models");
   const [catalog, refreshCatalog] = useModelCatalog(provider);
   const picks = (row?.value ?? {}) as Models;
@@ -141,11 +142,11 @@ function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof us
 }
 
 /** Its routines: each pauses or resumes at once, on the revision the Scheduled page reads. */
-function Routines({ page, live, reload, onSignIn }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; reload: () => unknown; onSignIn: () => void }) {
-  const [rows, setRows] = useState<ScheduledRow[] | null>(null);
-  const load = useCallback(() => opsApi.schedules().then((r) => setRows(r.rows), (e) => (e instanceof SignInRequired ? onSignIn() : setRows([]))), [onSignIn]);
-  useEffect(() => void load(), [load, page.profile.schedules]);
-  const mine = (rows ?? []).filter((s) => s.agent.key === page.profile.key);
+function Routines({ page, live, reload }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; reload: () => unknown }) {
+  // The board carries every schedule (the Scheduled page's read).
+  const board = useQuery(QUERIES.board);
+  const load = board.reload;
+  const mine = (board.data?.schedules ?? []).filter((s) => s.agent.key === page.profile.key);
   if (!mine.length) return null;
   return (
     <Section title="Routines" hint="Each runs on its schedule while it is on.">
@@ -165,8 +166,8 @@ function Routines({ page, live, reload, onSignIn }: { page: AgentPage; live: Ret
 }
 
 /** Where the agent comes from and whom it reports to. */
-function Details({ page, onSignIn }: { page: AgentPage; onSignIn: () => void }) {
-  const roster = useQuery(QUERIES.roster, onSignIn).data?.roster;
+function Details({ page }: { page: AgentPage }) {
+  const roster = useQuery(QUERIES.roster).data?.roster;
   const p = page.profile;
   const boss = roster?.find((a) => a.id === p.reportsTo);
   return (

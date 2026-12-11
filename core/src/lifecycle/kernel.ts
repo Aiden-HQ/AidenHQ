@@ -14,7 +14,7 @@ import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRep
 import { mountOps, readAgents, startMetrics } from "../ops/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
-import { drain } from "./drain.ts";
+import { drain, markDrain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { checkPinDrift, checkRefusedModules } from "./module-compat.ts";
 import { ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
@@ -325,7 +325,7 @@ export async function runKernel(env: Env): Promise<void> {
   let canary: ReturnType<typeof startCanary> | undefined;
   let proofs: ReturnType<typeof startBoxProof> | undefined;
   mountBusy(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, store: core.store, ws });
-  mountDrain(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, pause: () => core.pause() });
+  mountDrain(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, pause: () => (markDrain(), core.pause()) });
   // The operator API (`ops_key`) rides the board's listener; `/metrics` has its own (`metrics_key`, 9464) so no public route can reach it.
   const metrics = startMetrics({ port: Number(env.AIDENHQ_METRICS_PORT ?? 9464), key: () => vault.get("metrics_key"), read: () => readAgents(core.store, ws) });
   mountOps(core.http, { store: core.store, ws, key: () => vault.get("ops_key"), settings: core.settings, work: () => core.work, identity: core.identity, ...(core.modules ? { signin: core.modules.signin } : {}), transport: (c) => core.modules?.registry.ownerOf(c)?.manifest.connections?.[c]?.transport.kind, ...(updater ? { updater } : {}) });

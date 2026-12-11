@@ -79,7 +79,7 @@ const settle = async (n = 6) => { for (let i = 0; i < n; i++) await wait(); };
 async function mount(k: ReturnType<typeof kernel>, cat: string) {
   stubGlobal("fetch", k.fetch);
   fakeEvents();
-  const el = await mountNode(createElement(SettingsView, { cat: cat as never, mobile: false, go: () => {}, onSignIn: () => {} }));
+  const el = await mountNode(createElement(SettingsView, { cat: cat as never }));
   await settle();
   return el;
 }

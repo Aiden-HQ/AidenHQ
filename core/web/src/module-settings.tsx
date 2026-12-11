@@ -72,8 +72,8 @@ function editorFor(r: SettingRow): RowOpts | undefined {
   return { wide: true, control: (x, set) => <Json label={d.title} value={x ?? (list ? [] : {})} set={set} /> };
 }
 
-export function ModuleSettings({ scope, onSignIn }: { scope: string; onSignIn: () => void }) {
-  const { data, error, reload } = useSettingsRead(scope, onSignIn);
+export function ModuleSettings({ scope }: { scope: string }) {
+  const { data, error, reload } = useSettingsRead(scope);
   const rows = useMemo(() => (data?.rows ?? []).filter((r) => r.decl && r.active && !r.decl.install), [data]);
   const opts = useMemo(
     () => Object.fromEntries(rows.flatMap((r) => { const o = editorFor(r); return o ? [[r.key, o] as const] : []; })),
@@ -82,5 +82,5 @@ export function ModuleSettings({ scope, onSignIn }: { scope: string; onSignIn: (
   if (error && !data) return <EmptyState><strong>Couldn't load the settings.</strong> {error}</EmptyState>;
   if (!data) return <SkeletonLines lines={3} />;
   if (!rows.length) return <EmptyState><strong>Nothing to set.</strong> It works as it is; it has no settings of its own.</EmptyState>;
-  return <SettingsCard rows={rows} opts={opts} reload={reload} onSignIn={onSignIn} />;
+  return <SettingsCard rows={rows} opts={opts} reload={reload} />;
 }

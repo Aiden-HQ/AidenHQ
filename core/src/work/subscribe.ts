@@ -8,7 +8,7 @@ import { serialLane, serialPass } from "./loop.ts";
 import { openIncidents, raiseIncident } from "./incidents.ts";
 import { routineModel } from "./routine-model.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, attachFiling, attachFilingToTask, attachOnce, lockNumbering, lockQuestions, authorityFor, chatTask, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, attachFiling, attachFilingToTask, attachOnce, lockNumbering, lockQuestions, authorityFor, chatTask, close, comment, createTask, emit, enqueue, eventConversation, notice, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
 import { claimEffect, recordEffect } from "../engine/index.ts";
 import { unarmedSql } from "./unarmed-sql.ts";
 import { lowest } from "../policy/index.ts";
@@ -545,7 +545,7 @@ export function moduleSelects(e: Logged, filter: Selector, module: string): { co
 export async function moduleOwnsEvent(tx: Tx, ws: WorkspaceId, module: string, e: Logged): Promise<boolean> {
   if (e.source !== "core" || e.kind !== "code.pushed") return true;
   if (!e.taskId) return false;
-  const { rowCount } = await tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and ${filedByModule("$3")}`, [ws, e.taskId, module]);
+  const { rowCount } = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and filed_by = $3", [ws, e.taskId, module]);
   return (rowCount ?? 0) > 0;
 }
 
@@ -1019,6 +1019,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // One lane a module: its subscriptions in turn, one invocation at a time, as module code expects (a work pass never runs beside
   // the handler that records its work); the lanes of different modules run side by side.
   const lanes = new Map<string, ReturnType<typeof serialLane>>();
+  let closed = false;
   const laneOf = (ws: WorkspaceId, module: string) => {
     const known = lanes.get(module);
     if (known) return known;
@@ -1035,6 +1036,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       return more;
     });
     lanes.set(module, lane);
+    // A lane an in-flight pass makes after the close began starts nothing.
+    if (closed) void lane.close();
     return lane;
   };
   const loop = serialPass("consumer", pass, o.backstopMs ?? 1000);
@@ -1155,9 +1158,11 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       });
     },
     async close() {
+      // The loop and every lane stop starting passes at once; the listener's close and the running passes then finish side by side.
+      closed = true;
+      const stopped = [loop.close(), ...[...lanes.values()].map((l) => l.close())];
       await (await listening).close();
-      await loop.close();
-      await Promise.all([...lanes.values()].map((l) => l.close()));
+      await Promise.all(stopped);
     },
   };
 }
@@ -1339,6 +1344,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           assignee: agent ? { agent } : { user: UserId.parse(owner?.id) },
           ...(e.markers ? { markers: e.markers } : {}),
           ...(file ? { file } : {}),
+          filedBy: s.module,
           ...(e.labels ? { labels: e.labels } : {}),
           ...(e.priority ? { priority: e.priority } : {}),
           by: { kind: "system" },
@@ -1394,7 +1400,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           `select t.id from core.tasks t
            where t.workspace_id = $1 and t.status in ('open', 'waiting_owner')
              and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($2::text[]))
-             and ${filedByModule("$3")}
+             and t.filed_by = $3
              -- A send whose delivery is unknown is the owner's to resolve first (as a stop refuses): that task stays.
              and t.waiting_on->>'kind' is distinct from 'delivery'
            order by t.id for no key update`,

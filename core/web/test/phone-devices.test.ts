@@ -28,7 +28,7 @@ describe("phone app card", () => {
         return { ok: true, status: 200, text: async () => JSON.stringify(body) };
       }),
     );
-    const el = await mountNode(createElement(PhoneApp, { owner: true, onSignIn: () => {} }));
+    const el = await mountNode(createElement(PhoneApp, { owner: true }));
     await flush();
     expect(el.textContent).toContain("Pixel");
     expect(el.textContent).toContain("Last delivered 3h ago");

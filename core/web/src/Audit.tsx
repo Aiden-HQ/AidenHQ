@@ -2,7 +2,6 @@
 // The page is the owner's alone (the board's gate admits no other role); an operator's action has no board account.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { auditApi, type AuditRead, type AuditRow } from "./kernel-audit";
-import { SignInRequired } from "./kernel";
 import { Page } from "./settings-ui";
 import { Banner, Button } from "./ui";
 import { agoLabel, stamp, when } from "./util";
@@ -44,7 +43,7 @@ const dayEnd = (d: string) => {
   return next.toISOString();
 };
 
-export function AuditView({ onSignIn }: { onSignIn: () => void }) {
+export function AuditView() {
   const [data, setData] = useState<AuditRead | null>(null);
   const [rows, setRows] = useState<AuditRow[]>([]);
   const [person, setPerson] = useState("");
@@ -76,13 +75,12 @@ export function AuditView({ onSignIn }: { onSignIn: () => void }) {
         setError("");
       } catch (e) {
         if (mine !== seq.current) return;
-        if (e instanceof SignInRequired) onSignIn();
-        else setError(message(e));
+        setError(message(e));
       } finally {
         if (mine === seq.current) setLoading(false);
       }
     },
-    [person, action, from, to, onSignIn],
+    [person, action, from, to],
   );
 
   useEffect(() => void load(), [load]);

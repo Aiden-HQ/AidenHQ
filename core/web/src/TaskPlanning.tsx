@@ -3,11 +3,12 @@
 import { useRef, useState } from "react";
 import { Popover } from "./components";
 import { BUCKETS, BUCKET_NAMES, tasksApi, type Board, type IssueView } from "./kernel-tasks";
-import type { TasksState, Toast } from "./tasks-state";
+import type { TasksState } from "./tasks-state";
 import { parkOf } from "./own-tasks";
 import { Button, buttonClass } from "./ui";
 import { Icon } from "./ui/icons";
 import { dayDate, todayIn } from "./util";
+import { toast } from "./toast";
 
 /** A menu of the five columns; the task's own is ticked. */
 export function MoveMenu({ issue, t, onMoved }: { issue: IssueView; t: TasksState; onMoved: () => void }) {
@@ -33,7 +34,7 @@ export function MoveMenu({ issue, t, onMoved }: { issue: IssueView; t: TasksStat
 }
 
 /** Hold the task until a day (it comes back in Today that morning), or clear the day it waits for. */
-export function BringBack({ issue, board, busy, toast, onDone }: { issue: IssueView; board: Board; busy: boolean; toast: Toast; onDone: () => void }) {
+export function BringBack({ issue, board, busy, onDone }: { issue: IssueView; board: Board; busy: boolean; onDone: () => void }) {
   const [date, setDate] = useState("");
   const [working, setWorking] = useState(false);
   const today = todayIn(board.timezone);

@@ -4,7 +4,6 @@
 // the pick are in the address: `?range=7d&bucket=hour&agent=<id>`.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { SignInRequired } from "./kernel";
 import { agentsApi, type CostLedger, type CostsQuery, type CostTop } from "./kernel-agents";
 import { Segmented } from "./ui";
 import { cap, usdTotal as usd } from "./format";
@@ -68,7 +67,7 @@ const SLOTS = 6;
 const colourOf = (order: string[]) => (model: string) => (order.indexOf(model) >= 0 && order.indexOf(model) < SLOTS ? `var(--cost-s${order.indexOf(model) + 1})` : "var(--cost-other)");
 const seriesKey = (order: string[], model: string) => (order.indexOf(model) >= 0 && order.indexOf(model) < SLOTS ? model : "Other");
 
-export function CostsView({ onSignIn }: { onSignIn: () => void }) {
+export function CostsView() {
   const [view, setView] = useState<View>(readHash);
   const set = (patch: Partial<View>) => setView((v) => { const next = { ...v, ...patch }; writeHash(next); return next; });
   // Back from a run page (or a pasted link) lands here with the state in the address.
@@ -96,12 +95,11 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
       if (n === latest.current) (setGot({ key, d: r }), setError(""));
     } catch (e) {
       if (n !== latest.current) return;
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(e instanceof Error ? e.message : String(e));
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       if (n === latest.current) setLoading(false);
     }
-  }, [key, onSignIn]);
+  }, [key]);
   useEffect(() => void load(), [load]);
   const span = d ? Date.parse(d.to) - Date.parse(d.from) : 0;
   const drill = useRef<HTMLElement>(null);
@@ -150,7 +148,7 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
           <TaskTable d={d} />
           <FeatureTable d={d} />
           <section ref={drill} className="cost-drill-anchor">
-            {focus && <Drill key={JSON.stringify([focus, d.from, d.to])} query={{ from: d.from, to: d.to }} focus={focus} label={view.agent ? (d.agents.find((a) => a.agentId === view.agent)?.name ?? "This agent") : short(view.model!)} onClose={() => set({ agent: null, model: null })} onSignIn={onSignIn} />}
+            {focus && <Drill key={JSON.stringify([focus, d.from, d.to])} query={{ from: d.from, to: d.to }} focus={focus} label={view.agent ? (d.agents.find((a) => a.agentId === view.agent)?.name ?? "This agent") : short(view.model!)} onClose={() => set({ agent: null, model: null })} />}
           </section>
         </div>
       )}
@@ -431,7 +429,7 @@ function AgentTable({ d, focus, onOpen }: { d: CostLedger; focus: string | null;
 }
 
 /** Where one agent's or one model's money went in the window: split by model or agent, its costliest tasks and runs. */
-function Drill({ query, focus, label, onClose, onSignIn }: { query: CostsQuery; focus: { agent: string } | { model: string }; label: string; onClose: () => void; onSignIn: () => void }) {
+function Drill({ query, focus, label, onClose }: { query: CostsQuery; focus: { agent: string } | { model: string }; label: string; onClose: () => void }) {
   const [top, setTop] = useState<CostTop | null>(null);
   const [error, setError] = useState("");
   const key = JSON.stringify([query, focus]);
@@ -440,7 +438,7 @@ function Drill({ query, focus, label, onClose, onSignIn }: { query: CostsQuery; 
     setError("");
     agentsApi.costsTop(query, focus).then(
       (r) => live && setTop(r),
-      (e: unknown) => live && (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e))),
+      (e: unknown) => live && (setError(e instanceof Error ? e.message : String(e))),
     );
     return () => void (live = false);
   }, [key]);

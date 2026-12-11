@@ -2,20 +2,19 @@
 // or Clear one entry of a JSON-map secret. The values go from here to the kernel's vault as the signed-in admin and never come back:
 // the board only ever learns which keys are set, and the fields are emptied once a save lands.
 import { useCallback, useEffect, useState } from "react";
-import { SignInRequired } from "./kernel";
 import { modulesApi, type SecretMaps as Maps } from "./kernel-modules";
 import { Button, Field, Input, Section, StatusDot } from "./ui";
 
 type MapView = Maps["maps"][number];
 type Key = MapView["keys"][number];
 
-export function SecretMaps({ page, reload, onSignIn }: { page: string; /** Changes when the page starts over (a saved setting went live): the keys are read again. */ reload: number; onSignIn: () => void }) {
+export function SecretMaps({ page, reload }: { page: string; /** Changes when the page starts over (a saved setting went live): the keys are read again. */ reload: number }) {
   const [maps, setMaps] = useState<MapView[]>([]);
   const [open, setOpen] = useState<{ secret: string; key: string } | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState("");
-  const read = useCallback(() => modulesApi.secretMaps(page).then((r) => setMaps(r.maps), (e: Error) => (e instanceof SignInRequired ? onSignIn() : setMaps([]))), [page, onSignIn]);
+  const read = useCallback(() => modulesApi.secretMaps(page).then((r) => setMaps(r.maps), () => setMaps([])), [page]);
   useEffect(() => void read(), [read, reload]);
   const close = () => (setOpen(null), setValues({}));
   async function send(m: MapView, k: Key, v: Record<string, string> | null) {
@@ -26,8 +25,7 @@ export function SecretMaps({ page, reload, onSignIn }: { page: string; /** Chang
       setSaid(v ? `Saved the sign-in for ${k.key}.` : `Cleared the sign-in for ${k.key}.`);
       close();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setSaid(`Not saved: ${(e as Error).message}`);
+      setSaid(`Not saved: ${(e as Error).message}`);
     } finally {
       setBusy(false);
       void read();

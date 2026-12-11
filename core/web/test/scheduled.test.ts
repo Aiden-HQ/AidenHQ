@@ -35,7 +35,7 @@ async function mount(post: (path: string, body: unknown) => ReturnType<typeof re
     posts.push({ path, body });
     return post(path, body);
   }));
-  const el = await mountNode(createElement(ScheduledView, { onSignIn: () => {} }));
+  const el = await mountNode(createElement(ScheduledView, {}));
   await settle();
   return { el, posts };
 }

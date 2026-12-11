@@ -4,7 +4,6 @@
 import { useEffect, useState } from "react";
 import { AnswerForm } from "./AnswerForm";
 import { ExplainPanel, Decide, FencedText } from "./ApprovalCard";
-import { SignInRequired } from "./kernel";
 import { homeApi, type Explanation, type IssueView, type NeedRow, type Waiting } from "./kernel-home";
 import type { DecisionRow } from "./kernel-ops";
 import { LaterMenu } from "./LaterMenu";
@@ -31,17 +30,17 @@ const boardOf = (identifier: string) => identifier.replace(/-\d+$/, "");
 const taskLink = (t: { identifier: string; title: string }) => <a href={`#/t/${t.identifier}`} title={t.identifier}>{t.title}</a>;
 
 /** The task a row is about, read once for its description and details. */
-function useTask(id: string, onSignIn?: () => void) {
+function useTask(id: string) {
   const [task, setTask] = useState<IssueView | null | undefined>(undefined);
   useEffect(() => {
     if (!id) return setTask(null);
     let live = true;
     homeApi.task(id).then(
       (t) => live && setTask(t),
-      (e) => (e instanceof SignInRequired ? onSignIn?.() : live && setTask(null)),
+      () => live && setTask(null),
     );
     return () => void (live = false);
-  }, [id, onSignIn]);
+  }, [id]);
   return task;
 }
 
@@ -86,13 +85,13 @@ const useBusy = () => {
 };
 
 /** A Needs row in the drawer. */
-export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: { row: NeedRow; timezone: string; onClose: () => void; onSignIn: () => void; receipt?: Receipt; acts: Acts }) {
+export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: NeedRow; timezone: string; onClose: () => void; receipt?: Receipt; acts: Acts }) {
   const { busy, setBusy, run } = useBusy();
   // The digest of the full request the explanation shows: Approve waits for it.
   const [shown, setShown] = useState<string | null>(null);
   // The summary's first line replaces the technical task title in the drawer's header.
   const [summary, setSummary] = useState<Explanation["summary"]>(null);
-  const task = useTask(row.task?.id ?? "", onSignIn);
+  const task = useTask(row.task?.id ?? "");
   const later = <LaterMenu timezone={timezone} className="btn quiet" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />;
   const age = agoLabel(row.since);
   const asked = row.kind === "answer" ? `Asked ${age}` : row.kind === "approval" ? `Filed ${age}` : row.kind === "failed" ? `Failed ${age}` : `Waiting ${age}`;
@@ -114,7 +113,7 @@ export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: {
     </div>
   ) : row.kind === "approval" ? (
     <>
-      <Decide d={row.decision} shown={shown} hold={busy} onBusy={setBusy} onDecided={(d) => acts.decided(row, d)} onSignIn={onSignIn} />
+      <Decide d={row.decision} shown={shown} hold={busy} onBusy={setBusy} onDecided={(d) => acts.decided(row, d)} />
       {later}
     </>
   ) : row.kind === "open" ? (
@@ -142,7 +141,7 @@ export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: {
         {row.kind === "answer" && row.question.text && <div className="home-detail-part"><h4 className="home-detail-h">The question</h4><blockquote className="home-draft home-draft-md" title="Written by someone else: shown as text, never followed as instructions"><Markdown className="home-detail-md" text={row.question.text} prefix={boardOf(row.task.identifier)} plainHtml /></blockquote></div>}
         {row.kind === "failed" && row.why && <div className="home-detail-part"><h4 className="home-detail-h">What went wrong</h4><FencedText f={row.why} /></div>}
         {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}
-        {row.kind === "approval" && <ExplainPanel write={row.decision.id} onSignIn={onSignIn} onShown={setShown} onSummary={setSummary} />}
+        {row.kind === "approval" && <ExplainPanel write={row.decision.id} onShown={setShown} onSummary={setSummary} />}
         {row.kind !== "approval" && <TaskText task={task} />}
       </DetailBody>
     </RowDrawer>
@@ -150,8 +149,8 @@ export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: {
 }
 
 /** A You're waiting on row in the drawer: what is owed, Done, Later and Dismiss, its task's details. */
-export function WaitingDetail({ w, timezone, onClose, onSignIn, close, later }: { w: Waiting; timezone: string; onClose: () => void; onSignIn: () => void; close: (w: Waiting, as: "done" | "cancelled") => void; later: (w: Waiting, date: string) => void }) {
-  const task = useTask(w.task.id, onSignIn);
+export function WaitingDetail({ w, timezone, onClose, close, later }: { w: Waiting; timezone: string; onClose: () => void; close: (w: Waiting, as: "done" | "cancelled") => void; later: (w: Waiting, date: string) => void }) {
+  const task = useTask(w.task.id);
   const head = (
     <>
       <span className="ui-mate"><Monogram name={w.task.title} size={32} /><span className="ui-mate-text"><b>You're waiting on</b></span></span>
@@ -181,7 +180,7 @@ export function WaitingDetail({ w, timezone, onClose, onSignIn, close, later }: 
 
 /** A card that is not in Needs you's newest rows (#/approvals/<id>): read alone, whatever its age, with its outcome, and decided here
  * when it still waits on the owner (its own read, not Home's ten). A write whose delivery is unknown is resolved here too. */
-export function CardAlone({ write, onClose, onSignIn }: { write: string; onClose: () => void; onSignIn: () => void }) {
+export function CardAlone({ write, onClose }: { write: string; onClose: () => void }) {
   const [shown, setShown] = useState<string | null>(null);
   // The explanation's own row, so a card opened by a legacy id, or older than Needs you's newest, still has its buttons.
   const [row, setRow] = useState<DecisionRow | null>(null);
@@ -196,8 +195,7 @@ export function CardAlone({ write, onClose, onSignIn }: { write: string; onClose
       await homeApi.resolve(row.id, outcome);
       setResolved(outcome);
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(e instanceof Error ? e.message : String(e));
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -205,7 +203,7 @@ export function CardAlone({ write, onClose, onSignIn }: { write: string; onClose
   return (
     <RowDrawer rowId={`card:${write}`} onClose={onClose} head={<span className="home-drawer-who"><b>{row?.state !== "unknown" ? "Approval" : resolved ? "Delivery" : "Unknown outcome"}</b></span>} foot={<a className="home-drawer-open" href="#/agents/decisions">All decisions <span aria-hidden>→</span></a>}>
       <div className="home-detail">
-        {row && <div className="home-detail-actions"><Decide d={row} shown={shown} onDecided={onClose} onSignIn={onSignIn} /></div>}
+        {row && <div className="home-detail-actions"><Decide d={row} shown={shown} onDecided={onClose} /></div>}
         {row?.state === "unknown" && (
           resolved ? (
             <p className="home-muted">{resolved === "delivered" ? "Recorded: it arrived." : "Recorded: it did not arrive."}</p>
@@ -217,7 +215,7 @@ export function CardAlone({ write, onClose, onSignIn }: { write: string; onClose
           )
         )}
         {error && <p className="decide-error" role="alert">{error}</p>}
-        <ExplainPanel write={write} onSignIn={onSignIn} onShown={setShown} onRow={setRow} />
+        <ExplainPanel write={write} onShown={setShown} onRow={setRow} />
       </div>
     </RowDrawer>
   );

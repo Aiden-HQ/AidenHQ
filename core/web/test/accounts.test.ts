@@ -37,7 +37,7 @@ function kernel(answers: Record<string, [number, unknown]> = {}): Sent[] {
 }
 const settle = async (n = 6) => { for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 5)))); };
 async function mount(login: "password" | "oidc" = "password") {
-  const el = await mountNode(createElement(AccountsView, { session: session(login), onSignIn: () => {} }));
+  const el = await mountNode(createElement(AccountsView, { session: session(login) }));
   await settle();
   return el;
 }

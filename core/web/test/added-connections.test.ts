@@ -51,7 +51,7 @@ const tile = { tiles: [], added: [], organisations: [], organisation: { chosen: 
 
 describe("Add connection", () => {
   it("tests and saves a key in request bodies only, then saves who uses it on each agent's fresh revision", async () => {
-    const { el, sent } = await mount(createElement(AddConnection, { prefill: new URLSearchParams("name=notes&url=https%3A%2F%2Fmcp.example.com%2Fmcp&header=X-Api-Key&value=" + KEY), onDone: () => {}, onCancel: () => {}, onSignIn: () => {} }), {
+    const { el, sent } = await mount(createElement(AddConnection, { prefill: new URLSearchParams("name=notes&url=https%3A%2F%2Fmcp.example.com%2Fmcp&header=X-Api-Key&value=" + KEY), onDone: () => {}, onCancel: () => {} }), {
       "GET /api/agents": () => roster,
       "GET /api/connections": () => tile,
       "POST /api/connections/added/try": () => ({ ok: true, tools: [{ name: "search", description: "find", proposed: "read" }, { name: "post", description: "send", proposed: "write" }] }),
@@ -121,7 +121,7 @@ describe("An added connection's detail", () => {
   });
   const open = async (state: Parameters<typeof routesFor>[0]) => {
     location.hash = "#/connections";
-    const m = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), routesFor(state));
+    const m = await mount(createElement(ConnectionsView, {}), routesFor(state));
     await act(async () => button(m.el, "Notes").click());
     await settle();
     return m;

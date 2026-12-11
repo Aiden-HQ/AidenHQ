@@ -3,12 +3,11 @@
 // and the panel shows it. Its chats are a list (active, settled folded away) with New chat; a chat opens in the panel. Open
 // state lives in memory only.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useEvents } from "./events";
 import { AgentChat, Conversation, jobOf, NewChat, useMates } from "./ChatPane";
 import { ChatList } from "./ChatList";
 import { chatApi, sendRequests } from "./kernel-chat";
-import { SignInRequired } from "./kernel";
-import { QUERIES, chatsQuery, useQuery } from "./queries";
+import { QUERIES, chatsQuery } from "./queries";
+import { useQuery } from "./cache";
 import { askKey } from "./Shell";
 import { Button, Face, Kbd, SidePanel } from "./ui";
 
@@ -46,17 +45,15 @@ export function resetAskForTest() {
 }
 export const useAskOpen = () => useSyncExternalStore(subscribe, () => store.open);
 
-type Props = { mobile: boolean; go: (h: string) => void; onSignIn: () => void; toast: (t: string) => void };
-
 /** Mounted once by App; reads nothing until first opened, so a closed panel costs nothing. */
-export function AskAiden(props: Props) {
+export function AskAiden() {
   const open = useAskOpen();
   const [used, setUsed] = useState(open);
   useEffect(() => void (open && setUsed(true)), [open]);
-  return used ? <AskPanel {...props} /> : null;
+  return used ? <AskPanel /> : null;
 }
 
-function AskPanel({ mobile, go, onSignIn, toast }: Props) {
+function AskPanel() {
   useSyncExternalStore(subscribe, () => store.n);
   const open = store.open;
   const [history, setHistory] = useState(false);
@@ -70,11 +67,10 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
     window.addEventListener("aidenhq:ask", h);
     return () => window.removeEventListener("aidenhq:ask", h);
   }, []);
-  const mates = useMates(onSignIn);
-  const roster = useQuery(QUERIES.chatAgents, onSignIn).data?.roster ?? [];
+  const mates = useMates();
+  const roster = useQuery(QUERIES.chatAgents).data?.roster ?? [];
   const agent = roster.find((r) => r.key === store.agent) ?? { key: store.agent, name: store.agent === FRONT ? "Aiden" : store.agent };
-  const chats = useQuery(chatsQuery(agent.key), onSignIn);
-  useEvents(["chat"], chats.reload);
+  const chats = useQuery(chatsQuery(agent.key));
   const close = useCallback(() => {
     store.open = false;
     emit();
@@ -98,13 +94,8 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
     if (!m || !to) return false;
     // A handoff carries words only: refuse before anything is uploaded to Aiden's chat.
     if (files.length) throw new Error(`Files can't go with an @${to.name.replace(/\s+/g, "")} handoff. Open ${to.name}'s chat to send them.`);
-    try {
-      if (m[2]!.trim()) await chatApi.send(to.key, m[2]!.trim(), handoffs.current.idFor(m[2]!.trim()));
-      handoffs.current.landed();
-    } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      throw e;
-    }
+    if (m[2]!.trim()) await chatApi.send(to.key, m[2]!.trim(), handoffs.current.idFor(m[2]!.trim()));
+    handoffs.current.landed();
     store.agent = to.key;
     store.chat = null;
     setHistory(false);
@@ -153,11 +144,11 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
             {chats.data ? <ChatList archive agent={agent.key} chats={chats.data} href={(task) => `#/agents/t/${agent.key}/c/${task}`} onPick={(task) => show(task)} selected={store.chat ?? chats.data.current ?? undefined} /> : chats.error ? <p className="ask-empty">Couldn't load the chats: {chats.error}</p> : <p className="ask-empty">Loading…</p>}
           </div>
         ) : store.chat === "new" ? (
-          <NewChat key={`new:${agent.key}`} agent={agent} mobile={mobile} mates={mates} onSignIn={onSignIn} started={(task) => show(task)} />
+          <NewChat key={`new:${agent.key}`} agent={agent} mates={mates} started={(task) => show(task)} />
         ) : store.chat ? (
-          <Conversation key={store.chat} task={store.chat} agent={agent} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={intercept} draftFrom={chats.data?.current === store.chat ? `draft:first:${agent.key}` : undefined} />
+          <Conversation key={store.chat} task={store.chat} agent={agent} mates={mates} compact intercept={intercept} draftFrom={chats.data?.current === store.chat ? `draft:first:${agent.key}` : undefined} />
         ) : (
-          <AgentChat key={agent.key} agent={agent} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={intercept} seed={{ text: seeded.text, n: seeded.n }} onSeeded={onSeeded} starters={agent.key === FRONT ? STARTERS : undefined} empty={agent.key === FRONT ? <>Ask about anything your team is doing, or hand Aiden something to take off your plate. Start with @ to talk to a teammate. <Kbd>{askKey}</Kbd> opens and closes this.</> : undefined} />
+          <AgentChat key={agent.key} agent={agent} mates={mates} compact intercept={intercept} seed={{ text: seeded.text, n: seeded.n }} onSeeded={onSeeded} starters={agent.key === FRONT ? STARTERS : undefined} empty={agent.key === FRONT ? <>Ask about anything your team is doing, or hand Aiden something to take off your plate. Start with @ to talk to a teammate. <Kbd>{askKey}</Kbd> opens and closes this.</> : undefined} />
         )}
       </SidePanel>
     </div>

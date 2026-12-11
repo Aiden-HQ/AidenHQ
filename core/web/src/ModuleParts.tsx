@@ -39,8 +39,8 @@ export function ModuleStatus({ s }: { s: { tone: StatusTone; word: string } }) {
  * The switch for one module at a time. Turning on files at once; turning off asks first (its agents and connections stop).
  * `live` is the receipt to show beside the list ("Saved · Undo"); `dialog` goes anywhere in the page.
  */
-export function useModuleSwitch(reload: () => unknown, onSignIn?: () => void) {
-  const live = useLiveSave(reload, onSignIn);
+export function useModuleSwitch(reload: () => unknown) {
+  const live = useLiveSave(reload);
   const [ask, setAsk] = useState<ModuleRow | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const flip = async (m: ModuleRow, on: boolean) => {

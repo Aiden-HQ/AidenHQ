@@ -6,7 +6,7 @@ import { appsApi } from "../src/modules/apps-platform/apps-api";
 import { RunControls } from "../src/modules/apps-platform/RunControls";
 import { Sharing } from "../src/modules/apps-platform/Sharing";
 import { stubGlobal } from "./stubs";
-import { mountNode, unmount } from "./render";
+import { mountNode, toastTexts, unmount } from "./render";
 
 const flush = async () => {
   for (let i = 0; i < 6; i++) await act(async () => void (await Promise.resolve()));
@@ -46,14 +46,13 @@ describe("the run controls", () => {
   it("restarts with one write and its own request id, and a rollback asks twice", async () => {
     const sent: { path: string; body: { request?: string } }[] = [];
     stubGlobal("fetch", vi.fn(async (path: string, init?: { body?: string }) => (sent.push({ path, body: JSON.parse(init?.body ?? "{}") }), ok({ result: { ok: true, app: "alpha", gen: 4 } }))));
-    const toasts: string[] = [];
-    const el = await mountNode(createElement(RunControls, { name: "alpha", toast: (t: string) => toasts.push(t), onDone: async () => undefined }));
+    const el = await mountNode(createElement(RunControls, { name: "alpha", onDone: async () => undefined }));
     const button = (word: string) => [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith(word))!;
     await act(async () => button("Restart").click());
     await flush();
     expect(sent.map((s) => s.path)).toEqual(["/api/pages/apps/tools/app_restart"]);
     expect(sent[0]?.body.request).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
-    expect(toasts).toEqual(["Restarted alpha"]);
+    expect(toastTexts()).toEqual(["Restarted alpha"]);
     await act(async () => button("Roll back").click());
     await flush();
     expect(sent.map((s) => s.path)).toEqual(["/api/pages/apps/tools/app_restart", "/api/pages/apps/tools/app_rollback"]);
@@ -73,8 +72,7 @@ describe("the sharing controls", () => {
         return ok(path === "/api/app-access" ? { apps: [state] } : state);
       }),
     );
-    const toasts: string[] = [];
-    const el = await mountNode(createElement(Sharing, { app: "alpha", access: state, toast: (t: string) => toasts.push(t) }));
+    const el = await mountNode(createElement(Sharing, { app: "alpha", access: state }));
     expect(el.textContent).toContain("not shared: only you open it");
     await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Change who can open it")!.click());
     const set = (input: HTMLInputElement | HTMLSelectElement, value: string) => {
@@ -87,7 +85,7 @@ describe("the sharing controls", () => {
     await act(async () => el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await flush();
     expect(sent[0]).toEqual({ path: "/api/apps/alpha/access", body: { host: "alpha.team.example.com", default_role: "member" } });
-    expect(toasts).toContain("Sharing saved");
+    expect(toastTexts()).toContain("Sharing saved");
     // A person is added through the roles route and cleared with null.
     await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Change who can open it")!.click());
     await act(async () => set(el.querySelector<HTMLInputElement>('input[type="email"]')!, " Bo@Example.COM "));
@@ -102,7 +100,7 @@ describe("the sharing controls", () => {
   });
 
   it("keeps the share form closed until the stored access has loaded, so Save cannot unshare the app", async () => {
-    const el = await mountNode(createElement(Sharing, { app: "alpha", toast: () => {} }));
+    const el = await mountNode(createElement(Sharing, { app: "alpha" }));
     expect(Array.from(el.querySelectorAll("button")).find((b) => b.textContent === "Change who can open it")?.disabled).toBe(true);
   });
 });

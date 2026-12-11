@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { chatApi } from "../../kernel-chat";
 import { tasksApi } from "../../kernel-tasks";
 import { Composer, Conversation, type Mate } from "../../ChatPane";
-import { useQuery } from "../../queries";
+import { useQuery } from "../../cache";
 import { appsApi } from "./apps-api";
 import { APP_QUERIES } from "./hooks";
 import { STAGES, STAGE_WORD, appStatus, buildWords, doorWords, shownStages, titleOf, type Stage } from "./apps-model";
@@ -12,6 +12,7 @@ import { Sharing } from "./Sharing";
 import { Banner, Button, Card, EmptyState, Facts, LinkButton, Meter, Monogram, Section, StatusDot, Tag, Tags, safeHref, type StatusTone } from "../../ui";
 import { agoLabel, stampOpts } from "../../util";
 import "./apps.css";
+import { toast } from "../../toast";
 
 // An app's Studio (#/agents/m/apps/<name>): its stages across the top (Plan, Design, Build, Live), the App builder's thread on the left
 // (the build's request task, with the board's own conversation and composer), the stage's work on the right, and one primary
@@ -20,7 +21,7 @@ import "./apps.css";
 // is the teammate's own page.
 
 /** What the thread on the left needs from the board's frame. */
-export type ThreadProps = { mobile: boolean; mates: Mate[]; go: (h: string) => void; toast: (t: string) => void };
+export type ThreadProps = { mates: Mate[] };
 type StudioKind = "app" | "teammate";
 
 /** What differs between an app's Studio and a hire's: where it sits, who builds it, and the words for it. */
@@ -54,10 +55,10 @@ const framable = (url: string) => {
   }
 };
 
-const copy = (text: string, toast: (t: string) => void, said: string) =>
+const copy = (text: string, said: string) =>
   void navigator.clipboard?.writeText(text).then(() => toast(said), () => toast("Couldn't copy: your browser blocked it"));
 
-export function Studio({ kind = "app", name, data, error, access, here, onSignIn, ...thread }: { kind?: StudioKind; name: string; data?: AppsData; error: string; access?: AppAccess; /** A hire: whether the teammate is on the team (its page opens); unknown while the roster loads. */ here?: boolean; onSignIn: () => void } & ThreadProps) {
+export function Studio({ kind = "app", name, data, error, access, here, ...thread }: { kind?: StudioKind; name: string; data?: AppsData; error: string; access?: AppAccess; /** A hire: whether the teammate is on the team (its page opens); unknown while the roster loads. */ here?: boolean } & ThreadProps) {
   const build = data?.builds.find((b) => b.name === name);
   const app = data?.apps.find((a) => a.name === name);
   const K = KIND[kind];
@@ -98,12 +99,12 @@ export function Studio({ kind = "app", name, data, error, access, here, onSignIn
         </div>
         <Stages shown={shownStages(kind, build)} at={STAGES.indexOf(at)} view={STAGES.indexOf(view)} live={kind === "app" && !!app} onView={(i) => (setView(STAGES[i]!), setDetails(false))} />
         <div className="studio-actions">
-          {view === "plan" && build?.plan_url && <Button onClick={() => copy(build.plan_url!, thread.toast, "Plan link copied: whoever you share it with can comment in Primer")}>Share for comments</Button>}
-          {view === "design" && at === "design" && build && <UseDesign build={build} pick={chosen} sent={sent} onSent={setSent} sending={sending} setSending={setSending} toast={thread.toast} />}
+          {view === "plan" && build?.plan_url && <Button onClick={() => copy(build.plan_url!, "Plan link copied: whoever you share it with can comment in Primer")}>Share for comments</Button>}
+          {view === "design" && at === "design" && build && <UseDesign build={build} pick={chosen} sent={sent} onSent={setSent} sending={sending} setSending={setSending} />}
           {view === "live" && kind === "teammate" && here !== false && <LinkButton variant="primary" href={`#/agents/t/${name}`}>Open {title}</LinkButton>}
           {view === "live" && app && url && (
             <>
-              <Button onClick={() => copy(url, thread.toast, "App link copied")}>Share</Button>
+              <Button onClick={() => copy(url, "App link copied")}>Share</Button>
               <OpenApp url={url} />
             </>
           )}
@@ -111,14 +112,14 @@ export function Studio({ kind = "app", name, data, error, access, here, onSignIn
       </header>
       <div className="studio-split">
         <section className="studio-thread" aria-label="Conversation">
-          <Thread kind={kind} name={name} title={title} task={build?.task} onSignIn={onSignIn} {...thread} />
+          <Thread kind={kind} name={name} title={title} task={build?.task} {...thread} />
         </section>
         <section className="studio-pane" aria-label={STAGE_WORD[view]}>
           {view === "plan" && build && <PlanPane build={build} kind={kind} />}
           {view === "design" && build && <DesignPane kind={kind} build={build} chosen={chosen} choose={setPick} locked={!!build.picked || !!sent || sending} />}
           {view === "build" && build && <BuildPane build={build} kind={kind} />}
           {view === "live" && kind === "teammate" && <TeammateLive title={title} here={here} />}
-          {view === "live" && kind === "app" && <LivePane app={app} url={url} who={who} access={access} toast={thread.toast} details={details} setDetails={setDetails} />}
+          {view === "live" && kind === "app" && <LivePane app={app} url={url} who={who} access={access} details={details} setDetails={setDetails} />}
         </section>
       </div>
     </main>
@@ -227,7 +228,7 @@ function DesignPane({ kind, build, chosen, choose, locked }: { kind: StudioKind;
 }
 
 /** Use this design: the owner's pick, posted on the UI designer's task as the owner's own words (the answer it waits for). */
-function UseDesign({ build, pick, sent, onSent, sending, setSending, toast }: { build: BuildRow; pick?: string; sent?: string; onSent: (n: string) => void; sending: boolean; setSending: (on: boolean) => void; toast: (t: string) => void }) {
+function UseDesign({ build, pick, sent, onSent, sending, setSending }: { build: BuildRow; pick?: string; sent?: string; onSent: (n: string) => void; sending: boolean; setSending: (on: boolean) => void }) {
   if (build.picked || !build.design_task || !build.designs?.length) return null;
   const go = async () => {
     if (!pick) return;
@@ -307,7 +308,7 @@ function OpenApp({ url }: { url: string }) {
   return <LinkButton variant="primary" href={url} external>Open app ↗</LinkButton>;
 }
 
-function LivePane({ app, url, who, access, toast, details, setDetails }: { app?: AppRow; url?: string; who?: string; access?: AppAccess; toast: (t: string) => void; details: boolean; setDetails: (on: boolean) => void }) {
+function LivePane({ app, url, who, access, details, setDetails }: { app?: AppRow; url?: string; who?: string; access?: AppAccess; details: boolean; setDetails: (on: boolean) => void }) {
   const s = app && appStatus(app);
   const note = app && doorWords(app);
   const toggle = <button type="button" className="link-btn" onClick={() => setDetails(!details)}>{details ? "Back to the app" : "Details: deploys, logs, access"}</button>;
@@ -327,7 +328,7 @@ function LivePane({ app, url, who, access, toast, details, setDetails }: { app?:
         ) : app.state !== "update failed" && <Banner tone="warn">{app.incident.detail}</Banner>)}
         {note && <Banner tone="warn">{note}</Banner>}
         {details && app ? (
-          <AppDetails a={app} access={access} toast={toast} />
+          <AppDetails a={app} access={access} />
         ) : (
           app && (
             <Card>
@@ -364,8 +365,8 @@ function useRequestTask(ref?: string): { id?: string; error?: string } {
 }
 
 /** The left pane: the build's request task; for an app with no build, a message to the App builder about it starts one. */
-function Thread({ kind, name, title, task, onSignIn, mobile, mates, go, toast }: { kind: StudioKind; name: string; title: string; task?: string; onSignIn: () => void } & ThreadProps) {
-  const { data: builders } = useQuery(APP_QUERIES.builders, onSignIn);
+function Thread({ kind, name, title, task, mates }: { kind: StudioKind; name: string; title: string; task?: string } & ThreadProps) {
+  const { data: builders } = useQuery(APP_QUERIES.builders);
   // A chat about an app with no build record is kept for the app in this browser, so coming back continues it.
   const kept = `studio:chat:${name}`;
   const [started, setStarted] = useState<string | undefined>(() => localStorage.getItem(kept) ?? undefined);
@@ -377,7 +378,7 @@ function Thread({ kind, name, title, task, onSignIn, mobile, mates, go, toast }:
     if (!request.id) return <div className="apps-skeleton" aria-busy="true" />;
     const id = request.id;
     // The thread is the request's own task: a follow-up is a comment on it, never a message to the builder's standing chat.
-    return <Conversation key={id} agent={builder ?? { key: BUILDER_KEYS[kind], name: KIND[kind].builder }} task={id} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={async (text, files) => {
+    return <Conversation key={id} agent={builder ?? { key: BUILDER_KEYS[kind], name: KIND[kind].builder }} task={id} mates={mates} compact intercept={async (text, files) => {
       // The attachments go to the request's task first, then the words, as the conversation itself would.
       for (const f of files) await chatApi.attach(id, f);
       if (text.trim()) await tasksApi.comment(id, text);
@@ -394,13 +395,13 @@ function Thread({ kind, name, title, task, onSignIn, mobile, mates, go, toast }:
   return (
     <div className="studio-new ws-main">
       <p className="studio-thread-hint">Tell {builder.name} what to change. It plans the change with you here, then builds it.</p>
-      <Composer placeholder={`Message ${builder.name}`} draftKey={`draft:${kind}:${name}`} mobile={mobile} crew={mates} onSend={send} />
+      <Composer placeholder={`Message ${builder.name}`} draftKey={`draft:${kind}:${name}`} crew={mates} onSend={send} />
     </div>
   );
 }
 
 /** Today's facts about a running app: what it can do, its deploys and logs, its health and who can open it. */
-function AppDetails({ a, access, toast }: { a: AppRow; access?: AppAccess; toast: (t: string) => void }) {
+function AppDetails({ a, access }: { a: AppRow; access?: AppAccess }) {
   const s = appStatus(a);
   const mem = a.stats ? a.stats.mem_bytes / (a.stats.mem_limit_bytes || 1) : 0;
   const calls = Object.entries(a.calls ?? {});
@@ -440,7 +441,7 @@ function AppDetails({ a, access, toast }: { a: AppRow; access?: AppAccess; toast
           ) : (
             !deployError && <EmptyState>Not deployed yet. The App builder deploys it once its first change is merged.</EmptyState>
           )}
-          <RunControls name={a.name} toast={toast} onDone={load} />
+          <RunControls name={a.name} onDone={load} />
         </Section>
         <RecentLogs name={a.name} />
       </div>
@@ -457,7 +458,7 @@ function AppDetails({ a, access, toast }: { a: AppRow; access?: AppAccess; toast
           </Card>
         </Section>
         <Section title="Access" hint="Who may open the app beyond you. You always can.">
-          <Sharing app={a.name} access={access} toast={toast} />
+          <Sharing app={a.name} access={access} />
         </Section>
         <Section title="About">
           <Card>

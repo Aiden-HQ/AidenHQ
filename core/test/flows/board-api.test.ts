@@ -61,7 +61,7 @@ function summaryWorld(o: { fail?: boolean; leaky?: boolean; hold?: Promise<void>
   };
   const billing: NonNullable<BoardDeps["summary"]>["billing"] = {
     reserveKeyed: async () => ({ id: "summary-reservation", fresh: true, status: "reserved" }),
-    settleKeyed: async () => {},
+    settle: async () => {},
   };
   return { calls, summary: { models, billing } };
 }

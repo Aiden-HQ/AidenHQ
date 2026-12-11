@@ -12,7 +12,7 @@ const decision = (state: "pending" | "approved") => ({ id: "22222222-2222-4222-8
 
 async function mount(rows: DecisionRow[]) {
   fakeEvents();
-  const { el, sent } = await renderView(createElement(DecisionsView, { onSignIn: () => {} }), () => answer({ rows }));
+  const { el, sent } = await renderView(createElement(DecisionsView, {}), () => answer({ rows }));
   return { el, paths: sent.map((s) => s.path) };
 }
 

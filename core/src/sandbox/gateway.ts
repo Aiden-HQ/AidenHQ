@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import { GENERATION, backoffMs, createMemory, deadlines, judged, FIRST_TOKEN_MS, STREAM_IDLE_MS, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ranNothing, refusedInBand, retryAfterMs, ZDR_ROUTING, type CallRecord, type CatalogModel, type Classified, type Memory, type ModelErrorKind, type Provider } from "../models/index.ts";
-import { chargeChild, leaveUnpriced, noteCall, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
+import { chargeChild, leaveUnpriced, noteCall, releaseUnstarted, settle as settleRow, stampGeneration, type LimitsOf, type SpendRef, type SpendRow, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { append } from "../events/index.ts";
 import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId } from "../kinds/index.ts";
@@ -389,9 +389,9 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   async function attempt(): Promise<Out> {
     const child = await chargeChild(d.store, env, usd, model, d.limits);
     if ("kind" in child) return { res: error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why) };
-    const c: SpendRef = { ws: env.ws, id: child.id };
+    const c: SpendRow = { ws: env.ws, id: child.id, child: true };
     if (provider === "openrouter" ? !key : !plan) {
-      await releaseChild(d.store, c);
+      await d.store.tx((tx) => releaseUnstarted(tx, c));
       return { res: provider === "openrouter" ? error(503, "no_upstream_key", "no OpenRouter key is set for this install") : error(503, "no_provider", `this kernel serves no ${provider} calls`) };
     }
     // ZDR is written last, so nothing in the body can unset it.
@@ -425,7 +425,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     const stamp = async (id: string) => {
       if (generation) return;
       generation = id;
-      await stampChild(d.store, c, id);
+      await d.store.tx((tx) => stampGeneration(tx, c, id));
     };
 
     limit.start();
@@ -437,7 +437,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       limit.clear();
       // Only a refused connection proves nothing reached the vendor, so only it is made again.
       if (e instanceof Error && "code" in e && typeof e.code === "string" && UNCONNECTED.has(e.code)) {
-        await releaseChild(d.store, c, rec("transient"));
+        await d.store.tx((tx) => releaseUnstarted(tx, c, rec("transient")));
         return { retry: {} };
       }
       // Sent, and no answer: the vendor may be running it. Never replayed; its hold stays for the reconciler.
@@ -459,7 +459,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       const kind = whole && !res.ok ? judged(r.kind, status, generation !== undefined) : "ambiguous";
       // Only a whole error answer naming no generation, or a whole refusal (a 4xx other than a timeout) whatever it named,
       // proves nothing ran; any other is over but unpriced, left for the reconciler.
-      if (whole && status >= 400 && ranNothing(status, generation !== undefined)) await releaseChild(d.store, c, rec(kind, status));
+      if (whole && status >= 400 && ranNothing(status, generation !== undefined)) await d.store.tx((tx) => releaseUnstarted(tx, c, rec(kind, status)));
       else await leaveUnpriced(d.store, c, rec(kind, status));
       const why = res.ok ? undefined : await pausedBy(status, text);
       if (why) return { res: error(400, why.kind === "quota" ? "provider_paused" : "provider_signed_out", `model calls are paused: ${why.message}`) };
@@ -506,12 +506,12 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       if (usage) {
         const p = d.price(model, provider);
         const cost = usage.cost ?? (typeof p === "string" ? undefined : (usage.input * p.in + usage.cached * p.cachedIn + usage.output * p.out) / 1e6);
-        await settleChild(d.store, c, { ...(cost === undefined ? {} : { costUsd: cost }), ...(generation ? { generationId: generation } : {}), tokens: { input: usage.input, cached: usage.cached, output: usage.output }, call: rec(outcomeOf(true), res.status) });
+        await d.store.tx((tx) => settleRow(tx, c, { ...(cost === undefined ? {} : { costUsd: cost }), ...(generation ? { generationId: generation } : {}), tokens: { input: usage.input, cached: usage.cached, output: usage.output }, call: rec(outcomeOf(true), res.status) }));
         return;
       }
       // The vendor refusing in the stream before any output (an upstream's rate limit) ran nothing: it cost nothing, though a
       // generation id was already named.
-      if (unbilled) return void (await releaseChild(d.store, c, rec(settleOutcome(), res.status)));
+      if (unbilled) return void (await d.store.tx((tx) => releaseUnstarted(tx, c, rec(settleOutcome(), res.status))));
       // Cut off before its usage: the call is over, so it stops holding its worst case before the box sees the end; OpenRouter's
       // record of the generation, when it already has one, then says what it cost (else `settleEstimates` asks later).
       await leaveUnpriced(d.store, c, rec(settleOutcome(), res.status));
@@ -519,7 +519,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       if (generation && d.trueUp) {
         const gen = generation;
         void d.trueUp(gen).then(
-          (cost) => (cost === undefined ? undefined : settleChild(d.store, c, { costUsd: cost, generationId: gen, tokens: {} })),
+          (cost) => (cost === undefined ? undefined : d.store.tx((tx) => settleRow(tx, c, { costUsd: cost, generationId: gen, tokens: {} }))),
           () => undefined,
         ).catch((e) => console.error("sandbox gateway: pricing a cut-off call failed", e));
       }
@@ -570,20 +570,20 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
           await reader.cancel().catch(() => undefined);
           limit.clear();
           if (r.kind === "transient") {
-            await releaseChild(d.store, c, rec("transient", res.status));
+            await d.store.tx((tx) => releaseUnstarted(tx, c, rec("transient", res.status)));
             return { retry: { afterMs: retryAfterMs(res.headers.get("retry-after")) } };
           }
           // Quota, a lost sign-in or a refusal: its failure event goes on to the box, which ends the turn.
           if (!(r.kind === "quota" || r.kind === "auth")) {
             if (r.kind === "model_unavailable") memory.set(scope("unavailable"), model, r.message);
-            await releaseChild(d.store, c, rec(r.kind, res.status));
+            await d.store.tx((tx) => releaseUnstarted(tx, c, rec(r.kind, res.status)));
             return { res: await refuse(r.kind, r.message) };
           }
         } else if (failure === undefined && !named && broke === undefined) {
           // Ended or cut before any event, output or generation: nothing started.
           await reader.cancel().catch(() => undefined);
           limit.clear();
-          await releaseChild(d.store, c, rec("transient", res.status));
+          await d.store.tx((tx) => releaseUnstarted(tx, c, rec("transient", res.status)));
           return { retry: {} };
         } else if (failure === undefined) {
           // A generation was named (or an event came, or the connection broke) and the stream ended with no output and no usage: it may have run.

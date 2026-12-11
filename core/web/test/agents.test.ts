@@ -36,7 +36,7 @@ describe("Teammates", () => {
 
   it("lists the agents you can talk to, with Hire a teammate as the one primary action", async () => {
     stubKernel(base());
-    const el = await mount(createElement(TeamView, { onSignIn: () => {} }));
+    const el = await mount(createElement(TeamView, {}));
     expect(el.textContent).toContain("Aiden");
     expect(el.textContent).toContain("Rhea");
     expect(el.textContent).not.toContain("Scout, ");
@@ -48,7 +48,7 @@ describe("Teammates", () => {
 
   it("keeps hidden staff out of the team even when they have a chat, and shows each teammate as Name · job", async () => {
     stubKernel(base((p) => (p === "/api/agents" ? { roster: [...roster, agent("engineer", "Engineer", { hasChat: true })], attention: none } : undefined)));
-    const el = await mount(createElement(TeamView, { onSignIn: () => {} }));
+    const el = await mount(createElement(TeamView, {}));
     expect(el.textContent).toContain("Aiden · Chief of staff");
     expect(el.textContent).not.toContain("Engineer ·");
     expect(el.querySelector("a[href='#/agents/t/engineer']")).toBeNull();
@@ -56,7 +56,7 @@ describe("Teammates", () => {
 
   it("renames at once as an agent subject on the revision its page showed, with Undo", async () => {
     const sent = stubKernel(base((p, m) => (p === "/api/settings" && m === "POST" ? { revision: "rev-1", rev: {} } : p === "/api/settings/undo" ? { revision: "rev-2", rev: {} } : undefined)));
-    const el = await mount(createElement(TeamView, { onSignIn: () => {} }));
+    const el = await mount(createElement(TeamView, {}));
     await act(async () => (el.querySelector("[aria-label='Aiden: more']") as HTMLButtonElement).click());
     await act(async () => ([...document.querySelectorAll("[role=menuitem]")].find((b) => b.textContent === "Rename") as HTMLButtonElement).click());
     const input = document.querySelector("dialog input") as HTMLInputElement;
@@ -94,7 +94,7 @@ describe("Teammates", () => {
         return undefined;
       }),
     );
-    const el = await mount(createElement(TeammateView, { agentKey: "chief-of-staff", go: () => {}, onSignIn: () => {}, toast: () => {}, mobile: false }));
+    const el = await mount(createElement(TeammateView, { agentKey: "chief-of-staff" }));
     expect(el.textContent).toContain("Good morning");
     // Its chats: the channel chat and the other active one are listed, the settled one is folded under Settled; New chat opens an empty one.
     const lists = [...el.querySelectorAll(".mate-side ul.ask-list")];
@@ -121,7 +121,7 @@ describe("Hire: teammates", () => {
       if (p === "/api/teammates/sales%3Acloser/start" && m === "POST") return { resumed: 2 };
       return undefined;
     });
-    const el = await mount(createElement(Hire, { onSignIn: () => {} }));
+    const el = await mount(createElement(Hire, {}));
     expect(el.textContent).toContain("Cleo · Closes deals");
     expect(el.textContent).toContain("Needs a connection");
     await act(async () => button(el, "Start").click());
@@ -139,7 +139,7 @@ describe("Hire: teammates", () => {
       return undefined;
     });
     location.hash = "#/agents/hire";
-    const el = await mount(createElement(Hire, { onSignIn: () => {} }));
+    const el = await mount(createElement(Hire, {}));
     expect(el.textContent).toContain("Describe the job in one sentence");
     const box = el.querySelector<HTMLInputElement>("#hire-describe")!;
     expect(button(el, "Hire").disabled).toBe(true);
@@ -157,7 +157,7 @@ describe("Hire: teammates", () => {
       if (p === "/api/session") return { user: "u", name: "Mudit", role: "owner", ready: true, login: "password", build: "" };
       return undefined;
     });
-    const el = await mount(createElement(Hire, { install: "sales", onSignIn: () => {} }));
+    const el = await mount(createElement(Hire, { install: "sales" }));
     const dialog = document.querySelector("dialog[open]");
     expect(dialog?.textContent).toContain("Cleo · Closes deals");
     expect(dialog?.textContent).toContain("Needs crm turned on too");
@@ -168,7 +168,7 @@ describe("Hire: teammates", () => {
   it("filters the marketplace listings by the marketplace they come from", async () => {
     const listing = (marketplace: string, name: string) => ({ name, marketplace, title: name, description: "", sha: "a".repeat(40), from: { url: "https://x", path: name }, consent: { lines: [], needs: [], settings: [], sample: "", recipe: false } });
     stubKernel((p) => (p === "/api/modules" ? { modules: [], library: [listing("acme", "alpha"), listing("zed", "beta")], problems: [] } : p === "/api/teammates" ? { rows: [], first: null } : undefined));
-    const el = await mount(createElement(Hire, { onSignIn: () => {} }));
+    const el = await mount(createElement(Hire, {}));
     expect(el.textContent).toContain("alpha");
     expect(el.textContent).toContain("beta");
     await act(async () => button(el, "Zed").click());
@@ -178,7 +178,7 @@ describe("Hire: teammates", () => {
 
   it("says where to turn on the agent builder when it is not on the roster", async () => {
     stubKernel((p) => (p === "/api/modules" ? { modules: [], library: [], problems: [] } : p === "/api/teammates" ? { rows: [], first: null } : p === "/api/agents" ? { roster: [], attention: none } : undefined));
-    const el = await mount(createElement(Hire, { onSignIn: () => {} }));
+    const el = await mount(createElement(Hire, {}));
     expect(el.querySelector(".hire-bar-note a")?.getAttribute("href")).toBe("#/agents/modules");
     expect(button(el, "Hire").disabled).toBe(true);
   });
@@ -199,7 +199,7 @@ describe("All agents", () => {
       if (p === "/api/home") return home;
       return undefined;
     });
-    const el = await mount(createElement(CrewView, { onSignIn: () => {} }));
+    const el = await mount(createElement(CrewView, {}));
     expect([...el.querySelectorAll("h2.fleet-section-head")].map((h) => h.textContent)).toEqual(["Platform agents", "Your agents"]);
     expect(el.querySelector('.fleet-now a')?.getAttribute("href")).toBe("#/t/t-1");
     expect(el.querySelector('.fleet-last a')?.getAttribute("href")).toBe("#/t/t-0");
@@ -211,14 +211,14 @@ describe("All agents", () => {
     const roster = { roster: [agent("mine", "Mira", { title: "Keeps my notes" })], attention: none };
     const withNeeds = (total: number) => stubKernel((p) => (p === "/api/agents" ? roster : p === "/api/home" ? { ...home, needs: { total, rows: [] } } : undefined));
     withNeeds(0);
-    let el = await mount(createElement(CrewView, { onSignIn: () => {} }));
+    let el = await mount(createElement(CrewView, {}));
     await act(async () => (el.querySelector(".fleet button, .fleet [role=button]") as HTMLElement | null)?.click());
     const open = () => el.textContent!.includes("Nothing needs you.");
     const full = open();
     unmount();
     clearCache();
     withNeeds(12);
-    el = await mount(createElement(CrewView, { onSignIn: () => {} }));
+    el = await mount(createElement(CrewView, {}));
     await act(async () => (el.querySelector(".fleet button, .fleet [role=button]") as HTMLElement | null)?.click());
     expect(full).toBe(true);
     expect(open()).toBe(false);

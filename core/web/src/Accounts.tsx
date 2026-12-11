@@ -15,7 +15,7 @@ type Session = Of<typeof C.SessionView>;
 const whose = (s: SessionRow) => (s.agent ? `Agent ${s.agent}` : "Browser");
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function AccountsView({ session, onSignIn }: { session: Session; onSignIn: () => void }) {
+export function AccountsView({ session }: { session: Session }) {
   const [sessions, setSessions] = useState<SessionRow[] | null>(null);
   const [apps, setApps] = useState<McpClient[] | null>(null);
   const [error, setError] = useState("");
@@ -34,7 +34,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
   // A one-time link just made for a member who lost their password.
   const [linked, setLinked] = useState<{ who: Person; link: string; expires: string } | null>(null);
   const makeLink = (p: Person) => void accountApi.resetLink(p.id).then((r) => (setLinked({ who: p, link: r.link, expires: r.expires }), setCopied(false)), fail);
-  const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e))), [onSignIn]);
+  const fail = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
 
   const load = useCallback(async () => {
     try {
@@ -80,8 +80,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
       setNotice("Password changed. Pair your devices and sign your MCP clients in again.");
       void load();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(e instanceof HttpStatusError && e.code === "wrong_password" ? "Your current password is wrong." : message(e));
+      setError(e instanceof HttpStatusError && e.code === "wrong_password" ? "Your current password is wrong." : message(e));
     } finally {
       setBusy(false);
     }
@@ -96,8 +95,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
       setAdding(null);
       await load();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(message(e));
+      setError(message(e));
     } finally {
       setBusy(false);
     }
@@ -110,8 +108,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
       setInviting({ ...inviting, made: await accountApi.invite(inviting.email.trim()) });
       setCopied(false);
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(message(e));
+      setError(message(e));
     } finally {
       setBusy(false);
     }

@@ -1,14 +1,12 @@
 import { test, expect } from "bun:test";
-import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
-import { portSuite, withWorld, type PortSuite } from "../../../test/fixtures/port-suite.ts";
-import relations from "./tapes/relations.legacy.json" with { type: "json" };
+import { notion as expected } from "../../../test/fixtures/expected-notion.ts";
+import { sourceSuite, withWorld, type SourceSuite } from "../../../test/fixtures/source-suite.ts";
 
 import { notion } from "../src/source.ts";
 import { notionVendor, T0 } from "./vendor.ts";
 
-const golden = readGolden(new URL("./tapes/scenario.legacy.json", import.meta.url).pathname);
 const MIN = 60_000;
-const suite: PortSuite<ReturnType<typeof notionVendor>> = {
+const suite: SourceSuite<ReturnType<typeof notionVendor>> = {
   module: "notion",
   connection: "notion",
   impl: notion,
@@ -21,11 +19,10 @@ const suite: PortSuite<ReturnType<typeof notionVendor>> = {
     await w.advance(5 * MIN);
     await w.advance(5 * MIN);
   },
-  golden,
-  relations,
+  expected,
 };
 
-portSuite(suite);
+sourceSuite(suite);
 
 test("a page first watched after the connect posts nothing, and the watched pages stay with bulk ingest off", () =>
   withWorld(suite, async (w, v) => {

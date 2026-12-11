@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { chatApi } from "../../kernel-chat";
 import { agentsApi } from "../../kernel-agents";
-import { useQuery } from "../../queries";
+import { useQuery } from "../../cache";
 import { APP_QUERIES, usePoll } from "./hooks";
 import { Studio, type ThreadProps } from "./Studio";
 import type { BuildRow } from "./data";
@@ -15,8 +15,8 @@ import { EmptyState, LinkButton } from "../../ui";
 /** How long a hire that is live may take to appear on the roster. */
 const ADDED_WITHIN = 10 * 60_000;
 
-export function HireStudio({ name, onSignIn, ...thread }: { name: string; onSignIn: () => void } & ThreadProps) {
-  const { data, error, reload } = useQuery(APP_QUERIES.teammateBuilds, onSignIn);
+export function HireStudio({ name, ...thread }: { name: string } & ThreadProps) {
+  const { data, error, reload } = useQuery(APP_QUERIES.teammateBuilds);
   const all = data?.builds ?? [];
   const byTask = all.find((b) => b.task.toLowerCase() === name);
   const real = all.find((b) => b.name === name) ?? byTask;
@@ -31,7 +31,7 @@ export function HireStudio({ name, onSignIn, ...thread }: { name: string; onSign
   const [here, setHere] = useState<boolean | undefined>();
   const liveAt = real?.updated_at;
   const checkRoster = useCallback(
-    () => (live && here !== true ? void agentsApi.read().then((r) => setHere(r.roster.some((a) => a.key === real?.name) ? true : Date.now() - (liveAt ?? 0) > ADDED_WITHIN ? false : undefined), () => undefined) : undefined),
+    () => live && here !== true ? void agentsApi.read().then((r) => setHere(r.roster.some((a) => a.key === real?.name) ? true : Date.now() - (liveAt ?? 0) > ADDED_WITHIN ? false : undefined), () => undefined) : undefined,
     [live, here, real?.name, liveAt],
   );
   useEffect(() => setHere(undefined), [real?.name]);
@@ -48,5 +48,5 @@ export function HireStudio({ name, onSignIn, ...thread }: { name: string; onSign
       </main>
     );
   const waiting: BuildRow[] = data && asRequest ? [{ name, title: "New teammate", task: name.toUpperCase(), builder: "fleet", stage: "plan", updated_at: Date.now() }] : [];
-  return <Studio kind="teammate" name={real?.name ?? name} data={data && { apps: [], builds: real ? all : waiting }} error={error} here={here} onSignIn={onSignIn} {...thread} />;
+  return <Studio kind="teammate" name={real?.name ?? name} data={data && { apps: [], builds: real ? all : waiting }} error={error} here={here} {...thread} />;
 }

@@ -37,7 +37,7 @@ describe("agent page", () => {
     const decision = { id: "w-1", decision: { id: "d-1", state: "pending", digest: "sha", expiresAt: now, stale: false }, task: null, agent: null, connection: "slack", tool: "post_message", state: "awaiting_decision", decidedBy: null, via: null, reason: null, outcome: null, createdAt: now };
     const needs = { total: 1, rows: [{ kind: "approval", id: "d-1", since: now, task: { id: "t-chat", identifier: "WOR-7", title: "Chat with Iris" }, agent: { key: "iris", name: "Iris" }, decision }] };
     stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ needs }) : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview" }));
     expect(el.textContent).toContain("Needs you");
     expect(el.textContent).toContain("Approve post message on slack?");
     // #/approvals/ reads the card's write, not its decision id.
@@ -48,7 +48,7 @@ describe("agent page", () => {
 
   it("shows no Needs you section when the board attributes nothing to the agent", async () => {
     stubKernel(agentRoutes());
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview" }));
     expect(el.textContent).not.toContain("Needs you");
     expect(el.querySelector("a[href^='#/approvals/']")).toBeNull();
   });
@@ -57,14 +57,14 @@ describe("agent page", () => {
     const now = new Date().toISOString();
     const tasks = [{ task: { id: "t-wait", identifier: "WOR-8", title: "Reply from Sam" }, status: "waiting_owner", updatedAt: now }];
     stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ tasks }) : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview" }));
     expect(el.querySelector("a[href='#/t/t-wait']")?.closest("li, [role=listitem], .ui-row, a")?.parentElement?.textContent).toContain("Needs you");
     expect(el.querySelector<HTMLAnchorElement>("a[href='#/t/t-wait']")?.textContent).toContain("Reply from Sam");
   });
 
   it("saves a field at once on its revision, and Undo restores it", async () => {
     const sent = stubKernel(agentRoutes());
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
     await typeInto(el.querySelector("input[aria-label='Parallel jobs']") as HTMLInputElement, "5");
     await act(async () => button(el, "Save", 1).click());
     await settle();
@@ -82,7 +82,7 @@ describe("agent page", () => {
       { id: "r-1", task: { id: "t-1", identifier: "WOR-1", title: "Digest" }, state: "done", startedAt: now, endedAt: now, durationMs: 185_000, usd: 0.4, why: null, writes: [] },
     ];
     stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ runs }) : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "activity", onSignIn: () => {} }));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "activity" }));
     const cards = [...el.querySelectorAll<HTMLElement>(".tl-card")];
     expect(cards).toHaveLength(2);
     expect(cards[0]!.textContent).toContain("Failed");
@@ -102,7 +102,7 @@ describe("agent page", () => {
     ] }];
     stubKernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
     location.hash = "#/agents/flow";
-    const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
+    const el = await mount(createElement(FlowView, {}));
     expect(el.textContent).toContain("1 in progress · 2 finished · typically 40m to finish");
     const rows = [...el.querySelectorAll(".flow-list li")].map((li) => li.textContent);
     expect(rows[0]).toContain("acme/api#3: Fix the export");
@@ -114,7 +114,7 @@ describe("agent page", () => {
   it("Flow's Overview shows code churn: lines added, the share rewritten within 30 days, and the hot lines", async () => {
     stubKernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles: [], churn: { added: 1200, rewritten: 90, share30d: 0.15, hotLines: 36 } } : undefined));
     location.hash = "#/agents/flow";
-    const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
+    const el = await mount(createElement(FlowView, {}));
     expect(el.textContent).toContain("Code churn");
     expect(el.textContent).toContain("1,200");
     expect(el.textContent).toContain("15%");
@@ -134,7 +134,7 @@ describe("agent page", () => {
       ] }];
     stubKernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
     location.hash = "#/agents/flow";
-    const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
+    const el = await mount(createElement(FlowView, {}));
     expect(el.textContent).toContain("2 in progress (1 waiting)");
     expect(el.textContent).toContain("Slowest step: AI review, typically 2h.");
     expect(el.textContent).toContain("Longest wait: waiting on checks, typically 1h.");
@@ -156,7 +156,7 @@ describe("agent page", () => {
 
   it("edits the rules and resets them, each live with Undo; the handbook is not forked, updated or diffed", async () => {
     const sent = stubKernel(agentRoutes());
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "handbook", onSignIn: () => {} }));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "handbook" }));
     await typeInto(el.querySelector("textarea[aria-label='Your rules']") as HTMLTextAreaElement, "Be brief. Never guess.");
     await act(async () => button(el, "Save", 0).click());
     await settle();
@@ -170,7 +170,7 @@ describe("agent page", () => {
   it("describes the agent in the instance's words: one Save for what changed, the module's text shown, Reset per field", async () => {
     const described = [{ ...field("title", "Billing triager", 8), overridden: true, default: "Module role" }, { ...field("description", "Module routing text.", 9), default: "Module routing text." }];
     const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ settings: [...agentPage().settings, ...described] }) : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
     expect(el.textContent).toContain("How it is described");
     expect(el.textContent).toContain("The module says: Module role");
     expect((el.querySelector("input[aria-label='Title']") as HTMLInputElement).value).toBe("Billing triager");
@@ -193,7 +193,7 @@ describe("agent page", () => {
   it("saves one grant revision with the tools ticked, and says what a refused tool is above", async () => {
     const grants = [{ id: "github", rev: 7, defaults: ["get_pr"], tools: [{ name: "get_pr", class: "read", granted: true }, { name: "merge_pr", class: "write", granted: false }] }];
     const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ grants }) : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
     await act(async () => (el.querySelector(".agp-grant summary, .agp-grant button") as HTMLElement).click());
     await act(async () => (el.querySelector("input[type=checkbox]:not(:checked)") as HTMLInputElement).click());
     await act(async () => button(el, "Save", 2).click());
@@ -204,7 +204,7 @@ describe("agent page", () => {
   it("marks the tools its module granted and Reset to default saves a null on the grant's revision", async () => {
     const grants = [{ id: "github", rev: 7, defaults: ["get_pr", "merge_pr"], tools: [{ name: "get_pr", class: "read", granted: true }, { name: "merge_pr", class: "write", granted: false }] }];
     const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ grants }) : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
     await act(async () => (el.querySelector(".agp-grant summary, .agp-grant button") as HTMLElement).click());
     expect(el.querySelectorAll(".agp-tools .ui-tag, .agp-tools [class*=tag]").length).toBeGreaterThan(0);
     expect(el.textContent).toContain("module default");
@@ -218,7 +218,7 @@ describe("agent page", () => {
 describe("agent page: memory, the week, Pause and stop now", () => {
   it("Pause and stop now pauses on the enabled revision, offers Undo and says what stopped", async () => {
     const sent = stubKernel(agentRoutes((p, m) => (p === "/api/agents/iris/stop" && m === "POST" ? { revision: "rev-s", stopped: 2 } : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview" }));
     await act(async () => (el.querySelector("[aria-label='More for Iris']") as HTMLButtonElement).click());
     await act(async () => ([...document.querySelectorAll("[role=menuitem]")].find((b) => b.textContent === "Pause and stop Iris now") as HTMLButtonElement).click());
     await settle();
@@ -232,7 +232,7 @@ describe("agent page: memory, the week, Pause and stop now", () => {
   it("shows the week from the scorecard", async () => {
     const card = { window: { from: "2026-11-30", days: 7 }, done: { count: 4, prior: 1, tasks: [] }, approvals: { filed: 2, rejected: 1, priorRejected: 0 }, runsFailed: 0, cost: { usd: 2, prior: 1, perDone: 0.5, billed: true }, daily: [{ day: "2026-12-06", done: 4, costUsd: 2 }] };
     stubKernel(agentRoutes((p) => (p === "/api/agents/iris/scorecard" ? card : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview" }));
     expect(el.textContent).toContain("This week");
     expect(el.textContent).toContain("1 the week before");
     expect(el.textContent).toContain("per finished task");
@@ -240,7 +240,7 @@ describe("agent page: memory, the week, Pause and stop now", () => {
 
   it("lists what the agent remembers on the Handbook tab, read-only", async () => {
     stubKernel(agentRoutes((p) => (p === "/api/agents/iris/memory" ? { facts: [{ date: "2026-12-01", src: "WOR-1", fact: "Mudit prefers short replies" }], updated: null } : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "handbook", onSignIn: () => {} }));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "handbook" }));
     expect(el.textContent).toContain("Mudit prefers short replies");
     expect(el.textContent).toContain("2026-12-01 · WOR-1");
   });
@@ -260,7 +260,7 @@ const ledger = {
 describe("Costs", () => {
   it("draws the overview, the limits, spend by day and by agent from the ledger, without the cut cards", async () => {
     const sent = stubKernel((p) => (p.startsWith("/api/costs") ? ledger : undefined));
-    const el = await mount(createElement(CostsView, { onSignIn: () => {} }));
+    const el = await mount(createElement(CostsView, {}));
     expect(sent[0]!.path).toBe("/api/costs?days=7");
     expect(el.textContent).toContain("Today so far");
     expect(el.textContent).toContain("$1.50");
@@ -286,7 +286,7 @@ describe("Costs", () => {
     stubKernel((p) => (p.startsWith("/api/costs/top") ? top : p.startsWith("/api/costs") ? ledger : undefined));
     setTimeFormat("24h");
     try {
-      const el = await mount(createElement(CostsView, { onSignIn: () => {} }));
+      const el = await mount(createElement(CostsView, {}));
       await act(async () => (el.querySelector("[role=row][aria-label^='Iris']") as HTMLButtonElement).click());
       await settle();
       expect(el.querySelector("a[href='#/r/run-1']")?.textContent).toMatch(/\d{2}:\d{2}$/);
@@ -300,7 +300,7 @@ describe("Costs", () => {
     const top = { total: metrics(12), split: [{ ...metrics(9), key: "openai/gpt-luna-latest", name: "openai/gpt-luna-latest" }], tasks: [{ task: { id: "t-9", identifier: "WOR-9", title: "Rebuild the digest" }, agent: "Iris", usd: 7.25, calls: 31 }], runs: [{ run: "run-1", agent: "Iris", first: "2026-12-05T08:00:00Z", usd: 4, calls: 9 }], noTask: 2 };
     location.hash = "#/agents/costs";
     const sent = stubKernel((p) => (p.startsWith("/api/costs/top") ? top : p.startsWith("/api/costs") ? ledger : undefined));
-    const el = await mount(createElement(CostsView, { onSignIn: () => {} }));
+    const el = await mount(createElement(CostsView, {}));
     await act(async () => (el.querySelector("[role=row][aria-label^='Iris']") as HTMLButtonElement).click());
     await settle();
     // The drill-down reads the window the page shows, not a fresh one.

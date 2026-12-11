@@ -11,12 +11,25 @@ export type { C };
 /** A refusal's body: `code` and `why`, and for a stale save the subject, its current value and revision. */
 export type RefusalBody = Of<typeof C.RefusalBody>;
 
-/** Not signed in, or the session ended: the app shows the sign-in screen. */
+/** A 401: not signed in, the session ended, or (on the sign-in forms) the credentials were wrong. */
 export class SignInRequired extends Error {
   constructor() {
     super("sign in");
   }
 }
+
+// The session ended (the kernel's session gate answered 401 `signed_out`): App shows Sign in from then on, until a sign-in reloads
+// the page. Credentials a sign-in form got wrong answer 401 with their own code and end nothing.
+let ended = false;
+const endedListeners = new Set<() => void>();
+export const isSignedOut = () => ended;
+/** Calls `f` on each 401 the session gate answers; returns the unsubscribe. */
+export function onSignedOut(f: () => void): () => void {
+  endedListeners.add(f);
+  return () => void endedListeners.delete(f);
+}
+/** For tests: signed in again. */
+export const resetSignedOutForTest = () => void (ended = false);
 
 /** A refused request with its HTTP status: 409 is a conflict the page can resolve (a stale save, an already decided card). */
 export class HttpStatusError extends Error {
@@ -115,7 +128,13 @@ async function once<T>(method: string, path: string, body?: unknown, timeoutMs?:
     // A proxy's HTML error page is not the kernel's JSON: the status still decides, so a restart reads as one.
     if (res.ok) throw e;
   }
-  if (res.status === 401) throw new SignInRequired();
+  if (res.status === 401) {
+    if (isBody(data) && data.code === "signed_out") {
+      ended = true;
+      for (const f of endedListeners) f();
+    }
+    throw new SignInRequired();
+  }
   const refusal = isBody(data) ? data : undefined;
   // The held kernel says so; any other gateway answer without a refusal body is the proxy's, not the kernel's.
   const updating = refusal?.code === "updating" || (GATEWAY.has(res.status) && !refusal);
