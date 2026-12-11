@@ -2,18 +2,11 @@
 // board, the nav included, stays mounted, and a new route renders again.
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement, type ReactNode } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { ErrorBoundary } from "../src/ErrorBoundary";
+import { mountNode, rerender } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let root: Root | undefined;
 beforeEach(() => vi.spyOn(console, "error").mockImplementation(() => {}));
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.restoreAllMocks());
 
 function Boom(): never {
   throw new Error("pin.sha is undefined");
@@ -21,13 +14,10 @@ function Boom(): never {
 
 /** The board's frame around the boundary: the nav is outside it, as TopNav/SubNav are in App.tsx. */
 const mount = async (page: ReactNode, resetKey?: string) => {
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
   const tree = (next: ReactNode, key?: string) =>
     createElement("div", null, createElement("nav", null, createElement("a", { href: "#/costs" }, "Costs")), createElement(ErrorBoundary, { resetKey: key, children: next }));
-  const show = (next: ReactNode, key?: string) => act(async () => root!.render(tree(next, key)));
-  await show(page, resetKey);
+  const el = await mountNode(tree(page, resetKey));
+  const show = (next: ReactNode, key?: string) => rerender(tree(next, key));
   return { el, show };
 };
 

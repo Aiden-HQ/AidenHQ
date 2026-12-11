@@ -1,20 +1,10 @@
 // Settings › Accounts and devices on the kernel's Board API: the people list, adding a member, the password change, and
 // "This browser" kept off the sign-out buttons. Under a company sign-in neither adding nor the password shows.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { AccountsView } from "../src/Accounts";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-});
+import { stubGlobal } from "./stubs";
+import { mountNode, typeInto } from "./render";
 
 type Sent = { path: string; method: string; body: any };
 const session = (login: "password" | "oidc" = "password") => ({ user: "u1", name: "Alex", role: "owner" as const, ready: true, login, build: "" });
@@ -47,16 +37,13 @@ function kernel(answers: Record<string, [number, unknown]> = {}): Sent[] {
 }
 const settle = async (n = 6) => { for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 5)))); };
 async function mount(login: "password" | "oidc" = "password") {
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement(AccountsView, { session: session(login), onSignIn: () => {} })));
+  const el = await mountNode(createElement(AccountsView, { session: session(login), onSignIn: () => {} }));
   await settle();
   return el;
 }
 const fill = async (el: Element, label: string, v: string) => {
   const i = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(i, v); i.dispatchEvent(new Event("input", { bubbles: true })); });
+  await typeInto(i, v);
 };
 const button = (el: Element, word: string, nth = 0) => [...el.querySelectorAll("button")].filter((b) => b.textContent === word)[nth] as HTMLButtonElement;
 const press = async (b: HTMLButtonElement) => { await act(async () => b.click()); await settle(); };

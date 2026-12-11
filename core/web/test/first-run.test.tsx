@@ -1,25 +1,13 @@
 // The first-run page (web/src/FirstRun.tsx): account, authenticator, model key, then hello; a reload resumes at the first unfinished
 // step; a used link says so; a wrong code goes back to the code and keeps the link.
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { expect, it } from "bun:test";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { FirstRun } from "../src/FirstRun";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { stubGlobal } from "./stubs";
+import { mountNode, settle, typeInto, unmount } from "./render";
 
 const TOKEN = "t".repeat(43);
-let root: Root | undefined;
 let el: HTMLElement;
-beforeEach(() => {
-  el = document.createElement("div");
-  document.body.append(el);
-});
-afterEach(async () => {
-  await act(async () => root?.unmount());
-  el.remove();
-  unstubAllGlobals();
-});
 
 type Call = { path: string; body: unknown };
 function server(o: { state?: { status: number; body: unknown }; finish?: { status: number; body: unknown } } = {}) {
@@ -36,16 +24,12 @@ function server(o: { state?: { status: number; body: unknown }; finish?: { statu
   return calls;
 }
 const mount = async () => {
-  root = createRoot(el);
-  await act(async () => root!.render(<FirstRun token={TOKEN} />));
-  await act(async () => new Promise((r) => setTimeout(r, 5)));
+  el = await mountNode(<FirstRun token={TOKEN} />);
+  await settle(1, 5);
 };
 const type = async (label: string, value: string) => {
   const input = [...el.querySelectorAll("label")].find((l) => l.textContent === label)?.control as HTMLInputElement;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await typeInto(input, value);
 };
 const submit = async () => {
   await act(async () => el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
@@ -105,7 +89,7 @@ it("resumes at the model key after a reload that follows the authenticator, aski
   await submit();
   expect(el.textContent).toContain("Step 3 of 4 · A model key");
   // The tab reloads: the server still says the authenticator is unfinished, the tab remembers it got past it.
-  await act(async () => root?.unmount());
+  unmount();
   server({ state: { status: 200, body: { step: "totp", email: "me@example.com" } } });
   await mount();
   expect(el.textContent).toContain("Step 3 of 4 · A model key");

@@ -1,21 +1,13 @@
 // The Apps pages over the apps platform's tools (src/modules/apps-platform): app_list's rows read into the pages' rows, a tool
 // that is missing answers an error the page shows, and the sharing and run controls send exactly the owner's writes.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { appsApi } from "../src/modules/apps-platform/apps-api";
 import { RunControls } from "../src/modules/apps-platform/RunControls";
 import { Sharing } from "../src/modules/apps-platform/Sharing";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
+import { stubGlobal } from "./stubs";
+import { mountNode, unmount } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  unstubAllGlobals();
-});
 const flush = async () => {
   for (let i = 0; i < 6; i++) await act(async () => void (await Promise.resolve()));
 };
@@ -55,10 +47,7 @@ describe("the run controls", () => {
     const sent: { path: string; body: { request?: string } }[] = [];
     stubGlobal("fetch", vi.fn(async (path: string, init?: { body?: string }) => (sent.push({ path, body: JSON.parse(init?.body ?? "{}") }), ok({ result: { ok: true, app: "alpha", gen: 4 } }))));
     const toasts: string[] = [];
-    const el = document.createElement("div");
-    document.body.append(el);
-    root = createRoot(el);
-    await act(async () => root!.render(createElement(RunControls, { name: "alpha", toast: (t: string) => toasts.push(t), onDone: async () => undefined })));
+    const el = await mountNode(createElement(RunControls, { name: "alpha", toast: (t: string) => toasts.push(t), onDone: async () => undefined }));
     const button = (word: string) => [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith(word))!;
     await act(async () => button("Restart").click());
     await flush();
@@ -85,10 +74,7 @@ describe("the sharing controls", () => {
       }),
     );
     const toasts: string[] = [];
-    const el = document.createElement("div");
-    document.body.append(el);
-    root = createRoot(el);
-    await act(async () => root!.render(createElement(Sharing, { app: "alpha", access: state, toast: (t: string) => toasts.push(t) })));
+    const el = await mountNode(createElement(Sharing, { app: "alpha", access: state, toast: (t: string) => toasts.push(t) }));
     expect(el.textContent).toContain("not shared: only you open it");
     await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Change who can open it")!.click());
     const set = (input: HTMLInputElement | HTMLSelectElement, value: string) => {
@@ -116,10 +102,7 @@ describe("the sharing controls", () => {
   });
 
   it("keeps the share form closed until the stored access has loaded, so Save cannot unshare the app", async () => {
-    const el = document.createElement("div");
-    document.body.append(el);
-    root = createRoot(el);
-    await act(async () => root!.render(createElement(Sharing, { app: "alpha", toast: () => {} })));
+    const el = await mountNode(createElement(Sharing, { app: "alpha", toast: () => {} }));
     expect(Array.from(el.querySelectorAll("button")).find((b) => b.textContent === "Change who can open it")?.disabled).toBe(true);
   });
 });
@@ -131,14 +114,10 @@ describe("the Studio's Plan pane", () => {
     const was = Object.getOwnPropertyDescriptor(globalThis, "location");
     Object.defineProperty(globalThis, "location", { configurable: true, value: { hostname: host, origin: `https://${host}`, protocol: "https:" } });
     const show = async (url: string) => {
-      const el = document.createElement("div");
-      document.body.append(el);
-      root = createRoot(el);
-      await act(async () => root?.render(createElement(PlanPane, { build: { name: "dash", title: "Dash", plan_url: url } as never, kind: "app" })));
+      const el = await mountNode(createElement(PlanPane, { build: { name: "dash", title: "Dash", plan_url: url } as never, kind: "app" }));
       await flush();
       const frame = el.querySelector("iframe")?.getAttribute("src") ?? null;
-      act(() => root?.unmount());
-      root = undefined;
+      unmount();
       el.remove();
       return frame;
     };

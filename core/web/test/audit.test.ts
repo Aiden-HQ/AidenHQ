@@ -1,19 +1,9 @@
 // Settings › System › Audit log: the rows, the person/action/date filters, keyset Load more and the empty state.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { AuditView } from "../src/Audit";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-});
+import { stubGlobal } from "./stubs";
+import { mountNode, typeInto } from "./render";
 
 const people = [
   { id: "u1", email: "alex@example.com", name: "Alex" },
@@ -47,10 +37,7 @@ function kernel(pages: unknown[]): Sent[] {
 }
 const settle = async (n = 8) => { for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 5)))); };
 async function mount() {
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement(AuditView, { onSignIn: () => {} })));
+  const el = await mountNode(createElement(AuditView, { onSignIn: () => {} }));
   await settle();
   return el;
 }
@@ -64,10 +51,7 @@ const select = async (el: Element, label: string, value: string) => {
 };
 const fill = async (el: Element, label: string, value: string) => {
   const i = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(i, value);
-    i.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await typeInto(i, value);
   await settle();
 };
 const button = (el: Element, word: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === word) as HTMLButtonElement | undefined;

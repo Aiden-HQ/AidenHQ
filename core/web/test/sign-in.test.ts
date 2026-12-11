@@ -3,43 +3,25 @@
 // signed query back.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { frameApi } from "../src/kernel-frame";
 import { Consent, SignIn, nextOf } from "../src/SignIn";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { answer as reply, mountApp } from "./app-fixture";
+import { stubGlobal } from "./stubs";
+import { renderView, typeInto } from "./render";
 
 const body = (data: unknown, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
 // `next` is checked against the page origin, which happy-dom leaves as about:blank.
 const happy = (window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM;
 beforeAll(() => happy.setURL("http://localhost:3000/"));
 afterAll(() => happy.setURL("about:blank"));
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  location.hash = "";
-  unstubAllGlobals();
-});
+afterEach(() => vi.restoreAllMocks());
 const wait = (ms = 25) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
 const set = async (el: HTMLElement, label: string, v: string) => {
   const input = [...el.querySelectorAll<HTMLInputElement>("label")].find((l) => l.textContent?.startsWith(label))!.querySelector("input")!;
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v); input.dispatchEvent(new Event("input", { bubbles: true })); });
+  await typeInto(input, v);
 };
 async function mount(node: ReturnType<typeof createElement>, answer: (path: string, method: string, b: any) => ReturnType<typeof body>) {
-  const sent: { path: string; method: string; body: any }[] = [];
-  stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
-    const b = init?.body ? JSON.parse(String(init.body)) : undefined;
-    sent.push({ path, method: init?.method ?? "GET", body: b });
-    return answer(path, init?.method ?? "GET", b);
-  }));
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(node));
-  await wait();
-  return { el, sent };
+  return renderView(node, answer);
 }
 const submit = async (el: HTMLElement) => { await act(async () => void el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))); await wait(); };
 
@@ -103,4 +85,41 @@ describe("consent", () => {
     expect(sent.find((s) => s.path === "/oauth2/consent")!.body).toEqual({ accept: true, oauth_query: "client_id=abc&scope=openid%20mcp&sig=xyz" });
   });
 
+});
+
+describe("a member and an invitation", () => {
+  it("a signed-in member's session read is the member's screen, not a connectivity error", async () => {
+    stubGlobal("fetch", vi.fn(async () => body({ code: "not_owner", why: "only the owner uses the board" }, 403)));
+    expect(await frameApi.session()).toMatchObject({ role: "member" });
+    // Any other refusal is still an error.
+    stubGlobal("fetch", vi.fn(async () => body({ code: "boom", why: "nope" }, 500)));
+    await expect(frameApi.session()).rejects.toThrow("nope");
+  });
+
+  it("signing in from an invitation page does not return to the spent invitation", async () => {
+    location.hash = "#/invite/abc123";
+    const replaced = vi.spyOn(history, "replaceState");
+    const { el } = await mount(createElement(SignIn), (_path, method) => (method === "POST" ? body({ ok: true }) : body({ login: "password", issuer: null })));
+    await set(el, "Email", "ray@example.com");
+    await set(el, "Password", "ray chose this one");
+    await set(el, "Authenticator code", "123456");
+    await submit(el);
+    expect(replaced.mock.calls.map((c) => c[2])).toEqual(["#/"]);
+  });
+
+  it("says the Board is the owner's and offers Sign out, not a connectivity splash", async () => {
+    const refused = reply({ code: "not_owner", why: "only the owner uses the board" }, 403);
+    const { el, sent } = await mountApp("#/", (path, method) => {
+      if (path === "/api/session") return reply({ user: "u2", name: "Sam", role: "member", ready: true, login: "password", build: "" });
+      if (path === "/api/sign-out" && method === "POST") return reply({ ok: true });
+      if (path.startsWith("/api/") && !path.startsWith("/api/sign-out")) return refused;
+      return undefined;
+    });
+    expect(el.textContent).toContain("This Board is for the owner. You're signed in as Sam.");
+    expect(el.textContent).not.toContain("Can't reach the board");
+    const buttons = [...el.querySelectorAll("button")];
+    expect(buttons.map((b) => b.textContent)).toEqual(["Sign out"]);
+    await act(async () => buttons[0]!.click());
+    expect(sent.some((x) => x.path === "/api/sign-out" && x.method === "POST")).toBe(true);
+  });
 });
