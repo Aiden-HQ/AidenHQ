@@ -20,7 +20,8 @@ describe("resumeAction: from the recorded phase only", () => {
     expect(resumeAction(state("dumped"), 19)).toBe("dumped");
     expect(resumeAction(state("migrated"), 19)).toBe("started");
     expect(resumeAction(state("migrated", { dumpDue: false }), 17)).toBe("migrated");
-    expect(resumeAction(state("migrated"), 17)).toBe("reverting");
+    // Killed before the migration committed: it runs again.
+    expect(resumeAction(state("migrated"), 17)).toBe("migrated");
   });
 });
 
