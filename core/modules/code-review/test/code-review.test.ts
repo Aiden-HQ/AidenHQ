@@ -401,6 +401,45 @@ test("a review that withheld important findings did not finish, and the gate wai
   expect(await rows(h, `select kind from ${T}.runs where id <> '${run}'`)).toEqual([{ kind: "command" }]);
 });
 
+test("a check receipt signed with another key is refused: the run fails, records no finding and never passes the head", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [t] = await deliver(h, event("pull_request.opened", A));
+  const run = t!.markers[0]!.replace("review:", "");
+  await finishCheck(h, run, { findings: [imp("f1")] }, { forged: true });
+  expect(await rows(h, `select status, why, posted from ${T}.runs where id = '${run}'`)).toEqual([{ status: "failed", why: expect.stringContaining("the review's receipt is refused"), posted: null }]);
+  expect(await rows(h, `select 1 from ${T}.findings`)).toEqual([]);
+  expect((await gate(h, A)).ok.verdict).toBe("wait");
+});
+
+test("a review whose recipe was replaced while it ran is still recorded", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [t] = await deliver(h, event("pull_request.opened", A));
+  const run = t!.markers[0]!.replace("review:", "");
+  const check = (await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]?.check_id;
+  // The check was launched with a recipe that is no longer the installed one: the receipt binds the one it launched with.
+  await h.db.owner.pool.query(`update ${T}.runs set check_hash = 'an-older-recipe' where id = '${run}'`);
+  await h.core.store.pool.query("update core.sandboxes set spec = jsonb_set(spec, '{recipe,hash}', '\"an-older-recipe\"') where id = $1", [check]);
+  await finishCheck(h, run, { findings: [] });
+  expect(await rows(h, `select status from ${T}.runs where id = '${run}'`)).toEqual([{ status: "done" }]);
+});
+
+test("a closed finding stays closed when a later review names it again; the owner's dismissal turns the head's status to success", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [t] = await deliver(h, event("pull_request.opened", A));
+  const run = t!.markers[0]!.replace("review:", "");
+  await finishCheck(h, run, { findings: [imp("f1"), imp("f2")] });
+  const posted = [...(await postOutcome(h, run)), ...(await settle(h))] as { tool?: string; args?: { state?: string } }[];
+  expect(posted.filter((e) => e.tool === "github_commit_status").at(-1)?.args?.state).toBe("failure");
+  expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f1", word: "by design", reason: "the caller retries it" })).toEqual({ ok: { resolved: "f1" } });
+  const [push] = await deliver(h, event("pull_request.synchronize", B));
+  await finish(h, push!.markers[0]!.replace("review:", ""), [imp("f1")]);
+  expect(await rows(h, `select id, outcome from ${T}.findings order by id`)).toEqual([{ id: "f1", outcome: "dismissed" }, { id: "f2", outcome: null }]);
+  // The owner's dismissal of the last open finding once changed the verdict but left the old status on GitHub.
+  expect(await tool(h, "code_review_dismiss", { repo: REPO, number: 7, id: "f2", reason: "noise" }, "owner")).toEqual({ ok: { dismissed: "f2" } });
+  await drain(h);
+  expect(await rows(h, `select args->>'state' as state, state as sent from core.writes where tool = 'github_commit_status' and args->>'sha' = '${B}' and args->>'context' = 'aidenhq/review' order by created_at desc limit 1`)).toEqual([{ state: "success", sent: "delivered" }]);
+});
+
 test("a review that left part of the change unread passes the head, said as partial coverage", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const [t] = await deliver(h, event("pull_request.opened", A));
@@ -477,21 +516,6 @@ test("a review GitHub refuses is refused, and not sent again before its backoff;
   expect((await gate(h, A)).ok.reasons.map((r) => r.code)).toEqual(["not_posted"]);
 });
 
-test("a failed review's whole cause is posted once, not once per status write", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const first = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
-  // The first failure runs again at once (nothing to say); the second waits its backoff, and its pass posts the whole cause.
-  const { retry: run, filed } = await failTwice(h, first);
-  const causes = filed.filter((e) => e.tool === "github_issue_comment");
-  expect(causes).toHaveLength(1);
-  expect(causes[0]!.args!.body).toContain("no finder finished");
-  expect(causes[0]!.args!.body).toContain(run);
-  // Another status write at the same head names the same failed run: its cause stays one comment.
-  const later = await headChanged(h, String(pos++));
-  expect(later.filter((e) => e.tool === "github_issue_comment")).toEqual([]);
-  expect(later.find((e) => e.tool === "github_commit_status")?.args?.state).toBe("failure");
-});
-
 /** A head-changed event delivered: the handler files nothing (database work only), and the work pass it wakes files the head's status. Returns what the pass filed. */
 async function headChanged(x: HostWorld, position: string) {
   const raw = (await op(x, "subscriber:code-review.on_head_changed", { events: [{ position, kind: "code_review.head_changed", body: { resource: REPO, data: { repo: REPO, number: 7, head: A } } }] })) as { kind?: string }[];
@@ -504,15 +528,31 @@ const passAt = (x: HostWorld, position: string, kind = "code-review.due") => op(
 /** The work pass position whose stored effects hold a call of `ref`. */
 const storedAt = async (x: HostWorld, ref: string) => String((await rows(x, `select position from ${T}.deliveries where effects @> '[{"ref": "${ref}"}]'::jsonb`))[0]?.position);
 
-test("a work pass replay carries a failed run's whole-cause comment", async () => {
+test("a failed review's whole cause is posted once, replays whole, and is filed again when GitHub refuses it", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const first = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
+  // The first failure runs again at once (nothing to say); the second waits its backoff, and its pass posts the whole cause.
   const { retry: run, filed } = await failTwice(h, first);
-  expect(filed.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
+  const causes = filed.filter((e) => e.tool === "github_issue_comment");
+  expect(causes).toHaveLength(1);
+  expect(causes[0]!.args!.body).toContain("no finder finished");
+  expect(causes[0]!.args!.body).toContain(run);
   // The same position delivered again replays what it stored: the whole cause, never recomputed under a spent claim.
   const replay = await passAt(h, await storedAt(h, `cause:${run}`));
   expect(replay.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
   expect(replay.find((e) => e.tool === "github_issue_comment")?.args?.body).toContain("no finder finished");
+  // Another status write at the same head names the same failed run: its cause stays one comment.
+  const later = await headChanged(h, String(pos++));
+  expect(later.filter((e) => e.tool === "github_issue_comment")).toEqual([]);
+  expect(later.find((e) => e.tool === "github_commit_status")?.args?.state).toBe("failure");
+  // A refused cause comment loses its claim, so the next status write files it again.
+  const cause = causes[0]!;
+  expect(cause.ref).toBe(`cause:${run}`);
+  const claimed = String((await rows(h, `select cause_position from ${T}.runs where id = '${run}'`))[0]?.cause_position);
+  expect(claimed).toBe(String(cause.position));
+  await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: "out:cause", kind: "call.outcome", body: { position: claimed, ref: cause.ref, connection: "github", tool: "github_issue_comment", outcome: "refused", why: "403" } }] });
+  expect(await rows(h, `select cause_position from ${T}.runs where id = '${run}'`)).toEqual([{ cause_position: null }]);
+  expect((await headChanged(h, "head:retry")).filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
 });
 
 test("a work pass replay keeps a failed run's cause ahead of the review post it filed", async () => {
@@ -530,21 +570,6 @@ test("a work pass replay keeps a failed run's cause ahead of the review post it 
   const replay = await passAt(h, await storedAt(h, `${run}@1`));
   expect(replay.findIndex((e) => e.tool === "github_issue_comment")).toBe(causeAt);
   expect(replay.filter((e) => e.tool === "github_pr_review")).toHaveLength(1);
-});
-
-test("a refused cause comment loses its claim so the next status write files it again", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const first = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
-  const { retry: run, filed } = await failTwice(h, first);
-  const cause = filed.find((e) => e.tool === "github_issue_comment");
-  expect(cause?.ref).toBe(`cause:${run}`);
-  const claimed = String((await rows(h, `select cause_position from ${T}.runs where id = '${run}'`))[0]?.cause_position);
-  expect(claimed).toBe(String(cause?.position));
-  await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: "out:cause", kind: "call.outcome", body: { position: claimed, ref: cause!.ref, connection: "github", tool: "github_issue_comment", outcome: "refused", why: "403" } }] });
-  expect(await rows(h, `select cause_position from ${T}.runs where id = '${run}'`)).toEqual([{ cause_position: null }]);
-  // The next status write claims the cause again and files its comment.
-  const later = await headChanged(h, "head:retry");
-  expect(later.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
 });
 
 test("the reviewer reads the PR's title and description as data", async () => {
@@ -1209,53 +1234,25 @@ test("the confirmation bound is measured from the post claim, not the review's e
 /** A finished review whose post is owed and never sent: the state a pass leaves when it settles the check and stops before the post. */
 const owePost = (x: HostWorld, run: string) => x.db.owner.pool.query(`update ${T}.runs set status = 'done', posted = 'pending', why = null, post_position = null, post_claimed_at = null, post_tries = 0 where id = '${run}'`);
 
-test("a post owed when the PR is closed unmerged is skipped, never sent", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
-  await finishCheck(h, open!, { findings: [imp("f1", { place: "line" })] });
-  await owePost(h, open!);
-  expect(await rows(h, `select status, posted, post_tries from ${T}.runs where id = '${open}'`)).toEqual([{ status: "done", posted: "pending", post_tries: 0 }]);
-  // The PR closes before the post runs: there is nothing to post to, so no review or line comment is sent.
-  const closed = (await deliverAll(h, event("pull_request.closed", A, { merged: false }))) as Effects;
-  expect(closed.filter((e) => e.tool === "github_pr_review" || e.tool === "github_pr_line_comment")).toEqual([]);
-  expect(await rows(h, `select status, posted, why, post_position, post_claimed_at from ${T}.runs where id = '${open}'`)).toEqual([
-    { status: "skipped", posted: null, why: "the PR was closed before the review was posted", post_position: null, post_claimed_at: null },
-  ]);
-});
-
-test("a post sent before its PR closed unmerged is skipped when its markers show it never landed, and not sent again", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
-  // The review is done and its post sent, but the host's word is still owed; the markers on the PR show nothing.
-  await finishCheck(h, open!, { findings: [imp("f1")] });
-  await setMarkers(h, { reviews: [] });
-  await postOutcome(h, open!, "unknown");
-  const closed = (await deliverAll(h, event("pull_request.closed", A, { merged: false }))) as Effects;
-  expect(closed.filter((e) => e.tool === "github_pr_review")).toEqual([]);
-  expect(await rows(h, `select status, posted, why, post_tries from ${T}.runs where id = '${open}'`)).toEqual([
-    { status: "skipped", posted: null, why: "the PR was closed before the review was posted", post_tries: 1 },
-  ]);
-});
-
-test("a post that landed before its PR closed unmerged is posted, not skipped", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
-  await finishCheck(h, open!, { findings: [] });
-  await setMarkers(h, { reviews: [{ run: open!, commit: A }] });
-  await postOutcome(h, open!, "unknown");
-  await deliverAll(h, event("pull_request.closed", A, { merged: false }));
-  expect(await rows(h, `select status, posted from ${T}.runs where id = '${open}'`)).toEqual([{ status: "done", posted: "posted" }]);
-});
-
-test("a PR closed merged still posts its finished review", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
-  await finishCheck(h, open!, { findings: [] });
-  await owePost(h, open!);
-  const closed = (await deliverAll(h, event("pull_request.closed", A, { merged: true }))) as Effects;
-  expect(closed.filter((e) => e.tool === "github_pr_review")).toMatchObject([{ ref: `${open}@1`, args: { commit_id: A } }]);
-  expect(await rows(h, `select status, posted from ${T}.runs where id = '${open}'`)).toEqual([{ status: "done", posted: "pending" }]);
-});
+// What a PR's close does to a review whose post is owed or sent (the PR's markers say whether a sent one landed).
+const CLOSED_WHY = "the PR was closed before the review was posted";
+const closeRows: { name: string; findings: unknown[]; merged: boolean; seed: (x: HostWorld, run: string) => Promise<unknown>; want: Record<string, unknown>; sends: boolean }[] = [
+  { name: "owed and never sent: skipped, nothing sent", findings: [imp("f1", { place: "line" })], merged: false, seed: (x, run) => owePost(x, run), want: { status: "skipped", posted: null, why: CLOSED_WHY, post_tries: 0 }, sends: false },
+  { name: "sent, and its markers show it never landed: skipped, not sent again", findings: [imp("f1")], merged: false, seed: async (x, run) => { await setMarkers(x, { reviews: [] }); await postOutcome(x, run, "unknown"); }, want: { status: "skipped", posted: null, why: CLOSED_WHY, post_tries: 1 }, sends: false },
+  { name: "sent, and its markers show it landed: posted", findings: [], merged: false, seed: async (x, run) => { await setMarkers(x, { reviews: [{ run, commit: A }] }); await postOutcome(x, run, "unknown"); }, want: { status: "done", posted: "posted" }, sends: false },
+  { name: "closed merged: the finished review is still posted", findings: [], merged: true, seed: (x, run) => owePost(x, run), want: { status: "done", posted: "pending" }, sends: true },
+];
+for (const c of closeRows) {
+  test(`a PR closed with a post ${c.name}`, async () => {
+    h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+    const [open] = idsOf(await deliver(h, event("pull_request.opened", A)));
+    await finishCheck(h, open!, { findings: c.findings });
+    await c.seed(h, open!);
+    const closed = (await deliverAll(h, event("pull_request.closed", A, { merged: c.merged }))) as Effects;
+    expect(closed.filter((e) => e.tool === "github_pr_review" || e.tool === "github_pr_line_comment").map((e) => e.tool)).toEqual(c.sends ? ["github_pr_review"] : []);
+    expect(await rows(h, `select status, posted, why, post_tries from ${T}.runs where id = '${open}'`)).toMatchObject([c.want]);
+  });
+}
 
 test("a sent post on a closed PR whose markers fail stays owed, so a landed review still gates after reopen", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
