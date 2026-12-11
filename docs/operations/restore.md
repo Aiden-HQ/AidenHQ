@@ -47,12 +47,17 @@ dump holding them before it deletes that folder, so `restore-dump` never returns
    than the dump's layout cannot read it:
 
    ```sh
-   curl -fsSLo /tmp/aidenhq-updater https://github.com/Aiden-HQ/aidenhq-distro/releases/latest/download/aidenhq-updater-linux-amd64
+   arch=linux-amd64   # linux-arm64 on an arm64 server
+   rel=$(curl -fsSL https://raw.githubusercontent.com/Aiden-HQ/aidenhq-distro/main/core/stable.json | sed -n 's/.*"newest": *"\([^"]*\)".*/\1/p')
+   base=https://github.com/Aiden-HQ/aidenhq-distro/releases/download/$rel
+   curl -fsSLo /tmp/aidenhq-updater "$base/aidenhq-updater-$arch"
+   # The binary must be the one the release's manifest names: this prints "verified".
+   curl -fsSL "$base/$rel.json" | grep -q "\"$arch\": *\"sha256:$(sha256sum /tmp/aidenhq-updater | cut -d' ' -f1)\"" && echo verified
    chmod +x /tmp/aidenhq-updater
    sudo /tmp/aidenhq-updater restore <folder>
    ```
 
-   On an arm64 server, download `aidenhq-updater-linux-arm64`.
+   The stable channel's newest release is the newest updater. Do not run it unless the check printed `verified`.
 
 The restore checks the dump and the roles file against their record, and the key against the fingerprint the record holds
 (a key from another install is refused before anything changes). Then it stops every service except Postgres. It puts

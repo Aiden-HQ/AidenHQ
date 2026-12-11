@@ -8,6 +8,7 @@ import { migrationsDir } from "../../src/lifecycle/index.ts";
 import { migrate, openStore } from "../../src/store/index.ts";
 import { adopt, dockerHost, dumpDigest, exec, generationIn, Paths, readRecord, restorableRoles, sha256File, type Exec, type Host } from "../../src/updater/index.ts";
 import { compose, pgTest } from "../gates.ts";
+import { until } from "../until.ts";
 
 // Real Postgres 18 from core/compose.dev.yaml (CI job core-pg): the updater's dump and restore run inside the container.
 // CORE_PG_COMPOSE and CORE_PG_PROJECT point it at a private copy (its own project and port) so a local run never shares the
@@ -86,9 +87,13 @@ pgTest("a dump is a generation the pointer names only once it is whole; a dump c
   const killed: Exec = async (argv, o) => {
     if (!runs(argv, "pg_dump -Fd")) return exec(argv, o);
     const name = argv[argv.indexOf("--name") + 1] ?? "";
-    const p = exec(argv, o);
-    const db = () => gens().filter((g) => g !== first.name).map((g) => join(dumps, g, "db"))[0];
-    while (!db() || !existsSync(db() ?? "") || readdirSync(db() ?? "").length === 0) await Bun.sleep(5);
+    let exited = false;
+    const p = exec(argv, o).finally(() => (exited = true));
+    const wrote = () => gens().some((g) => g !== first.name && existsSync(join(dumps, g, "db")) && readdirSync(join(dumps, g, "db")).length > 0);
+    await until("pg_dump to write its first file", async () => {
+      if (exited) throw new Error("pg_dump ended before it wrote a file");
+      return wrote();
+    });
     await exec(["docker", "rm", "-f", name]);
     await p;
     return { code: 137, out: "", err: "killed" };

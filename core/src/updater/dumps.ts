@@ -14,6 +14,7 @@ export const POINTER = "current";
 const GEN = /^gen-[0-9A-Za-z-]+$/;
 /** The layout before generations; read when no pointer exists, removed once a generation is published. */
 const LEGACY = { dump: "pre-upgrade.dump", roles: "pre-upgrade.roles.sql", record: "pre-upgrade.dump.release" } as const;
+const LEGACY_FILES: readonly string[] = Object.values(LEGACY);
 
 /** What a dump's record says: the release whose database it is, the digest of the dump (`dumpDigest`) and of its roles file, and
  *  the master key's fingerprint. */
@@ -78,21 +79,15 @@ export function newGeneration(dir: string, now = new Date()): Generation {
   return inGen(dir, name);
 }
 
-/** Every file of a generation, its `db` folder and the generation folder fsynced. */
-function fsyncGeneration(g: Generation & { name: string }, dir: string) {
-  if (statSync(g.dump).isDirectory()) {
-    for (const f of readdirSync(g.dump)) fsyncPath(join(g.dump, f));
-  }
+/** The generation made durable (every file, its `db` folder, the generation folder and `dir`), then named by the pointer; then
+ *  every other generation and the older layout's files go. */
+export function publish(dir: string, g: Generation): void {
+  if (!g.name) throw new Error("only a generation can be published");
+  if (statSync(g.dump).isDirectory()) for (const f of readdirSync(g.dump)) fsyncPath(join(g.dump, f));
   fsyncPath(g.dump);
   for (const f of [g.roles, g.record]) if (existsSync(f)) fsyncPath(f);
   fsyncPath(join(dir, g.name));
   fsyncPath(dir);
-}
-
-/** The generation made durable, then named by the pointer; then every other generation and the older layout's files go. */
-export function publish(dir: string, g: Generation): void {
-  if (!g.name) throw new Error("only a generation can be published");
-  fsyncGeneration(g as Generation & { name: string }, dir);
   writeWhole(join(dir, POINTER), `${g.name}\n`, { mode: 0o600 });
   sweep(dir);
 }
@@ -106,7 +101,7 @@ export function sweep(dir: string): void {
   for (const f of readdirSync(dir)) {
     const stale =
       (GEN.test(f) && f !== keep) ||
-      (keep !== null && (Object.values(LEGACY) as string[]).includes(f)) ||
+      (keep !== null && LEGACY_FILES.includes(f)) ||
       [`${LEGACY.dump}.partial`, `${LEGACY.roles}.partial`, `${LEGACY.record}.tmp`, `${POINTER}.tmp`].includes(f);
     if (stale) rmSync(join(dir, f), { recursive: true, force: true });
   }

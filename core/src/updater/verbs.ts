@@ -115,7 +115,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         return 0;
       }
       case "restore": {
-        const from = args[0];
+        const from = args[0] ? resolve(args[0]) : undefined;
         if (!from) throw new Error(`usage: aidenhq-updater restore <a copy of the dumps folder (\`${POINTER}\` and the dump folder it names, or pre-upgrade.dump, pre-upgrade.roles.sql and pre-upgrade.dump.release from an older backup), with master.key, and codehost-local.tar with codehost-local.tar.for if the backup has them>`);
         const KEY = "master.key";
         const g = generationIn(from);

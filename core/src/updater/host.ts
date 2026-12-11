@@ -1494,14 +1494,16 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     // folder (a backup being restored) without its dump being copied over this server's own first. The dump and its roles are
     // checked against their record before anything is dropped; only a dump of the older layout may have no record.
     async restoreDump(x: { roles?: boolean; from?: string } = {}) {
-      const dir = x.from ?? paths.dumps;
+      // Absolute: Docker reads a relative bind source as a volume name.
+      const dir = resolve(x.from ?? paths.dumps);
       const g = generationIn(dir);
       if (!g) throw new Error(`there is no dump in ${dir} to restore`);
       const rec = readRecord(g);
       if (rec) await checkGeneration(g, rec);
       else if (g.name) throw new Error(`the dump ${g.name} has no record: it was never whole`);
-      // A restore or dump a killed updater left running in the tool container ends first.
-      await stopPgTool();
+      // The tool container reads the dump's table of contents before anything is dropped, so a mount it cannot open fails here.
+      // (It also ends a restore or dump a killed updater left running there.)
+      await pgTool([`${g.dump}:/db:ro`], "pg_restore -l /db > /dev/null", "reading the dump");
       // The roles the dump's owners and grants name, as they were (a migration since may have renamed or dropped one). A record
       // from before roles were kept has none: this cluster's own roles stand.
       if (x.roles !== false && existsSync(g.roles)) await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: g.roles });
