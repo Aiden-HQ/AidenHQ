@@ -4,6 +4,7 @@
   "ignorePatterns": ["dist", "node_modules", "/test", "src/catalog"],
   "rules": {
     "app/nav": "error",
+    "app/router": "error",
     "app/header": "error",
     "app/color": "error",
     "app/craft": "error",
