@@ -2,6 +2,12 @@ import { spawn } from "node:child_process";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+/** An error's message; anything else thrown, as text. */
+export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** A field a thrown error carries (a child process error's `code`, `status`). */
+export const errProp = (e: unknown, key: string): unknown => (typeof e === "object" && e !== null ? Reflect.get(e, key) : undefined);
+
 /** Runs a child to its end (killed at `minutes`). `watch` sees each stdout line; a reason it returns kills the child at once (`aborted`). */
 export async function run(cmd: string, args: string[], o: { cwd: string; env: Record<string, string>; minutes?: string | number | undefined; input?: string | undefined; watch?: (line: string) => string | undefined }) {
   // Own process group: a kill takes the commands it started too (one still holding stdout would keep the run open).

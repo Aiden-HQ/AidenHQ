@@ -4,7 +4,7 @@ import { repoName, z, type HostApi } from "@aidenhq/core-sdk";
 import { ceiling, DEPTHS, MODES, readApps, type Mode } from "./apps.ts";
 import { PUT_FILES } from "./evidence-limits.ts";
 import { appsOf } from "./subscriber.ts";
-import { finishRun, image, noteIssue, putEvidence, runOf, runs, startRun, stopPass, sweep } from "./store.ts";
+import { activePass, finishRun, image, noteIssue, putEvidence, runOf, runs, spentToday, startRun, stopPass, sweep } from "./store.ts";
 
 const str = z.string().min(1).max(1000);
 export const Inputs = {
@@ -80,10 +80,10 @@ export const designTools: Record<string, (input: unknown, ctx: HostApi) => Promi
     const apps = await appsOf(ctx);
     const out = [];
     for (const a of apps) {
-      const active = (await ctx.db.query("select id, started from runs where kind = 'pass' and slot = 1 and app = $1", [a.name])).rows[0];
+      const active = await activePass(ctx.db.query, a.name, true);
       const last = (await ctx.db.query("select id, ended, status, cost_usd from runs where app = $1 and status <> 'running' order by started desc limit 1", [a.name])).rows[0];
-      const today = Number((await ctx.db.query("select coalesce(sum(cost_usd), 0) as usd from runs where kind = 'pass' and app = $1 and started > now() - interval '1 day'", [a.name])).rows[0]?.usd ?? 0);
-      out.push({ ...a, today_usd: Math.round(today * 100) / 100, login: await loginSet(ctx, a.name), ...(active ? { active: { run: String(active.id), started: new Date(String(active.started)).toISOString() } } : {}), ...(last ? { last: { run: String(last.id), status: String(last.status), cost_usd: last.cost_usd ?? 0 } } : {}) });
+      const today = await spentToday(ctx.db.query, a.name);
+      out.push({ ...a, today_usd: Math.round(today * 100) / 100, login: await loginSet(ctx, a.name), ...(active ? { active: { run: active.id, started: active.started } } : {}), ...(last ? { last: { run: String(last.id), status: String(last.status), cost_usd: last.cost_usd ?? 0 } } : {}) });
     }
     return { apps: out };
   },
@@ -105,9 +105,9 @@ export const designTools: Record<string, (input: unknown, ctx: HostApi) => Promi
     const app = (await appsOf(ctx)).find((x) => x.name === a.app);
     if (!app) throw new Error(`Refused: unknown app: ${a.app.slice(0, 40)} isn't in settings.ui_testing.`);
     if (a.mode && rank(a.mode) > rank(ceiling(app))) throw new Error(`Refused: mode may only narrow the app's live_mode (${ceiling(app)}).`);
-    const active = (await ctx.db.query("select id from runs where kind = 'pass' and slot = 1 and app = $1 and started > now() - interval '2 hours'", [app.name])).rows[0];
-    if (active) throw new Error(`Refused: already running: ${String(active.id)}.`);
-    const spent = Number((await ctx.db.query("select coalesce(sum(cost_usd), 0) as usd from runs where kind = 'pass' and app = $1 and started > now() - interval '1 day'", [app.name])).rows[0]?.usd ?? 0);
+    const active = await activePass(ctx.db.query, app.name);
+    if (active) throw new Error(`Refused: already running: ${active.id}.`);
+    const spent = await spentToday(ctx.db.query, app.name);
     if (app.day_cap_usd <= 0 || spent >= app.day_cap_usd) throw new Error(`Refused: ${app.name}'s day cap (${app.day_cap_usd} USD) is spent (${spent.toFixed(2)} USD in the last 24 hours).`);
     await ctx.events.append({ kind: "design.pass", sourceId: `pass:${app.name}:${ctx.call.id}`, externalId: `${app.name}:${crypto.randomUUID()}`, body: { resource: app.name, kind: "design.pass", data: { ...(a.depth ? { depth: a.depth } : {}), ...(a.mode ? { mode: a.mode } : {}), ...(a.model ? { model: a.model } : {}) } } });
     return { requested: app.name };

@@ -1,5 +1,6 @@
 // Google Meet document title hints.
-import { localParts, zonedToEpoch } from "./time.ts";
+import { offsetMs } from "@aidenhq/core-sdk";
+import { localParts } from "./time.ts";
 
 type TitleHints = { title?: string | undefined; startMs?: number; date?: string };
 
@@ -43,7 +44,9 @@ export function parseMeetDocTitle(title: string, tz: string): TitleHints {
   } else if (abbrOffset !== undefined) {
     startMs = Date.UTC(y, mo - 1, d, h, mi) - abbrOffset * 60_000;
   } else {
-    startMs = zonedToEpoch({ year: y, month: mo, day: d, hour: h, minute: mi, second: 0 }, tz);
+    const asUtc = Date.UTC(y, mo - 1, d, h, mi);
+    const first = asUtc - offsetMs(asUtc, tz);
+    startMs = asUtc - offsetMs(first, tz);
   }
   return { title: (m.groups.title ?? "").trim() || undefined, date: localParts(startMs, tz).date, startMs };
 }

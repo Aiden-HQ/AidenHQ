@@ -6,6 +6,7 @@ type Usage = { input: number; cached: number; output: number; costUsd?: number |
 const ERROR_KINDS: readonly ErrorKind[] = ["quota", "auth", "ineligible", "unsupported", "unavailable"];
 /** A vendor's error code (or the gateway's `type`, which is the kind itself) -> its kind; the one table adapters and the reader both use. */
 function errorKind(code: string): ErrorKind | undefined {
+  // as: narrowed by the includes check on this line or above
   if ((ERROR_KINDS as string[]).includes(code)) return code as ErrorKind;
   return VENDOR_CODES[code];
 }
@@ -45,6 +46,7 @@ export class ModelError extends Error {
 const RETRY_MS = [1000, 3000, 9000];
 
 function errorOf(status: number, j: unknown, fallback: string): ModelError {
+  // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
   const e = (j && typeof j === "object" ? ((j as { error?: unknown | undefined; response?: { error?: unknown | undefined } }).error ?? (j as { response?: { error?: unknown | undefined } }).response?.error ?? j) : {}) as { type?: unknown | undefined; code?: unknown | undefined; message?: unknown | undefined; param?: unknown | undefined };
   // A streamed failure arrives on HTTP 200: an overload, rate-limit or vendor-fault code is `unavailable` so `retry` tries it like a 5xx; a definite answer stays `other`.
   const TRANSIENT = new Set(["server_error", "api_error", "overloaded_error", "rate_limit_error", "rate_limit_exceeded", "timeout"]);
@@ -89,6 +91,7 @@ async function once(o: RespondOpts): Promise<RespondResult> {
     if (j.type === "response.output_item.done" && j.item) { output.push(j.item); return; }
     if (j.type === "error" || j.type === "response.failed" || (j.error && !j.type)) throw errorOf(res.status, j, "the model call failed");
     if (j.type === "response.completed" || j.type === "response.incomplete") {
+      // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
       const r = (j.response ?? {}) as { model?: unknown | undefined; output?: unknown | undefined; usage?: Record<string, unknown>; status?: unknown | undefined; incomplete_details?: { reason?: unknown | undefined } };
       if (typeof r.model === "string") model = r.model;
       // `response.incomplete` (or a `completed` event with status incomplete): the text is partial, so callers label or retry it, never report it as the answer.
@@ -97,8 +100,10 @@ async function once(o: RespondOpts): Promise<RespondResult> {
         incomplete = typeof why === "string" && why ? why : "the answer was cut off";
       }
       // A stream that never sent output_item.done events still carries the whole output here.
+      // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
       if (!output.length && Array.isArray(r.output)) output.push(...(r.output as Item[]));
       const u = r.usage ?? {};
+      // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
       const cached = Number((u.input_tokens_details as { cached_tokens?: unknown | undefined } | undefined)?.cached_tokens ?? 0) || 0;
       Object.assign(usage, { input: Math.max(0, (Number(u.input_tokens) || 0) - cached), cached, output: Number(u.output_tokens) || 0, model, ...(typeof u.cost === "number" ? { costUsd: u.cost } : {}) });
       done = true;
@@ -118,6 +123,7 @@ async function once(o: RespondOpts): Promise<RespondResult> {
   // ignore: the stream is over; a failed cancel only frees it
   } finally { await reader.cancel().catch(() => {}); }
   if (!done) throw new ModelError("unavailable", res.status, "the model's stream ended before the response completed");
+  // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
   if (!text) text = output.flatMap((i) => (i.type === "message" && Array.isArray(i.content) ? (i.content as { type?: string | undefined; text?: string | undefined }[]).filter((c) => c.type === "output_text").map((c) => c.text ?? "") : [])).join("");
   const calls = output.filter((i) => i.type === "function_call").map((i) => ({ id: String(i.call_id ?? i.id ?? ""), name: String(i.name ?? ""), arguments: String(i.arguments ?? "{}") }));
   return { text, calls, output, usage, model, ...(incomplete ? { incomplete } : {}) };
@@ -155,7 +161,7 @@ export async function respondLoop(o: RespondOpts & { maxTurns: number }): Promis
       else {
         let args: Record<string, unknown> = {};
         try { args = JSON.parse(c.arguments || "{}"); } catch { out = "the arguments weren't JSON"; results.push({ type: "function_call_output", call_id: c.id, output: out }); continue; }
-        try { out = await tool.run(args); } catch (e) { out = `the tool failed: ${(e as Error).message}`; }
+        try { out = await tool.run(args); } catch (e) { out = `the tool failed: ${e instanceof Error ? e.message : String(e)}`; }
       }
       results.push({ type: "function_call_output", call_id: c.id, output: out });
     }

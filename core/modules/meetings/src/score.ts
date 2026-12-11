@@ -1,27 +1,20 @@
-// `MatchConfig`: the owner's timezone, names and emails, and the fixed matching thresholds.
+// `MatchConfig`: the owner's timezone, names and emails; the matching thresholds are constants here.
 import { localParts, MINUTE, toIso } from "./time.ts";
-import { containsWord, normalizeTokens, titleSimilarity, tokensMatch } from "./text.ts";
+import { containsWord, normalizeTokens, titleSimilarity, tokensMatch, latinWords } from "./text.ts";
 import type { CalendarEvent, MatchDecision, ScoredCandidate, SourceEvidence } from "./types.ts";
 
-/** The legacy defaults (ops-mcp config.ts MatchingSchema): no install ever set them otherwise. */
-export const MATCHING = {
-  candidate_window_before_minutes: 90,
-  candidate_window_after_minutes: 90,
-  auto_match_threshold: 75,
-  review_threshold: 55,
-  ambiguity_margin: 10,
-  review_min_temporal: 40,
-  title_stopwords: ["meeting", "call", "sync", "chat", "weekly", "daily", "the", "and", "with", "for", "of", "a", "an", "to", "on", "re", "x", "vs", "transcript", "notes", "by", "gemini"],
-};
-export type MatchConfig = { timezone: string; self: { names: string[]; emails: string[] }; meeting_matching: typeof MATCHING };
-type Config = MatchConfig;
+const WINDOW_MINUTES = 90;
+const AUTO_MATCH = 75;
+const REVIEW = 55;
+const AMBIGUITY_MARGIN = 10;
+const REVIEW_MIN_TEMPORAL = 40;
+export const WINDOW_MS = WINDOW_MINUTES * MINUTE;
+const TITLE_STOPWORDS = ["meeting", "call", "sync", "chat", "weekly", "daily", "the", "and", "with", "for", "of", "a", "an", "to", "on", "re", "x", "vs", "transcript", "notes", "by", "gemini"];
+export type MatchConfig = { timezone: string; self: { names: string[]; emails: string[] } };
 
 const WEIGHTS = { temporal: 50, title: 20, attendees: 15, filename: 10, link: 5 } as const;
 
-type MatchCfg = Config["meeting_matching"];
-
 interface Ctx {
-  cfg: MatchCfg;
   tz: string;
   selfNames: string[];
   selfEmails: string[];
@@ -36,20 +29,18 @@ export function dateRulesOut(dateHint: string | undefined, startMs: number, tz: 
 }
 
 /** Whether `at` lies in the occurrence's span widened by the candidate window on each side. */
-export function fitsWindow(at: number | undefined, startMs: number, endMs: number, cfg: Config): boolean {
-  const m = cfg.meeting_matching;
-  return at !== undefined && !Number.isNaN(at) && at >= startMs - m.candidate_window_before_minutes * MINUTE && at <= endMs + m.candidate_window_after_minutes * MINUTE;
+export function fitsWindow(at: number | undefined, startMs: number, endMs: number): boolean {
+  return at !== undefined && !Number.isNaN(at) && at >= startMs - WINDOW_MS && at <= endMs + WINDOW_MS;
 }
 
 function temporalScore(ev: SourceEvidence, startMs: number, endMs: number, ctx: Ctx, notes: string[]): number {
-  const window = Math.max(ctx.cfg.candidate_window_before_minutes, ctx.cfg.candidate_window_after_minutes);
   if (dateRulesOut(ev.dateHint, startMs, ctx.tz)) {
     notes.push(`date mismatch (${ev.dateHint} vs ${localParts(startMs, ctx.tz).date})`);
     return 0;
   }
   if (ev.startMs !== undefined) {
     const d = Math.abs(ev.startMs - startMs) / MINUTE;
-    let score = d <= 5 ? 50 : d >= window ? 0 : 50 * (1 - (d - 5) / (window - 5));
+    let score = d <= 5 ? 50 : d >= WINDOW_MINUTES ? 0 : 50 * (1 - (d - 5) / (WINDOW_MINUTES - 5));
     if (ev.startMs >= startMs && ev.startMs <= endMs - 5 * MINUTE) score = Math.max(score, 40);
     notes.push(`start Δ ${Math.round(d)} min`);
     return score;
@@ -60,7 +51,7 @@ function temporalScore(ev: SourceEvidence, startMs: number, endMs: number, ctx: 
     const delta = (ev.endMs - endMs) / MINUTE;
     notes.push(`end Δ ${Math.round(delta)} min`);
     if (delta >= -5 && delta <= 25) return 45;
-    if (delta > 25) return delta >= window ? 0 : 45 * (1 - (delta - 25) / (window - 25));
+    if (delta > 25) return delta >= WINDOW_MINUTES ? 0 : 45 * (1 - (delta - 25) / (WINDOW_MINUTES - 25));
     const early = -delta - 5;
     const duration = (endMs - startMs) / MINUTE;
     if (ev.endMs < startMs) return 0;
@@ -84,9 +75,8 @@ function nonSelfAttendees(event: CalendarEvent, ctx: Ctx): CalendarEvent["attend
 
 function nameTokens(a: { name?: string; email?: string }): string[] {
   const tokens = new Set<string>();
-  for (const t of (a.name ?? "").toLowerCase().split(/[^a-z0-9À-ɏ]+/)) if (t.length >= 3) tokens.add(t);
-  const local = (a.email ?? "").toLowerCase().split("@")[0] ?? "";
-  for (const t of local.split(/[^a-z0-9]+/)) if (t.length >= 3) tokens.add(t);
+  for (const t of latinWords(a.name ?? "")) if (t.length >= 3) tokens.add(t);
+  for (const t of latinWords((a.email ?? "").split("@")[0] ?? "")) if (t.length >= 3) tokens.add(t);
   return [...tokens];
 }
 
@@ -155,13 +145,12 @@ function eligibleEvent(event: CalendarEvent, ctx: { selfEmails: string[] }, shar
   return true;
 }
 
-export function scoreCandidates(ev: SourceEvidence, events: CalendarEvent[], cfg: Config): ScoredCandidate[] {
+export function scoreCandidates(ev: SourceEvidence, events: CalendarEvent[], cfg: MatchConfig): ScoredCandidate[] {
   const ctx: Ctx = {
-    cfg: cfg.meeting_matching,
     tz: cfg.timezone,
     selfNames: cfg.self.names,
     selfEmails: cfg.self.emails.map((e) => e.toLowerCase()),
-    stop: new Set([...cfg.meeting_matching.title_stopwords, ...cfg.self.names.flatMap((n) => n.toLowerCase().split(/\s+/))]),
+    stop: new Set([...TITLE_STOPWORDS, ...cfg.self.names.flatMap((n) => n.toLowerCase().split(/\s+/))]),
   };
   const hintWords = [...ev.titleHints, ...(ev.filenameTitle ? [ev.filenameTitle] : [])].map((h) => normalizeTokens(h, ctx.stop));
   const out: ScoredCandidate[] = [];
@@ -205,8 +194,7 @@ function describe(c: ScoredCandidate, tz: string): string {
   return `"${c.title}" ${p.date} ${p.time} score ${c.score} (time ${k.temporal}, title ${k.title}, people ${k.attendees}, filename ${k.filename}, link ${k.link})`;
 }
 
-export function decide(candidates: ScoredCandidate[], cfg: Config): MatchDecision {
-  const m = cfg.meeting_matching;
+export function decide(candidates: ScoredCandidate[], cfg: MatchConfig): MatchDecision {
   const [top, second] = candidates;
   if (!top) return { status: "unmatched", score: 0, candidates, explanation: "No calendar candidates in the window." };
 
@@ -222,17 +210,17 @@ export function decide(candidates: ScoredCandidate[], cfg: Config): MatchDecisio
   }
 
   const summary = candidates.slice(0, 3).map((c) => describe(c, cfg.timezone)).join("; ");
-  if (top.score < m.review_threshold && top.components.temporal < m.review_min_temporal) {
+  if (top.score < REVIEW && top.components.temporal < REVIEW_MIN_TEMPORAL) {
     return { status: "unmatched", score: top.score, candidates, explanation: `Best score below review threshold. ${summary}` };
   }
-  const ambiguous = second !== undefined && second.score >= m.review_threshold && top.score - second.score < m.ambiguity_margin;
-  if (top.score >= m.auto_match_threshold && !ambiguous) {
+  const ambiguous = second !== undefined && second.score >= REVIEW && top.score - second.score < AMBIGUITY_MARGIN;
+  if (top.score >= AUTO_MATCH && !ambiguous) {
     return { status: "matched", score: top.score, chosen: top, candidates, explanation: `Auto-matched ${describe(top, cfg.timezone)}.` };
   }
   return {
     status: "needs_review",
     score: top.score,
     candidates,
-    explanation: ambiguous ? `Ambiguous: top candidates within ${m.ambiguity_margin} points. ${summary}` : `Score in review range. ${summary}`,
+    explanation: ambiguous ? `Ambiguous: top candidates within ${AMBIGUITY_MARGIN} points. ${summary}` : `Score in review range. ${summary}`,
   };
 }

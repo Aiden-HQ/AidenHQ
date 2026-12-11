@@ -7,7 +7,7 @@ import { canonicalJson, str, type HostApi, isMap, Refused } from "@aidenhq/core-
 import { type Action, type Extraction, hasUsableText, inline, keyedActions, stubExtraction, withoutKeys } from "./extraction.ts";
 import { actionLine, actionLines, comparableActionLine, noteActionLines, renderNote } from "./note.ts";
 import { meetDocKind, parseMeetDocTitle } from "./parse.ts";
-import { dateRulesOut, decide, fitsWindow, MATCHING, type MatchConfig, scoreCandidates } from "./score.ts";
+import { dateRulesOut, decide, fitsWindow, type MatchConfig, scoreCandidates, WINDOW_MS } from "./score.ts";
 import { decision, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
 import { normalizeTokens, sharedTokens, titleSimilarity } from "./text.ts";
 import { localParts, MINUTE, toIso } from "./time.ts";
@@ -49,7 +49,7 @@ async function owner(ctx: HostApi): Promise<{ cfg: MatchConfig; name?: string }>
   const name = at("owner_name");
   const names = name ? [...new Set([name, name.split(/\s+/)[0] ?? name])] : [];
   const email = at("owner_email");
-  return { cfg: { timezone: at("timezone") ?? "UTC", self: { names, emails: email ? [email.toLowerCase()] : [] }, meeting_matching: MATCHING }, ...(name ? { name } : {}) };
+  return { cfg: { timezone: at("timezone") ?? "UTC", self: { names, emails: email ? [email.toLowerCase()] : [] } }, ...(name ? { name } : {}) };
 }
 
 /** Untrusted text fenced so a reader can't mistake it for instructions or forge the fence's end. */
@@ -58,17 +58,16 @@ function fence(text: string, label: string): string {
   return `<${tag} source="${label}">\n${text.replaceAll(`</${tag}`, `<\\/${tag}`)}\n</${tag}>`;
 }
 
-function window(s: Source, cfg: MatchConfig): { start: string; end: string } {
-  const m = cfg.meeting_matching;
+function window(s: Source): { start: string; end: string } {
   const ref = s.hints.start_hint ? Date.parse(s.hints.start_hint) : Date.parse(s.modified_at) - 30 * MINUTE;
-  let start = ref - m.candidate_window_before_minutes * MINUTE;
-  let end = ref + m.candidate_window_after_minutes * MINUTE;
+  let start = ref - WINDOW_MS;
+  let end = ref + WINDOW_MS;
   // A reused document's title can keep an earlier occurrence's start while this revision was written for a later one, that day
   // or another: the window reaches the edit time too.
   const revised = Date.parse(s.modified_at);
   if (s.hints.start_hint && (revised < start || revised > end)) {
-    start = Math.min(start, revised - m.candidate_window_before_minutes * MINUTE);
-    end = Math.max(end, revised + m.candidate_window_after_minutes * MINUTE);
+    start = Math.min(start, revised - WINDOW_MS);
+    end = Math.max(end, revised + WINDOW_MS);
   }
   return { start: toIso(start), end: toIso(end) };
 }
@@ -119,7 +118,7 @@ async function describe(q: Query, s: Source, cfg: MatchConfig, ownerName?: strin
     ...(s.detail ? { status_detail: s.detail } : {}),
     title_hint: s.hints.title_hint,
     date_hint: s.hints.date_hint,
-    calendar_window: window(s, cfg),
+    calendar_window: window(s),
     timezone: cfg.timezone,
     ...(d ? { match: { status: d.status, score: d.score, event_id: d.event_id, ...(m ? { date: localParts(Date.parse(m.start_at), cfg.timezone).date } : {}) } } : {}),
     ...(d?.event_id?.startsWith(UNSCHEDULED) ? { unscheduled: true } : {}),
@@ -335,7 +334,7 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     // next one (its series or title), or that is any meeting at all while the edit no longer fits this one: a file reused for
     // the next day's meeting never rewrites the note already published from it. Otherwise the revision carries forward.
     const edit = Date.parse(s.modified_at);
-    const fitsEdit = (e: { start: string; end: string }) => fitsWindow(edit, Date.parse(e.start), Date.parse(e.end), cfg);
+    const fitsEdit = (e: { start: string; end: string }) => fitsWindow(edit, Date.parse(e.start), Date.parse(e.end));
     const sameMeeting = (e: CalendarEvent) => (carry?.series_id !== undefined && e.series_id === carry.series_id) || e.title.trim().toLowerCase() === carry?.title.trim().toLowerCase();
     const moved = !transcript && carry && a.events.some((e) => e.id !== carry.id && !e.all_day && e.status !== "cancelled" && fitsEdit(e) && ((sameMeeting(e) && Date.parse(e.start) > Date.parse(carry.start)) || !fitsEdit(carry)));
     // Without the calendar, only a revision whose edit still fits that meeting carries; a transcript's correction
@@ -423,7 +422,7 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
     const st = Date.parse(e.start);
     const en = Date.parse(e.end);
     if (Number.isNaN(st) || Number.isNaN(en)) return false;
-    return (!titleDate || coversTitleDate(e)) && fitsWindow(at, st, en, cfg);
+    return (!titleDate || coversTitleDate(e)) && fitsWindow(at, st, en);
   };
   const otherSource = async (id: string) =>
     Boolean((await q("select 1 from meeting_sources l join sources o on o.id = l.source_id where l.meeting_id = $1 and o.file_id <> $2 limit 1", [id, s.file_id])).rowCount);

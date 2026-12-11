@@ -48,7 +48,7 @@ test("a run that isn't offered the tool is told code review isn't connected; a f
   try { await assert.rejects(combosOf(refused.url, "t", {}), /answered 403/); } finally { refused.close(); }
 });
 
-test("a 503 between attempts is asked again", async () => {
+test("a 503 between attempts is asked again", { timeout: 10_000 }, async () => {
   const s = await serve((n) => (n === 1 ? { status: 503, body: "retry shortly" } : { status: 200, body: JSON.stringify(reply(FENCED)) }));
   try {
     assert.equal(await combosOf(s.url, "t", {}), FENCED);
@@ -56,10 +56,10 @@ test("a 503 between attempts is asked again", async () => {
   } finally {
     s.close();
   }
-}, 10_000);
+});
 
 // The record `aidenhq publish` reads: one file per branch beside the clone's git data, its `head` the reviewed tip.
-test("self-review leaves its record for the reviewed head, with the gate over the box's MCP, so `aidenhq publish` takes it", async () => {
+test("self-review leaves its record for the reviewed head, with the gate over the box's MCP, so `aidenhq publish` takes it", { timeout: 30_000 }, async () => {
   const { execFileSync, spawn } = await import("node:child_process");
   const { createHash } = await import("node:crypto");
   const { mkdtempSync, readFileSync, writeFileSync } = await import("node:fs");
@@ -98,4 +98,4 @@ test("self-review leaves its record for the reviewed head, with the gate over th
   } finally {
     s.close();
   }
-}, 30_000);
+});

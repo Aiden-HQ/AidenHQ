@@ -3,8 +3,9 @@
 // it files each publication's actions as tasks through the core's writer and settles the publication only once the core
 // shows every filing key, and it hands Nora the Drive files and source revisions that are due, claimed so a dead run's
 // claim expires and the rows come due again.
-import { isMap, type HostApi } from "@aidenhq/core-sdk";
+import { dateIn, isMap, type HostApi } from "@aidenhq/core-sdk";
 import { inline, type Action } from "./extraction.ts";
+import { words } from "./text.ts";
 
 type Query = HostApi["db"]["query"];
 export const AGENT = "meetings";
@@ -38,7 +39,6 @@ export const filingKey = (meetingId: string, actionKey: string): string => `meet
 /** The owner's own name against an action's owner text, for a publication that predates `mine`: the full name, or the first name alone. */
 function ownerMatches(actionOwner: string | null, ownerName: string | undefined): boolean {
   if (!actionOwner || !ownerName) return false;
-  const words = (t: string) => t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   const a = words(actionOwner);
   const full = words(ownerName);
   const first = full[0];
@@ -48,8 +48,8 @@ function ownerMatches(actionOwner: string | null, ownerName: string | undefined)
 type Attendee = { name?: string; email?: string };
 /** The attendees a commitment's owner text names (every word of it in the attendee's name). */
 function attendeesNamed(who: string, attendees: Attendee[]): Attendee[] {
-  const want = who.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1);
-  return want.length ? attendees.filter((p) => p.name && want.every((w) => (p.name ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).includes(w))) : [];
+  const want = words(who).filter((w) => w.length > 1);
+  return want.length ? attendees.filter((p) => p.name && want.every((w) => words(p.name ?? "").includes(w))) : [];
 }
 
 /** The one attendee a commitment's owner text names; none or several: undefined, the commitment's person is not verified. */
@@ -98,7 +98,6 @@ async function ownerSettings(host: HostApi["host"]): Promise<{ name?: string; ti
   return { ...(name ? { name } : {}), timezone: at("timezone") ?? "UTC" };
 }
 
-const dateIn = (ms: number, timezone: string): string => new Intl.DateTimeFormat("en-CA", { timeZone: timezone }).format(new Date(ms));
 
 /**
  * One action as the task code files for it: the owner's own (`meeting-action`), or another person's commitment (`waiting-on`),
