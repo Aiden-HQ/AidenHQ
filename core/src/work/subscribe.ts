@@ -1155,8 +1155,10 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       });
     },
     async close() {
+      // The loop stops starting passes at once; the listener's close and the running pass then finish side by side.
+      const stopped = loop.close();
       await (await listening).close();
-      await loop.close();
+      await stopped;
       await Promise.all([...lanes.values()].map((l) => l.close()));
     },
   };

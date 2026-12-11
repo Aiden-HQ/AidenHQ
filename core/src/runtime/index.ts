@@ -1017,10 +1017,16 @@ export async function startCore(
     },
     async close() {
       closing = true;
-      // A stage slower than a second names itself: the SIGTERM drain waits on whichever one is still running.
+      // A stage slower than a second names itself while it is still running, and again with its time when it ends: the SIGTERM
+      // drain may give up on it first.
       const stage = async (name: string, run: () => Promise<unknown> | undefined) => {
         const began = performance.now();
-        await run?.();
+        const slow = setTimeout(() => console.warn(JSON.stringify({ msg: "close stage still running", stage: name, ms: 1000 })), 1000);
+        try {
+          await run();
+        } finally {
+          clearTimeout(slow);
+        }
         const ms = Math.round(performance.now() - began);
         if (ms >= 1000) console.warn(JSON.stringify({ msg: "close stage", stage: name, ms }));
       };
