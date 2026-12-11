@@ -469,6 +469,19 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
       return true;
     } });
   });
+  // An image on the launcher's host, pinned by its digest (one pull per reference: a second caller joins it), waited for up to
+  // `waitMs`; still downloading then, undefined (it carries on, and a later call joins it).
+  const pulls = new Map<string, Promise<string>>();
+  const pulled = async (ref: string, waitMs: number): Promise<string | undefined> => {
+    let p = pulls.get(ref);
+    if (!p) {
+      p = d.port.pull(ref).finally(() => pulls.delete(ref));
+      pulls.set(ref, p);
+    }
+    const got = await Promise.race([p, Bun.sleep(waitMs).then(() => undefined)]);
+    if (got === undefined) p.catch((e: unknown) => console.error(`apps: pulling ${ref} failed`, e));
+    return got;
+  };
   // `retry: false`: a build of this commit that already failed is the answer, not built again.
   // `image`: a digest-pinned image given as is, pulled onto the host instead (still downloading after `wait_s`: `downloading`).
   add("apps.image", z.strictObject({ name: NAME, sha: Sha.optional(), image: IMAGE.optional(), wait_s: z.number().int().min(0).max(120).optional(), retry: z.boolean().optional() }), async (call, a) => {
@@ -476,7 +489,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
     if (a.image !== undefined) {
       // One built here is its local id: nothing to pull.
       if (LOCAL_IMAGE.test(a.image)) return { image: a.image };
-      const pinned = await images().pull(a.image, { waitMs: (a.wait_s ?? 0) * 1000 });
+      const pinned = await pulled(a.image, (a.wait_s ?? 0) * 1000);
       return pinned === undefined ? { downloading: true } : { image: pinned };
     }
     try {
@@ -643,7 +656,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(
         // At least a few seconds: an image already here answers at once, whatever the budget.
         const waitMs = Math.max(PULL_MIN_MS, a.until - Date.now() - START_WINDOW_MS - RESTORE_MS - Math.min(a.grace_sec ?? Infinity, decl.health?.grace_sec ?? DEFAULT_GRACE_S) * 1000);
         const refs = [...new Set([a.image, ...(a.run?.services ?? []).map((x) => x.image)])].filter((r) => !LOCAL_IMAGE.test(r));
-        if ((await Promise.all(refs.map((r) => images().pull(r, { waitMs })))).includes(undefined)) throw new HostRefused(`app ${a.name}'s image is still downloading: the running app keeps serving; deploy again in a few minutes`);
+        if ((await Promise.all(refs.map((r) => pulled(r, waitMs)))).includes(undefined)) throw new HostRefused(`app ${a.name}'s image is still downloading: the running app keeps serving; deploy again in a few minutes`);
         spec = await specOf(a.name, decl, a.image, a.run, Date.now() + START_WINDOW_MS, () => host.apps.stage(a.name, a.gen));
       } catch (e) {
         return { healthy: false, started: false, detail: e instanceof Error ? e.message : String(e) };

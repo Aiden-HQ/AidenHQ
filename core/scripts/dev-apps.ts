@@ -26,7 +26,7 @@ export function devApps() {
     },
   }, now);
   let built = 0;
-  const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), pull: async (ref) => ref, image: async () => ({ image: `example.test/app@sha256:${String(++built).repeat(64).slice(0, 64)}`, sha: "7d3e0a1".padEnd(40, "0") }) };
+  const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => ({ image: `example.test/app@sha256:${String(++built).repeat(64).slice(0, 64)}`, sha: "7d3e0a1".padEnd(40, "0") }) };
   return { apps: { port, images, toolsUrl: "http://gate:3130/apps/v1" }, deployDash: seed };
 }
 
