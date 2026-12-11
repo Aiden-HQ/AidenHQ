@@ -25,8 +25,6 @@ export type Route = {
   path: string;
   auth: RouteAuth;
   output: z.ZodType;
-  // The owner MCP's tool name when this route is also an owner tool (Task 11).
-  tool?: string;
   handle(ctx: Ctx): Promise<unknown>;
 };
 
@@ -51,7 +49,6 @@ type Def<S extends z.ZodType> = {
   // `NoInput` for a route that takes none.
   input: S;
   output: z.ZodType;
-  tool?: string;
   handle(ctx: Ctx<z.infer<S>>): Promise<unknown>;
 };
 
@@ -72,7 +69,6 @@ export function route<S extends z.ZodType>(d: Def<S>): Route {
     path: d.path,
     auth: d.auth,
     output: d.output,
-    ...(d.tool ? { tool: d.tool } : {}),
     handle: (ctx) => {
       const parsed = input.safeParse(ctx.input);
       if (!parsed.success) throw new InputError(parsed.error.issues.map((i) => ({ field: i.path.join("."), message: i.message })));

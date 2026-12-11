@@ -89,7 +89,7 @@ test("a task's cap counts settled spend and running calls, never a stale reserva
 test("the install's day and the board's spend count what a task's cap counts: settled spend and running calls, no stale reservation or unpriced estimate", async () => {
   const x = await setup();
   const limits: Limits = { dayUsd: 50, monthUsd: 500 };
-  const day = async () => (await x.db.store.tx((tx) => spent(tx, x.ws, limits))).spentDay;
+  const day = async () => (await x.db.store.tx((tx) => spent(tx, limits))).spentDay;
   await x.row("real", "settled", { cost: 0.06 });
   await x.row("unpriced", "estimated", { cost: 5 });
   await x.row("keyed-running", "reserved", { reserved: 1, attempt: false });

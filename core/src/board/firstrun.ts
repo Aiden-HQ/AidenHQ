@@ -6,6 +6,7 @@
 //   GET  /v1/firstrun/state?token=                                   the first unfinished step, for a reload
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
+import { readJson } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import { UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { refuse } from "../kinds/index.ts";
@@ -61,7 +62,7 @@ export type FirstRunDeps = {
   verifyKey?(key: string): Promise<boolean>;
   /** The provider's own key path: checks the key, saves it and reports the connection. A refusal is `key_rejected`; an
    * unreachable provider saves the key, reports `problem`, and answers a state that is not `connected`. */
-  setKey?(key: string): Promise<{ connected: true } | Refusal>;
+  setKey(key: string): Promise<{ connected: true } | Refusal>;
   now?(): Date;
   /** The Board's fresh sign-in admission (the committed login policy), asked again at finish; absent, none. */
   admit?(ws: WorkspaceId): Promise<Refusal | undefined>;
@@ -75,14 +76,6 @@ const json = (status: number, body: unknown, cookies: string[] = []) => {
   return new Response(JSON.stringify(body), { status, headers: h });
 };
 const no = (status: number, r: Refusal) => json(r.code === "busy" ? 409 : status, { code: r.code, why: r.why });
-const bodyOf = async <S extends z.ZodType>(req: Request, schema: S): Promise<z.infer<S> | undefined> => {
-  try {
-    const r = schema.safeParse(await req.json());
-    return r.success ? r.data : undefined;
-  } catch {
-    return undefined;
-  }
-};
 const Account = z.strictObject({ token: z.string().min(16).max(200), email: z.email(), name: z.string().trim().min(1).max(200), password: z.string().min(1).max(1_000) });
 const Totp = z.strictObject({ token: z.string().min(16).max(200), password: z.string().min(1).max(1_000) });
 const Finish = z.strictObject({ token: z.string().min(16).max(200), password: z.string().min(1).max(1_000), totp_code: z.string().regex(/^\d{6}$/), openrouter_key: z.string().trim().min(8).max(500).optional() });
@@ -138,7 +131,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
     path: "/v1/firstrun/account",
     auth: "none",
     raw: async (req) => {
-      const b = await bodyOf(req, Account);
+      const b = await readJson(req, Account);
       if (!b) return json(400, { code: "invalid_input", why: "the input doesn't match" });
       const r = await withToken(b.token, async (tx, t, h) => {
         const email = b.email.toLowerCase();
@@ -176,7 +169,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
     path: "/v1/firstrun/totp",
     auth: "none",
     raw: async (req) => {
-      const b = await bodyOf(req, Totp);
+      const b = await readJson(req, Totp);
       if (!b) return json(400, { code: "invalid_input", why: "the input doesn't match" });
       const r = await withToken(b.token, async (tx, t) => {
         const o = await owner(tx);
@@ -202,7 +195,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
     raw: async (req) => {
       // It sets the session cookies, so a cross-site form post (text/plain JSON) must not reach it.
       if ((req.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() !== "application/json") return json(403, { code: "cross_site", why: "this request didn't come from the board's own page" });
-      const b = await bodyOf(req, Finish);
+      const b = await readJson(req, Finish);
       if (!b) return json(400, { code: "invalid_input", why: "the input doesn't match" });
       let cookie = "";
       const r = await withToken(b.token, async (tx, t, h) => {
@@ -218,8 +211,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         d.after?.("signIn");
         // The same path Settings uses: it saves the key and reports the connection, so the one key counts everywhere. An
         // unreachable provider is not a refusal: the key is kept, the row reads `problem`, and first run still finishes.
-        // Without the provider's path (a build with no provider wired) the key still goes to the vault, as before.
-        if (b.openrouter_key !== undefined && d.setKey) {
+        if (b.openrouter_key !== undefined) {
           const saved = await d.setKey(b.openrouter_key);
           // A refused key spends nothing; an unreachable provider saved it as `problem`, so first run still finishes. A key
           // not saved because a working one stays is told, not reported as done.
@@ -228,10 +220,10 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
             await d.identity.signOut(s.cookie);
             return refuse(saved.code === "key_rejected" ? "key_rejected" : saved.code, saved.why);
           }
-        } else if (b.openrouter_key !== undefined) await d.vault.put("openrouter_key", b.openrouter_key);
+        }
         // A key already in the vault (the installer seeded it, or an earlier run saved it) is recorded the same way, so Home's
         // model fact reads it (a recovery changes no key, so it waits on no provider). It is the owner's working key: a provider that refuses or cannot be reached never blocks finishing.
-        else if (d.setKey && !t.recovery) {
+        else if (!t.recovery) {
           const kept = d.vault.get("openrouter_key");
           if (kept !== undefined) await d.setKey(kept);
         }

@@ -259,7 +259,7 @@ test("a phone removed from the Board, or forgotten after its push service says i
   // A device revoked elsewhere (its account disabled, or revoked on the Board) stops getting pushes too.
   const other = await b.phone("tablet");
   const [dev] = await b.h.q("select device_id from core.push_subscriptions where id = $1", [other.id]);
-  await b.h.core.identity.revokeDevice(b.h.ws, String(dev?.device_id));
+  await b.h.core.store.pool.query("update core.devices set revoked_at = now() where id = $1", [dev?.device_id]);
   expect((await b.h.q("select 1 from core.push_subscriptions where id = $1", [other.id])).length).toBe(0);
   // Enrolling the same phone again gives it a new key and revokes the old one.
   const again = await b.phone("pixel");

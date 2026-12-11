@@ -86,12 +86,12 @@ async function cardWorld(extra: { execute?: Executor["execute"]; ports?: Paramet
 
 test("laneOf covers the five lanes, and a wait on another agent is blocked, not the owner's", () => {
   const open = { status: "open" as const, needsOwner: false };
-  expect(laneOf(open, { owed: true }, { state: "running" }, 0)).toBe("working");
-  expect(laneOf({ status: "waiting_owner", needsOwner: true }, null, { state: "running" }, 0)).toBe("needs_you");
-  expect(laneOf({ status: "waiting_owner", needsOwner: false }, null, { state: "running" }, 0)).toBe("blocked");
-  expect(laneOf(open, null, null, 2)).toBe("blocked");
-  expect(laneOf(open, { owed: true }, null, 0)).toBe("queued");
-  expect(laneOf({ status: "done", needsOwner: false }, null, null, 0)).toBe("done_today");
+  expect(laneOf(open, { state: "running" }, 0)).toBe("working");
+  expect(laneOf({ status: "waiting_owner", needsOwner: true }, { state: "running" }, 0)).toBe("needs_you");
+  expect(laneOf({ status: "waiting_owner", needsOwner: false }, { state: "running" }, 0)).toBe("blocked");
+  expect(laneOf(open, null, 2)).toBe("blocked");
+  expect(laneOf(open, null, 0)).toBe("queued");
+  expect(laneOf({ status: "done", needsOwner: false }, null, 0)).toBe("done_today");
 });
 
 test("a task's page says its work failed, a chat task's too, though the board's work list leaves chats out", async () => {

@@ -54,7 +54,19 @@ function fakeHost(pages: PageDecl[]) {
   const port: PagesPort = {
     pages: () => host.pages,
     digestOf: (module) => host.digests[module],
-    invoke: (module, op, input) => (calls.push({ module, op, input }), host.serve(module, op, input)),
+    // The host answers a timeout at the call's deadline, as the worker pool does.
+    invoke: async (module, op, input, ms) => {
+      calls.push({ module, op, input });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<InvokeResult>((res) => {
+        timer = setTimeout(() => res({ error: "timeout", why: "no answer before the call's deadline" }), ms);
+      });
+      try {
+        return await Promise.race([host.serve(module, op, input), late]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     // The host's read path, scripted by the same `serve` (a test page's module and connection share a name).
     async read(connection, tool, input) {
       calls.push({ module: connection, op: `read:${connection}.${tool}`, input });

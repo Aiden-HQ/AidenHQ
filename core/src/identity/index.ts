@@ -9,15 +9,12 @@ import { agentTokens, capTokens, inviteTokens, sandboxTokens, type AgentTokenCla
 const SESSION_TTL_MS = 15_000;
 const SESSION_CACHE_MAX = 256;
 
-export { capTokens };
-
 export type Session = { user: UserId; workspace: WorkspaceId; role: "owner" | "member" };
 // A request's session with the Board session's own id (auth.session), which what it hands out (an app session) lives and dies with.
 type BoardSession = Session & { id: string };
 export type Identity = ReturnType<typeof createIdentity>;
 type SignInBody = { email: string; password: string } & ({ totp: string } | { backupCode: string });
 
-const PAIR_MS = 10 * 60_000;
 const INVITE_MS = 72 * 3600_000;
 // Failed sign-ins and enrolments per email before further tries are refused unchecked, within the window.
 const TRIES = { max: 10, windowMs: 15 * 60_000 };
@@ -246,7 +243,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     await tx.query(`delete from auth.oauth_consent where "userId" = $1`, [user]);
     await tx.query(`delete from auth.verification where case when value like '{"type":"authorization_code"%' then value::jsonb ->> 'userId' = $1::text else false end`, [user]);
   };
-  // What a credential reset ends besides sessions: the account's paired devices, unused pairing codes and every MCP grant
+  // What a credential reset ends besides sessions: the account's paired devices and every MCP grant
   // (tokens, consents and unredeemed authorization codes), so each device pairs and each MCP client consents again. The
   // account's row is taken first, as a device's issue takes it (holdSession), so a device issued by a session this ends is
   // either revoked here or refused there. An owner's push subscriptions carried from the legacy kernel have no device and go too.
@@ -256,7 +253,6 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     if (rows[0]?.role === "owner") await tx.query("delete from core.push_subscriptions where workspace_id = $1 and device_id is null", [ws]);
     await endMcp(tx, user);
     await tx.query("update core.devices set revoked_at = now() where workspace_id = $1 and user_id = $2 and revoked_at is null", [ws, user]);
-    await tx.query("delete from core.pair_codes where workspace_id = $1 and user_id = $2 and used_at is null", [ws, user]);
   };
 
   const oauths = new Map<string, Oauth>();
@@ -618,30 +614,6 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       return (await userRow(g.user))?.live ? { user: g.user, ws: g.workspace, client: g.client } : undefined;
     },
 
-    async pairCode(s: Session): Promise<string> {
-      const code = randomBytes(16).toString("base64url");
-      await store.tx((tx) =>
-        tx.query("insert into core.pair_codes (workspace_id, code_hash, user_id, expires_at) values ($1, $2, $3, now() + make_interval(secs => $4))", [s.workspace, sha256(code), s.user, PAIR_MS / 1000]),
-      );
-      return code;
-    },
-
-    async pairDevice(code: string, name: string): Promise<{ deviceKey: string } | Refusal> {
-      const paired = await store.tx(async (tx): Promise<string | false> => {
-        // The person's row first, as a disable takes it, so the two never wait on each other in opposite orders.
-        await tx.query("select 1 from core.users u join core.pair_codes p on u.workspace_id = p.workspace_id and u.id = p.user_id where p.code_hash = $1 for share of u", [sha256(code)]);
-        const { rows } = await tx.query(
-          `update core.pair_codes p set used_at = now() from core.users u
-           where p.code_hash = $1 and p.used_at is null and p.expires_at > now() and u.workspace_id = p.workspace_id and u.id = p.user_id and u.disabled_at is null
-           returning p.workspace_id, p.user_id`,
-          [sha256(code)],
-        );
-        if (!rows[0]) return false;
-        return (await mintDevice(tx, WorkspaceId.parse(rows[0].workspace_id), UserId.parse(rows[0].user_id), name)).deviceKey;
-      });
-      return paired ? { deviceKey: paired } : refuse("invalid_code", "the pairing code is wrong, used or expired");
-    },
-
     /** Holds the account against a credential revocation for the rest of the caller's transaction, and says whether the
      * request's own session still stands. A device is issued only after it, so none outlives a revocation of its session. */
     async holdSession(tx: Tx, s: BoardSession): Promise<boolean> {
@@ -662,17 +634,13 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       return rows[0] === undefined ? undefined : DeviceRow.parse(rows[0]);
     },
 
-    /** Everything an account holds, ended inside the caller's transaction: its sessions, MCP grants, devices and unused pairing codes. */
+    /** Everything an account holds, ended inside the caller's transaction: its sessions, MCP grants and devices. */
     async revokeAll(tx: Tx, ws: WorkspaceId, user: UserId): Promise<void> {
       forget();
       await tx.query(`delete from auth.session where "userId" = $1`, [user]);
       await revokeIn(tx, ws, user);
       // Fires when the caller's transaction commits, so no other process accepts the account after it is disabled.
       await announceIn(tx);
-    },
-
-    async revokeDevice(ws: WorkspaceId, id: string): Promise<void> {
-      await store.pool.query("update core.devices set revoked_at = now() where workspace_id = $1 and id = $2 and revoked_at is null", [ws, id]);
     },
 
     mintAgentToken: (attempt: AttemptId, fence: number): string => tokens.mint(attempt, fence),

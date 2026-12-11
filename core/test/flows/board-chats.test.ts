@@ -148,6 +148,8 @@ test("a side chat on a task is linked to it and visible from it", async () => {
   const x = (w = await boardWorld());
   const lead = await x.agent("chief-of-staff");
   const worker = await x.agent("worker");
+  // The team's lead is the one agent that reports to no one: an unnamed side chat goes to it.
+  await x.q("update core.agents set reports_to = $1 where id = $2", [lead, worker]);
   const task = await x.task(worker, { title: "Ship the report" });
   await x.settled(task);
   const thread = (await x.q("select count(*)::int as n from core.comments where task_id = $1", [task]))[0]?.n;

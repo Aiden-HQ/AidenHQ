@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readJson } from "../http/index.ts";
 import { recordUserAction } from "../events/index.ts";
 import { createOidc, type Identity, type OidcSettings } from "../identity/index.ts";
 import { refuse, UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
@@ -86,14 +87,6 @@ const jsonFromHere = (req: Request, origin: string): boolean => {
   const from = req.headers.get("origin");
   return from === null || from === origin;
 };
-const bodyOf = async <S extends z.ZodType>(req: Request, schema: S): Promise<z.infer<S> | undefined> => {
-  try {
-    const r = schema.safeParse(await req.json());
-    return r.success ? r.data : undefined;
-  } catch {
-    return undefined;
-  }
-};
 const bad = () => answer(400, { code: "invalid_input", why: "the input doesn't match" });
 
 /** Sign-in, sessions, devices, the owner MCP's OAuth server, and OIDC, all on the one origin (3a's sign-in routes share the listener). */
@@ -146,7 +139,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         // Sign-in sets the session cookies, so a cross-site form (text/plain JSON) must not sign a browser in as someone else;
         // a client with no browser headers (a script) passes.
         if (!jsonFromHere(req, d.origin())) return answer(403, { code: "cross_site", why: "this request didn't come from the board's own page" });
-        const b = await bodyOf(req, SignInInput);
+        const b = await readJson(req, SignInInput);
         if (!b) return bad();
         // An account of another workspace answers like a wrong password: this listener signs in its own workspace only.
         const r = await d.identity.signIn(b, async (own) => (own !== ws ? refuse("invalid_credentials", "the email, password or code is wrong") : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined));
@@ -162,7 +155,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       path: "/api/sign-in/enroll",
       auth: "none",
       raw: async (req, { ws }) => {
-        const b = await bodyOf(req, EnrollInput);
+        const b = await readJson(req, EnrollInput);
         if (!b) return bad();
         // An account of another workspace answers like a wrong password; the committed login policy is read again.
         const r = await d.identity.enrollTotp(b, async (own) => (own !== ws ? refuse("invalid_credentials", "the email, password or code is wrong") : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined));
@@ -176,7 +169,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       path: "/api/password",
       auth: "session",
       raw: async (req, { ws, user }) => {
-        const b = await bodyOf(req, PasswordChange);
+        const b = await readJson(req, PasswordChange);
         if (!b || !user) return bad();
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return answer(OIDC_ONLY.status, { code: OIDC_ONLY.code, why: OIDC_ONLY.why });
         const r = await d.identity.changePassword(req.headers.get("cookie") ?? "", user, b);
@@ -492,7 +485,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       path: "/oauth2/consent",
       auth: "session",
       raw: async (req) => {
-        const b = await bodyOf(req, ConsentInput);
+        const b = await readJson(req, ConsentInput);
         if (!b) return bad();
         const h = new Headers(req.headers);
         h.set("content-type", "application/json");

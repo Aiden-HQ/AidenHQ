@@ -5,7 +5,7 @@ import { z } from "zod";
 
 export { RefusalBody } from "./route.ts";
 
-// --- Session and sign-in (Task 6) ---
+// --- Session and sign-in ---
 
 export const Login = z.enum(["password", "oidc"]);
 export const SignInOptions = z.object({ login: Login, issuer: z.string().nullable() });
@@ -52,7 +52,7 @@ export const Invite = z.object({ link: z.string(), expires: z.string() });
 export const PasswordReset = z.object({ code: z.string().min(1).max(1000), password: z.string().max(1024) });
 export const InviteAccept = z.object({ code: z.string().min(1).max(1000), name: z.string().trim().min(1).max(100), password: z.string().max(1024) });
 
-// --- Tasks: fields, search (Task 5) and the board (Task 7) ---
+// --- Tasks: fields, search and the board ---
 
 export const Bucket = z.enum(["triage", "today", "tomorrow", "later", "backlog"]);
 export const Priority = z.enum(["none", "low", "medium", "high", "urgent"]);
@@ -94,7 +94,7 @@ export const TaskOrder = z.object({ ids: z.array(z.uuid()).min(1).max(1000), mov
 export const Ordered = z.object({ undo: Planned.shape.undo.nullable() });
 export const TaskMerge = z.object({ into: z.uuid() });
 
-// --- Home (Task 7) ---
+// --- Home ---
 
 const Id = z.string();
 // An ISO instant on the wire.
@@ -394,7 +394,7 @@ export const GetStartedSkip = z.object({ step: z.enum(["teammate", "reach"]), sk
 // The newest event position the owner has seen.
 export const HomeSeen = z.object({ position: z.string().regex(/^\d{1,18}$/) });
 
-// --- Agents, decisions, costs, flow, trace (Task 7) ---
+// --- Agents, decisions, costs, flow, trace ---
 
 // --- Settings rows, shared by the agent page and the settings API ---
 const SubjectWire = z.discriminatedUnion("kind", [
@@ -494,8 +494,10 @@ export const Attention = z.object({
 export type Attention = z.infer<typeof Attention>;
 export const Agents = z.object({ roster: z.array(RosterAgent), attention: Attention });
 export type Agents = z.infer<typeof Agents>;
-/** `rev`: the grant subject's revision, the `base` a save of it sends. */
-/** `defaults`: the tools its module granted at its last load (what Reset puts back), null when the module granted none on this connection. */
+/**
+ * `rev`: the grant subject's revision, the `base` a save of it sends.
+ * `defaults`: the tools its module granted at its last load (what Reset puts back), null when the module granted none on this connection.
+ */
 export const GrantConnection = z.object({ id: z.string(), rev: z.number(), defaults: z.array(z.string()).nullable(), tools: z.array(z.object({ name: z.string(), class: z.enum(["read", "write", "destructive"]), granted: z.boolean() })) });
 export type GrantConnection = z.infer<typeof GrantConnection>;
 export const TaskRow = z.object({ task: TaskRef, status: TaskStatus, updatedAt: At });
@@ -528,12 +530,16 @@ export const AgentPage = z.object({
   chatTask: Id.nullable(),
 });
 export type AgentPage = z.infer<typeof AgentPage>;
-/** `settled`: out of the active list until something is said on it. `current`: the one chat channels land in. */
-/** `link`: the chat's own conversation in its source (a Slack thread's permalink), when it has one. */
+/**
+ * `settled`: out of the active list until something is said on it. `current`: the one chat channels land in.
+ * `link`: the chat's own conversation in its source (a Slack thread's permalink), when it has one.
+ */
 export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At, link: z.string().nullable() });
 export type ChatRow = z.infer<typeof ChatRow>;
-/** An agent's chats, active before settled, newest first: `currentRow` is the channel chat, `earlier` every other one (side chats are on their task). */
-/** `more`: older chats follow past this page (`offset` in `ChatsPage`). */
+/**
+ * An agent's chats, active before settled, newest first: `currentRow` is the channel chat, `earlier` every other one (side chats are on their task).
+ * `more`: older chats follow past this page (`offset` in `ChatsPage`).
+ */
 export const Chats = z.object({ current: Id.nullable(), currentRow: ChatRow.nullable(), earlier: z.array(ChatRow), more: z.boolean() });
 export const ChatsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
 
@@ -700,8 +706,10 @@ export const Lifecycle = z.object({
   steps: z.array(z.object({ name: z.string(), label: z.string(), n: z.number(), medianMs: z.number().nullable() })),
   /** The declared waits that took place: what items waited on, how many spans ended and how long they typically lasted. */
   idle: z.array(z.object({ reason: z.string(), label: z.string(), n: z.number(), medianMs: z.number().nullable() })),
-  /** In-progress ones first, the oldest start first, then the newest finished; at most 30. */
-  /** `id`: stable per source, account and subject (two accounts may ingest one pull request); `subject` is what reads. */
+  /**
+   * In-progress ones first, the oldest start first, then the newest finished; at most 30.
+   * `id`: stable per source, account and subject (two accounts may ingest one pull request); `subject` is what reads.
+   */
   rows: z.array(
     z.object({
       id: z.string(),
@@ -760,7 +768,7 @@ export const WhyInput = z.object({ q: z.string().min(1).max(200), limit: z.coerc
 export const Why = z.object({ hits: z.array(WhyHit) });
 export const Replay = z.object({ position: z.string().regex(/^\d{1,18}$/) });
 
-// --- Settings (Task 7) ---
+// --- Settings ---
 export const RevisionRow = z.object({
   id: Id,
   seq: z.number(),
@@ -798,8 +806,10 @@ export type UpdateRetry = z.infer<typeof UpdateRetry>;
 export const UpdateRetried = z.object({ said: z.string() });
 /** Every skill the loaded modules offer. */
 export const SkillList = z.object({ skills: z.array(z.object({ id: z.string(), summary: z.string() })) });
-/** What runs, what the updater found and its last error; `null` when this build has no updater. */
-/** `settled`: no update step is under way (the last run finished, or failed). */
+/**
+ * What runs, what the updater found and its last error; `null` when this build has no updater.
+ * `settled`: no update step is under way (the last run finished, or failed).
+ */
 export const UpdateStatus = z
   .object({
     running: z.string().nullable(),
@@ -837,7 +847,7 @@ export const PushAdded = z.object({ id: z.string(), key: z.string() });
 // One channel's own answer to the owner's test message.
 export const NotifyTestResult = z.object({ sent: z.boolean(), off: z.literal(true).optional(), reason: z.string().optional(), note: z.string().optional() });
 
-// --- Module pages (Task 10) ---
+// --- Module pages ---
 
 // `request`: the client's id for one press, so a retried write applies once.
 export const PageToolInput = z.object({ arguments: z.record(z.string(), z.unknown()).default({}), request: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional() });
@@ -888,8 +898,10 @@ export const ModelCatalog = z.object({
 // --- Marketplaces: the owner's saved sources (settings subject `marketplace`; save and remove through /api/settings) ---
 export const MarketplaceRow = z.object({ name: z.string(), url: z.string(), sha: z.string(), rev: z.number(), usedBy: z.array(z.string()) });
 export const Marketplaces = z.object({ marketplaces: z.array(MarketplaceRow) });
-/** A branch, tag or commit of a marketplace's repository (default: its default branch), resolved to the commit it names now. */
-/** `name`: the marketplace being added, so the answer carries that name's revision (a name removed earlier keeps its revision, and an add must base on it). */
+/**
+ * A branch, tag or commit of a marketplace's repository (default: its default branch), resolved to the commit it names now.
+ * `name`: the marketplace being added, so the answer carries that name's revision (a name removed earlier keeps its revision, and an add must base on it).
+ */
 export const MarketplaceResolve = z.object({ url: z.string().max(300), ref: z.string().regex(/^[\w][\w./-]{0,199}$/).default("HEAD"), name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/).optional() });
 /** `rev`: the named marketplace's revision now (0 without a name or a history): the `base` of the save that adds it. */
 export const MarketplaceResolved = z.object({ sha: z.string(), date: z.string(), rev: z.number() });
@@ -898,7 +910,7 @@ export const Ok = z.object({ ok: z.literal(true) });
 /** A disconnect: `revoked` is whether the vendor took the revoke (absent when it has no revocation endpoint); the disconnect stands either way. */
 export const Disconnected = Ok.extend({ revoked: z.boolean().optional() });
 
-// --- Modules and the Library (Task 7) ---
+// --- Modules and the Library ---
 
 const ModuleName = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
 const ModuleSource = z.union([
@@ -942,8 +954,10 @@ export type ModulesList = z.infer<typeof ModulesList>;
 /** The official modules that fit what is connected now (at most three): each `because` names the connected modules it waits on and `rev` is its `module` setting's revision (the base of Turn on). */
 export const LibrarySuggestions = z.object({ suggestions: z.array(z.object({ name: z.string(), title: z.string(), description: z.string(), because: z.array(z.string()), rev: z.number() })) });
 export type LibrarySuggestions = z.infer<typeof LibrarySuggestions>;
-/** `base`: the `module` setting's revision the web showed; absent, the current one. */
-/** The repository, folder and commit a listing shows or an update moves to. */
+/**
+ * `base`: the `module` setting's revision the web showed; absent, the current one.
+ * The repository, folder and commit a listing shows or an update moves to.
+ */
 const ListedPin = z.strictObject({ url: z.string().max(2048), path: z.string().max(2048), sha: z.string().regex(/^[0-9a-f]{40}$/) });
 /** `pin` (required: a request without it, or from a board tab that still sends `sha`, is refused as invalid): the repository, folder and commit the dialog showed; if the marketplace lists another since, the install is refused (`moved`) before anything is recorded, so what the owner read is what installs. */
 export const LibraryInstall = z.strictObject({
@@ -974,7 +988,7 @@ export const ShareSaved = z.object({ ok: z.literal(true), commit: z.string().nul
 /** The module's page showed an update to this pin; one that moved since is refused (`moved`). */
 export const ModuleUpdate = z.strictObject({ pin: ListedPin });
 
-// --- Connections (Task 9) ---
+// --- Connections ---
 
 /** `unchecked`: connected from the start (it signs in to nothing) and never checked. */
 const ConnState = z.enum(["connected", "unchecked", "not_connected", "needs_reconnect", "problem", "needs_setup", "disabled"]);
@@ -1004,7 +1018,7 @@ export const ConnectionTile = z.object({
   setup: z.object({ flow: z.string(), done: z.boolean(), skipped: z.boolean() }).nullable(),
   /** Present when the connection works but a setup step still pairs the owner's own account on it: whether that pairing has landed on `connection`, the attesting one. */
   pairing: z.object({ paired: z.boolean(), connection: z.string() }).optional(),
-  /** The "Ingest everything" toggle (phase 4 reads it). */
+  /** The "Ingest everything" toggle. */
   bulkIngest: z.boolean(),
   /** How many tools it offers: reads, and the ones that write (destructive ones included). */
   tools: z.object({ read: z.number(), write: z.number() }),
@@ -1117,8 +1131,10 @@ export const ConnectStarted = z.union([
 /** A pairing in progress: waiting (its current step: a QR code refreshes, a wrong password asks again with `why`), linked, or failed. */
 export const PairState = z.object({ state: z.enum(["waiting", "linked", "failed"]), step: PairStep.optional(), account: z.string().optional(), why: z.string().optional() });
 export const PairSubmit = z.object({ value: z.string().min(1).max(256) });
-/** `code`: what the vendor showed after sign-in (Claude's paste-back); `url`: the address a loopback sign-in ended on. */
-/** `account`: the account a device sign-in was started for, so its dialog reads its own attempt. */
+/**
+ * `code`: what the vendor showed after sign-in (Claude's paste-back); `url`: the address a loopback sign-in ended on.
+ * `account`: the account a device sign-in was started for, so its dialog reads its own attempt.
+ */
 export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional(), account: z.string().max(200).optional() });
 /** The key of a line the connection's sign-in report raised as a suggestion. */
 export const ConnectionDismiss = z.object({ key: z.string().min(1).max(120) });

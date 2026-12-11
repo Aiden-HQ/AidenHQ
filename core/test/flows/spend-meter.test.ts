@@ -58,7 +58,7 @@ async function makeWorld() {
   // Both readings in one transaction in `zone`, so they see the same rows.
   const both = (l: Limits) =>
     db.store.tx(async (tx) => {
-      const now = await spent(tx, ws, l);
+      const now = await spent(tx, l);
       const { rows } = await tx.query(ORACLE);
       return { now: [now.spentDay.toFixed(6), now.spentMonth.toFixed(6)], oracle: [Number(rows[0].day).toFixed(6), Number(rows[0].month).toFixed(6)] };
     });
@@ -128,14 +128,14 @@ test("with no owner timezone the windows are UTC, whatever the session's zone", 
 test("a warm meter under budget checks a call without a query", async () => {
   const x = await setup();
   const l: Limits = { dayUsd: 1000, monthUsd: 10000, timezone: "Asia/Kolkata", meter: spendMeter(x.db.store, readTotals) };
-  await x.db.store.tx((tx) => spent(tx, x.ws, l));
+  await x.db.store.tx((tx) => spent(tx, l));
   const n = await x.db.store.tx(async (tx) => {
     let queries = 0;
     const query = tx.query.bind(tx) as (...a: unknown[]) => unknown;
     const own = tx.query;
     (tx as { query: unknown }).query = (...a: unknown[]) => (queries++, query(...a));
     try {
-      await spent(tx, x.ws, l);
+      await spent(tx, l);
     } finally {
       tx.query = own;
     }

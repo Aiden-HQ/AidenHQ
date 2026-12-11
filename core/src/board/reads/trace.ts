@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import { WriteState, type RunTrace } from "../contract.ts";
-import { identifier, iso, isoOrNull, Num } from "./common.ts";
+import { agentRef, identifier, iso, isoOrNull, Num } from "./common.ts";
 
 const Row = z.object({
   id: z.string(),
@@ -41,7 +41,7 @@ export async function trace(tx: Tx, ws: WorkspaceId, id: string): Promise<RunTra
   });
   return {
     id: a.id,
-    agent: { key: a.key, name: a.name },
+    agent: agentRef(a),
     task: { id: a.task_id, identifier: identifier(a.number), title: a.title },
     state: a.state,
     why: a.why,

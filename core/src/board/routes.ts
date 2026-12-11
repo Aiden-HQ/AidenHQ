@@ -81,6 +81,14 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     const { rows } = await tx.query("select assignee_agent_id, schedule_id from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, id.data]);
     return rows[0] ? { id: id.data, agent: AgentId.nullable().parse(rows[0].assignee_agent_id), schedule: z.string().nullable().parse(rows[0].schedule_id) } : undefined;
   }
+  // The agent a request names (its key, or its id), or with none named the team's lead (the one agent that reports to no one).
+  // `live`: only one that is on and not internal; the lead always is.
+  async function teammate(tx: Tx, ws: WorkspaceId, named: string | undefined, live = true): Promise<AgentId | undefined> {
+    const which = named === undefined ? "reports_to is null and enabled and not internal" : `(key = $2 or id::text = $2)${live ? " and enabled and not internal" : ""}`;
+    const { rows } = await tx.query(`select id from core.agents where workspace_id = $1 and ${which}`, named === undefined ? [ws] : [ws, named]);
+    return rows.length === 1 ? AgentId.parse(rows[0].id) : undefined;
+  }
+  const identifierOf = async (tx: Tx, ws: WorkspaceId, task: string) => identifier(Num.parse((await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, task])).rows[0]?.number));
   async function readIn(ctx: Ctx<unknown>): Promise<BoardIn | Refusal> {
     if (!ctx.user) return noOwner;
     const [tz, fmt] = await settings.read(ctx.ws, [
@@ -124,11 +132,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       async handle(ctx) {
         const i = ctx.input;
         return asOwner(ctx, async (tx, o) => {
-          const agent = i.assignee === "me" ? undefined : AgentId.safeParse(i.assignee);
-          if (agent) {
-            const ok = agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [ctx.ws, agent.data])).rowCount;
-            if (!agent.success || !ok) return refuse("unknown_agent", "no such teammate");
-          }
+          const agent = i.assignee === "me" ? undefined : await teammate(tx, ctx.ws, i.assignee);
+          if (i.assignee !== "me" && !agent) return refuse("unknown_agent", "no such teammate");
           const parent = i.parent === undefined ? undefined : await taskIn(tx, ctx.ws, i.parent);
           if (i.parent !== undefined && !parent) return notFound("parent task");
           const x = w(tx, ctx.ws);
@@ -136,7 +141,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
             route: true,
             title: i.title,
             ...(i.body ? { body: i.body } : {}),
-            assignee: agent?.success ? { agent: agent.data } : { user: o.user },
+            assignee: agent ? { agent } : { user: o.user },
             ...(parent ? { parent: parent.id } : {}),
             ...(i.project ? { project: i.project } : {}),
             by: o.by,
@@ -148,8 +153,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
             const planned = await plan(x, id, { ...(i.labels ? { labels: i.labels } : {}), ...(i.priority ? { priority: i.priority } : {}), ...(i.planOn ? { planOn: i.planOn } : {}), ...(i.bucket && !agent ? { bucket: i.bucket } : {}) }, o.by);
             if ("kind" in planned) throw new Rollback(planned);
           }
-          const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, id]);
-          return { id, identifier: identifier(Num.parse(rows[0]?.number)) };
+          return { id, identifier: await identifierOf(tx, ctx.ws, id) };
         });
       },
     }),
@@ -188,13 +192,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
-          const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
-          const agent = AgentId.safeParse(found[0]?.id);
-          if (!agent.success) return refuse("unknown_agent", "no such teammate");
-          const said = await sideChat(w(tx, ctx.ws), t.id, o.by, ctx.input.text, agent.data);
+          const agent = await teammate(tx, ctx.ws, ctx.input.agent, false);
+          if (!agent) return refuse("unknown_agent", "no such teammate");
+          const said = await sideChat(w(tx, ctx.ws), t.id, o.by, ctx.input.text, agent);
           if ("code" in said) return said;
-          const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, said.task]);
-          return { identifier: identifier(Num.parse(rows[0]?.number)), ...said };
+          return { identifier: await identifierOf(tx, ctx.ws, said.task), ...said };
         }),
     }),
     route({
@@ -210,25 +212,25 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           if (!t) return notFound("task");
           const was = (await tx.query("select assignee_agent_id, bucket, bucket_rank, labels, priority, bucket_since::text, plan_on::text from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, t.id])).rows[0];
           const held = z.object({ assignee_agent_id: z.string().nullable(), bucket: Bucket.nullable(), plan_on: z.string().nullable(), bucket_rank: z.coerce.number().nullable(), labels: z.array(z.string()), priority: Priority, bucket_since: z.string().nullable() }).parse(was);
-          const agent = ctx.input.to === "me" ? undefined : AgentId.safeParse(ctx.input.to);
-          if (agent && !(agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [ctx.ws, agent.data])).rowCount)) return refuse("unknown_agent", "no such teammate");
+          const agent = ctx.input.to === "me" ? undefined : await teammate(tx, ctx.ws, ctx.input.to);
+          if (ctx.input.to !== "me" && !agent) return refuse("unknown_agent", "no such teammate");
           const x = w(tx, ctx.ws);
           // A conversation is one chat per agent: a chat for a Slack thread cannot move to an agent that already has that
           // thread's chat, so the request is refused as it stands rather than aborting on the unique index.
-          if (agent?.success) {
+          if (agent) {
             const clash = await tx.query(
               `select 1 from core.tasks b join core.tasks a on a.workspace_id = b.workspace_id and a.id = $2
                where b.workspace_id = $1 and b.chat_agent = $3 and b.id <> a.id and b.conversation is not null and b.conversation = a.conversation`,
-              [ctx.ws, t.id, agent.data],
+              [ctx.ws, t.id, agent],
             );
             if (clash.rowCount) throw new Rollback(refuse("chat_taken", "that teammate already has this conversation's chat"));
           }
           // The reassignment stops the previous run (A7) first, so the note is input only for the new assignee.
-          await assign(x, t.id, { to: agent?.success ? { agent: agent.data } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by), needsRequest: true, ...(ctx.input.note ? { withNote: true } : {}) });
+          await assign(x, t.id, { to: agent ? { agent } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by), needsRequest: true, ...(ctx.input.note ? { withNote: true } : {}) });
           // A reassigned chat is that agent's chat from now on (assigned to the owner it keeps its agent, as legacy did).
-          if (agent?.success) await tx.query("update core.tasks set chat_agent = $3 where workspace_id = $1 and id = $2 and chat_agent is not null", [ctx.ws, t.id, agent.data]);
+          if (agent) await tx.query("update core.tasks set chat_agent = $3 where workspace_id = $1 and id = $2 and chat_agent is not null", [ctx.ws, t.id, agent]);
           // An agent whose channel chat this was no longer has it: its next message makes a new one.
-          await tx.query("update core.agents set chat_task = null where workspace_id = $1 and chat_task = $2 and id is distinct from $3::uuid", [ctx.ws, t.id, agent?.success ? agent.data : null]);
+          await tx.query("update core.agents set chat_task = null where workspace_id = $1 and chat_task = $2 and id is distinct from $3::uuid", [ctx.ws, t.id, agent ?? null]);
           if (ctx.input.note) await comment(x, t.id, { body: ctx.input.note, by: o.by });
           return { ok: true as const, undo: { to: held.assignee_agent_id ?? "me", plan: held.assignee_agent_id === null && held.bucket ? { bucket: held.bucket, planOn: held.plan_on, rank: held.bucket_rank, labels: held.labels, priority: held.priority, since: held.bucket_since } : null } };
         }),
@@ -431,7 +433,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           if (!t) return notFound("task");
           if (t.schedule) return { existing: t.schedule };
           // A task the owner holds repeats through an agent that runs each copy; an agent's own task repeats with its holder.
-          const runner = t.agent ? undefined : AgentId.safeParse((await tx.query("select id from core.agents where workspace_id = $1 and id::text = $2 and enabled and not internal", [ctx.ws, ctx.input.agent ?? ""])).rows[0]?.id).data;
+          const runner = t.agent || !ctx.input.agent ? undefined : await teammate(tx, ctx.ws, ctx.input.agent);
           if (!t.agent && !runner) return refuse("owner_task", "name the teammate that runs each copy of a task you hold");
           const made = await recur(w(tx, ctx.ws), t.id, { cron, tz, by: o.by, ...(runner ? { agent: runner } : {}) });
           return typeof made === "string" ? { schedule: made } : made;
@@ -537,8 +539,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
   ];
 
   const registry = (ws: WorkspaceId) => ports?.modules?.registry(ws);
-  const agentIdOf = async (tx: Tx, ws: WorkspaceId, key: string | undefined) =>
-    AgentId.safeParse((await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ws, key ?? ""])).rows[0]?.id).data;
+  const teammateRow = async (tx: Tx, ws: WorkspaceId, ref: string | undefined) => (await teammates(tx, ws, registry(ws))).rows.find((r) => r.ref === ref);
   const agentRoutes: AnyRoute[] = [
     route({
       method: "GET",
@@ -595,13 +596,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       // A new chat with Aiden (or the named teammate), alongside its others: the owner's own words are its first message, and its answer the thread.
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
-          const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled and not internal", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
-          const agent = AgentId.safeParse(found[0]?.id);
-          if (!agent.success) return refuse("unknown_agent", "no such teammate");
-          const said = await startChat(w(tx, ctx.ws), agent.data, o.by, ctx.input.text, ctx.input.request);
+          const agent = await teammate(tx, ctx.ws, ctx.input.agent);
+          if (!agent) return refuse("unknown_agent", "no such teammate");
+          const said = await startChat(w(tx, ctx.ws), agent, o.by, ctx.input.text, ctx.input.request);
           if ("code" in said) return said;
-          const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, said.task]);
-          return { identifier: identifier(Num.parse(rows[0]?.number)), ...said };
+          return { identifier: await identifierOf(tx, ctx.ws, said.task), ...said };
         }),
     }),
     route({
@@ -627,9 +626,9 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       // message makes the chat (its creation input held, so the message's input starts the one run).
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
-          const { rows } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, ctx.params.key ?? ""]);
-          if (!rows[0]) return notFound("agent");
-          const chat = await chatTask(w(tx, ctx.ws), AgentId.parse(rows[0].id), o.by);
+          const agent = await teammate(tx, ctx.ws, ctx.params.key ?? "", false);
+          if (!agent) return notFound("agent");
+          const chat = await chatTask(w(tx, ctx.ws), agent, o.by);
           if (!chat) return refuse("agent_off", "this teammate is turned off");
           const t = await taskIn(tx, ctx.ws, chat);
           if (!t) return notFound("chat");
@@ -648,7 +647,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       async handle(ctx) {
         if (!ctx.user) return noOwner;
         return store.tx(async (tx) => {
-          const id = await agentIdOf(tx, ctx.ws, ctx.params.key);
+          const id = await teammate(tx, ctx.ws, ctx.params.key ?? "", false);
           if (!id) return notFound("agent");
           const m = await facts(tx, ctx.ws, id, d.work.now());
           return { facts: m.facts, updated: m.updated ? m.updated.toISOString() : null };
@@ -663,7 +662,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: Scorecard,
       handle: async (ctx) =>
         (await reading(ctx, async (tx, i) => {
-          const id = await agentIdOf(tx, ctx.ws, ctx.params.key);
+          const id = await teammate(tx, ctx.ws, ctx.params.key ?? "", false);
           return id ? scorecard(tx, ctx.ws, id, { now: i.now, tz: i.tz }) : undefined;
         })) ?? notFound("agent"),
     }),
@@ -676,7 +675,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: AgentStopped,
       async handle(ctx): Promise<unknown> {
         if (!ctx.user) return noOwner;
-        const id = await store.tx((tx) => agentIdOf(tx, ctx.ws, ctx.params.key));
+        const id = await store.tx((tx) => teammate(tx, ctx.ws, ctx.params.key ?? "", false));
         if (!id) return notFound("agent");
         const saved = await settings.ownerSave(ctx.ws, ctx.user, [{ subject: { kind: "agent", agent: id, field: "enabled" }, value: false, base: ctx.input.base }], ctx.via);
         if ("kind" in saved) return saved;
@@ -716,7 +715,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         if (!ports?.status) return refuse("not_wired", "the connection status is not available in this build");
         if (!(await ports.status.facts(ctx.ws)).model.ready) return refuse("model_not_ready", "Connect a model first");
         const found = await store.tx(async (tx) => {
-          const row = (await teammates(tx, ctx.ws, registry(ctx.ws))).rows.find((r) => r.ref === ctx.params.ref);
+          const row = await teammateRow(tx, ctx.ws, ctx.params.ref);
           if (!row) return notFound("teammate");
           if (!row.onTeam) return refuse("not_on_team", `${row.name} isn't on the team yet: turn on ${row.module} first`);
           const keys = [row.key, ...row.staff];
@@ -750,7 +749,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       async handle(ctx): Promise<unknown> {
         if (!ctx.user) return noOwner;
         return store.tx(async (tx) => {
-          const row = (await teammates(tx, ctx.ws, registry(ctx.ws))).rows.find((r) => r.ref === ctx.params.ref);
+          const row = await teammateRow(tx, ctx.ws, ctx.params.ref);
           return row ? trialOf(tx, ctx.ws, [row.key, ...row.staff], row.module) : notFound("teammate");
         });
       },
@@ -765,7 +764,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       async handle(ctx): Promise<unknown> {
         if (!ctx.user) return noOwner;
         return store.tx(async (tx) => {
-          const row = (await teammates(tx, ctx.ws, registry(ctx.ws))).rows.find((r) => r.ref === ctx.params.ref);
+          const row = await teammateRow(tx, ctx.ws, ctx.params.ref);
           if (!row) return notFound("teammate");
           if (!row.onTeam) return refuse("not_on_team", `${row.name} isn't on the team yet: turn on ${row.module} first`);
           const agents = (await tx.query("select id from core.agents where workspace_id = $1 and key = any($2)", [ctx.ws, [row.key, ...row.staff]])).rows.map((r) => AgentId.parse(r.id));

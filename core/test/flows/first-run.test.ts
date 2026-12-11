@@ -37,8 +37,8 @@ async function setup(o: { after?: FirstRunDeps["after"]; now?: () => Date; verif
     const signin = providerSignin({ store: db.store, credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => void vault.set(n, v) }, now: () => (o.now ?? (() => new Date()))().getTime(), log: () => undefined, keys: { openrouter: { secret: "openrouter_key", check } } });
     const r = await signin.setKey(ws, "openrouter", key);
     return "kind" in r ? r : { connected: true as const };
-  } : undefined);
-  const routes = firstRunRoutes({ store: db.store, identity, ws, vault: { put: (n, v) => (vault.set(n, v), puts.push(n)), get: (n) => vault.get(n) }, ...(o.verifyKey ? { verifyKey: o.verifyKey } : {}), ...(setKey ? { setKey } : {}), ...(o.after ? { after: o.after } : {}), ...(o.now ? { now: o.now } : {}) });
+  } : async (key: string) => (vault.set("openrouter_key", key), puts.push("openrouter_key"), { connected: true as const }));
+  const routes = firstRunRoutes({ store: db.store, identity, ws, vault: { put: (n, v) => (vault.set(n, v), puts.push(n)), get: (n) => vault.get(n) }, ...(o.verifyKey ? { verifyKey: o.verifyKey } : {}), setKey, ...(o.after ? { after: o.after } : {}), ...(o.now ? { now: o.now } : {}) });
   const call = async (method: string, path: string, body?: unknown) => {
     const r = routes.find((x) => x.method === method && x.path === path);
     if (!r || !isRaw(r)) throw new Error(`no route ${method} ${path}`);
