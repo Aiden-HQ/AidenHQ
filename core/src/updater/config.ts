@@ -46,7 +46,7 @@ export function configStore(dir: string) {
       }
     },
     write(c: StoredConfig) {
-      writeWhole(file, `${JSON.stringify(c, null, 2)}\n`, 0o600);
+      writeWhole(file, `${JSON.stringify(c, null, 2)}\n`, { mode: 0o600 });
     },
   };
 }

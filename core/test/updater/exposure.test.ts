@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { renderFrontCaddy, applyExposure, applyRoutes, checked, tunnelHosts, chooseDefault, exposureStore, sshTunnel, ancestorSshSession, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { joinWithVaultKey, renderFrontCaddy, applyExposure, applyRoutes, checked, tunnelHosts, chooseDefault, exposureStore, sshTunnel, ancestorSshSession, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 
 const modes: Record<string, Exposure> = {
   local: { mode: "local", lan: false },
@@ -205,4 +205,44 @@ test("the apps go to the gate and everything else to the kernel, in every mode",
   const cf = renderCaddy(modes.cloudflare!);
   expect(cf).toContain("@kernel host board.example.test signin.example.test");
   expect(cf).toMatch(/handle @kernel \{\s+import outside\s+\}\s+handle \{\s+import gate_outside\s+\}/);
+});
+
+test("the front door listens on any private address, a tailnet's or a private network's, and never a public one", () => {
+  for (const address of ["100.64.0.7", "10.0.0.5", "172.16.3.4", "172.31.255.1", "192.168.1.20"]) expect(renderFrontCaddy({ address, port: 8445 })).toContain(`bind ${address}`);
+  for (const address of ["203.0.113.7", "172.32.0.1", "100.128.0.1", "8.8.8.8"]) expect(() => renderFrontCaddy({ address, port: 8445 })).toThrow("must be a private IPv4 address");
+});
+
+test("a later switch to the tailnet joins it with the vault's tailscale_authkey, passed through a root-only file that is then removed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-tskey-"));
+  const seen: { argv: string; key: string; mode: number }[] = [];
+  let installed = true;
+  const steps: string[] = [];
+  const run: Exec = async (argv) => {
+    if (argv[0] === "sh") return { code: installed ? 0 : 1, out: "", err: "" };
+    const file = argv.find((a) => a.startsWith("--auth-key=file:"))?.slice("--auth-key=file:".length) ?? "";
+    steps.push("up");
+    seen.push({ argv: argv.join(" ").replace(file, "<file>"), key: readFileSync(file, "utf8"), mode: statSync(file).mode & 0o777 });
+    return { code: 0, out: "", err: "" };
+  };
+  const install = async () => {
+    steps.push("install");
+    installed = true;
+  };
+  expect(await joinWithVaultKey({ run, vault: async (name) => (name === "tailscale_authkey" ? "tskey-auth-xyz" : undefined), dir, install })).toBe(true);
+  // The key is never in argv, and a host that has Tailscale already installs nothing.
+  expect(seen).toEqual([{ argv: "tailscale up --auth-key=file:<file>", key: "tskey-auth-xyz", mode: 0o600 }]);
+  expect(steps).toEqual(["up"]);
+  expect(readdirSync(dir)).toEqual([]);
+  // A host installed with --no-tailscale gets the package first.
+  installed = false;
+  steps.length = 0;
+  expect(await joinWithVaultKey({ run, vault: async () => "tskey-auth-xyz", dir, install })).toBe(true);
+  expect(steps).toEqual(["install", "up"]);
+  // No key in the vault: nothing runs, and the switch is refused as before.
+  steps.length = 0;
+  expect(await joinWithVaultKey({ run, vault: async () => undefined, dir, install })).toBe(false);
+  expect(steps).toEqual([]);
+  const failing: Exec = async (argv) => (argv[0] === "sh" ? { code: 0, out: "", err: "" } : { code: 1, out: "", err: "invalid key" });
+  await expect(joinWithVaultKey({ run: failing, vault: async () => "tskey-auth-bad", dir, install })).rejects.toThrow("joining the tailnet failed: invalid key");
+  expect(readdirSync(dir)).toEqual([]);
 });

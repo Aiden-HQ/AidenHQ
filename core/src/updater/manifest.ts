@@ -4,7 +4,7 @@
 // the caller retries it.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { CORE_NAME, CoreManifest, FORMAT, UpdaterDigests, compareCore, untrustedImage } from "./decide.ts";
+import { CORE_NAME, CoreManifest, FORMAT, UpdaterDigests, chooseRelease, compareCore, untrustedImage } from "./decide.ts";
 import { isMap } from "../kinds/index.ts";
 
 // Frozen into every install (docs/design/core-releases.md "The contract"): never moved without a stop that reads the new place.
@@ -140,4 +140,58 @@ export function github(get: typeof fetch = fetch): ReleaseSource {
       return bytes;
     },
   };
+}
+
+/** The releases this host may take, each verified end to end: a named one (the owner's own authority for the root CLI), the stable
+ *  channel's pick for an update (`choose(false)`), or a fresh install's (`choose(true)`). A release in a newer format than this
+ *  binary reads goes to `selfUpdate` (its updater digest for this host's `arch`), which never returns. */
+export function releaseChoice(d: { source: ReleaseSource; running(): Promise<{ release: string } | null>; arch: "linux-amd64" | "linux-arm64"; selfUpdate(release: string, sha256: string): Promise<never> }) {
+  /** A release, checked end to end (the owner's own authority for the root CLI and a named release). */
+  async function verified(release: string, selfUpdate = false) {
+    const { raw, sha256 } = await fetchPublished(d.source, release);
+    const v = verifyManifest(raw, { assetSha256: sha256, running: (await d.running())?.release ?? null, origin: "cli", review: null });
+    if ("needsSelfUpdate" in v) {
+      // A release in a newer format than this binary reads: only the owner's own root command replaces the updater (never a check, a
+      // dry run, or a request whose review has not been matched yet).
+      if (!selfUpdate) throw new Refused(`${release} needs a newer updater: run \`aidenhq-updater update ${release}\` as root`);
+      return d.selfUpdate(v.release, v.updater[d.arch]);
+    }
+    return { manifest: v, sha256 };
+  }
+  /** The stable channel's releases (its newest and its stops) that verify, newer than the running one unless `all`: each costs a
+   * download, so an up-to-date host reads none. A refused one is skipped. */
+  async function promoted(all: boolean) {
+    const run = await d.running();
+    const c = await readChannel(d.source);
+    const names = [...new Set([...(c.newest ? [c.newest] : []), ...c.stops])].filter((n) => all || !run || compareCore(n, run.release) > 0);
+    const ok: { manifest: CoreManifest; sha256: string }[] = [];
+    for (const n of names) {
+      try {
+        ok.push(await verified(n));
+      } catch (e) {
+        if (!(e instanceof Refused)) throw e;
+      }
+    }
+    return { run, ok, stops: c.stops };
+  }
+  /** The release an update takes (null: none), or the one a fresh install takes. */
+  async function choose(forInstall: boolean) {
+    const { run, ok: listed, stops } = await promoted(forInstall);
+    // A host takes every listed stop on its way, whatever a later release's own `min_from` says.
+    const ok = run ? listed.filter((x) => !stops.some((s) => compareCore(s, run.release) > 0 && compareCore(s, x.manifest.release) < 0)) : listed;
+    // A fresh host installs the newest verified release: an upgrade prerequisite (`min_from`) is about a running release it does not have.
+    const fresh = forInstall && !run ? [...ok].sort((a, b) => compareCore(b.manifest.release, a.manifest.release))[0]?.manifest : undefined;
+    const pick = fresh ?? chooseRelease(ok.map((x) => x.manifest), run ?? { release: "core-0" });
+    const m = pick && "manual" in pick ? pick.manual : pick;
+    const found = ok.find((x) => x.manifest.release === m?.release);
+    if (found || !forInstall || !run) return found ?? null;
+    // The installer rerun with nothing newer stays on (and repairs) its release, listed or named by the owner.
+    return ok.find((x) => x.manifest.release === run.release) ?? (await verified(run.release));
+  }
+  async function newest(forInstall = false): Promise<{ manifest: CoreManifest; sha256: string }> {
+    const found = await choose(forInstall);
+    if (!found) throw new Refused("no promoted core release is newer than this one: name one with --release");
+    return found;
+  }
+  return { verified, choose, newest };
 }

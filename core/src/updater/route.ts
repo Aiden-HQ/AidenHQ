@@ -2,7 +2,7 @@
 // route, and every failure names the hop that failed. The only external dependency is the route itself: no hosted check.
 import { originOf, redirectPorts, type Exposure } from "./compose.ts";
 import { signinHost } from "./caddy.ts";
-import { errText } from "../kinds/index.ts";
+import { errText, readyState } from "../kinds/index.ts";
 
 export type Reply = { status: number; body: string; location?: string } | { error: string };
 /** What the checks read from the machine; tests fake it, `hostProbe` is the real one. */
@@ -22,12 +22,11 @@ export type Probe = {
 };
 
 type RouteResult = { ok: true; url: string; notes: string[] } | { ok: false; hop: string };
-const MARK = "aidenhq-ready";
 const WAIT_MS = 180_000;
 const POLL_MS = 5_000;
 
 const answered = (r: Reply): r is { status: number; body: string } => "status" in r;
-const ready = (r: Reply) => answered(r) && r.status >= 200 && r.status < 300 && r.body.includes(MARK);
+const ready = (r: Reply) => answered(r) && readyState(r.status, r.body).state === "ready";
 
 // A callback with no state must answer 400 ("missing state"): a 401 means it wants a session, a 404 that nothing serves it.
 async function callbackHop(probe: Probe, origin: string): Promise<string | null> {

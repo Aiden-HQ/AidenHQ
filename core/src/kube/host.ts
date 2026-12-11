@@ -6,7 +6,7 @@ import { chownSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, wri
 import { join } from "node:path";
 import { z } from "zod";
 import { CoreManifest, archKey, type Host, planCompose, provisionPlan, ROLES_SQL, restorableRoles, volumeOwners } from "../updater/index.ts";
-import { BASELINE_MIGRATION } from "../kinds/index.ts";
+import { BASELINE_MIGRATION, readyState, until } from "../kinds/index.ts";
 import { probeReady } from "../lifecycle/index.ts";
 import { apply, type KubeClient, type Obj } from "./client.ts";
 import { WANT_ANNOTATION, COMPONENT_LABEL, DATA_ROOT, FILES_DIR, GEN_LABEL, HOSTED_RESERVED, HOST_KEYS_SECRET, LAUNCHER_PORT, BOX_PORT, OWNER, OWNER_LABEL, PART_LABEL, POSTGRES_SECRET, UPDATER_KEY_FILE, UPDATER_PORT, dnsLabel } from "./names.ts";
@@ -88,14 +88,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
   const poll = o.pollMs ?? 2_000;
   const kernel = kernelUrlOf(o);
 
-  const waitFor = async (what: string, ms: number, ok: () => Promise<boolean>) => {
-    const end = Date.now() + ms;
-    for (;;) {
-      if (await ok()) return;
-      if (Date.now() >= end) throw new Error(`${what} did not happen within ${Math.round(ms / 1000)} s`);
-      await sleep(poll);
-    }
-  };
+  const waitFor = (what: string, ms: number, ok: () => Promise<boolean>) => until(what, ms, ok, { every: poll, sleep });
   const run = async (args: string[], what: string, x: { stdin?: string; env?: Record<string, string> } = {}) => {
     const r = await o.cli(args, x);
     if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 400)}`);
@@ -325,12 +318,12 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     async heldChecks(release, force) {
       const want = (await deployments()).filter((n) => HOSTED.has(n) && n !== "kernel");
       await rollout(want);
-      const held = `aidenhq-held prepared ${release}`;
       let last = "no answer";
       await waitFor(`the kernel to answer as the held ${release}`, 60_000, async () => {
         const r = await fetch(new URL("/ready", kernel), { signal: AbortSignal.timeout(5_000) }).then(async (x) => ({ status: x.status, body: (await x.text()).trim() }), (e: unknown) => ({ status: 0, body: String(e) }));
         last = `${r.status} ${r.body.slice(0, 120)}`;
-        return r.body === held || (force && r.status === 200 && r.body.startsWith(`aidenhq-ready ${release}`));
+        const s = readyState(r.status, r.body);
+        return (s.state === "held" && s.prepared === release) || (force && s.state === "ready" && s.release === release);
       }).catch(() => {
         throw new Error(`the kernel did not answer as the held ${release} (last answer: ${last})`);
       });
@@ -453,8 +446,8 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       if (!h.applied.ok) return `the last apply failed: ${h.applied.why ?? "no reason"}`;
       for (const d of await k.list("deployments", RELEASE)) if (!rolledOut(d) || (d.spec?.replicas ?? 1) < 1) return `${d.metadata.name} is not rolled out`;
       const r = await fetch(new URL("/ready", kernel), { signal: AbortSignal.timeout(5_000) }).then(async (x) => ({ status: x.status, body: (await x.text()).trim() }), () => ({ status: 0, body: "" }));
-      const want = `aidenhq-ready ${release}`;
-      if (r.status !== 200 || !(r.body === want || r.body.startsWith(`${want} `))) return `the board answers ${r.status} ${r.body.slice(0, 80) || "nothing"}`;
+      const s = readyState(r.status, r.body);
+      if (s.state !== "ready" || s.release !== release) return `the board answers ${r.status} ${r.body.slice(0, 80) || "nothing"}`;
       return null;
     },
   };
