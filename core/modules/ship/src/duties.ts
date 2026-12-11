@@ -277,7 +277,8 @@ async function duePrs(ctx: HostApi, position: string, halt: Halt, cfg: Cfg): Pro
       // GitHub's budget is used up until a known reset: the PR waits for it, as does the rest of the pass. No failure of the round's.
       const at = retryAtOf(err);
       if (at !== undefined) {
-        await ctx.db.query("update due set tries = greatest(tries - 1, 0), claimed_until = null, next_at = now() + $3 * interval '1 millisecond' where repo = $1 and number = $2", [...where, Math.max(0, at - Date.now())]);
+        // Kept as a deferral (cuts), so an event or snapshot before the reset leaves the wait as it is.
+        await ctx.db.query("update due set tries = greatest(tries - 1, 0), cuts = greatest(cuts, 1), claimed_until = null, next_at = now() + $3 * interval '1 millisecond' where repo = $1 and number = $2", [...where, Math.max(0, at - Date.now())]);
         halt.at = at;
         break;
       }
@@ -306,8 +307,9 @@ export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false
     const ran = (await ctx.db.query("select 1 from deliveries where position = $1", [`${position}|${name}`])).rows.length > 0;
     halt.stopped = false;
     // A daily duty does not start with GitHub's budget used up (its reads would all be refused; one stopped partway is claimed again
-    // by the next tick), a full reply, or no room left.
-    if (!ran && (halt.at !== undefined || used + out.length >= EFFECTS_PER_PASS || !passRoom(ctx))) {
+    // by the next tick), a full reply of its own (the delivery's earlier events don't count: the duties' pages are bounded and
+    // the tick is their only runner), or no room left.
+    if (!ran && (halt.at !== undefined || out.length >= EFFECTS_PER_PASS || !passRoom(ctx))) {
       if (halt.at === undefined) halt.more = true;
       continue;
     }
