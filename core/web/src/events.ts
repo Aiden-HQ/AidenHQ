@@ -50,8 +50,8 @@ export const refetchMounted = () => {
   for (const r of new Set([...handlers.values()].flatMap((s) => [...s]))) r.h();
 };
 
-/** Opens the stream (once) and the backstop. */
-export function listen() {
+/** Opens the stream (once) and the backstop; the returned stop closes both (the frame unmounts: signed out, nothing asks again). */
+export function listen(): () => void {
   backstop ??= setInterval(() => {
     if (typeof document === "undefined" || document.visibilityState !== "visible") return;
     if (live() && Date.now() - reconciled < RECONCILE_MS) return;
@@ -59,7 +59,7 @@ export function listen() {
     if (!source) listen();
     refetchMounted();
   }, LIVE_MS);
-  if (source || typeof EventSource === "undefined") return;
+  if (source || typeof EventSource === "undefined") return stop;
   const s = new EventSource("/api/events");
   source = s;
   s.addEventListener("ping", () => (heard = Date.now()));
@@ -83,6 +83,14 @@ export function listen() {
   s.onerror = () => {
     if (s.readyState === EventSource.CLOSED && source === s) source = null;
   };
+  return stop;
+}
+
+function stop() {
+  source?.close();
+  source = null;
+  clearInterval(backstop);
+  backstop = undefined;
 }
 
 /** Whether the stream is delivering (anything heard in the last minute). */
@@ -114,11 +122,8 @@ export function subscribe(names: EventName[], h: Handler): () => void {
 
 /** For tests: forget the stream so the next listener opens a fresh one. */
 export function resetEventsForTest() {
-  source?.close();
-  source = null;
+  stop();
   heard = 0;
-  clearInterval(backstop);
-  backstop = undefined;
   for (const s of settling.values()) clearTimeout(s.timer);
   settling.clear();
 }

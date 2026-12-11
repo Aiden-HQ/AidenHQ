@@ -36,8 +36,10 @@ export function AgentSettings({ page, live, reload }: { page: AgentPage; live: R
 
 /** The provider in use: the model pick is per provider, so switching provider keeps each one's pick. */
 function Model({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiveSave> }) {
-  // Read again on every settings change: a provider switched in another tab must move the pick this Save edits.
-  const core = useQuery(settingsQuery("core")).data;
+  // Read again on every settings change: a provider switched in another tab must move the pick this Save edits. A copy from an
+  // earlier visit waits for the fresh read, so a save never lands under a provider that has changed since.
+  const coreQ = useQuery(settingsQuery("core"));
+  const core = coreQ.stale ? undefined : coreQ.data;
   const provider = core ? String(core.rows.find((x) => x.key === "setting:model_provider")?.value ?? "openrouter") : null;
   const row = field(page, "models");
   const [catalog, refreshCatalog] = useModelCatalog(provider);

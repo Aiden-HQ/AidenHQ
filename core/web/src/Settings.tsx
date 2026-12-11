@@ -283,6 +283,8 @@ function VersionRow() {
   const [said, setSaid] = useState<string | null>(null);
   const [failed, setError] = useState<string | null>(null);
   const error = failed ?? (q.error || null);
+  // A status that changed since says what is true now: an earlier request's error goes.
+  useEffect(() => setError(null), [status]);
   // After Update now is accepted the row reads the updater again until that run settles (finishes or fails): the outcome is the
   // status, not the acknowledgment. `seen`: the run has been seen under way; one never seen within 30 s had already settled.
   const run = useRef<{ seen: boolean; at: number } | undefined>(undefined);

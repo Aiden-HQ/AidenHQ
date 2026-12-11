@@ -91,7 +91,8 @@ export function TaskPage({ refId, t, onClose }: { refId: string; t: TasksState; 
               {mine && board && <MergeButton card={issue} targets={BUCKETS.flatMap((b) => board.buckets[b])} onPick={(into) => void t.actions.merge(issue, into).then(onClose)} />}
               {failed && <Button disabled={busy} onClick={() => void run("retry", () => tasksApi.retry(issue.id), "Trying again")}>Try again</Button>}
               {issue.lane === "working" && <Button variant="danger" disabled={busy || !running} onClick={() => running && void run("stop", async () => toast((await tasksApi.stop(issue.id, running)).stopped ? "Stopped" : "Nothing was running"))}>Stop</Button>}
-              {!editing && <Button disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
+              {/* An edit starts from the fresh read: the edit has no revision check, so a copy from an earlier visit could overwrite a newer one. */}
+              {!editing && <Button disabled={busy || q.stale} onClick={() => setEditing(true)}>Edit</Button>}
               <Button disabled={busy} onClick={() => void run("dismiss", () => tasksApi.close(issue.id, "cancelled"), "Dismissed")}>Dismiss</Button>
             </>
           )}
