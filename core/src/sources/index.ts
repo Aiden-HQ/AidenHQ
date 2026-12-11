@@ -6,5 +6,4 @@ export { connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueN
 export { mountWebhooks, push, replayEnvelopes, startListeners, type Listeners, type PushDeps, type Via } from "./push.ts";
 export { applySchema, recordConnection, grantSourceReads, schemaOf, sourceReader, tableDdl, validateDecl, warehouseReader, type SchemaDeps, type Vault } from "./schema.ts";
 export { MASK, literalCredential, maskSecrets, maskValues, secretIn, secretValues } from "./mask.ts";
-export { openTape, requestKey, scrub, withTape, withToolTape, type Tape, type ToolRead, type TapeMode } from "./tape.ts";
 export { whyNot, type WhyNot } from "./why.ts";

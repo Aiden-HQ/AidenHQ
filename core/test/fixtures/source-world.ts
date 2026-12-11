@@ -5,7 +5,8 @@ import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { randomUUID } from "node:crypto";
 import { WorkspaceId } from "../../src/kinds/index.ts";
-import { applySchema, openTape, sourceReader, validateDecl, withTape, type SchemaDeps, type SourceCalls, type ToolRead, type Vault } from "../../src/sources/index.ts";
+import { applySchema, sourceReader, validateDecl, type SchemaDeps, type SourceCalls, type Vault } from "../../src/sources/index.ts";
+import { openTape, withTape, type ToolRead } from "./tape.ts";
 import { openStore } from "../../src/store/index.ts";
 import { dropModuleRoles, withDb } from "../harness.ts";
 
