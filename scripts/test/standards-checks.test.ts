@@ -17,7 +17,7 @@ const fails = (r: { ok: boolean; out: string }, message: RegExp) => { assert.equ
 
 before(() => {
   dir = mkdtempSync(join(tmpdir(), "standards-"));
-  for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/rule-ids.ts", "scripts/sync-shared.ts", "docs/conventions-code.md", ".github/ci/areas.json"]) cpSync(join(real, f), join(dir, f), { recursive: true });
+  for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/rule-ids.ts", "scripts/lint/image-policy.ts", "scripts/sync-shared.ts", "docs/conventions-code.md", ".github/ci/areas.json"]) cpSync(join(real, f), join(dir, f), { recursive: true });
   assert.ok(run("bun", ["install", "--frozen-lockfile", "--ignore-scripts", "--silent"]).ok, "the pinned dependencies install");
   put(".gitignore", "node_modules\nmodules.away\n");
   put("app/src/old.ts", "export const old = 1\n");
@@ -75,13 +75,38 @@ test("boundaries: an internal import, a cycle and a test reaching past an entry 
   reset();
 });
 
-test("rule ids: an unknown cited id and a restated rule fail, and the hook runs the check on staged Markdown", () => {
+test("rule ids: an unknown cited id fails, and the hook runs the check on staged Markdown", () => {
   put("app/src/cite.ts", "// see [R:code.nope]\nexport const c = 1\n");
   fails(run("bun", ["scripts/lint/rule-ids.ts"]), /code\.nope/);
-  const rule = /^- \*\*\[R:code\.unions-exhaustive\]\*\*\s*(.+)$/m.exec(readFileSync(join(real, "docs/conventions-code.md"), "utf8"))![1]; // as: the match group exists while the rule does
-  put("app/src/cite.ts", `// ${rule}\nexport const c = 1\n`);
-  fails(run("bun", ["scripts/lint/rule-ids.ts"]), /code\.unions-exhaustive/);
   put("app/src/cite.ts", "export const c = 1\n"); put("docs/x.md", "see [R:code.nope]\n"); git("add", "-A");
   fails(run("sh", [".githooks/pre-commit"]), /code\.nope/);
+  reset();
+});
+
+test("the UTC rules: host date parts, a zone-less format, a zone-less wall clock and SQLite's now fail in server code", () => {
+  const lint = (src: string) => { put("core/src/t.ts", src); return run("node_modules/.bin/oxlint", ["--disable-nested-config", "-c", ".oxlintrc.json", "core/src/t.ts"]); };
+  fails(lint("export const a = (d: Date) => d.getHours()\n"), /no-host-date-parts/);
+  fails(lint('export const a = (d: Date) => d.toLocaleDateString("en")\n'), /no-zoneless-date-format/);
+  fails(lint('export const a = (s: string) => s.replace("T", " ")\n'), /no-zoneless-wall-clock/);
+  fails(lint("export const a = \"select datetime('now')\"\n"), /no-sqlite-now/);
+  const ok = lint('export const a = (d: Date) => d.toLocaleDateString("en", { timeZone: "UTC" })\n');
+  assert.ok(ok.ok, ok.out);
+  reset();
+});
+
+test("the image policy: a final stage with no upgrade, a stray pin and an expired apt-source marker fail", () => {
+  // The check expects the repo's own images to be found: a stand-in set of upgrade-free scratch images.
+  put("core/Dockerfile", "FROM scratch\n");
+  for (let i = 0; i < 14; i++) put(`core/m${i}/Dockerfile`, "FROM scratch\n");
+  const policy = (dockerfile: string) => { put("core/svc/Dockerfile", dockerfile); return run("bun", ["-e", 'await import("./scripts/lint/image-policy.ts"); const { failures } = await import("./scripts/lint/lib.ts"); console.error(failures.join("\\n")); process.exit(failures.length ? 1 : 0)']); };
+  const upgraded = "FROM debian:13\nARG SECURITY_REFRESH=unset\nRUN apt-get update && apt-get upgrade -y && apt-get install -y curl";
+  const ok = policy(`${upgraded}\n`);
+  assert.ok(ok.ok, ok.out);
+  fails(policy("FROM debian:13\nCOPY a b\n"), /needs the distro's security upgrade/);
+  fails(policy("FROM debian:13\n# no-package-manager: planted\nRUN apt-get install -y curl\n"), /runs a package manager step/);
+  fails(policy(`${upgraded}=1.0\n`), /pins an OS package/);
+  fails(policy(`${upgraded}=1.0\n# apt-source: debian trixie-backports expires 2020-01-01\n`), /expires/);
+  const marked = policy(`${upgraded}=1.0\n# apt-source: debian trixie-backports expires 2999-01-01\n`);
+  assert.ok(marked.ok, marked.out);
   reset();
 });

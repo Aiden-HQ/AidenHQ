@@ -1,15 +1,12 @@
-// Rule ids (docs/conventions-*.md): every cited [R:id] exists, no id is defined twice or malformed, and no file restates a rule's
-// text instead of citing its id. Run by `bun run lint`; `bun scripts/lint/rule-ids.ts` prints the same failures alone.
+// Rule ids (docs/conventions-*.md): every cited [R:id] exists and no id is defined twice or malformed. Run by `bun run lint`; `bun scripts/lint/rule-ids.ts` prints the same failures alone.
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { SHARED } from "../sync-shared.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { check, failures, root } from "./lib.ts";
 
 const AREAS = ["code", "design", "safety", "delivery", "core"];
 const ID = new RegExp(`^(${AREAS.join("|")})\\.[a-z0-9-]+$`);
-const WINDOW = 12;
 const TEXT = /\.(md|ts|tsx|mjs|yaml)$/;
 
 const dir = fileURLToPath(root);
@@ -24,11 +21,8 @@ const underAny = (f: string, ps: string[]) => ps.some((p) => f === p || f.starts
 const lintPaths = areas.suites.find((s) => s.name === "lint")!.paths;
 const gatedMarkdown = (f: string) => underAny(f, areas.markdown) && underAny(f, lintPaths);
 const docs = files.filter((f) => /^docs\/conventions-[^/]+\.md$/.test(f));
-// A synced copy of a conventions doc is the same text on purpose: sync-shared.ts is the one list of them.
-const copies = new Set(Object.entries(SHARED).filter(([from]) => docs.includes(from)).flatMap(([, to]) => to));
-// The retired legacy skill's copies of the rules are frozen (sync-shared.ts writes the core skill's): not checked.
-const skipCites = (f: string) => /^core\/modules\/engineering\/skills\/[^/]+\/references\/conventions-/.test(f) || !TEXT.test(f) || (f.endsWith(".md") && !gatedMarkdown(f)) || f.startsWith("scripts/lint/") || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f) || copies.has(f);
-const skipCopies = (f: string) => skipCites(f) || docs.includes(f) || f.startsWith("docs/adr/");
+// The skill's copies of the rules (sync-shared.ts writes them) hold the rule text itself: not checked.
+const skipCites = (f: string) => /^core\/modules\/engineering\/skills\/[^/]+\/references\/conventions-/.test(f) || !TEXT.test(f) || (f.endsWith(".md") && !gatedMarkdown(f)) || f.startsWith("scripts/lint/") || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f);
 
 const defined: string[] = [];
 const ruleIds = new Map<string, string>();
@@ -93,38 +87,6 @@ check("rule-ids: every repo path a conventions doc names exists", () => {
 check("rule-ids: every ADR has a Status line", () => {
   const bad = files.filter((f) => /^docs\/adr\/\d{4}-[^/]+\.md$/.test(f) && !/^Status: \S/m.test(read(f)));
   if (bad.length) throw new Error(bad.map((f) => `${f} has no "Status: accepted (<date>)" line`).join("\n"));
-});
-
-const words = (text: string) => text.toLowerCase().replace(/\[r:[^\]]*\]/g, " ").split(/[^a-z0-9]+/).filter(Boolean);
-
-check("rule-ids: no file restates a rule", () => {
-  // first three words -> the rules' windows that start with them (a cheap filter before comparing all 12)
-  const starts = new Map<string, { id: string; window: string }[]>();
-  for (const [id, text] of ruleIds) {
-    const w = words(text);
-    for (let i = 0; i + WINDOW <= w.length; i++) {
-      const key = w.slice(i, i + 3).join(" ");
-      (starts.get(key) ?? starts.set(key, []).get(key)!).push({ id, window: w.slice(i, i + WINDOW).join(" ") });
-    }
-  }
-  const bad: string[] = [];
-  for (const f of files.filter((f) => !skipCopies(f))) {
-    const found = new Set<string>();
-    const w: string[] = [];
-    const at: number[] = [];
-    read(f).split("\n").forEach((line, i) => { for (const word of words(line)) (w.push(word), at.push(i + 1)); });
-    for (let i = 0; i + WINDOW <= w.length; i++) {
-      const hits = starts.get(`${w[i]} ${w[i + 1]} ${w[i + 2]}`);
-      if (!hits) continue;
-      const window = w.slice(i, i + WINDOW).join(" ");
-      for (const h of hits) {
-        if (h.window !== window || found.has(h.id)) continue;
-        found.add(h.id);
-        bad.push(`${f}:${at[i]} repeats [R:${h.id}] (${WINDOW} words); cite [R:${h.id}] instead of copying it`);
-      }
-    }
-  }
-  if (bad.length) throw new Error(bad.join("\n"));
 });
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

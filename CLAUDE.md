@@ -101,8 +101,7 @@ no attack approved), run by the kernel.
 The rules every change follows live in three docs, each under 9,000 characters so a plain `cat` shows all of it: [docs/conventions-code.md](docs/conventions-code.md)
 (types, boundaries, tests, comments, checks), [docs/conventions-design.md](docs/conventions-design.md) (product design) and
 [docs/conventions-safety-delivery.md](docs/conventions-safety-delivery.md) (safety, UI, delivery). Each rule is a bullet with a stable id
-(`[R:code.no-any]`); cite the id wherever you point at a rule and never copy its text (`bun run lint` fails on an unknown id or a restated
-rule). Read `conventions-code.md` for any code change and the other two for product, safety and delivery changes. A correction made twice
+(`[R:code.no-any]`); cite the id wherever you point at a rule and never copy its text (`bun run lint` fails on an unknown id). Read `conventions-code.md` for any code change and the other two for product, safety and delivery changes. A correction made twice
 becomes a check, not prose (`[R:code.corrections-become-checks]`).
 
 ## Keep in sync

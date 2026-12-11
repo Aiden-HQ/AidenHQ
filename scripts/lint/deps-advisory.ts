@@ -53,7 +53,7 @@ async function main() {
   }
   for (const f of tracked.filter((f) => /(^|\/)go\.mod$/.test(f))) {
     for (const r of goRequires(read(f))) {
-      const newest = await goNewest(r.module, now).catch(() => undefined);
+      const newest = await goNewest(r.module, now).catch(() => undefined); // ignore: a module the proxy cannot list is left out of the report
       if (newest && newest !== r.version && cmpVersion(newest, r.version) > 0) console.log(`  ${f}: ${r.module} ${r.version} -> ${newest}`);
     }
   }
