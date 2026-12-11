@@ -38,3 +38,7 @@ so every install's ledger would pin them forever. Projects squash to a baseline 
 - Removed too: `chats-migration.test.ts`, which replayed the squashed `0087_chats` backfill.
 - Once no install can be below the squash release (every promoted release's `min_from` is at or after it), the one-time
   rule, the updater's baseline check, the fixture and its test go in one change.
+- Done (2026-12-11): every release from core-2026.12.10.23 has `min_from` core-2026.12.10.22, so the one-time rule, the
+  fixture and `baseline.test.ts` went. The runner now refuses any ledger without the baseline with "update through
+  core-2026.12.10.22 first", and `core/test/updater/ledger.test.ts` proves 10.22's ledger upgrading and a dump restoring.
+  The updater's read of such a ledger as schema 0 stays: the operator's resume reads it.

@@ -265,7 +265,7 @@ cite them) for any change under `core/`.
   `core/migrations/YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name;
   `0000_baseline.sql`, the squash of every file up to core-2026.12.10.1 (ADR 0031), sorts first. A migration that needs
   another of yours takes a later minute than it. The ledger is keyed by file name. Enforced by:
-  `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`, `core/test/updater/baseline.test.ts`.
+  `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`, `core/test/updater/ledger.test.ts`.
 - **[R:core.migrations-forward]** Migrations are forward-only and expand then contract. A release adds what the new code
   needs and keeps reading the old shape; dropping or rewriting a column, table or value lands only in a later release, after
   a release that no longer reads it. The one exception is a source table's key, which cannot be widened beside the old one
