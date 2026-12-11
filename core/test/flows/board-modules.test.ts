@@ -6,10 +6,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRefusal, moduleRoutes, refusalBody, statusOf, type LibraryPort, type Route } from "../../src/board/index.ts";
 import { InputError } from "../../src/board/index.ts";
-import { catalogue, fetchLocal, fetchThirdParty, libraryListings, listedAt, loadModules, marketplacesOf, pinnedRoots, suggestions, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
-import { seedDefault, type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
+import { catalogue, fetchLocal, fetchThirdParty, libraryListings, listedAt, marketplacesOf, pinnedRoots, suggestions, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
+import type { ModuleFacts, SettingsPorts } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
+import { loadOnce } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -71,7 +72,6 @@ async function modulesWorld() {
   const root = temp("ahq-data-modules-");
   const fetch: FetchOpts = { cacheDir: temp("ahq-cache-") };
   const official = temp("ahq-official-");
-  const run = temp("ahq-run-");
   let marketplaces: unknown = [];
   const port: LibraryPort = { registry: () => registry, catalogue: () => catalogue(official), marketplaces: async () => marketplaces };
   const routes = moduleRoutes({ store: w.core.store, settings: w.core.settings, modules: port, fetch, root });
@@ -83,8 +83,9 @@ async function modulesWorld() {
     return { status: 200, body: r.output.parse(JSON.parse(JSON.stringify(out))) };
   };
   const load = async (dirs: Partial<ModuleDirs> = {}) => {
-    registry = await loadModules(w.core.store, w.ws, { official, ...dirs }, { setting: () => undefined, bundles: { lib: run, out: join(run, "bundles"), sdk: join(run, "sdk.js"), builder: join(run, "bundle.ts") }, sandbox: { unavailable: "these modules run no worker" }, decl: { seed: seedDefault, timezone: "UTC", now: () => new Date() } });
-    return registry;
+    const loaded = await loadOnce(w, { official, ...dirs });
+    registry = loaded;
+    return loaded;
   };
   // What the host does on `module.changed`: fetch every pinned source, then load.
   const reload = async (instance?: { url: string }) => load({ pinned: await pinnedRoots(w.core.store, w.ws, { root, fetch, marketplaces: [], ...(instance ? { instance: () => instance } : {}) }) });

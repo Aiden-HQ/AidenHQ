@@ -83,7 +83,9 @@ test("module code is bundled at load", async () => {
   const h = await world();
   expect(h.host.workers.workerOf("kit")).toBe("official");
   expect(await h.host.workers.invoke("kit", "tool:kit.hello", "you", 5_000)).toEqual({ ok: true, value: "hello you" });
-  expect(await h.host.workers.invoke("boom", "tool:boom.hello", {}, 5_000)).toEqual({ error: "refused", why: expect.stringContaining("boom at import") });
+  // Code that throws while loading is refused at start, as a live publish refuses it: its module never runs.
+  expect((await h.q("select state, why from core.modules where name = 'boom'"))[0]).toMatchObject({ state: "refused", why: expect.stringContaining("boom at import") });
+  expect(h.host.workers.workerOf("boom")).toBeUndefined();
   expect((await h.q("select state, why from core.modules where name = 'linked'"))[0]).toMatchObject({ state: "refused", why: expect.stringContaining("is a link") });
   const row = (await h.q("select state, why from core.modules where name = 'macro'"))[0];
   expect(row?.state).toBe("refused");
