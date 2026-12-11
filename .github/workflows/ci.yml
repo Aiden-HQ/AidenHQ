@@ -625,6 +625,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
+          set -o pipefail # a failed listing must fail the step, not look like no artifacts
           # In parallel: `gh run download` fetches the 24 artifacts one after the other (10 s).
           mkdir -p "$RUNNER_TEMP/cov"
           gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[] | select(.name | startswith("core-ran-")) | .id' \
