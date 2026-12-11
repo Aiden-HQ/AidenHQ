@@ -3,7 +3,7 @@
 A backup of a core install is three files, the local code host's repositories when there are any, and a key:
 
 - `pre-upgrade.dump`, `pre-upgrade.roles.sql` and `pre-upgrade.dump.release` in `/var/lib/aidenhq/dumps`;
-- `codehost-local.tar` in the same folder, when the install keeps repositories on this server;
+- `codehost-local.tar` and `codehost-local.tar.for` (which ties the archive to its dump) in the same folder, when the install keeps repositories on this server;
 - the master key, `/var/lib/aidenhq/master.key`.
 
 The dump holds the database: tasks, settings and every secret (sealed). The roles file holds the database logins the dump's
@@ -31,7 +31,7 @@ dump holding them before it deletes that folder, so `restore-dump` never returns
 
 1. Install the release the dump belongs to (`release` in `pre-upgrade.dump.release`):
    `aidenhq-updater install --release <release>`.
-2. Copy the files (`codehost-local.tar` too, if the backup has one) and `master.key` into one folder on the new server.
+2. Copy the files (`codehost-local.tar` and `codehost-local.tar.for` too, if the backup has them) and `master.key` into one folder on the new server.
 3. Run `sudo aidenhq-updater restore <folder>`.
 
 The restore checks the dump and the roles file against their record, and the key against the fingerprint the record holds

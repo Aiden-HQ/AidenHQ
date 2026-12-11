@@ -18,6 +18,7 @@ import { errText } from "../kinds/index.ts";
  *  the master key's fingerprint. */
 const DumpRecord = z.object({ from: CoreManifest.nullable(), sha256: z.string(), roles: z.string().optional(), key: z.string().optional() });
 /** The container files go; the release's next start writes each one again from the vault. */
+const localReposFor = (from: string) => (existsSync(join(from, LOCAL_REPOS_FOR)) ? readFileSync(join(from, LOCAL_REPOS_FOR), "utf8").trim() : null);
 const clearFolder = (dir: string) => {
   for (const f of existsSync(dir) ? readdirSync(dir) : []) rmSync(join(dir, f), { recursive: true, force: true });
 };
@@ -111,15 +112,15 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           for (const f of [LOCAL_REPOS_FILE, LOCAL_REPOS_FOR]) rmSync(join(w.paths.dumps, f), { force: true });
           if (await backupLocalRepos(exec, image, { repos, out: w.paths.dumps, exists: existsSync(repos) })) {
             const made = DumpRecord.parse(JSON.parse(readFileSync(join(w.paths.dumps, "pre-upgrade.dump.release"), "utf8")));
-            writeWhole(join(w.paths.dumps, LOCAL_REPOS_FOR), `${made.sha256}\n`, { mode: 0o600 });
+            writeWhole(join(w.paths.dumps, LOCAL_REPOS_FOR), `${made.sha256} ${await sha256File(join(w.paths.dumps, LOCAL_REPOS_FILE))}\n`, { mode: 0o600 });
           }
         });
-        console.log(`the backup is in ${w.paths.dumps} (pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release, and ${LOCAL_REPOS_FILE} when this install keeps repositories locally); keep it with the master key ${masterKeyFile(w.paths)}`);
+        console.log(`the backup is in ${w.paths.dumps} (pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release, and ${LOCAL_REPOS_FILE} with ${LOCAL_REPOS_FOR} when this install keeps repositories locally); keep it with the master key ${masterKeyFile(w.paths)}`);
         return 0;
       }
       case "restore": {
         const from = args[0];
-        if (!from) throw new Error("usage: aidenhq-updater restore <folder holding pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release and master.key, and codehost-local.tar if the backup has one>");
+        if (!from) throw new Error("usage: aidenhq-updater restore <folder holding pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release and master.key, and codehost-local.tar with codehost-local.tar.for if the backup has them>");
         const files = { dump: "pre-upgrade.dump", roles: "pre-upgrade.roles.sql", record: "pre-upgrade.dump.release", key: "master.key" };
         for (const f of Object.values(files)) if (!existsSync(join(from, f))) throw new Error(`${from} has no ${f}`);
         const rec = DumpRecord.parse(JSON.parse(readFileSync(join(from, files.record), "utf8")));
@@ -131,7 +132,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         if (keyFingerprint(key) !== rec.key) throw new Error(`${files.key} is not the master key this dump was made with`);
         const dumped = rec.from;
         // An archive from another dump would put repositories missing commits the restored database names.
-        if (existsSync(join(from, LOCAL_REPOS_FILE)) && (!existsSync(join(from, LOCAL_REPOS_FOR)) || readFileSync(join(from, LOCAL_REPOS_FOR), "utf8").trim() !== rec.sha256)) throw new Error(`${LOCAL_REPOS_FILE} was not made with this dump: run \`aidenhq-updater backup\` again, or remove it to restore without the repositories`);
+        if (existsSync(join(from, LOCAL_REPOS_FILE)) && localReposFor(from) !== `${rec.sha256} ${await sha256File(join(from, LOCAL_REPOS_FILE))}`) throw new Error(`${LOCAL_REPOS_FILE} was not made with this dump, or was not copied whole: run \`aidenhq-updater backup\` again, or remove it to restore without the repositories`);
         // The old encrypted vault, still mounted there, is the running release's own: its files are never cleared for a restore.
         if ((await exec(["mountpoint", "-q", w.paths.secrets])).code === 0) throw new Error(`${w.paths.secrets} is still the old encrypted vault: finish an update first, then restore`);
         await withLock(w.dir, async () => {
