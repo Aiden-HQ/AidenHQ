@@ -323,7 +323,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     await toolHost.refreshStrict(name);
     unfinished.delete(name);
   };
-  type Published = { ok: true } | { refused: string } | { error: unknown };
+  // `final`: its code does not start, which no later try in the same pass changes.
+  type Published = { ok: true } | { refused: string; final?: true } | { error: unknown };
   // One revision's rows, then its own schema, migrated before its code can be reached. A migration that fails puts the
   // running revision's rows back, so its code keeps its own declarations; a first revision is refused on its row.
   const publishRows = async (m: LoadedModule, opts: Parameters<typeof publishModule>[3], start: boolean) => {
@@ -354,7 +355,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const pass = (name: string) => mods.find((m) => m.name === name)!;
       const runnable = mods.filter((m) => {
         const refused = m.bundle ? codeRefused(m.tier, sandbox) : undefined;
-        if (refused) out.set(m.name, { refused });
+        if (refused) out.set(m.name, { refused, final: true });
         return !refused;
       });
       const code = await workers.stage(runnable);
@@ -364,7 +365,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       for (const m of publishOrder(runnable)) {
         const bad = code.refused.get(m.name);
         if (bad) {
-          out.set(m.name, { refused: bad });
+          out.set(m.name, { refused: bad, final: true });
           continue;
         }
         try {
@@ -382,14 +383,15 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       try {
         await code.commit(admitted);
       } catch (err) {
-        // No route moved: each admitted revision is put back, to be published again on the next pass.
+        // No route moved: the running revisions come back whole, then their rows in their own order, and the pass is
+        // published again on the next one.
         for (const [name, was] of before) {
           if (was) registry.modules.set(name, was);
           else registry.modules.delete(name);
-          registry.resolve();
-          await putBack(pass(name), was, errText(err), opts, o2.start !== undefined);
           out.set(name, { error: err });
         }
+        registry.resolve();
+        for (const m of publishOrder([...before].map(([name, was]) => was ?? pass(name)))) await putBack(m, before.get(m.name), errText(err), opts, o2.start !== undefined);
         return out;
       }
       if (!admitted.size) return out;
@@ -413,7 +415,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const publish = async (m: LoadedModule): Promise<{ ok: true } | { refused: string }> => {
     const r = (await publishPass([m], { rivals: new Map() })).get(m.name) ?? { refused: `module ${m.name} was not published` };
     if ("error" in r) throw r.error;
-    return r;
+    return "refused" in r ? { refused: r.refused } : r;
   };
   // Modules' code leaves their workers (the rest of each worker keeps serving).
   const dropCode = async (ms: LoadedModule[]) => {
@@ -462,8 +464,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         console.error("modhost: the modules' names could not be claimed; they are tried again", err);
         return again;
       }
-      const refuse = async (m: LoadedModule, why: string) => {
-        if (!last) return void again.push(m);
+      const refuse = async (m: LoadedModule, why: string, final = false) => {
+        if (!last && !final) return void again.push(m);
         refusedNow = true;
         // A holder whose own publish failed this pass is retried, so keep this one in the pass that retries it.
         if (a.retry.size) a.retry.add(m.name);
@@ -479,7 +481,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         if ("ok" in r) {
           registry.refused.delete(m.name);
           changed.push(m.name);
-        } else if ("refused" in r) await refuse(m, r.refused);
+        } else if ("refused" in r) await refuse(m, r.refused, r.final);
         else {
           a.retry.add(m.name);
           errors.push(r.error);

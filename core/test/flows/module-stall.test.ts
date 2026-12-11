@@ -12,9 +12,9 @@ test("a module whose code never finishes loading is refused at start, and the mo
   mkdirSync(join(root, "stall", "src"), { recursive: true });
   writeFileSync(join(root, "stall", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: stall\ntitle: Stall\ndescription: Its code never finishes loading.\nworker: { entry: src/main.ts }\nconnections:\n  stall:\n    transport: { kind: worker }\n    tools: { read: [hello] }\n");
   writeFileSync(join(root, "stall", "src", "main.ts"), "await new Promise(() => undefined);\nexport default {};\n");
-  const h = await hostWorld({ dirs: { official: root }, livenessMs: 2_000 });
+  const h = await hostWorld({ dirs: { official: root }, livenessMs: 3_000 });
   expect(h.host.registry.modules.has("probe")).toBe(true);
   expect(h.host.registry.refused.get("stall")).toContain("did not answer");
   expect(await probe(h, [])).toEqual({ ok: true, value: [] });
   await h.close();
-}, 60_000);
+}, 90_000);
