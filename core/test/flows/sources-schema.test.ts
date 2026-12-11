@@ -225,3 +225,25 @@ test("a source keyed by its events' own namespace cannot derive events from rows
   expect(() => validateDecl(testDecl({ namespace: "event" }))).toThrow("announce derives events with no namespace");
   expect(() => validateDecl(testDecl({ namespace: "event", tables: [{ ...MESSAGE, announce: undefined }] }))).not.toThrow();
 });
+
+test("a table's view and the changes view are derived from the declaration, so a new column is in its view", () =>
+  inDb(async (w) => {
+    const viewCols = async (name: string) =>
+      (await w.db.owner.pool.query("select column_name from information_schema.columns where table_schema = 'src_test' and table_name = $1 order by ordinal_position", [name])).rows.map((r) => r.column_name);
+    const decl = (extra: Record<string, string> = {}, hide?: string[]) =>
+      testDecl({
+        tables: [{ ...MESSAGE, cols: { ...MESSAGE.cols, ...extra }, view: { name: "all_messages", comment: "Every message.", ...(hide ? { hide } : {}) } }],
+        views: [],
+        changes: { comment: "What changed.", scope: "channel_id", url: false },
+      });
+    await w.apply(decl());
+    const first = await viewCols("all_messages");
+    expect(first).toEqual([...Object.keys(MESSAGE.cols), "baseline", "first_seen_at", "ingested_at", "seq", "tsv"]);
+    expect(await viewCols("changes")).toEqual(["seq", "entity", "entity_id", "channel_id", "field", "old_value", "new_value", "observed_at", "baseline"]);
+    const comment = await w.db.owner.pool.query("select obj_description('src_test.all_messages'::regclass, 'pg_class') as c");
+    expect(comment.rows[0].c).toBe("Every message.");
+    await w.apply(decl({ thread_ts: "text" }));
+    expect(await viewCols("all_messages")).toContain("thread_ts");
+    expect(() => validateDecl(decl({}, ["nope"]))).toThrow("hides nope, which is not a column");
+    expect(() => validateDecl(testDecl({ tables: [{ ...MESSAGE, view: { name: "messages", comment: "x" } }] }))).toThrow("the name is already a table");
+  }));
