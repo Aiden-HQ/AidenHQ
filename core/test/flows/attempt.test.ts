@@ -503,6 +503,81 @@ test("missed schedule slots fire once", async () => {
   expect(new Date((await w.q("select last_slot from core.schedules"))[0].last_slot).getTime()).toBe(minute);
 });
 
+test("a wedged earlier step never holds a due routine: its lane files and starts it, and steps record their duration", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  // An hour on, so the world's own scheduler (on the real clock) never sees this slot as due.
+  const at = new Date(Math.floor(Date.now() / 60_000) * 60_000 + 3_600_000);
+  const held = await w.task(a, { title: "held" });
+  await w.settled(held);
+  await w.q(
+    `insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, kind)
+     values ($1, 'wedged', $2, $3, $4, $5, 'owner', 'a wake behind a held row', 'reminder')`,
+    [w.ws, a, held, at, JSON.stringify(w.owner)],
+  );
+  const schedule = z.object({ id: z.string() }).parse(
+    (
+      await w.q(
+        `insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key)
+         values ($1, $2, '{"title": "due"}', '* * * * *', 'UTC', $3, 't', 't.due') returning id`,
+        [w.ws, a, at],
+      )
+    )[0],
+  );
+  // The wakes step's task lock waits on this row, as it would on a lock an exit-137 run left behind.
+  const lock = await w.db.owner.pool.connect();
+  let released = false;
+  const release = async () => {
+    if (released) return;
+    released = true;
+    await lock.query("rollback").catch(() => undefined);
+    lock.release();
+  };
+  await lock.query("begin");
+  await lock.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for update", [w.ws, held]);
+  const said: string[] = [];
+  const record = (...args: unknown[]) => void said.push(args.map(String).join(" "));
+  const info = spyOn(console, "info").mockImplementation(record);
+  const warn = spyOn(console, "warn").mockImplementation(record);
+  const stepRecords = () =>
+    said.flatMap((line) => {
+      try {
+        const p = z.object({ msg: z.string(), step: z.string().optional(), ms: z.number().optional(), outcome: z.string().optional() }).safeParse(JSON.parse(line));
+        return p.success && p.data.msg === "scheduler step" ? [p.data] : [];
+      } catch {
+        return [];
+      }
+    });
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false }, { backstopMs: 100 });
+  try {
+    const run = await until(
+      "the due routine's run",
+      async () => {
+        const [row] = await w.q(
+          `select t.id from core.tasks t where t.title = 'due'
+             and exists (select 1 from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id)`,
+        );
+        return row ? String(row.id) : undefined;
+      },
+      5_000,
+    );
+    expect(run).toBeDefined();
+    // The schedule lane recorded its own duration while the lane ahead of it was still wedged on the row lock.
+    const recorded = await until("the schedules step's duration", async () => stepRecords().find((r) => r.step === "schedules" && r.outcome === "ok"), 5_000);
+    expect(recorded.ms).toEqual(expect.any(Number));
+    // Release the earlier step; a further pass files nothing more.
+    await release();
+    await s.pass();
+    expect(await w.q("select 1 from core.tasks where title = 'due'")).toHaveLength(1);
+    expect(await w.q("select 1 from core.inputs where key like $1", [`schedule:${schedule.id}:%`])).toHaveLength(1);
+  } finally {
+    info.mockRestore();
+    warn.mockRestore();
+    await release();
+    await s.close();
+  }
+});
+
 test("slots a routine cannot file pass with one skip event per pass saying why, and fleet status lists the routine", async () => {
   w = await world();
   const a = await w.agent("a");
@@ -638,6 +713,45 @@ test("only_if tool: a slot files a run unless its check answered that nothing is
   await s.pass();
   await s.close();
   expect(await w.q("select 1 from core.tasks where title = 'scan'")).toHaveLength(2);
+});
+
+test("each only_if pre-check is bounded by what is left of the pass's shared window", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const minute = Math.floor((Date.now() + 3_600_000) / 60_000) * 60_000;
+  let at = new Date(minute);
+  const only = (title: string) => JSON.stringify({ title, only_if: { tool: "c.t", nonempty: ["work"] } });
+  // Both rows are due for this one slot; their ids order the checks, so the first spends nearly the whole pass window.
+  await w.q(
+    `insert into core.schedules (id, workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values
+       ($1, $3, $4, $5, '* * * * *', 'UTC', $6, 't', 't.first'),
+       ($2, $3, $4, $7, '* * * * *', 'UTC', $6, 't', 't.second')`,
+    ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", w.ws, a, only("first"), at, only("second")],
+  );
+  let checks = 0;
+  const s = startScheduler(w.core.store, {
+    engine: w.core.engine,
+    now: () => at,
+    attests: () => false,
+    due: async () => {
+      checks += 1;
+      if (checks === 1) {
+        // Leave about a second of the shared window for the second check, which then answers no faster than a slow vendor.
+        at = new Date(at.getTime() + 59_000);
+        return true;
+      }
+      return await new Promise<boolean>(() => undefined);
+    },
+  });
+  try {
+    const passing = s.pass();
+    await until("the second routine's slot with the window nearly spent", async () => (await w.q("select 1 from core.tasks where title = 'second'")).length === 1, 3_000);
+    await passing;
+    expect(checks).toBe(2);
+    expect(await w.q("select 1 from core.tasks where title = 'first'")).toHaveLength(1);
+  } finally {
+    await s.close();
+  }
 });
 
 test("retention prunes metadata, never domain rows", async () => {
