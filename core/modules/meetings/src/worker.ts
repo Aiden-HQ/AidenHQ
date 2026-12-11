@@ -13,6 +13,7 @@ const attendee = objectSchema({ name: text(200), email: text(320), self: { type:
 const event = objectSchema(
   {
     id,
+    organizer: objectSchema({ email: text(320), self: { type: "boolean" } }),
     series_id: text(300),
     title: text(500),
     start: text(40),
@@ -36,7 +37,7 @@ const extraction = objectSchema(
     actions: {
       type: "array",
       maxItems: 100,
-      items: objectSchema({ owner: { type: ["string", "null"], maxLength: 200 }, action: text(1000), deadline: { type: ["string", "null"], maxLength: 100 }, source_quote: text(1000), mine: { type: "boolean" }, due: { type: ["string", "null"], pattern: "^\\d{4}-\\d{2}-\\d{2}$" }, same_as: text(40) }, ["owner", "action", "deadline"]),
+      items: objectSchema({ owner: { type: ["string", "null"], maxLength: 200 }, action: text(1000), deadline: { type: ["string", "null"], maxLength: 100 }, source_quote: text(1000), mine: { type: "boolean" }, owed_to_owner: { type: "boolean" }, asked_by_owner: { type: "boolean" }, due: { type: ["string", "null"], pattern: "^\\d{4}-\\d{2}-\\d{2}$" }, same_as: text(40) }, ["owner", "action", "deadline"]),
     },
     keep_as_prose: texts(100, 1000),
     open_questions: texts(50, 1000),
@@ -83,7 +84,7 @@ export const DECLARED = {
     },
     meeting_publish: {
       description:
-        "Publish a matched source's meeting note from your extraction (summary, decisions, actions with owner and deadline, open questions, context, people, topics). Leave extraction out only for a document with no usable text (a stub note), to re-render the stored one, or when source_read says `draft_kept` (publishes the extraction already kept for this revision). An off-calendar meeting takes a short title. Publishing again replaces the note; each action keeps its key for the life of the meeting. Per action: `mine` true when the owner is its owner, `due` its deadline as an ISO date (against the meeting's date), and `same_as` the key of a known_action it restates (a later document of the same meeting). Pass `known_rev` from the source's `known_rev`: the publish is refused when the meeting was published since.",
+        "Publish a matched source's meeting note from your extraction (summary, decisions, actions with owner and deadline, open questions, context, people, topics). Leave extraction out only for a document with no usable text (a stub note), to re-render the stored one, or when source_read says `draft_kept` (publishes the extraction already kept for this revision). An off-calendar meeting takes a short title. Publishing again replaces the note; each action keeps its key for the life of the meeting. Per action: `mine` true when the owner is its owner, `owed_to_owner` true when the owner is due its deliverable or asked for it or agreed to track it, `asked_by_owner` true when the owner is the one who gave the instruction, `due` its deadline as an ISO date (against the meeting's date), and `same_as` the key of a known_action it restates (a later document of the same meeting). Pass `known_rev` from the source's `known_rev`: the publish is refused when the meeting was published since.",
       input_schema: objectSchema({ source_id: id, extraction, title: text(120), known_rev: { type: "integer", minimum: 0 } }, ["source_id"]),
     },
     meeting_note_correct: {

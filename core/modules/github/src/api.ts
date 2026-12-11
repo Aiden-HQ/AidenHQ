@@ -164,7 +164,8 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
   const done = (r: HttpResponse, path: string, graphql: boolean): Answer => {
     const body = parse(r);
     const key = rates.note(path, graphql, r);
-    if (key) {
+    // A 304 spends nothing (GitHub doesn't count it), so a walk whose reads were all 304s has no budget to pause for.
+    if (key && r.status !== 304) {
       touched.add(key);
       rates.spend(key, who);
     }
@@ -225,8 +226,8 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
       return { data: isRec(r.body) ? r.body["data"] : null, errors };
     },
     // How long a bulk read of `path` would wait for the floor of the budget it spends, when that budget is known before sending (none otherwise).
-    held: (path: string): number | undefined => {
-      const key = rates.keyOf(path, false);
+    held: (path: string, graphql = false): number | undefined => {
+      const key = rates.keyOf(path, graphql);
       const resetAt = key ? rates.heldTo(key, tier, deps.now()) : undefined;
       return resetAt === undefined ? undefined : Math.max(1, resetAt - deps.now());
     },

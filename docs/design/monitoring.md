@@ -41,7 +41,7 @@ are fine; `AppsCpuStarved` fires only when deployed apps are starved. Network co
 namespace's (no host networking); disk, memory, CPU, pressure and OOM kills are the host's.
 
 Images (pinned by digest in each folder's Dockerfile; Dependabot bumps them; release dates per `modules/ci/template/.github/supply-chain/best-version.ts`):
-`prom/prometheus:v3.16.0` (2026-11-05), `prom/node-exporter:v1.13.1` (2026-11-19), `prom/alertmanager:v0.35.1` (2026-11-24),
+`prom/prometheus:v3.17.0` (2026-12-11), `prom/node-exporter:v1.13.1` (2026-11-19), `prom/alertmanager:v0.35.1` (2026-11-24),
 `grafana/grafana:13.4.0` (2026-12-08), `ghcr.io/google/cadvisor:v0.61.1` (GitHub release 2026-11-18;
 its final stage is `alpine:3.24.4`, 2026-11-08, and the Dockerfile upgrades that base's packages),
 `grafana/mcp-grafana:2.4.0` (2026-11-24).
@@ -105,7 +105,7 @@ rules.test.yml` on every pull request head and push to main, with the image
 main's own tree on a push to main), never the head's: the step runs the image's code, so a PR that could choose the image
 could point `promtool` at something that exits 0. It must be digest-pinned, and the workflow holds no version of its own.
 Locally it is the same image:
-`docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06 check rules rules.yml`
+`docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c check rules rules.yml`
 (and `test rules rules.test.yml`).
 
 Alertmanager has one receiver: the fleet-steward service's `POST /alerts` (`modules/fleet-steward/service/src/alerts.ts`), with
