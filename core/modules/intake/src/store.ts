@@ -74,7 +74,7 @@ async function moduleRules(host: HostApi["host"]): Promise<Rule[]> {
   });
 }
 
-async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> {
+export async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> {
   return entries(await host("points.read", { point: "sources" })).flatMap((e) => {
     if (!isMap(e.entry)) return [];
     const connection = s(e.entry.connection), prefix = s(e.entry.prefix), label = s(e.entry.label);
@@ -90,7 +90,7 @@ const asFound = (v: unknown): Found[] =>
     : [];
 
 /** The core's tasks carrying any of `markers` (conversation markers), or of the filing `keys`, or the one task `task`, newest first. */
-export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string } | { counterparty: string }): Promise<Found[]> {
+export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string } | { counterparty: string }, o: { since?: number } = {}): Promise<Found[]> {
   if ("markers" in by && !by.markers.length) return [];
   if ("keys" in by && !by.keys.length) return [];
   const out: Found[] = [];
@@ -99,6 +99,9 @@ export async function find(host: HostApi["host"], by: { markers: string[] } | { 
     const r = await host("tasks.find", { ...by, ...(after ? { after } : {}) });
     out.push(...asFound(r));
     after = isMap(r) && typeof r.next === "string" ? r.next : undefined;
+    // Newest first: a page ending before `since` holds nothing newer on the pages after it.
+    const last = out.at(-1);
+    if (o.since !== undefined && last && Date.parse(last.created_at ?? "") < o.since) break;
   } while (after);
   return out;
 }

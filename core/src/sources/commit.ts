@@ -235,9 +235,10 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   const replayTo = guard.kind === "pass" && guard.walk === "history" && scope?.resync != null && !owed ? Date.parse(scope.resync.to) : undefined;
   const silentAt = (at: Date) => page.silent === true || (replayTo !== undefined && at.getTime() < replayTo);
   const history = guard.kind === "pass" && guard.walk === "history";
-  // Only a new scope's first backfill (a history walk) and a replay stay silent for rows older than `liveSince`: a feature-required
-  // row first seen on a live read is news, however old its vendor time.
-  const liveRead = guard.kind === "push" || guard.kind === "webhook" || (guard.kind === "pass" && guard.walk === "live");
+  // A new scope's first live read (its overlap before `liveSince`), its history backfill and a replay stay silent for rows older than
+  // `liveSince`: once the scope has read a complete live sequence, a feature-required row first seen on a live read is news,
+  // however old its vendor time (a late thread reply).
+  const liveRead = guard.kind === "pass" && guard.walk === "live" && scope?.coveredTo != null;
 
   let moduleState: Record<string, unknown> | undefined;
   if (page.state && scope) {

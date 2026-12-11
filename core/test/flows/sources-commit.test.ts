@@ -89,17 +89,20 @@ test("old items from the live feed stay silent", () =>
 
 // A thread reply posted before the scope went live, first seen on a live read once a feature needs it (the thread became
 // relevant), is news; one no feature requires, and a new scope's history backfill, stay silent.
-test("a late feature-required row first seen on a live read is delivered", () =>
+test("a late feature-required row first seen on a live read is delivered, once the scope has covered a live read", () =>
   run({}, async (s) => {
+    // The scope's first live read (its overlap before live_since) is silent, like its history backfill.
+    await s.commit([{ ...msg("0", at(-HOUR)), requiredBy: ["intake"] }]);
+    expect(await s.events()).toEqual([]);
+    await s.q("update core.source_scopes set covered_to = $1", [T]);
     await s.commit([{ ...msg("1", at(-HOUR)), requiredBy: ["intake"] }]);
     expect((await s.events()).map((e) => e.source_id)).toEqual(["acct/message:c1/1"]);
-    expect((await s.q("select baseline from src_test.message"))[0].baseline).toBe(false);
-    await s.commit([{ ...msg("2", at(-HOUR)), requiredBy: ["intake"] }], { guard: { kind: "webhook" } });
-    expect((await s.events()).length).toBe(2);
+    expect((await s.q("select baseline from src_test.message where ts = '1'"))[0].baseline).toBe(false);
   }));
 
 test("a late row read back does not announce again, and an unneeded or backfilled one stays silent", () =>
   run({ history: true }, async (s) => {
+    await s.q("update core.source_scopes set covered_to = $1", [T]);
     await s.commit([{ ...msg("1", at(-HOUR)), requiredBy: ["intake"] }]);
     await s.commit([{ ...msg("1", at(-HOUR)), requiredBy: ["intake"] }]);
     await s.commit([{ ...msg("2", at(-HOUR)), requiredBy: [] }]);
