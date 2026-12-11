@@ -61,7 +61,7 @@ const scenario = (v: ReturnType<typeof vendor>): SourceScenario<ReturnType<typeo
 const shown = vendor();
 sourceSuite({ ...scenario(shown), expected });
 
-// The same scenario against expectations with one thing wrong each: every one is refused.
+// The same played world against expectations with one thing wrong each: every one is refused.
 const wrong: [string, Expected][] = [
   ["a row that differs", { ...expected, rows: { message: { n: 2, has: [{ channel_id: "c1", ts: "1", text: "hullo" }] } } }],
   ["a row that is not there", { ...expected, rows: { message: { n: 2, has: [{ channel_id: "c1", ts: "9" }] } } }],
@@ -71,12 +71,13 @@ const wrong: [string, Expected][] = [
   ["an event not raised", { ...expected, events: [...expected.events, "test:message:c1/3"] }],
   ["an event raised and not listed", { ...expected, events: [] }],
 ];
-for (const [name, bad] of wrong) {
-  test(`the suite refuses ${name}`, () => {
-    const v = vendor();
-    return withWorld(scenario(v), async (w, vd) => {
-      await scenario(v).play(w, vd);
-      await expect(checkExpected(w, bad)).rejects.toThrow();
-    });
+test("the suite refuses what is wrong with the expectations", () => {
+  const v = vendor();
+  return withWorld(scenario(v), async (w, vd) => {
+    await scenario(v).play(w, vd);
+    await checkExpected(w, expected);
+    for (const [name, bad] of wrong) {
+      await expect(checkExpected(w, bad), name).rejects.toThrow();
+    }
   });
-}
+});

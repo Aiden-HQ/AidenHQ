@@ -60,7 +60,7 @@ export async function checkExpected(w: SourceWorld, expected: Expected) {
     for (const row of want.has) {
       const hit = rows.find((r) => t.key.every((k) => r[k] === row[k]));
       expect(hit, `${t.name} has no row keyed ${JSON.stringify(t.key.map((k) => row[k]))}`).toBeDefined();
-      expect(hit).toMatchObject(row);
+      expect(Object.fromEntries(Object.keys(row).map((c) => [c, hit?.[c]]))).toEqual(row);
     }
   }
   const events = (await w.events()).map((e) => `${w.connection}:${String(e.source_id)}`).sort();
@@ -91,8 +91,11 @@ export function sourceSuite<V extends Answers>(s: SourceSuite<V>) {
       await checkExpected(w, s.expected);
       const snapshot = async () => ({ events: await w.events(), rows: await Promise.all(w.impl.decl.tables.map((t) => w.rows(t.name))) });
       const before = await snapshot();
-      await w.advance(5 * 60_000);
-      await w.advance(5 * 60_000);
+      // Two more passes of every recurring scope: the clock moves just past the latest one due.
+      for (let i = 0; i < 2; i++) {
+        const due = (await w.scopes()).flatMap((x) => (x.next_at === null ? [] : [new Date(String(x.next_at)).getTime() - w.now().getTime() + 1000]));
+        await w.advance(Math.max(60_000, ...due));
+      }
       expect(await snapshot()).toEqual(before);
     }), 120_000);
   tapeTests(s);
