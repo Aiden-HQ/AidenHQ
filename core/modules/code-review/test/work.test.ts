@@ -1,9 +1,9 @@
-// The module's work pass and its tick: reviews superseded by a newer head, a crash between a check and its record, waits past
-// their bound (src/stuck.ts), and the pass's call budget (a read that would cross the reserve stops the item and keeps its pages).
+// The module's work pass and its tick: reviews superseded by a newer head, a crash between a check and its record, and waits past
+// their bound (src/stuck.ts). The pass's call budget (slow reads) has its own files: each runs real delays.
 import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { bootReviewWorld, deliverPr, dueNow, finishCheck, newRuns, postOutcome, reads, resetReviewWorld, setLive, setPages, setSetupSlow, setSlow, setThreadPages, setThreadSlow, settle, tick, workPass, type ReviewWorld } from "./world.ts";
+import { bootReviewWorld, deliverPr, finishCheck, newRuns, postOutcome, resetReviewWorld, settle, tick, workPass, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -11,7 +11,6 @@ let h: ReviewWorld;
 
 const [A, B, C] = ["a", "b", "c"].map((x) => x.repeat(40)) as [string, string, string];
 const E = "e".repeat(40);
-const F = "f".repeat(40);
 const REPO = "acme/app";
 const T = '"mod_code_review"';
 const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
@@ -33,7 +32,6 @@ const gate = async (x: HostWorld, head: string) => {
   if (!("ok" in r)) throw new Error(r.why);
   return r.value as { verdict: string; reasons: { code: string }[] };
 };
-const isEmit = (v: unknown, kind: string) => typeof v === "object" && v !== null && "kind" in v && v.kind === "emit" && "event" in v && v.event === kind;
 
 // --- A new head supersedes the reviews of older heads (legacy), and one head gets one review.
 test("a push supersedes the review of the head it replaced: it posts nothing, and the newest head gets the push round", async () => {
@@ -202,150 +200,3 @@ test("the incident stays open while another mandatory review is still owed after
   await tick(h);
   expect(await open()).toEqual(["pr:acme/app/7:review-open"]);
 });
-
-// --- A resumed classification reads cached diff pages only for the base GitHub is diffing now.
-test("a base branch that moved after a pass cached its pages is read again from the new base", async () => {
-  const h = await fresh({ code_review: { repos: [{ repo: REPO }] } }, [{ filename: "src/a.ts", additions: 1, deletions: 0 }]);
-  await h.db.owner.pool.query(
-    `insert into ${T}.prs (repo, number, head, base_ref, author, association, intent, author_pos) values ($1, 7, $2, 'main', 'dev', 'MEMBER', 'Add the widget', 0)`,
-    [REPO, A],
-  );
-  await h.db.owner.pool.query(`insert into ${T}.due (repo, number, drift) values ($1, 7, true)`, [REPO]);
-  await setLive(h, { 7: { head: A, base: E, base_ref: "main", draft: false, fork: false, author: "dev" } });
-  await setPages(h, [
-    { files: [{ filename: "src/a.ts", additions: 1, deletions: 0 }], more: "1" },
-    { files: [{ filename: "src/b.ts", additions: 1, deletions: 0 }], more: "1" },
-    { files: [{ filename: "src/c.ts", additions: 1, deletions: 0 }] },
-  ]);
-  // Each diff read takes 4 s: two fit a 25 s call's 10 s of room, a third does not.
-  await setSlow(h, 4_000);
-  await tick(h, 25_000);
-  expect((await h.db.owner.pool.query(`select distinct base from ${T}.diff_cache`)).rows).toEqual([{ base: E }]);
-  // The base advances (its tip moves) while the cached pages stay: the continuation must not mix them with the new diff.
-  await setLive(h, { 7: { head: A, base: F, base_ref: "main", draft: false, fork: false, author: "dev" } });
-  await tick(h, 25_000);
-  expect((await h.db.owner.pool.query(`select distinct base from ${T}.diff_cache order by base`)).rows).toEqual([{ base: E }, { base: F }]);
-  // With its pages read against the live base, the head finishes from the cache.
-  await setSlow(h, 0);
-  await tick(h);
-  expect((await h.db.owner.pool.query(`select tier_head from ${T}.prs where repo = $1 and number = 7`, [REPO])).rows).toEqual([{ tier_head: A }]);
-  expect(await dueNow(h, REPO, 7)).toBe(false);
-}, 60_000);
-
-// --- The work pass's delivery budget: a read that would cross the call's reserve stops the item, and the pages it already read stay for the continuation.
-test("a pass stops inside an item at the reserve, keeps the pages read and resumes without reading them again", async () => {
-  const h = await fresh({ code_review: { repos: [{ repo: REPO }] } }, [{ filename: "src/a.ts", additions: 1, deletions: 0 }]);
-  // A drifted PR whose row agrees with GitHub's live facts; its head's diff is three pages.
-  await h.db.owner.pool.query(
-    `insert into ${T}.prs (repo, number, head, base_ref, author, association, intent, author_pos) values ($1, 7, $2, 'main', 'dev', 'MEMBER', 'Add the widget', 0)`,
-    [REPO, A],
-  );
-  await h.db.owner.pool.query(`insert into ${T}.due (repo, number, drift) values ($1, 7, true)`, [REPO]);
-  await setLive(h, { 7: { head: A, base_ref: "main", draft: false, fork: false, author: "dev" } });
-  await setPages(h, [
-    { files: [{ filename: "src/a.ts", additions: 1, deletions: 0 }], more: "1" },
-    { files: [{ filename: "src/b.ts", additions: 1, deletions: 0 }], more: "1" },
-    { files: [{ filename: "src/c.ts", additions: 1, deletions: 0 }] },
-  ]);
-  // Each diff read takes 4 s: two fit a 25 s call's 10 s of room, a third does not.
-  await setSlow(h, 4_000);
-  // The live read is the drift item: it settles the row and asks for the next item, which reads its first two pages.
-  const first: unknown = await tick(h, 25_000);
-  expect(Array.isArray(first) && first.some((e) => isEmit(e, "code-review.due"))).toBe(true);
-  expect(await dueNow(h, REPO, 7)).toBe(true);
-  expect((await h.db.owner.pool.query(`select state_pos is not null as read, tier_head from ${T}.prs where repo = $1 and number = 7`, [REPO])).rows).toEqual([{ read: true, tier_head: null }]);
-  expect((await h.db.owner.pool.query(`select kind, page from ${T}.diff_cache where repo = $1 and number = 7 order by kind, page`, [REPO])).rows).toEqual([
-    { kind: "files", page: 0 },
-    { kind: "files", page: 1 },
-  ]);
-  expect([await reads(h, "pr_facts"), await reads(h, "github_pr_files")]).toEqual([1, 3]);
-  // The continuation reads the last page and the patch, and finishes the head without reading its first pages again.
-  await tick(h, 25_000);
-  expect((await h.db.owner.pool.query(`select tier_head from ${T}.prs where repo = $1 and number = 7`, [REPO])).rows).toEqual([{ tier_head: A }]);
-  expect(await dueNow(h, REPO, 7)).toBe(false);
-  expect([await reads(h, "pr_facts"), await reads(h, "github_pr_files")]).toEqual([2, 5]);
-}, 60_000);
-
-// --- Progress a stopped pass made before its reads is kept: a queued run's setup files and a reply's thread pages carry over.
-test("a setup read that runs past the reserve is not cached as an empty setup", async () => {
-  const h = await fresh({ code_review: { repos: [{ repo: REPO }] } }, [], {}, { pr: { number: 9, files: { ".deepsec/deepsec.config.ts": "export default {};\n" } } });
-  await h.db.owner.pool.query(
-    `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why)
-     values ('cr-audit-slow', $1, 0, $2, 'open', 'oneoff', 'deepsec', 'deepsec', 'medium', true, 'queued', 'audit:sec.deepsec')`,
-    [REPO, A],
-  );
-  // The read takes 16 s against a 30 s call's 15 s of room: it stops the start instead of caching an empty setup.
-  await setSetupSlow(h, 16_000);
-  await tick(h, 30_000);
-  expect((await h.db.owner.pool.query(`select status, check_id from ${T}.runs where id = 'cr-audit-slow'`)).rows).toEqual([{ status: "queued", check_id: null }]);
-  expect((await h.db.owner.pool.query(`select 1 from ${T}.spec_cache where run = 'cr-audit-slow' and piece = 'setup'`)).rowCount).toBe(0);
-  expect(await reads(h, "setup_pending")).toBe(1);
-  // The continuation reads the setup PR again, with room, and hands its files to the run.
-  await setSetupSlow(h, 0);
-  await tick(h, 30_000);
-  const started = (await h.db.owner.pool.query(`select check_id from ${T}.runs where id = 'cr-audit-slow'`)).rows[0];
-  expect(typeof started?.check_id).toBe("string");
-  const spec = (await h.core.store.pool.query("select spec from core.sandboxes where id = $1", [started.check_id])).rows[0]?.spec as { spec: Record<string, string> } | undefined;
-  expect(JSON.parse(spec?.spec.setup_files ?? "{}")).toEqual({ ".deepsec/deepsec.config.ts": "export default {};\n" });
-  expect(await reads(h, "setup_pending")).toBe(2);
-}, 60_000);
-
-test("a deepsec run starts from the setup files its setup PR was filed with, without a live read", async () => {
-  const h = await fresh({ code_review: { repos: [{ repo: REPO }] } });
-  // A setup PR already filed its small files: the start hands them in from its own row.
-  await h.db.owner.pool.query(`insert into ${T}.setups (repo, answer, files) values ($1, 'delivered', $2::jsonb)`, [
-    REPO,
-    JSON.stringify({ ".deepsec/deepsec.config.ts": "export default {};\n", ".deepsec/package.json": "{}\n" }),
-  ]);
-  await h.db.owner.pool.query(
-    `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why)
-     values ('cr-audit', $1, 0, $2, 'open', 'oneoff', 'deepsec', 'deepsec', 'medium', true, 'queued', 'audit:sec.deepsec')`,
-    [REPO, A],
-  );
-  // A setup PR read that takes 20 s would leave the start no room; the stored files mean it is never asked.
-  await setSetupSlow(h, 20_000);
-  await tick(h, 30_000);
-  const run = (await h.db.owner.pool.query(`select check_id from ${T}.runs where id = 'cr-audit'`)).rows[0];
-  expect(typeof run?.check_id).toBe("string");
-  const spec = (await h.core.store.pool.query("select spec from core.sandboxes where id = $1", [run.check_id])).rows[0]?.spec as { spec: Record<string, string> } | undefined;
-  // Only the files a check spec may carry; the setup PR's package.json stays in the PR.
-  expect(JSON.parse(spec?.spec.setup_files ?? "{}")).toEqual({ ".deepsec/deepsec.config.ts": "export default {};\n" });
-  expect(await reads(h, "setup_pending")).toBe(0);
-}, 30_000);
-
-test("a finding reply on a later thread page is found across passes instead of restarting the lookup", async () => {
-  const h = await fresh({ code_review: { repos: [{ repo: REPO }] } }, [], {}, { pr: null });
-  const root = 4_242;
-  await h.db.owner.pool.query(`insert into ${T}.prs (repo, number, head, base_ref, author, open) values ($1, 7, $2, 'main', 'dev', true)`, [REPO, A]);
-  await h.db.owner.pool.query(
-    `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, posted)
-     values ('cr-thread', $1, 7, $2, 'open', 'auto', 'codex', 'm', 'medium', true, 'done', 'posted')`,
-    [REPO, A],
-  );
-  await h.db.owner.pool.query(
-    `insert into ${T}.findings (repo, number, id, run, severity, path, line, title) values ($1, 7, 'f1', 'cr-thread', 'important', 'src/a.ts', 1, 'The check runs after the write')`,
-    [REPO],
-  );
-  const page = (comment: number, finding: string, first = "") => ({ threads: [{ comment, finding, first, at: "src/a.ts:1", author: "aidenhq-alpha", last: {} }], more: String(comment + 1) });
-  await setThreadPages(h, [page(1, ""), page(2, ""), { threads: [{ comment: root, finding: "f1", first: "<!-- aidenhq-review-run: cr-thread -->", at: "src/a.ts:1", author: "aidenhq-alpha", last: {} }] }]);
-  // Each thread page takes 4 s: two fit a 25 s call's 10 s of room, a third does not.
-  await setThreadSlow(h, 4_000);
-  const event = {
-    position: "910001",
-    kind: "pull_request_review_comment.created",
-    body: { resource: REPO, author: "dev", url: "https://github.com/acme/app/pull/7#discussion_r1", text: "fixed: moved the check before the write", data: { number: 7, in_reply_to: root, author_kind: "owner" } },
-  };
-  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events: [event] }, 30_000, {});
-  if (!("ok" in res)) throw new Error(res.why);
-  expect((await h.db.owner.pool.query(`select position, ready_at <= now() as ready from ${T}.inbox`)).rows).toEqual([{ position: "910001", ready: true }]);
-  // The first pass reads two pages, stops at the reserve and keeps them; the reply is not found yet.
-  await workPass(h, 25_000);
-  expect((await h.db.owner.pool.query(`select outcome from ${T}.findings where id = 'f1'`)).rows).toEqual([{ outcome: null }]);
-  expect(Number((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.thread_cache where root = $1`, [root])).rows[0]?.n)).toBe(2);
-  // The continuation reads the third page from the start of the first two, not from offset zero.
-  await setThreadSlow(h, 0);
-  const before = await reads(h, "github_pr_threads");
-  await workPass(h, 25_000);
-  expect(await reads(h, "github_pr_threads")).toBe(before + 1);
-  expect((await h.db.owner.pool.query(`select outcome from ${T}.findings where id = 'f1'`)).rows).toEqual([{ outcome: "fixed" }]);
-}, 60_000);

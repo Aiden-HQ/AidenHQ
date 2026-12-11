@@ -5,7 +5,7 @@ import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 import { entryOf, readConfig } from "../src/config.ts";
 import { POST_CONFIRM_MS } from "../src/coverage.ts";
-import { callOutcome, deliverPr, drain, finishCheck, newRuns, postOutcome, setMarkers, settle, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { callOutcome, deliverPr, drain, finishCheck, newRuns, postOutcome, postOutcomeLogged, setMarkers, settle, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -438,6 +438,36 @@ test("a closed finding stays closed when a later review names it again; the owne
   expect(await tool(h, "code_review_dismiss", { repo: REPO, number: 7, id: "f2", reason: "noise" }, "owner")).toEqual({ ok: { dismissed: "f2" } });
   await drain(h);
   expect(await rows(h, `select args->>'state' as state, state as sent from core.writes where tool = 'github_commit_status' and args->>'sha' = '${B}' and args->>'context' = 'aidenhq/review' order by created_at desc limit 1`)).toEqual([{ state: "success", sent: "delivered" }]);
+});
+
+test("an advisory review's fixed list never closes a blocker; the mandatory recheck does", async () => {
+  const both = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [{ engine: "codex", model: "m/gate", effort: "low", mandatory: true }, { engine: "codex", model: "m/advice", effort: "low" }], on_push: [{ engine: "codex", model: "m/gate", effort: "low", mandatory: true }] } } }] };
+  h = await fresh({ code_review: both }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  expect(await deliver(h, event("pull_request.opened", A))).toHaveLength(2);
+  const runs = await rows(h, `select id, mandatory from ${T}.runs`);
+  const gating = String(runs.find((r) => r.mandatory)?.id), advice = String(runs.find((r) => !r.mandatory)?.id);
+  await finish(h, gating, [imp("f1")]);
+  await finishCheck(h, advice, { findings: [], fixed: ["f1"] });
+  await postOutcome(h, advice);
+  expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "findings" }] });
+  const [push] = await deliver(h, event("pull_request.synchronize", B));
+  await finishCheck(h, push!.markers[0]!.replace("review:", ""), { findings: [], fixed: ["f1"] });
+  await postOutcome(h, push!.markers[0]!.replace("review:", ""));
+  expect((await gate(h, B)).ok.verdict).toBe("pass");
+});
+
+test("a fork PR carrying the AidenHQ footer is still an outsider's, and a refused post the kernel logs fails the head's status", async () => {
+  h = await fresh({ code_review: { repos: [{ repo: REPO, forks: "auto" }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  // Own means the instance's own login; the footer is text anyone can paste.
+  await deliver(h, event("pull_request.opened", A, { fork: true, author_kind: "agent" }));
+  expect(await rows(h, `select own, tier from ${T}.prs`)).toEqual([{ own: false, tier: "sensitive" }]);
+  const [run] = await rows(h, `select id from ${T}.runs`);
+  await finishCheck(h, run.id, { findings: [] });
+  // GitHub's refusal reaches the module the kernel's way, and the status the pass then files is written by the kernel.
+  await postOutcomeLogged(h, run.id, "refused", "GitHub refused the review");
+  expect(await rows(h, `select posted, why from ${T}.runs where id = '${run.id}'`)).toEqual([{ posted: "refused", why: "GitHub refused the review" }]);
+  expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "not_posted" }] });
+  expect(await rows(h, `select args->>'state' as state, state as sent from core.writes where tool = 'github_commit_status' and args->>'sha' = '${A}' and args->>'context' = 'aidenhq/review' order by created_at desc limit 1`)).toEqual([{ state: "failure", sent: "delivered" }]);
 });
 
 test("a review that left part of the change unread passes the head, said as partial coverage", async () => {
