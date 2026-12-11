@@ -401,7 +401,9 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
       // Every walk left is holding: a wait that fits the budget is slept inside the pass (a journaled timer), a longer one
       // ends the pass and the next starts no earlier than the first walk to be free.
       if (walkOf(s, { liveDone, last, now: deps.now(), held: heldWalks() }) === undefined && !claimable(s)) {
-        const wakeAt = Math.min(...(["live", "history"] as const).flatMap((w) => (holds[w] === undefined ? [] : [holds[w]])));
+        // The first moment a walk that still has work is free: a finished walk's wait is no reason to wake.
+        const pending: Walk[] = [...(liveDone ? [] : ["live" as const]), ...(walkOf(s, { liveDone: true, now: deps.now() }) === "history" ? ["history" as const] : [])];
+        const wakeAt = Math.min(...pending.map((w) => holds[w] ?? 0));
         // Decided once and journaled, so a replay after the timer follows the same branch.
         const plan = await ctx.step(`delay:${k}`, async () => ({ sleep: !direct && wakeAt - began.getTime() < PASS_MS, pause: Math.max(0, wakeAt - deps.now().getTime()), until: new Date(wakeAt).toISOString() }));
         if (!plan.sleep) {
