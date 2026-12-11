@@ -77,9 +77,9 @@ export function mentionedRepos(text: string): string[] {
   return [...found.values()];
 }
 
-/** What an Engineer's run brings to its computer: the repos its task names that are in scope (at most 5), and the push policy. */
+/** What a run brings to its computer: the repos its task names that are in scope (at most 5), and the push policy. */
 export type Named = { repos: string[]; notes: string[] };
-// The install's repo scope and push rules (the core's `sb.scope` and publish facts), for the repos an Engineer's task names.
+// The install's repo scope and push rules (the core's `sb.scope` and publish facts), for the repos a run's task names.
 type NamedDeps = { codeHost: CodeHost; listed(repo: string): boolean } & Pick<PushScope, "agentsOrgs" | "holderTools" | "securityPrs">;
 
 /**
@@ -165,8 +165,8 @@ async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, pr
 }
 
 export type AgentRuns = {
-  /** The repos an Engineer's task names (its title and description) that sessions may reach, and the push policy on them. */
-  named(a: Pick<AttemptCtx, "ws" | "task">): Promise<Named>;
+  /** The repos a run's task names (its title and description) that `scope` admits (`clone` for an Engineer, else `listed`), and the push policy. */
+  named(a: Pick<AttemptCtx, "ws" | "task">, scope: "clone" | "listed"): Promise<Named>;
   /** Records the launch intent in one transaction: a retry or successor of the item finds the box its predecessor launched. */
   launch(a: AttemptCtx, ask: AgentRunAsk, step: string): Promise<{ id: SandboxId; deadline: string } | Refusal>;
   /** Asks a box still running past its deadline to stop; whether there is anything left to wait for. */
@@ -193,7 +193,7 @@ const RUN_LOG_EDGE = 4_096;
 const Row = z.object({ state: z.string(), result: z.unknown().nullable(), stop_reason: z.string().nullable(), run_state: z.unknown().nullable(), envelope: z.string().nullable() });
 const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
 
-export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: LauncherClient; boxUrl: string; now(): Date; secrets?(): Iterable<string>; trueUp?: TrueUp; named?: NamedDeps; reviewModels?(): Promise<string[]>; log?(msg: string, f?: Record<string, unknown>): void }): AgentRuns {
+export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: LauncherClient; boxUrl: string; now(): Date; secrets?(): Iterable<string>; trueUp?: TrueUp; named?: { clone: NamedDeps; listed: NamedDeps }; reviewModels?(): Promise<string[]>; log?(msg: string, f?: Record<string, unknown>): void }): AgentRuns {
   const { store } = d;
   const load = async (tx: Tx, ws: WorkspaceId, id: string, lock = false) => {
     const { rows } = await tx.query(`select state, result, stop_reason, run_state, envelope::text as envelope from core.sandboxes where workspace_id = $1 and id = $2${lock ? " for update" : ""}`, [ws, id]);
@@ -295,23 +295,23 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
       if (!Object.keys(files).length && found.purged) return refuse("logs_expired", `run ${run}'s session folder was removed after it finished, so its logs are no longer kept`);
       return { run, task: found.number, ...(withheld ? { withheld } : {}), files };
     },
-    // Legacy's `cloneNamed`: the repos named, filtered by scope (legacy: the dispatcher's clone grant), then the first five.
-    async named(a) {
-      const scope = d.named;
-      if (!scope) return { repos: [], notes: [] };
+    // Legacy's `cloneNamed`: the repos named, filtered by the run's scope (an Engineer's clone grant, else the listing), then the first five.
+    async named(a, scope) {
+      const deps = d.named?.[scope];
+      if (!deps) return { repos: [], notes: [] };
       const { rows } = await store.pool.query("select title, body from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task]);
       const text = `${String(rows[0]?.title ?? "")}\n${String(rows[0]?.body ?? "")}`;
       const repos: string[] = [];
       for (const repo of mentionedRepos(text)) {
         if (repos.length >= AGENT_REPOS_MAX) break;
-        if (AGENT_REPO.test(repo) && (await repoScope(repo, scope))) repos.push(repo);
+        if (AGENT_REPO.test(repo) && (await repoScope(repo, deps))) repos.push(repo);
       }
       if (!repos.length) return { repos, notes: [] };
       // The push policy is enforced at publish; said here too, so the run doesn't build what it can't push. A read that fails
       // drops the note, never the run.
       const note = await (async () => {
-        const listed = await Promise.all(repos.map(async (repo) => ({ repo, listed: await scope.securityPrs(repo) })));
-        return store.tx((tx) => securityPrsNote(tx, { ws: a.ws, task: TaskId.parse(a.task) }, listed, scope));
+        const facts = await Promise.all(repos.map(async (repo) => ({ repo, listed: await deps.securityPrs(repo) })));
+        return store.tx((tx) => securityPrsNote(tx, { ws: a.ws, task: TaskId.parse(a.task) }, facts, deps));
       })().catch((e: unknown) => (d.log?.("codex: push policy not read", { task: a.task, error: String(e).slice(0, 200) }), undefined));
       return { repos, notes: note ? [`Before you build: ${note}.`] : [] };
     },

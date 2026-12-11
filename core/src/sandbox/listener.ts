@@ -88,6 +88,13 @@ export const APP_GAP: Record<AppGapKind, (repo: string) => string> = {
 
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
+// GitHub names compare without case: a link's `Aiden-HQ/AidenHQ` is the run's `aiden-hq/aidenhq`.
+// The local code host's `local` owner is exact: only GitHub names fold case.
+const sameRepo = (a: string, b: string) => a === b || (!a.startsWith("local/") && !b.startsWith("local/") && a.toLowerCase() === b.toLowerCase());
+/** Whether this box was given `repo`: an agent run's named repos, a coding session's own repo or its `also`. */
+const givenRepo = (spec: SessionRow, repo: string): boolean =>
+  spec.mode === "agent" ? spec.repos.some((r) => sameRepo(r, repo)) : sameRepo(spec.repo, repo) || spec.also.some((r) => sameRepo(r, repo));
+
 export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   const fromLauncher = (req: Request) => {
     const want = d.launcherKey();
@@ -188,11 +195,8 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     const repo = `${params["owner"] ?? ""}/${params["repo"] ?? ""}`;
     // An agent run's repos (ADR 0024) come as a session's `also` do: the default branch, never a branch or base of its own.
     const code = s.spec.mode === "agent" ? undefined : s.spec;
-    // GitHub names compare without case: a link's `Aiden-HQ/AidenHQ` is the run's `aiden-hq/aidenhq`.
-    // The local code host's `local` owner is exact: only GitHub names fold case.
-    const same = (a: string) => a === repo || (!a.startsWith("local/") && !repo.startsWith("local/") && a.toLowerCase() === repo.toLowerCase());
-    const own = code !== undefined && same(code.repo);
-    if ((!own && !(s.spec.mode === "agent" ? s.spec.repos : s.spec.also).some(same)) || !(await repoScope(repo, { codeHost: d.codeHost, listed: s.spec.mode === "agent" ? (d.clone ?? d.listed) : d.listed }))) return status(403, "forbidden");
+    const own = code !== undefined && sameRepo(code.repo, repo);
+    if (!givenRepo(s.spec, repo) || !(await repoScope(repo, { codeHost: d.codeHost, listed: s.spec.mode === "agent" ? (d.clone ?? d.listed) : d.listed }))) return status(403, "forbidden");
     const have = new URL(req.url).searchParams.get("have") ?? undefined;
     if (have !== undefined && !SHA.test(have)) return status(400, "have must be a full commit sha");
     let made: { file: string; done(): void };
@@ -264,6 +268,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     }
     const refused = await d.tokenRefusal(who.c);
     if (refused) return status(403, refused);
+    if (!givenRepo(s.spec, repo)) return status(403, "forbidden");
     if (out?.gap) return appGap(repo, out.gap);
     let minted: { token: string; expiresAt: Date };
     try {
@@ -282,6 +287,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     // repository is checked again too, as the allowlist may have refreshed after the first check but before GitHub
     // answered. [R:core.box-no-credentials]
     if (!(await repoScope(repo, d))) return status(403, "forbidden");
+    if (!again.spec || !givenRepo(again.spec, repo)) return status(403, "forbidden");
     if (await d.tokenRefusal(again.c)) return status(403, "forbidden");
     return Response.json({ token: minted.token, expiresAt: minted.expiresAt.toISOString() }, { headers: { "cache-control": "no-store" } });
   });

@@ -501,10 +501,33 @@ test("an Engineer's run brings the repos its task names in scope with the push p
   const third = await box(l, task, 2);
   expect([third.spec.repos, third.spec.notes]).toEqual([[], []]);
 
-  // An agent that doesn't publish code is given no repos, whatever its task names.
+  // A non-Engineer run is given the repos its task names that the owner's listing admits, from `listed` alone: the clone
+  // scope's instance repo stays out, and so does a repo outside the listing.
   const crew = await l.agent("crew");
-  const t2 = await l.task(crew, { title: "Read local/demo" });
-  expect((await box(l, t2, 1)).spec.repos).toEqual([]);
+  const read = await l.task(crew, { title: "Read local/demo" });
+  expect((await box(l, read, 1)).spec.repos).toEqual(["local/demo"]);
+  // The repos only turn on the read-only bundle and a read token: no publish or apply grant comes with them.
+  expect(await l.q("select tool from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'code' and tool = any(array['publish', 'publish_reviewed', 'apply'])", [l.ws, crew])).toEqual([]);
+  const outside = await l.task(crew, { title: "Read acme/missing" });
+  expect((await box(l, outside, 1)).spec.repos).toEqual([]);
+  const instance = await l.task(crew, { title: "Read local/inst" });
+  expect((await box(l, instance, 1)).spec.repos).toEqual([]);
+  // A recipe-scoped run keeps its recipe's tool boundary: naming a listed repo does not put it in the box.
+  const scoped = await l.agent("scoped");
+  const recipe = await l.tx((t) => createTask(t, { title: "Read local/demo", assignee: { agent: scoped }, by: l.owner, authority: "owner", tools: ["core.task_close"] }));
+  expect((await box(l, recipe, 1)).spec.repos).toEqual([]);
+  // The same boundary holds an Engineer: a recipe scoped to code.publish offers the publish tool, but no bundle or read token.
+  const scopedEngineer = await l.tx((t) => createTask(t, { title: "Fix local/demo", assignee: { agent: eng }, by: l.owner, authority: "owner", tools: ["code.publish"] }));
+  expect((await box(l, scopedEngineer, 1)).spec.repos).toEqual([]);
+  // A third-party module's agent gets no repo either, as its runs get no GitHub token.
+  const thirdParty = await l.agent("third", false, "strange");
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'strange', 'third-party', 'd', 'loaded')", [l.ws]);
+  const thirdTask = await l.task(thirdParty, { title: "Read local/demo" });
+  expect((await box(l, thirdTask, 1)).spec.repos).toEqual([]);
+  // Nor does a third-party module's Engineer, though it holds the publish tool.
+  await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'publish')", [l.ws, thirdParty]);
+  const thirdEngineer = await l.tx((t) => createTask(t, { title: "Fix local/demo", assignee: { agent: thirdParty }, by: l.owner, authority: "owner", tools: ["code.publish"] }));
+  expect((await box(l, thirdEngineer, 1)).spec.repos).toEqual([]);
 }, 30_000);
 
 test("any agent's run that only wrote a message, with no tool call, goes back once, then fails saying so", async () => {
