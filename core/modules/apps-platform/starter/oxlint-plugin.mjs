@@ -10,6 +10,8 @@ const emojiRe = "/\\p{Emoji_Presentation}|\\p{Extended_Pictographic}\\uFE0F/u"
 // Class-string checks match any string literal or template piece (cva() bases included), so a rule can't be dodged by moving the string.
 const cls = (re, message) => [{ selector: `Literal[value=${re}]`, message }, { selector: `TemplateElement[value.raw=${re}]`, message }]
 const keyless = ":has(> JSXAttribute[name.name='onClick']):not(:has(> JSXAttribute[name.name=/^(role|onKeyDown|onKeyUp)$/]))"
+const router = "/^(react-router|react-router-dom|wouter|@tanstack\\/react-router)(\\/|$)/"
+const timer = "/^(setTimeout|setInterval|requestAnimationFrame)$/"
 const effectMsg = (what) => `Move ${what} into a hook in hooks/ or lib/ (or a block in components/blocks/) and call the hook, so pages stay declarative.`
 
 // Selector groups, so the directories that own a concern can be exempt from just that group.
@@ -20,6 +22,7 @@ const groups = {
     { selector: `CallExpression[callee.property.name=/^(assign|replace)$/]:matches(${locCall})`, message: nav("location.assign/replace reloads the page") },
     { selector: `AssignmentExpression:matches(${loc})[left.property.name='href']`, message: nav("assigning location.href reloads the page") },
     { selector: "AssignmentExpression[left.name='location']", message: nav("assigning location reloads the page") },
+    { selector: `:matches(ImportDeclaration, ExportNamedDeclaration, ExportAllDeclaration)[source.value=${router}]`, message: nav("the starter has its own router") },
   ],
   header: [
     { selector: "JSXOpeningElement[name.name='header']", message: "Use TopBarShell, SidebarShell or BareShell from components/blocks for the app header and brand (a hand-rolled <header> brings a brand link that does not navigate and no mobile layout). Pick the shell that fits and pass it your nav items." },
@@ -43,7 +46,8 @@ const groups = {
   effect: [
     { selector: "MemberExpression[object.name='React'][property.name=/^(useEffect|useLayoutEffect)$/]", message: effectMsg("this useEffect") },
     { selector: "ImportDeclaration[source.value='react'] > ImportSpecifier[imported.name=/^(useEffect|useLayoutEffect)$/]", message: effectMsg("this useEffect") },
-    { selector: "MemberExpression[object.name='window'][property.name=/^(setTimeout|setInterval|requestAnimationFrame)$/]", message: effectMsg("this timer") },
+    { selector: `MemberExpression[object.name='window'][property.name=${timer}]`, message: effectMsg("this timer") },
+    { selector: `CallExpression[callee.type='Identifier'][callee.name=${timer}]`, message: effectMsg("this timer") },
   ],
 }
 
