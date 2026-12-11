@@ -17,7 +17,7 @@ const LIMITS = { files: 200, file: 400_000, total: 800_000, plan: 8_000, path: 3
 const NAME = /^[a-z][a-z0-9-]{0,40}$/;
 const SHA = /^[0-9a-f]{40}$/;
 // A module file `modules/<name>/<path>` an apply may land: plain segments, no hidden file (but a last `.dockerignore`), no
-// `node_modules` or `dist` (legacy `MODULE_FILE`, kernel/sdk/src/instance-paths.ts).
+// `node_modules` or `dist` (legacy `MODULE_FILE`, the legacy branch's kernel/sdk/src/instance-paths.ts).
 const MODULE_FILE = /^modules\/[a-z0-9][a-z0-9-]{0,62}\/(?:(?!(?:node_modules|dist)\/)[A-Za-z0-9_][A-Za-z0-9._@+-]*\/)*(?:(?!(?:node_modules|dist)$)[A-Za-z0-9_][A-Za-z0-9._@+-]*|\.dockerignore)$/;
 // Text only: no NUL or other control characters but tab, newline and carriage return.
 const TEXT = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/;
