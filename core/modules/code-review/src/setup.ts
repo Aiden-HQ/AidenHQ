@@ -5,7 +5,7 @@
 // (unreadable counts as open); a refused one is asked again after a day, a lost one after an hour. Until the PR merges, a deepsec run scans with the
 // branch's files (`pendingFiles`) instead of setting the repo up again.
 import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
-import { readWithin } from "./room.ts";
+import { NoRoom, readWithin } from "./room.ts";
 import type { CallEffect } from "./status.ts";
 
 /** The files a setup PR may add, as the code host allows them. */
@@ -26,7 +26,9 @@ async function pending(ctx: HostApi, repo: string): Promise<{ number: number; fi
     const res = isMap(got) && got.kind === "ok" ? got.result : undefined;
     if (!isMap(res) || !("pr" in res)) return undefined;
     return isMap(res.pr) ? { number: Number(res.pr.number), files: strings(res.pr.files) } : null;
-  } catch {
+  } catch (e) {
+    // No room is not an unreadable setup PR: the pass stops here and the continuation reads it again.
+    if (e instanceof NoRoom) throw e;
     // ignore: an unreadable setup PR reads as open, so a second one is not asked for
     return undefined;
   }

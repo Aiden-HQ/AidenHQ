@@ -147,7 +147,11 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
   // The kernel's real check host functions and check rows, with no launcher: a test ends a check as the reconciler would (finishCheck).
   const store = h.core.store, limits = h.core.settings.limits;
   const reach: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
-  bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async (id) => (keptFiles.has(id) ? Buffer.from(keptFiles.get(id)!, "utf8") : undefined) } });
+  bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async (id) => {
+    const slow = keptSlow.get(id);
+    if (slow) await new Promise((r) => setTimeout(r, slow));
+    return keptFiles.has(id) ? Buffer.from(keptFiles.get(id)!, "utf8") : undefined;
+  } } });
   // Journeys hand the module its events themselves: the kernel delivers to it only when one says so (`drain`).
   await holdModule(h, "code-review");
   return h;
@@ -159,6 +163,8 @@ export const drain = (h: HostWorld): Promise<void> => drainModule(h, "code-revie
 
 /** The file a check left at /aidenhq-out/keep, by check id: a test sets it before the check ends. */
 export const keptFiles = new Map<string, string>();
+/** How long a check's kept records take to be read, as a slow host does. */
+export const keptSlow = new Map<string, number>();
 const SIGNER = "receipt-signer-for-tests";
 const seen = new WeakMap<HostWorld, Set<string>>();
 
@@ -178,7 +184,7 @@ let position = 900_000;
 let outcomePosition = 600_000;
 /** Ends a run's check as the kernel's reconciler does (the row's record and a receipt signed with the test key, or another key
  *  when `forged`), then delivers its `check.finished` to the module. Returns what the module filed. */
-export async function finishCheck(h: HostWorld, run: string, review: unknown, o: { verdict?: "pass" | "fail"; forged?: boolean; summary?: string; position?: string } = {}): Promise<unknown> {
+export async function finishCheck(h: HostWorld, run: string, review: unknown, o: { verdict?: "pass" | "fail"; forged?: boolean; summary?: string; position?: string; settle?: boolean } = {}): Promise<unknown> {
   const r = (await h.db.owner.pool.query(`select check_id, repo, head from "mod_code_review".runs where id = $1`, [run])).rows[0];
   if (!r?.check_id) throw new Error(`run ${run} has no check`);
   const spec = z.object({ recipe: z.object({ hash: z.string() }) }).parse((await h.core.store.pool.query("select spec from core.sandboxes where id = $1", [r.check_id])).rows[0]?.spec);
@@ -191,6 +197,7 @@ export async function finishCheck(h: HostWorld, run: string, review: unknown, o:
   const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_check_finished", { events: [{ position: o.position ?? String(position++), kind: "check.finished", body: { sandbox: r.check_id, verdict: receipt.verdict } }] }, CALL_MS, {});
   if (!("ok" in res)) throw new Error(res.why);
   // The handler only records the check: the work passes it asks for settle it and file the post.
+  if (o.settle === false) return [];
   return settle(h);
 }
 

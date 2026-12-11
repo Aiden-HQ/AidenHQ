@@ -10,6 +10,29 @@ const A = "a".repeat(40);
 const REPO = "acme/app";
 const T = '"mod_code_review"';
 
+test("a setup read that runs past the reserve is not cached as an empty setup", async () => {
+  const h = await fresh({ code_review: { repos: [{ repo: REPO }] } }, [], {}, { pr: { number: 9, files: { ".deepsec/deepsec.config.ts": "export default {};\n" } } });
+  await h.db.owner.pool.query(
+    `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why)
+     values ('cr-audit-slow', $1, 0, $2, 'open', 'oneoff', 'deepsec', 'deepsec', 'medium', true, 'queued', 'audit:sec.deepsec')`,
+    [REPO, A],
+  );
+  // The read takes 16 s against a 30 s call's 15 s of room: it stops the start instead of caching an empty setup.
+  await setSetupSlow(h, 16_000);
+  await tick(h, 30_000);
+  expect((await h.db.owner.pool.query(`select status, check_id from ${T}.runs where id = 'cr-audit-slow'`)).rows).toEqual([{ status: "queued", check_id: null }]);
+  expect((await h.db.owner.pool.query(`select 1 from ${T}.spec_cache where run = 'cr-audit-slow' and piece = 'setup'`)).rowCount).toBe(0);
+  expect(await reads(h, "setup_pending")).toBe(1);
+  // The continuation reads the setup PR again, with room, and hands its files to the run.
+  await setSetupSlow(h, 0);
+  await tick(h, 30_000);
+  const started = (await h.db.owner.pool.query(`select check_id from ${T}.runs where id = 'cr-audit-slow'`)).rows[0];
+  expect(typeof started?.check_id).toBe("string");
+  const spec = (await h.core.store.pool.query("select spec from core.sandboxes where id = $1", [started.check_id])).rows[0]?.spec as { spec: Record<string, string> } | undefined;
+  expect(JSON.parse(spec?.spec.setup_files ?? "{}")).toEqual({ ".deepsec/deepsec.config.ts": "export default {};\n" });
+  expect(await reads(h, "setup_pending")).toBe(2);
+}, 60_000);
+
 test("a deepsec run starts from the setup files its setup PR was filed with, without a live read", async () => {
   const h = await fresh({ code_review: { repos: [{ repo: REPO }] } });
   // A setup PR already filed its small files: the start hands them in from its own row.

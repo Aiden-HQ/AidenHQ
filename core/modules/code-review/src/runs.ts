@@ -355,12 +355,19 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
     // deepsec's setup PR is an audit's only post.
     if (run.number === 0) {
       if (!hasRoom(ctx)) break;
-      out.push(...(await ctx.db.tx(async (tx) => {
-        const claim = (await tx.query("update runs set posted = 'posted', post_position = $2 where id = $1 and posted = 'pending' returning review->'setup' as setup", [run.id, position])).rows[0];
-        const calls = r.engine === "deepsec" && claim ? await setupCall(ctx, run.repo, claim.setup, position) : [];
-        await storeTail(tx, position, calls);
-        return calls;
-      })));
+      try {
+        const calls = await ctx.db.tx(async (tx) => {
+          const claim = (await tx.query("update runs set posted = 'posted', post_position = $2 where id = $1 and posted = 'pending' returning review->'setup' as setup", [run.id, position])).rows[0];
+          const calls = r.engine === "deepsec" && claim ? await setupCall(ctx, run.repo, claim.setup, position) : [];
+          await storeTail(tx, position, calls);
+          return calls;
+        });
+        out.push(...calls);
+      } catch (e) {
+        // The setup PR's read ran out of room: the claim rolled back, so the continuation asks again.
+        if (e instanceof NoRoom) break;
+        throw e;
+      }
       continue;
     }
     const moved = r.kind !== "oneoff" && text(r.current) !== run.head;

@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { isMap, type HostApi } from "@aidenhq/core-sdk";
 import { INPUT_MAX, mergeText } from "./deepsec-store.ts";
-import { readWithin } from "./room.ts";
+import { NoRoom, readWithin } from "./room.ts";
 import type { Tx } from "./state.ts";
 
 /** The check's `deepsec_data` field: the sha256 of the uploaded records, or "" when none are held, or they are more than a check input holds (the run then starts afresh). */
@@ -24,6 +24,8 @@ export async function absorbDeepsec(ctx: HostApi, run: { repo: string; number: n
     const got = await readWithin(ctx, "reading deepsec's kept records", () => ctx.host("checks.kept", { id: run.check }));
     left = isMap(got) && typeof got.kept === "string" ? got.kept : undefined;
   } catch (e) {
+    // No room: the finished check stays for the continuation pass to settle, so its records are not dropped.
+    if (e instanceof NoRoom) throw e;
     // A launcher that couldn't be read now is asked again (the throw leaves the run unsettled); any other refusal (none kept, over its cap, not text) keeps no records, as in legacy.
     if (e instanceof Error && e.message.includes("could not be read")) throw e;
     return;
