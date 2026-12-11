@@ -519,7 +519,13 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   // still runs what the review measured from: a pin moved meanwhile is never rolled back. A pin that fails is said, not hidden;
   // whatever main holds beyond the commit is the drift check's (lifecycle/module-compat.ts), never carried in unreviewed.
   async function landed(ws: WorkspaceId, p: ProposePrepared, pin: boolean): Promise<Record<string, string>> {
-    const unpinned = pin && d.pin ? await pinAt(ws, p.name, p.expected, p.from) : undefined;
+    // A write stored before its pin change was bound has no measurement to pin by: its commit still lands, and the reviewed
+    // `code.pin_module` (or the drift check's task) applies it, so nothing unreviewed runs.
+    const unpinned = pin && d.pin
+      ? p.from === undefined
+        ? "the write was prepared before its pin change was bound: pin it with `code.pin_module` once its commit has landed"
+        : await pinAt(ws, p.name, p.expected, p.from)
+      : undefined;
     return { repo: p.repo, branch: p.branch, commit: p.expected, ...(unpinned ? { not_applied: `landed in the instance repository, but the module could not be pinned yet: ${unpinned}` } : {}) };
   }
 
