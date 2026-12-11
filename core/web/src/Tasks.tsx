@@ -268,16 +268,18 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   const searchRef = useRef<HTMLInputElement>(null);
 
   const narrowed = !!query.trim() || chipCount(filters) > 0;
-  const keep = keeps(filters, query.trim() ? found.hits : undefined, board);
-  const mine = useMemo(() => Object.fromEntries(BUCKETS.map((b) => [b, board.buckets[b].filter(keep)])) as Board["buckets"], [board, filters, found.hits, query]);
-  const lanes = useMemo(() => delegatedOf(board.work.filter(keep)), [board, filters, found.hits, query]);
+  // Hits asked under other chips are stale while the next answer is on its way: they filter nothing.
+  const asked = found.key === searchKey(searchFilter);
+  const keep = keeps(filters, query.trim() && asked ? found.hits : undefined, board);
+  const mine = useMemo(() => Object.fromEntries(BUCKETS.map((b) => [b, board.buckets[b].filter(keep)])) as Board["buckets"], [board, filters, found.hits, query, asked]);
+  const lanes = useMemo(() => delegatedOf(board.work.filter(keep)), [board, filters, found.hits, query, asked]);
   const done = board.done.filter(keep);
   // Matches no section shows (closed a while ago, or done and its column off): listed by title, each opening its task page.
   // Older matches are filtered by the server; a state, priority or updated chip has no meaning for a task off the board, so it hides them.
   // All's Done lane is hidden while Done is off, so its tasks are not held there: search lists them under Older matches instead.
   const allWork = tab === "all" && !showDone ? board.work.filter((c) => c.lane !== "done_today") : board.work;
   const held = new Set([...BUCKETS.flatMap((b) => board.buckets[b]), ...allWork, ...((tab === "planning" || tab === "all") && showDone ? board.done : [])].map((c) => c.id));
-  const olderOn = !!query.trim() && found.key === searchKey(searchFilter) && !filters.state?.length && !filters.priority?.length && !filters.updated;
+  const olderOn = !!query.trim() && asked && !filters.state?.length && !filters.priority?.length && !filters.updated;
   const elsewhere = olderOn ? found.rows.filter((r) => !held.has(r.id)) : [];
   // What the filter counts are taken over: the cards of the tab on screen. All is the union of the owner's plan and the agents' work,
   // counting their done today only while its column is on.
