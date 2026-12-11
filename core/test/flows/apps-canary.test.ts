@@ -2,12 +2,11 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
-import type { AppImages } from "../../src/apps/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { until } from "../until.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
-import { appsOfficial, appsPort } from "../apps-world.ts";
+import { appsImages, appsOfficial, appsPort } from "../apps-world.ts";
 
 // app_page_canary (legacy apps-mcp canary.ts, kernel test-session.ts): the kernel mints a test-user session for the calling
 // agent's own open task, runs its own renderer on the canary's network with the one-time handoff code only in the job's
@@ -38,7 +37,7 @@ function fakeJobs() {
 async function makeWorld() {
   const official = appsOfficial();
   const fake = fakeJobs();
-  const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }) };
+  const images = appsImages(async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }));
   const w = await hostWorld({ http: true, livenessMs: 30_000, dirs: { official, local: join(RENDER, "local") }, parts: { apps: appsPart }, apps: { port: appsPort().port, images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, renderImage: IMAGE } });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
