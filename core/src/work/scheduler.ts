@@ -359,7 +359,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
 
   // `only_if: { tool, nonempty }`: false when the routine's tool pre-check answered that there is nothing to do. A schedule without one,
   // a paused one, a disabled agent, a connection it needs that is not connected, an absent port and every failure of the check say nothing, and the slot files.
-  const precheck = async (ws: WorkspaceId, id: string): Promise<boolean | undefined> => {
+  const precheck = async (ws: WorkspaceId, id: string, budgetMs = CHECK_MS): Promise<boolean | undefined> => {
     if (!deps.due) return undefined;
     const { rows } = await store.pool.query(
       `select s.agent_id, s.task_template->'only_if' as only_if from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
@@ -369,9 +369,10 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     );
     const only = OnlyIf.safeParse(rows[0]?.only_if);
     if (!only.success || only.data === "open_work") return undefined;
-    // Bounded: a pass waits on this one check, and a check that does not answer in time says nothing.
+    // Bounded by what is left of the pass's shared window, so a check that starts late cannot wait the whole window again.
+    const bound = Math.max(1, Math.min(CHECK_MS, budgetMs));
     const timer = Promise.withResolvers<undefined>();
-    const late = setTimeout(() => timer.reject(new Error(`no answer in ${CHECK_MS / 1000} s`)), CHECK_MS);
+    const late = setTimeout(() => timer.reject(new Error(`no answer in ${bound} ms`)), bound);
     try {
       return await Promise.race([deps.due(AgentId.parse(rows[0]?.agent_id), only.data), timer.promise]);
     } catch (err) {
@@ -390,11 +391,12 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1 order by next_at, id", [now]);
     // Pre-checks share one window per pass: once it is spent, the remaining slots file without one rather than starve behind
     // slow vendors (a check that cannot answer already says nothing, and its slot files).
-    const checkBy = Date.now() + CHECK_MS;
+    const checkBy = deps.now().getTime() + CHECK_MS;
     for (const r of rows.map((x) => Key.pick({ workspace_id: true }).extend({ id: z.uuid() }).parse(x))) {
       if (signal?.aborted) return;
       // A tool pre-check (Drive, a vendor) runs once for the pass, before the row's lock is taken: it can take seconds.
-      const checked = Date.now() > checkBy ? undefined : await precheck(r.workspace_id, r.id);
+      const left = checkBy - deps.now().getTime();
+      const checked = left <= 0 ? undefined : await precheck(r.workspace_id, r.id, left);
       await inWs(r.workspace_id, async (w) => {
         const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 for update skip locked", [w.ws, r.id, now]);
         if (!locked.rowCount) return;

@@ -715,6 +715,45 @@ test("only_if tool: a slot files a run unless its check answered that nothing is
   expect(await w.q("select 1 from core.tasks where title = 'scan'")).toHaveLength(2);
 });
 
+test("each only_if pre-check is bounded by what is left of the pass's shared window", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const minute = Math.floor((Date.now() + 3_600_000) / 60_000) * 60_000;
+  let at = new Date(minute);
+  const only = (title: string) => JSON.stringify({ title, only_if: { tool: "c.t", nonempty: ["work"] } });
+  // Both rows are due for this one slot; their ids order the checks, so the first spends nearly the whole pass window.
+  await w.q(
+    `insert into core.schedules (id, workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values
+       ($1, $3, $4, $5, '* * * * *', 'UTC', $6, 't', 't.first'),
+       ($2, $3, $4, $7, '* * * * *', 'UTC', $6, 't', 't.second')`,
+    ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", w.ws, a, only("first"), at, only("second")],
+  );
+  let checks = 0;
+  const s = startScheduler(w.core.store, {
+    engine: w.core.engine,
+    now: () => at,
+    attests: () => false,
+    due: async () => {
+      checks += 1;
+      if (checks === 1) {
+        // Leave about a second of the shared window for the second check, which then answers no faster than a slow vendor.
+        at = new Date(at.getTime() + 59_000);
+        return true;
+      }
+      return await new Promise<boolean>(() => undefined);
+    },
+  });
+  try {
+    const passing = s.pass();
+    await until("the second routine's slot with the window nearly spent", async () => (await w.q("select 1 from core.tasks where title = 'second'")).length === 1, 3_000);
+    await passing;
+    expect(checks).toBe(2);
+    expect(await w.q("select 1 from core.tasks where title = 'first'")).toHaveLength(1);
+  } finally {
+    await s.close();
+  }
+});
+
 test("retention prunes metadata, never domain rows", async () => {
   w = await world();
   const a = await w.agent("a");
