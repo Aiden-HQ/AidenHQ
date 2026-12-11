@@ -554,7 +554,9 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         if (Date.now() > notAfter) return { rejected: "waited too long to start" };
         const ref = `refs/heads/${branch}`;
         const r = await git(repo, ["push", "--porcelain", `--force-with-lease=${ref}:${expected ?? ""}`, "--", codeHost.remote(repo), `${sha}^{commit}:${ref}`], token);
-        const said = (r.out.toString("utf8") + r.err).replaceAll(token || "\u0000", "***");
+        // The remote's own diagnostics (a ruleset's GH013 violation and the path it names) are on stderr; git's
+        // porcelain status is on stdout. Lead with stderr so the display limit cuts the status, never why it refused.
+        const said = (r.err + r.out.toString("utf8")).replaceAll(token || "\u0000", "***");
         if (r.code === 0) return "pushed";
         // Only the ref's porcelain line with an explicit refusal is definite; `[remote failure]` and the rest are not.
         const refused = said.split("\n").some((l) => {

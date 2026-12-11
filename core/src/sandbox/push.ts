@@ -520,7 +520,10 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       const out = await git.push(repo, head, branch, ready.token, remoteBefore, notAfter, gate);
       if (out !== "pushed") {
         if ("refused" in out) return { outcome: "failed", error: out.refused };
-        if ("rejected" in out) return { outcome: "failed", error: `the push was refused, so nothing landed: continue the session from the remote head or push again` };
+        if ("rejected" in out) {
+          const signatures = out.signatures ? "; the repository requires signed commits" : "";
+          return { outcome: "failed", error: `the push was refused, so nothing landed: ${out.rejected}${signatures}: continue the session from the remote head or push again` };
+        }
         const proven = await git.remoteTip(repo, branch).catch(() => undefined);
         if (proven !== head) return { outcome: "unknown", why: "the push's answer was lost" };
       }

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -352,8 +352,44 @@ test("a changed fact before sending pushes nothing", async () => {
   await session(moved, { id: "sbx_t", task: q.task, agent: q.agent, branch: `agent/${q.number}/topic` });
   await q.push({ name: "p1", session: "sbx_t" });
   // The tip moved after the last check: the lease refuses it at the remote.
-  expect(q.got.get("p1")).toMatchObject({ kind: "failed", error: expect.stringContaining("refused") });
+  expect(q.got.get("p1")).toMatchObject({ kind: "failed", error: expect.stringMatching(new RegExp(`refs/heads/agent/${q.number}/topic.*\\[rejected\\]`)) });
   expect(await tip(moved, `agent/${q.number}/topic`)).toBe(moved.base);
+}, 60_000);
+
+test("a signed-commits refusal says the repository requires signed commits", async () => {
+  const r = await setup();
+  const p = await pusher(r);
+  const hook = join(r.remotes, "demo.git", "hooks", "pre-receive");
+  writeFileSync(hook, '#!/bin/sh\nwhile read old new ref; do echo "remote: error: GH013: Repository rule violations found. Commits must have verified signatures." >&2; exit 1; done\n', { mode: 0o755 });
+  await session(r, { id: "sbx_signed", task: p.task, agent: p.agent, branch: `agent/${p.number}/topic` });
+  await p.push({ name: "p1", session: "sbx_signed" });
+  expect(p.got.get("p1")).toMatchObject({ kind: "failed", error: expect.stringMatching(/GH013: Repository rule violations found.*the repository requires signed commits/s) });
+  expect(await tip(r, `agent/${p.number}/topic`)).toBeNull();
+}, 60_000);
+
+test("a ruleset refusal keeps the specific violation in the error", async () => {
+  const r = await setup();
+  const p = await pusher(r);
+  const hook = join(r.remotes, "demo.git", "hooks", "pre-receive");
+  writeFileSync(hook, [
+    "#!/bin/sh",
+    "while read old new ref; do",
+    '  echo "error: GH013: Repository rule violations found for refs/heads/agent/topic" >&2',
+    '  echo "" >&2',
+    '  echo "- GITHUB PUSH PROTECTION" >&2',
+    '  echo "  Resolve the following violations before pushing again" >&2',
+    '  echo "" >&2',
+    '  echo "    - Push cannot contain secrets" >&2',
+    '  echo "      - commit: abcdef" >&2',
+    '  echo "        path: core/config.ts:7" >&2',
+    "  exit 1",
+    "done",
+    "",
+  ].join("\n"), { mode: 0o755 });
+  await session(r, { id: "sbx_rules", task: p.task, agent: p.agent, branch: `agent/${p.number}/topic` });
+  await p.push({ name: "p1", session: "sbx_rules" });
+  expect(p.got.get("p1")).toMatchObject({ kind: "failed", error: expect.stringMatching(/GH013: Repository rule violations found.*Push cannot contain secrets/s) });
+  expect(await tip(r, `agent/${p.number}/topic`)).toBeNull();
 }, 60_000);
 
 test("no force: a branch moved by someone else is not overwritten", async () => {
