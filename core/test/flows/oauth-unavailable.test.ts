@@ -34,7 +34,7 @@ function setup(o: Parameters<typeof oauthServer>[0] = {}) {
 
 // The token endpoint's replies to a refresh, each as one row: the answer, how many tries it took, and the waits between them.
 const replies: { reply: string; cfg: Partial<ReturnType<typeof oauthServer>["cfg"]>; vendor?: Parameters<typeof oauthServer>[0]; out: unknown; tries: number; waits?: number[] }[] = [
-  { reply: "a 502 twice and then a 200 returns a token after two waits", cfg: { failRefresh: 2 }, out: { token: "at-2" }, tries: 3, waits: [300, 900] },
+  { reply: "a 502 twice and then a 200 returns a token after two waits", cfg: { failRefresh: 2 }, out: { token: "at-2", refresh: expect.stringMatching(/^rt-2-/) }, tries: 3, waits: [300, 900] },
   { reply: "a persistent 502 names the vendor after three tries", cfg: { failRefresh: 99 }, out: { unavailable: "Example is unavailable: its token endpoint answered 502 after 3 tries" }, tries: 3 },
   { reply: "a 429 is one attempt, the current SignInError", cfg: { rateLimit: true }, out: { error: "the token endpoint answered 429" }, tries: 1 },
   { reply: "a 400 invalid_grant is { refused } unchanged, after one attempt", cfg: { revoked: true }, out: { refused: "invalid_grant: Token has been expired or revoked" }, tries: 1 },
@@ -47,7 +47,7 @@ test.each(replies)("$reply", async ({ cfg, vendor: opts, out, tries, waits: want
   const { v, token, attempt } = setup(opts);
   Object.assign(v.cfg, cfg);
   const got = await attempt();
-  const seen = got instanceof SignInUnavailable ? { unavailable: got.message } : got instanceof SignInError ? { error: got.message } : "refused" in (got as object) ? got : { token: (got as StoredToken).access_token };
+  const seen = got instanceof SignInUnavailable ? { unavailable: got.message } : got instanceof SignInError ? { error: got.message } : "refused" in (got as object) ? got : { token: (got as StoredToken).access_token, refresh: (got as StoredToken).refresh_token };
   expect(seen).toEqual(out);
   expect(v.stats.refresh).toBe(tries);
   if (want) expect(waits).toEqual(want);

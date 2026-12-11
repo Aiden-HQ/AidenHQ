@@ -509,7 +509,7 @@ test("close waits for a module settings change still applying, so it never touch
     await until("the module host is applying the change", async () => called);
     let closed = false;
     const closing = x.close().then(() => (closed = true));
-    // Teardown reaches the settings wait while the change still holds the gate.
+    // sleep: a negative proof: close() must stay pending while the change holds the gate, and there is no state to wait for.
     await Promise.race([closing, new Promise((r) => setTimeout(r, 500))]);
     expect(closed).toBe(false);
     release();
