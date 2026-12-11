@@ -174,7 +174,9 @@ const editor = (k) => {
 };
 const fld = (label, text, more, ed, ...meta) => h("div", { className: "fld" }, h("div", { className: "fl" }, help(label, text, more)), ed, h("div", { className: "meta" }, ...meta.filter((m) => m)));
 const linkBtn = (text, fn) => { const b = h("button", { type: "button", className: "link", textContent: text }); b.addEventListener("click", fn); return b; };
-// Model picker, twin of the board's ModelPicker.tsx: searchable popover (a card or dialog can't clip it), Recommended first, then the latest aliases, then by provider (older versions of a model only when searched). The full catalog is the board's own (host request aidenhq/models, asked when a picker first opens, kept per page); while it loads, or if it can't be read, the page's own `models` are all there is. modelPicker({ label, value, models, onChange, recommended, suggested, none, custom, usable, name }) returns the element.
+// Model picker: a module page picks a model with this, never a <datalist>, a bare text input or a <select> of ids. e.g.
+//   modelPicker({ label: "Reviewer 1 model", value: c.model, models: engine.models, suggested: engine.models[0], custom: true, none: "The repo's default", onChange: (id) => set({ model: id }) })
+// The twin of the board's ModelPicker.tsx: searchable popover (a card or dialog can't clip it), Recommended first, then the latest aliases, then by provider (older versions of a model only when searched). The full catalog is the board's own (host request aidenhq/models, asked when a picker first opens, kept per page); while it loads, or if it can't be read, the page's own `models` are all there is. modelPicker({ label, value, models, onChange, recommended, suggested, none, custom, usable, name }) returns the element.
 //   models       ids, or { id, name?, provider?, meta? } (a name and provider are made from the id when absent); listed even when the catalog lacks them
 //   recommended  ids listed first (default: all of models); the rest are grouped by provider
 //   suggested    the id that carries the "Suggested" tag

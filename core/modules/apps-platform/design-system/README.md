@@ -17,23 +17,6 @@ preset, themed, with palette and mode pickers (`?palette=crisp&mode=dark`). Apps
 copy of the theme (an app vendors it unchanged), and the agent computers' image
 copies this folder to `/opt/aidenhq/design-system/` and the starter to `/opt/aidenhq/app-starter/` (`core/image/Dockerfile`): no copy in the repo.
 
-## The model picker on module pages
-
-Module pages (plain HTML in a board frame, with the page kit `core/src/board/page-kit.js` + `page-kit.css` inlined by the
-frame route) pick a model with `modelPicker`, never a `<datalist>`, a bare text input or a `<select>` of ids. It is
-the twin of the board's `ModelPicker.tsx`: a trigger with the model's plain name over its id, and a searchable list (name, id or
-provider) with Recommended first, then providers, a "Suggested" tag, a check on the current row, a count and arrow/Enter/Esc keys.
-
-```js
-modelPicker({ label: "Reviewer 1 model", value: c.model, models: engine.models, suggested: engine.models[0],
-              custom: true, none: "The repo's default", onChange: (id) => set({ model: id }) })
-```
-
-`models` are ids (or `{ id, name?, provider?, meta? }`): the page's own short list, shown first as Recommended (`recommended` narrows it). The picker also lists the board's whole model catalog (asked from the board when it opens, so a page never fetches or copies it), grouped Latest aliases then by provider, with older versions only in a search; while that loads, or if it can't be read, the page's `models` are all there is; `custom` lets a typed id that isn't listed be used; `none` adds a "no model" row
-that picks `""`; `name` gives the hidden input that carries the id when a page submits a form; `usable(id)` (optional) says whether the
-page's active model provider can run an id: the list and the typed "Use" row offer only ids it can run, so a click and Enter both pick a
-model the page accepts. Edit the picker in `core/src/board/page-kit.js`.
-
 ## A new app
 
 Start from the UI/UX Designer's mockup when the app has one. Copy the starter (without `node_modules` and `dist`) into
