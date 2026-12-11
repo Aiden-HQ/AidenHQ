@@ -240,6 +240,35 @@ test("the digest covers the rendered request", async () => {
   expect(seen[0]?.write).toMatchObject({ account: "work", rendered: { method: "POST", path: "/send" } });
 });
 
+test("an owner write asked again sends at most once per asking: never again after a lost answer, a new write only after one that sent nothing", async () => {
+  const answers: Answer[] = [{ outcome: "failed", error: "HTTP 403" }, { outcome: "unknown", why: "lost" }];
+  let gate: Promise<void> = Promise.resolve();
+  const v = vendor(async () => (await gate, answers.shift() ?? { outcome: "delivered", result: { id: "m1" } }));
+  w = await world({ executor: v.executor });
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write')", [w.ws]);
+  const ask = (key: string) => w.core.writes.ownerWriteOnce(w.ws, { connection: "chat", tool: "send", args: { text: "hi" }, user: w.ownerId, key });
+  expect(await ask("a")).toMatchObject({ kind: "failed" });
+  expect(await ask("a")).toMatchObject({ kind: "unknown" });
+  expect(await ask("a")).toMatchObject({ kind: "unknown" });
+  expect(v.calls).toHaveLength(2);
+  // Proven not delivered, the lost write sent nothing: the next asking is a new write, and its delivery is then the answer.
+  const [lost] = await w.q("select id from core.writes where state = 'unknown'");
+  await w.tx((x) => w.core.writes.settleUnknown(x.tx, x.ws, lost.id, "failed", "proved"));
+  expect(await ask("a")).toMatchObject({ kind: "ok" });
+  expect(await ask("a")).toMatchObject({ kind: "ok" });
+  expect(v.calls).toHaveLength(3);
+  // Two askings at once: one send.
+  let open = () => {};
+  gate = new Promise((r) => (open = r));
+  const both = Promise.allSettled([ask("b"), ask("b")]);
+  await until("the send to start", async () => v.calls.length === 4 || undefined);
+  open();
+  const [one, two] = await both;
+  expect([one, two].some((r) => r.status === "fulfilled" && r.value.kind === "ok")).toBe(true);
+  expect(await ask("b")).toMatchObject({ kind: "ok" });
+  expect(v.calls).toHaveLength(4);
+});
+
 test("a system write runs once and refuses tools off the allow-list", async () => {
   const { v } = await setup({ access: "write" });
   const react = { run: "summon:1", name: "eyes", connection: "chat", tool: "summon.react", args: { emoji: "eyes" } };

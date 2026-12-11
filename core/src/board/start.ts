@@ -538,19 +538,16 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       // The app's code first: its repository exists and holds its pull request before the module that names it is pinned.
       const app = appCodeSent
         ? p.appCode && p.appTickets
-          ? await publishAppCode({ code: p.appCode, tickets: p.appTickets, write: (w) => p.writes.ownerWrite(ws, { ...w, user }) }, whole, appCodeSent)
+          ? await publishAppCode({ code: p.appCode, tickets: p.appTickets, write: (w) => p.writes.ownerWriteOnce(ws, { ...w, user }) }, whole, appCodeSent)
           : refuse("no_app_code", "app code can't be proposed on this instance (no GitHub code host)")
         : undefined;
       if (app && "kind" in app) return app;
       const key = createHash("sha256").update(JSON.stringify([a.name, a.base, a.files, a.plan])).digest("hex");
-      // The same proposal is the same write: a delivered one is reused. One that did not deliver (a failure, an answer that was lost) is sent again as a new write.
-      const send = (k: string) => p.writes.ownerWrite(ws, { connection: "code", tool: "propose_module", args: a, user, key: k });
-      const sent = await send(`mcp:propose_module:${key}`);
-      // A write still being sent is not sent again.
-      const r = sent.kind === "ok" || (sent.kind === "refused" && sent.code === "in_flight") ? sent : await send(`mcp:propose_module:${key}:${crypto.randomUUID()}`);
+      // The same proposal is the same write: never sent twice.
+      const r = await p.writes.ownerWriteOnce(ws, { connection: "code", tool: "propose_module", args: a, user, key: `mcp:propose_module:${key}` });
       if (r.kind === "refused") return refuse(r.code, r.why);
       if (r.kind === "failed") return refuse("tool_failed", r.error.slice(0, 300));
-      if (r.kind === "unknown") return refuse("delivery_unknown", "the instance repository may or may not hold the proposal: propose again");
+      if (r.kind === "unknown") return refuse("delivery_unknown", "the instance repository may or may not hold the proposal: look at its main before proposing again");
       const landed = Landed.safeParse(r.result);
       if (!landed.success) return refuse("tool_failed", "the proposal landed but the write named no commit");
       // The module runs once pinned at the commit that landed (the owner's own save of the module's source), and only while the

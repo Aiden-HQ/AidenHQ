@@ -62,16 +62,13 @@ test("every refusal comes before the first write", async () => {
   expect(await publishAppCode({ code: { ...({} as AppCode) }, tickets: nameless.tickets, write: async () => ({ kind: "ok", result: {} }) }, { ...prop, files: { "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: tracker\n" } }, { base: "5".repeat(40), files: {} })).toMatchObject({ kind: "refused", code: "bad_proposal" });
 });
 
-test("a repository that could not be made stops the proposal, and a publication that did not deliver is sent again as a new write", async () => {
+test("a repository that could not be made stops the proposal, and a publication whose answer was lost is not sent again", async () => {
   const noRepo = rig({ answer: (tool) => (tool === "github.repo_create" ? { kind: "refused", code: "tool_refuses", why: "GitHub isn't connected" } : { kind: "ok", result: {} }) });
   expect(await noRepo.run()).toMatchObject({ kind: "refused", code: "tool_refuses" });
-  // Asked again as a new write (the first may have been stuck), and nothing after it.
-  expect(noRepo.asked.map((a) => a.tool)).toEqual(["github.repo_create", "github.repo_create"]);
-  // The first attempt's answer was lost: the retry is its own write, so it never waits on the stored unknown.
-  const lost = rig({ head: "7".repeat(40), changes: { files: [["a.ts", "a\n"]], delete: [] }, answer: (_t, n) => (n === 1 ? { kind: "unknown", why: "lost" } : { kind: "ok", result: { number: 3, url: "https://github.com/acme-agents/tracker/pull/3" } }) });
-  expect(await lost.run()).toMatchObject({ repo: "acme-agents/tracker", number: 3 });
-  expect(lost.asked).toHaveLength(2);
-  expect(lost.asked[1]?.key.startsWith(`${lost.asked[0]?.key}:`)).toBe(true);
+  expect(noRepo.asked.map((a) => a.tool)).toEqual(["github.repo_create"]);
+  const lost = rig({ head: "7".repeat(40), changes: { files: [["a.ts", "a\n"]], delete: [] }, answer: () => ({ kind: "unknown", why: "lost" }) });
+  expect(await lost.run()).toMatchObject({ kind: "refused", code: "delivery_unknown" });
+  expect(lost.asked).toHaveLength(1);
 });
 
 test("a write still being sent is not sent again under a fresh key", async () => {

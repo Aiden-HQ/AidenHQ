@@ -901,6 +901,17 @@ export function createWrites(d: WriteDeps) {
     );
   }
 
+  // An owner action asked again with the same key sends at most once per asking. Its keys form a chain (`key`, `key:1`, …): the
+  // first that holds no write sent for nothing (failed, refused, cancelled) answers as it stands, so a delivered, unknown or
+  // in-flight write is never sent again; only after a write that sent nothing does the next key file a new one.
+  async function ownerWriteOnce(ws: WorkspaceId, w: ToolCall & { user: UserId; key: string }): Promise<ToolResult> {
+    for (let n = 0; ; n++) {
+      const key = n ? `${w.key}:${n}` : w.key;
+      const { rows } = await store.pool.query("select state from core.writes where workspace_id = $1 and effect_key = $2", [ws, sha256(`owner:${w.user}:${key}`)]);
+      if (!["failed", "refused", "cancelled"].includes(rows[0]?.state)) return ownerWrite(ws, { ...w, key });
+    }
+  }
+
   // A module's own write outside an attempt (E8: a subscriber's returned call effect), as its `calls.as` agent through
   // the same grant check, record, effect key and executor. Nothing here can wait on a review or a decision, so a
   // destructive tool is refused (an agent's attempt makes it) unless its declared review is none and the autonomy lets
@@ -1209,6 +1220,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, systemResume, ownerWrite, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, prepareImported, importWrite };
+  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, proveUnknown, proveUnknowns, prepareImported, importWrite };
 }
 export type Writes = ReturnType<typeof createWrites>;
