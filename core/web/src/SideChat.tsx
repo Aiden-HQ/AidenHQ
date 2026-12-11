@@ -47,7 +47,7 @@ export function SideChat({ issue, onChanged }: Props) {
     } catch (e) {
       // A refusal did not post the question, so Retry is safe; with no answer it may have landed, so the words go back to the
       // composer to be checked rather than posted twice.
-      if (e instanceof HttpStatusError && e.status < 500) setPending((now) => (now?.id === p.id ? { ...now, state: "failed", error: e.message } : now));
+      if (e instanceof HttpStatusError && e.refused) setPending((now) => (now?.id === p.id ? { ...now, state: "failed", error: e.message } : now));
       else {
         // An unconfirmed Retry has no composer copy to fall back on: keep its question beside the newer draft instead.
         setPending((now) => (retried && now?.id === p.id ? { ...now, state: "unconfirmed" } : null));

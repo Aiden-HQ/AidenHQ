@@ -35,3 +35,25 @@ it("warns when a mounted read could not refresh, keeps its data, and clears when
   await tick();
   expect(el.querySelector(".fresh")).toBeNull();
 });
+
+it("shows one quiet Reconnecting line while a read waits out a restart", async () => {
+  const { kernel, reconnect, reconnecting } = await import("../src/kernel");
+  const saved = { ...reconnect };
+  Object.assign(reconnect, { everyMs: 20, forMs: 5_000 });
+  let up = false;
+  const orig = globalThis.fetch;
+  globalThis.fetch = (async () => (up ? new Response('{"n":1}') : new Response("Bad Gateway", { status: 502 }))) as unknown as typeof fetch;
+  try {
+    const el = await mountNode(createElement(FreshnessStrip));
+    const read = kernel.get("/api/x");
+    for (let i = 0; i < 100 && !reconnecting.get(); i++) await tick(10);
+    expect(el.querySelector(".fresh")?.textContent).toBe("Reconnecting…");
+    up = true;
+    await act(async () => void (await read));
+    await tick();
+    expect(el.querySelector(".fresh")).toBeNull();
+  } finally {
+    globalThis.fetch = orig;
+    Object.assign(reconnect, saved);
+  }
+});

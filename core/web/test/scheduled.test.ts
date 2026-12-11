@@ -48,7 +48,7 @@ describe("Scheduled", () => {
     const { el, posts } = await mount(() => (fail ? reply(502, {}) : reply(200, { task: "t1" })));
     await act(async () => button(el, "Run now").click());
     await settle();
-    expect(el.textContent).toContain("answered 502");
+    expect(el.textContent).toContain("Couldn't confirm");
     fail = false;
     await act(async () => button(el, "Run now").click());
     await settle();
