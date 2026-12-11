@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { check, failures, root } from "./lib.ts";
+import { SHARED } from "../sync-shared.ts";
 
 const cwd = fileURLToPath(root);
 const staged = process.argv.includes("--staged");
@@ -22,7 +23,9 @@ const RULE_OF: Record<string, string> = { "typescript(no-explicit-any)": "code.n
 // core/web is the Board web, ported from services/board/web: it has its own lint config and is exempt here
 // until phase 5 ports it onto the Board contract (its last PR removes this line).
 const source = (f: string) => /\.tsx?$/.test(f) && !/(^|\/)(node_modules|vendor|dist)\//.test(f) && !f.startsWith("core/web/");
-const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f);
+// A byte-identical copy (scripts/sync-shared.ts) is judged where its canonical lives.
+const synced = new Set(Object.values(SHARED).flat());
+const judged = (f: string) => source(f) && !synced.has(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f);
 
 // Fixed prefixes and no external diff or colour: the user's git config must not change the format parsed below.
 const DIFF = ["--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-color", "-U0", "--diff-filter=ACMR"];

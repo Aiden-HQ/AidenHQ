@@ -3,8 +3,7 @@
 // the seed (the agent's key, so a rename never changes it); a module that ships an image gets the same ring and dot over
 // it. Motion is CSS (ui.css .ui-face*), so reduced motion stills it. The label carries the state: never colour alone.
 import { useState, type CSSProperties } from "react";
-import { faceKitProblem } from "@aidenhq/sdk/face-kit";
-import { ACCESSORY, BODY, EXPRESSION, HAIR, blinkSeconds, kitFromSeed, type FaceKit, type FaceState } from "./face-kit";
+import { ACCESSORY, BODY, EXPRESSION, HAIR, blinkSeconds, faceKitProblem, kitFromSeed, type FaceKit, type FaceState } from "./face-kit";
 
 const WORDS: Record<FaceState, string> = { idle: "idle", working: "working", needs: "needs you" };
 const DOT: Record<FaceState, string> = { idle: "var(--low)", working: "var(--working)", needs: "var(--warn)" };
