@@ -68,8 +68,10 @@ test("microsoft: a first connect maps Inbox, Sent Items and OneDrive and posts n
 
 test("microsoft: a Sent Items copy of an agent's outlook_send is skipped, and a repeat changes nothing", () =>
   graph("graph-live", undefined, async (s) => {
-    // S2 in the tape carries the header that outlook_send stamps on its mail.
-    expect(readFileSync(tape("graph-live"), "utf8")).toContain(`{\\"name\\":\\"${SEND_HEADER}\\"`);
+    // S2 in the tape is Sent Items mail carrying the header that outlook_send stamps.
+    const recorded = readFileSync(tape("graph-live"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as { key: string; res: { body: string } });
+    const s2 = JSON.parse(recorded.find((r) => r.key.includes("/me/messages/S2?"))!.res.body) as { internetMessageHeaders: { name: string }[] };
+    expect(s2.internetMessageHeaders.map((h) => h.name)).toContain(SEND_HEADER);
     await s.connect();
     await s.settle();
     // The kernel's retention may run at any moment of a pass (its first tick comes with the connect): the log's events carry the

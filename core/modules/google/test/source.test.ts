@@ -108,15 +108,22 @@ test("docs: a first connect leaves the listed files as rows, announces the live 
   }
 }, 60_000);
 
-// The external view's columns are a contract with whoever queries it: `summary*` stays though nothing writes it.
-test("docs: the views an outside reader selects keep their columns", async () => {
+// The external views' columns and types are a contract with whoever queries them: `summary*` stays though nothing writes it.
+test("docs: the views an outside reader selects keep their columns and types, and the table is tenant-scoped", async () => {
   const s = await sourcesDb();
   try {
     await s.apply(docsDecl, "google");
-    const got = await s.db.owner.pool.query(`select table_name, column_name from information_schema.columns where table_schema = 'src_docs' and table_name in ('docs', 'changes') and column_name <> 'workspace_id'`);
-    const cols = (view: string) => got.rows.filter((r) => r.table_name === view).map((r) => String(r.column_name)).sort();
-    expect(cols("docs")).toEqual(["account", "baseline", "container", "created_at_src", "doc_id", "first_seen_at", "ingested_at", "last_modified_by", "mime_type", "owner_email", "owner_name", "revision", "seq", "source", "source_updated_at", "summarized_at", "summary", "summary_model", "summary_prompt", "summary_rev", "title", "trashed", "tsv", "url"]);
-    expect(cols("changes")).toEqual(["baseline", "entity", "entity_id", "field", "new_value", "observed_at", "old_value", "scope", "seq", "url"]);
+    const got = await s.db.owner.pool.query(`select c.table_name, c.column_name, c.data_type, t.table_type from information_schema.columns c join information_schema.tables t using (table_schema, table_name) where c.table_schema = 'src_docs'`);
+    const rel = (name: string) => Object.fromEntries(got.rows.filter((r) => r.table_name === name && r.column_name !== "workspace_id").map((r) => [r.column_name, r.data_type])) as Record<string, string>;
+    const kind = (name: string) => got.rows.find((r) => r.table_name === name)?.table_type;
+    const T = "timestamp with time zone";
+    expect([kind("doc"), kind("docs"), kind("changes")]).toEqual(["BASE TABLE", "VIEW", "VIEW"]);
+    expect(got.rows.find((r) => r.table_name === "doc" && r.column_name === "workspace_id")?.data_type).toBe("uuid");
+    expect(rel("docs")).toEqual({
+      account: "text", baseline: "boolean", container: "text", created_at_src: T, doc_id: "text", first_seen_at: T, ingested_at: T, last_modified_by: "text", mime_type: "text", owner_email: "text", owner_name: "text",
+      revision: "text", seq: "bigint", source: "text", source_updated_at: T, summarized_at: T, summary: "text", summary_model: "text", summary_prompt: "text", summary_rev: "text", title: "text", trashed: "boolean", tsv: "tsvector", url: "text",
+    });
+    expect(rel("changes")).toEqual({ baseline: "boolean", entity: "text", entity_id: "text", field: "text", new_value: "text", observed_at: T, old_value: "text", scope: "text", seq: "bigint", url: "text" });
   } finally {
     await s.close();
   }
