@@ -78,6 +78,12 @@ export type ApprovalCarryWorld = HostWorld & {
   posts(): Effect[];
   /** The judge checks started so far, as the check's own spec. */
   runs(): Promise<{ state: string; spec: Record<string, string> }[]>;
+  /** Lets `ms` pass for every wait the module keeps (a PR's retry, a repo's App look, a kept dismissal, a group's recheck). The module's tables are named here only. */
+  elapse(ms: number): Promise<void>;
+  /** Makes storing PR `number`'s verdict fail in the database (as a statement timeout would); the returned function lifts it. */
+  failStoring(number: number): Promise<() => Promise<unknown>>;
+  /** Each stored verdict of PR 7, oldest first, with whether a newer one replaced it (retention drops the replaced ones). */
+  verdictMarks(): Promise<{ reason: string; replaced: boolean }[]>;
   /** Calls one of the module's tools as the board or an agent would (bound to its connection), under a call deadline. */
   tool(name: string, args: Record<string, unknown>, deadlineMs?: number): Promise<unknown>;
   /** Puts the world back to how it booted (no PR facts, ratings, effects or saved settings): one world serves a file of journeys. */
@@ -141,6 +147,20 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
       await h.core.pass();
       return invoke("subscriber:approval-carry.on_due", events.map((e) => ({ position: e.position ?? String(pos++), source: "core", kind: e.kind, actor: { kind: "system" }, body: e.body ?? {} })), deadlineMs);
     },
+    async elapse(ms) {
+      const by = [ms / 1000];
+      const q = (sql: string) => h.db.owner.pool.query(sql, by);
+      await q(`update "mod_approval_carry".due set next_at = next_at - make_interval(secs => $1)`);
+      await q(`update "mod_approval_carry".needs_app set retry_at = retry_at - make_interval(secs => $1)`);
+      await q(`update "mod_approval_carry".pending_dismissals set retry_at = retry_at - make_interval(secs => $1)`);
+      await q(`update "mod_approval_carry".groups set recheck_at = recheck_at - make_interval(secs => $1)`);
+      await q(`update "mod_approval_carry".listings set next_at = next_at - make_interval(secs => $1)`);
+    },
+    async failStoring(number) {
+      await h.db.owner.pool.query(`alter table "mod_approval_carry".verdicts add constraint fail_store check (number <> ${Number(number)}) not valid`);
+      return () => h.db.owner.pool.query(`alter table "mod_approval_carry".verdicts drop constraint fail_store`);
+    },
+    verdictMarks: async () => (await h.db.owner.pool.query(`select reason, superseded_at is not null as replaced from "mod_approval_carry".verdicts where number = 7 order by at`)).rows.map((r) => ({ reason: String(r.reason), replaced: Boolean(r.replaced) })),
     posts: () => sent.filter((e) => e.kind === "call"),
     runs: async () => (await h.core.store.pool.query("select state, spec->'spec' as spec from core.sandboxes where kind = 'check' order by deadline_at, id")).rows.map((r) => ({ state: String(r.state), spec: r.spec })),
     async tool(name, args, deadlineMs = 30_000) {
@@ -149,19 +169,21 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
       return r.value;
     },
     async finishJudge(result, o = {}) {
-      const r = (await h.db.owner.pool.query(`select check_id, repo, head from "mod_approval_carry".ratings where state = 'running' and check_id is not null order by id desc limit 1`)).rows[0];
-      if (!r) throw new Error("no judge run is running");
-      const spec = (await h.core.store.pool.query("select spec from core.sandboxes where id = $1", [r.check_id])).rows[0]?.spec;
-      const bound = (await h.db.owner.pool.query(`select head, approved, base_merged, approved_base, model, context from "mod_approval_carry".ratings where check_id = $1`, [r.check_id])).rows[0];
+      // The newest judge check still running: its spec is what the module bound the run to.
+      const run = (await h.core.store.pool.query("select id, spec from core.sandboxes where kind = 'check' and ended_at is null order by deadline_at desc, id desc limit 1")).rows[0];
+      if (!run) throw new Error("no judge run is running");
+      // as: the kernel wrote this spec from `checks.run`'s own arguments
+      const { repo, sha: head, spec: s } = run.spec as { repo: string; sha: string; spec: Record<string, string>; recipe: { hash: string } };
+      const bound = { head, approved: s.approved, base_merged: s.base_merged, approved_base: s.approved_base, model: s.model, context: s.context };
       const body = JSON.stringify(o.unbound ? result : { ...result, bound });
       const receipt = signReceipt(o.forged ? "not-the-kernels-key-0123456789" : SIGNER, {
-        check: String(r.check_id), repo: String(r.repo), head: String(r.head), run: "approval-carry-judge", judge: null, policy: null, hash: String(spec.recipe.hash),
+        check: String(run.id), repo, head, run: "approval-carry-judge", judge: null, policy: null, hash: String(run.spec.recipe.hash),
         verdict: o.verdict ?? "pass", ran: true, summary: o.verdict === "fail" ? "the judge failed" : "the judge answered", at: new Date().toISOString(), result: resultHash(body),
       });
-      await h.core.store.pool.query("update core.sandboxes set state = 'exited', ended_at = now(), result = $2, receipt = $3 where id = $1", [r.check_id, JSON.stringify({ exitCode: 0, timedOut: false, verdict: null, result: body, log: "" }), JSON.stringify(receipt)]);
+      await h.core.store.pool.query("update core.sandboxes set state = 'exited', ended_at = now(), result = $2, receipt = $3 where id = $1", [run.id, JSON.stringify({ exitCode: 0, timedOut: false, verdict: null, result: body, log: "" }), JSON.stringify(receipt)]);
       // `missed`: the check ended but its `check.finished` never reached the module.
       if (o.missed) return [];
-      return invoke("subscriber:approval-carry.on_core", [{ position: String(pos++), source: "core", kind: "check.finished", actor: { kind: "system" }, body: { sandbox: r.check_id, verdict: receipt.verdict } }]);
+      return invoke("subscriber:approval-carry.on_core", [{ position: String(pos++), source: "core", kind: "check.finished", actor: { kind: "system" }, body: { sandbox: run.id, verdict: receipt.verdict } }]);
     },
   } satisfies Omit<ApprovalCarryWorld, keyof HostWorld>);
 }
