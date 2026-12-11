@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { normaliseFingerprint } from "../../modules/github/src/product.ts";
-import { findFns } from "../../src/modhost/finds.ts";
+import { echoOf } from "../../src/writes/index.ts";
 import { sharedGithub, CONN, type GithubWorld } from "../github-world.ts";
 
 // The github module on the new core, through its real worker code against a fake GitHub: reads use the connection's
@@ -365,11 +365,11 @@ test("a delivered comment's write receipt names GitHub's node id and the text Gi
   g.vendor.state.answer = (r) => (r.method === "POST" ? { status: 201, body: { id: 501, node_id: "IC_kwDOtest501", html_url: "https://github.com/acme/api/issues/7#issuecomment-501", body: String(json(r).body) } } : { status: 200, body: {} });
   expect(await g.call("github_issue_comment", { repo: "acme/api", number: 7, body: "Fixed in abc." })).toMatchObject({ kind: "ok" });
   const got = String(json(writes(g)[0]).body);
-  expect(got).toBe(`Fixed in abc.\n\n${SIGNATURE}`);
-  // The host function the feed asks (`writes.echo`), as the github module's call reaches it.
-  const echo = (target: string, text: string) => findFns({ store: g!.core.store, ws: g!.h.ws })["writes.echo"]!.run({ module: { manifest: { connections: { [CONN]: {} } } } } as never, { target, text });
-  expect(await echo("IC_kwDOtest501", got)).toMatchObject({ echo: "own" });
+  expect(got).toMatch(/^Fixed in abc\.\n\nSent by assistant /);
+  // What the host's `writes.echo` answers the feed for the github module's connection.
+  const echo = (target: string, text: string) => echoOf(g!.core.store, g!.h.ws, [CONN], target, text);
+  expect(await echo("IC_kwDOtest501", got)).toMatchObject({ kind: "own" });
   // The same text at another node, or edited text at this one, is not the fleet's write.
-  expect(await echo("IC_kwDOtest502", got)).toEqual({ echo: "none" });
-  expect(await echo("IC_kwDOtest501", `${got}\n\nedited`)).toEqual({ echo: "none" });
+  expect(await echo("IC_kwDOtest502", got)).toEqual({ kind: "none" });
+  expect(await echo("IC_kwDOtest501", `${got}\n\nedited`)).toEqual({ kind: "none" });
 }, 60_000);

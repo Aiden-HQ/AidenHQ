@@ -1,6 +1,6 @@
 import { z, isoZ, SourceEvent, type Json } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import type { Gh } from "./api.ts";
+import type { Echo, Gh } from "./api.ts";
 import { MEMBERS } from "./client.ts";
 import { dig, list, str } from "./json.ts";
 import { signer } from "./signed.ts";
@@ -15,8 +15,7 @@ import { signer } from "./signed.ts";
 
 const Kind = z.enum(["agent", "owner", "outside"]);
 type Kind = z.infer<typeof Kind>;
-type Receipt = "own" | "pending" | "none";
-export type Echo = (target: string, text: string) => Promise<Receipt>;
+type Receipt = Awaited<ReturnType<Echo>>;
 const Pr = z.object({
   n: z.number(), head: z.string(), base: z.string(), base_ref: z.string(), head_ref: z.string(), draft: z.boolean(), fork: z.boolean(), title: z.string(), body: z.string(),
   author: z.string(), association: z.string(), labels: z.array(z.string()), created_at: z.string(), url: z.string(), author_kind: Kind.optional(),
