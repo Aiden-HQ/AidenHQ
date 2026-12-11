@@ -11,6 +11,7 @@ import { Refused, github, readChannel } from "./manifest.ts";
 import { Restart, archKey, runUpgrade, type Host } from "./run.ts";
 import { Busy, withLock, type StateStore } from "./state.ts";
 import { exec } from "./host.ts";
+import { reserveBytes } from "../kinds/index.ts";
 import type { wire } from "./wire.ts";
 
 /** Set on the unit: this process is the worker, not the command that starts it. */
@@ -88,11 +89,11 @@ export function workerDeps(w: ReturnType<typeof wire>): WorkerDeps {
         selfDigest: () => w.host.selfDigest(),
         arch: archKey(),
         // The room where Docker keeps images and build cache, which may be another filesystem than the install's data.
-        // The containerd image store keeps images and snapshots in its own root: the fuller of the two decides.
+        // The containerd image store keeps images and snapshots in its own root: the one with less room above its reserve decides.
         disk: async () => {
           const root = (await exec(["docker", "info", "--format", "{{.DockerRootDir}}"])).out.trim() || "/var/lib/docker";
-          const all = [root, "/var/lib/containerd", w.paths.data].filter((p) => existsSync(p)).map((p) => statfsSync(p)).map((f) => ({ free: f.bavail * f.bsize, total: f.blocks * f.bsize }));
-          return all.sort((a, b) => a.free - b.free)[0] ?? { free: 0, total: 0 };
+          const all = [root, "/var/lib/containerd"].filter((p) => existsSync(p)).map((p) => statfsSync(p)).map((f) => ({ free: f.bavail * f.bsize, total: f.blocks * f.bsize }));
+          return all.sort((a, b) => a.free - reserveBytes(a.total) - (b.free - reserveBytes(b.total)))[0] ?? { free: 0, total: 0 };
         },
         say: (l) => console.log(l),
         images: DEV_IMAGES,
