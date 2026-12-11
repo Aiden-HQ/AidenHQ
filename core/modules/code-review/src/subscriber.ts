@@ -100,8 +100,11 @@ async function diffPage(ctx: HostApi, p: Pr, kind: "files" | "patch", offset: nu
 /** The PR's changed files, every page the GitHub module's reader gives (at most TOO_MANY_FILES); null when the PR has more. */
 async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
   // The count comes first: a PR past what GitHub lists is never paged (some thirty sequential reads, past the pass's call), only said too big.
-  // A count that cannot be read only loses the shortcut: the list is paged as before.
-  const facts = await readTool(ctx, "github", "pr_facts", { repo: p.repo, number: p.number }).catch(() => undefined);
+  // The pass's one live facts read answers it too; a count that cannot be read only loses the shortcut: the list is paged as before.
+  const facts = await liveRaw(ctx, p.repo, p.number).catch((e: unknown) => {
+    if (e instanceof NoRoom) throw e;
+    return undefined;
+  });
   if (isMap(facts) && typeof facts.changed_files === "number" && facts.changed_files > TOO_MANY_FILES) return null;
   const out: FileChange[] = [];
   const at = await diffAt(ctx, p);

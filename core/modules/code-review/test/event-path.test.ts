@@ -43,7 +43,7 @@ test("a burst of events across many PRs costs milliseconds each, and the work pa
   // so its diff pages are bound to the base GitHub is diffing now.
   expect(await reads("github_pr_files")).toBe(before + 2 * PRS);
   expect(await reads("pr_facts")).toBe(PRS);
-  expect(await reads()).toBe(before + 4 * PRS);
+  expect(await reads()).toBe(before + 3 * PRS);
 });
 
 test("a reopen and a push coalesced before the pass still get the push's round when the opening review is had", async () => {
