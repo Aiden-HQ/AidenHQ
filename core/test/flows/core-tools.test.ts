@@ -435,18 +435,15 @@ test("skill_read serves only the agent's skills, and those every agent gets", as
     expect(byName).toContain("SLACK REFERENCE");
     expect(byPath).toContain("SLACK REFERENCE");
     expect(escaped).toStartWith("error: unknown_reference");
+    // A malformed every-agent value never stops an agent's run.
+    const lax = await w.agent("lax");
+    await w.q("update core.settings set value = '[1, true]' where workspace_id = $1 and key = 'agent_skills_all'", [w.ws]);
+    w.replyAs(lax, { events: answer("Done.") });
+    await w.settled(await w.task(lax));
+    expect((await w.specs(lax)).length).toBeGreaterThan(0);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-});
-
-test("a malformed every-agent skills value never stops an agent's run", async () => {
-  w = await fresh();
-  const agent = await w.agent("a");
-  await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'agent_skills_all', '[1, true]')", [w.ws]);
-  w.replyAs(agent, { events: answer("Done.") });
-  await w.settled(await w.task(agent));
-  expect((await w.specs(agent)).length).toBeGreaterThan(0);
 });
 
 test("every run carries the owner's decisions from their profile, and nothing else of it", async () => {
@@ -687,7 +684,9 @@ test("a report on a task that is part of none is the run's reply there", async (
   expect((await w.comments(chat)).map((c) => c.body)).toContain("Generation 6 is live.\n\nNothing else moved.");
 });
 
-test("an ask with choices carries them as the Board's form, one line that can't close the comment", async () => {
+// A box's ask goes through askAndWait (task-tools.ts): the comment carries the Board's form marker, while the owner's channels are
+// told the question without the marker and the options as answers (askNotice, work/attempt.ts, strips it).
+test("an ask with choices carries them as the Board's form, one line that can't close the comment, and tells the owner's channels the question without the marker, its options as answers", async () => {
   w = await fresh();
   const agent = await w.agent("asker");
   const questions = [{ question: "Which vendor?", options: ["Acme --> best", "Globex"] }];
@@ -700,18 +699,6 @@ test("an ask with choices carries them as the Board's form, one line that can't 
   const m = /^Which vendor\?\n<!-- aidenhq-questions:(\[[^\n]*?\]) -->$/.exec(body);
   expect(m?.[1] && JSON.parse(m[1])).toEqual(questions);
   expect(body.match(/-->/g)?.length).toBe(1);
-});
-
-// Real gap: a box's ask goes through askAndWait (task-tools.ts), whose notice carries the form marker in its text and no one-tap
-// `questions`; the owned loop's ask used askNotice (work/attempt.ts), which strips the marker and offers the options as answers.
-test("an ask with choices tells the owner's channels the question without the form marker, and its options as answers", async () => {
-  w = await fresh();
-  const agent = await w.agent("asker");
-  const questions = [{ question: "Which vendor?", options: ["Acme --> best", "Globex"] }];
-  w.replyAs(agent, { events: calls(call("a1", "core__ask", { question: "Which vendor?", questions })) });
-  const other = await w.agent("other");
-  const task = await w.task(agent, { title: "Pick", by: { kind: "agent", agent: other, attempt: AttemptId.parse("a0") } });
-  await until("the ask", async () => (await w?.q("select status from core.tasks where id = $1", [task]))?.[0]?.status === "waiting_owner" || undefined);
   const told = (await w.events("notice.owner")).map((e) => e.body as { text: string; questions?: string[] });
   expect(told.at(-1)).toMatchObject({ kind: "decision", text: "Which vendor?", questions: ["Acme --> best", "Globex"] });
 });

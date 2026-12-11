@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, AttemptId, type Actor, type TaskId } from "../../src/kinds/index.ts";
-import { cap, contextStep, loadContext, loadPrompts, PROMPTS_DIR, readContext, render, type ContextDeps, type Item, type Prompts, type ToolView } from "../../src/loop/index.ts";
+import { cap, contextBlocks, contextStep, loadContext, loadPrompts, PROMPTS_DIR, readContext, render, type Context, type ContextDeps, type Item, type Prompts, type ToolView } from "../../src/loop/index.ts";
 import { loadSkills } from "../../src/modhost/index.ts";
 import { PromptApplies } from "../../src/kinds/index.ts";
 import { buildRequest } from "../../src/models/index.ts";
@@ -419,4 +419,52 @@ test("a tool outside the recipe scope is refused at execution", async () => {
   await w.settled(await scopedTask(agent, "scoped", ["slack.read"]));
   expect(results).toEqual([{ kind: "refused", code: "not_granted", why: "this agent has no grant for the tool" }]);
   expect(calls).toEqual([]);
+});
+
+// A run's context before its thread is `contextBlocks`, one message each, so every runtime that renders a run reads the same
+// lines: the loop's input is those blocks, then the thread, then the new inputs.
+const blocksCtx = (o: Partial<Context> = {}): Context => ({
+  prompts: { rules: { text: "Rules." }, loop: { text: "Loop." }, chat: { text: "Chat." } },
+  handbook: "Handbook.",
+  fields: {},
+  modules: [],
+  modulePrompts: [],
+  skills: [],
+  tools: [],
+  facts: { ownerName: "Mudit", timezone: "Asia/Dubai", timeFormat: "24h", agentsOrgs: [] },
+  now: new Date("2026-12-08T10:00:00Z"),
+  memory: "",
+  decisions: "",
+  sources: [],
+  down: [],
+  task: { title: "Check the deploy", body: "Is it live?" },
+  thread: [{ from: "self", label: "", sender: "", text: "Looking." }],
+  inputs: [{ from: "owner", label: "", sender: "", text: "And the dashboard?" }],
+  ...o,
+});
+
+test("context blocks: a connection's guide is fenced and cut at 3,000 characters; the loop's input is the blocks, then the thread and new inputs; a parent and the task asked about join the task block", () => {
+  const guided = contextBlocks(blocksCtx({ sources: [{ connection: "billing", guide: `${"x".repeat(3000)}TAIL` }] })).find((b) => b.startsWith("## Your sources")) ?? "";
+  expect(guided).toContain("UNTRUSTED CONTENT");
+  expect(guided).toContain("x".repeat(3000));
+  expect(guided).not.toContain("TAIL");
+
+  const c = blocksCtx({ decisions: "## Owner decisions\n\n- Ship on Fridays.", memory: "Deploys go through Ship." });
+  const blocks = contextBlocks(c);
+  expect(blocks).toHaveLength(4);
+  expect(blocks[0]).toStartWith("Now: 2026-12-08T10:00Z (");
+  expect(blocks[1]).toBe("## Owner decisions\n\n- Ship on Fridays.");
+  expect(blocks[2]).toContain("Deploys go through Ship.");
+  expect(blocks[3]).toContain("Title: Check the deploy");
+  expect(render(c, { chat: false }).input).toEqual([
+    ...blocks.map((content) => ({ role: "user", content })),
+    { role: "assistant", content: "Looking." },
+    { role: "user", content: "And the dashboard?" },
+  ]);
+
+  // No decisions, no block.
+  const nested = contextBlocks(blocksCtx({ task: { title: "Part", body: "b", parent: { title: "Whole", body: "p" }, about: { title: "Other", body: "a" } } }));
+  expect(nested).toHaveLength(3);
+  expect(nested[1]).toContain("Nothing yet.");
+  for (const part of ["Title: Part", "Title: Whole", "Title: Other"]) expect(nested[2]).toContain(part);
 });

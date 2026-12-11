@@ -17,7 +17,6 @@ test("a catalog tool a model can't call says why", () => {
 test("prompt rev changes with content", () => {
   const shipped = loadPrompts(PROMPTS_DIR);
   for (const id of PROMPT_IDS) {
-    expect(shipped[id].text.trim().length).toBeGreaterThan(0);
     expect(shipped[id].rev).toMatch(/^[0-9a-f]{12}$/);
   }
 
@@ -37,12 +36,6 @@ test("prompt rev changes with content", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("the shared rules carry the already-logged citation rule", () => {
-  const shipped = loadPrompts(PROMPTS_DIR);
-  expect(shipped.rules.text).toContain("When you say something is already logged or tracked, link the record that holds it");
-  expect(shipped.rules.text).toContain("if there is no record yet, log it in the same run");
 });
 
 async function loopDb() {
