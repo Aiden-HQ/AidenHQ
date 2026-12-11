@@ -1,6 +1,6 @@
 // Slack's payloads as rows and events. The mapping is the legacy slack-live's (`map.ts`, `sources.ts`): the same ids,
 // the same text rules, the same classification; only the types differ (nothing here touches a store or a socket).
-import { capText, type Addressing, type Json, type Row, type SourceEvent } from "@aidenhq/core-sdk";
+import { capText, GROUP_GATE, type Addressing, type Json, type Row, type SourceEvent } from "@aidenhq/core-sdk";
 
 export type Obj = Record<string, unknown>;
 export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -96,7 +96,7 @@ export const APP_ENTRY = "slack:app:";
 export type Target = { to: string; entry: string };
 // What classification reads of the instance: the owner's command DM, the bots of ours by user id (the instance's and each agent's
 // app), and, for one DM, the bot of ours that is in it and who is in it.
-export type Route = { team?: string; ownerChannel?: string; bots?: Record<string, Target>; dm?: Target | undefined; members?: string[] | undefined; isBot?: (user: string) => boolean | undefined; observe?: (text: string) => Promise<void> };
+export type Route = { team?: string; ownerChannel?: string; bots?: Record<string, Target>; dm?: Target | undefined; members?: string[] | undefined; size?: number | undefined; isBot?: (user: string) => boolean | undefined; observe?: (text: string) => Promise<void> };
 
 const KINDS = new Set(["message", "app_mention"]);
 // The owner's task emoji: reacting with it hands a message to Intake.
@@ -125,16 +125,17 @@ export function addressedTo(text: string, type: string | undefined, channel: str
 }
 
 const GROUP_MENTION = /<!(?:here|channel|everyone)(?:\|[^>]*)?>|<!subteam\^/;
+export const conversationKind = (type: string | undefined): Addressing["conversation"] | null => (type ? (KIND_OF.get(type) ?? null) : null);
 const KIND_OF = new Map<string, Addressing["conversation"]>([["im", "direct"], ["mpim", "group"], ["channel", "channel"], ["group", "channel"], ["public", "channel"], ["private", "channel"]]);
 
 /**
  * Who a message is addressed to, from its own fields and what the warehouse says of its thread and conversation (`earlier`:
  * the owner wrote in its thread before it; `recent`: the owner wrote in the conversation in the 24 hours before it; each
  * undefined when not read). The conversation's kind is Slack's `channel_type`, never the id (a group DM's id can start with C).
- * Facts about the owner are null while the owner is not verified; a member count only when Slack listed the members.
+ * Facts about the owner are null while the owner is not verified; a member count only when Slack stated it (a group DM's members, a channel's `num_members`).
  */
 export function addressingOf(m: { type: string | undefined; text: string; owner: string | undefined; reply: boolean; parentUser: string | undefined; members: number | undefined; earlier?: boolean | undefined; recent?: boolean | undefined; userTeam?: string | undefined; team?: string | undefined }): Addressing {
-  const conversation = m.type ? (KIND_OF.get(m.type) ?? null) : null;
+  const conversation = conversationKind(m.type);
   const named = mentionedUsers(m.text);
   const owner = m.owner;
   const others = owner ? named.some((u) => u !== owner) : named.length ? null : false;
@@ -143,7 +144,7 @@ export function addressingOf(m: { type: string | undefined; text: string; owner:
   const inThread = !owner ? null : !m.reply ? false : m.parentUser === owner ? true : (m.earlier ?? null);
   return {
     conversation,
-    conversation_size: conversation === "direct" ? 2 : conversation === "group" && m.members ? m.members : null,
+    conversation_size: conversation === "direct" ? 2 : (conversation === "group" || conversation === "channel") && m.members ? m.members : null,
     mentions_owner: owner ? named.includes(owner) : null,
     mentions_others: others,
     group_mention: GROUP_MENTION.test(m.text),
@@ -227,9 +228,11 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
   const ours = named.some((u) => route?.bots?.[u] !== undefined);
   const otherBot = !target && !dm && !bot && HUMAN.test(str(ev.user) ?? "") && author !== owner && (!subtype || OWN_SUBTYPES.has(subtype)) && !namedOwner && !ownerThread && named.some((u) => u !== owner && !ours && route?.isBot?.(u) === true);
   const parties = [...new Set([...named, ...(dm ? (route?.members ?? []) : [])])].filter((u) => u !== author);
-  const needed = dm || target !== undefined || namedOwner || ours || fromOwner || ownerThread || known;
   const revision = edit;
-  const addressing = addressingOf({ type, text, owner, reply: root !== undefined && root !== ts, parentUser: str(ev.parent_user_id), members: type === "mpim" ? route?.members?.length : undefined, userTeam: str(ev.user_team), team });
+  const addressing = addressingOf({ type, text, owner, reply: root !== undefined && root !== ts, parentUser: str(ev.parent_user_id), members: type === "mpim" ? route?.members?.length : route?.size, userTeam: str(ev.user_team), team });
+  // A person's message in a small channel (a size Slack stated) is read by Intake though it names nobody: it may still be an ask.
+  const small = !bot && addressing.conversation === "channel" && addressing.conversation_size !== null && addressing.conversation_size < GROUP_GATE;
+  const needed = dm || target !== undefined || namedOwner || ours || fromOwner || ownerThread || known || small;
   return {
     needed,
     event: {

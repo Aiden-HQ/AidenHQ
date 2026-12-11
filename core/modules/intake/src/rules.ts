@@ -1,4 +1,6 @@
-import { str, type Addressing } from "@aidenhq/core-sdk";
+import { GROUP_GATE, str, type Addressing } from "@aidenhq/core-sdk";
+
+export { GROUP_GATE };
 // How Intake settles one item in code, in this order (a port of the legacy service's rules.ts):
 //   0. Intake's own events are left alone.
 //   1. Owner rules.
@@ -271,20 +273,17 @@ export function messageAt(ev: Ev): number {
   return ev.at ? Date.parse(ev.at) : NaN;
 }
 
-/** A group conversation this size or larger is read like a channel by the needs-response gate (see `unaddressed`). */
-export const GROUP_GATE = 6;
-
 /**
  * Why a `needs-response` task for the owner is refused for this item, or undefined when one may be filed: a message in a
- * channel, or in a group conversation of `GROUP_GATE` or more members, that neither names the owner, nor answers the owner's
+ * channel or group conversation of `GROUP_GATE` or more members (a channel of unknown size counts as wide), that neither names the owner, nor answers the owner's
  * own message, nor sits in a thread the owner started or wrote in, is nobody's ask of the owner. Only facts its connection
  * stated count: an unknown (null) fact never refuses. The owner's own messages are never refused here.
  */
 export function unaddressed(ev: Ev): string | undefined {
   const a = ev.addressing;
   if (!a || fromOwner(ev)) return undefined;
-  const wide = a.conversation === "channel" || (a.conversation === "group" && a.conversation_size !== null && a.conversation_size >= GROUP_GATE);
+  const wide = a.conversation_size !== null ? (a.conversation === "channel" || a.conversation === "group") && a.conversation_size >= GROUP_GATE : a.conversation === "channel";
   if (!wide || a.mentions_owner !== false || a.reply_to_owner !== false || a.owner_in_thread !== false) return undefined;
-  const where = a.conversation === "channel" ? "a channel" : `a group of ${String(a.conversation_size)}`;
+  const where = a.conversation === "channel" ? `a channel${a.conversation_size === null ? "" : ` of ${String(a.conversation_size)}`}` : `a group of ${String(a.conversation_size)}`;
   return `not an ask of the owner: a message in ${where} that neither mentions the owner, nor answers the owner's message, nor sits in a thread the owner is in. Decide nothing, a note on its open task, waiting, or an alert`;
 }

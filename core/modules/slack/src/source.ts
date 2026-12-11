@@ -1,5 +1,5 @@
 import type { Cursor, FetchResult, Item, Json, SourceDecl, SourceEvent, StartResult, WebhookResult } from "@aidenhq/core-sdk";
-import { APP_ENTRY, BOT_ENTRY, carriesCode, conversationType, eventOf, eventWrite, guessType, isObj, jsonOf, mentionedUsers, messageEvent, messageWrite, objs, pinEvent, str, TASK_EMOJI, tombstone, tsAt, tsDate, type Mapped, type Obj, type Route, type Target, type Team } from "./map.ts";
+import { APP_ENTRY, BOT_ENTRY, carriesCode, conversationKind, conversationType, eventOf, eventWrite, guessType, isObj, jsonOf, mentionedUsers, messageEvent, messageWrite, objs, pinEvent, str, TASK_EMOJI, tombstone, tsAt, tsDate, type Mapped, type Obj, type Route, type Target, type Team } from "./map.ts";
 
 // The Slack source: gap sync (`fetch`, through the reader that can see each conversation) and the one mapping of Slack's pushed
 // deliveries (`webhook`, shared by Socket Mode and the signed HTTP route). Mapping only: the kernel owns the store, the cursors, history,
@@ -161,7 +161,7 @@ export function routeFor(read: Env["read"], team: string, o: Paired, dm?: Dm): R
     for (const r of await read("bots", [team, ids])) bots.add(String(r.user_id));
   };
   const named = botsOf(o);
-  return { team, ...(Object.keys(named).length ? { bots: named } : {}), ...(dm?.target ? { dm: dm.target } : {}), ...(dm?.members ? { members: dm.members } : {}), isBot: (u) => (bots.has(u) ? true : undefined), observe, ...(o.channel ? { ownerChannel: o.channel } : {}) };
+  return { team, ...(Object.keys(named).length ? { bots: named } : {}), ...(dm?.target ? { dm: dm.target } : {}), ...(dm?.members ? { members: dm.members } : {}), ...(dm?.size ? { size: dm.size } : {}), isBot: (u) => (bots.has(u) ? true : undefined), observe, ...(o.channel ? { ownerChannel: o.channel } : {}) };
 }
 
 // The one rule for who is the owner on a copy of a message, live or polled: the sign-in's own user where the workspace has no
@@ -178,7 +178,7 @@ const guarded = (type: string | undefined, dm: Dm | undefined): boolean => type 
 
 // A DM is with the bot of ours that is in it, whoever reads it: the other person of the owner's own DM is asked of Slack
 // (`conversations.info`), then the bot and each agent's app each as the reader that can see it. Learned once per DM.
-type Dm = { target?: Target | undefined; members?: string[] | undefined };
+type Dm = { target?: Target | undefined; members?: string[] | undefined; size?: number | undefined };
 const DMS = new Map<string, { dm: Dm; until: number; roster: string }>();
 // `no_credential`: a delivery runs bound to no sign-in, so the owner's own reads are not there to ask: what is learned without them is not final.
 const FOREIGN = /^(channel_not_found|not_in_channel|access_denied|no_credential)$/;
@@ -212,7 +212,11 @@ export async function dmOf(ask: (reader: Reader, method: string, params: Record<
   DMS.set(channel, { dm: {}, until: now + (partial ? 60_000 : 10 * 60_000), roster });
   return {};
 }
-export const forgetDms = (): void => DMS.clear();
+export const forgetDms = (): void => {
+  DMS.clear();
+  CHANNEL_SIZES.clear();
+  SIZE_READS.clear();
+};
 
 // A group DM's members, as Slack lists them (`conversations.members`, by the first reader of ours that sees it): its parties. Learned once.
 export async function groupOf(ask: (reader: Reader, method: string, params: Record<string, string>) => Promise<Obj>, o: Paired, channel: string, now: number): Promise<Dm> {
@@ -240,6 +244,42 @@ export async function groupOf(ask: (reader: Reader, method: string, params: Reco
     }
   }
   DMS.set(channel, { dm: {}, until: now + (partial ? 60_000 : 10 * 60_000), roster: "" });
+  return {};
+}
+
+// A channel's member count, as Slack states it (`conversations.info` with `include_num_members`, by the first reader of ours that sees
+// it): one call per channel a day, never per message. A failed read leaves the size unknown and is asked again soon.
+const CHANNEL_SIZES = new Map<string, { size: number | undefined; until: number }>();
+const SIZE_READS = new Map<string, Promise<Dm>>();
+const SIZE_TTL = 24 * 60 * 60_000;
+export function channelSizeOf(ask: (reader: Reader, method: string, params: Record<string, string>) => Promise<Obj>, o: Paired, channel: string, now: number): Promise<Dm> {
+  const hit = CHANNEL_SIZES.get(channel);
+  if (hit && hit.until > now) return Promise.resolve({ size: hit.size });
+  // Deliveries arriving together for one channel share a single read.
+  const pending = SIZE_READS.get(channel);
+  if (pending) return pending;
+  const read = readChannelSize(ask, o, channel, now).finally(() => SIZE_READS.delete(channel));
+  SIZE_READS.set(channel, read);
+  return read;
+}
+async function readChannelSize(ask: (reader: Reader, method: string, params: Record<string, string>) => Promise<Obj>, o: Paired, channel: string, now: number): Promise<Dm> {
+  let partial = false;
+  for (const reader of [USER, ...(o.bot ? [BOT] : []), ...(o.apps ?? []).map((a) => `${APP_ENTRY}${a.app_id}`)]) {
+    try {
+      const c = (await ask(reader, "conversations.info", { channel, include_num_members: "true" })).channel;
+      const n = isObj(c) ? c.num_members : undefined;
+      const size = typeof n === "number" && Number.isInteger(n) && n >= 1 ? n : undefined;
+      CHANNEL_SIZES.set(channel, { size, until: now + (size === undefined ? 10 * 60_000 : SIZE_TTL) });
+      return { size };
+    } catch (err) {
+      if (err instanceof SlackError && FOREIGN.test(err.code)) {
+        partial ||= err.code === "no_credential";
+        continue;
+      }
+      break;
+    }
+  }
+  CHANNEL_SIZES.set(channel, { size: undefined, until: now + (partial ? 60_000 : 10 * 60_000) });
   return {};
 }
 
@@ -459,6 +499,8 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     // A pairing code in the instance's own DM is never an event.
     const keep = !w.tombstone && !(direct && carriesCode(m));
     if (keep) await route.observe?.(str(m.text) ?? "");
+    // A channel's size is asked once a message needs it, so a quiet poll costs no call.
+    if (keep && conversationKind(type) === "channel" && route.size === undefined) route.size = (await channelSizeOf(askAs, paired, channel, now)).size;
     const read = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, known: inThread }), channel, ts, owner) : null;
     const facts = read?.event.addressing;
     const mapped = read && facts && ownerBefore && facts.owner_in_thread === false ? { ...read, event: { ...read.event, addressing: { ...facts, owner_in_thread: true } } } : read;
@@ -795,7 +837,7 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
     const channel = str(ev.channel) ?? str(isObj(ev.item) ? ev.item.channel : undefined) ?? "-";
     const type = str(ev.channel_type);
     // What a DM is with, learned for every copy of its messages (only a one-to-one DM can be with a bot).
-    const dm = channel === "-" ? undefined : type === "im" ? await dmOf(push.ask(account), paired, channel, push.now()) : type === "mpim" ? await groupOf(push.ask(account), paired, channel, push.now()) : undefined;
+    const dm = channel === "-" ? undefined : type === "im" ? await dmOf(push.ask(account), paired, channel, push.now()) : type === "mpim" ? await groupOf(push.ask(account), paired, channel, push.now()) : conversationKind(type) === "channel" ? await channelSizeOf(push.ask(account), paired, channel, push.now()) : undefined;
     // A message shaped like a pairing code is a credential: never stored or forwarded. A person's new DM to the instance's bot
     // carrying one pairs them as the owner; anywhere else it is an ordinary message.
     if (carriesCode(ev) && type !== "channel" && type !== "group" && guarded(type, dm)) {
