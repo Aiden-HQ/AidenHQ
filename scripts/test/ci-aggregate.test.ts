@@ -30,3 +30,21 @@ test("ci-required's gate fails a failed suite and passes skipped ones", () => {
   assert.equal(gate(results({})), 0, "all passed or skipped");
   for (const job of ["images", "policy", "suites", "core-pg", "tiers", "core-tier", "image-scan", "helm-core"]) assert.equal(gate(results({ [job]: { result: "failure" } })), 1, `${job} failed`);
 });
+
+test("ci-required fails a test file that no core-pg leg ran", () => {
+  const run = workflow.jobs["ci-required"]!.steps!.find((step) => step.run?.includes(".policy.result"))!.run!;
+  const ok = { result: "success" };
+  const gate = (outputs: Record<string, string>) => {
+    const needs = { images: ok, policy: ok, suites: ok, "core-pg": { result: "success", outputs }, tiers: ok, "core-tier": ok, "image-scan": ok, "helm-core": ok };
+    try { execFileSync("bash", ["-c", run], { env: { ...process.env, RESULTS: JSON.stringify(needs) }, stdio: "pipe" }); return { status: 0, out: "" }; }
+    catch (error) { const e = error as { status?: number; stdout?: Buffer }; return { status: e.status, out: String(e.stdout) }; } // as: a failed child process carries its status and output
+  };
+  const legs = { all: "./test/a.test.ts ./test/b.test.ts ./test/c.test.ts ", ran_1: "test/a.test.ts", ran_2: "test/b.test.ts test/c.test.ts", plan_1: "x", plan_2: "x" };
+  assert.equal(gate(legs).status, 0, "every file ran in some leg");
+  assert.equal(gate({}).status, 0, "no flow tests selected");
+  const missing = gate({ ...legs, ran_2: "test/b.test.ts" });
+  assert.equal(missing.status, 1, "c.test.ts ran nowhere");
+  assert.match(missing.out, /no leg ran test\/c\.test\.ts/);
+  assert.equal(gate({ ...legs, plan_2: "y" }).status, 1, "legs dealt from different lists");
+  assert.equal(gate({ ran_1: "test/a.test.ts", plan_1: "x" }).status, 1, "no planned list reported");
+});
