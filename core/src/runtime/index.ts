@@ -19,7 +19,7 @@ import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fl
 import { bindIncidents } from "./incidents.ts";
 import { installSourceReplayTools, sourceReplayOps, SOURCE_REPLAY } from "./source-replay.ts";
 import { validZone } from "../schedule/index.ts";
-import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, secretValues, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
+import { applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, isSummonReply, settleSummon, summonReplyTo, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, secretValues, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -574,7 +574,6 @@ export async function startCore(
       if (!runSources) return { attempt, summon };
       const s: SourcesDeps = {
         store,
-        engine,
         calls: runSources.calls,
         needs: deps.sourceNeeds ?? loadedModules,
         now: base.now,
@@ -585,7 +584,7 @@ export async function startCore(
         ...(origin ? { connectLink: (connection: string) => `${origin}/#/settings/connections?connect=${encodeURIComponent(connection)}` } : {}),
       };
       sourcesDeps = s;
-      return { attempt, summon, source: sourceHandler(s), accounts: accountsHandler(s, signedIn) };
+      return { attempt, summon, accounts: accountsHandler(s, signedIn) };
     },
     { leaseSeconds: deps.leaseSeconds ?? LEASE_SECONDS, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
   );
@@ -963,7 +962,7 @@ export async function startCore(
     ...(runners ? { runners } : {}),
     ...(notices ? { notices } : {}),
     ...(deps.updates ? { updates: deps.updates } : {}),
-    ...(sd && listeners ? { sources: sourcesApi(sd, listeners) } : {}),
+    ...(sd && listeners ? { sources: sourcesApi(sd, listeners, started.engine) } : {}),
     ...(http ? { http } : {}),
     ...(code && reconciler && sb
       ? {
@@ -1051,7 +1050,7 @@ function gateListeners(sd: SourcesDeps): { listeners: Listeners; open(): void } 
   };
 }
 
-function sourcesApi(d: SourcesDeps, listeners: Listeners) {
+function sourcesApi(d: SourcesDeps, listeners: Listeners, engine: Engine) {
   return {
     connect: (ws: WorkspaceId, source: string, account: string) => connectAccount(d, ws, source, account),
     disconnect: (ws: WorkspaceId, source: string, account: string) => disconnectAccount(d, ws, source, account),
@@ -1062,7 +1061,7 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
     due: () => dueNow(d),
     // A doorbell's ring for an account (what `sources.wake` does for the listen holding its lease).
     wake: (ws: WorkspaceId, source: string, account: string) => wake(d, ws, source, account, listeners.holder),
-    spawnSettle: (tx: Tx, ws: WorkspaceId, claim: string) => spawnSettle(d.engine, tx, ws, claim),
+    spawnSettle: (tx: Tx, ws: WorkspaceId, claim: string) => spawnSettle(engine, tx, ws, claim),
     // The lease keeper's pass, and its holder id (a listen push carries it).
     keep: () => listeners.pass(),
     holder: listeners.holder,

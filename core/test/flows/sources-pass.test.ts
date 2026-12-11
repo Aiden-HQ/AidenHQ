@@ -1,5 +1,6 @@
 import { HISTORY_ALL_DAYS, type ScopeDecl, type SourceDecl } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { refuse, type AgentId } from "../../src/kinds/index.ts";
 import { accountLimit, backoff, sourcesRetention } from "../../src/sources/index.ts";
@@ -223,10 +224,8 @@ test("a crash mid-walk resumes the recovery walk at its page, never from now", (
     const T = new Date((await s.scope()).covered_to).getTime();
     for (const [id, dt] of [["r1", MIN], ["r2", 2 * MIN], ["r3", 3 * MIN]] as const) v.add("c1", id, T + dt);
     s.w.clock.offsetMs += 30 * MIN;
-    const engineRuns = async () => Number((await s.w.q("select count(*)::int as n from absurd.t_runs where task_name = 'source'"))[0].n);
-    const before = await engineRuns();
-    // The dead cursor, then the walk reads two pages and the third fetch crashes. The live poll that met the dead cursor
-    // commits its replacement and the debt; the recovery walk is an engine run.
+    // The dead cursor, then the walk reads two pages and the third fetch crashes. The pass that met the dead cursor
+    // commits its replacement and the debt, and walks it on.
     let history = 0;
     const crash = (_: unknown, mode: "live" | "history") => {
       if (mode === "history" && ++history === 3) return "throw" as const;
@@ -238,7 +237,6 @@ test("a crash mid-walk resumes the recovery walk at its page, never from now", (
     // The walk's failure is its own: the live read is not counted as failing.
     expect((await s.scope()).fails).toBe(0);
     expect((await s.scope()).history.page).toBe("2");
-    expect(await engineRuns()).toBeGreaterThan(before);
     v.script.length = 0;
     s.w.clock.offsetMs += 2 * HOUR;
     await s.settled();
@@ -1004,8 +1002,7 @@ test("one pass per scope", () =>
     await s.connect();
     await Promise.all([s.api.due(), s.api.due(), s.api.due()]);
     await s.idle();
-    const runs = await s.w.q("select count(*) as n from absurd.t_runs where task_name = 'source'");
-    expect(Number(runs[0].n)).toBe(1);
+    expect(Number((await s.scope()).runs)).toBe(1);
   }), 30_000);
 
 test("bulk ingest toggle", () =>
@@ -1404,48 +1401,25 @@ test("a history walk past PASS_MS ends unfinished with its cursor kept, and the 
     expect((await s.w.q("select ts from src_test.message order by ts")).map((r) => String(r.ts))).toEqual(["old1", "old2", "old3"]);
   }), 30_000);
 
-test("the orphan sweep releases a stale running lease or a missing run, never a live lease or a queued/parked run", () =>
+test("a scope an engine run held before every pass was claimed is given back by the migration, and its run ends", () =>
   run({}, async (s) => {
     await s.connect();
     await s.idle();
-    const claimed = new Date(s.now().getTime() - MIN);
-    const link = async (state: "pending" | "running" | "sleeping", lease: Date | null, available = new Date(s.now())) => {
-      const task = randomUUID();
-      const attempt = randomUUID();
-      // A stale claim is not retried here: whether the engine's own sweep fails it first (its outcome releases the scope)
-      // or ours sees it first (its lapsed lease releases it), the scope must not stay parked.
-      await s.w.db.owner.pool.query("insert into absurd.t_runs (task_id, task_name, params, state, attempts, max_attempts, last_attempt_run) values ($1, 'source', '{}'::jsonb, $2, 1, 1, $3)", [task, state, attempt]);
-      await s.w.db.owner.pool.query("insert into absurd.r_runs (run_id, task_id, attempt, state, claimed_by, claim_expires_at, available_at) values ($1, $2, 1, $3, $4, $5, $6)", [attempt, task, state, state === "running" ? "test" : null, lease, available]);
-      await s.w.q("update core.source_scopes set live_run = $1 where workspace_id = $2 and source = 'test' and account = 'acct' and scope = 'c1'", [task, s.w.ws]);
-      return task;
-    };
-    const alive = async (task: string) => (await s.w.q("select alive from core.engine_run_liveness where run = $1", [task]))[0]?.alive;
-    const live = await link("running", new Date(s.now().getTime() + HOUR));
-    expect(await alive(live)).toBe(true);
+    const task = randomUUID();
+    const attempt = randomUUID();
+    await s.w.db.owner.pool.query("insert into absurd.t_runs (task_id, task_name, params, state, attempts, max_attempts, last_attempt_run) values ($1, 'source', '{}'::jsonb, 'running', 1, 5, $2)", [task, attempt]);
+    await s.w.db.owner.pool.query("insert into absurd.r_runs (run_id, task_id, attempt, state, claimed_by, claim_expires_at, available_at) values ($1, $2, 1, 'running', 'test', now() + interval '1 hour', now())", [attempt, task]);
+    await s.w.q("update core.source_scopes set live_run = $1, live_until = null where workspace_id = $2 and source = 'test' and account = 'acct' and scope = 'c1'", [task, s.w.ws]);
+    // Such a claim never expires: only the migration gives it back.
     await s.api.due();
-    expect((await s.scope()).live_run).toBe(live);
-    const stale = await link("running", claimed);
-    expect(await alive(stale)).toBe(false);
-    await s.api.due();
+    expect((await s.scope()).live_run).toBe(task);
+    await s.w.db.owner.pool.query(readFileSync(new URL("../../migrations/202612112300_source_passes_claimed.sql", import.meta.url), "utf8"));
+    expect((await s.w.q("select state from absurd.t_runs where task_id = $1", [task]))[0]?.state).toBe("cancelled");
     expect((await s.scope()).live_run).toBeNull();
-    // Releasing a dead run also retires its engine task, so a retry cannot start behind the release.
-    expect((await s.w.q("select state from absurd.t_runs where task_id = $1", [stale]))[0]?.state).toBe("cancelled");
-    // Queued and parked runs are the engine's, however long their queue is: only a lapsed running lease is stale.
-    const queued = await link("pending", null, new Date(s.now().getTime() + MIN));
-    expect(await alive(queued)).toBe(true);
-    await s.api.due();
-    expect((await s.scope()).live_run).toBe(queued);
-    const parked = await link("sleeping", null, new Date(s.now().getTime() + HOUR));
-    expect(await alive(parked)).toBe(true);
-    await s.api.due();
-    expect((await s.scope()).live_run).toBe(parked);
-    const gone = randomUUID();
-    await s.w.q("update core.source_scopes set live_run = $1 where workspace_id = $2 and source = 'test' and account = 'acct' and scope = 'c1'", [gone, s.w.ws]);
-    await s.api.due();
-    expect((await s.scope()).live_run).toBeNull();
+    await s.nextPass();
   }), 30_000);
 
-test("an ordinary live poll runs from the scheduler with no engine run, and the sweep releases its claim only once it expires", () =>
+test("every pass runs from the scheduler with no engine run, and the sweep releases its claim only once it expires", () =>
   run({}, async (s, v) => {
     await s.connect();
     await s.idle();
@@ -1457,11 +1431,11 @@ test("an ordinary live poll runs from the scheduler with no engine run, and the 
     expect(await s.events()).toContain("acct/message:c1/m1");
     const claim = async (id: string, expired: boolean) =>
       s.w.q(`update core.source_scopes set live_run = $1, live_until = now() + interval '${expired ? "-1" : "60"} seconds' where workspace_id = $2 and source = 'test' and scope = 'c1'`, [id, s.w.ws]);
-    // A claim still renewed is left alone, however its engine lookup reads.
-    await claim("direct:held", false);
+    // A claim still renewed is left alone.
+    await claim("held", false);
     await s.api.due();
-    expect((await s.scope()).live_run).toBe("direct:held");
-    await claim("direct:dead", true);
+    expect((await s.scope()).live_run).toBe("held");
+    await claim("dead", true);
     await s.api.due();
     const released = await s.scope();
     expect(released.live_run).toBeNull();
