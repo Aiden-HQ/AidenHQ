@@ -8,7 +8,8 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { errText, reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths, UID, keyFingerprint, masterKeyFile } from "./compose.ts";
-import { CoreManifest, runningOf, settled } from "./decide.ts";
+import { CoreManifest, isDev, runningOf, settled } from "./decide.ts";
+import { devOnto, forward, skippedStop } from "./dev-build.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { trustedOf } from "./trusted-web.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, frontAnswers, joinWithVaultKey, sshTunnel, switchExposure, syncFirewall, tailscaleUp, type ExposureOps, type HostFacts } from "./exposure.ts";
@@ -21,9 +22,9 @@ import { textfileDir, writeTextfile, writeHostMetrics, type ContainerExits } fro
 import { CommandFailed, dockerHost, exec, readSecretsCutover, rolesOf, secretsCutoverFile, writeWhole } from "./host.ts";
 import { launcherPreparing, releaseDigests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
-import { github, releaseChoice, type ReleaseSource } from "./manifest.ts";
+import { Refused, github, readChannel, releaseChoice, type ReleaseSource } from "./manifest.ts";
 import { diskUsage, reclaim } from "./reclaim.ts";
-import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, withSettled } from "./run.ts";
+import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, resume, withSettled } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
 import { hostSetup } from "./setup.ts";
 import { Busy, STATE_DIR, cutoverStore, fileStore } from "./state.ts";
@@ -207,6 +208,18 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       throw new SelfUpdated(`the updater replaced itself for ${release}`);
     },
   });
+
+  /** A named release for a host on a dev build: it must contain the dev commit (dev-build.ts `forward`), checked from the published
+   *  manifest's kernel before verifying it may replace the updater. */
+  const forwardVerified = async (release: string, selfUpdate: boolean) => {
+    const run = await running();
+    if (!run || !isDev(run.release)) return verified(release, selfUpdate);
+    return verified(release, selfUpdate, async (kernel) => {
+      await forward(fetch, run, { release, kernel });
+      const stop = skippedStop(run, (await readChannel(source)).stops, release);
+      if (stop) throw new Refused(`the release line's required stop ${stop} comes before ${release}: take it first (a stop older than the dev build is taken from its base: \`aidenhq-updater restore-dump\` first)`);
+    });
+  };
 
   const applyOnce = (f: (c: Config) => Promise<ConfigResult>) => async (c: Config) => {
     try {
@@ -540,7 +553,25 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     tty: process.stdout.isTTY === true,
     store,
     host,
-    manifest: (release, x) => (release ? verified(release, x.selfUpdate) : newest(true)),
+    manifest: async (release, x) => {
+      let s = await store.read();
+      if (![s?.to, s?.from].some((m) => m && isDev(m.release))) return release ? verified(release, x.selfUpdate) : newest(true);
+      // Around a dev build the target is chosen from what runs once an unfinished update has settled (the installer holds the
+      // lock): a resumed run that rolled back is never retried, and a run the installer itself started carries on.
+      if (s && !settled(s) && x.selfUpdate) {
+        await resume(host, store);
+        s = await store.read();
+        // A resumed run that failed is this command's outcome: never a second attempt in the same command.
+        if (s?.phase.startsWith("failed")) throw new Refused(`the resumed update to ${s.to.release} ended ${s.phase} (${s.why}); ${runningOf(s)?.release ?? "nothing"} runs: see \`aidenhq-updater status\`, then run the command again`);
+        // Finished: a rerun stays on what it just resumed.
+        if (s && (!release || s.to.release === release)) return { manifest: s.to, sha256: s.manifestSha256 };
+      }
+      const run = s && settled(s) ? runningOf(s) : null;
+      // A named release moves forward only (checked before it may replace the updater); a re-run takes the installed updater.
+      if (release) return forwardVerified(release, x.selfUpdate);
+      const picked = await newest(true);
+      return run && isDev(picked.manifest.release) ? { ...picked, manifest: devOnto(picked.manifest, run, await host.selfDigest(), archKey()) } : picked;
+    },
     setup: { packages: () => hostSetup({ run: exec, paths, log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, unit: (start) => setup.unit(BIN, start), removeUnit: setup.removeUnit },
     daemon: async (runsc) => void (await host.applyDaemonConfig(runsc)),
     seed: async (o) => {
@@ -568,7 +599,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const containerExits: ContainerExits = new Map();
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeTextfile, containerExits, cutover: () => readSecretsCutover(secretsCutoverFile(paths)) });
 
-  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose, secrets };
+  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
 }
 
 export { applyExposure, chooseDefault };

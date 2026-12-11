@@ -145,10 +145,16 @@ export function github(get: typeof fetch = fetch): ReleaseSource {
 /** The releases this host may take, each verified end to end: a named one (the owner's own authority for the root CLI), the stable
  *  channel's pick for an update (`choose(false)`), or a fresh install's (`choose(true)`). A release in a newer format than this
  *  binary reads goes to `selfUpdate` (its updater digest for this host's `arch`), which never returns. */
-export function releaseChoice(d: { source: ReleaseSource; running(): Promise<{ release: string } | null>; arch: "linux-amd64" | "linux-arm64"; selfUpdate(release: string, sha256: string): Promise<never> }) {
+export function releaseChoice(d: { source: ReleaseSource; running(): Promise<CoreManifest | null>; arch: "linux-amd64" | "linux-arm64"; selfUpdate(release: string, sha256: string): Promise<never> }) {
   /** A release, checked end to end (the owner's own authority for the root CLI and a named release). */
-  async function verified(release: string, selfUpdate = false) {
+  async function verified(release: string, selfUpdate = false, check?: (kernel: string) => Promise<void>) {
     const { raw, sha256 } = await fetchPublished(d.source, release);
+    // The caller's own check on this very manifest's kernel, before anything (a self-update) changes the host.
+    if (check) {
+      const k = Stable.pick({ kernel: true }).safeParse(raw);
+      if (!k.success) throw new Refused(`${release}'s manifest names no kernel`);
+      await check(k.data.kernel);
+    }
     const v = verifyManifest(raw, { assetSha256: sha256, running: (await d.running())?.release ?? null, origin: "cli", review: null });
     if ("needsSelfUpdate" in v) {
       // A release in a newer format than this binary reads: only the owner's own root command replaces the updater (never a check, a
@@ -176,12 +182,9 @@ export function releaseChoice(d: { source: ReleaseSource; running(): Promise<{ r
   }
   /** The release an update takes (null: none), or the one a fresh install takes. */
   async function choose(forInstall: boolean) {
-    // A dev build is left only by the owner naming a release: no check offers one, and an installer rerun asks for it.
-    const dev = (await d.running())?.release;
-    if (dev && isDev(dev)) {
-      if (forInstall) throw new Refused(`this host runs the dev build ${dev}: leave it with the root \`aidenhq-updater update <release>\``);
-      return null;
-    }
+    // A dev build is left only by the owner naming a release: no check offers one, and an installer rerun repairs the build it runs.
+    const dev = await d.running();
+    if (dev && isDev(dev.release)) return forInstall ? { manifest: dev, sha256: createHash("sha256").update(JSON.stringify(dev)).digest("hex") } : null;
     const { run, ok: listed, stops } = await promoted(forInstall);
     // A host takes every listed stop on its way, whatever a later release's own `min_from` says.
     const ok = run ? listed.filter((x) => !stops.some((s) => compareCore(s, run.release) > 0 && compareCore(s, x.manifest.release) < 0)) : listed;

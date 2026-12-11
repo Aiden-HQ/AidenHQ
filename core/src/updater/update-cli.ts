@@ -79,7 +79,7 @@ export function workerDeps(w: ReturnType<typeof wire>): WorkerDeps {
     store: w.store,
     dir: w.dir,
     host: w.host,
-    verified: (release) => w.verified(release, true),
+    verified: (release) => w.forwardVerified(release, true),
     build: async (sha, running) => {
       const built = await buildDev({
         run: exec,
@@ -103,7 +103,10 @@ export function workerDeps(w: ReturnType<typeof wire>): WorkerDeps {
     },
     forward: (running, target) => forward(fetch, running, target),
     stops: async () => (await readChannel(github())).stops,
-    restartService: async () => void (await exec(["systemctl", "restart", "aidenhq-updater.service"])),
+    restartService: async () => {
+      const r = await exec(["systemctl", "restart", "aidenhq-updater.service"]);
+      if (r.code !== 0) throw new Error(`the updater replaced itself, but restarting its service failed (${(r.err || r.out).trim().slice(0, 300)}): run \`systemctl restart aidenhq-updater\`; it carries the update on`);
+    },
   };
 }
 
@@ -142,8 +145,8 @@ function decide(s: UpdaterState | null, req: UpdateRequest): { noop: string } | 
   return req.build ? { rerun: running } : null;
 }
 
-async function noSkippedStop(d: WorkerDeps, running: CoreManifest): Promise<void> {
-  const stop = skippedStop(running, await d.stops());
+async function noSkippedStop(d: WorkerDeps, running: CoreManifest, target: string): Promise<void> {
+  const stop = skippedStop(running, await d.stops(), target);
   if (stop) throw new Refused(`the release line's required stop ${stop} is ahead of this host: \`aidenhq-updater update ${stop}\` first, then build`);
 }
 
@@ -165,7 +168,7 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
     if (!running) throw new Refused("no release is installed here: install one first");
     // Nothing to build for a no-op or a re-run; the decisions are taken again under the lock.
     if (!decide(s, req)) {
-      await noSkippedStop(d, running);
+      await noSkippedStop(d, running, `dev-${req.sha.slice(0, 12)}`);
       built = await d.build(req.sha, running);
     }
   }
@@ -181,8 +184,11 @@ export async function updateWorker(d: WorkerDeps, req: UpdateRequest): Promise<n
       // A dev manifest takes what runs now (another update may have run while this one waited or built): its base and updater.
       const manifest = isDev(picked.release) ? devOnto(picked, running, await d.host.selfDigest(), archKey()) : picked;
       target = manifest.release;
-      if (!what && (isDev(running.release) || isDev(target))) await d.forward(running, manifest);
-      if (!what && isDev(target)) await noSkippedStop(d, running);
+      // A published release was checked as it was verified (wire.ts `forwardVerified`); a dev build is checked here.
+      if (!what && isDev(target)) {
+        await d.forward(running, manifest);
+        await noSkippedStop(d, running, target);
+      }
       // A published release keeps the digest of the bytes it was verified from; a local manifest is hashed as built.
       const next = { manifest, sha256: published?.sha256 ?? createHash("sha256").update(JSON.stringify(manifest)).digest("hex") };
       // `--force` on a release re-runs the running one (after `restore-dump` stopped it, it has no newer version to update to).

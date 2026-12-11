@@ -84,10 +84,11 @@ export function devOnto(m: CoreManifest, running: CoreManifest, digest: string, 
   return CoreManifest.parse({ ...m, base: isDev(running.release) ? running.base : running.release, updater: { ...running.updater, [arch]: digest } });
 }
 
-/** A required stop of the release line past the release the host has reached: a dev build would jump it. */
-export function skippedStop(running: CoreManifest, stops: string[]): string | null {
+/** A required stop of the release line past the release the host has reached that `target` would jump: every one for a dev build,
+ *  those before it for a release. */
+export function skippedStop(running: CoreManifest, stops: string[], target: string): string | null {
   const base = isDev(running.release) ? running.base : running.release;
-  return stops.filter((s) => base && compareCore(s, base) > 0).sort(compareCore)[0] ?? null;
+  return stops.filter((s) => base && compareCore(s, base) > 0 && (isDev(target) || compareCore(s, target) < 0)).sort(compareCore)[0] ?? null;
 }
 
 /** Every image key a foreign service names (`foreign.<m>.image`, `foreign.<m>.services.<s>.image`). */

@@ -341,11 +341,12 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   if (cur?.phase === "failed_hard") throw new Refused(`the update to ${cur.to.release} failed hard: run the installer again to repair first`);
   const from = cur ? runningOf(cur) : null;
   const force = o.force === true;
-  // A dev build is the owner's own: nothing else (the kernel's night or Update now, a platform's reconcile, the installer) installs
-  // one or moves a host off one. Its order against a release is the product's git history, which the root command checks
-  // (dev-build.ts `forward`).
+  // A dev build is the owner's own: the kernel (its night, Update now) never installs one or moves a host off one; the root
+  // commands do. Their order against a release is the product's git history, which they check (dev-build.ts `forward`).
   const onDev = from !== null && isDev(from.release);
-  if ((onDev || isDev(target.release)) && o.origin !== "cli") throw new Refused(onDev ? `this host runs the dev build ${from.release}: only the root \`aidenhq-updater update <release>\` moves it` : `${target.release} is a dev build: only the root \`aidenhq-updater update --build\` installs it`);
+  if ((onDev || isDev(target.release)) && o.origin === "kernel") throw new Refused(onDev ? `this host runs the dev build ${from.release}: only the root \`aidenhq-updater update <release>\` moves it` : `${target.release} is a dev build: only the root \`aidenhq-updater update --build\` installs it`);
+  // Outside the root `update --build`, a dev build is only ever re-run (an installer repair), never newly installed.
+  if (isDev(target.release) && o.origin !== "cli" && target.release !== from?.release) throw new Refused(`${target.release} is a dev build: only the root \`aidenhq-updater update --build\` installs it`);
   if (target.upgrade === "manual" && o.origin !== "install") throw new Refused(`${target.release} is a manual upgrade: run the installer to perform it`);
   // A dev build stands for its base release in a later release's prerequisite.
   const ran = from && (onDev ? from.base : from.release);

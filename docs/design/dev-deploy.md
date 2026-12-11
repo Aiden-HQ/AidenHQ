@@ -49,6 +49,7 @@ that starts the release the dump belongs to).
 
 - `status` shows `running: dev-<sha12>` and `dev: <sha>`.
 - Nothing automatic moves it: the update check offers nothing, the kernel's update requests (the night's and Update now)
-  are refused with the reason, no retry is recorded for a dev build, and the installer refuses it too.
+  are refused with the reason, and no retry is recorded for a dev build. An installer rerun repairs or re-runs the dev build it
+  runs; `install --release <r>` leaves it like `update <r>` (forward only), which is also how a manual release is taken.
 - The root `update <release>` returns it to the release line; nightly updates then go on as before.
 - Graduation is not involved: it tests published releases on its own machine, and a dev manifest never leaves the host.

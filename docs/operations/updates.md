@@ -20,7 +20,8 @@ of each run prints its phase timings.
 
 A dev build ([design](../design/dev-deploy.md)) needs Docker's containerd image store and a host on a release with this
 command. Only an update forward along product main is taken. While a dev build runs, nothing automatic updates the server:
-the next `update <release>`, for a release cut at or after that commit, returns it to the release line. The updater binary
+the next `update <release>` (a manual release: `install --release <release>`), for a release cut at or after that commit,
+returns it to the release line. The updater binary
 stays the installed one.
 
 ## A stuck update

@@ -6,8 +6,8 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildDev, createApi, fileStore, forward, Refused, resume, runUpgrade, updateRequest, updateWorker, type CoreManifest, type DevDeps, type Exec, type UpdaterState, type WorkerDeps } from "../../src/updater/index.ts";
-import { fakeHost, h, manifest, PREVIOUS, state } from "./world.ts";
+import { buildDev, createApi, isDev, releaseChoice, runningOf, skippedStop, fileStore, forward, Refused, resume, runUpgrade, updateRequest, updateWorker, type CoreManifest, type DevDeps, type Exec, type UpdaterState, type WorkerDeps } from "../../src/updater/index.ts";
+import { fakeHost, h, manifest, PREVIOUS, source, state } from "./world.ts";
 
 const roots: string[] = [];
 afterAll(() => roots.forEach((r) => rmSync(r, { recursive: true, force: true })));
@@ -96,6 +96,10 @@ function world(at: UpdaterState | null, o: Docker = {}) {
     verified: async (r) => {
       const m = releases[r];
       if (!m) throw new Refused(`${r} was never cut`);
+      // As wire.ts `forwardVerified`: from a dev build, a release must contain it.
+      const s = await store.read();
+      const running = s ? runningOf(s) : null;
+      if (running && isDev(running.release)) await forward(github, running, m);
       return { manifest: m, sha256: h("9") };
     },
     build: (sha, running) => buildDev(dev, sha, running),
@@ -203,12 +207,20 @@ test("a self-update during the run: the service carries it on and the worker rep
   expect(out.lines.at(-1)).toBe(`${RELEASE.release}: good`);
 });
 
-test("guards: the installer, a forced other commit, a skipped stop, a failed schema probe; a re-run takes the installed updater", async () => {
+test("guards: the installer reruns the dev build, a forced other commit, a skipped stop, a failed schema probe; a re-run takes the installed updater", async () => {
   const w = world(ON_PREVIOUS);
   await output(() => w.run(["--build", DEV_A]));
   const dev = (await w.store.read())?.to as CoreManifest;
-  await expect(runUpgrade(w.host, w.store, RELEASE, { origin: "install", manifestSha256: h("9") })).rejects.toThrow(`this host runs the dev build ${dev.release}`);
+  // The installer reruns (repairs) the dev build it runs; no update check offers anything.
+  const choice = releaseChoice({ source: source(), running: async () => dev, arch: "linux-amd64", selfUpdate: async () => { throw new Error("no self-update"); } });
+  expect((await choice.choose(true))?.manifest.release).toBe(dev.release);
+  expect(await choice.choose(false)).toBeNull();
+  const other = { ...dev, release: `dev-${DEV_B.slice(0, 12)}`, kernel: DEV_B };
+  await expect(runUpgrade(w.host, w.store, other, { origin: "install", manifestSha256: h("9") })).rejects.toThrow(`${other.release} is a dev build: only the root`);
   await expect(w.run(["--build", DEV_B, "--force"])).rejects.toThrow(`--force re-runs only the running build: ${DEV_B.slice(0, 12)} is not running`);
+  // A release taken from a dev build may not jump a stop past the dev build's base either; the stop itself may be taken.
+  expect(skippedStop(dev, ["core-2026.12.14"], RELEASE.release)).toBe("core-2026.12.14");
+  expect(skippedStop(dev, ["core-2026.12.14"], "core-2026.12.14")).toBeNull();
   w.stops.push("core-2026.12.14");
   await expect(w.run(["--build", DEV_B])).rejects.toThrow("the release line's required stop core-2026.12.14 is ahead of this host");
   await expect(world(ON_PREVIOUS, { noSchema: true }).run(["--build", DEV_A])).rejects.toThrow("does not say how many migrations it packages (exit 125): no such entrypoint");
