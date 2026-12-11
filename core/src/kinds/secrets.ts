@@ -151,16 +151,19 @@ function* assignments(text: string, min: number): Generator<{ at: number; value:
   }
 }
 
-// Each assigned value hidden, quotes kept. A value already holding or starting the mask is left (a later pass meets earlier
-// masks); owner text instead masks a value only partly masked (a token inside a longer password) whole, and keeps a
-// placeholder as typed.
-function maskAssigned(text: string, min: number, hide: Hide, owner = false): string {
+// Each assigned value hidden, quotes kept, unless `kept` says it stays (`plain` is the value without its quotes).
+type Kept = (value: string, plain: string, at: number, text: string) => boolean;
+// A value already holding or starting the mask stays (the tape's rule, and a later pass meeting earlier masks).
+const masked: Kept = (value, _plain, at, text) => value.includes(MASK) || text.startsWith(MASK, at);
+// A value only partly masked (a token inside a longer password) is masked whole.
+const whole: Kept = (value, plain, at, text) => plain === MASK || (!/^["'`]/.test(value) && masked(value, plain, at, text));
+function maskAssigned(text: string, min: number, hide: Hide, kept: Kept = masked): string {
   let out = "";
   let from = 0;
   for (const { at, value } of assignments(text, min)) {
     const q = /^["'`]/.test(value) ? value.charAt(0) : "";
     const plain = q ? value.slice(1, -1) : value;
-    if (owner ? plain === MASK || OWNER_PLACEHOLDER.test(plain) : value.includes(MASK) || text.startsWith(MASK, at)) continue;
+    if (kept(value, plain, at, text)) continue;
     out += `${text.slice(from, at)}${q}${hide(plain)}${q}`;
     from = at + value.length;
   }
@@ -169,7 +172,7 @@ function maskAssigned(text: string, min: number, hide: Hide, owner = false): str
 
 /** Owner-typed text (the Board, the owner's MCP, an attested channel) with a key the owner types or pastes masked before it
  *  becomes task, comment or model content: the vendor token shapes and a credential-named assignment's value. */
-export const maskOwnerText = (text: string): string => maskAssigned(maskVendorTokens(text, MASK), 16, () => MASK, true);
+export const maskOwnerText = (text: string): string => maskAssigned(maskVendorTokens(text, MASK), 16, () => MASK, (value, plain) => plain === MASK || OWNER_PLACEHOLDER.test(plain));
 
 /** A credential-named assignment's value of `min`+ chars masked (a log masks short ones too). */
 export const maskAssignments = (text: string, min: number): string => maskAssigned(text, min, () => MASK);
@@ -206,7 +209,7 @@ export function maskLog(text: string, o: { found?: ((original: string) => void) 
   if (o.tape) return json(member(bearer(maskAssigned(out, 16, hide)), ESCAPED_JSON_SECRET));
   // Bearer values and members before assignments, so an assigned value never swallows a scheme or an escaped quote.
   const userinfo = out.replace(USERINFO, (_m, lead: string, pw: string, at: string) => `${lead}${hide(pw)}${at}`);
-  return maskAssigned(json(member(member(bearer(userinfo), ESCAPED_JSON_SECRET), ESCAPED_ANY_END)), 16, hide);
+  return maskAssigned(json(member(member(bearer(userinfo), ESCAPED_JSON_SECRET), ESCAPED_ANY_END)), 16, hide, whole);
 }
 
 /** Whether `value`, parsed from under the key `name`, is a literal credential: a credential name, and 16 characters or more

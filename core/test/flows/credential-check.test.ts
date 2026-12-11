@@ -61,9 +61,10 @@ test("one corpus through every masking strength: owner text, a run log, the tape
     [`password: "!@#%^&*()!@#%^&*()"`, `password: "${M}"`, `password: "${M}"`, `password: "${M}"`],
     // A log masks a JSON member before the assignment rule, so an escaped quote never ends the value early (the tape is frozen).
     [String.raw`{"password":"abcdefghijklmnop\"qrstuv"}`, `{"password":"${M}"qrstuv"}`, `{"password":"${M}"}`, `{"password":"${M}"qrstuv"}`],
+    [`password: "abcd Bearer ${"q".repeat(20)}"`, `password: "${M}"`, `password: "${M}"`, `password: "${M}"`],
     ["https://u:pw1@db.io/x?sig=ab@evil.io&k=1", "https://u:pw1@db.io/x?sig=ab@evil.io&k=1", `https://u:${M}@db.io/x?sig=${M}&k=1`, `https://u:pw1@db.io/x?sig=${M}&k=1`],
-    // A password holding a token: owner text masks it whole.
-    [`password: "pre-${AHQ}-post"`, `password: "${M}"`, `password: "pre-${M}"`, `password: "pre-${M}"`],
+    // A quoted password holding a token is masked whole (the tape keeps legacy's partial mask).
+    [`password: "pre-${AHQ}-post"`, `password: "${M}"`, `password: "${M}"`, `password: "pre-${M}"`],
     [JWT, M, M, M],
     [`x-${JWT}`, `x-${M}`, `x-${M}`, `x-${M}`],
   ];
