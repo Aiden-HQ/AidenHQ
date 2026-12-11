@@ -22,9 +22,12 @@ const NAMED: Record<string, string[]> = {
   "task.project": ["tasks", "home"],
   "upgrade.problem": ["updates"],
 };
-// No board read lists these: the kernel's own bookkeeping, a sandbox's life, and the code host's progress (shown by the task's own stream).
+// No board read lists these: the kernel's own bookkeeping, a sandbox's life, the code host's progress (shown by the task's own stream),
+// and the audit log's rows, which the page reads from the event log on load rather than from a live board stream.
 const NONE = new Set([
-  "check.started", "child.blocked", "child.done", "child.failed", "child.needs", "child.unarmed", "code.pushed", "delivery.resolved", "host.reboot", "import.interrupted", "import.resume",
+  "account.authenticator_reset", "account.invited", "account.mcp_client_revoked", "account.member_added", "account.password_changed", "account.password_link", "account.session_revoked",
+  "app.access", "app.role", "check.started", "child.blocked", "child.done", "child.failed", "child.needs", "child.unarmed", "code.pushed",
+  "connection.connect_started", "connection.disconnected", "connection.removed", "delivery.resolved", "host.reboot", "import.interrupted", "import.resume",
   "import.review", "import.wake", "ops.audit", "sandbox.collected", "sandbox.requested", "sandbox.stop_requested", "subscription.missed", "tool.args_lost", "tool.over_limit", "wait.ended",
 ]);
 
