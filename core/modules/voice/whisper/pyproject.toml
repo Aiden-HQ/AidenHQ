@@ -1,0 +1,60 @@
+[project]
+name = "whisper-asr-webservice"
+version = "1.10.0"
+description = "Whisper ASR Webservice is a general-purpose speech recognition webservice."
+requires-python = "==3.12.*"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "python-multipart",
+    "ffmpeg-python",
+    "numpy",
+    "openai-whisper",
+    "faster-whisper",
+    "whisperx==3.8.6",
+    "pyannote-audio==4.0.7",
+    "pyannote-core==6.1.0",
+    "pyannote-database==6.1.1",
+    "pyannote-metrics==4.2.0",
+    "pyannote-pipeline==4.1.0",
+    "tqdm",
+    "llvmlite",
+    "numba",
+    "torch==2.10.0",
+    "torchaudio==2.10.0",
+    "torchvision==0.25.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/ahmetoner/whisper-asr-webservice/"
+
+[project.scripts]
+whisper-asr-webservice = "app.webservice:start"
+
+[build-system]
+requires = ["poetry-core==2.5.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.poetry]
+packages = [{ include = "app" }]
+
+[tool.uv]
+exclude-newer = "P7D"
+# The source builds (this project, openai-whisper, antlr4) run in isolated environments that uv.lock does not record: pin their backends.
+build-constraint-dependencies = ["poetry-core==2.5.0", "setuptools==84.2.1", "wheel==0.48.0"]
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
+]
+# whisperx 3.8.6 declares huggingface-hub<1 and torch~=2.8 and no release declares newer; the image ran the newer ones (pip check's two tolerated lines).
+override-dependencies = ["huggingface-hub==1.27.0", "torch==2.10.0", "torchaudio==2.10.0", "torchvision==0.25.0", "torchcodec ; python_version < '0'"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
