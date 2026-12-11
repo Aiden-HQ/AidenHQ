@@ -30,7 +30,7 @@ const stored = <T>(v: unknown): T => v as T;
 const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
 
 // A meeting older than this at filing time files no tasks: backfilled notes of old meetings are history, not open loops.
-export const MAX_FILING_AGE_DAYS = 14;
+const MAX_FILING_AGE_DAYS = 14;
 
 /** The filing key of one meeting action: the core answers for it (open or closed), so an action is never filed twice. */
 export const filingKey = (meetingId: string, actionKey: string): string => `meeting:${meetingId}:${actionKey}`;

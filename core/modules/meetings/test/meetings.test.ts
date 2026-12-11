@@ -1061,10 +1061,16 @@ test("a publication for a meeting older than 14 days files nothing and settles; 
   const pass = await connect(h);
   await pass("both publications are announced", async () => (await published(h as HostWorld)).length === 2);
   const filed = (id: string) => h!.q("select m.marker from core.task_markers m where m.filer = 'meetings' and m.marker like $1", [`meeting:${id}:%`]);
-  await until("the recent meeting's actions are filed and both publications settle", async () => {
+  await until("the recent meeting's actions are filed", async () => {
     await tick(h!);
     await h!.core.pass();
-    return (await filed("evt-1")).length === 2 && (await store(h!, "select filed_at from mod_meetings.publications")).every((p) => p.filed_at != null);
+    return (await filed("evt-1")).length === 2;
+  }, 60_000);
+  await store(h, "update mod_meetings.publications set next_at = now()");
+  await until("both publications settle", async () => {
+    await tick(h!);
+    await h!.core.pass();
+    return (await store(h!, "select filed_at from mod_meetings.publications")).every((p) => p.filed_at != null);
   }, 240_000);
   expect(await filed("evt-old")).toHaveLength(0);
 }, 240_000);
