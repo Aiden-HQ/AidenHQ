@@ -1,9 +1,10 @@
+import { parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import type { TreeEntry, WorkspaceId } from "../kinds/index.ts";
+import { isMap, type TreeEntry, type WorkspaceId } from "../kinds/index.ts";
 import { SECRET_SHAPES } from "../memory/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Vault } from "./moddb.ts";
-import { AGENT_KEY } from "./fetch.ts";
+import { ruleKeys } from "./fetch.ts";
 import { treeDigest, type LoadedModule } from "./registry.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 import { errText } from "../kinds/index.ts";
@@ -91,16 +92,6 @@ function inside(s: string): [string, string][] {
   }
 }
 
-const Named = z.looseObject({ skills: z.array(z.string()).optional(), reports_to: z.string().optional() });
-const ManifestRefs = z.looseObject({
-  protocol: z.number().optional(),
-  version: z.string().optional(),
-  core: z.string().optional(),
-  name: z.string().optional(),
-  agents: z.record(z.string(), Named).optional(),
-  routines: z.record(z.string(), z.looseObject({ agent: z.string().optional() })).optional(),
-});
-
 /** The protocol 2 package of `module` from its folder's entries, or every reason it can't be shared. */
 function exportTree(module: string, entries: TreeEntry[], s: Sensitive): Exported {
   const within = s.secrets.flatMap(inside);
@@ -166,20 +157,24 @@ function exportTree(module: string, entries: TreeEntry[], s: Sensitive): Exporte
     } catch {
       raw = undefined;
     }
-    const m = ManifestRefs.safeParse(raw);
+    // Read as the loader reads a local module; the raw `version` and `core` are what the share itself carries.
+    const parsed = parseManifest(withLegacyLocalHeader(raw), "local");
+    const m = parsed.ok ? parsed.manifest : undefined;
+    const header = isMap(raw) ? raw : {};
     const ownerOf = (agent: string) => s.others.find((o) => o.agents.includes(agent))?.name;
     // Fixed text: a manifest value may itself hold a secret, so none is repeated here.
     const local = (what: string, other: string | undefined) => {
       if (other) findings.push({ file: "manifest.yaml", rule: "local-reference", detail: `${what} from another of this instance's local modules: share it inside this module, or drop it` });
     };
-    if (m.data?.name !== module) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: `its name is not ${module}` });
+    if (!m) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: "its manifest does not load as a module: fix it before sharing" });
+    else if (m.name !== module) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: `its name is not ${module}` });
     // A share is third-party on the install it reaches, where the local module API's version window does not apply.
-    if (m.data?.protocol === 2 && (m.data.version === undefined || m.data.core === undefined)) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: "it names no version or core: add both before sharing, as a shared module loads as third-party, where they are required" });
-    for (const a of Object.values(m.data?.agents ?? {})) {
+    if (m && (header.version === undefined || header.core === undefined)) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: "it names no version or core: add both before sharing, as a shared module loads as third-party, where they are required" });
+    for (const a of Object.values(m?.agents ?? {})) {
       for (const skill of a.skills ?? []) local("an agent uses a skill", s.others.find((o) => skill.startsWith(`${o.name}.`))?.name);
       if (a.reports_to) local("an agent reports to an agent", ownerOf(a.reports_to));
     }
-    for (const r of Object.values(m.data?.routines ?? {})) if (r.agent) local("a routine runs as an agent", ownerOf(r.agent));
+    for (const r of Object.values(m?.routines ?? {})) local("a routine runs as an agent", ownerOf(r.agent));
   }
   for (const f of files) findings.push(...scan(f.path, f.text));
   const unique = [...new Map(findings.map((f) => [`${f.file}|${f.rule}|${f.detail}`, f])).values()];
@@ -232,7 +227,7 @@ async function pinDigest(repos: RepoTrees, repo: string, sha: string, entries: T
   } catch {
     raw = undefined;
   }
-  const keys = Object.keys(ManifestRefs.safeParse(raw).data?.agents ?? {}).filter((k) => AGENT_KEY.test(k));
+  const keys = ruleKeys(raw);
   const rules = keys.length ? ((await repos.tree(repo, sha, "agents", READ_MAX)) ?? []) : [];
   for (const key of keys) {
     const rule = rules.find((e) => e.path === `${key}.md`);
@@ -247,7 +242,7 @@ async function pinDigest(repos: RepoTrees, repo: string, sha: string, entries: T
 export function shareFns(d: ShareDeps): Map<string, HostFn> {
   const fns = new Map<string, HostFn>();
   const add = <S extends z.ZodType>(name: string, args: S, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) =>
-    fns.set(name, { args, declared: (m: LoadedModule) => m.manifest.hub === true, run: (call, a) => run(call, args.parse(a)) });
+    fns.set(name, { args, declared: (m: LoadedModule) => m.manifest.powers?.includes("hub") === true, run: (call, a) => run(call, args.parse(a)) });
 
   // A local module's package at the commit the install pins (never a commit the worker names), or the scan's findings.
   add("share.export", z.strictObject({ module: NAME, sha: SHA.optional() }), async (_call, a) => {

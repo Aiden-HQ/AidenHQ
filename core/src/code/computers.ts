@@ -16,7 +16,7 @@ type Env = Record<string, string | undefined>;
 export type SandboxOpts = {
   launcher: { url: string; key(): string; boxUrl: string };
   codeHost: CodeHost;
-  // The bare repos of org `local` (the local code host's), whose change requests a module declaring `local_repos` serves.
+  // The bare repos of org `local` (the local code host's), whose change requests a module holding the `local_repos` power serves.
   localRepos?: string;
   // The kernel's git cache lives here.
   dataDir: string;

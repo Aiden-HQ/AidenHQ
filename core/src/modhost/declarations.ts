@@ -415,9 +415,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     if (coincide(lines.map((l) => l.cron).filter((x): x is string => x !== null))) refuse(`${at}: two of its schedules fire at the same moment; a routine files one task per schedule, so give them times that don't overlap`);
     // A routine with no schedule line still has its row, for its one-off runs (and phase 4's event).
     if (!lines.length) lines.push({ cron: null, tz: null });
-    // An `event:` block is the routine's selector (a legacy one-kind string becomes a list); `history` starts it at the
-    // oldest retained event instead of the head.
-    const event = r.event ? routineEvent(r.event, at) : undefined;
+    const event = r.event && (({ history, ...filter }) => ({ filter, history: history === true }))(r.event);
     // A third-party module's routines start paused until its Library install resumes them.
     const paused = r.status === "paused" || TIER[m.tier].routinesStartPaused;
     for (const [i, line] of lines.entries()) {
@@ -475,21 +473,6 @@ async function writeTicks(c: Load, m: LoadedModule, o: DeclOpts) {
     );
   }
   await tx.query("delete from core.module_ticks where workspace_id = $1 and module = $2 and not (name = any($3))", [ws, m.name, names]);
-}
-
-/** A routine's `event` block as the loader reads it, or why it can't load (the local-module check runs the same reading). */
-export function readRoutineEvent(raw: Record<string, unknown>): { filter: Selector; history: boolean } | { problem: string } {
-  const { history, ...rest } = raw;
-  // One kind or one resource may be written bare, as legacy manifests did (`resource: velocity`); "*" stays every resource.
-  const one = (v: unknown, all?: string) => (typeof v === "string" && v !== all ? [v] : v);
-  const parsed = Selector.safeParse({ ...rest, ...(rest.kind !== undefined ? { kind: one(rest.kind) } : {}), ...(rest.resource !== undefined ? { resource: one(rest.resource, "*") } : {}) });
-  if (!parsed.success) return { problem: `its event selector ${parsed.error.issues.map((i) => `${i.path.join(".") || "event"}: ${i.message}`).join("; ")}` };
-  if (history !== undefined && typeof history !== "boolean") return { problem: "event history is true or false" };
-  return { filter: parsed.data, history: history === true };
-}
-function routineEvent(raw: Record<string, unknown>, at: string): { filter: Selector; history: boolean } {
-  const r = readRoutineEvent(raw);
-  return "problem" in r ? refuse(`${at}: ${r.problem}`) : r;
 }
 
 // ---- Points ----

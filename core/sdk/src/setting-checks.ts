@@ -1,4 +1,4 @@
-// Setting-value checks shared by the kernel, the manifest loader and the Board. This file imports nothing: the Board web bundles it.
+// Setting-value and host checks shared by the kernel, the manifest loader and the Board. This file imports nothing: the Board web bundles it.
 
 const bound = (n: number) => n.toLocaleString("en-US");
 type NumberBounds = { min?: number | undefined; max?: number | undefined; whole?: boolean | undefined; exclusiveMin?: boolean | undefined };
@@ -24,10 +24,25 @@ export function numberProblem(value: unknown, b: NumberBounds): string | null {
 }
 
 const SECRET_PARAM = /token|key|secret|sig|password|passwd|auth|code|session|credential/i;
-const hostMatches = (host: string, pattern: string) => {
+// One reading of a host pattern (`api.example.com`, `*.example.com`, either with `:port`) and two policies over it.
+const hostPattern = (pattern: string) => {
+  const [host = "", port] = pattern.toLowerCase().split(":");
+  return { host, port, suffix: host.startsWith("*.") ? host.slice(1) : undefined };
+};
+const covers = (p: ReturnType<typeof hostPattern>, host: string, nested: boolean) => {
   const h = host.toLowerCase();
-  const p = pattern.toLowerCase();
-  return p.startsWith("*.") ? h.endsWith(p.slice(1)) && h.length > p.length - 1 : h === p;
+  if (p.suffix === undefined) return p.host !== "" && p.host === h;
+  return h.endsWith(p.suffix) && h.length > p.suffix.length && (nested || !h.slice(0, -p.suffix.length).includes("."));
+};
+/** Where a credential or a module's request may go: `*.example.com` covers exactly one more label, and a written port must be `port` ("" for the scheme's own). */
+export function hostMatches(pattern: string, host: string, port: string): boolean {
+  const p = hostPattern(pattern);
+  return (p.port === undefined || p.port === port) && covers(p, host, false);
+}
+// A URL setting's `host:` is the looser policy: `*.example.com` covers any depth of subdomain, and a pattern never names a port.
+const settingHostMatches = (host: string, pattern: string) => {
+  const p = hostPattern(pattern);
+  return p.port === undefined && covers(p, host, true);
 };
 
 
@@ -49,7 +64,7 @@ export function urlProblem(value: unknown, host?: string): string | null {
   if (u.hostname.endsWith(".")) return "a host name without a trailing dot";
   const name = u.hostname.toLowerCase();
   if (!name.includes(".") || /^\[|^[\d.]+$/.test(name) || /(^|\.)(localhost|local|internal|home|lan)$/i.test(name)) return "a public host name (not an IP address or a local name)";
-  if (host && !hostMatches(name, host)) return `the host must be ${host.startsWith("*.") ? `a ${host.slice(2)} address (${host})` : host}`;
+  if (host && !settingHostMatches(name, host)) return `the host must be ${host.startsWith("*.") ? `a ${host.slice(2)} address (${host})` : host}`;
   const secret = [...u.searchParams.keys()].find((k) => SECRET_PARAM.test(k));
   if (secret) return `no credentials in the URL (the "${secret}" parameter): connections sign in with Connect, and secrets live in the vault`;
   return null;

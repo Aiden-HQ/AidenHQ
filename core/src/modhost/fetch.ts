@@ -5,6 +5,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix, relative } from "node:path";
+import { parseManifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { errText, isMap, MarketplacePin, PIN_URL, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
@@ -293,6 +294,8 @@ function manifestOf(dir: string): Record<string, unknown> | undefined {
     return undefined;
   }
 }
+/** The agents whose instance rules (`agents/<key>.md`) a local module's pin carries: every agent key its manifest names. */
+export const ruleKeys = (manifest: unknown): string[] => (isMap(manifest) && isMap(manifest.agents) ? Object.keys(manifest.agents).filter((k) => AGENT_KEY.test(k)) : []);
 const named = (dir: string, name: string): string | undefined => {
   const m = manifestOf(dir);
   if (!m) return `no readable manifest.yaml`;
@@ -450,7 +453,10 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
               const dir = await cachedTree(w, f);
               const bad = named(dir, e.name);
               if (bad) throw new Error(bad);
-              const man = manifestOf(dir) ?? {};
+              // Listed only as it would load: the consent is read from the manifest the loader accepts.
+              const parsed = parseManifest(manifestOf(dir), "third-party");
+              if (!parsed.ok) throw new Error(`its manifest would not load: ${parsed.errors.join("; ")}`);
+              const man = parsed.manifest;
               return { listing: { name: e.name, marketplace: m.name, title: plainText(man.title, 80) || e.name, description: plainText(man.description, 300), sha: w.sha, from: { url: w.url, path: w.path }, consent: consentOf(man) } };
             } catch (err) {
               return { problem: `marketplace ${m.name}: ${e.name} not listed: ${errText(err).slice(0, 200)}` };
@@ -516,8 +522,7 @@ export async function fetchLocal(f: FetchOpts, root: string, instance: Instance,
     await extract(w, f, join(stage, "module"));
     const bad = named(join(stage, "module"), name);
     if (bad) return { refused: `${name}@${sha.slice(0, 12)}: ${bad}` };
-    const agents = manifestOf(join(stage, "module"))?.agents;
-    const keys = isMap(agents) ? Object.keys(agents).filter((k) => AGENT_KEY.test(k)) : [];
+    const keys = ruleKeys(manifestOf(join(stage, "module")));
     const repo = await repoAt(w, f);
     mkdirSync(join(stage, "rules"), { recursive: true });
     for (const key of keys) {
@@ -549,8 +554,7 @@ export function placeLocal(root: string, name: string, from: { module: string; r
     cpSync(from.module, join(stage, "module"), { recursive: true, verbatimSymlinks: true });
     const bad = named(join(stage, "module"), name);
     if (bad) return { refused: `${name}: ${bad}` };
-    const agents = manifestOf(join(stage, "module"))?.agents;
-    for (const key of isMap(agents) ? Object.keys(agents).filter((k) => AGENT_KEY.test(k)) : []) {
+    for (const key of ruleKeys(manifestOf(join(stage, "module")))) {
       const file = join(from.rules, `${key}.md`);
       if (!existsSync(file)) continue;
       if (!lstatSync(file).isFile()) return { refused: `${name}: agents/${key}.md is not a plain file` };

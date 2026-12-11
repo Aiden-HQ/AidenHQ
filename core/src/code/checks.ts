@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { z } from "zod";
-import type { CheckRecipe } from "@aidenhq/core-sdk";
+import type { CheckRecipe, Manifest } from "@aidenhq/core-sdk";
 import { checkInputKey, errText, Repo, SandboxId, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { CHECK_INPUT_MAX, HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { CheckSpec, KEPT_MAX, LocalRefused, storedKept, type GitCache, INSTANCE_WHY, isInstance, publishScopeRefusal, repoScope, taskBranchRefusal, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
@@ -268,13 +268,13 @@ const CloseArgs = z.strictObject({ repo: LocalRepo, number: z.number().int().pos
 const MergeArgs = z.strictObject({ repo: LocalRepo, number: z.number().int().positive(), head: Sha, check: z.string().min(1).max(100), id: SandboxId, dry: Dry });
 
 /**
- * The local code host's powers over the bare repos of org `local`, for a module declaring `local_repos: true`: create a repo,
+ * The local code host's powers over the bare repos of org `local`, for a module holding the `local_repos` power: create a repo,
  * open (or move) a change request from a branch, read one, close one, and merge one. A merge lands only the head it names, and only
  * when the check `check` the caller started (`id`) passed on that exact head: the kernel reads its receipt and verifies it
  * against the caller's recipe as installed now, under the repo's lock, before the compare-and-swap.
  */
 export function bindLocalRepoFns(host: ModuleHost, d: { store: Store; ws: WorkspaceId; changes: LocalChanges; checks: Checks; scope: LocalScope | undefined }): void {
-  const declared = (m: { manifest: { local_repos?: boolean | undefined } }) => m.manifest.local_repos === true;
+  const declared = (m: { manifest: Pick<Manifest, "powers"> }) => m.manifest.powers?.includes("local_repos") === true;
   const local = async <T>(f: () => Promise<T>): Promise<T> => {
     try {
       return await f();

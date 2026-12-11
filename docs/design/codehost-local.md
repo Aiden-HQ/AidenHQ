@@ -3,7 +3,7 @@
 A fresh install with no GitHub builds, reviews, merges and deploys agent-made apps, with every repository kept on the
 server. Module: `core/modules/codehost-local/`.
 
-The kernel keeps the bare repos of the org `local` (`local_repos: true` gives the module the host functions
+The kernel keeps the bare repos of the org `local` (`powers: [local_repos]` gives the module the host functions
 `codehost.local_{create,open,read,merge}`, run by `core/src/sandbox/local-changes.ts`). The module's tools are `repo_create`,
 `change_open` (opens or moves the branch's change and starts its `change` check on that head, through `checks.run`),
 `change_state`, `change_close` and `change_merge` (destructive, AI-reviewed). A merge names the head it means: the kernel re-reads

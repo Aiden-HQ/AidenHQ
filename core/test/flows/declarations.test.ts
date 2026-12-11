@@ -382,7 +382,7 @@ test("a recipe run is held to its uses on every route", async () => {
   const recipe = mod(h, "kit-recipe");
   // The event block gives the recipe an agent subscription: the route an open standing task can be adopted from.
   const digest = recipe.manifest.routines?.["kit-digest"] ?? fail("no kit-digest routine");
-  const asEvent = (manifest: typeof recipe.manifest) => ({ ...manifest, routines: { ...manifest.routines, "kit-digest": { ...digest, event: { connection: "kit", resource: "*" } } } });
+  const asEvent = (manifest: typeof recipe.manifest) => ({ ...manifest, routines: { ...manifest.routines, "kit-digest": { ...digest, event: { connection: "kit", resource: "*" as const } } } });
   expect(await h.host.publish({ ...recipe, manifest: asEvent({ ...recipe.manifest, uses: { kit: "write" } }) })).toEqual({ ok: true });
   const [w] = await h.q("select task_template from core.schedules where key = 'kit-recipe.kit-digest'");
   expect(w?.task_template.tools).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points", "web.fetch", "web.search"]);

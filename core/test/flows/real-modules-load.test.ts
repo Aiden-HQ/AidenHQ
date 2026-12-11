@@ -70,16 +70,8 @@ const LEGACY = [
 
 // Names another module's port still owes, each with why: none is a task tool, and each line goes when its port lands.
 const OWED: Record<string, string> = {
-  "app-maintainer handbook: app_api": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: app_build_update": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: app_check": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: app_view": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: warehouse_query": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: primer_create_document": "the apps platform's agent tools are still being ported",
-  "app-maintainer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
   "architect skill agent-builder.agent-definition: app_api": "the apps platform's agent tools are still being ported",
   "architect skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "engineer skill engineering.fleet-change: app_api": "the apps platform's agent tools are still being ported",
   "engineer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
   // A shared skill naming the review tools only Engineers hold (as in legacy).
   "app-maintainer skill engineering.write-code: code_review_findings": "only Engineers review code (legacy granted the same)",
@@ -123,8 +115,6 @@ const OWED: Record<string, string> = {
   "assistant skill google.gmail-writes: gmail_draft_delete": "the shared skill names every Gmail write; a single-draft delete is not granted to the Researcher",
   "assistant skill google.docs-writes: drive_create_file": "legacy never granted it to the Researcher",
   "assistant routine inbox-zero.inbox-zero: routine_events": "paused until phase 4 serves the event routine reads",
-  "assistant skill chief-of-staff.research-tools: meeting_note_correct": "ops_mcp (the meeting notes) is not ported",
-  "assistant skill chief-of-staff.task-replies: meeting_note_correct": "ops_mcp (the meeting notes) is not ported",
   "fleet-steward skill fleet-steward.fleet-check: github_product_issue": "the Fleet Steward's port is in flight",
   "reviewer-manager handbook: code_review_dismiss": "dismissing a finding is the owner's on the board",
 };
@@ -278,6 +268,8 @@ describe("on the real modules' boot", () => {
       }
     }
     expect(missing.filter((m) => !OWED[m]).sort()).toEqual([]);
+    // An owed name that is offered now leaves the list, so the list never goes stale.
+    expect(Object.keys(OWED).filter((k) => !missing.includes(k))).toEqual([]);
   }, 120_000);
 
   test("every ported connection module loads and publishes its tools and connections", async () => {
