@@ -25,15 +25,6 @@ export const ToolView = z.object({
   tail: z.literal(true).optional(),
 });
 export type ToolView = z.infer<typeof ToolView>;
-/**
- * The coding tool (`code.code_session`): granted as a read, but its call edits, commits and tests in a box across journal
- * steps and a wait of up to hours. So the watchdog counts it as a write, and owner chat is never offered it. [R:core.no-chat-suspension]
- */
-export const suspends = (t: Pick<ToolView, "connection" | "tool">): boolean => t.connection === "code" && t.tool === "code_session";
-/** `code.publish`: pushes a branch an agent's own run uploaded from its computer (ADR 0024), so only a Codex run is offered it. */
-export const fromComputer = (t: Pick<ToolView, "connection" | "tool">): boolean => t.connection === "code" && (t.tool === "publish" || t.tool === "publish_reviewed" || t.tool === "apply");
-
-
 // `productRepo`, `instanceRepo`: the install's settings (github_product_repo, instance_repo), named so a run never guesses them.
 export type Facts = { ownerName: string; timezone: string; timeFormat: "12h" | "24h"; agentsOrgs: string[]; productRepo?: string; instanceRepo?: string };
 // A thread line or input, classified by the shell from its verified author: only the owner principal is a user turn.

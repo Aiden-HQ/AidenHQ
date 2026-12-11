@@ -1,12 +1,11 @@
 import { z } from "zod";
 import type { AttemptCtx } from "../work/index.ts";
 import { pageSpendLimit } from "../work/index.ts";
-import type { CodeSession } from "../sandbox/index.ts";
+import { suspends, type CodeSession } from "../sandbox/index.ts";
 import { holds } from "../policy/index.ts";
-import type { ToolResult } from "../writes/index.ts";
-import { cap, fence } from "./fence.ts";
+import { fence } from "./fence.ts";
 import { fitText, resultText } from "../tool-text/index.ts";
-import { suspends, type ToolView } from "./render.ts";
+import type { ToolView } from "./render.ts";
 import { coreToolOf, runCore, type Status, type ToolEnv } from "./tools.ts";
 import { refOf } from "./core-kit.ts";
 import { WEB } from "../tool-rows/index.ts";
@@ -31,20 +30,17 @@ export type CallOutcome = {
   armed?: true;
 };
 
-// The core tools that arm a wake of the run's task when they go through (the loop's `ask` returns its answer: nothing is left armed).
-const ARMS = new Set(["remind_at", "task_block"]);
 const Armed = z.looseObject({ armed: z.literal(true) });
 const armedBy = (result: unknown) => Armed.safeParse(result).success;
 
 // A scheduled run that changed nothing closes on one line; the reads behind it are listed from its calls, so its record says what
 // was checked, whatever the runtime and whatever the agent. Reads of the agent's own guidance say nothing about the work. Only a
 // read's switches (`mine`, `due`) are named: an argument's value can be private (a search term, an address), so it stays out.
-const GUIDANCE = new Set(["core.skill_read", "core.advisor_ask", "core.owner_profile"]);
 const CHECKED_MAX = 8;
 
 /** What a read looked at, for the "Checked:" line: the tool and the switches it set. undefined: a read of guidance. */
 function readLabel(tool: Pick<ToolView, "connection" | "tool">, args: unknown): string | undefined {
-  if (GUIDANCE.has(`${tool.connection}.${tool.tool}`)) return undefined;
+  if (tool.connection === "core" && coreToolOf(tool.tool)?.guidance) return undefined;
   const on = Object.entries(args !== null && typeof args === "object" ? args : {}).flatMap(([k, v]) => (v === true ? [k] : []));
   const name = `${tool.connection}.${tool.tool}`;
   return on.length ? `${name} (${on.join(", ")})` : name;
@@ -85,7 +81,8 @@ export type DispatchDeps = {
 export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; tool: ToolView; args: unknown; detach: boolean; epoch?: string }): Promise<CallOutcome> {
   const { name, tool, args } = c;
   const a: AttemptCtx = env.a;
-  if (tool.connection === "core" && coreToolOf(tool.tool)) {
+  const core = tool.connection === "core" ? coreToolOf(tool.tool) : undefined;
+  if (core) {
     const r = await d.beating(() => runCore(env, name, tool.tool, args));
     return {
       output: tool.fenced && !r.error ? fence(fitText(r.text, TOOL_RESULT_MAX), `core.${tool.tool}`) : r.text,
@@ -93,7 +90,7 @@ export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; 
       ...(r.close ? { close: r.close, ...(r.note !== undefined ? { closeNote: r.note } : {}) } : {}),
       ...(r.reply ? { reply: r.reply } : {}),
       ...(r.images ? { images: r.images } : {}),
-      ...(!r.error && ARMS.has(tool.tool) ? { armed: true as const } : {}),
+      ...(!r.error && core.arms ? { armed: true as const } : {}),
     };
   }
   if (tool.connection === WEB) {

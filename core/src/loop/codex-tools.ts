@@ -3,15 +3,16 @@ import { z } from "zod";
 import type { Tx } from "../store/index.ts";
 import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
 import { ModelErrorKind } from "../models/index.ts";
-import { catalogDigest, patchedSpec, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
+import { catalogDigest, patchedSpec, suspends, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
 import { holds, PolicyRefused } from "../policy/index.ts";
 import { lockNumbering, OwnerCall, pageSpendLimit, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
 import { callKind, runCall } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
-import { suspends, type ToolView } from "./render.ts";
+import type { ToolView } from "./render.ts";
 import { coreToolOf } from "./tools.ts";
-import { formMarker, Questions, refOf } from "./core-kit.ts";
+import { formMarker, refOf } from "./core-kit.ts";
+import { Questions } from "../tool-rows/index.ts";
 import { askAndWait } from "./task-tools.ts";
 import { countUse, didYouMean, legacyHint, TAIL_TOOLS, tailCall, tailSignal } from "./tail.ts";
 
@@ -22,8 +23,7 @@ import { countUse, didYouMean, legacyHint, TAIL_TOOLS, tailCall, tailSignal } fr
 
 // The coding tool holds the attempt on a box of its own; a Codex run is already in its computer. Its `ask` files the question
 // and ends the turn, and the answer wakes the task (legacy's `task_wait {for, question}`), as `askAndWait` does.
-const HELD = (t: Pick<ToolView, "connection" | "tool">) => suspends(t);
-const isAsk = (t: Pick<ToolView, "connection" | "tool">) => t.connection === "core" && t.tool === "ask";
+const isAsk = (t: Pick<ToolView, "connection" | "tool">) => t.connection === "core" && coreToolOf(t.tool)?.asks === true;
 const AskArgs = z.object({ question: z.string(), questions: Questions.optional(), owner: OwnerCall.optional() });
 // What an untrusted run may still use (ADR 0022): the core's own tools, which reach no connection.
 const UNTRUSTED_OK = (t: Pick<ToolView, "connection">) => t.connection === "core";
@@ -113,7 +113,7 @@ async function journal(tx: Tx, c: Box, state: RunState, step: string, answer: { 
 }
 
 /** The tools a Codex run is offered, in the loop's order: every one is callable by name, the tail ones too. */
-export const codexTools = (offered: readonly ToolView[], untrusted: boolean): ToolView[] => offered.filter((t) => !HELD(t) && (!untrusted || UNTRUSTED_OK(t)));
+export const codexTools = (offered: readonly ToolView[], untrusted: boolean): ToolView[] => offered.filter((t) => !suspends(t) && (!untrusted || UNTRUSTED_OK(t)));
 /** The set a run's thread resumes under: what it lists and what its tail holds (the tail names its instructions carry). */
 export const threadTools = (tools: readonly ToolView[]): { name: string; core: boolean }[] => [
   ...listedTools(tools).map((t) => ({ name: t.name, core: t.connection === "core" })),

@@ -1,4 +1,3 @@
-import { z } from "zod";
 import type { Models } from "../models/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody } from "../work/index.ts";
@@ -7,33 +6,28 @@ import { startOfDay } from "../notify/index.ts";
 import { ACK_AFTER_MS, failedReply } from "./chat.ts";
 import type { ContextDeps } from "./context.ts";
 import { createReviewer } from "./review.ts";
-import type { IsolatedRun } from "./pdf.ts";
 import { createStream, type StreamBus } from "./stream.ts";
-import type { DeployPort, LinkedState, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
+import { pickPorts, type DeployPort, type Ports } from "./core-kit.ts";
 import { coreTools, type BilledCall } from "./tools.ts";
 import { codexCalls } from "./codex-tools.ts";
 import { createCodexBody, settleAsked } from "./codex-body.ts";
-import type { AgentCalls, AgentInbox, AgentRuns, FilingGate } from "../sandbox/index.ts";
+import type { AgentCalls, AgentInbox, AgentRuns } from "../sandbox/index.ts";
 import { codexInbox } from "./codex-input.ts";
 import { clearNoComputers, raiseNoComputers } from "./no-computers.ts";
 import { proofWithoutComputers } from "./proof.ts";
-import type { AttemptCtx, ModuleGate } from "../work/index.ts";
+import type { AttemptCtx } from "../work/index.ts";
 import type { AttemptRef } from "../kinds/index.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
-export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides" | "declared"> & { setupGuide?: SetupGuidePort; linkedState?: LinkedState; filing?: FilingGate; fleet?: ModuleGate };
+export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides" | "declared"> & Pick<Ports, "setupGuide" | "linkedState" | "filing" | "fleet">;
 
-type LoopDeps = Omit<ContextDeps, "coreTools"> & {
-  models: Models;
-  ackAfterMs?: number;
-  pauseMs?: number;
-  stream?: StreamBus;
-  // Where untrusted attachments are parsed (the module host's sandbox); without it a PDF reads as having no text.
-  isolated?: IsolatedRun;
-  // How `web.fetch` reaches the public web (the module host's net policy); without it no page is read.
-  fetchPage?: PageFetch;
-  searchTasks?: TaskSearch;
-};
+type LoopDeps = Omit<ContextDeps, "coreTools"> &
+  Pick<Ports, "isolated" | "fetchPage" | "searchTasks"> & {
+    models: Models;
+    ackAfterMs?: number;
+    pauseMs?: number;
+    stream?: StreamBus;
+  };
 
 // Every install runs agents in their computers (legacy ran every job in one, kernel/src/sandbox.ts): a kernel with no launcher
 // says so on every run, loudly, and runs nothing.
@@ -61,7 +55,8 @@ export function createLoop(d: LoopDeps): {
     build: ({ store, billing, host, deploy, runs }) => {
       const inbox = codexInbox({ store, attests: d.attests, facts: d.facts });
       const runLog = runs ? runs.log.bind(runs) : undefined;
-      const run = runs ? createCodexBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, ...(runLog ? { runLog } : {}), inbox, ...(deploy ? { deploy } : {}) }) : undefined;
+      const ports = pickPorts({ ...d, ...host, deploy, runLog });
+      const run = runs ? createCodexBody({ ...d, ...host, ...ports, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, inbox }) : undefined;
       if (!run) d.log("loop: this kernel runs no agent computers: no agent can run", {});
       const WAITS_FOR_COMPUTERS = "**Waiting:** this server runs no agent computers right now, and every agent runs in its computer. This answer comes once they run again (see Needs you).";
 // A kernel with computers closes the owner's "need agent computers" task with its first run in each workspace.
@@ -99,15 +94,7 @@ export function createLoop(d: LoopDeps): {
         agentInbox: inbox,
         agentStream: (ref, delta) => stream.publish(ref, delta),
         agentCalls: (attempt) =>
-          codexCalls({
-            ...d,
-            ...host,
-            store,
-            billedCall: billing.billedCall,
-            ...(deploy ? { deploy } : {}),
-            ...(runLog ? { runLog } : {}),
-            attempt,
-          }),
+          codexCalls({ ...d, ...host, ...ports, store, billedCall: billing.billedCall, attempt }),
       };
     },
   };
