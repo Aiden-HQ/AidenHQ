@@ -33,6 +33,8 @@ const host = dockerHost({
   project,
   state: async () => ({ exposure, launcher: false }),
   verifyRoute: async () => ({ ok: true }),
+  drain: async () => undefined,
+  busy: async () => 0,
 
   selfReplace: async () => undefined,
 });

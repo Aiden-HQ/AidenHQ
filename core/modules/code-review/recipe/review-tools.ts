@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 type Git = (...args: string[]) => string;
-type Args = Record<string, any>; // the model's JSON arguments: each tool reads what it declares in its schema
+type Args = Record<string, unknown>; // the model's JSON arguments: argsProblem has checked each against the tool's schema
 interface Tool { description: string; schema: Record<string, unknown>; required?: string[] | undefined; run: (a: Args) => string | Promise<string> }
 interface Pos { line: number }
 interface Range { start: Pos }
@@ -47,6 +47,7 @@ export function argsProblem(tool: { schema: Record<string, unknown>; required?: 
   if (!tool) return "no such tool";
   const props: Record<string, unknown> = { ...tool.schema, from: { type: "integer" } };
   for (const [k, v] of Object.entries(args ?? {})) {
+    // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
     const type = (props[k] as { type?: string | undefined } | undefined)?.type;
     if (!type) return `no argument ${k}`;
     if (!(type === "integer" ? Number.isInteger(v) : type === "boolean" ? typeof v === "boolean" : typeof v === type)) return `${k} must be ${type === "integer" ? "an integer" : `a ${type}`}`;
@@ -115,7 +116,7 @@ export function tools(root: string, base: string): Record<string, Tool> {
       required: ["sha"],
       run: ({ sha, path }) => {
         if (!/^[0-9a-f]{7,40}$/.test(String(sha))) throw new Error("sha: a commit sha (7-40 hex characters)");
-        if (!path) return git("show", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", sha);
+        if (!path) return git("show", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", String(sha));
         const rel = String(path).replace(/^\/+/, "");
         // A file absent at a commit is a normal finding for a reviewer, never a failed tool call the finder must recover from.
         if (!has(`${sha}^{commit}`)) throw new Error(`no such commit: ${sha}`);
@@ -133,7 +134,7 @@ export function tools(root: string, base: string): Record<string, Tool> {
       required: ["pattern"],
       run: ({ pattern, path, ignore_case }) => {
         try { return git("grep", "-n", "-I", "-E", "--no-color", ...(ignore_case ? ["-i"] : []), "-e", String(pattern), "--", inside(path)); }
-        catch (e) { if ((e as { status?: number | undefined }).status === 1) return "no matches"; throw e; }
+        catch (e) { if (typeof e === "object" && e !== null && Reflect.get(e, "status") === 1) return "no matches"; throw e; }
       },
     },
     ...(process.env.REVIEW_LSP ? lspTools(root, inside, git) : {}),
@@ -166,6 +167,7 @@ function lspTools(root: string, inside: (p?: unknown | undefined) => string, git
     const request = (method: string, params: unknown) => new Promise<Loc | Loc[] | null | undefined>((ok, fail) => {
       const i = ++id;
       const t = setTimeout(() => { waiting.delete(i); fail(new Error(`${method} timed out`)); }, 60_000);
+      // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
       waiting.set(i, (m: Rpc) => { clearTimeout(t); m.error ? fail(new Error(m.error.message)) : ok(m.result as Loc | Loc[] | null | undefined); });
       send({ id: i, method, params });
     });

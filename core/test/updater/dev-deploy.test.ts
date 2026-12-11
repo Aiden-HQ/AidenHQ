@@ -128,7 +128,7 @@ test("a dev build runs the release's phases, holds the host from automatic updat
   const first = await output(() => w.run(["--build", DEV_A]));
   expect(first.code).toBe(0);
   expect(first.lines.at(-1)).toBe(`dev-${DEV_A.slice(0, 12)}: good`);
-  expect(first.lines.at(-2)).toMatch(/^phase timings: verified \d+ s, preflight \d+ s, pulled \d+ s, stopped \d+ s, dumped \d+ s, migrated \d+ s, started \d+ s, prepared \d+ s, reopening \d+ s, good \d+ s; total \d+ s, board dark \d+ s$/);
+  expect(first.lines.at(-2)).toMatch(/^phase timings: verified \d+ s, preflight \d+ s, pulled \d+ s, draining \d+ s, stopped \d+ s, dumped \d+ s, migrated \d+ s, started \d+ s, prepared \d+ s, reopening \d+ s, good \d+ s; total \d+ s, board dark \d+ s$/);
   // The local images, by their official names at the local digests, plus the pins; the updater is the running one.
   const s = (await w.store.read()) as UpdaterState;
   expect(s.to).toMatchObject({ release: `dev-${DEV_A.slice(0, 12)}`, kernel: DEV_A, base: PREVIOUS.release, schema: 19, min_from: null });

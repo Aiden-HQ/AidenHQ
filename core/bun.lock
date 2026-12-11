@@ -75,7 +75,7 @@
     },
     "sdk": {
       "name": "@aidenhq/core-sdk",
-      "version": "2.5.0",
+      "version": "2.6.0",
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.32.2",
         "canonicalize": "5.1.0",

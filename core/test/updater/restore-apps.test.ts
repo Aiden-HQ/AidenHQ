@@ -13,7 +13,7 @@ const host = (exec: Exec, data = Paths.data) => {
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
     verifyRoute: async () => ({ ok: true }),
     packages: async () => undefined,
-    selfReplace: async () => undefined,
+    selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0,
   };
   return dockerHost(o);
 };
@@ -215,7 +215,7 @@ test("a stop loads the AppArmor profile into the running kernel before any servi
     return { code: 0, out: "", err: "" };
   };
   try {
-    const h = dockerHost({ packages: async () => undefined, paths: { ...Paths, data: dir }, compose: ["docker", "compose", "-p", "test", "-f", "test.yaml"], exec, apparmorDir: dir, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
+    const h = dockerHost({ packages: async () => undefined, paths: { ...Paths, data: dir }, compose: ["docker", "compose", "-p", "test", "-f", "test.yaml"], exec, apparmorDir: dir, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0 });
     await h.quiesce();
     const load = calls.findIndex((c) => c[0] === "apparmor_parser" && c[1] === "-r");
     const stopKernel = calls.findIndex((c) => c.includes("stop") && c.includes("kernel"));
@@ -249,6 +249,8 @@ test("a package step that restarts Docker brings back the app boxes live-restore
       state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
       verifyRoute: async () => ({ ok: true }),
       selfReplace: async () => undefined,
+      drain: async () => undefined,
+      busy: async () => 0,
     });
     await h.packages();
     // In the launcher's start order, not Docker's newest-first listing.

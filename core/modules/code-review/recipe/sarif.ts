@@ -16,7 +16,16 @@ export function relPath(p: unknown, root: string) {
 }
 /** A line format's findings, or a throw when the text has content but not one line of that format (a crashed tool's message). */
 const some = (text: string, out: Raw[], what: string) => { if (!out.length && text.trim()) throw new Error(`no ${what} in it`); return out; };
+// as: an integer, checked on this line
 const num = (v: unknown, fallback = 1) => (Number.isInteger(v) && (v as number) >= 1 ? (v as number) : fallback);
+
+function sarifRules(run: { tool?: { driver?: { rules?: unknown } } } | undefined): SarifRule[] {
+  const rules = run?.tool?.driver?.rules;
+  if (rules === undefined) return [];
+  if (!Array.isArray(rules)) throw new Error("not SARIF: driver.rules is not a list");
+  return rules;
+}
+type SarifRule = { id?: unknown; defaultConfiguration?: { level?: unknown }; help?: { text?: unknown } };
 
 /** SARIF 2.1: level error is important, warning and note are nits; `cap: "nit"` (a tool that marks everything an error) makes all nits. */
 function readSarif(text: string, root: string, cap?: "nit" | undefined): Raw[] {
@@ -25,7 +34,7 @@ function readSarif(text: string, root: string, cap?: "nit" | undefined): Raw[] {
   const out: Raw[] = [];
   for (const run of doc.runs) {
     const tool = String(run?.tool?.driver?.name ?? "tool");
-    const rules = new Map<string, any>(((run?.tool?.driver?.rules ?? []) as any[]).map((r) => [String(r?.id), r]));
+    const rules = new Map<string, SarifRule>(sarifRules(run).map((r: SarifRule) => [String(r?.id), r]));
     for (const res of Array.isArray(run?.results) ? run.results : []) {
       const rule = String(res?.ruleId ?? res?.rule?.id ?? "?");
       const level = String(res?.level ?? rules.get(rule)?.defaultConfiguration?.level ?? "warning");
@@ -55,13 +64,14 @@ function readVulture(text: string): Raw[] {
 }
 
 /** scc --by-file -f json: the most complex files, as nits at line 1. */
+type SccFile = { Location?: string; Complexity: number; Code?: number; Lines?: number };
 const HOTSPOT_COMPLEXITY = 50;
 const HOTSPOTS = 10;
 function readScc(text: string): Raw[] {
   const doc = JSON.parse(text);
   if (!Array.isArray(doc)) throw new Error("not scc's JSON: a list of languages");
-  const files = doc.flatMap((l: any) => (Array.isArray(l?.Files) ? l.Files : []));
-  return files.filter((f: any) => Number(f?.Complexity) >= HOTSPOT_COMPLEXITY).sort((a: any, b: any) => b.Complexity - a.Complexity).slice(0, HOTSPOTS).map((f: any) => ({
+  const files: SccFile[] = doc.flatMap((l: { Files?: unknown }) => (Array.isArray(l?.Files) ? l.Files : []));
+  return files.filter((f) => Number(f?.Complexity) >= HOTSPOT_COMPLEXITY).sort((a, b) => b.Complexity - a.Complexity).slice(0, HOTSPOTS).map((f) => ({
     severity: "nit" as const, path: String(f.Location ?? ""), line: 1, title: cut(`Complexity hotspot: ${f.Complexity} branch points`, 120), why: `${f.Location} has ${f.Complexity} branch points in ${f.Code} lines of code (${f.Lines} lines in all): one of the most complex files in the repository.`,
     evidence: `scc: complexity ${f.Complexity}, ${f.Code} code lines`, fix_brief: "Split it along its responsibilities, starting with the most branching functions.",
   }));

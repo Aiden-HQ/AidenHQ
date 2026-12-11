@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { deliverEach, deliverOnce, isMap, NeedsAuthorization, readTool, REPO_NAME, retryAtOf, sourceOps, type HostApi, type SourceImpl } from "../src/index.ts";
+import { callingAgent, deliverEach, deliverOnce, isMap, NeedsAuthorization, readTool, REPO_NAME, retryAtOf, sourceOps, type HostApi, type SourceImpl } from "../src/index.ts";
 
 test("REPO_NAME is owner/name", () => {
   expect(["acme/api", "a-b.c/d_e.f"].every((r) => REPO_NAME.test(r))).toBe(true);
@@ -96,4 +96,12 @@ test("sourceOps reads a rejected page token as a dead cursor", async () => {
   const impl = { decl: {}, scopes: dead, start: dead, fetch: dead } as unknown as SourceImpl;
   const ops = sourceOps({ s: impl }) as (rest: string, input: unknown, ctx: HostApi) => Promise<unknown>;
   expect(await ops("s.fetch", { account: "a", scope: "c", from: { token: "t", page: "p" }, mode: "live" }, {} as never)).toEqual({ cursorInvalid: true });
+});
+
+test("callingAgent names the agent a call runs as, and nobody when the host refuses or answers otherwise", async () => {
+  const host = (answer: () => Promise<unknown>) => ({ host: answer }) as never;
+  expect(await callingAgent(host(async () => ({ key: "aria", name: "Aria" })))).toEqual({ key: "aria", name: "Aria" });
+  expect(await callingAgent(host(async () => Promise.reject(new Error("only an agent's own call asks who it runs as"))))).toBeUndefined();
+  expect(await callingAgent(host(async () => ({ key: "aria" })))).toBeUndefined();
+  expect(await callingAgent(host(async () => null))).toBeUndefined();
 });

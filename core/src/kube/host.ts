@@ -257,6 +257,15 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     return Number(rows[0]?.n ?? 0);
   };
 
+  // One deadline covers the key's read and the kernel's answer: a stalled API server never holds the drain past it.
+  const probe = async (path: string, method: "GET" | "POST", timeoutMs: number) => {
+    const signal = AbortSignal.timeout(timeoutMs);
+    const expired = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    expired.catch(() => undefined);
+    const key = b64((await Promise.race([k.get("secrets", KERNEL_ENV_SECRET), expired]))?.data?.AIDENHQ_PROBE_KEY ?? "");
+    return fetch(new URL(path, kernel), { method, signal, headers: key ? { "x-aidenhq-probe": key } : {} });
+  };
+
   const host: KubeHost = {
     platform: true,
     render,
@@ -277,6 +286,15 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
         await k.delete("pods", pod, { graceSeconds: 0 });
         if (missing) throw new Error(`pulling ${rewriteImage(ref, o.registry)} failed (${missing})`);
       }
+    },
+    // The kernel's probes, as on a server (`updater/wire.ts`): the probe key is in the kernel's env Secret.
+    async drain(timeoutMs) {
+      const r = await probe("/v1/drain", "POST", timeoutMs);
+      if (r.status !== 200) throw new Error(`the kernel answered ${r.status}`);
+    },
+    async busy(timeoutMs) {
+      const r = await probe("/v1/busy", "GET", timeoutMs).catch(() => undefined);
+      return r?.status === 200 ? z.object({ busy: z.number() }).parse(await r.json()).busy : undefined;
     },
     async stop() {
       await scale("kernel", 0);

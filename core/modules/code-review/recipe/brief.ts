@@ -75,6 +75,7 @@ export const cap = (s: unknown, n: number) => String(s ?? "").replace(/\u0000/g,
 export const KEYS = /\bahq[a-z]{0,3}_[A-Za-z0-9._-]{8,}|\bsk-[A-Za-z0-9_-]{16,}/g;
 /** Scrubs credentials from everything an engine hands back: the run's token (a shell could read it from the process tree) and key-shaped text. */
 export function scrub(r: EngineResult, secrets: unknown[] = [process.env.OPENROUTER_API_KEY]): EngineResult {
+  // as: checked by the typeof or filter on this line or above
   const known = secrets.filter((k) => typeof k === "string" && k.length >= 8) as string[];
   const s = (t: string) => known.reduce((acc, k) => acc.replaceAll(k, "[redacted]"), t).replace(KEYS, "[redacted]");
   return { ...r, message: s(String(r.message ?? "")), ...(r.cause ? { cause: s(r.cause) } : {}), ...(r.incomplete ? { incomplete: s(r.incomplete) } : {}), ...(r.untracked ? { untracked: s(r.untracked) } : {}),
@@ -129,6 +130,7 @@ function balanced(text: string, from: number) {
 export function answer(message: unknown, ok: (j: Record<string, unknown>) => boolean = () => true) {
   const text = String(message ?? "").trim();
   const parse = (t: string) => { try { return JSON.parse(t.trim()); } catch { return undefined; } };
+  // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
   const plain = (j: unknown) => (j && typeof j === "object" && !Array.isArray(j) ? (j as Record<string, unknown>) : undefined);
   const whole = plain(parse(text));
   if (whole) return ok(whole) ? whole : undefined;

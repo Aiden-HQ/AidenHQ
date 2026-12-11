@@ -266,7 +266,7 @@ test("only a message answers an ask: a label change in its conversation does not
   await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:i")));
   const item = (kind: string, id: string) => ({ position: "9", source: "slack", connection: "slack", kind, at: "2026-12-02T09:00:00Z", body: { resource: "C1", id, object: id, thread: "1700000000.000100", author: "u-sam", text: "x" } });
   const invoke = (e: unknown) => x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [e] }, 20_000);
-  await invoke(item("label_change", "C1:1700000000.000100:label:1"));
+  await invoke(item("label_added", "C1:1700000000.000100:label:1"));
   await invoke(item("reaction_added", "C1:1700000000.000100:reaction:1"));
   expect((await obligation(x, "test:i")).rev).toBe(0);
   await invoke(item("message", "C1:1700000000.000200"));

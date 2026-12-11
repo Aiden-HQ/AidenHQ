@@ -83,7 +83,7 @@ agents:
   intake.rules?:
     - { id: leave-replies, match: { connection: google_workspace, kind: [calendar_reply] }, action: leave }
   intake.sources?:
-    - { id: gmail, connection: google_workspace, prefix: gmail, label: Email, channels: false }
+    - { id: gmail, connection: google_workspace, prefix: gmail, label: Email, channels: false, conv: "{thread}", clear: { tool: gmail_label, args: { thread_id: "{thread}", remove: [Aiden], account: "{account}" } } }
     - { id: slack, connection: slack, prefix: slack, label: Slack }`,
   },
   "chief-of-staff": CHIEF_OF_STAFF,

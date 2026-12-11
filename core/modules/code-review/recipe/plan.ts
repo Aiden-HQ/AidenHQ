@@ -18,6 +18,7 @@ import { globRe } from "./review-checklist.ts";
 import { history } from "./review.ts";
 import { changed, scope } from "./scope.ts";
 import { randomBytes } from "node:crypto";
+import { errText } from "./proc.ts";
 
 const LINES_MAX = 40_000, BYTES_MAX = 14_000;
 export const FILES_MAX = 150;
@@ -85,18 +86,23 @@ const projectTags = (its: Item[], of: ReturnType<typeof projects>) => of.filter(
 
 /** The model's answer as areas of the items, or why it can't be one. The longest matching prefix (a folder ending in `/`, or a file path) owns a file. */
 export function assign(items: Item[], proposal: unknown, allowed: string[]): { name: string; tags: string[]; items: Item[] }[] | string {
+  // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
   const areas = (proposal as { areas?: unknown | undefined } | undefined)?.areas;
   if (!Array.isArray(areas) || !areas.length) return "no list of areas";
   const ok: { name: string; tags: string[]; include: string[] }[] = [];
   for (const a of areas) {
     const name = typeof a?.name === "string" ? a.name.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 80) : "";
     if (!name || !Array.isArray(a.include) || !a.include.length || a.include.some((p: unknown) => typeof p !== "string" || !p)) return "an area without its name or its paths";
+    // as: checked by the typeof or filter on this line or above
     const include = (a.include as string[]).map((p) => p.replace(/^(\.\/)+/, "").replace(/\/+$/, "")).filter(Boolean);
     const tags = Array.isArray(a.tags) ? a.tags : [];
+    // as: checked by the typeof or filter on this line or above
     const unknown = tags.find((t: unknown) => !allowed.includes(t as string));
     if (unknown !== undefined) return `an unknown stack tag (${String(unknown).slice(0, 40)})`;
+    // as: checked by the typeof or filter on this line or above
     ok.push({ name, tags: [...new Set(tags as string[])].sort(), include });
   }
+  // as: an empty or null literal given the element type it will hold
   const groups = ok.map((a) => ({ name: a.name, tags: a.tags, items: [] as Item[] }));
   const missed: string[] = [];
   for (const i of items) {
@@ -132,7 +138,7 @@ Answer only this JSON: {"areas": [{"name": "...", "include": ["src/api/", "READM
     if (r.incomplete) return `the planner's answer was cut off (${r.incomplete})`;
     return answer(r.text, (j) => Array.isArray(j.areas)) ?? "an answer that isn't JSON";
   } catch (e) {
-    return `the planner's call failed (${String((e as Error).message).slice(0, 100)})`;
+    return `the planner's call failed (${errText(e).slice(0, 100)})`;
   }
 }
 
@@ -152,6 +158,7 @@ export async function plan(items: Item[], stacks: Record<string, string[]>, mode
   const got = await ask_(items, stacks, model);
   const groups = typeof got === "string" ? got : assign(items, got, Object.keys(stacks));
   const parts = typeof groups === "string"
+    // as: an empty or null literal given the element type it will hold
     ? split(items).map((its) => ({ name: common(its), tags: [] as string[], items: its }))
     : groups.flatMap((g) => { const s = split(g.items); return s.map((its, k) => ({ name: s.length > 1 ? `${g.name} (${k + 1} of ${s.length})` : g.name, tags: g.tags, items: its })); });
   // Names are unique (two folder-split areas can share a folder).
@@ -164,6 +171,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const specFile = process.env.AIDENHQ_SPEC!, resultFile = process.env.AIDENHQ_RESULT!;
   try {
     const spec = JSON.parse(readFileSync(specFile, "utf8"));
+    // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
     const stacks = JSON.parse(spec.stacks || "{}") as Record<string, string[]>;
     const h = history(process.cwd(), dirname(specFile), { target: "tree", head: spec.head, base: spec.base, incremental_from: spec.base, pr: "", combo: "{}" });
     const all = changed(h.git, h.from);
@@ -176,7 +184,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     writeFileSync(resultFile, JSON.stringify({ ...result, blobs: undefined, areas: result.areas.length }));
     console.error(`code-review-plan: ${result.areas.length} areas of ${items.length} files (${result.planned_by})${result.note ? `; ${result.note}` : ""}`);
   } catch (e) {
-    console.error(`code-review-plan: no plan: ${String((e as Error).message ?? e).split("\n")[0]!.slice(0, 300)}`);
+    console.error(`code-review-plan: no plan: ${errText(e).split("\n")[0]!.slice(0, 300)}`);
     process.exit(1);
   }
 }

@@ -342,7 +342,7 @@ export type DockerHostOpts = {
   onDumped?(of?: CoreManifest): Promise<void>;
   /** After every `up`: what follows a start (the host firewall follows the ports it published). */
   afterUp?(): Promise<void>;
-} & Pick<Host, "verifyRoute" | "selfReplace" | "packages">;
+} & Pick<Host, "verifyRoute" | "selfReplace" | "packages" | "drain" | "busy">;
 
 const ident = (s: string) => {
   if (!/^[A-Za-z0-9_]+$/.test(s)) throw new Error(`${s} is not a plain database name`);
@@ -897,6 +897,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       const failed = await startApps(before.filter((id) => !running.has(id)));
       if (failed.length) throw new Error(`the package step left ${failed.length} app box${failed.length === 1 ? "" : "es"} stopped: ${failed.join("; ")}`);
     },
+    drain: o.drain,
+    busy: o.busy,
 
     async selfDigest() {
       return `sha256:${createHash("sha256").update(readFileSync(process.execPath)).digest("hex")}`;

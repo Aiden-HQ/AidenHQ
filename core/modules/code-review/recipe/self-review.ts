@@ -23,6 +23,7 @@ import { checklistText, matchChecklist } from "./review-checklist.ts";
 import { comboProblem, gitListed, gitSafe, runEngine, type Combo } from "./engines.ts";
 import { combosOf } from "./combos.ts";
 import { changed, generatedRules, guidePaths, place, scope } from "./scope.ts";
+import { errText } from "./proc.ts";
 
 const MINUTES = 20, REVIEWS = 2;
 
@@ -107,9 +108,11 @@ async function main(): Promise<{ out: string[]; code: number }> {
     remember(INCOMPLETE);
     return { out: [`self-review: ${at}: not reviewed: code review isn't connected, so which reviews gate this change isn't known; no model ran`], code: 0 };
   }
+  // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
   const gate = JSON.parse(/<untrusted-data[^>]*>\n([^]*)\n<\/untrusted-data>\s*$/.exec(fenced)?.[1] ?? "") as { tier: string; ignore: string[]; on_open: Combo[]; on_push: Combo[] };
   // The PR's push reviews apply once it exists (its branch is on the code host, refreshed by aidenhq clone); until then its opening review is what runs.
   let opened = !!shipBase;
+  // ignore: no such remote branch: not opened
   if (!opened) try { git("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`); opened = true; } catch {}
   const wanted = opened && gate.on_push.length ? gate.on_push : gate.on_open;
   for (const c of wanted) { const bad = comboProblem(c); if (bad) throw new Error(`code review named a combo that can't run: ${bad}`); }
@@ -164,7 +167,7 @@ async function main(): Promise<{ out: string[]; code: number }> {
         // What the PR check counts: findings at a real place in the files its scope keeps (a finding in a file the scope leaves out is dropped,
         // one in a file the change doesn't touch is a nit).
         return { incomplete: r.incomplete, n: down.n, findings: place(down.findings, root, new Set(reviewed), new Set(mine.reviewed), left, head) };
-      } catch (e) { return { bad: (e as Error).message, n: 0, findings: [] }; }
+      } catch (e) { return { bad: errText(e), n: 0, findings: [] }; }
     }));
     const findings = done.flatMap((d) => d.findings), n = done.reduce((t, d) => t + d.n, 0);
     const important = findings.filter((f) => f.severity === "important");
@@ -184,6 +187,6 @@ async function main(): Promise<{ out: string[]; code: number }> {
 }
 
 // ignore: the recorded outcome below says the review is incomplete
-const r = await main().catch((e) => { try { onError?.(); } catch {} return { out: ["self-review: incomplete", detail((e as Error).message ?? e)], code: 2 }; });
+const r = await main().catch((e) => { try { onError?.(); } catch {} return { out: ["self-review: incomplete", detail(errText(e))], code: 2 }; });
 process.exitCode = r.code;
 process.stdout.write(`${r.out.join("\n")}\n`);

@@ -210,8 +210,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, addresses, labels }: Deps) {
 
   // One thread crossing in or out of a tracked label: the event is the thread's, never a message's.
   function crossing(email: string, w: Watched, thread: string, add: boolean, rev: string): Item {
-    const data = add ? { added: [w.name], removed: [] } : { added: [], removed: [w.name] };
-    return { at: iso(now().getTime()), events: [{ resource: email, id: `${email}:${thread}:label:${w.id}:${add ? "+" : "-"}:${rev}`, object: `${email}:${thread}`, kind: "label_change", labels: [w.name], bot: false, url: gmailLink(thread, email), thread, data }] };
+    return { at: iso(now().getTime()), events: [{ resource: email, id: `${email}:${thread}:label:${w.id}:${add ? "+" : "-"}:${rev}`, object: `${email}:${thread}`, kind: add ? "label_added" : "label_removed", labels: [w.name], bot: false, url: gmailLink(thread, email), thread, data: { label: w.name } }] };
   }
 
   // The labels a thread holds now: on some message that is not a draft, spam or trash. A deleted thread holds none.

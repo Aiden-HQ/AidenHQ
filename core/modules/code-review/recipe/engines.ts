@@ -35,7 +35,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deepsec } from "./deepsec.ts";
-import { engineError, rolloutError, run, stopped } from "./proc.ts";
+import { engineError, errProp, errText, rolloutError, run, stopped } from "./proc.ts";
 import { answer, clean, downgrade } from "./brief.ts";
 import type { Severity } from "./brief.ts";
 import { place } from "./scope.ts";
@@ -85,6 +85,7 @@ const callOf = (tool: string, a: Record<string, unknown> | undefined): Call | un
 export function comboProblem(c: Combo | null | undefined) {
   if (!c || typeof c !== "object") return "a combo is an object";
   const skill = typeof c.engine === "string" && c.engine.startsWith("skill:");
+  // as: checked by the typeof or filter on this line or above
   if (skill && (!HARNESSES.includes(c.harness as string) || !Array.isArray(c.skills) || !c.skills.length || c.skills.some((x) => typeof x?.skill !== "string" || typeof x.args !== "string" || (x.also !== undefined && !Array.isArray(x.also)) || (x.uncommitted !== undefined && typeof x.uncommitted !== "boolean") || (x.tree !== undefined && x.tree !== false && typeof x.tree !== "string")))) return `a skill engine names its harness (${HARNESSES.join(" or ")}) and skills`;
   if (c.tools !== undefined && (!Array.isArray(c.tools) || c.tools.some((t) => !["Skill", "Workflow"].includes(t)))) return "tools are Skill and/or Workflow";
   const e = engineSpec(skill ? c.harness! : c.engine);
@@ -195,6 +196,7 @@ type Said = { skill?: unknown | undefined; ran?: unknown | undefined; partial?: 
 const saidAnswer = (j: Record<string, unknown>) => Array.isArray(j.skills);
 /** The restated answer's per-skill statements when it gives one valid entry per skill that started (all, or those up to the one stopped at the time limit). */
 const skillsSaid = (message: unknown, names: string[], cut?: number | undefined) => {
+  // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
   const said = answer(message, saidAnswer)?.skills as Said | undefined;
   return Array.isArray(said) && said.length === (cut ?? names.length - 1) + 1 && !said.some((s, i) => s?.skill !== names[i] || typeof s?.ran !== "boolean" || (s.ran && typeof s.partial !== "boolean")) ? said : undefined;
 };
@@ -290,6 +292,7 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
   const turn = async (task: string, resume?: string | undefined, limit = minutes) => {
     const until = Date.now() + Number(limit ?? 20) * 60_000;
     const r = await run("codex", ["exec", ...(resume ? ["resume", resume] : []), "--skip-git-repo-check", "--ignore-rules", "--json", "-o", out, task], { cwd, minutes: Math.max(0.2, (until - Date.now()) / 60_000), env: codexEnv(home), watch });
+    // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
     const events = r.stdout.split("\n").map((l) => { try { return JSON.parse(l); } catch { return undefined; } }).filter(Boolean) as CodexEvent[];
     calls.push(...events.filter((e) => e?.type === "item.completed" && e.item?.type === "mcp_tool_call" && e.item.status === "completed" && !e.item.error && !e.item.result?.isError)
       .flatMap((e) => callOf(e.item!.tool!, e.item!.arguments) ?? []));
@@ -496,6 +499,7 @@ function nativeFindings(v: NativeReview, roots: string[]) {
     if (typeof p !== "string" || !Number.isInteger(start)) return [];
     const root = roots.find((r) => p.startsWith(`${r}/`));
     return [{
+      // as: narrowed by the includes check on this line or above
       severity: ([0, 1, 2].includes(f.priority as number) ? "important" : "nit") as Severity, path: root ? p.slice(root.length + 1) : p, line: start!,
       ...(Number.isInteger(end) && end! > start! ? { end_line: end! } : {}),
       title: String(f.title ?? "").replace(/^\s*\[P\d\]\s*/, ""), why: String(f.body ?? ""), evidence: "", fix_brief: "",
@@ -572,7 +576,7 @@ export function gitSafe(cwd: string, args: string[], extraEnv: Record<string, st
 const PREP_TIMEOUT = "preparing the review ran out of time";
 const timeLeft = (deadline: number) => { const ms = deadline - Date.now(); if (ms <= 0) throw new Error(PREP_TIMEOUT); return ms; };
 function gitBy(deadline: number, root: string, args: string[], extraEnv: Record<string, string> = {}) {
-  try { return gitSafe(root, args, extraEnv, Number.isFinite(deadline) ? Math.ceil(timeLeft(deadline)) : undefined); } catch (e) { if ((e as { code?: string | undefined }).code === "ETIMEDOUT") throw new Error(PREP_TIMEOUT); throw e; }
+  try { return gitSafe(root, args, extraEnv, Number.isFinite(deadline) ? Math.ceil(timeLeft(deadline)) : undefined); } catch (e) { if (errProp(e, "code") === "ETIMEDOUT") throw new Error(PREP_TIMEOUT); throw e; }
 }
 
 /** git's answer (a -z path list) decoded strictly: a file name that isn't valid UTF-8 can't be listed faithfully, so it is an error, named. */
@@ -582,7 +586,7 @@ export function gitListed(cwd: string, args: string[]) {
 }
 
 function gitBytes(deadline: number, root: string, args: string[]) {
-  try { return execFileSync("git", args, { cwd: root, timeout: Number.isFinite(deadline) ? Math.ceil(timeLeft(deadline)) : undefined, maxBuffer: 1 << 28, env: { ...process.env, ...gitEnv() }, stdio: ["ignore", "pipe", "ignore"] }); } catch (e) { if ((e as { code?: string | undefined }).code === "ETIMEDOUT") throw new Error(PREP_TIMEOUT); throw e; }
+  try { return execFileSync("git", args, { cwd: root, timeout: Number.isFinite(deadline) ? Math.ceil(timeLeft(deadline)) : undefined, maxBuffer: 1 << 28, env: { ...process.env, ...gitEnv() }, stdio: ["ignore", "pipe", "ignore"] }); } catch (e) { if (errProp(e, "code") === "ETIMEDOUT") throw new Error(PREP_TIMEOUT); throw e; }
 }
 
 /** What the reviewer's shell holds when it works at a commit (snapshot): said to it, so the brief's claims match. */
@@ -644,7 +648,7 @@ async function codexNative({ instructions, model, effort, root, files, head, lef
     // Engineer may still be editing; its findings' paths are relative to that copy.
     if (head) { cwd = join(scratch, "tree"); snapshot(root, head, cwd, deadline); }
   } catch (err) {
-    return { message: "", read: true, cause: (err as Error).message }; // out of time, or the files could not be copied
+    return { message: "", read: true, cause: errText(err) }; // out of time, or the files could not be copied
   }
   const roots = [cwd.replace(/\/$/, ""), realpathSync(cwd)];
   const findings: ReturnType<typeof nativeFindings> = [];
