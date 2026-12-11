@@ -5,11 +5,12 @@ import { refuse, type AgentId } from "../../src/kinds/index.ts";
 import { accountLimit, backoff, sourcesRetention } from "../../src/sources/index.ts";
 import { pruneKeys } from "../../src/events/index.ts";
 import { fleetStatus } from "../../src/work/index.ts";
+import { scopesEmpty } from "../../src/store/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, objectOf, testDecl } from "../sources-fixture.ts";
 import { until } from "../until.ts";
-import { boardPart } from "../../src/board/index.ts";
+import { boardPart, boardRoutes, connectionRoutes, isRaw, type Route } from "../../src/board/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 
 const MIN = 60_000;
@@ -1133,7 +1134,22 @@ test("a resync that walks an empty scope's gap restores the writes its history n
     expect(new Date((await s.scope()).owed_from).toISOString()).toBe(from);
   }), 30_000);
 
-test("a resync re-baselines a second emptied scope while the first scope's rows are back", () =>
+// The Board's own routes over this world: the sources listing (with the scope probe the runtime hands it) and the Resync route.
+function boardApi(s: S) {
+  const { store, settings, writes, engine } = s.w.core;
+  const routes = [...boardRoutes({ store, settings, writes, work: { engine, now: s.now, attests: () => false }, ports: { sources: { resync: (ws, source, account, scope) => s.api.resync(ws, source, account, scope) } } }), ...connectionRoutes({ store, settings, connections: { decls: () => [], organisations: () => [] }, providers: [], scopesEmpty: async (tx, ws, source, scopes) => (await scopesEmpty(tx, ws, source, scopes, testDecl({}).tables)).empty })];
+  const call = async (method: string, path: string, params: Record<string, string> = {}) => {
+    const r = routes.find((x): x is Route => !isRaw(x) && x.method === method && x.path === path);
+    if (!r) throw new Error(`no ${method} ${path}`);
+    return JSON.parse(JSON.stringify(await r.handle({ ws: s.w.ws, user: s.w.ownerId, via: "board", input: {}, params, req: new Request("http://board.test/") })));
+  };
+  return {
+    listing: async () => (await call("GET", "/api/connections/sources")).sources as { scope: string; resync: boolean }[],
+    resync: (scope: string) => call("POST", "/api/sources/:source/:account/:scope/resync", { source: "test", account: "acct", scope }),
+  };
+}
+
+test("Board Resync rebuilds an emptied scope beside a full sibling (the scope's own rows decide, not the source's)", () =>
   run(
     {
       historyDays: 7,
@@ -1152,19 +1168,45 @@ test("a resync re-baselines a second emptied scope while the first scope's rows 
       await until("both scopes hold their rows", async () => (await s.w.q("select count(*) as n from src_test.message"))[0].n === "2");
       // A writer fix empties both scopes' tables. The first resync's history walk puts only its own rows back.
       await s.w.q("delete from src_test.message");
-      expect(await s.api.resync(s.w.ws, "test", "acct", "c1", { scopeAware: true })).toBeUndefined();
+      expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
       s.needs.bulk = true;
       await s.api.due();
       await until("c1's rebuild walk ends", async () => (await s.scope("c1"))?.state === "live" && (await s.scope("c1")).live_run === null);
       expect((await s.w.q("select count(*) as n from src_test.message where channel_id = 'c1'"))[0].n).toBe("1");
       // c2 lost its rows too: the rows c1 put back in the same table must not answer emptiness for c2.
-      expect(await s.api.resync(s.w.ws, "test", "acct", "c2", { scopeAware: true })).toBeUndefined();
+      // The Board offers Resync on c2 (its own rows are gone) and not on c1, and its route rebuilds it.
+      const b = boardApi(s);
+      expect(await b.listing()).toEqual([expect.objectContaining({ scope: "c1", resync: false }), expect.objectContaining({ scope: "c2", resync: true })]);
+      expect(await b.resync("c2")).toEqual({ ok: true });
       expect((await s.scope("c2")).state).toBe("history");
       await s.api.due();
       await until("c2's rebuild walk ends", async () => (await s.scope("c2"))?.state === "live" && (await s.scope("c2")).live_run === null);
       expect((await s.w.q("select count(*) as n from src_test.message where channel_id = 'c2'"))[0].n).toBe("1");
     },
   ), 30_000);
+
+test("a scope probe never compares a non-text scope column, and a column that is not keyed by scheduler scopes counts as data", () =>
+  run({ historyDays: 7 }, async (s) => {
+    await s.connect();
+    await s.idle("c1");
+    // Jira keys its sprint tables by an integer board id while its scheduler scopes are `issues` and `boards`.
+    const pool = s.w.db.owner.pool;
+    await pool.query("create table src_test.sprint (workspace_id uuid not null, board_id integer not null)");
+    const probe = async (scopes: string[], tables: Parameters<typeof scopesEmpty>[4]) => Object.fromEntries((await scopesEmpty(pool, s.w.ws, "test", scopes, tables)).empty);
+    const sprint = { name: "sprint", scope: "board_id", cols: { board_id: "integer" } };
+    const message = { name: "message", scope: "channel_id", cols: { channel_id: "text" } };
+    // No table answers per scope: the whole source is asked, so any row in any data table counts.
+    expect(await probe(["c1"], [sprint])).toEqual({ c1: true });
+    await pool.query("insert into src_test.sprint (workspace_id, board_id) values ($1, 7)", [s.w.ws]);
+    expect(await probe(["c1"], [sprint])).toEqual({ c1: false });
+    // Beside a table keyed by scheduler scopes (message.channel_id), the unkeyed rows are not data for a scope: c1 is gone, c2 is not.
+    await pool.query("insert into src_test.message (workspace_id, channel_id, ts, sent_at, deleted, baseline) values ($1, 'c2', 'm1', now(), false, false)", [s.w.ws]);
+    await pool.query("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live_since, live, history_days, every_ms) values ($1, 'test', 'acct', 'c2', 'live', 'keep', now(), '{}', 0, 60000) on conflict do nothing", [s.w.ws]);
+    expect(await probe(["c1", "c2"], [sprint, message])).toEqual({ c1: true, c2: false });
+    // Every scope's rows gone while a shared table still holds some: the scoped table is empty, so the scopes are gone.
+    await pool.query("delete from src_test.message");
+    expect(await probe(["c1", "c2"], [sprint, message])).toEqual({ c1: true, c2: true });
+  }), 30_000);
 
 test("a gap resync commits its bulk restore and its debt under one claim check", () =>
   run({ historyDays: 7 }, async (s) => {
@@ -1182,7 +1224,6 @@ test("a gap resync commits its bulk restore and its debt under one claim check",
     let checks = 0;
     expect(await s.api.resync(s.w.ws, "test", "acct", "c1", {
       claim: async () => (++checks > 1 ? refuse("not_granted", "the settler's grant is gone") : undefined),
-      scopeAware: true,
     })).toBeUndefined();
     expect(checks).toBe(1);
     expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(true);
@@ -1316,7 +1357,9 @@ test("two accounts on one scope keep their own cursors and uncovered ranges", ()
        values ($1, 'test', 'a', 'b/c1', 'live', 'keep', now(), '{"kind":"time","high":"2026-01-01T00:00:00Z"}', 0, 60000)`,
       [s.w.ws],
     );
-    expect(await s.api.resync(s.w.ws, "test", "a", "b/c1")).toMatchObject({ code: "nothing_to_resync" });
+    // The scope holds no rows of its own, so it re-baselines; it owes nothing for the other account's range.
+    expect(await s.api.resync(s.w.ws, "test", "a", "b/c1")).toBeUndefined();
+    expect((await s.w.q("select owed_from from core.source_scopes where source = 'test' and account = 'a' and scope = 'b/c1'"))[0].owed_from).toBeNull();
     expect(await s.api.resync(s.w.ws, "test", "a/b", "c1")).toBeUndefined();
   }), 30_000);
 

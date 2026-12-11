@@ -235,9 +235,11 @@ setup_flows:
         title: Register the app
         text: "1. {#client} Register this redirect: \`{redirect_url}\`, with the scopes {scopes}. When allowed, {callback_note}"
       - { id: forget, kind: action, op: "setup:app.forget", forget: [kit_client_id] }
+      - { id: kit_bot_token, kind: paste, secret: kit_bot_token, title: Bot token, text: Paste the bot token. }
+      - { id: forget_bot, kind: action, op: "setup:app.forget_bot", forget: [kit_bot_token] }
 `,
   );
-  writeFileSync(join(root, "kit", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ setup: { app: { way: (input) => ({ chose: input.way }), forget: () => ({ forgot: true }) } } });\n`);
+  writeFileSync(join(root, "kit", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ setup: { app: { way: (input) => ({ chose: input.way }), forget: () => ({ forgot: true }), forget_bot: () => ({ forgot: true }) } }, hooks: { validate: (input) => (input.secret?.name === \"kit_client_id\" && input.secret.op === \"clear\" ? { ok: false, errors: [{ field: \"kit_client_id\", message: \"the app still uses it\" }] } : { ok: true }) } });\n`);
   const h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: root }, livenessMs: 10_000 });
   cleanups.push(() => h.close());
   const http = h.core.http;
@@ -258,6 +260,8 @@ setup_flows:
           { id: "way", kind: "choose", values: ["own", "org"] },
           { id: "kit_client_id", kind: "paste", title: "Register the app", text: expect.stringMatching(/^1\. \{#client\} Register this redirect: `http:\/\/localhost:3121\/kit\/callback`, with the scopes `kit\.read`\n   `kit\.write`\. When allowed, the tab comes back to this board and connects by itself/), secret: "kit_client_id" },
           { id: "forget", kind: "action" },
+          { id: "kit_bot_token", kind: "paste", title: "Bot token", text: "Paste the bot token.", secret: "kit_bot_token" },
+          { id: "forget_bot", kind: "action" },
         ],
       },
     ],
@@ -309,10 +313,13 @@ setup_flows:
   expect((await post("/api/secrets", { module: "kit", secret: "kit_client_id", value: "mine-later" })).status).toBe(200);
   await h.host.shareSecrets([], [{ module: "kit", secret: "kit_client_id" }]);
   expect(own()).toBe("mine-later");
-  // An action's `forget` clears a secret the identity it replaced made stale, so its paste step asks again.
+  // An action's `forget` clears secrets through the module's check, as /api/secrets does: the one its validate refuses stays, the other goes.
+  expect((await post("/api/secrets", { module: "kit", secret: "kit_bot_token", value: "bot-token-again-123" })).status).toBe(200);
   const forgot = await post("/api/connections/setup/kit", { flow: "app", step: "forget", input: {} });
   expect(await forgot.json()).toEqual({ result: { forgot: true } });
-  expect(own()).toBeUndefined();
+  expect(own()).toBe("mine-later");
+  expect(await (await post("/api/connections/setup/kit", { flow: "app", step: "forget_bot", input: {} })).json()).toEqual({ result: { forgot: true } });
+  expect(h.vault.vault.get("secrets/kit/kit_bot_token")).toBeUndefined();
 }, 60_000);
 
 test("first run is mounted on the Board's listener: a setup link makes the owner, a session and the vault key", async () => {
