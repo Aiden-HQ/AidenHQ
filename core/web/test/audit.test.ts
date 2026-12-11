@@ -104,9 +104,9 @@ describe("Audit log", () => {
     await select(el, "Action", "account.disabled");
     expect(sent[3]!.params.get("action")).toBe("account.disabled");
     await fill(el, "From date", "2026-12-01");
-    expect(sent[4]!.params.get("from")).toBe("2026-12-01");
+    expect(sent[4]!.params.get("from")).toBe(new Date(2026, 11, 1).toISOString());
     await fill(el, "To date", "2026-12-10");
-    expect(sent[5]!.params.get("to")).toBe("2026-12-10");
+    expect(sent[5]!.params.get("to")).toBe(new Date(2026, 11, 11).toISOString());
   });
 
   it("says there is nothing in the window, and that nothing matches a filter", async () => {

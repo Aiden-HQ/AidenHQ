@@ -98,8 +98,8 @@ const bad = () => answer(400, { code: "invalid_input", why: "the input doesn't m
 
 /** Sign-in, sessions, devices, the owner MCP's OAuth server, and OIDC, all on the one origin (3a's sign-in routes share the listener). */
 export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: string, path: string, ws: WorkspaceId): (Refusal & { status: number }) | undefined } {
-  const audit = (ws: WorkspaceId, user: UserId, kind: string, target: string, detail: string, extra: Record<string, unknown> = {}) =>
-    d.store.tx((tx) => recordUserAction(tx, ws, user, kind, target, detail, extra));
+  const audit = (ws: WorkspaceId, user: UserId, a: { kind: string; target: string; detail: string }) =>
+    d.store.tx((tx) => recordUserAction(tx, ws, user, a));
   const oidcMode = (ws: WorkspaceId) => d.settingOf(ws, "login") === "oidc";
   const oidcSettings = (): OidcSettings | undefined => {
     const s = (k: string) => Str.safeParse(d.settingOf(d.ws, k)).data;
@@ -210,7 +210,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const id = await d.identity.signUp(ws, input, "member");
         if (typeof id !== "string") return id;
-        await audit(ws, user, "account.member_added", input.email.toLowerCase(), "Member added");
+        await audit(ws, user, { kind: "account.member_added", target: input.email.toLowerCase(), detail: "Member added" });
         return { id };
       },
     }),
@@ -232,7 +232,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if (rows[0].role === "owner") return refuse("forbidden", "the owner's authenticator is recovered with a setup link from the host");
         await d.identity.resetAuthenticator(z.string().parse(rows[0].email));
         d.identity.liftLockout(z.string().parse(rows[0].email));
-        await audit(ws, user, "account.authenticator_reset", z.string().parse(rows[0].email), "Authenticator reset");
+        await audit(ws, user, { kind: "account.authenticator_reset", target: z.string().parse(rows[0].email), detail: "Authenticator reset" });
         return { ok: true as const };
       },
     }),
@@ -256,7 +256,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
           if (rows[0].role === "owner") return refuse("forbidden", "the owner can't be disabled");
           await tx.query("update core.users set disabled_at = case when $3 then coalesce(disabled_at, now()) end, updated_at = now() where workspace_id = $1 and id = $2", [ws, id.data, input.disabled]);
           const email = z.string().parse(rows[0].email);
-          await recordUserAction(tx, ws, user, input.disabled ? "account.disabled" : "account.enabled", email, input.disabled ? "Turned off" : "Turned on");
+          await recordUserAction(tx, ws, user, { kind: input.disabled ? "account.disabled" : "account.enabled", target: email, detail: input.disabled ? "Turned off" : "Turned on" });
           // Disabling ends what the account held, so re-enabling brings none of it back: a fresh sign-in or pairing.
           if (input.disabled) await d.identity.revokeAll(tx, ws, UserId.parse(id.data));
           return { ok: true as const };
@@ -274,7 +274,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const r = await d.identity.invite(ws, input.email);
         if ("kind" in r) return r;
-        await audit(ws, user, "account.invited", input.email.toLowerCase(), "Invitation link made");
+        await audit(ws, user, { kind: "account.invited", target: input.email.toLowerCase(), detail: "Invitation link made" });
         return { link: `${d.origin()}/#/invite/${r.code}`, expires: r.expires };
       },
     }),
@@ -295,7 +295,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if (rows[0].role === "owner") return refuse("forbidden", "the owner's way back in is a setup link from the host");
         const r = await d.identity.resetLink(ws, z.string().parse(rows[0].email));
         if ("kind" in r) return r;
-        await audit(ws, user, "account.password_link", z.string().parse(rows[0].email), "Password link made");
+        await audit(ws, user, { kind: "account.password_link", target: z.string().parse(rows[0].email), detail: "Password link made" });
         return { link: `${d.origin()}/#/reset/${r.code}`, expires: r.expires };
       },
     }),

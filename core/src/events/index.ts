@@ -111,16 +111,8 @@ export async function append(tx: Tx, ws: WorkspaceId, e: NewEvent, o: { head?: H
 }
 
 /** One board-account action, for the audit log: the actor is the signed-in person and the body carries only the short target and detail. */
-export async function recordUserAction(
-  tx: Tx,
-  ws: WorkspaceId,
-  user: UserId,
-  kind: string,
-  target: string,
-  detail: string,
-  extra: Record<string, unknown> = {},
-): Promise<void> {
-  await append(tx, ws, { source: "audit", sourceId: `${kind}:${randomUUID()}`, kind, actor: { kind: "user", user }, body: { ...extra, target, detail } });
+export async function recordUserAction(tx: Tx, ws: WorkspaceId, user: UserId, a: { kind: string; target: string; detail: string }): Promise<void> {
+  await append(tx, ws, { source: "audit", sourceId: `${a.kind}:${randomUUID()}`, kind: a.kind, actor: { kind: "user", user }, body: { target: a.target, detail: a.detail } });
 }
 
 async function write(tx: Tx, ws: WorkspaceId, e: NewEvent, head?: HeldHead): Promise<{ position: bigint } | { duplicate: true }> {

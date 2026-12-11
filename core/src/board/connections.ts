@@ -233,8 +233,8 @@ const localPath = (p: string) => p.startsWith("/") && !p.startsWith("//") && !p.
 
 export function connectionRoutes(d: ConnectionDeps): Route[] {
   const { store } = d;
-  const audit = (ws: WorkspaceId, user: UserId, kind: string, target: string, detail: string) =>
-    store.tx((tx) => recordUserAction(tx, ws, user, kind, target, detail));
+  const audit = (ws: WorkspaceId, user: UserId, a: { kind: string; target: string; detail: string }) =>
+    store.tx((tx) => recordUserAction(tx, ws, user, a));
   async function owner(ctx: Ctx<unknown>): Promise<boolean> {
     if (!ctx.user || ctx.via !== "board") return false;
     const { rows } = await store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ctx.ws, ctx.user]);
@@ -382,7 +382,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (id === "chatgpt" || id === "claude") {
         const r = d.provider ? await d.provider.connect(ctx.ws, id) : notWired("plan sign-in");
         if ("kind" in r) return r;
-        await audit(ctx.ws, ctx.user, "connection.connected", id, "Connect started");
+        await audit(ctx.ws, ctx.user, { kind: "connection.connected", target: id, detail: "Connect started" });
         return r;
       }
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
@@ -390,7 +390,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const { account, groups, paste, phone } = ctx.input;
       const r = await d.signin.start(id, { host: new URL(ctx.req.url).host, returnTo: ctx.input.returnTo, ...(account ? { account } : {}), ...(groups ? { groups } : {}), ...(paste ? { paste: true } : {}), ...(phone ? { phone } : {}) });
       if ("kind" in r) return r;
-      await audit(ctx.ws, ctx.user, "connection.connected", id, "Connect started");
+      await audit(ctx.ws, ctx.user, { kind: "connection.connected", target: id, detail: "Connect started" });
       // A loopback return may not load in this browser: the owner pastes the address it ended on into Test.
       if ("url" in r) return r.route.via === "loopback" ? { url: r.url, paste: "url" as const } : { url: r.url };
       if ("device" in r) return { device: r.device };
@@ -411,13 +411,13 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (id === "chatgpt" || id === "claude") {
         const r = d.provider ? await d.provider.disconnect(ctx.ws, id) : notWired("plan sign-in");
         if ("kind" in r) return r;
-        await audit(ctx.ws, ctx.user, "connection.disconnected", id, "Disconnected");
+        await audit(ctx.ws, ctx.user, { kind: "connection.disconnected", target: id, detail: "Disconnected" });
         return r;
       }
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
       const r = d.signin ? await d.signin.disconnect(id, ctx.input.account) : notWired("sign-in");
       if ("kind" in r) return r;
-      await audit(ctx.ws, ctx.user, "connection.disconnected", id, "Disconnected");
+      await audit(ctx.ws, ctx.user, { kind: "connection.disconnected", target: id, detail: "Disconnected" });
       return r;
     },
   });
@@ -665,7 +665,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const def = { ...rest, ...(guide ? { guide } : {}), ...(reviewAll ? { reviewAll } : {}), ...(testPath ? { testPath } : {}) };
       const r = await d.added.save(name, def, { ...(value ? { value } : {}), ...(clientId ? { clientId } : {}), ...(clientSecret ? { clientSecret } : {}) }, revision);
       if ("kind" in r) return r;
-      await audit(ctx.ws, ctx.user, revision === undefined ? "connection.added" : "connection.changed", name, revision === undefined ? "Added" : "Changed");
+      await audit(ctx.ws, ctx.user, { kind: revision === undefined ? "connection.added" : "connection.changed", target: name, detail: revision === undefined ? "Added" : "Changed" });
       return r;
     },
   });
@@ -681,7 +681,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const name = ctx.params.name ?? "";
       const r = await d.added.remove(name, ctx.input.revision);
       if ("kind" in r) return r;
-      await audit(ctx.ws, ctx.user, "connection.removed", name, "Removed");
+      await audit(ctx.ws, ctx.user, { kind: "connection.removed", target: name, detail: "Removed" });
       return r;
     },
   });

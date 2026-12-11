@@ -1,6 +1,6 @@
 // Settings › System › Audit log: the event log's person actions, newest first, with filters for person, action and dates.
 // The page is the owner's alone (the board's gate admits no other role); an operator's action has no board account.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { auditApi, type AuditRead, type AuditRow } from "./kernel-audit";
 import { SignInRequired } from "./kernel";
 import { Page } from "./settings-ui";
@@ -33,6 +33,13 @@ const ACTION_NAMES: Record<string, string> = {
 const actionLabel = (kind: string) => ACTION_NAMES[kind] ?? kind.replace(/[._]/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 const personLabel = (r: AuditRow) => (r.action === "ops.audit" ? "Operator" : r.person ? r.person.name : "—");
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+// The date inputs are the viewer's own days; the API compares instants, so send each day's local boundaries.
+const dayStart = (d: string) => new Date(`${d}T00:00:00`).toISOString();
+const dayEnd = (d: string) => {
+  const next = new Date(`${d}T00:00:00`);
+  next.setDate(next.getDate() + 1);
+  return next.toISOString();
+};
 
 export function AuditView({ onSignIn }: { onSignIn: () => void }) {
   const [data, setData] = useState<AuditRead | null>(null);
@@ -44,21 +51,32 @@ export function AuditView({ onSignIn }: { onSignIn: () => void }) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [more, setMore] = useState(false);
+  const seq = useRef(0);
 
   const load = useCallback(
     async (after?: string) => {
+      const mine = ++seq.current;
       setLoading(true);
       try {
-        const r = await auditApi.read({ person, action, from, to, ...(after ? { after } : {}), limit: LIMIT });
+        const r = await auditApi.read({
+          person,
+          action,
+          ...(from ? { from: dayStart(from) } : {}),
+          ...(to ? { to: dayEnd(to) } : {}),
+          ...(after ? { after } : {}),
+          limit: LIMIT,
+        });
+        if (mine !== seq.current) return;
         setData(r);
         setRows((old) => (after ? [...old, ...r.rows] : r.rows));
         setMore(r.rows.length === LIMIT);
         setError("");
       } catch (e) {
+        if (mine !== seq.current) return;
         if (e instanceof SignInRequired) onSignIn();
         else setError(message(e));
       } finally {
-        setLoading(false);
+        if (mine === seq.current) setLoading(false);
       }
     },
     [person, action, from, to, onSignIn],

@@ -106,6 +106,8 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
       const shared = [host !== undefined ? `host ${host ?? "none"}` : "", aud !== undefined ? `audience ${aud ?? "none"}` : "", role !== undefined ? `default role ${role}` : ""].filter(Boolean).join(" · ");
       try {
         await d.store.tx(async (tx) => {
+          // Serialise the default with the Access page's setDefault, which reads the value it replaces for its own log.
+          if (role !== undefined) await lockRole(tx, ctx.ws, name, "(default)");
           // One statement, so two overlapping saves each change only the fields they name: an omitted field keeps the row's value, an
           // explicit null clears it, and an audience tag belongs to its host (a new host with none named drops the old one's).
           await tx.query(
@@ -116,7 +118,7 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
                default_role = coalesce($7, core.app_access.default_role)`,
             [ctx.ws, name, host ?? null, aud ?? null, host !== undefined, aud !== undefined, role ?? null],
           );
-          await recordUserAction(tx, ctx.ws, user, "app.access", name, shared || "Saved");
+          await recordUserAction(tx, ctx.ws, user, { kind: "app.access", target: name, detail: shared || "Saved" });
         });
       } catch (err) {
         // core.app_access.host is unique across apps: one host opens one app.
@@ -146,7 +148,7 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
       const by = await emailOf(ctx.ws, user);
       await d.store.tx(async (tx) => {
         await setRole(tx, ctx.ws, name, email, r, by, undefined, { log: false });
-        await recordUserAction(tx, ctx.ws, user, "app.role", name, `${email} → ${r ?? "removed"}`);
+        await recordUserAction(tx, ctx.ws, user, { kind: "app.role", target: name, detail: `${email} → ${r ?? "removed"}` });
       });
       return read(ctx.ws, name);
     },
