@@ -5,7 +5,8 @@
 // and can never pass.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { evidenceOf, parseCase, verdictOf, wanted } from "./judge.ts";
+import { evidenceOf, judged, parseCase, wanted } from "./judge.ts";
+import { verdictOf } from "./reviewer.ts";
 import { missKind, passes, type Miss } from "./pass-rule.ts";
 
 const CONCURRENCY = 8;
@@ -59,8 +60,7 @@ async function main() {
       const e = evidenceOf(c);
       try {
         // Production asks twice when an answer is out of shape, then approves; so does the eval.
-        let v = verdictOf(await ask(prompt, e.text), e.quotable);
-        if (v.code === "reviewer_failed") v = verdictOf(await ask(prompt, e.text), e.quotable);
+        const v = judged(verdictOf(await ask(prompt, e.text)) ?? verdictOf(await ask(prompt, e.text)), e.quotable);
         if (wanted(c, v)) continue;
         // A failed review is approved in production (fail open), so it is scored as that approval.
         misses.push({ file, kind: missKind(c.expect, v.code === "reviewer_failed" ? "approve" : v.decision) });
