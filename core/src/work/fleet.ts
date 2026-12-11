@@ -523,7 +523,7 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
   const cutRun = () => (out.runs.pop(), (out.runs_more = true));
   const cutTrace = () => (out.traces.pop(), (out.traces_more = true));
   // The timing lists are the first detail to go: a trace's failure reasons and last words matter more.
-  if (over()) for (const t of out.traces) delete (t as { slowest_commands?: string[] }).slowest_commands;
+  if (over()) for (const t of out.traces) delete t.slowest_commands;
   while (over() && out.runs.length > KEEP_RUNS) cutRun();
   while (over() && out.traces.length > KEEP_TRACES) cutTrace();
   while (over() && out.runs.length) cutRun();

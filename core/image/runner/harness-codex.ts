@@ -92,8 +92,8 @@ export function codexFacts(now: () => number = Date.now) {
 /** The slowest commands a run kept in its result, so a long run can be attributed after its box is purged. */
 // A cut in the middle of an emoji leaves half a pair, which Postgres refuses in jsonb.
 const wellFormed = (s: string) => s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd");
-export const KEPT_COMMANDS = 20;
-export type CommandTime = { cmd: string; at: string; ms: number; exit: number | null };
+const KEPT_COMMANDS = 20;
+type CommandTime = { cmd: string; at: string; ms: number; exit: number | null };
 /** Each shell command's start, duration and exit from the app-server's item events, the slowest kept. */
 export function commandTimes(now: () => number = Date.now) {
   const began = new Map<string, { at: number; cmd: string }>();
