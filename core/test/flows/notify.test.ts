@@ -379,8 +379,8 @@ test("the digest lists a notice once, and not at all when the owner was already 
   };
   // The same line twice, past the 10 minutes a repeat is refused within: one line of the digest. The same key worded anew
   // replaces the earlier line.
-  await tell({ kind: "info", text: "GitHub org agglayer needs SSO.", dedupe_key: "sso:agglayer" });
-  await tell({ kind: "info", text: "GitHub org agglayer needs SSO.", dedupe_key: "sso:agglayer" });
+  await tell({ kind: "info", text: "GitHub org agglayer needs SSO." });
+  await tell({ kind: "info", text: "GitHub org agglayer needs SSO." });
   await tell({ kind: "info", text: "Brief ready.", dedupe_key: "brief" });
   await tell({ kind: "info", text: "Brief updated: two items settled.", dedupe_key: "brief" });
   await tell({ kind: "info", text: "Nothing else repeats." });

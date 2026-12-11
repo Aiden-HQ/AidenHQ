@@ -361,6 +361,7 @@
     "test/flows/store.test.ts": 2568,
     "test/flows/subscribe.test.ts": 27061,
     "test/flows/summon-reply.test.ts": 22807,
+    "test/flows/sweep-mcp.test.ts": 1516,
     "test/flows/sweep.test.ts": 1853,
     "test/flows/task-fields.test.ts": 5564,
     "test/flows/task-search.test.ts": 10805,
