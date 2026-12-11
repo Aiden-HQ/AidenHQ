@@ -71,7 +71,7 @@ Then steps 4 and 5 for that source, and close the task.
   `open_questions` entry.
 - Actions are concrete commitments or agreed requests, merged when repeated. `deadline` in the speaker's words, null unless
   stated; `owner` null when unclear. Code files tasks from `actions`: the owner's own as their tasks, another named person's as
-  something the owner waits on, so get the owner right. `mine` is true when the owner is the action's owner, and `due` is the
+  something the owner waits on (none for a meeting over 14 days old: its actions stay in the note), so get the owner right. `mine` is true when the owner is the action's owner, and `due` is the
   deadline as a date resolved against the meeting's date, null when none is stated.
 - The owner is the Meet speaker named with the work item's `user_name`; read a mangled variant of it as them. A shared action
   names both.
