@@ -22,6 +22,11 @@ overrides = [
     { name = "torchcodec", marker = "python_full_version < '0'" },
     { name = "torchvision", specifier = "==0.25.0", index = "https://download.pytorch.org/whl/cpu" },
 ]
+build-constraints = [
+    { name = "poetry-core", specifier = "==2.5.0" },
+    { name = "setuptools", specifier = "==84.2.1" },
+    { name = "wheel", specifier = "==0.48.0" },
+]
 
 [[package]]
 name = "aiohappyeyeballs"
