@@ -1,5 +1,5 @@
 import { isoZ, DAY_MS, type Cursor, type Item, type Json, type Page } from "@aidenhq/core-sdk";
-import { edgeWait, READ_ATTEMPTS, sec, type Gh, type Read, type Tuning } from "./api.ts";
+import { edgeWait, READ_ATTEMPTS, sec, type Config, type Gh, type Read, type Tuning } from "./api.ts";
 import { dig, isRec, list, str, type Row } from "./json.ts";
 import { completed, previousPaths } from "./complete.ts";
 import { commitRow, deploymentRow, jobRow, prRows, releaseRow, runRow, wholeLists } from "./rows.ts";
@@ -11,7 +11,7 @@ import { commitRow, deploymentRow, jobRow, prRows, releaseRow, runRow, wholeList
 //   c|<after>                      commits of the window, newest first
 //   r|<after>  d|<after>           releases, deployments (newest first, read while they are inside the window)
 //   w|<page>|<from>|<to>|<upper>   the window's workflow runs created in from..to (REST, 100 a page, newest first); upper is the whole scan's end
-//   j|<page>|<from>|<to>|<upper>|<branch>  the jobs of the window's completed default-branch runs from the last 30 days (REST, 10 runs a page)
+//   j|<page>|<from>|<to>|<upper>|<branch>  the jobs of the window's completed default-branch runs from the last 30 days whose attempt the warehouse lacks (REST, 10 runs a page)
 // A pull request window ends at 1000 results (what search lists), and the next starts where the last page began. A run list
 // is capped at 1000 results too: a range that holds more is halved (its newer half first) and the older rest follows. A history
 // walk keeps its window start and its phase in the scope's module state, committed with each page: a page cursor GitHub
@@ -30,7 +30,7 @@ const DOCUMENT: Record<string, string> = { c: "commits", r: "releases", d: "depl
 
 const when = (v: unknown, orElse: string) => (typeof v === "string" && v ? v : orElse);
 
-export async function velocityFetch(scope: string, read: Read, tuning: Tuning = {}): Promise<{ page: Page }> {
+export async function velocityFetch(scope: string, read: Read, tuning: Tuning = {}, jobsRead?: Config["jobsRead"]): Promise<{ page: Page }> {
   const { gh, from, mode, state, now } = read;
   // GitHub answers a repo in any case; the rows name it one way (lowercase), whatever case the scope was declared in.
   const repo = scope.toLowerCase();
@@ -100,7 +100,6 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
     // A page reads the first REFRESH_RUNS of the list and puts those still unfinished at its end, so the rest wait their turn.
     const before = list(dig(state, "runs_open")).map(str);
     const prior = phase === "w" ? before : [];
-    let defaultBranch: string | undefined;
     const open = new Set<string>(prior.slice(REFRESH_RUNS));
     // Runs whose jobs this page could not read: a later pass reads them again by ID, so a run whose creation window is past
     // is not lost (the jobs phase only lists runs created inside its window).
@@ -119,27 +118,30 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
     };
     if (phase === "w") {
       const oldest = isoZ(now - RUN_DAYS * DAY_MS);
+      const refreshed: { id: string; row: Row | undefined }[] = [];
       for (const id of prior.slice(0, REFRESH_RUNS)) {
         open.add(id);
         const got = await gh.read(`/repos/${repo}/actions/runs/${id}`);
         if (got.status >= 300 && got.status !== 403 && got.status !== 404) throw new Error(`GitHub GET /repos/${repo}/actions/runs/${id}: ${got.status}`);
         const row = got.status >= 300 ? undefined : runRow(repo, got.body);
         if (row) items.push({ at: str(row["created_at_src"]), table: "wf_run", row });
-        // A run that finished outside the creation window is out of the jobs phase's reach: its jobs are read here.
-        let unread = false;
-        if (row && row["status"] === "completed" && str(row["created_at_src"]) >= isoZ(now - JOBS_DAYS * DAY_MS)) {
-          defaultBranch ??= str(dig((await gh.get(`/repos/${repo}`)).body, "default_branch"));
-          if (row["head_branch"] === defaultBranch) {
-            const jobs = await runJobs(gh, repo, row);
-            items.push(...jobs.items);
-            unread = jobs.unread;
-            if (unread) unreadJobs(row);
-          }
-        }
-        // An unfinished run waits for its next refresh; a completed one leaves once its jobs were read (a run whose jobs
-        // went unread keeps its place, so a later pass reads it again by ID).
-        if (!row || str(row["created_at_src"]) < oldest || (row["status"] === "completed" && !unread)) open.delete(id);
+        refreshed.push({ id, row });
       }
+      // A run that finished outside the creation window is out of the jobs phase's reach: its jobs are read here.
+      const finished = refreshed.flatMap((r) => (r.row && r.row["status"] === "completed" && str(r.row["created_at_src"]) >= isoZ(now - JOBS_DAYS * DAY_MS) ? [r.row] : []));
+      const defaultBranch = finished.length ? str(dig((await gh.get(`/repos/${repo}`)).body, "default_branch")) : "";
+      const unread = new Set<string>();
+      for (const row of await unstored(jobsRead, repo, finished.filter((r) => r["head_branch"] === defaultBranch))) {
+        const jobs = await runJobs(gh, repo, row);
+        items.push(...jobs.items);
+        if (jobs.unread) {
+          unread.add(str(row["run_id"]));
+          unreadJobs(row);
+        }
+      }
+      // An unfinished run waits for its next refresh; a completed one leaves once its jobs were read (a run whose jobs
+      // went unread keeps its place, so a later pass reads it again by ID).
+      for (const { id, row } of refreshed) if (!row || str(row["created_at_src"]) < oldest || (row["status"] === "completed" && !unread.has(id))) open.delete(id);
     }
     const kept = () => {
       // The runs to read again: the unfinished ones, and the ones whose jobs this page could not read.
@@ -162,18 +164,19 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
         return out(items, cursor(`${phase}|1|${mid}|${hi}${tail}`), false, { phase, hist: committed }, kept());
       }
       const runs = listed.status >= 300 ? [] : list(dig(listed.body, "workflow_runs"));
-      for (const run of runs) {
-        const row = runRow(repo, run);
-        const at = str(row["created_at_src"]);
-        if (phase === "w") {
-          items.push({ at, table: "wf_run", row });
+      const listedRuns = runs.map((run) => runRow(repo, run));
+      if (phase === "w") {
+        for (const row of listedRuns) {
+          items.push({ at: str(row["created_at_src"]), table: "wf_run", row });
           if (row["status"] === "completed") open.delete(str(row["run_id"]));
           else open.add(str(row["run_id"]));
-          continue;
         }
-        const jobs = await runJobs(gh, repo, row);
-        items.push(...jobs.items);
-        if (jobs.unread) unreadJobs(row);
+      } else {
+        for (const row of await unstored(jobsRead, repo, listedRuns)) {
+          const jobs = await runJobs(gh, repo, row);
+          items.push(...jobs.items);
+          if (jobs.unread) unreadJobs(row);
+        }
       }
       more = runs.length === size;
     }
@@ -287,6 +290,14 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
   // window's start again when a node in it went unread.
   top = unread ? start : isoZ(now);
   return out(items, cursor("c|"), false, { phase: "c", hist: start }, { ended: "p" });
+}
+
+// The runs whose latest attempt's jobs the warehouse does not hold yet (a rerun's new attempt among them): the overlap and
+// a walk read again never list a stored attempt's jobs twice. Without the read (a test), every run is read.
+async function unstored(jobsRead: Config["jobsRead"], repo: string, runs: Row[]): Promise<Row[]> {
+  if (!jobsRead || !runs.length) return runs;
+  const held = new Map((await jobsRead(repo, runs.map((r) => str(r["run_id"])))).map((x) => [x.run_id, x.jobs_attempt]));
+  return runs.filter((r) => (held.get(str(r["run_id"])) ?? 0) < Number(r["run_attempt"]));
 }
 
 // The jobs of a run's latest attempt, and the bookkeeping row that says which attempt wf_job holds (the workflow_jobs view

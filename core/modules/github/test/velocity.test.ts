@@ -11,7 +11,8 @@ const YEAR = iso(T - 365 * 86_400_000);
 const WHOLE = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
 // A repo's pull requests across the year, served by the window a search names, a page of one at a time.
 // `cap` is the most results a search lists, whatever it counts; `wrap` changes what GitHub answers.
-function setup(o: { tuning?: Tuning; dates?: string[]; cap?: number; wrap?: (http: Http) => Http; now?: () => number } = {}) {
+// `warehouse`: the walk reads which run attempts' jobs are stored from the rows its pages committed (merged by run, as the host does).
+function setup(o: { tuning?: Tuning; dates?: string[]; cap?: number; wrap?: (http: Http) => Http; now?: () => number; warehouse?: boolean } = {}) {
   const gh = fakeGithub();
   const prs = (o.dates ?? ["2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z", "2026-05-01T00:00:00Z", "2026-08-01T00:00:00Z"]).map((d, i) => ({ __typename: "PullRequest", number: 20 + i, createdAt: "2026-01-01T00:00:00Z", updatedAt: d, files: WHOLE, comments: WHOLE, reviewThreads: WHOLE }));
   gh.gql("pr_window", (v) => {
@@ -30,11 +31,14 @@ function setup(o: { tuning?: Tuning; dates?: string[]; cap?: number; wrap?: (htt
   gh.gql("releases", () => ({ data: { repository: { releases: empty } } }));
   gh.gql("deployments", () => ({ data: { repository: { deployments: empty } } }));
   gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
-  const source = githubSource({ http: (o.wrap ?? ((h) => h))(gh.http), now: o.now ?? (() => T), config: config() }, o.tuning ?? { page: 1, window: 2 });
+  const runs = new Map<string, Record<string, Json>>();
+  const jobsRead = async (_repo: string, ids: string[]) => ids.flatMap((id) => (typeof runs.get(id)?.["jobs_attempt"] === "number" ? [{ run_id: id, jobs_attempt: Number(runs.get(id)?.["jobs_attempt"]) }] : []));
+  const source = githubSource({ http: (o.wrap ?? ((h) => h))(gh.http), now: o.now ?? (() => T), config: { ...config(), ...(o.warehouse ? { jobsRead } : {}) } }, o.tuning ?? { page: 1, window: 2 });
   let state: Record<string, Json> = {};
   const fetch = async (from: Parameters<typeof source.fetch>[1], mode: "live" | "history"): Promise<Page> => {
     const res: FetchResult = await source.fetch("velocity:o/r", from, mode, state);
     if (!("page" in res)) throw new Error(`fetch answered ${JSON.stringify(res)}`);
+    for (const i of res.page.items) if (i.table === "wf_run" && i.row) runs.set(String(i.row["run_id"]), { ...runs.get(String(i.row["run_id"])), ...i.row });
     state = { ...state, ...res.page.state?.set };
     for (const k of res.page.state?.del ?? []) delete state[k];
     return res.page;
@@ -260,6 +264,34 @@ test("a live walk keeps a run whose jobs went unread, and a later pass reads the
   expect(rowsOf(later, "wf_job").map((r) => r["job_id"])).toEqual(["11"]);
   expect(rowsOf(later, "wf_run").filter((r) => r["jobs_attempt"] === 1).map((r) => r["run_id"])).toEqual(["1"]);
   expect(s.state()["runs_open"]).toEqual([]);
+});
+
+test("a completed attempt's jobs are read once: a later walk skips it, reads a rerun's new attempt and retries a failed listing", async () => {
+  const s = setup({ warehouse: true });
+  const created = iso(T - 3_600_000);
+  const runs = [run(1, { created, branch: "main" }), run(2, { created, branch: "main" }), run(3, { created, branch: "main" })];
+  serveRuns(s, () => runs);
+  for (const id of [1, 2, 3]) for (const attempt of [1, 2]) s.gh.serve(`/repos/o/r/actions/runs/${id}/attempts/${attempt}/jobs`, () => ({ total_count: 1, jobs: [{ id: id * 10 + attempt, name: "build", status: "completed", conclusion: "success" }] }));
+  for (const id of [1, 2, 3]) s.gh.serve(`/repos/o/r/actions/runs/${id}`, () => runs[id - 1]);
+  let failing = true;
+  let refused = 0;
+  s.gh.failures.push((req) => (failing && new URL(req.url).pathname === "/repos/o/r/actions/runs/3/attempts/1/jobs" ? (refused++, { status: 502, headers: {}, body: "{}" }) : undefined));
+  const jobReads = () => s.gh.log.map((c) => /\/runs\/(\d+)\/attempts\/(\d+)\/jobs/.exec(c)?.slice(1).join("@")).filter(Boolean);
+  const live = { since: iso(T - 2 * 3_600_000) };
+  await drain(s, live, "live");
+  expect(jobReads().sort()).toEqual(["1@1", "2@1"]);
+  expect(refused).toBeGreaterThan(0);
+  // Run 2 is rerun; run 3's jobs answer now. The next walk lists the same three runs inside its overlap.
+  failing = false;
+  runs[1] = { ...run(2, { created, branch: "main" }), run_attempt: 2 };
+  const before = jobReads().length;
+  const later = await drain(s, live, "live");
+  expect(jobReads().slice(before).sort()).toEqual(["2@2", "3@1"]);
+  expect(rowsOf(later, "wf_run").filter((r) => r["jobs_attempt"] !== undefined).map((r) => [r["run_id"], r["jobs_attempt"]]).sort()).toEqual([["2", 2], ["3", 1]]);
+  // Every attempt is stored: a third walk reads no jobs.
+  const settled = jobReads().length;
+  await drain(s, live, "live");
+  expect(jobReads().length).toBe(settled);
 });
 
 test("a run list over its 1000-result cap is split by date, newest half first, and every run is read once", async () => {
