@@ -512,7 +512,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
             // The account's row first, as every revocation and a device's issue take it; then the session and the password are
             // checked again, as either may have changed while this waited.
             await tx.query("select 1 from core.users where id = $1 for no key update", [user]);
-            if (!(await tx.query(`select 1 from auth.session where id = $1 and "expiresAt" > now()`, [s.session.id])).rowCount) return false;
+            if (!(await tx.query(`select 1 from auth.session where id = $1 and "expiresAt" > now() for update`, [s.session.id])).rowCount) return false;
             const set = await tx.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential' and password = $3`, [user, hash, old]);
             if (!set.rowCount) return false;
             await tx.query(`delete from auth.session where "userId" = $1 and id <> $2`, [user, fresh]);
@@ -592,6 +592,8 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     async revokeMcpClient(user: UserId, id: string, after?: (tx: Tx) => Promise<void>): Promise<boolean> {
       if (!z.uuid().safeParse(id).success) return false;
       return store.tx(async (tx) => {
+        // The account's row first, as an account-wide revocation takes it, so the two never wait on each other in opposite orders.
+        await tx.query("select 1 from core.users where id = $1 for no key update", [user]);
         const { rows } = await tx.query(`delete from auth.oauth_consent where id = $1 and "userId" = $2 returning "clientId"`, [id, user]);
         if (!rows[0]) return false;
         await endClient(tx, user, z.string().parse(rows[0].clientId));
