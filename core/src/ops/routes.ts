@@ -164,7 +164,8 @@ export function mountOps(http: Http, d: OpsDeps): void {
         await audit(name, agent, `error ${status}`);
         return json(status, { error: status === 500 ? "the operation failed" : err instanceof SyntaxError ? "the body is JSON" : (err instanceof Error ? err.message : "the operation failed").slice(0, 300) });
       }
-    });
+      // A pause, resume or revoke-all waits on a vendor revoke (20 s each, in parallel) or a host call (60 s).
+    }, { seconds: 90 });
 
   route("POST", "pause", (agent) => (agent ? pauseAgent(agent) : pauseInstance()));
   route("POST", "resume", (agent) => (agent ? resumeAgent(agent) : resumeInstance()));

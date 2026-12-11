@@ -70,6 +70,8 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       method: "GET",
       path: "/api/modules",
       auth: "session",
+      // A Library browse (90 s).
+      seconds: 100,
       input: NoInput,
       output: ModulesList,
       async handle(ctx) {
@@ -132,6 +134,8 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       method: "POST",
       path: "/api/marketplaces/resolve",
       auth: "session",
+      // Resolving a marketplace's branch is one bounded git fetch (120 s).
+      seconds: 125,
       input: MarketplaceResolve,
       output: MarketplaceResolved,
       // A saved marketplace is pinned at a commit, never a ref: this turns the owner's branch or tag into that commit and
@@ -173,6 +177,8 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       method: "POST",
       path: "/api/library/install",
       auth: "session",
+      // An install's two pinned git fetches (120 s each).
+      seconds: 255,
       input: LibraryInstall,
       output: SettingsSaved,
       async handle(ctx): Promise<unknown> {

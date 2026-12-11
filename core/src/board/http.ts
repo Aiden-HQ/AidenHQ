@@ -1,4 +1,4 @@
-import { labelRoute } from "../http/index.ts";
+import type { Handler } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { Refusal, UserId, WorkspaceId } from "../kinds/index.ts";
 import { setCookies } from "./cookies.ts";
@@ -22,41 +22,17 @@ export type Gate = {
   ws: WorkspaceId;
   // The board's own origin: the one Origin a cookie mutation may come from, and the base of a bearer's resource.
   origin(): string;
-  // A refusal for a request before any route runs (`login: oidc` closes the password doors).
-  closed?(method: string, path: string, ws: WorkspaceId): (Refusal & { status: number }) | undefined;
+  // The committed login policy (`login: oidc` closes the password doors and opens the OIDC ones).
+  login(): Promise<"password" | "oidc">;
 };
 
 type Who = { ws: WorkspaceId; user?: UserId; device?: string };
-type Hit = { route: AnyRoute; params: Record<string, string> };
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { ...SECURITY_HEADERS, "cache-control": "no-store", ...headers } });
 // A 429 says when to try again.
 export const refused = (status: number, r: Refusal & Record<string, unknown>) => json(status, refusalBody(r), status === 429 ? { "retry-after": "1" } : {});
 const bearerOf = (req: Request) => /^Bearer (\S{1,2000})$/.exec(req.headers.get("authorization") ?? "")?.[1];
-
-function match(routes: AnyRoute[], method: string, path: string): Hit | undefined {
-  const parts = path.split("/");
-  for (const route of routes) {
-    if (route.method !== method) continue;
-    const want = route.path.split("/");
-    if (want.length !== parts.length) continue;
-    const params: Record<string, string> = {};
-    const ok = want.every((w, i) => {
-      const got = parts[i] ?? "";
-      if (!w.startsWith(":")) return w === got;
-      if (!got) return false;
-      try {
-        params[w.slice(1)] = decodeURIComponent(got);
-      } catch {
-        return false;
-      }
-      return true;
-    });
-    if (ok) return { route, params };
-  }
-  return undefined;
-}
 
 // A cookie can ride a request another site makes, so a cookie mutation must prove it came from this origin's own page:
 // a JSON body (a cross-site form can't send one without a preflight) and exactly this Origin. SameSite doesn't stop a sibling
@@ -92,13 +68,15 @@ async function inputOf(req: Request): Promise<{ ok: true; value: unknown } | { o
   }
 }
 
-/** The one gate: each route's own credential check, the CSRF check on cookie mutations, Zod in and out, refusals as statuses. */
-export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Promise<Response> {
+const OIDC_ONLY = { code: "oidc_only", why: "this install signs in with its OIDC provider only" };
+
+/** The one gate, for each route the listener matched: its own credential check, the CSRF check on cookie mutations, its door, Zod in and out, refusals as statuses. */
+export function boardGate(gate: Gate): (route: AnyRoute) => Handler {
   // Each credential is read only on the routes that take it: a cookie never opens a bearer route, nor a bearer a cookie one.
-  const who = async (req: Request, hit: Hit, origin: string, fresh: string[]): Promise<Who | Response> => {
-    switch (hit.route.auth) {
+  const who = async (req: Request, route: AnyRoute, origin: string, fresh: string[]): Promise<Who | Response> => {
+    switch (route.auth) {
       case "none":
-        if (hit.route.csrf && !fromPage(req, origin, hit.route.csrf)) return json(403, CROSS_SITE);
+        if (route.csrf && !fromPage(req, origin, route.csrf)) return json(403, CROSS_SITE);
         return { ws: gate.ws };
       case "session": {
         const s = await gate.identity.session(req.headers.get("cookie") ?? "", true);
@@ -112,7 +90,7 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
       }
       case "bearer": {
         const token = bearerOf(req);
-        const g = token ? await gate.identity.bearer(token, `${origin}${hit.route.path}`) : undefined;
+        const g = token ? await gate.identity.bearer(token, `${origin}${route.path}`) : undefined;
         if (!g || g.ws !== gate.ws) return json(401, { code: "signed_out", why: "a valid bearer for this resource" }, { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"` });
         return { ws: g.ws, user: g.user };
       }
@@ -123,25 +101,24 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
         return { ws: d.workspace, user: d.user, device: d.device };
       }
       default: {
-        const never: never = hit.route.auth;
+        const never: never = route.auth;
         return never;
       }
     }
   };
 
-  const serve = async (req: Request, fresh: string[]): Promise<Response> => {
+  const serve = async (r: AnyRoute, req: Request, params: Record<string, string>, fresh: string[]): Promise<Response> => {
     const origin = gate.origin();
-    const url = new URL(req.url);
-    const shut = gate.closed?.(req.method, url.pathname, gate.ws);
-    if (shut) return refused(shut.status, shut);
-    const hit = match(routes, req.method, url.pathname);
-    if (!hit) return json(404, { code: "not_found", why: "no such route" });
-    labelRoute(req, `${hit.route.method} ${hit.route.path}`);
-    const w = await who(req, hit, origin, fresh);
+    // A door the policy closes is shut before any credential is read, as if the route weren't there for `oidc`.
+    if (r.door) {
+      const login = await gate.login();
+      if (r.door === "password" && login === "oidc") return json(403, OIDC_ONLY);
+      if (r.door === "oidc" && login !== "oidc") return json(404, { code: "not_found", why: "no such route" });
+    }
+    const w = await who(req, r, origin, fresh);
     if (w instanceof Response) return w;
-    const via = hit.route.auth === "bearer" ? "mcp" : "board";
-    const ctx: Omit<Ctx<undefined>, "input"> = { ...w, via, params: hit.params, req };
-    const r = hit.route;
+    const via = r.auth === "bearer" ? "mcp" : "board";
+    const ctx: Omit<Ctx<undefined>, "input"> = { ...w, via, params, req };
     if (isRaw(r)) return finish(await r.raw(req, ctx), origin.startsWith("https:"));
     const input = await inputOf(req);
     if (!input.ok) return json(400, { code: "invalid_input", why: "the body isn't JSON" });
@@ -164,9 +141,9 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
     return finish(res, origin.startsWith("https:"));
   };
 
-  return async (req) => {
+  return (route) => async (req, params) => {
     const fresh: string[] = [];
-    const res = await serve(req, fresh);
+    const res = await serve(route, req, params, fresh);
     if (!fresh.length) return res;
     const out = new Response(res.body, res);
     // A route that replaces the session itself (a password change) already set that cookie: its answer stands.

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { readJson } from "../http/index.ts";
 import { recordUserAction } from "../events/index.ts";
 import { createOidc, type Identity, type OidcSettings } from "../identity/index.ts";
-import { refuse, UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, UserId, type WorkspaceId } from "../kinds/index.ts";
 import { tapDecision } from "../notify/index.ts";
 import { catalogOf, phoneDecides, type Catalog, type LoginPolicy } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -56,10 +56,8 @@ export type AuthDeps = {
   oidcExecute?: Parameters<typeof createOidc>[0]["execute"];
 };
 
-const OIDC_ONLY = { ...refuse("oidc_only", "this install signs in with its OIDC provider only"), status: 403 };
-// The routes `login: oidc` closes: every way in that needs a password, an authenticator or the first-run token
-// (first run, TOTP enrolment included, is phase 7's `/v1/firstrun/*`).
-const PASSWORD_DOORS = new Set(["POST /api/sign-in", "POST /api/sign-in/enroll", "POST /api/backup-codes", "POST /api/password", "POST /api/invites/accept", "POST /api/password/reset"]);
+// Asked again as a session is issued: a switch to OIDC committed after the gate read the policy still closes the door.
+const OIDC_ONLY = refuse("oidc_only", "this install signs in with its OIDC provider only");
 // The provider returns here, or to a shared relay that forwards `code` and `state` here (docs/design/access.md).
 const OIDC_CALLBACK = "/auth/oidc/callback";
 const Str = z.string().min(1);
@@ -75,7 +73,7 @@ const redirect = (to: string, cookies: string[] = []) => {
 const WRONG = refuse("invalid_credentials", "the email, password or code is wrong");
 
 /** Sign-in, sessions, devices, the owner MCP's OAuth server, and OIDC, all on the one origin (3a's sign-in routes share the listener). */
-export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: string, path: string, ws: WorkspaceId): (Refusal & { status: number }) | undefined } {
+export function authRoutes(d: AuthDeps): AnyRoute[] {
   const audit = (ws: WorkspaceId, user: UserId, a: { kind: string; target: string; detail: string }) =>
     d.store.tx((tx) => recordUserAction(tx, ws, user, a));
   const oidcMode = (ws: WorkspaceId) => d.settingOf(ws, "login") === "oidc";
@@ -122,6 +120,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       method: "POST",
       path: "/api/sign-in",
       auth: "none",
+      door: "password",
       csrf: "scripts",
       statuses: { "*": 401 },
       input: SignInInput,
@@ -139,6 +138,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       method: "POST",
       path: "/api/sign-in/enroll",
       auth: "none",
+      door: "password",
       statuses: { "*": 401 },
       input: EnrollInput,
       output: Enrolled,
@@ -150,12 +150,12 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       method: "POST",
       path: "/api/password",
       auth: "session",
+      door: "password",
       // A wrong current password is 422, not 401: the web reads every 401 as signed out.
       statuses: { weak_password: 400 },
       input: PasswordChange,
       output: Ok,
       handle: async ({ ws, user, input, req }) => {
-        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const r = await d.identity.changePassword(req.headers.get("cookie") ?? "", user, input);
         if ("kind" in r) return r.code === "weak_password" || r.code === "rate_limited" ? r : refuse("wrong_password", r.why);
         // Better Auth owns the password change's transaction; the audit row follows its commit, as the change has taken effect.
@@ -179,12 +179,12 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       method: "POST",
       path: "/api/people",
       auth: "session",
+      door: "password",
       input: PersonAdd,
       output: PersonAdded,
       // The board's session is the owner's (the gate admits no other role), so only the owner adds people.
       handle: async ({ ws, user, input }) => {
         // A member signs in with a password and an authenticator, which `login: oidc` closes.
-        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const id = await d.identity.signUp(ws, input, "member", undefined, async (tx) => {
           await recordUserAction(tx, ws, user, { kind: "account.member_added", target: input.email.toLowerCase(), detail: "Member added" });
         });
@@ -198,10 +198,10 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       method: "POST",
       path: "/api/people/:id/reset",
       auth: "session",
+      door: "password",
       input: NoInput,
       output: Ok,
       handle: async ({ ws, user, params }) => {
-        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const id = z.uuid().safeParse(params.id);
         if (!id.success) return refuse("not_found", "no such person");
         const { rows } = await d.store.pool.query("select email, role from core.users where workspace_id = $1 and id = $2", [ws, id.data]);
@@ -245,10 +245,10 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       method: "POST",
       path: "/api/invites",
       auth: "session",
+      door: "password",
       input: InviteCreate,
       output: Invite,
       handle: async ({ ws, user, input }) => {
-        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const r = await d.identity.invite(ws, input.email);
         if ("kind" in r) return r;
         await audit(ws, user, { kind: "account.invited", target: input.email.toLowerCase(), detail: "Invitation link made" });
@@ -260,10 +260,10 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       method: "POST",
       path: "/api/people/:id/link",
       auth: "session",
+      door: "password",
       input: NoInput,
       output: Invite,
       handle: async ({ ws, user, params }) => {
-        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const id = z.uuid().safeParse(params.id);
         if (!id.success) return refuse("not_found", "no such person");
         const { rows } = await d.store.pool.query("select email, role from core.users where workspace_id = $1 and id = $2", [ws, id.data]);
@@ -280,10 +280,10 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       method: "POST",
       path: "/api/password/reset",
       auth: "none",
+      door: "password",
       input: PasswordReset,
       output: Ok,
       handle: async ({ ws, input }) => {
-        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         return d.identity.acceptReset(ws, input.code, input.password);
       },
     }),
@@ -292,10 +292,10 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       method: "POST",
       path: "/api/invites/accept",
       auth: "none",
+      door: "password",
       input: InviteAccept,
       output: PersonAdded,
       handle: async ({ ws, input }) => {
-        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const id = await d.identity.acceptInvite(ws, input.code, input);
         return typeof id === "string" ? { id } : id;
       },
@@ -375,10 +375,10 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       method: "POST",
       path: "/api/backup-codes",
       auth: "session",
+      door: "password",
       input: BackupCodesInput,
       output: BackupCodes,
-      // The committed policy, not only the view `closed` read: a switch to OIDC closes this at once.
-      handle: async ({ ws, req, input }) => ((await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : d.identity.backupCodes(req.headers.get("cookie") ?? "", input.password)),
+      handle: async ({ req, input }) => d.identity.backupCodes(req.headers.get("cookie") ?? "", input.password),
     }),
     route({
       method: "POST",
@@ -469,6 +469,9 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       method: "GET",
       path: "/api/sign-in/oidc",
       auth: "none",
+      door: "oidc",
+      // The provider's discovery and code exchange take up to openid-client's 30 s.
+      seconds: 45,
       raw: async (req) => {
         const r = await oidc.start(safeNext(new URL(req.url).searchParams.get("next")));
         if ("kind" in r) return refused(r.status, r);
@@ -480,6 +483,8 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       method: "GET",
       path: OIDC_CALLBACK,
       auth: "none",
+      door: "oidc",
+      seconds: 45,
       raw: async (req) => {
         const r = await oidc.finish(new URL(req.url).search, req.headers.get("cookie") ?? "");
         if ("kind" in r) {
@@ -493,10 +498,5 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
 
   ];
 
-  const closed = (method: string, path: string, ws: WorkspaceId) => {
-    if (oidcMode(ws)) return PASSWORD_DOORS.has(`${method} ${path}`) || path.startsWith("/v1/firstrun/") ? OIDC_ONLY : undefined;
-    return method === "GET" && (path === "/api/sign-in/oidc" || path === OIDC_CALLBACK) ? { ...refuse("not_found", "no such route"), status: 404 } : undefined;
-  };
-
-  return { routes, closed };
+  return routes;
 }

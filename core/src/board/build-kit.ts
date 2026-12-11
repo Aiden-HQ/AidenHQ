@@ -266,6 +266,7 @@ export function buildKit(d: BuildKitDeps): { tools: OwnerTool[]; routes: RawRout
       method: "PUT",
       path: `${PATH_PREFIX}:token`,
       auth: "none",
+      maxBody: UPLOAD_LIMITS.gz,
       async raw(req) {
         const t = tokenOf(req);
         const bad = guard(req);

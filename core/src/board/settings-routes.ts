@@ -181,6 +181,8 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       method: "POST",
       path: "/api/settings/updates/now",
       auth: "session",
+      // The update review's two bounded checker calls (120 s each), then the updater starts it.
+      seconds: 255,
       input: NoInput,
       output: UpdateRetried,
       async handle(ctx) {
@@ -194,6 +196,8 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       method: "POST",
       path: "/api/settings/updates/retry",
       auth: "session",
+      // The update review's two bounded checker calls (120 s each), then the updater starts it.
+      seconds: 255,
       input: UpdateRetry,
       output: UpdateRetried,
       async handle(ctx) {

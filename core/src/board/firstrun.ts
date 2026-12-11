@@ -106,6 +106,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
     method: "GET",
     path: "/v1/firstrun/state",
     auth: "none",
+    door: "password",
     statuses: { busy: 409, "*": 410 },
     input: FirstRunQuery,
     output: FirstRunState,
@@ -122,6 +123,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
     method: "POST",
     path: "/v1/firstrun/account",
     auth: "none",
+    door: "password",
     statuses: { ...LINK, email_bound: 403 },
     input: FirstRunAccount,
     output: FirstRunAccountMade,
@@ -160,6 +162,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
     method: "POST",
     path: "/v1/firstrun/totp",
     auth: "none",
+    door: "password",
     statuses: LINK,
     input: FirstRunTotp,
     output: FirstRunTotpAnswer,
@@ -182,6 +185,9 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
     method: "POST",
     path: "/v1/firstrun/finish",
     auth: "none",
+    door: "password",
+    // OpenRouter's own key check (10 s) and the provider's test call (90 s) before the setup token closes.
+    seconds: 120,
     // It sets the session cookies, so a cross-site form post (text/plain JSON) must not reach it.
     csrf: "scripts",
     statuses: LINK,

@@ -132,6 +132,8 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
     method: "GET",
     path: "/api/pages/:id/frame",
     auth: "session",
+    // A page's tool may be the apps platform's deploy (its connection's 300 s).
+    seconds: 320,
     async raw(_req, ctx) {
       const err = (status: number, r: Refusal) => Response.json({ code: r.code, why: r.why }, { status, headers: { "cache-control": "no-store" } });
       const page = pageOf(ctx.ws, ctx.params.id ?? "");
@@ -160,6 +162,8 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
     method: "POST",
     path: "/api/pages/:id/tools/:tool",
     auth: "session",
+    // A page's tool may be the apps platform's deploy (its connection's 300 s).
+    seconds: 320,
     input: PageToolInput,
     output: PageToolAnswer,
     async handle(ctx) {
@@ -211,6 +215,7 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
     method: "GET",
     path: "/api/pages/:id/secret-maps",
     auth: "session",
+    seconds: 320,
     input: NoInput,
     output: SecretMaps,
     async handle(ctx) {
@@ -232,6 +237,7 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
     method: "POST",
     path: "/api/pages/:id/secret-maps",
     auth: "session",
+    seconds: 320,
     input: SecretMapInput,
     output: Ok,
     async handle(ctx) {

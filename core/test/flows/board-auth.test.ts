@@ -77,7 +77,7 @@ const callMcp = (b: Board, token: string) => b.at("/mcp", { method: "POST", head
 
 test("no session, no data", async () => {
   const b = await setup();
-  const { routes } = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, login: (tx, ws) => b.w.core.settings.login(tx, ws), secret: vault });
+  const routes = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, login: (tx, ws) => b.w.core.settings.login(tx, ws), secret: vault });
   for (const r of [...routes, ...b.extra].filter((x) => x.auth !== "none")) {
     const res = await b.at(r.path.replace(/:\w+/g, "x"), { method: r.method, headers: { "content-type": "application/json", origin: b.base }, ...(r.method === "GET" ? {} : { body: "{}" }) });
     expect([r.method, r.path, res.status]).toEqual([r.method, r.path, 401]);
@@ -342,10 +342,13 @@ test("password checks in flight are capped across emails", async () => {
 });
 
 test("oidc login closes the password doors", async () => {
-  const b = await setup();
+  const b = await setup({ routes: (w) => firstRunRoutes({ store: w.core.store, identity: w.core.identity, ws: w.ws, vault: { get: () => undefined }, setKey: async () => ({ connected: true as const }) }) });
   const json = { "content-type": "application/json" };
   expect((await b.at("/api/sign-in/oidc")).status).toBe(404);
   expect((await b.at("/auth/oidc/callback?code=x&state=y")).status).toBe(404);
+  // The committed rows open and close the doors, before the view catches up (a cold start's view may not be loaded yet).
+  await b.row("login", "oidc");
+  expect((await b.at("/auth/oidc/callback?code=x&state=y")).status).not.toBe(404);
   await b.set("login", "oidc");
   for (const path of ["/api/sign-in", "/api/sign-in/enroll", "/api/backup-codes", "/api/password", "/v1/firstrun/totp"]) {
     const r = await b.at(path, { method: "POST", headers: json, body: JSON.stringify({ ...owner, totp: await b.totp() }) });
@@ -416,8 +419,8 @@ test("an existing OIDC owner signs in", async () => {
   }
   delete issuer.next.acr;
   issuer.next.amr = ["pwd", "otp"];
-  // The rows decide when the session is issued, not the view: a changed owner subject, a second factor turned back on,
-  // or a switch back to accounts each refuse what the view still allows, and leave no linked account behind.
+  // The rows decide when the session is issued, not the view: a changed owner subject or a second factor turned back on
+  // each refuse what the view still allows, and leave no linked account behind.
   await b.row("oidc_owner_subject", "new-owner");
   const moved = await attempt();
   expect([moved.r.status, session(moved.r)]).toEqual([403, []]);
@@ -433,9 +436,10 @@ test("an existing OIDC owner signs in", async () => {
   expect([stale.r.status, session(stale.r)]).toEqual([403, []]);
   await b.set("oidc_require_mfa", true);
   issuer.next.amr = ["pwd", "otp"];
+  // A switch back to accounts closes the OIDC doors themselves at once: the committed rows, not the view, open them.
   await b.row("login", "accounts");
-  const switched = await attempt();
-  expect([switched.r.status, session(switched.r)]).toEqual([403, []]);
+  expect((await b.at("/api/sign-in/oidc?next=/%23/tasks")).status).toBe(404);
+  expect((await b.at("/auth/oidc/callback?code=x&state=y")).status).toBe(404);
   await b.row("login", "oidc");
   expect(await b.w.q(`select 1 from auth.account where "providerId" like 'oidc:%'`)).toEqual([]);
 
@@ -592,7 +596,7 @@ test("the owner adds a member, who enrols, signs in, and is shown nothing the bo
 
 // An auth route's handler, called directly (past the session gate).
 function authRoutesOf(b: Board, method: string, path: string): Route {
-  const { routes } = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, login: (tx, ws) => b.w.core.settings.login(tx, ws), secret: vault });
+  const routes = authRoutes({ store: b.w.core.store, identity: b.w.core.identity, writes: b.w.core.writes, ws: b.w.ws, origin: () => b.base, settingOf: () => undefined, login: (tx, ws) => b.w.core.settings.login(tx, ws), secret: vault });
   const r = routes.find((x): x is Route => !isRaw(x) && x.method === method && x.path === path);
   if (!r) throw new Error(`no route ${method} ${path}`);
   return r;

@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { connectionStatusPort, firstRunRoutes, hashToken, issueSetupLink, providerSignin, serveBoard, type FirstRunDeps } from "../../src/board/index.ts";
+import { connectionStatusPort, firstRunRoutes, hashToken, issueSetupLink, mountRoutes, providerSignin, type FirstRunDeps } from "../../src/board/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { newMasterKey } from "../../src/modhost/index.ts";
 import { seedProviders } from "../../src/runtime/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
+import { startHttp } from "../../src/http/index.ts";
 import { withDb } from "../harness.ts";
 
 const EMAIL = "owner@example.com";
@@ -20,6 +21,7 @@ const code = async (uri: string) => createOTP(base32.decode(new URL(uri).searchP
 type World = Awaited<ReturnType<typeof setup>>;
 let w: World | undefined;
 afterEach(async () => {
+  await w?.http.stop();
   await w?.db.drop();
   w = undefined;
 });
@@ -39,11 +41,12 @@ async function setup(o: { after?: FirstRunDeps["after"]; now?: () => Date; verif
     return "kind" in r ? r : { connected: true as const };
   } : async (key: string) => (vault.set("openrouter_key", key), puts.push("openrouter_key"), { connected: true as const }));
   const routes = firstRunRoutes({ store: db.store, identity, ws, vault: { get: (n) => vault.get(n) }, ...(o.verifyKey ? { verifyKey: o.verifyKey } : {}), setKey, ...(o.after ? { after: o.after } : {}), ...(o.now ? { now: o.now } : {}) });
-  // Through the Board's gate, as the first-run page calls it (no session, no Origin).
-  const gate = serveBoard({ identity, ws, origin: () => "http://localhost:3121" }, routes);
+  // On a listener behind the Board's gate, as the first-run page calls it (no session, no Origin).
+  const http = startHttp({ port: 0, hostname: "127.0.0.1" });
+  mountRoutes(http, { identity, ws, origin: () => http.url, login: async () => "password" }, routes);
   const call = async (method: string, path: string, body?: unknown) => {
-    const url = `http://localhost:3121${path}${method === "GET" && body ? `?token=${(body as { token: string }).token}` : ""}`;
-    const res = await gate(new Request(url, { method, ...(method === "GET" ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }) }));
+    const url = `${http.url}${path}${method === "GET" && body ? `?token=${(body as { token: string }).token}` : ""}`;
+    const res = await fetch(url, { method, ...(method === "GET" ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }) });
     return { status: res.status, body: (await res.json()) as Record<string, unknown>, cookie: res.headers.get("set-cookie") };
   };
   const link = async (extra: { email?: string; name?: string; now?: Date } = {}) => {
@@ -60,7 +63,7 @@ async function setup(o: { after?: FirstRunDeps["after"]; now?: () => Date; verif
     const t = await totp(token);
     return finish(token, await code(String(t.body.uri)));
   };
-  return { db, ws, identity, vault, puts, call, link, owners, account, totp, finish, run };
+  return { db, http, ws, identity, vault, puts, call, link, owners, account, totp, finish, run };
 }
 
 test("a valid token, through the three steps, makes exactly one owner and a session", async () => {

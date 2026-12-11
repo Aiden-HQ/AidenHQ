@@ -79,7 +79,7 @@ async function open() {
     module: async () => undefined,
   };
   const routes: AnyRoute[] = [
-    ...auth.routes,
+    ...auth,
     ...appAccessRoutes({ store: w.core.store, origin: () => ORIGIN }),
     ...connectionRoutes({ ...connectionParts(), store: w.core.store, settings: w.core.settings, signin, connections: { decls: () => [] }, providers: [], added }),
     ...auditRoutes({ store: w.core.store }),

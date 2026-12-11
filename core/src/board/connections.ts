@@ -366,6 +366,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/:id/connect",
     auth: "session",
+    // An adapter's pairing waits for the vendor's first step or its logout (60 s each, after a 60 s session setup and a status read).
+    seconds: 250,
     boardOnly: true,
     input: ConnectInput,
     output: ConnectStarted,
@@ -395,6 +397,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/:id/disconnect",
     auth: "session",
+    // An adapter's pairing waits for the vendor's first step or its logout (60 s each, after a 60 s session setup and a status read).
+    seconds: 250,
     boardOnly: true,
     input: DisconnectInput,
     output: Disconnected,
@@ -497,6 +501,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/:id/test",
     auth: "session",
+    // A model sign-in's test call (90 s).
+    seconds: 100,
     boardOnly: true,
     input: ConnectionTestInput,
     output: ConnectionTested,
@@ -592,6 +598,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "GET",
     path: "/api/connections/setup/:module",
     auth: "session",
+    // A setup step's worker op (30 s).
+    seconds: 40,
     input: NoInput,
     output: ConnectionSetupFlows,
     async handle(ctx) {
@@ -605,6 +613,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/setup/:module",
     auth: "session",
+    // A setup step's worker op (30 s).
+    seconds: 40,
     boardOnly: true,
     input: ConnectionSetupStep,
     output: ConnectionSetupDone,
@@ -637,6 +647,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/added/try",
     auth: "session",
+    // An owner-added connection's try, save and refresh read one vendor's tool list (60 s).
+    seconds: 100,
     boardOnly: true,
     input: AddedTry,
     output: AddedTried,
@@ -649,6 +661,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/added",
     auth: "session",
+    // An owner-added connection's try, save and refresh read one vendor's tool list (60 s).
+    seconds: 100,
     boardOnly: true,
     input: AddedSave,
     output: AddedSaved,
@@ -680,6 +694,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/added/:name/refresh",
     auth: "session",
+    // An owner-added connection's try, save and refresh read one vendor's tool list (60 s).
+    seconds: 100,
     boardOnly: true,
     input: NoInput,
     output: AddedRefreshed,
@@ -716,6 +732,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/models/providers/:id/key",
     auth: "session",
+    // A provider key's test call (90 s).
+    seconds: 100,
     boardOnly: true,
     input: ProviderKeyInput,
     output: ConnectionTested,
@@ -848,6 +866,8 @@ export function setupTripRoutes(d: { setup: SetupPort }): RawRoute[] {
     method: "GET",
     path: "/api/connections/setup/:module/finish/:state",
     auth: "session",
+    // A redirect step's finish op (30 s), which may wait on the vendor (GitHub's App conversion).
+    seconds: 40,
     async raw(req, ctx) {
       const module = ctx.params.module ?? "";
       const r = await d.setup.back(ctx.ws, module, ctx.params.state ?? "", ctx.user, Object.fromEntries(new URL(req.url).searchParams));

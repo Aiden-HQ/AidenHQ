@@ -42,7 +42,16 @@ type Common = {
   // A credential-free mutation guarded as a cookie one is: `strict` like a session's; `scripts` also lets a
   // request with no Origin through (a sign-in that sets the session cookies may come from a script with no browser headers).
   csrf?: "strict" | "scripts";
+  // A way in that `login: oidc` closes (`password`: a password, an authenticator or a setup link), or one only it opens (`oidc`),
+  // read from the committed policy on every request.
+  door?: "password" | "oidc";
+  // The listener's bounds for this route: its body in bytes (1 MiB unless set) and the seconds its answer may take.
+  maxBody?: number;
+  seconds?: number;
 };
+
+// A task attachment: 25 MiB decoded, sent base64 inside JSON (4/3 of it, plus the fields), by the Board or the owner MCP's attach_file.
+export const UPLOAD_MAX = 34 * 1024 * 1024;
 
 // A JSON route: the gate parses `input` (query string for GET, JSON body otherwise), calls `handle`, parses the answer
 // with `output`, and turns a returned Refusal into its status with `{ code, why, ...extra }`.
@@ -70,6 +79,9 @@ type Def<S extends z.ZodType, A extends RouteAuth> = {
   auth: A;
   boardOnly?: true;
   csrf?: "strict" | "scripts";
+  door?: "password" | "oidc";
+  maxBody?: number;
+  seconds?: number;
   statuses?: Record<string, number>;
   // `NoInput` for a route that takes none.
   input: S;
