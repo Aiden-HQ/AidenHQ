@@ -67,7 +67,7 @@ export type ApiDeps = {
   usedBy?(): string | null;
   /** The services this host can restart in the compose file (every service but the kernel and launcher), by compose name. */
   moduleServices(): Promise<string[]>;
-  /** Recreates one compose service (`up -d --force-recreate --no-deps`); the caller holds the lock. */
+  /** Recreates one compose service and waits for it to be ready (`up -d --force-recreate --no-deps --wait`); the caller holds the lock. */
   restart(service: string): Promise<void>;
   /** The clock the retry gate reads; the real one unless a test passes its own. */
   now?(): Date;
