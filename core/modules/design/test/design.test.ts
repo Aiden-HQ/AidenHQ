@@ -162,16 +162,24 @@ function computers() {
   };
 }
 // A pass's task as a subscriber (`filer`'s) files it (by the system, with its markers) or as an agent's task_create could, held by a
-// live attempt of `agent` as a session's work item is.
-async function heldTask(x: HostWorld, agent: string, by: unknown, markers: string[], filer = "design") {
-  const task = String((await x.db.owner.pool.query("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), 'pass', $2, $3, 'owner') returning id", [x.ws, agent, JSON.stringify(by)])).rows[0]?.id);
-  for (const m of markers) await x.db.owner.pool.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3)", [x.ws, m, task]);
+// live attempt of `agent` as a session's work item is. `filed`: how `filer`'s subscriber touched it, as the kernel records it:
+//   input     it filed the task (the inserting create_task effect, keyed by the input it put on it);
+//   parked    it filed the task onto a team no member can take (the inserting effect, keyed by its subscription, and no input);
+//   enqueued  it only put input on a task someone else made (no create_task effect of its own).
+async function heldTask(x: HostWorld, agent: string, by: { kind: string; agent?: string }, markers: string[], filer = "design", filed: "input" | "parked" | "enqueued" = "input") {
+  const q = (sql: string, args: unknown[]) => x.db.owner.pool.query(sql, args);
+  const task = String((await q("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), 'pass', $2, $3, 'owner') returning id", [x.ws, agent, JSON.stringify(by)])).rows[0]?.id);
+  for (const m of markers) await q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3)", [x.ws, m, task]);
   const item = `w-${task}`;
   const attempt = `run-${task}`;
-  await x.db.owner.pool.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, item, agent, task]);
-  await x.db.owner.pool.query("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, $4, $5)", [x.ws, agent, task, item, attempt]);
-  // The task's first input, as a subscriber's create_task records it: which module's subscriber filed it.
-  await x.db.owner.pool.query("insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body) values ($1, $2, $3, 1, $4, '{\"kind\":\"system\"}', 'owner', $5)", [x.ws, agent, task, `in-${task}`, JSON.stringify({ kind: "subscriber", module: filer, position: "1" })]);
+  await q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, item, agent, task]);
+  await q("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, $4, $5)", [x.ws, agent, task, item, attempt]);
+  const sub = String((await q("select id from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 order by id limit 1", [x.ws, filer])).rows[0]?.id ?? randomUUID());
+  const key = filed === "parked" ? `sub:${sub}:1:0` : `in-${task}`;
+  // Only the system files a subscriber's task, in the transaction that inserts it (so the effect's time is the task's).
+  if (filed !== "enqueued" && by.kind === "system")
+    await q("insert into core.effects (workspace_id, effect_key, work_item, kind, ref_id, at) values ($1, $2, $3, 'create_task', $4, (select created_at from core.tasks where id = $5))", [x.ws, key, `sub:${sub}`, task, task]);
+  if (filed !== "parked") await q("insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body) values ($1, $2, $3, 1, $4, '{\"kind\":\"system\"}', 'owner', $5)", [x.ws, agent, task, key, JSON.stringify({ kind: "subscriber", module: filer, position: "1" })]);
   await x.db.owner.pool.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 1)", [x.ws, attempt, agent, task, item]);
   return { ws: x.ws, agent, task, attempt, fence: 1, authority: "owner" };
 }
@@ -235,6 +243,10 @@ test("a pass's session signs in through the kernel, which hands its box only the
     const pass = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass", "design:pass:board-app:r-board"]);
     const forged = await heldTask(x, reviewer, { kind: "agent", agent: reviewer }, ["design:pass:acme:r-pass"]);
     const foreign = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass"], "github");
+    // A task only enqueued on by this module (input it put on a task someone else made) is not its own; one it filed onto a team
+    // no member can take (no input at all) is.
+    const enqueued = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass"], "design", "enqueued");
+    const parked = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass"], "design", "parked");
     const insert = (id: string, app: string, depth: string, t = pass.task) =>
       x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ($1, 't', 'pass', $2, $3, $4, 'm', 'running', $5, 1)", [id, app, t, pass.agent, depth]);
     await insert("r-pass", "acme", "tester");
@@ -253,10 +265,12 @@ test("a pass's session signs in through the kernel, which hands its box only the
     expect(await ask(pass, "nope")).toMatchObject({ status: 403 });
     expect(await ask(pass, "acme", "nope")).toMatchObject({ status: 403 });
     // A task whose pass marker an agent wrote itself, or another module's subscriber filed, gets nothing.
-    for (const t of [forged, foreign]) {
+    for (const t of [forged, foreign, enqueued]) {
       await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [t.task]);
       expect(await ask(t, "acme")).toEqual({ status: 403, body: { error: expect.stringContaining("isn't acme's running pass") } });
     }
+    await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [parked.task]);
+    expect(await ask(parked, "acme")).toMatchObject({ status: 200 });
     await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [pass.task]);
     // A session on another repo, or one that didn't start at its default branch's head (a PR head), gets nothing.
     expect(await ask(pass, "acme", "login", box({ repo: "evil/fork" }))).toEqual({ status: 403, body: { error: expect.stringContaining("doesn't hold acme's repo") } });
@@ -274,7 +288,7 @@ test("a pass's session signs in through the kernel, which hands its box only the
     // An AidenHQ app is read-only: it is never signed in with a supplied login, even with an entry set and a pass running.
     await insert("r-board", "board-app", "tester");
     expect(await ask(pass, "board-app")).toEqual({ status: 403, body: { error: expect.stringContaining("AidenHQ app") } });
-    expect(fake.ran).toHaveLength(2);
+    expect(fake.ran).toHaveLength(3);
 
     // An app that keeps the login itself in its session (a password in localStorage, a TOTP seed in a cookie), in any
     // encoding: the whole session is refused, and the refusal names no part of the login.
