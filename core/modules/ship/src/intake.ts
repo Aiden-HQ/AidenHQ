@@ -454,7 +454,7 @@ export async function onState(q: Query, raw: unknown): Promise<void> {
   const moved = prior && String(prior.tip) !== s.default_tip ? s.prs.filter((pr) => pr.base_ref === s.default_branch).map((pr) => pr.number) : [];
   const { rows } = await q(
     `update due d set next_at = now() from adoptions a where a.repo = d.repo and a.number = d.number and a.state <> 'closed' and d.repo = $1
-       and (d.next_at is null or d.next_at > now()) and ($4 or not (d.number = any($2)) or d.number = any($3)) returning d.number`,
+       and (d.next_at is null or d.next_at > now()) and d.tries = 0 and d.cuts = 0 and ($4 or not (d.number = any($2)) or d.number = any($3)) returning d.number`,
     [repo, open, [...changed, ...moved], s.reason === "loss"],
   );
   // Each mark is said, so a feed whose edges keep missing what its snapshot shows is visible.

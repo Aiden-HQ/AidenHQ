@@ -244,6 +244,20 @@ test("a PR whose work the database refuses is rolled back alone and backs off, n
   expect((await h.db.owner.pool.query("select author from mod_ship.watched where number = 700")).rows).toEqual([{ author: "boom" }]);
 });
 
+test("an opening Ship does not adopt leaves no schedule behind once its intent is worked", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ task: null, author: "zed", checks: { state: "pending", failing: 0 } });
+  const opened = { position: "72000", source: "github", kind: "pull_request.opened", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, author: "zed", data: { number: 601, head: "h1" } } };
+  const r = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened] }, 30_000, {});
+  if (!("ok" in r)) throw new Error(r.why);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.due where number = 601")).rows[0]?.n).toBe(1);
+  await due(h, 72_001);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.adoptions where number = 601")).rows[0]?.n).toBe(0);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 601")).rows[0]?.n).toBe(0);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.due where number = 601")).rows[0]?.n).toBe(0);
+});
+
 test("a pending opening is retried after transient read failures instead of being dropped", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });

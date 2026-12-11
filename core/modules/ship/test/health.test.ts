@@ -56,6 +56,23 @@ test("a PR the pass runs out of room for five times is cut, not failing: Ship re
   expect(await health(h)).toBeUndefined();
 }, 60_000);
 
+test("a PR whose reads GitHub refuses until a reset waits for it and is not failing: five such passes report nothing", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  const reset = new Date(Date.now() + 3_600_000).toISOString();
+  await h.facts({ checks: { state: "pending", failing: 0 }, rateLimitedUntil: reset });
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) values ($1, 953, 'active', 'label', 'h1')", [REPO]);
+  await h.db.owner.pool.query("insert into mod_ship.due (repo, number, next_at) values ($1, 953, now())", [REPO]);
+  for (let i = 0; i < 5; i++) {
+    await dueNow(h, 953);
+    await pass(h);
+  }
+  const row = (await h.db.owner.pool.query("select tries, err, next_at from mod_ship.due where number = 953")).rows[0];
+  expect({ tries: row.tries, err: row.err }).toEqual({ tries: 0, err: null });
+  expect(Math.abs(new Date(row.next_at).getTime() - Date.parse(reset))).toBeLessThan(5_000);
+  expect(await health(h)).toBeUndefined();
+}, 60_000);
+
 test("paused, Ship works and observes nothing, so it tells nothing; a PR closed meanwhile no longer counts once it works again", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });

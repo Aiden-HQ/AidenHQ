@@ -34,8 +34,9 @@ const nudgeWords = (days: number, closeIn: number, author: string) => `This pull
 
 /** The pass's own state: `at` when a read met a budget GitHub said is used up (its reset, epoch ms), so the rest of the tick waits for
  *  the next one; `stopped` when a phase ran out of room and left the rest to the next pass; `until` the end of this duty's share of
- *  the pass (epoch ms), so a backlog in one leaves the next its turn; `more` when it left work for the next pass at once, unless `failed`. */
-type Halt = { at?: number; stopped?: boolean; until?: number | undefined; more: boolean; failed: boolean };
+ *  the pass (epoch ms), so a backlog in one leaves the next its turn; `used` the effects earlier events of the same delivery already
+ *  return (the reply's cap is the delivery's); `more` when it left work for the next pass at once, unless `failed`. */
+type Halt = { at?: number; stopped?: boolean; until?: number | undefined; used: number; more: boolean; failed: boolean };
 
 /** Whether this duty's share of the pass has room for another item. */
 const inShare = (ctx: HostApi, halt: Halt) => !halt.stopped && passRoom(ctx) && (halt.until === undefined || Date.now() < halt.until);
@@ -249,7 +250,7 @@ async function duePrs(ctx: HostApi, position: string, halt: Halt, cfg: Cfg): Pro
     const pr = { repo: String(r.repo), number: Number(r.number) };
     const key = `${position}|${pr.repo}#${pr.number}`;
     if (done.has(key)) continue;
-    if (!passRoom(ctx) || out.length >= EFFECTS_PER_PASS) {
+    if (!passRoom(ctx) || halt.used + out.length >= EFFECTS_PER_PASS) {
       halt.more = true;
       halt.stopped = true;
       break;
@@ -273,16 +274,16 @@ async function duePrs(ctx: HostApi, position: string, halt: Halt, cfg: Cfg): Pro
         halt.stopped = true;
         break;
       }
-      // GitHub's budget is used up until a known reset: the PR waits for it, as does the rest of the pass.
+      // GitHub's budget is used up until a known reset: the PR waits for it, as does the rest of the pass. No failure of the round's.
       const at = retryAtOf(err);
-      const words = (err instanceof Error ? err.message : String(err)).slice(0, 300);
-      const { rows: tried } = await ctx.db.query("update due set claimed_until = null, err = $3 where repo = $1 and number = $2 returning tries", [...where, words]);
-      const wait = at === undefined ? backoff(Math.max(0, Number(tried[0]?.tries ?? 1) - 1), RETRY) : Math.max(0, at - Date.now());
-      await ctx.db.query("update due set next_at = now() + $3 * interval '1 millisecond' where repo = $1 and number = $2", [...where, wait]);
       if (at !== undefined) {
+        await ctx.db.query("update due set tries = greatest(tries - 1, 0), claimed_until = null, next_at = now() + $3 * interval '1 millisecond' where repo = $1 and number = $2", [...where, Math.max(0, at - Date.now())]);
         halt.at = at;
         break;
       }
+      const words = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+      const { rows: tried } = await ctx.db.query("update due set claimed_until = null, err = $3 where repo = $1 and number = $2 returning tries", [...where, words]);
+      await ctx.db.query("update due set next_at = now() + $3 * interval '1 millisecond' where repo = $1 and number = $2", [...where, backoff(Math.max(0, Number(tried[0]?.tries ?? 1) - 1), RETRY)]);
       halt.failed = true;
       console.error(`ship: the round of ${pr.repo}#${pr.number} failed and backs off: ${words}`);
     }
@@ -292,11 +293,11 @@ async function duePrs(ctx: HostApi, position: string, halt: Halt, cfg: Cfg): Pro
 
 /** The tick's handler, and `ship.due`'s (`asked`: the event handlers' ask, which runs no daily duty); nothing runs while Ship
  *  is paused. Its effects stay within a subscriber reply's 500 (a daily duty pages: what it leaves is due on the next tick). */
-export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false): Promise<{ effects: Effect[]; more: boolean; failed: boolean }> {
+export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false, used = 0): Promise<{ effects: Effect[]; more: boolean; failed: boolean }> {
   const position = z.object({ position: z.string() }).loose().parse(raw).position;
   // Paused, nothing runs and the intents wait (an opening or a hand-off adopts once Ship resumes, as it would have).
   if (cfg.paused) return { effects: [], more: false, failed: false };
-  const halt: Halt = { more: false, failed: false };
+  const halt: Halt = { used, more: false, failed: false };
   const out = await duePrs(ctx, position, halt, cfg);
   if (asked) return { effects: out, more: halt.more, failed: halt.failed };
   const duties = [["quiet", quiet], ["sweep", sweep]] as const;
@@ -306,7 +307,7 @@ export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false
     halt.stopped = false;
     // A daily duty does not start with GitHub's budget used up (its reads would all be refused; one stopped partway is claimed again
     // by the next tick), a full reply, or no room left.
-    if (!ran && (halt.at !== undefined || out.length >= EFFECTS_PER_PASS || !passRoom(ctx))) {
+    if (!ran && (halt.at !== undefined || used + out.length >= EFFECTS_PER_PASS || !passRoom(ctx))) {
       if (halt.at === undefined) halt.more = true;
       continue;
     }

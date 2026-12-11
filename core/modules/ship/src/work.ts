@@ -626,6 +626,8 @@ export async function workPr(q: Query, ctx: HostApi, position: string, pr: { rep
     await q("delete from pending where position = $1 and repo = $2 and number = $3", [r.position, pr.repo, pr.number]);
   }
   const row = await adoption(q, pr.repo, pr.number);
+  // A PR Ship does not hold, its intents taken, is due no more.
+  if (!row || row.state === "closed") await q("delete from due where repo = $1 and number = $2", [pr.repo, pr.number]);
   if (!row || row.state === "closed" || cfg.paused) return out.map((x) => ({ ...x, position }));
   const s = cfg.of(pr.repo);
   const e: Ev = { position, kind: "ship.again", repo: pr.repo, author: "", text: "", bot: false, data: {} };

@@ -129,7 +129,7 @@ async function work(ctx: HostApi, events: { position: string; kind: string | und
       out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, e.position, stored, () => onOutcome(q, e.raw)))));
     } else {
       const prior = (await ctx.db.query("select effects from deliveries where position = $1", [e.position])).rows[0];
-      const pass = prior ? { effects: stored(prior.effects), more: false, failed: false } : await onTick(ctx, e.raw, cfg, e.kind === DUE);
+      const pass = prior ? { effects: stored(prior.effects), more: false, failed: false } : await onTick(ctx, e.raw, cfg, e.kind === DUE, out.length);
       const mine = pass.effects;
       // A full page asks for the next pass directly, unless something in it failed (the tick then tries again, so a failing read never loops).
       if (pass.more && !pass.failed && !dueAsked) {
