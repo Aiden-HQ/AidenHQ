@@ -285,7 +285,7 @@ test("fleet_status feed_lag counts a code.pushed only for the module whose own s
   const worker = await w.agent("worker");
   const now = new Date("2026-12-10T04:30:00Z");
   const at = new Date(now.getTime() - 11 * 60_000);
-  // A task Ship's own subscriber filed: the create_task effect and the subscriber input that names the module.
+  // A task Ship's own subscriber filed: the create_task effect, the subscriber input that names the module, and its filer.
   const fix = await w.tx((x) =>
     createTask(x, {
       title: "Ship's fix",
@@ -294,6 +294,7 @@ test("fleet_status feed_lag counts a code.pushed only for the module whose own s
       authority: "owner",
       effect: { key: "test:ship-fix", item: "item" },
       input: { key: "test:ship-fix", body: { kind: "subscriber", module: "ship", position: "0" } },
+      filedBy: "ship",
     }),
   );
   const push = (sourceId: string, taskId?: TaskId) =>

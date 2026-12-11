@@ -1,9 +1,10 @@
+import { z } from "zod";
 import type { Actor, AgentId, TaskId } from "../kinds/index.ts";
 import type { Logged } from "../events/index.ts";
 import { episodeKey } from "./unarmed-sql.ts";
 import { Selector } from "./selector.ts";
 import { moduleSelects } from "./subscribe.ts";
-import { emit, filerModule, type W } from "./tasks.ts";
+import { emit, type W } from "./tasks.ts";
 import { recordEffect } from "../engine/index.ts";
 
 /** The event a module filing the task is told through (core/src/work/subscribe.ts delivers it only to that module). */
@@ -29,7 +30,8 @@ const bodyOf = (module: string, f: UnarmedFact) => ({ module, agent: f.agent, nu
 
 /** The module whose own subscriber filed the task, when it reads `task.unarmed`; else undefined (the task's other routes apply). */
 export async function unarmedFiler(w: W, f: UnarmedFact): Promise<string | undefined> {
-  const module = await filerModule(w, f.task);
+  const { rows } = await w.tx.query("select filed_by from core.tasks where workspace_id = $1 and id = $2", [w.ws, f.task]);
+  const module = z.string().nullable().parse(rows[0]?.filed_by ?? null);
   if (!module) return undefined;
   const actor: Actor = { kind: "system" };
   const event: Logged = { position: 0n, source: "core", sourceId: sourceIdOf(f), kind: UNARMED_EVENT, actor, taskId: f.task, body: bodyOf(module, f), at: w.now() };
