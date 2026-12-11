@@ -17,7 +17,7 @@
 // counts only (`textFree`); message text stays in the store.
 //
 // bun run evals/intake-addressing.ts --dir <store>/intake-addressing --owner <slack user id> [--not-human <id,…>] [--label]
-//   [--arms --skill-a <dir> --skill-b <dir> [--only dev]] [--model <role|id>] [--labeler <role|id>]
+//   [--arms --skill-a <dir> --skill-b <dir> [--only dev] [--samples n]] [--model <role|id>] [--labeler <role|id>]
 //   [--second-labeler <role|id>] [--adjudicate]   (a second labeler reads the two heavy strata; `--adjudicate` prints the
 //   disagreements' context to the terminal, and the hand-made verdicts go in `<dir>/label-overrides.json`, id → {asked, promised_to_owner})
 //
@@ -349,7 +349,7 @@ const parsed = (raw: string): unknown => {
 };
 
 /** One item decided as the judgment run does: the page, the model's call, and one more answer to a refusal; still refused, it files nothing. */
-async function decideArm(arm: { models: Models; model: string; instructions: string }, i: Item, o: { earlier: boolean; key: string }): Promise<Judged | undefined> {
+async function decideArm(arm: { models: Models; model: string; instructions: string }, i: Item, o: { earlier: boolean; key: string; sample: number }): Promise<Judged | undefined> {
   const { models, instructions } = arm;
   const { earlier, key } = o;
   const pick = models.resolve(arm.model);
@@ -360,7 +360,7 @@ async function decideArm(arm: { models: Models; model: string; instructions: str
     let raw: string;
     try {
       const r = await models.turn(
-        { model: pick.model, effort: pick.effort, instructions, input, tools: [], affinity: "eval-intake-addressing", maxOutput: 8_000 },
+        { model: pick.model, effort: pick.effort, instructions, input, tools: [], affinity: o.sample ? `eval-intake-addressing:s${String(o.sample)}` : "eval-intake-addressing", maxOutput: 8_000 },
         { signal: AbortSignal.timeout(300_000), effectKey: `${key}:${String(round)}`, stamp: async () => undefined, release: async () => undefined },
       );
       raw = r.value.text;
@@ -577,7 +577,7 @@ export function paired(rows: readonly Row[], mode: Mode, reps = BOOTSTRAPS) {
 // ---- the run ----
 
 async function main() {
-  const { values } = parseArgs({ options: { dir: { type: "string" }, owner: { type: "string" }, "not-human": { type: "string" }, label: { type: "boolean" }, arms: { type: "boolean" }, "skill-a": { type: "string" }, "skill-b": { type: "string" }, model: { type: "string" }, labeler: { type: "string" }, "second-labeler": { type: "string" }, adjudicate: { type: "boolean" }, concurrency: { type: "string" }, only: { type: "string" }, sweep: { type: "boolean" }, limit: { type: "string" } } });
+  const { values } = parseArgs({ options: { dir: { type: "string" }, owner: { type: "string" }, "not-human": { type: "string" }, label: { type: "boolean" }, arms: { type: "boolean" }, "skill-a": { type: "string" }, "skill-b": { type: "string" }, model: { type: "string" }, labeler: { type: "string" }, "second-labeler": { type: "string" }, adjudicate: { type: "boolean" }, concurrency: { type: "string" }, only: { type: "string" }, samples: { type: "string" }, sweep: { type: "boolean" }, limit: { type: "string" } } });
   const dir = values.dir ?? join(STORE_DIR, "intake-addressing");
   const owner = values.owner ?? "";
   if (!owner) throw new Error("--owner is the owner's Slack user id");
@@ -646,7 +646,8 @@ async function main() {
     const [pa, pb] = [skillPrompt(a), skillPrompt(b)];
     const model = values.model ?? "role:default";
     // The model's decisions per configuration (model and both prompts): another skill or model is decided afresh.
-    const armsFile = join(dir, `arms-decide-${sha(JSON.stringify([model, pa, pb]))}.json`);
+    const samples = Number(values.samples ?? 3);
+    const armsFile = join(dir, `arms-decide-${sha(JSON.stringify([model, pa, pb, samples]))}.json`);
     const prior = readJson(armsFile, Decided);
     // Each item's decisions are kept by what both arms read: changed evidence is decided afresh.
     const armKey = (i: Item) => `${i.id}:${sha(JSON.stringify(itemRow(i, true)))}`;
@@ -658,7 +659,15 @@ async function main() {
         decided[i.id] = had;
         return;
       }
-      const [main, context] = await Promise.all([decideArm({ models, model, instructions: pa }, i, { earlier: false, key: `decide-a:${i.id}` }), decideArm({ models, model, instructions: pb }, i, { earlier: true, key: `decide-b:${i.id}` })]);
+      // Each arm decides the item `--samples` times (the model is not deterministic) and each filing counts when most samples make it.
+      const runs = await Promise.all(Array.from({ length: samples }, (_, n) => Promise.all([decideArm({ models, model, instructions: pa }, i, { earlier: false, key: `decide-a:${i.id}:${String(n)}`, sample: n }), decideArm({ models, model, instructions: pb }, i, { earlier: true, key: `decide-b:${i.id}:${String(n)}`, sample: n })])));
+      const vote = (js: (Judged | undefined)[]): Judged | undefined => {
+        const got = js.filter((j): j is Judged => j !== undefined);
+        if (got.length < samples) return undefined;
+        const most = (f: (j: Judged) => boolean) => got.filter(f).length * 2 > got.length;
+        return { owner: most((j) => j.owner), waiting: most((j) => j.waiting), todo: most((j) => j.todo), refused: got.reduce((n, j) => n + j.refused, 0) };
+      };
+      const [main, context] = [vote(runs.map((r) => r[0])), vote(runs.map((r) => r[1]))];
       if (main && context) decided[i.id] = { main, context };
     });
     const keyed = Object.fromEntries(picked.flatMap((i) => (decided[i.id] ? [[armKey(i), decided[i.id]]] : [])));
@@ -709,8 +718,8 @@ async function main() {
         return [String(g), { dev: metrics(dev, "today_gate", "needs_task", false), dev_today: metrics(dev, "today", "needs_task", false) }];
       }))
     : undefined;
-  // How often Intake's own logic refused the model's call, per arm: in one round (answered), and in both (the item filed nothing).
-  const refusals = values.arms ? Object.fromEntries((["main", "context"] as const).map((k) => { const ds = Object.values(decided).map((d) => d[k]); return [k, { decided: ds.length, refused_once: ds.filter((d) => d.refused === 1).length, refused_twice: ds.filter((d) => d.refused >= 2).length }]; })) : undefined;
+  // How often Intake's own logic refused the model's call, per arm: the refused rounds over every sample, and the items with any.
+  const refusals = values.arms ? Object.fromEntries((["main", "context"] as const).map((k) => { const ds = Object.values(decided).map((d) => d[k]); return [k, { decided: ds.length, refused_rounds: ds.reduce((n, d) => n + d.refused, 0), items_refused: ds.filter((d) => d.refused > 0).length }]; })) : undefined;
   // How many items carry earlier messages, by kind: what the context arm could read.
   const shown = Object.fromEntries(KINDS.filter((k) => k !== "all").map((k) => { const l = picked.filter((i) => i.kind === k); return [k, { n: l.length, with_earlier: l.filter((i) => i.earlier.length > 0).length }]; }));
   const full = { ...report, earlier_shown: shown, ...(refusals ? { refusals } : {}), ...(sweep ? { sweep } : {}) };
