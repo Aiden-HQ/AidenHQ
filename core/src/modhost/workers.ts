@@ -288,6 +288,8 @@ export function startWorkers(d: WorkersDeps): Workers {
           AIDENHQ_SOCKET: `${at(sock)}/w.sock`,
           AIDENHQ_CAP: d.mint(tokenId(w), w.gen),
           AIDENHQ_MODULES: JSON.stringify(modules.map((m, i) => ({ name: m.name, file: at(files[i] ?? bun) }))),
+          // The sandbox clears the environment: a host started JIT-off (a gVisor agent computer's tests) says so to its workers, which abort with it on.
+          ...(process.env["BUN_JSC_useJIT"] === "0" ? { BUN_JSC_useJIT: "0" } : {}),
         },
         argv: [at(bun), `${at(libDir)}/main.js`],
         ro: [bun, libDir, legacy, ...files],

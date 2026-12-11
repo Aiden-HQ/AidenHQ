@@ -226,6 +226,9 @@ export async function forkReviewBegan(ctx: HostApi, repo: string, number: number
 /** Members' comments since the hand-off: `since`, the PR author's own and the repo's ignored logins left out. */
 export type Comments = { since: string; author?: string; ignore: string[] };
 
+/** Room a facts walk keeps for the caller's own commit and reply: past it the page walk is cut, and the rounds act only on a whole list. */
+const READ_RESERVE_MS = 5_000;
+
 export async function readFacts(ctx: HostApi, repo: string, number: number, comments?: Comments): Promise<Facts> {
   const args = { repo, number, ...(comments ? { comments: { since: comments.since, ...(comments.author ? { author: comments.author } : {}), ...(comments.ignore.length ? { ignore: comments.ignore } : {}) } } : {}) };
   // `pr_state` pages its checks to keep an agent's reply small; the facts judge every check, so each page is read too.
@@ -243,6 +246,12 @@ export async function readFacts(ctx: HostApi, repo: string, number: number, comm
     let cut = first.checks_cut;
     const seen = new Set<string>();
     while (after !== undefined && !seen.has(after)) {
+      // A PR with many check pages is read within the call's deadline: past this reserve the walk stops and the list is cut,
+      // so a single PR's pagination can never run the pass over its deadline.
+      if (ctx.call.deadline() - Date.now() < READ_RESERVE_MS) {
+        cut = true;
+        break;
+      }
       seen.add(after);
       const more = State.parse(await readTool(ctx, STATE.connection, STATE.tool, { repo, number, checks_from: after }));
       if (more.head !== first.head) {

@@ -34,6 +34,8 @@ const EVENT = {
   attendees: [{ email: "owner@example.test", self: true }, { name: "Dana Example", email: "dana@example.test" }],
   attachments: [],
 };
+// The filer skips meetings older than 14 days at filing time; the fixtures' fixed dates age, so a journey that files moves its meeting to a few days ago.
+const startedDaysAgo = (x: HostWorld, id: string, days: number) => store(x, `update mod_meetings.meetings set start_at = now() - interval '${days} days', end_at = now() - interval '${days} days' where id = '${id}'`);
 const OTHER = { ...EVENT, id: "evt-2", title: "Launch review (design)", attendees: [{ name: "Dana Example", email: "dana@example.test" }] };
 const EXTRACTION = {
   summary: "The team reviewed the launch checklist and agreed to ship the beta on Monday.",
@@ -134,6 +136,7 @@ test("with bulk ingest off, a Meet transcript read in pages becomes one note, on
   expect(match).toMatchObject({ status: "matched", event_id: "evt-1" });
   expect(pub).toMatchObject({ meeting_id: "evt-1", title: "Launch review", actions: 2, state: "published" });
 
+  await startedDaysAgo(h, "evt-1", 3);
   const pass = await connect(h);
   const rows = await pass("the note reaches src_meetings", async () => {
     const r = await h?.q("select meeting_id, title, attendee_emails, note, actions, deleted from src_meetings.meeting");
@@ -1042,6 +1045,36 @@ test("two publications between source polls are both announced once, each by its
   expect(revs).toHaveLength(2);
 }, 90_000);
 
+test("a publication for a meeting older than 14 days files nothing and settles; one from a few days ago still files", async () => {
+  h = await fresh("stale-meeting");
+  const old = { ...EVENT, id: "evt-old" };
+  const [regOld, regNew] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }, { tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
+  const [oldId, newId] = [String(regOld?.source_id), String(regNew?.source_id)];
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: oldId, calendar_status: "ok", events: [old] } },
+    { tool: "meeting_publish", args: { source_id: oldId, extraction: EXTRACTION } },
+    { tool: "meeting_match", args: { source_id: newId, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: newId, extraction: EXTRACTION } },
+  ]);
+  await startedDaysAgo(h, "evt-1", 3);
+  await startedDaysAgo(h, "evt-old", 300);
+  const pass = await connect(h);
+  await pass("both publications are announced", async () => (await published(h as HostWorld)).length === 2);
+  const filed = (id: string) => h!.q("select m.marker from core.task_markers m where m.filer = 'meetings' and m.marker like $1", [`meeting:${id}:%`]);
+  await until("the recent meeting's actions are filed", async () => {
+    await tick(h!);
+    await h!.core.pass();
+    return (await filed("evt-1")).length === 2;
+  }, 60_000);
+  await store(h, "update mod_meetings.publications set next_at = now()");
+  await until("both publications settle", async () => {
+    await tick(h!);
+    await h!.core.pass();
+    return (await store(h!, "select filed_at from mod_meetings.publications")).every((p) => p.filed_at != null);
+  }, 240_000);
+  expect(await filed("evt-old")).toHaveLength(0);
+}, 240_000);
+
 test("a publication that predates `mine` files only the owner's own actions, never another person's commitment", async () => {
   h = await fresh("legacy-pub");
   const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
@@ -1051,6 +1084,7 @@ test("a publication that predates `mine` files only the owner's own actions, nev
     { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
   ]);
   await store(h, "update mod_meetings.publications set legacy = true");
+  await startedDaysAgo(h, "evt-1", 3);
   const pass = await connect(h);
   await pass("the publication is announced", async () => (await published(h as HostWorld)).length === 1);
   const filed = () => h!.q("select t.labels, m.marker from core.task_markers m join core.tasks t on t.id = m.task_id where m.filer = 'meetings' and m.marker like 'meeting:evt-1:%'");

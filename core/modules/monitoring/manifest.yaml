@@ -6,7 +6,7 @@
 # module network, and the node-exporter textfile directory.
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^2.2.0
 name: monitoring
 title: Monitoring
 description: Keeps an eye on this server and your agents. Every alert opens a task for the Fleet Steward (Aiden when it is off) that closes itself once the alert has really cleared; critical ones also tell you in one line.
@@ -166,6 +166,9 @@ connections:
 # Each alert is the fleet's incident (the kernel's `incident.*`): one task for the fleet's operator (the module providing fleet_ops,
 # else Aiden) that closes only when Prometheus vouches the alert cleared, and one owner notice for a critical one.
 migrations: true
+# Event receipts: the log keeps 14 days, so a position is never delivered again after that.
+retention:
+  - { table: deliveries, time_column: at, days: 21 }
 legacy_import:
   files: [data/modules/monitoring/]
 worker: { entry: src/worker.ts }

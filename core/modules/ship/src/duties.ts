@@ -19,6 +19,10 @@ const DAILY = "20 hours";
 const DUE_PER_PASS = 20;
 /** A pass stops taking PRs past this many effects: with a round's few dozen at most and the daily duties' pages, a reply stays within the kernel's 500. */
 const EFFECTS_PER_PASS = 150;
+/** Room a pass keeps after its reads: the calls it returns are filed inline before the handler answers, inside the same deadline. */
+const PASS_RESERVE_MS = 5_000;
+/** What one returned call is given of that room: a pass stops returning calls once the rest can no longer file in time. */
+const EFFECT_RESERVE_MS = 1_000;
 const QUIET_PER_TICK = 100;
 const SWEEP_PER_TICK = 100;
 /** A reminder counts once GitHub holds it within this long of Ship asking for it (the wait runs from the ask). */
@@ -26,17 +30,35 @@ const REMINDER_LAG_MS = 3_600_000;
 const DAILY_MS = 20 * 3_600_000;
 const nudgeWords = (days: number, closeIn: number, author: string) => `This pull request has been quiet for ${days} days. It will be closed in ${closeIn} more days unless there is new activity from @${author}.`;
 
-/** Set when a read met a budget GitHub said is used up (its reset, epoch ms): the rest of the tick waits for the next one. */
-type Halt = { at?: number };
+/** The pass's own state: `at` when a read met a budget GitHub said is used up (its reset, epoch ms), so the rest of the tick waits for the next one; `calls` the call effects it returns so far, whose inline filing shares the handler's deadline; `stopped` when a phase ran out of room and left the rest to the next pass; `left` one duty's share of the calls still to return, so a backlog in one does not starve the next. */
+type Halt = { at?: number; calls: number; stopped?: boolean; left?: number | undefined };
+
+/** The call effects a pass has gathered so far: their inline filing shares the handler's deadline. */
+const callEffects = (effects: Effect[]) => effects.reduce((n, e) => n + (e.kind === "call" ? 1 : 0), 0);
+/** How many more returned call effects fit before the deadline's reserve. */
+const roomCalls = (ctx: HostApi, calls: number) => Math.floor((ctx.call.deadline() - Date.now() - PASS_RESERVE_MS) / EFFECT_RESERVE_MS) - calls;
+/** Whether this call has room for one more returned call effect after the reads a phase has done. */
+const roomForCalls = (ctx: HostApi, calls: number) => roomCalls(ctx, calls) > 0;
+/** One duty's share of that room: a duty with a long backlog leaves the duties after it a turn. */
+const shareOfRoom = (ctx: HostApi, calls: number, duties: number) => Math.floor(Math.max(0, roomCalls(ctx, calls)) / Math.max(1, duties));
 
 /** One item's part of the tick: a vendor read that fails is logged and that item skipped, never the tick (the next one tries again). A read refused until a reset ends the loop: `undo` gets the items it never reached. */
-async function each<T>(db: Pick<HostApi["db"], "query">, what: string, items: T[], fn: (item: T) => Promise<Effect[]>, halt: Halt, undo?: (unreached: T[]) => Promise<void>): Promise<Effect[]> {
+async function each<T>(ctx: HostApi, what: string, items: T[], fn: (item: T, halt: Halt) => Promise<Effect[]>, halt: Halt, undo?: (unreached: T[]) => Promise<void>): Promise<Effect[]> {
   const out: Effect[] = [];
   for (const [i, item] of items.entries()) {
+    // This item's calls, with what the pass already returns, must still file before the deadline, within this duty's share.
+    if (halt.stopped || (halt.left !== undefined && halt.left <= 0) || !roomForCalls(ctx, halt.calls)) {
+      halt.stopped = true;
+      break;
+    }
     try {
-      out.push(...(await fn(item)));
+      const got = await fn(item, halt);
+      out.push(...got);
+      const calls = callEffects(got);
+      halt.calls += calls;
+      if (halt.left !== undefined) halt.left -= calls;
       // Outside the duty's transaction: Ship's own bookkeeping never aborts the work it follows.
-      await health.passed(db, `${what} ${passKey(item)}`).catch(() => undefined);
+      await health.passed(ctx.db, `${what} ${passKey(item)}`).catch(() => undefined);
     } catch (err) {
       // A budget GitHub said is used up refuses every read until its reset: the rest of the tick would only meet it again.
       const at = retryAtOf(err);
@@ -45,7 +67,7 @@ async function each<T>(db: Pick<HostApi["db"], "query">, what: string, items: T[
         await undo?.(items.slice(i));
         break;
       }
-      await health.failed(db, `${what} ${passKey(item)}`, err).catch(() => undefined);
+      await health.failed(ctx.db, `${what} ${passKey(item)}`, err).catch(() => undefined);
       console.error(`ship: the tick skipped ${what} ${JSON.stringify(item)}: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
     }
   }
@@ -79,17 +101,19 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
     `select repo, number, author, draft, to_json(activity) #>> '{}' as activity, (extract(epoch from now() - activity) * 1000)::float8 as quiet_ms,
        to_json(nudged_at) #>> '{}' as nudged_at, (extract(epoch from now() - nudged_at) * 1000)::float8 as nudged_ms, nudge_head,
        (extract(epoch from now() - closing_at) * 1000)::float8 as closing_ms, (extract(epoch from now() - close_by) * 1000)::float8 as overdue_ms
-     from watched order by activity`,
+     from watched order by checked_at nulls first, activity`,
   );
   let full = false;
   let count = 0;
-  const out = await each(ctx.db, "quiet PR", rows.map((r) => Watched.parse(r)), async (w) => {
+  const out = await each(ctx, "quiet PR", rows.map((r) => Watched.parse(r)), async (w) => {
     const out: Effect[] = [];
+    const where = [w.repo, w.number];
+    // Every row the scan reaches moves to the back of the next scan, so one this pass could not act on (or only read) never starves the rest.
+    await q("update watched set checked_at = now() where repo = $1 and number = $2", where);
     const days = effective(cfg.raw, w.repo, cfg.fleet);
     if (!days?.enabled || days.quiet_pr_days === null) return out;
     const window = days.quiet_pr_days * 86_400_000 * (w.draft ? 2 : 1);
     const pr = { repo: w.repo, number: w.number };
-    const where = [w.repo, w.number];
     // A close asked for on an earlier day that never landed (refused, or the reminder never reached GitHub): remind again.
     if (w.closing_ms !== null) {
       if (w.closing_ms < DAILY_MS) return out;
@@ -125,7 +149,10 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
     if (out.length && ++count >= QUIET_PER_TICK) full = true;
     return out;
   }, halt);
-  if (full) await release(q, "quiet");
+  if (full || halt.stopped) {
+    pass.more = true;
+    await release(q, "quiet");
+  }
   return out;
 }
 
@@ -134,19 +161,61 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
   const listed = z.object({ repos: z.record(z.string(), z.unknown()).optional() }).loose().catch({}).parse(cfg.raw).repos ?? {};
   const adopted = (await q("select distinct repo from adoptions")).rows.map((r) => String(r.repo));
   const repos = [...new Set([...Object.keys(listed), ...adopted].map((r) => r.toLowerCase()))].filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled).sort();
+  // Where the last pass stopped: a short call must resume there, never start again at the first sorted repository, or the ones
+  // after it stay unreached. A configured repo that has gone resumes at the next one that remains.
+  const cursor = z.object({ repo: z.string(), page: z.string().nullable() }).optional().parse((await q("select repo, page from sweep_cursor")).rows[0]);
+  const from = cursor === undefined ? 0 : repos.findIndex((r) => r >= cursor.repo);
+  const start = from < 0 ? 0 : from;
+  const reached = (repo: string, page?: string) =>
+    q("insert into sweep_cursor (one, repo, page) values (true, $1, $2) on conflict (one) do update set repo = excluded.repo, page = excluded.page", [repo, page ?? null]);
   let left = SWEEP_PER_TICK;
-  const out = await each(ctx.db, "the branch sweep of", repos, async (repo) => {
-    const out: Effect[] = [];
-    let after: string | undefined;
-    do {
+  let stopped = false;
+  let resume: { repo: string; page?: string | undefined } | undefined;
+  const out: Effect[] = [];
+  for (let i = start; i < repos.length && !stopped; i++) {
+    const repo = repos[i];
+    if (repo === undefined) break;
+    let after = i === start && cursor !== undefined && cursor.repo === repo ? cursor.page ?? undefined : undefined;
+    for (;;) {
+      // A page is read only when its calls fit this duty's share of the pass and the day's sweep cap.
+      if (halt.stopped || (halt.left !== undefined && halt.left <= 0) || !roomForCalls(ctx, halt.calls) || left <= 0) {
+        resume = { repo, page: after };
+        stopped = true;
+        break;
+      }
+      const before = after;
       const page = await sweepPage(ctx, repo, after);
-      for (const b of page.branches) if (out.length < left) out.push(call(position, DELETE_BRANCH, { repo, branch: b.branch, tip: b.tip }));
+      // A slow read can use the rest of the room: nothing is taken from a page the pass can no longer afford.
+      const fit = Math.max(0, Math.min(left, halt.left ?? Infinity, roomCalls(ctx, halt.calls)));
+      if (page.branches.length > fit) {
+        // A page only partly taken is read again next pass (deleting a branch again is harmless): its cursor would lose the rest.
+        for (const b of page.branches.slice(0, fit)) out.push(call(position, DELETE_BRANCH, { repo, branch: b.branch, tip: b.tip }));
+        halt.calls += fit;
+        left -= fit;
+        if (halt.left !== undefined) halt.left -= fit;
+        resume = { repo, page: before };
+        stopped = true;
+        break;
+      }
+      for (const b of page.branches) out.push(call(position, DELETE_BRANCH, { repo, branch: b.branch, tip: b.tip }));
+      halt.calls += page.branches.length;
+      left -= page.branches.length;
+      if (halt.left !== undefined) halt.left -= page.branches.length;
       after = page.next;
-    } while (after && out.length < left);
-    left -= out.length;
-    return out;
-  }, halt);
-  if (left <= 0) await release(q, "sweep");
+      if (after === undefined) break;
+    }
+    const next = repos[i + 1];
+    if (!stopped && next !== undefined && (left <= 0 || (halt.left !== undefined && halt.left <= 0) || !roomForCalls(ctx, halt.calls))) {
+      resume = { repo: next };
+      stopped = true;
+    }
+  }
+  if (resume !== undefined) await reached(resume.repo, resume.page);
+  else await q("delete from sweep_cursor");
+  if (stopped) {
+    pass.more = true;
+    await release(q, "sweep");
+  }
   return out;
 }
 
@@ -161,6 +230,7 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
   const prior = (await ctx.db.query("select position, effects from deliveries where position like $1 order by position", [`${position}|%#%`])).rows;
   const done = new Set(prior.map((r) => String(r.position)));
   for (const r of prior) out.push(...storedEffects(r.effects));
+  halt.calls = callEffects(out);
   const { rows } = await ctx.db.query(
     `select repo, number from (
        select repo, number, ready_at as due from pending p where ready_at <= now()
@@ -177,12 +247,15 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
     const pr = { repo: String(r.repo), number: Number(r.number) };
     const key = `${position}|${pr.repo}#${pr.number}`;
     if (done.has(key)) continue;
-    if (!roomFor(ctx) || out.length >= EFFECTS_PER_PASS) {
+    if (!roomFor(ctx) || out.length >= EFFECTS_PER_PASS || !roomForCalls(ctx, halt.calls)) {
       pass.more = true;
+      halt.stopped = true;
       break;
     }
     try {
-      out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, key, storedEffects, () => workPr(q, ctx, position, pr, cfg)))));
+      const got = await ctx.db.tx(({ query: q }) => deliverOnce(q, key, storedEffects, () => workPr(q, ctx, position, pr, cfg)));
+      out.push(...got);
+      halt.calls += callEffects(got);
       await health.passed(ctx.db, `the round of ${passKey(pr)}`).catch(() => undefined);
     } catch (err) {
       // GitHub's budget is used up until a known reset: the PR waits for it, as does the rest of the pass.
@@ -208,21 +281,35 @@ export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false
   const position = z.object({ position: z.string() }).loose().parse(raw).position;
   // Paused, nothing runs and the intents wait (an opening or a hand-off adopts once Ship resumes, as it would have).
   if (cfg.paused) return [];
-  const halt: Halt = {};
+  const halt: Halt = { calls: 0 };
   const out = await duePrs(ctx, position, cfg, halt);
   if (asked) return out;
-  for (const [name, duty] of [["quiet", quiet], ["sweep", sweep]] as const) {
+  const duties = [["quiet", quiet], ["sweep", sweep]] as const;
+  for (const [i, [name, duty]] of duties.entries()) {
     // With GitHub's budget used up, a daily duty is not claimed (its reads would all be refused); one it stopped partway is claimed again by the next tick.
     // So does one the PRs' rounds left too little of the reply for.
     // A duty this pass already ran (a retried pass) returns what it owed whatever is left now.
     const ran = (await ctx.db.query("select 1 from deliveries where position = $1", [`${position}|${name}`])).rows.length > 0;
-    if (!ran && (halt.at !== undefined || out.length >= EFFECTS_PER_PASS)) continue;
-    out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, `${position}|${name}`, storedEffects, async () => {
+    // Each duty is offered its own share of the calls the pass can still file: one that stops partway leaves the ones after it
+    // their turn, so a long quiet scan no longer skips the branch sweep (and a short sweep no longer starves the quiet duty).
+    const share = ran ? undefined : shareOfRoom(ctx, halt.calls, duties.length - i);
+    halt.stopped = false;
+    // A daily duty does not start with GitHub's budget used up, a full reply, or less than one call's room left.
+    if (!ran && (halt.at !== undefined || out.length >= EFFECTS_PER_PASS || share === 0)) {
+      if (halt.at === undefined) pass.more = true;
+      continue;
+    }
+    halt.left = share;
+    const owed = await ctx.db.tx(({ query: q }) => deliverOnce(q, `${position}|${name}`, storedEffects, async () => {
       if (!(await due(q, name))) return [];
       const mine = await duty(q, ctx, position, cfg, halt);
       if (halt.at !== undefined) await release(q, name);
       return mine;
-    }))));
+    }));
+    out.push(...owed);
+    halt.left = undefined;
+    // A retried pass returns a stored duty's effects without running it: those calls count against what is left now.
+    if (ran) halt.calls += callEffects(owed);
   }
   return out;
 }

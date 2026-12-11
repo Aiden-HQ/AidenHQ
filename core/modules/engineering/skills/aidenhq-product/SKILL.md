@@ -16,5 +16,7 @@ output; the rules are cited by id, `[R:design.one-way]`). Read `CLAUDE.md` by se
 - **Gates in code.** Writes are approval records decided in the kernel (`core/src/writes/`, `core/src/policy/`).
 - **Neutral examples** in tests and docs (`acme`, `example.com`, documentation IP ranges).
 - **Shared code:** after editing a file `scripts/sync-shared.ts` lists, run `node scripts/sync-shared.ts`; a lint check fails on drift.
+- **An SDK change ships once:** test its consumers against the packed SDK before opening the `kernel/sdk` PR, as
+  `kernel/sdk/README.md` ("Releasing") says, so one release carries everything they need.
 - **Before pushing:** `node scripts/ci-local.ts` runs the suites CI runs for your diff (`--list` shows the selection). A ship fix
   round runs only the suites its own fix touches (the `ship` skill).

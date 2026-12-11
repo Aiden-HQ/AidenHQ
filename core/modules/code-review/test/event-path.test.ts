@@ -39,8 +39,8 @@ test("a burst of events across many PRs costs milliseconds each, and the work pa
   // Each PR's events are one: its opening review at its newest head, started as a check.
   const runs = (await h.db.owner.pool.query(`select number, head, moment, check_id is not null as started from ${T}.runs order by number`)).rows;
   expect(runs).toEqual(Array.from({ length: PRS }, (_, k) => ({ number: k + 1, head: head(k + 1, PUSHES), moment: "open", started: true })));
-  // The files were read by the pass alone, once a PR for its tier and once for its patch print.
-  expect(await reads()).toBe(before + 2 * PRS);
+  // The files were read by the pass alone, per PR: its size, its list for the tier and its patches for the print.
+  expect(await reads()).toBe(before + 3 * PRS);
 });
 
 test("a reopen and a push coalesced before the pass still get the push's round when the opening review is had", async () => {

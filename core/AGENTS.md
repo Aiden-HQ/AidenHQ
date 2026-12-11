@@ -18,7 +18,7 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   package, lint config and tests: `cd core/web && bun run typecheck && bun run lint && bun run test`. `bun run dev:board`
   (in `core/`) serves it on a real kernel with seeded fixtures (`scripts/seed-board.ts`) at http://localhost:5173 (`--state fresh|empty|full`, `--slow <ms>`).
 - The module contract is versioned ([R:design.module-api], ADR 0027). Every manifest starts `protocol: 2`, `version: <its own
-  SemVer>`, `core: ^2.1.0` (caret ranges of the module API, `MODULE_API`); a module whose range misses the running API is
+  SemVer>`, `core: ^2.2.0` (caret ranges of the module API, `MODULE_API`); a module whose range misses the running API is
   refused with a line saying so and the fix. A local module refused at load, or one the waiting release's `module_api` would
   refuse, is an incident for the fleet; a refused third-party module, or a folder using an official name, is the owner's news
   (`core/src/lifecycle/module-compat.ts`). A local module runs only the commit a reviewed write pinned (`apply`, `library_change`,

@@ -65,7 +65,8 @@ line here. Docs say how the product works now: no history notes; history goes to
 Everything runs offline; no live instance or paid key is needed. Node 24 runs the product; tests run on Bun 1.4.5 (`bun test --parallel`: every
 test file in its own process, so a suite has no shared state between files). Get Bun with `. ops/lib/bun.sh && ensureBun` in your shell (it fetches the pinned, checksummed binary once and puts it on that shell's PATH; add `~/.local/share/aidenhq/bun-1.4.5` to PATH to keep it). Install each package once with `bun install --frozen-lockfile --ignore-scripts`.
 Before pushing, run `node scripts/ci-local.ts`: it runs what CI would run for your diff (the suites it touches and core's
-affected flow tests; `--list` shows the selection). Tests are flow-first with almost no unit tests, in tiers
+affected flow tests; `--list` shows the selection). In a ship fix checkout (`aidenhq ship checkout`) it runs only what the fix
+touches and CI runs the rest. Tests are flow-first with almost no unit tests, in tiers
 ([R:code.seam-tests], [R:code.test-tiers]).
 
 ```sh

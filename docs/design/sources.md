@@ -61,6 +61,12 @@ behind or has a gap.
   creation, as news, whichever history mode it declares; a scope only newly kept starts silent at now. An account pause owes
   from coverage. A connector says what its own feed could not prove with `sources.gap({scopes?, from?})`. A reconnect keeps
   activation and bumps the account's listing `epoch`: a scope listing taken before it retires nothing.
+- **Doorbell.** A pulled source whose vendor pushes to a local queue (an adapter's `updateFeed`: Telegram, WhatsApp) also
+  declares a `listen` that only rings: `feedDoorbell` parks on the adapter's `<service>_wait` (the queue's head, never a
+  read or an ack) and calls `sources.wake` each time the head moves. The ring, fenced by the account's listen lease, counts
+  on each scope (`wakes`), makes an idle healthy scope due now and runs the due pass at once, so a new message is read in
+  well under a second while the pass, the cursor and coverage stay the one data path. A pass that read live before the
+  latest ring reads live again (between a walk's pages too), or ends due now; `everyMs` stays as the safety net.
 - **Receipts.** A connection's receipts (`events.keys`) are kept back to the oldest range its sources still owe or walk, so a
   walk never announces twice; past that they age out after 30 days like any other.
 - **Identity (C2).** An event's key is `ns/id/revision`: the vendor namespace (the account, or the event's `ns` for a
