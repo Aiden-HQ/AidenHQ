@@ -107,7 +107,7 @@ test("the owner MCP's page port lists the registry's pages, reads the frame and 
   const b = await setup();
   const mcp = mcpPagesPort(b.routes, b.port, () => b.base);
   expect(mcp.pages(b.x.ws)).toEqual([{ id: "kit", module: "kit", title: "Kit", view: "ui://kit/page", tools: ["kit_status"] }]);
-  expect(await mcp.html(b.x.ws, "kit")).toContain("<title>kit</title>");
+  expect(await mcp.html(b.x.ws, b.userId, "kit")).toContain("<title>kit</title>");
   const ok = await mcp.call(b.x.ws, b.userId, "kit", "kit_status", {});
   expect(ok).toMatchObject({ structuredContent: { tool: "kit_status", repos: ["a/b"] } });
   // A tool the page never declared is the route's own refusal.

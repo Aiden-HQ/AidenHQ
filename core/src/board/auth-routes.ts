@@ -186,7 +186,6 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       input: NoInput,
       output: People,
       handle: async ({ ws, user }) => {
-        if (!user) return refuse("not_owner", "sign in");
         const { rows } = await d.store.pool.query("select id, email, name, role, disabled_at is not null as disabled, two_factor_enabled as enrolled from core.users where workspace_id = $1 order by role desc, created_at", [ws]);
         return { people: rows };
       },
@@ -199,7 +198,6 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       output: PersonAdded,
       // The board's session is the owner's (the gate admits no other role), so only the owner adds people.
       handle: async ({ ws, user, input }) => {
-        if (!user) return refuse("not_owner", "sign in");
         // A member signs in with a password and an authenticator, which `login: oidc` closes.
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const id = await d.identity.signUp(ws, input, "member", undefined, async (tx) => {
@@ -218,7 +216,6 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       input: NoInput,
       output: Ok,
       handle: async ({ ws, user, params }) => {
-        if (!user) return refuse("not_owner", "sign in");
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const id = z.uuid().safeParse(params.id);
         if (!id.success) return refuse("not_found", "no such person");
@@ -242,7 +239,6 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       // Owner only. A disabled account holds no session, device or pairing; the workspace's one owner can't be disabled.
       // (There is no role change: the workspace has exactly one owner, and handing that over needs its own design.)
       handle: async ({ ws, user, params, input }) => {
-        if (!user) return refuse("not_owner", "sign in");
         const id = z.uuid().safeParse(params.id);
         if (!id.success) return refuse("not_found", "no such person");
         return d.store.tx(async (tx) => {
@@ -267,7 +263,6 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       input: InviteCreate,
       output: Invite,
       handle: async ({ ws, user, input }) => {
-        if (!user) return refuse("not_owner", "sign in");
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const r = await d.identity.invite(ws, input.email);
         if ("kind" in r) return r;
@@ -283,7 +278,6 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       input: NoInput,
       output: Invite,
       handle: async ({ ws, user, params }) => {
-        if (!user) return refuse("not_owner", "sign in");
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const id = z.uuid().safeParse(params.id);
         if (!id.success) return refuse("not_found", "no such person");
@@ -352,7 +346,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "session",
       input: NoInput,
       output: Sessions,
-      handle: async ({ user, req }) => (user ? { sessions: await d.identity.sessions(user, req.headers.get("cookie") ?? "") } : refuse("not_owner", "sign in")),
+      handle: async ({ user, req }) => ({ sessions: await d.identity.sessions(user, req.headers.get("cookie") ?? "") }),
     }),
     route({
       method: "DELETE",
@@ -361,7 +355,6 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       input: NoInput,
       output: Ok,
       handle: async ({ ws, user, params }) =>
-        user &&
         (await d.identity.revokeSession(user, params.id ?? "", async (tx) => {
           const { rows } = await tx.query("select email from core.users where id = $1", [user]);
           await recordUserAction(tx, ws, user, { kind: "account.session_revoked", target: z.string().parse(rows[0]?.email), detail: "Session revoked" });
@@ -375,7 +368,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "session",
       input: NoInput,
       output: McpClients,
-      handle: async ({ user }) => (user ? { clients: await d.identity.mcpClients(user) } : refuse("not_owner", "sign in")),
+      handle: async ({ user }) => ({ clients: await d.identity.mcpClients(user) }),
     }),
     route({
       method: "DELETE",
@@ -384,7 +377,6 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       input: NoInput,
       output: Ok,
       handle: async ({ ws, user, params }) =>
-        user &&
         (await d.identity.revokeMcpClient(user, params.id ?? "", async (tx) => {
           const { rows } = await tx.query("select email from core.users where id = $1", [user]);
           await recordUserAction(tx, ws, user, { kind: "account.mcp_client_revoked", target: z.string().parse(rows[0]?.email), detail: "MCP client access revoked" });
@@ -412,16 +404,14 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       handle: async ({ ws, device, params, input }) =>
         !z.uuid().safeParse(params.id).success
           ? refuse("not_found", "no such decision")
-          : device
-          ? d.store.tx(async (tx) => {
+          : d.store.tx(async (tx) => {
               const id = params.id ?? "";
               // A push device's key decides only beneath the kernel's own words for this decision, never a look-alike another
               // push drew (a decided one is refused by the decision itself: the write may have changed as it was sent).
               const push = (await tx.query("select exists (select 1 from core.push_subscriptions p where p.workspace_id = $1 and p.device_id = $2) as push", [ws, device])).rows[0]?.push === true;
               const catalog = d.catalog?.(ws) ?? catalogOf([]).catalog;
               return tapDecision(tx, ws, { decide: d.writes.decide, covers: (t, call) => phoneDecides(t, ws, call, catalog) }, { id, digest: input.digest, decision: input.decision, by: { device }, via: "device", needShown: push, shown: input.shown, reason: input.reason, stale: input.stale });
-            })
-          : refuse("not_owner", "a paired device decides here"),
+            }),
     }),
 
     // The owner MCP's OAuth server. Client endpoints carry the client's own credentials and Better Auth's checks.
@@ -471,7 +461,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "session",
       input: ConsentClientQuery,
       output: ConsentClient,
-      handle: async ({ user, input }) => (user ? { name: await d.identity.clientName(input.client_id) } : refuse("not_owner", "sign in")),
+      handle: async ({ input }) => ({ name: await d.identity.clientName(input.client_id) }),
     }),
     {
       // The web's consent page (`#/consent`) posts the signed authorize query back with the owner's answer.

@@ -25,8 +25,8 @@ async function setup() {
     if (!r || !("handle" in r)) throw new Error(`no route ${method} ${path}`);
     return r;
   };
-  const call = (method: "GET" | "POST", path: string, app: string, input: unknown, user: UserId | "nobody" = UserId.parse(x.ownerId)) =>
-    find(method, path).handle({ ws: x.ws, ...(user !== "nobody" ? { user } : {}), via: "board", input, params: { app }, req: new Request("http://x") });
+  const call = (method: "GET" | "POST", path: string, app: string, input: unknown, user = UserId.parse(x.ownerId)) =>
+    find(method, path).handle({ ws: x.ws, user, via: "board", input, params: { app }, req: new Request("http://x") });
   return { x, member, call };
 }
 
@@ -71,14 +71,12 @@ test("the owner reads and changes an app's sharing; every write lands in the row
   expect(await s.call("GET", "/api/apps/:app/access", "beta", {})).toEqual({ app: "beta", host: null, aud: null, default_role: "blocked", roles: [] });
 });
 
-test("only the owner's own session reads or writes; a member, a disabled owner and no session are refused", async () => {
+test("only the owner's own session reads or writes; a member and a disabled owner are refused", async () => {
   const s = await setup();
-  for (const user of [s.member, "nobody" as const]) {
-    refusedWith(await s.call("GET", "/api/apps/:app/access", "alpha", {}, user), "not_owner");
-    refusedWith(await s.call("GET", "/api/app-access", "", {}, user), "not_owner");
-    refusedWith(await s.call("POST", "/api/apps/:app/access", "alpha", { default_role: "member" }, user), "not_owner");
-    refusedWith(await s.call("POST", "/api/apps/:app/roles", "alpha", { email: "x@example.com", role: "admin" }, user), "not_owner");
-  }
+  refusedWith(await s.call("GET", "/api/apps/:app/access", "alpha", {}, s.member), "not_owner");
+  refusedWith(await s.call("GET", "/api/app-access", "", {}, s.member), "not_owner");
+  refusedWith(await s.call("POST", "/api/apps/:app/access", "alpha", { default_role: "member" }, s.member), "not_owner");
+  refusedWith(await s.call("POST", "/api/apps/:app/roles", "alpha", { email: "x@example.com", role: "admin" }, s.member), "not_owner");
   await s.x.q("update core.users set disabled_at = now() where id = $1", [s.x.ownerId]);
   refusedWith(await s.call("POST", "/api/apps/:app/roles", "alpha", { email: "x@example.com", role: "admin" }), "not_owner");
   expect(await s.x.q("select * from core.app_roles", [])).toEqual([]);

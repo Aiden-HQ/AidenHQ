@@ -53,7 +53,6 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       input: NoInput,
       output: PushList,
       async handle({ ws, user }) {
-        if (!user) return refuse("not_owner", "sign in as the owner");
         const key = await vapid(ws, await emailOf(user));
         return key ? { key: key.publicKey, devices: await devices(ws) } : off();
       },
@@ -65,7 +64,6 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       input: PushAdd,
       output: PushAdded,
       async handle({ ws, user, input, req }) {
-        if (!user) return refuse("not_owner", "sign in as the owner");
         if (!d.vault) return off();
         const s = await d.devices.session(req.headers.get("cookie") ?? "");
         if (!s) return refuse("not_owner", "sign in as the owner");
@@ -96,8 +94,7 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       auth: "session",
       input: PushRename,
       output: Ok,
-      async handle({ ws, user, params, input }) {
-        if (!user) return refuse("not_owner", "sign in as the owner");
+      async handle({ ws, params, input }) {
         const r = await d.store.pool.query("update core.push_subscriptions set label = $3 where workspace_id = $1 and id = $2", [ws, params.id ?? "", input.label]);
         return r.rowCount ? { ok: true } : refuse("not_found", "no such device");
       },
@@ -108,8 +105,7 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       auth: "session",
       input: NoInput,
       output: Ok,
-      async handle({ ws, user, params }) {
-        if (!user) return refuse("not_owner", "sign in as the owner");
+      async handle({ ws, params }) {
         const r = await d.store.pool.query("delete from core.push_subscriptions where workspace_id = $1 and id = $2", [ws, params.id ?? ""]);
         return r.rowCount ? { ok: true } : refuse("not_found", "no such device");
       },
@@ -120,8 +116,7 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       auth: "session",
       input: NoInput,
       output: NotifyChannels,
-      async handle({ user }) {
-        if (!user) return refuse("not_owner", "sign in as the owner");
+      async handle() {
         return { channels: d.notices ? await d.notices.ready() : [] };
       },
     }),
@@ -131,8 +126,7 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       auth: "session",
       input: NotifyTestInput,
       output: NotifyTestResult,
-      async handle({ user, input }) {
-        if (!user) return refuse("not_owner", "sign in as the owner");
+      async handle({ input }) {
         return d.notices ? d.notices.test(input.transport) : { sent: false, off: true as const, reason: "no notices run in this build" };
       },
     }),

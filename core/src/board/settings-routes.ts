@@ -35,8 +35,6 @@ const hostOf = (state: string | null | undefined): SettingRow["host"] => (state 
 
 export function settingsRoutes(d: BoardDeps): Route[] {
   const { store, settings } = d;
-  const owner = (user: UserId | undefined): user is UserId => user !== undefined;
-  const noOwner = refuse("not_owner", "sign in as the owner");
 
   return [
     route({
@@ -46,7 +44,6 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       input: SettingsScope,
       output: SettingsRead,
       async handle(ctx) {
-        if (!owner(ctx.user)) return noOwner;
         const user = ctx.user;
         const catalog = settings.catalog(ctx.ws);
         const all = await settings.read(ctx.ws);
@@ -88,7 +85,6 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       input: SettingsSave,
       output: SettingsSaved,
       async handle(ctx): Promise<unknown> {
-        if (!owner(ctx.user)) return noOwner;
         const changes: Change[] = [];
         for (const c of ctx.input.changes) {
           const subject = Subject.safeParse(c.subject);
@@ -109,7 +105,6 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       input: SettingsUndo,
       output: SettingsSaved,
       async handle(ctx): Promise<Refusal | z.infer<typeof SettingsSaved>> {
-        if (!owner(ctx.user)) return noOwner;
         return settings.undo(ctx.ws, ctx.input.revision, ctx.user, ctx.via);
       },
     }),
@@ -122,7 +117,6 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       // Each saved source with its revision (a save's base) and the enabled modules that run from it, which keep it saved.
       // Adding, moving and removing are saves of the `marketplace` subject through POST /api/settings.
       async handle(ctx) {
-        if (!owner(ctx.user)) return noOwner;
         // The pin and its revision in one statement, so a save based on what this shows never passes over a newer move.
         const { rows } = await store.pool.query(
           `select m.name, m.url, m.sha, coalesce(r.rev, 0) as rev,
@@ -143,7 +137,6 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       input: RevisionsQuery,
       output: Revisions,
       async handle(ctx) {
-        if (!owner(ctx.user)) return noOwner;
         const user = ctx.user;
         const revs = await settings.revisions(ctx.ws, { ...(ctx.input.subject ? { subject: ctx.input.subject } : {}), limit: ctx.input.limit });
         return { revisions: await store.tx((tx) => revisionViews(tx, ctx.ws, user, revs)) };
@@ -157,7 +150,6 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       input: NoInput,
       output: RefusedUpdate,
       async handle(ctx) {
-        if (!owner(ctx.user)) return noOwner;
         const port = d.ports?.updates;
         const r = port ? await port.refused() : undefined;
         return r ? { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at } : null;
@@ -171,7 +163,6 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       input: NoInput,
       output: SkillList,
       async handle(ctx) {
-        if (!owner(ctx.user)) return noOwner;
         return { skills: d.ports?.skills?.list(ctx.ws) ?? [] };
       },
     }),
@@ -183,7 +174,6 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       input: NoInput,
       output: UpdateStatus,
       async handle(ctx) {
-        if (!owner(ctx.user)) return noOwner;
         const port = d.ports?.updates;
         return port ? await port.status() : null;
       },
@@ -196,7 +186,6 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       input: NoInput,
       output: UpdateRetried,
       async handle(ctx) {
-        if (!owner(ctx.user)) return noOwner;
         const port = d.ports?.updates;
         if (!port) return refuse("not_wired", "the updater is not installed");
         return { said: await port.updateNow() };
@@ -210,7 +199,6 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       input: UpdateRetry,
       output: UpdateRetried,
       async handle(ctx) {
-        if (!owner(ctx.user)) return noOwner;
         const port = d.ports?.updates;
         if (!port) return refuse("not_wired", "the updater is not installed");
         return { said: await port.retry(ctx.input.manifestSha256) };

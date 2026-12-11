@@ -369,8 +369,6 @@ test("cancel reaches the adapter, and disconnect signs the account out there bef
 
 test("only the owner pairs, and a connection with no pairing refuses", async () => {
   const { call } = await world();
-  expect((await call("POST", CONNECT, { id: "pair_tg", input: {}, user: null })).status).toBe(403);
-  expect((await call("POST", `${PAIR}/submit`, { id: "pair_tg", input: { value: PASSWORD }, user: null })).status).toBe(403);
   expect((await call("GET", PAIR, { id: "nope" })).body).toMatchObject({ code: "no_pairing" });
 });
 

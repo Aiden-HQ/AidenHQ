@@ -7,33 +7,50 @@ type RouteAuth = "session" | "bearer" | "device" | "none";
 export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export type Via = "board" | "mcp";
 
-export type Ctx<I = unknown> = {
+// What the gate proved of the caller: every credentialed route has its user, a device route its device too.
+type Who = {
+  none: { user?: undefined; device?: undefined };
+  session: { user: UserId; device?: undefined };
+  bearer: { user: UserId; device?: undefined };
+  device: { user: UserId; device: string };
+};
+
+type Base = {
   ws: WorkspaceId;
-  user?: UserId;
-  device?: string;
   via: Via;
-  input: I;
   // `:name` segments of the route's path.
   params: Record<string, string>;
   req: Request;
 };
+// A handler's context: its route's auth decides whether `user` (and `device`) are there.
+export type Ctx<I = unknown, A extends RouteAuth = RouteAuth> = Base & { input: I } & Who[A];
+// What a caller hands any route; the route checks it carries what its auth proves.
+type CallerCtx = Base & { user?: UserId | undefined; device?: string | undefined };
+type AnyCtx = CallerCtx & { input: unknown };
+type RawCtx<A extends RouteAuth> = Base & Who[A];
+
+const proves = <A extends RouteAuth, C extends CallerCtx>(auth: A, ctx: C): ctx is C & Who[A] =>
+  auth === "none" || (ctx.user !== undefined && (auth !== "device" || ctx.device !== undefined));
+const unproven = (r: { method: Method; path: string }) => new Error(`board: ${r.method} ${r.path} was called without its credential`);
+
+type Common = {
+  method: Method;
+  path: string;
+  auth: RouteAuth;
+  // Never through the owner MCP: the owner does this on the Board's own page.
+  boardOnly?: true;
+};
 
 // A JSON route: the gate parses `input` (query string for GET, JSON body otherwise), calls `handle`, parses the answer
 // with `output`, and turns a returned Refusal into its status with `{ code, why, ...extra }`.
-export type Route = {
-  method: Method;
-  path: string;
-  auth: RouteAuth;
+export type Route = Common & {
   output: z.ZodType;
-  handle(ctx: Ctx): Promise<unknown>;
+  handle(ctx: AnyCtx): Promise<unknown>;
 };
 
 // A route that answers with its own Response: SSE, frames, redirects, static files, Better Auth's OAuth endpoints.
-export type RawRoute = {
-  method: Method;
-  path: string;
-  auth: RouteAuth;
-  raw(req: Request, ctx: Omit<Ctx<undefined>, "input">): Promise<Response>;
+export type RawRoute = Common & {
+  raw(req: Request, ctx: CallerCtx): Promise<Response>;
 };
 
 export type AnyRoute = Route | RawRoute;
@@ -42,14 +59,15 @@ export const isRaw = (r: AnyRoute): r is RawRoute => "raw" in r;
 // Extra query keys (a cache buster) are dropped.
 export const NoInput = z.object({});
 
-type Def<S extends z.ZodType> = {
+type Def<S extends z.ZodType, A extends RouteAuth> = {
   method: Method;
   path: string;
-  auth: RouteAuth;
+  auth: A;
+  boardOnly?: true;
   // `NoInput` for a route that takes none.
   input: S;
   output: z.ZodType;
-  handle(ctx: Ctx<z.infer<S>>): Promise<unknown>;
+  handle(ctx: Ctx<z.infer<S>, A>): Promise<unknown>;
 };
 
 /** The request's input didn't match the route's schema (a handler's own parse failure stays an error). */
@@ -61,18 +79,28 @@ export class InputError extends Error {
   }
 }
 
-/** One typed route: its handler sees the parsed input; the gate sees one shape for every route. */
-export function route<S extends z.ZodType>(d: Def<S>): Route {
-  const input = d.input;
+/** One typed route: its handler sees the parsed input and the caller its auth proves; the gate sees one shape for every route. */
+export function route<S extends z.ZodType, A extends RouteAuth>(d: Def<S, A>): Route {
+  const { input, handle, ...rest } = d;
   return {
-    method: d.method,
-    path: d.path,
-    auth: d.auth,
-    output: d.output,
+    ...rest,
     handle: (ctx) => {
+      if (!proves(d.auth, ctx)) throw unproven(d);
       const parsed = input.safeParse(ctx.input);
       if (!parsed.success) throw new InputError(parsed.error.issues.map((i) => ({ field: i.path.join("."), message: i.message })));
-      return d.handle({ ...ctx, input: parsed.data });
+      return handle({ ...ctx, input: parsed.data });
+    },
+  };
+}
+
+/** A route that answers with its own Response, its context typed by its auth as `route`'s is. */
+export function rawRoute<A extends RouteAuth>(d: Common & { auth: A; raw(req: Request, ctx: RawCtx<A>): Promise<Response> }): RawRoute {
+  const { raw, ...rest } = d;
+  return {
+    ...rest,
+    raw: (req, ctx) => {
+      if (!proves(d.auth, ctx)) throw unproven(d);
+      return raw(req, ctx);
     },
   };
 }

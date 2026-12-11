@@ -4,7 +4,7 @@ import type { Identity } from "../identity/index.ts";
 import type { StreamBus as LoopStream } from "../loop/index.ts";
 import { TaskId, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { type RawRoute } from "./route.ts";
+import { rawRoute, type RawRoute } from "./route.ts";
 
 const BOARD_EVENTS = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings", "updates", "apps"] as const;
 type BoardEvent = (typeof BOARD_EVENTS)[number];
@@ -249,8 +249,8 @@ export function sseRoutes(store: Store, hub: Hub, bus: StreamBus, identity: Pick
     return s?.role === "owner" && s.workspace === ws;
   };
   return [
-    { method: "GET", path: "/api/events", auth: "session", raw: async (req, ctx) => hub.stream(req, ctx.ws, aliveFor(req, ctx.ws), lastEventId(req)) },
-    {
+    rawRoute({ method: "GET", path: "/api/events", auth: "session", raw: async (req, ctx) => hub.stream(req, ctx.ws, aliveFor(req, ctx.ws), lastEventId(req)) }),
+    rawRoute({
       method: "GET",
       path: "/api/tasks/:id/stream",
       auth: "session",
@@ -260,6 +260,6 @@ export function sseRoutes(store: Store, hub: Hub, bus: StreamBus, identity: Pick
         if (!task.success || !found) return Response.json({ code: "not_found", why: "no such task" }, { status: 404 });
         return hub.taskStream(req, ctx.ws, task.data, { bus, alive: aliveFor(req, ctx.ws) });
       },
-    },
+    }),
   ];
 }
