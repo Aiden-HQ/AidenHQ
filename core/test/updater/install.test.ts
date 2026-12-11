@@ -175,6 +175,16 @@ test("a throwing step exits 1 with one line naming the step and the cause, and k
   expect(statSync(w.deps.logFile ?? "").mode & 0o777).toBe(0o600);
 });
 
+test("an upgrade that ends failed keeps each failed command's whole output in the log", async () => {
+  const w = world();
+  w.deps.host.pull = async () => {
+    throw new CommandFailed("pulling ghcr.io/aiden-hq/aidenhq", { code: 1, out: "", err: "layer 3: connection reset by peer" });
+  };
+  expect(await install(w.deps, FLAGS)).toBe(1);
+  const log = readFileSync(w.deps.logFile ?? "", "utf8");
+  expect(log).toContain("pulling ghcr.io/aiden-hq/aidenhq failed (exit 1)\nstderr:\nlayer 3: connection reset by peer");
+});
+
 test("Restart and SelfUpdated propagate out of install untouched", async () => {
   const restart = world();
   restart.deps.kernel = async () => {

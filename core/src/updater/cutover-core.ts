@@ -310,7 +310,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       await ok(["docker", "compose", "version"], "finding docker compose");
       // The mark first: from here on an interrupted layout is recognisably this attempt's.
       mkdirSync(paths.data, { recursive: true });
-      writeWhole(mark, `${attempt}\n`, 0o600);
+      writeWhole(mark, `${attempt}\n`, { mode: 0o600 });
       d.setup.dirs();
       // `auth_secret` is legacy's, written by the cutover after this step and before the kernel's first start.
       await d.seed(["auth_secret"]);
@@ -343,7 +343,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       const kernelService = { networks: ["internal", ...(wh ? [LEGACY_NETWORK] : [])], environment: { DATABASE_URL: url.replace("@postgres:", `@${PROJECT}-postgres-1:`) }, volumes: [`${P.dir}:${P.dir}:ro`] };
       const doc = { services: { kernel: kernelService }, ...(wh ? { networks: { [LEGACY_NETWORK]: { external: true, name: wh.network } } } : {}) };
       // It holds the database password, as kernel.env does.
-      writeWhole(override, `${HEADER}${JSON.stringify(doc, null, 2)}\n`, 0o600);
+      writeWhole(override, `${HEADER}${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
       await ok([...compose, "-f", override, "up", "-d", "kernel"], "starting the held kernel");
       // The stages talk to it over its control socket, which it opens only once prepared (its modules loaded).
       await d.host.prepared(HELD_MS);
@@ -378,7 +378,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       const out = await oneShot(release, ["import", "--archive", "--from", (await d.legacy.mounts()).root, "--to", to], { rw: [to], warehouse: false, root: true });
       const archived: ArchiveOut["archived"] = [...ArchiveOut.parse(JSON.parse(out)).archived, ...warehouse.map((w) => ({ path: `warehouse/${w.file}`, from: `warehouse:${w.name}`, size: w.size, module: null }))];
       mkdirSync(P.dir, { recursive: true, mode: 0o755 });
-      writeWhole(P.archived, `${JSON.stringify({ archived })}\n`, 0o644);
+      writeWhole(P.archived, `${JSON.stringify({ archived })}\n`, { mode: 0o644 });
       return archived.map((a) => `kept ${a.from}${a.tables ? ` (tables ${a.tables.join(", ")})` : ""} untouched in ${LEGACY_ARCHIVE}/${a.path} (${a.size} bytes${a.module ? `, module ${a.module}` : ""})`);
     },
 
@@ -435,7 +435,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
 
     async connections(map: Connections) {
       mkdirSync(P.dir, { recursive: true, mode: 0o755 });
-      writeWhole(P.connections, `${JSON.stringify(map, null, 2)}\n`, 0o644);
+      writeWhole(P.connections, `${JSON.stringify(map, null, 2)}\n`, { mode: 0o644 });
     },
 
     // A fresh copy of what the import reads, made by the release image as legacy's owner, then handed to the kernel's uid and swapped in.
@@ -478,7 +478,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
         cpSync(file, join(to, "memory", `${key}.json`));
       }
       const apps = lm.apps.map((app) => ({ app, volumes: facts.volumes.filter((v) => v.app === app).map((v) => v.name), secrets: facts.secrets.filter((s) => s.startsWith(`${app}/`)) }));
-      writeWhole(join(to, "archive.json"), `${JSON.stringify({ module: lm.module, why: lm.line, agents: lm.agents, apps, kept: "the volumes stay in Docker and the secrets in legacy's vault, as legacy left them" }, null, 2)}\n`, 0o600);
+      writeWhole(join(to, "archive.json"), `${JSON.stringify({ module: lm.module, why: lm.line, agents: lm.agents, apps, kept: "the volumes stay in Docker and the secrets in legacy's vault, as legacy left them" }, null, 2)}\n`, { mode: 0o600 });
       return to;
     },
 

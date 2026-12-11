@@ -1,7 +1,7 @@
 # Core releases: the channel, the trust root and the release contract
 
-How a new-core install finds, trusts and takes a release. The updater code is `core/src/updater/manifest.ts` (discovery and
-verification) and `core/src/updater/wire.ts` (`check`, `newest`). Cutting, graduating and promoting live in the distro
+How a new-core install finds, trusts and takes a release. The updater code is `core/src/updater/manifest.ts` (discovery,
+verification and `releaseChoice`: `choose`, `newest`) and `core/src/updater/wire.ts` (`check`). Cutting, graduating and promoting live in the distro
 (`Aiden-HQ/aidenhq-distro` README, "New-core releases").
 
 ## The contract

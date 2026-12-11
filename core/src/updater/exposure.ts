@@ -2,15 +2,16 @@
 // goes through the updater: the kernel only asks for a mode through the socket's `config` verb. The modes here are `local`,
 // `public`, `tailscale` and `cloudflare` (`gateway` runs on the hosted platform, which has no updater); the tailnet is optional,
 // and no mode depends on a hosted service.
-import { chmodSync, chownSync, existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { isIP, isIPv4 } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
-import { DOOR_PORT, Paths, keptPorts, type Exposure } from "./compose.ts";
+import { DOOR_PORT, Paths, keptPorts, type Exposure, type Front } from "./compose.ts";
 import { TRUSTED_WEB, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { checked, publicIPv4Problem, renderCaddy, renderCloudflared } from "./caddy.ts";
 import { writeWhole, type Exec } from "./host.ts";
-import { errText } from "../kinds/index.ts";
+import { errText, until } from "../kinds/index.ts";
 
 export type { Exposure } from "./compose.ts";
 
@@ -82,10 +83,10 @@ export function exposureStore(dir: string) {
       return text === null ? { mode: "local", lan: false } : checked(Stored.parse(JSON.parse(text)));
     },
     write(e: Exposure) {
-      writeWhole(file, `${JSON.stringify(checked(e), null, 2)}\n`, 0o600);
+      writeWhole(file, `${JSON.stringify(checked(e), null, 2)}\n`, { mode: 0o600 });
     },
     begin(previous: Exposure, next: Exposure) {
-      writeWhole(marker, `${JSON.stringify({ previous: checked(previous), next: checked(next) }, null, 2)}\n`, 0o600);
+      writeWhole(marker, `${JSON.stringify({ previous: checked(previous), next: checked(next) }, null, 2)}\n`, { mode: 0o600 });
     },
     end() {
       rmSync(marker, { force: true });
@@ -131,7 +132,7 @@ const failed = (what: string, r: { code: number; out: string; err: string }) => 
 
 /** cloudflared's config for `e` and the tunnel, readable by the updater and the cloudflared runtime's group only. */
 function writeTunnelConfig(dir: string, e: Extract<Exposure, { mode: "cloudflare" }>, id: string) {
-  writeWhole(join(dir, "config.yml"), renderCloudflared(e.domain, id, e.hosts), 0o640);
+  writeWhole(join(dir, "config.yml"), renderCloudflared(e.domain, id, e.hosts), { mode: 0o640 });
   asCloudflared(join(dir, "config.yml"));
 }
 
@@ -166,7 +167,7 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
   writeWhole(join(paths.opt, "Caddyfile"), renderCaddy(e, ops.door(), trustedOf(ops.enabled?.())));
   if (e.mode === "cloudflare" && tunnel) {
     // The credential is readable by the updater and the cloudflared runtime's group only.
-    writeWhole(join(dir, "credentials.json"), tunnel.creds, 0o640);
+    writeWhole(join(dir, "credentials.json"), tunnel.creds, { mode: 0o640 });
     writeTunnelConfig(dir, e, tunnel.id);
     chmodSync(dir, 0o750);
     for (const f of [dir, join(dir, "credentials.json")]) asCloudflared(f);
@@ -231,7 +232,7 @@ async function firewallPort(ops: ExposureOps, paths: Paths, e: Exposure, port: n
     if (!active) return;
     if (new RegExp(`^${port}(/tcp)?\\s+ALLOW`, "m").test(status.out)) return;
     await must(ops, ["ufw", "allow", `${port}/tcp`], `allowing ${port} in ufw`);
-    writeWhole(marker, `${port}/tcp\n`, 0o600);
+    writeWhole(marker, `${port}/tcp\n`, { mode: 0o600 });
     return;
   }
   if (existsSync(marker)) {
@@ -315,4 +316,33 @@ export async function recoverExposure(
   if (!cut) return null;
   const { restored } = await restore(ops, verify, store, cut.previous);
   return { undone: cut.next.mode, restored };
+}
+
+/** A front door is up only once the gate answers through it, on the address the front door uses: the gate's own answer, never
+ *  whatever else might hold that address and port. */
+export async function frontAnswers(front: Front, get: typeof fetch = fetch): Promise<void> {
+  const url = `http://${front.address}:${front.port}/.aidenhq/live`;
+  await until(`the gate to answer at ${url}`, 30_000, () => get(url, { redirect: "manual", signal: AbortSignal.timeout(3000) }).then(async (x) => x.status === 200 && (await x.text()).includes("aidenhq-gate"), () => false), { every: 1000 });
+}
+
+/** Joins the host to a tailnet with the auth key in `keyFile` (root-only, never argv). */
+export async function tailscaleUp(run: Exec, keyFile: string): Promise<void> {
+  const r = await run(["tailscale", "up", `--auth-key=file:${keyFile}`], { timeoutMs: 120_000 });
+  if (r.code !== 0) throw new Error(`joining the tailnet failed: ${(r.err || r.out).trim().slice(0, 300)}`);
+}
+
+/** A later switch to the tailnet on a host not on one: the vault's `tailscale_authkey`, if it holds one, joins it, so the switch needs
+ *  no shell on the host. The key passes through a root-only file in `dir`, removed after. False when the vault holds none. */
+export async function joinWithVaultKey(d: { run: Exec; vault(name: string): Promise<string | undefined>; dir: string }): Promise<boolean> {
+  const key = await d.vault("tailscale_authkey");
+  if (!key) return false;
+  mkdirSync(d.dir, { recursive: true, mode: 0o700 });
+  const file = join(d.dir, `tailscale-key-${randomUUID()}`);
+  writeFileSync(file, key, { mode: 0o600 });
+  try {
+    await tailscaleUp(d.run, file);
+  } finally {
+    rmSync(file, { force: true });
+  }
+  return true;
 }

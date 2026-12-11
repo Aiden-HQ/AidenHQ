@@ -3,28 +3,27 @@
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { z } from "zod";
-import { spawnSync } from "node:child_process";
-import { chownSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
-import { hostname, release } from "node:os";
+import { chownSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
-import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
+import { errText, reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths, UID, keyFingerprint, masterKeyFile } from "./compose.ts";
-import { CoreManifest, chooseRelease, compareCore, runningOf, settled } from "./decide.ts";
+import { CoreManifest, runningOf, settled } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { trustedOf } from "./trusted-web.ts";
-import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
+import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, frontAnswers, joinWithVaultKey, sshTunnel, switchExposure, syncFirewall, tailscaleUp, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import type { Secrets } from "./grafana-token.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
-import { createReboot, flagSince, kernelRebootTried, newerKernel, packageLocked } from "./reboot.ts";
+import { createReboot, flagSince, installedKernel, packageLocked } from "./reboot.ts";
 import { routeWatch } from "./overdue.ts";
-import { textfileDir, writeAtomic, writeHostMetrics, type ContainerExits } from "./host-metrics.ts";
-import { CommandFailed, dockerHost, exec, type Exec, readSecretsCutover, rolesOf, secretsCutoverFile, writeWhole } from "./host.ts";
+import { textfileDir, writeTextfile, writeHostMetrics, type ContainerExits } from "./host-metrics.ts";
+import { CommandFailed, dockerHost, exec, readSecretsCutover, rolesOf, secretsCutoverFile, writeWhole } from "./host.ts";
 import { launcherPreparing, releaseDigests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
-import { Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource } from "./manifest.ts";
+import { github, releaseChoice, type ReleaseSource } from "./manifest.ts";
 import { diskUsage, reclaim } from "./reclaim.ts";
-import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, unfinished, withSettled } from "./run.ts";
+import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, withSettled } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
 import { hostSetup } from "./setup.ts";
 import { Busy, STATE_DIR, cutoverStore, fileStore } from "./state.ts";
@@ -32,90 +31,13 @@ import { legacyHost } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
 import { keptStore, withKept } from "./kept-addresses.ts";
-import { RestartUnknown, type ApiDeps, type Available, type Config, type ConfigResult } from "./api.ts";
+import type { ApiDeps, Available, Config, ConfigResult } from "./api.ts";
+import { RESTART_MS, serviceRestart } from "./module-restart.ts";
 
-const RESTART_MS = 5 * 60_000;
 /** How long a background job waits for its turn at the updater lock. */
 const TURN_MS = 60_000;
 /** The kernel asks for these restarts (restarting it would kill the caller), and the launcher owns live session computers: neither is restartable. */
 const NOT_RESTARTABLE = new Set(["kernel", "launcher"]);
-/** Module networks are the updater's (`joinModuleNetworks`), never the launcher's sweep: a kernel restart rejoins them itself. */
-const MODULE_NETWORK = /^aidenhq-mod-/;
-
-/** The restart verb: one compose service recreated, and back only once it holds its networks again (and, for Postgres, accepts
- *  connections). Every wait has the same deadline, so a hung Docker daemon never keeps the lock. */
-export function serviceRestart(d: { exec: Exec; compose: string[]; joinModuleNetworks(): Promise<void>; now?: () => number; sleep?: (ms: number) => Promise<unknown>; deadlineMs?: number }) {
-  const { exec, compose } = d;
-  // A monotonic clock: a host clock step never turns a cut-off recreate into a refusal.
-  const now = d.now ?? (() => performance.now());
-  const sleep = d.sleep ?? Bun.sleep;
-  const deadline = d.deadlineMs ?? RESTART_MS;
-  // A compose recreate keeps only the networks the compose file declares; the launcher attaches app networks (and the gate's
-  // canary networks) by hand and rejoins them on its sweep.
-  const networksOf = async (service: string): Promise<string[] | null> => {
-    const ps = await exec([...compose, "ps", "-q", service], { timeoutMs: 30_000 });
-    if (ps.code !== 0) return null;
-    const id = ps.out.trim().split("\n")[0] ?? "";
-    if (!id) return [];
-    const r = await exec(["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", id], { timeoutMs: 30_000 });
-    if (r.code !== 0) return null;
-    let raw: unknown;
-    try {
-      raw = JSON.parse(r.out || "{}");
-    } catch {
-      return null;
-    }
-    const parsed = z.record(z.string(), z.unknown()).nullable().safeParse(raw);
-    return parsed.success ? Object.keys(parsed.data ?? {}) : null;
-  };
-  // The kernel records the restart as done when this returns, so the service is only back once the launcher's sweep has
-  // rejoined the networks it held. A network whose run ended during the recreate is gone on purpose.
-  const rejoin = async (service: string, before: string[], at: number): Promise<void> => {
-    for (;;) {
-      const networks = await networksOf(service);
-      if (!networks) throw new RestartUnknown(`restarting ${service} may have happened, but the networks it holds could not be read`);
-      const held = new Set(networks);
-      const missing = before.filter((network) => !held.has(network));
-      const gone = new Set<string>();
-      for (const network of missing) {
-        const r = await exec(["docker", "network", "inspect", network], { timeoutMs: 10_000 });
-        if (r.code !== 0 && /no such network/i.test(r.err)) gone.add(network);
-      }
-      if (!missing.some((network) => !gone.has(network))) return;
-      if (now() - at >= deadline) throw new RestartUnknown(`restarting ${service} took over ${deadline / 60_000} minutes to rejoin its networks: it may have restarted`);
-      await sleep(1_000);
-    }
-  };
-  return async (service: string): Promise<void> => {
-    const at = now();
-    const before = await networksOf(service);
-    if (!before) throw new Refused(`restarting ${service} failed: the networks it holds could not be read`);
-    // Raced on its own timer too: a Compose plugin that outlives the killed CLI and holds its pipes never keeps the lock.
-    const r = await Promise.race([exec([...compose, "up", "-d", "--force-recreate", "--no-deps", service], { timeoutMs: deadline }), sleep(deadline + 5_000).then(() => null)]);
-    if (r?.code === 0) {
-      // Readiness gets its own window: a slow recreate must not leave it less than the launcher's sweep needs.
-      const ready = now();
-      // A recreated kernel starts without its module networks: they are joined here, as after any `up`.
-      // A failed join is logged (the health loop's minute sweep joins again); one cut off by the deadline may still be running.
-      if (service === "kernel") {
-        const join = d.joinModuleNetworks().then(() => true, (e: unknown) => (console.error("updater: joining the kernel to the module networks failed", e), true));
-        if (!(await Promise.race([join, sleep(deadline).then(() => false)]))) throw new RestartUnknown(`restarting kernel took over ${deadline / 60_000} minutes to join its module networks: it may have restarted`);
-      }
-      await rejoin(service, before.filter((network) => !MODULE_NETWORK.test(network)), ready);
-      // The kernel writes its result to Postgres as soon as this returns: a postgres recreate must accept connections first.
-      if (service === "postgres") {
-        for (;;) {
-          if ((await exec([...compose, "exec", "-T", "postgres", "pg_isready", "-h", "127.0.0.1"], { timeoutMs: 10_000 })).code === 0) return;
-          if (now() - ready >= deadline) throw new RestartUnknown(`restarting postgres took over ${deadline / 60_000} minutes to accept connections: it may have restarted`);
-          await sleep(1_000);
-        }
-      }
-      return;
-    }
-    if (!r || now() - at >= deadline) throw new RestartUnknown(`restarting ${service} took over ${deadline / 60_000} minutes and was cut off: it may have restarted`);
-    throw new Refused(`restarting ${service} failed: ${(r.err || r.out).trim().slice(0, 300)}`);
-  };
-}
 
 export const BIN = "/usr/local/lib/aidenhq/aidenhq-updater";
 const LOCAL: Exposure = { mode: "local", lan: false };
@@ -126,7 +48,6 @@ export async function sha256File(path: string): Promise<string> {
   return h.digest("hex");
 }
 const good = (r: { status: number } | { error: string }) => "status" in r && r.status === 200;
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const envValue = (file: string, key: string): string | undefined => (existsSync(file) ? new RegExp(`^${key}=(.*)$`, "m").exec(readFileSync(file, "utf8"))?.[1] : undefined);
 
 export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: string): void; dir?: string } = {}) {
@@ -211,21 +132,21 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return r.ok ? { ok: true } : { ok: false, hop: r.hop };
     },
     selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir }),
+    // The dump remembers which release it is the database of: `restore-dump` records that release, never a guess.
+    // Its roles file too (`roles`), so a dump restored on another server comes with the roles it was made with.
+    // And the master key's fingerprint (`key`), so a restore refuses another install's key before it changes anything.
+    onDumped: async (of) => {
+      const s = await store.read();
+      // During an update the database is the running release's (`from`); a backup between updates is the settled one's.
+      const from = of ?? (s && settled(s) ? runningOf(s) : (s?.from ?? null));
+      const keyFile = masterKeyFile(paths);
+      const key = existsSync(keyFile) ? keyFingerprint(readFileSync(keyFile, "utf8")) : undefined;
+      // Whole or absent: a record cut short would make every restore refuse a dump that is whole.
+      writeWhole(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from, sha256: await sha256File(join(paths.dumps, "pre-upgrade.dump")), roles: await sha256File(rolesOf(paths)), key })}\n`, { mode: 0o600 });
+    },
+    // A release can publish a port the last one did not (a module's own web service): the host firewall follows every start, not only a settings push.
+    afterUp: () => syncFirewall(ops, expo.read()).catch((e: unknown) => console.error("updater: syncing the firewall after the start failed", e)),
   });
-  // The dump remembers which release it is the database of: `restore-dump` records that release, never a guess.
-  const baseDump = host.dump.bind(host);
-  // Its roles file too (`roles`), so a dump restored on another server comes with the roles it was made with.
-  // And the master key's fingerprint (`key`), so a restore refuses another install's key before it changes anything.
-  host.dump = async (of) => {
-    const s = await store.read();
-    await baseDump();
-    // During an update the database is the running release's (`from`); a backup between updates is the settled one's.
-    const from = of ?? (s && settled(s) ? runningOf(s) : (s?.from ?? null));
-    const keyFile = masterKeyFile(paths);
-    const key = existsSync(keyFile) ? keyFingerprint(readFileSync(keyFile, "utf8")) : undefined;
-    // Whole or absent: a record cut short would make every restore refuse a dump that is whole.
-    writeWhole(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from, sha256: await sha256File(join(paths.dumps, "pre-upgrade.dump")), roles: await sha256File(rolesOf(paths)), key })}\n`, 0o600);
-  };
   const ops: ExposureOps = {
     paths,
     run: exec,
@@ -235,13 +156,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     enabled: () => staged?.enabled ?? cfg.read().foreign_enabled,
     published: () => host.published(),
     vault: (name) => secrets.get(name),
-  };
-
-  // A release can publish a port the last one did not (a module's own web service): the host firewall follows every start, not only a settings push.
-  const baseUp = host.up.bind(host);
-  host.up = async (release, x) => {
-    await baseUp(release, x);
-    await syncFirewall(ops, expo.read()).catch((e: unknown) => console.error("updater: syncing the firewall after the start failed", e));
   };
 
   async function facts(): Promise<HostFacts> {
@@ -264,9 +178,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       case "public":
         if (!f.publicIPv4) throw new Error("this host has no public IPv4 address to serve HTTPS on");
         return { mode: "public", ip: f.publicIPv4 };
-      case "tailscale":
-        if (!f.tailnet) throw new Error("this host is not on a tailnet: run `tailscale up` first");
-        return { mode: "tailscale", name: f.tailnet.name, ip: f.tailnet.ip };
+      case "tailscale": {
+        const tailnet = f.tailnet ?? ((await joinWithVaultKey({ run: exec, vault: (name) => secrets.get(name), dir: join(paths.run, "updater") })) ? await probe().tailnet() : null);
+        if (!tailnet) throw new Error("this host is not on a tailnet: run `tailscale up` first, or put a tailnet auth key in the vault as tailscale_authkey");
+        return { mode: "tailscale", name: tailnet.name, ip: tailnet.ip };
+      }
       case "cloudflare":
         if (!domain) throw new Error("cloudflare needs a domain");
         return { mode: "cloudflare", domain };
@@ -279,55 +195,16 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const s = await store.read();
     return s ? runningOf(s) : null;
   };
-  /** A release, checked end to end (the owner's own authority for the root CLI and a named release). */
-  async function verified(release: string, selfUpdate = false) {
-    const { raw, sha256 } = await fetchPublished(source, release);
-    const v = verifyManifest(raw, { assetSha256: sha256, running: (await running())?.release ?? null, origin: "cli", review: null });
-    if ("needsSelfUpdate" in v) {
-      // A release in a newer format than this binary reads: only the owner's own root command replaces the updater (never a check, a
-      // dry run, or a request whose review has not been matched yet).
-      if (!selfUpdate) throw new Refused(`${release} needs a newer updater: run \`aidenhq-updater update ${release}\` as root`);
-      await replaceBinary({ source, release: v.release, sha256: v.updater[archKey()], bin: BIN, stateDir: dir });
-      // The caller runs the same command again, by the binary that can read this release, once its own lock is released.
+  const { verified, choose, newest } = releaseChoice({
+    source,
+    running,
+    arch: archKey(),
+    // The caller runs the same command again, by the binary that can read this release, once its own lock is released.
+    selfUpdate: async (release, sha256) => {
+      await replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir });
       throw new SelfUpdated(`the updater replaced itself for ${release}`);
-    }
-    return { manifest: v, sha256 };
-  }
-  /** The stable channel's releases (its newest and its stops) that verify, newer than the running one unless `all`: each costs a
-   * download, so an up-to-date host reads none. A refused one is skipped. */
-  async function promoted(all: boolean) {
-    const run = await running();
-    const c = await readChannel(source);
-    const names = [...new Set([...(c.newest ? [c.newest] : []), ...c.stops])].filter((n) => all || !run || compareCore(n, run.release) > 0);
-    const ok: { manifest: CoreManifest; sha256: string }[] = [];
-    for (const n of names) {
-      try {
-        ok.push(await verified(n));
-      } catch (e) {
-        if (!(e instanceof Refused)) throw e;
-      }
-    }
-    return { run, ok, stops: c.stops };
-  }
-  /** The release an update takes (null: none), or the one a fresh install takes. */
-  async function choose(forInstall: boolean) {
-    const { run, ok: listed, stops } = await promoted(forInstall);
-    // A host takes every listed stop on its way, whatever a later release's own `min_from` says.
-    const ok = run ? listed.filter((x) => !stops.some((s) => compareCore(s, run.release) > 0 && compareCore(s, x.manifest.release) < 0)) : listed;
-    // A fresh host installs the newest verified release: an upgrade prerequisite (`min_from`) is about a running release it does not have.
-    const fresh = forInstall && !run ? [...ok].sort((a, b) => compareCore(b.manifest.release, a.manifest.release))[0]?.manifest : undefined;
-    const pick = fresh ?? chooseRelease(ok.map((x) => x.manifest), run ?? { release: "core-0" });
-    const m = pick && "manual" in pick ? pick.manual : pick;
-    const found = ok.find((x) => x.manifest.release === m?.release);
-    if (found || !forInstall || !run) return found ?? null;
-    // The installer rerun with nothing newer stays on (and repairs) its release, listed or named by the owner.
-    return ok.find((x) => x.manifest.release === run.release) ?? (await verified(run.release));
-  }
-  async function newest(forInstall = false): Promise<{ manifest: CoreManifest; sha256: string }> {
-    const found = await choose(forInstall);
-    if (!found) throw new Refused("no promoted core release is newer than this one: name one with --release");
-    return found;
-  }
+    },
+  });
 
   const applyOnce = (f: (c: Config) => Promise<ConfigResult>) => async (c: Config) => {
     try {
@@ -395,17 +272,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         if (f.code !== 0) throw new Error(`starting the front door's listener failed: ${(f.err || f.out).trim().slice(0, 300)}`);
         // A front door on a trusted service's port takes that site down (and gives it back): the firewall follows what was published.
         await syncFirewall(ops, expo.read());
-        if (!front) return;
-        // Up only once the gate answers through it, on the address the front door uses.
-        const url = `http://${front.address}:${front.port}/.aidenhq/live`;
-        const end = Date.now() + 30_000;
-        for (;;) {
-          // The gate's own answer, never whatever else might hold that address and port.
-          const ok = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(3000) }).then(async (x) => x.status === 200 && (await x.text()).includes("aidenhq-gate"), () => false);
-          if (ok) return;
-          if (Date.now() > end) throw new Error(`the gate did not answer at ${url}`);
-          await Bun.sleep(1000);
-        }
+        if (front) await frontAnswers(front);
       },
       alert: (id, text) => store.alert(id, text),
     })),
@@ -471,68 +338,17 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const settledJob = <T>(fn: () => Promise<T>): Promise<T> => inTurn(() => withSettled(dir, store, fn));
 
   const kernelTried = join(dir, "reboot-kernel");
-  let triedKernel: { running: string; newest: string } | null = null;
-  // A Debian or Ubuntu kernel install leaves no reboot flag: the newest installed kernel newer than the running one is the signal.
-  const kernelSince = (): number | null => {
-    let names: string[];
-    try {
-      names = readdirSync("/boot").filter((name) => name.startsWith("vmlinuz-"));
-    } catch {
-      return null;
-    }
-    const installed = names.map((name) => {
-      const version = name.slice("vmlinuz-".length);
-      let since = Date.now();
-      try {
-        since = statSync(`/var/lib/dpkg/info/linux-image-${version}.list`).mtimeMs;
-      } catch {
-        try {
-          since = statSync(join("/boot", name)).mtimeMs;
-        } catch {
-          // Keep "now": the package's build time would make a just-installed kernel look a day old and force a drain.
-        }
-      }
-      return { version, since };
-    });
-    // dpkg's own ordering, so kernel names compare as the distro compares them: the newest installed one wins.
-    const compare = (a: string, b: string): number => {
-      for (const [op, result] of [["gt", 1], ["eq", 0]] as const) {
-        const r = spawnSync("dpkg", ["--compare-versions", a, op, b], { encoding: "utf8", timeout: 5_000 });
-        if (r.status === 0) return result;
-      }
-      return -1;
-    };
-    const running = release();
-    const newer = newerKernel(running, installed, compare);
-    triedKernel = newer === null ? null : { running, newest: newer.version };
-    if (triedKernel !== null) {
-      try {
-        if (kernelRebootTried(triedKernel.running, triedKernel.newest, readFileSync(kernelTried, "utf8"))) {
-          // Stop the nightly reboot without going silent: the fleet must hear that the fix is installed but not running.
-          void store
-            .alert(
-              `reboot:kernel:${triedKernel.running}:${triedKernel.newest}`,
-              `The host rebooted to apply kernel ${triedKernel.newest} but came back running ${triedKernel.running}: the bootloader still selects the older kernel, which may carry the security holes the update fixed. Select the new kernel (update-grub / GRUB_DEFAULT) and reboot, or install it again; the updater will not reboot for it again until the running or installed kernel changes.`,
-            )
-            .catch((e: unknown) => console.error(`updater: reporting the kernel that did not take failed: ${String(e)}`));
-          return null;
-        }
-      } catch {
-        // No record yet: this is the first reboot for this kernel pair.
-      }
-    }
-    return newer?.since ?? null;
-  };
+  const newKernel = installedKernel({ store, tried: kernelTried });
   const reboot = createReboot({
     store,
     now: () => Date.now(),
     zone: () => cfg.read().timezone,
     needed: () => {
       const flag = flagSince();
-      const kernel = kernelSince();
-      if (flag === null) return kernel;
-      if (kernel === null) return flag;
-      return Math.min(flag, kernel);
+      const since = newKernel.since();
+      if (flag === null) return since;
+      if (since === null) return flag;
+      return Math.min(flag, since);
     },
     // The kernel's running work, and the self-hosted CI runners holding a job (the launcher's own test: only a job starts Runner.Worker;
     // a runner Docker cannot read counts as busy). The kernel unreadable is unknown, never idle.
@@ -577,7 +393,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         const [at, boot = ""] = text.split(/\s+/);
         return at !== undefined && /^\d+$/.test(at) ? { at: Number(at), boot } : null;
       },
-      write: (at) => (at === null ? rmSync(join(dir, "reboot-drain"), { force: true }) : writeWhole(join(dir, "reboot-drain"), `${at} ${bootId()}\n`, 0o600)),
+      write: (at) => (at === null ? rmSync(join(dir, "reboot-drain"), { force: true }) : writeWhole(join(dir, "reboot-drain"), `${at} ${bootId()}\n`, { mode: 0o600 })),
     },
     // Held for the minutes the queued shutdown takes to arrive: an update never starts under it.
     hold: () => Bun.sleep(5 * 60_000),
@@ -598,16 +414,17 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     reboot: async () => {
       // Remember which kernel this reboot was for: if the machine comes back on the same one, the bootloader is not selecting
       // the newer image, and another reboot would not apply it. A failed reboot clears the note so it is tried again.
-      if (triedKernel !== null) {
+      const tried = newKernel.pending();
+      if (tried !== null) {
         try {
-          writeWhole(kernelTried, `${triedKernel.running} ${triedKernel.newest}\n`, 0o600);
+          writeWhole(kernelTried, `${tried.running} ${tried.newest}\n`, { mode: 0o600 });
         } catch (e) {
           console.error(`updater: recording the kernel reboot failed: ${String(e)}`);
         }
       }
       const r = await exec(["systemctl", "reboot"]);
       if (r.code !== 0) {
-        if (triedKernel !== null) rmSync(kernelTried, { force: true });
+        if (tried !== null) rmSync(kernelTried, { force: true });
         throw new Error((r.err || r.out).trim().slice(0, 300));
       }
     },
@@ -642,7 +459,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       run: exec,
       cutover: () => cutoverStore(dir).read(),
       read: () => (existsSync(record) ? readFileSync(record, "utf8") : null),
-      write: (text) => writeWhole(record, text, 0o600),
+      write: (text) => writeWhole(record, text, { mode: 0o600 }),
       leftovers: (root) => legacyHost({ root, exec }).leftovers(),
       protect: Object.values(paths),
       alert: (id, text, kind) => store.alert(id, text, kind),
@@ -707,14 +524,14 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
 
   const setup = hostSetup({ run: exec, paths, log: say });
   // A host that is not on a tailnet joins it with the install's auth key (read from a root-only file, never argv). A failure is told, and
-  // the install carries on with the mode that works (`tailscale` is then refused by resolve, naming the sign-in step).
+  // the install carries on with the mode that works (`tailscale` is then refused by resolve, naming the sign-in step, unless the
+  // vault's `tailscale_authkey` joins it).
   let joined = false;
   const joinTailnet = async (f: { tailscale?: boolean; tsKeyFile?: string }) => {
     if (joined || f.tailscale === false || !f.tsKeyFile) return;
     joined = true;
     if (await probe().tailnet()) return;
-    const r = await exec(["tailscale", "up", `--auth-key=file:${f.tsKeyFile}`], { timeoutMs: 120_000 });
-    if (r.code !== 0) say(`joining the tailnet with TS_AUTHKEY failed: ${(r.err || r.out).trim().slice(0, 300)}`);
+    await tailscaleUp(exec, f.tsKeyFile).catch((e: unknown) => say(`${errText(e)} (TS_AUTHKEY)`));
   };
   const installDeps = (f: { release?: string; openrouterKey?: string; tailscale?: boolean; tsKeyFile?: string }): InstallDeps => ({
     say,
@@ -747,7 +564,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
 
   // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`.
   const containerExits: ContainerExits = new Map();
-  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, containerExits, cutover: () => readSecretsCutover(secretsCutoverFile(paths)) });
+  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeTextfile, containerExits, cutover: () => readSecretsCutover(secretsCutoverFile(paths)) });
 
   return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose, secrets };
 }

@@ -398,3 +398,26 @@ export function every(name: string, ms: number, fn: () => Promise<unknown>): { s
   const timer = setInterval(() => void run(), ms);
   return { stop: () => clearInterval(timer) };
 }
+
+/** Asks `probe` (given the time left) every `every` ms until it says yes; past `ms` it throws `<what> did not happen within N s`. */
+export async function until(what: string, ms: number, probe: (leftMs: number) => Promise<boolean>, o: { every?: number; now?: () => number; sleep?: (ms: number) => Promise<unknown> } = {}): Promise<void> {
+  const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? ((t: number) => new Promise((r) => setTimeout(r, t)));
+  const end = now() + ms;
+  for (;;) {
+    if (await probe(Math.max(end - now(), 1_000))) return;
+    if (now() >= end) throw new Error(`${what} did not happen within ${Math.round(ms / 1000)} s`);
+    await sleep(o.every ?? 500);
+  }
+}
+
+/** The kernel's `GET /ready` answer (lifecycle/open.ts `mountLifecycle` writes it): held, with the release it is prepared as once
+ *  its checks passed; the database down; or ready, with its release and install id. The one reader every probe compares fields of. */
+type ReadyState = { state: "held"; prepared?: string } | { state: "db-down"; release: string } | { state: "ready"; release: string; install?: string } | { state: "unknown" };
+export function readyState(status: number, body: string): ReadyState {
+  const [mark, a, b] = body.trim().split(" ");
+  if (status >= 200 && status < 300 && mark === "aidenhq-ready" && a) return { state: "ready", release: a, ...(b ? { install: b } : {}) };
+  if (status === 503 && mark === "aidenhq-held") return a === "prepared" && b ? { state: "held", prepared: b } : { state: "held" };
+  if (status === 503 && mark === "aidenhq-db-down" && a) return { state: "db-down", release: a };
+  return { state: "unknown" };
+}

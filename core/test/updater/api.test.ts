@@ -120,6 +120,37 @@ test("a kernel restart with a placed module network returns once the kernel is b
   await expect(stuck.restart("kernel")).rejects.toBeInstanceOf(RestartUnknown);
 });
 
+test("the restart verb waits for the service to come up; a failure after the recreate is unknown, one before it is refused", async () => {
+  const world = (up: "ok" | "unhealthy" | "refused") => {
+    let id = "p1";
+    const calls: string[] = [];
+    const exec = async (argv: string[]) => {
+      const cmd = argv.join(" ");
+      calls.push(cmd);
+      if (cmd.endsWith(" ps -q postgres")) return { code: 0, out: `${id}\n`, err: "" };
+      if (cmd.includes("--force-recreate")) {
+        if (up === "refused") return { code: 1, out: "", err: "no such image" };
+        id = "p2";
+        return up === "ok" ? { code: 0, out: "", err: "" } : { code: 1, out: "", err: "container aidenhq-postgres-1 is unhealthy" };
+      }
+      if (argv[1] === "inspect") return { code: 0, out: JSON.stringify({ aidenhq_internal: {} }), err: "" };
+      throw new Error(`unexpected ${cmd}`);
+    };
+    return { calls, restart: serviceRestart({ exec, compose: ["docker", "compose"], deadlineMs: 300_000, now: () => 0, sleep: () => new Promise(() => {}), joinModuleNetworks: async () => undefined }) };
+  };
+  const ok = world("ok");
+  await ok.restart("postgres");
+  // Compose's own wait: healthy for a service with a healthcheck, running for one without; no probe of its own.
+  expect(ok.calls).toContain("docker compose up -d --force-recreate --no-deps --wait --wait-timeout 300 postgres");
+  expect(ok.calls.some((c) => c.includes("pg_isready"))).toBe(false);
+  const unhealthy = await world("unhealthy").restart("postgres").catch((e: unknown) => e);
+  expect(unhealthy).toBeInstanceOf(RestartUnknown);
+  expect(String(unhealthy)).toContain("recreated it, but it did not come up: container aidenhq-postgres-1 is unhealthy");
+  const refused = await world("refused").restart("postgres").catch((e: unknown) => e);
+  expect(refused).toBeInstanceOf(Refused);
+  expect(String(refused)).toContain("restarting postgres failed: no such image");
+});
+
 test("status reports the running release, what is available, the last run, the disk and the unacked alerts", async () => {
   const w = setup();
   await w.store.alert("a1", "told once");
