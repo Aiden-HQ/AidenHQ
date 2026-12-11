@@ -213,13 +213,11 @@ test("a decision answer that arrives with the label, before its trust read, is s
 test("a fix task that ends with no open or merged PR sends the issue back to the Maintainer, naming the task", async () => {
   h = await fresh();
   const fix = "6f1b5c9a-0000-4000-8000-000000000009";
-  await invoke(h, "on_core", [core("task.created", fix, { markers: [], filings: [{ key: "maintainer-fix:acme/api#9" }] })]);
-  expect(await rows(h, "select number from mod_maintainer.fix_tasks")).toEqual([{ number: 9 }]);
-  const ended = core("task.cancelled", fix);
+  const ended = core("task.cancelled", fix, { filings: [{ key: "maintainer-fix:acme/api#9" }] });
   expect(await invoke(h, "on_core", [ended])).toEqual([expect.objectContaining({ kind: "emit" })]);
   expect(tasks(await work(h))).toEqual([expect.objectContaining({ key: "maintainer-issue:acme/api#9", of: [ended.position], body: expect.stringContaining(fix) })]);
   // Issue 109 still has its open PR: the PR is the fix, nothing is filed.
-  await invoke(h, "on_core", [core("task.created", "6f1b5c9a-0000-4000-8000-000000000109", { markers: ["maintainer-fix:acme/api#109"] }), core("task.done", "6f1b5c9a-0000-4000-8000-000000000109")]);
+  await invoke(h, "on_core", [core("task.done", "6f1b5c9a-0000-4000-8000-000000000109", { filings: [{ key: "maintainer-fix:acme/api#109" }] })]);
   expect(await work(h)).toEqual([]);
 });
 

@@ -1,6 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { moduleRetention } from "../../../src/modhost/index.ts";
-import { contextFile } from "../src/evaluate.ts";
+import { contextFile } from "../src/judge.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { approvalCarryWorld, REPO, sha, type ApprovalCarryWorld } from "./world.ts";
 

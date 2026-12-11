@@ -1,6 +1,5 @@
-import { RepoInput, repoName, z, type HostApi } from "@aidenhq/core-sdk";
+import { readMaintainedRepos, RepoInput, repoName, z, type HostApi } from "@aidenhq/core-sdk";
 import { github } from "./github.ts";
-import { Repos } from "./shared.ts";
 import { activeFix, unapprovedBuild } from "./work.ts";
 
 // The Maintainer's settings tools. The repo list is the github module's setting `maintainer_repos`: `maintainer_config` reads
@@ -89,7 +88,7 @@ const Brief = z.strictObject({ repo: z.string().trim().min(3), number: z.number(
  */
 export async function maintainerBriefFix(input: unknown, ctx: HostApi): Promise<unknown> {
   const a = Brief.parse(input);
-  const r = Repos.parse(await github(ctx, "github_maintained_repos", {})).repos.find((x) => x.repo.toLowerCase() === a.repo.toLowerCase());
+  const r = (await readMaintainedRepos(ctx)).find((x) => x.repo.toLowerCase() === a.repo.toLowerCase());
   if (!r) throw new Error(`${a.repo} is not a maintained repo`);
   const ref = `${r.repo}#${a.number}`;
   const unapproved = await unapprovedBuild(ctx, r, a.number);

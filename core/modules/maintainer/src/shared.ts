@@ -1,31 +1,17 @@
 // What the Maintainer's handlers and its work pass share: the repo entry as the github module reads it, the effects they
 // return, and the one shape of a task the Maintainer files on an issue.
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { z, type HostApi, type MaintainedRepo } from "@aidenhq/core-sdk";
 import { admit, DEFAULT_CAP, type Run } from "./rules.ts";
 
 export const AGENT = "maintainer";
 export const ENGINEER = "engineer";
-export const DECISION = "needs-decision";
-export const BUILD = "agent-build";
 export const REJECT = ["invalid", "duplicate"];
 export const DUE = "maintainer.due";
 // The core's label for a task that is one run: the run's end closes it (the follow-up is this module's code).
 export const ONE_RUN = "one-run";
 export const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-const Repo = z.object({
-  repo: z.string(),
-  fixes: z.boolean(),
-  triage: z.string(),
-  features: z.boolean(),
-  fix_label: z.string(),
-  triage_cap_per_author_day: z.number(),
-  no_reply_days: z.number().nullable().default(null),
-  inactive_issue_days: z.number().nullable().default(null),
-  protected_labels: z.array(z.string()).default([]),
-});
-export const Repos = z.object({ repos: z.array(Repo) });
-export type Repo = z.infer<typeof Repo>;
+export type Repo = MaintainedRepo;
 export type Query = HostApi["db"]["query"];
 
 // Effects stored before the keyed filing carried `markers` and no key: they still parse, so an old delivery replays as it was.
