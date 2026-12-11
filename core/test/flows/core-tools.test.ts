@@ -745,7 +745,7 @@ test("notify carries legacy's questions, detail and one-tap actions, about this 
         call("q2", "core__notify", { kind: "report", text: "Weekly numbers are in.", actions: ["Show me", "Later"] }),
         call("q3", "core__notify", { kind: "info", text: "Two questions", questions: [{ question: "Which day?", options: ["Mon", "Tue"] }, { question: "Which rooms?", options: ["A", "B"], multi: true }] }),
         call("q4", "core__notify", { kind: "info", text: "About someone else's task", task: foreignNumber }),
-        // The list of labels this tool took before is still one-tap answers.
+        // One-tap answers come as `questions` objects or `actions`: a plain list of labels is refused by the schema.
         call("q5", "core__notify", { kind: "decision", text: "Ship it?", questions: ["Yes", "No"] }),
         // A decision is never cut: one over the limit is refused for the agent to shorten.
         call("q6", "core__notify", { kind: "decision", text: "x".repeat(2_500), detail: "y".repeat(1_900), questions }),
@@ -764,10 +764,10 @@ test("notify carries legacy's questions, detail and one-tap actions, about this 
   // Several questions are spelled out, with no taps.
   expect(told[2]?.body.questions).toBeUndefined();
   expect(told[2]?.body.text).toContain("**2. Which rooms?** (pick any)");
-  expect(told[3]?.body).toMatchObject({ kind: "decision", text: "Ship it?", questions: ["Yes", "No"] });
-  expect(told).toHaveLength(4);
+  expect(told).toHaveLength(3);
   const out = outputs(w, agent);
   expect(out[3]).toStartWith("error: not_your_task");
+  expect(out[4]).toStartWith("error: schema");
   expect(out[5]).toStartWith("error: too_long");
   // An info notice with one-tap answers asks something: it goes now, not in the digest.
   expect(out[1]).toContain("owner's channels");
