@@ -6,6 +6,7 @@
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { APPS_NODE_UNIT } from "./apps-node.ts";
 import { PROJECT } from "./compose.ts";
 import type { Result, SecretsCutoverState } from "./host.ts";
 import { moduleVolume } from "./module-services.ts";
@@ -18,6 +19,9 @@ export const HOST_METRICS_MS = 30_000;
  *  `HostMetricsStale` fires forever. Never "every name this round did not write": a failed source keeps its file on purpose, and the
  *  kernel writes its own files in the same folder. */
 const RETIRED_TEXTFILES: readonly string[] = ["reclaim.prom", "http.prom"];
+
+/** The units the updater installs on the host: itself, the daily kernel-updates run with its timer, and a migrated install's apps node. */
+const UNITS = ["aidenhq-updater.service", "aidenhq-kernel-updates.service", "aidenhq-kernel-updates.timer", APPS_NODE_UNIT];
 
 type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 
@@ -34,23 +38,18 @@ function unitRows(out: string): { unit: string; active: string }[] {
   });
 }
 
-/** `units.prom`: AidenHQ's systemd units (the host's own, the updater runs as root), active and failed, and the enabled ones (declared). */
-export function renderUnits(listed: string, enabled: string): string {
+/** `units.prom`: the systemd units the updater installs (`UNITS`), active and failed. */
+export function renderUnits(listed: string): string {
   const lines = [
     "# HELP aidenhq_unit_active 1 when the AidenHQ systemd unit is active.",
     "# TYPE aidenhq_unit_active gauge",
     "# HELP aidenhq_unit_failed 1 when the AidenHQ systemd unit has failed.",
     "# TYPE aidenhq_unit_failed gauge",
-    "# HELP aidenhq_unit_declared 1 while systemd has the AidenHQ unit enabled (declared): the set an apply keeps running.",
-    "# TYPE aidenhq_unit_declared gauge",
   ];
   for (const { unit, active } of unitRows(listed)) {
-    lines.push(`aidenhq_unit_active{scope="system",unit="${unit}"} ${active === "active" ? 1 : 0}`);
-    lines.push(`aidenhq_unit_failed{scope="system",unit="${unit}"} ${active === "failed" ? 1 : 0}`);
+    lines.push(`aidenhq_unit_active{unit="${unit}"} ${active === "active" ? 1 : 0}`);
+    lines.push(`aidenhq_unit_failed{unit="${unit}"} ${active === "failed" ? 1 : 0}`);
   }
-  // A template (`name@.service`) is no unit an apply keeps running.
-  const declared = new Set(enabled.split("\n").map((l) => l.trim().split(/\s+/)[0] ?? "").filter((u) => u && !u.includes("@.")).map(clean));
-  for (const unit of [...declared].sort()) lines.push(`aidenhq_unit_declared{scope="system",unit="${unit}"} 1`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -231,10 +230,9 @@ export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
   if (!dir) return [];
   const problems: string[] = [];
   const wrote: string[] = [];
-  const units = await d.run(["systemctl", "list-units", "--all", "--plain", "--no-legend", "--no-pager", "aidenhq-*", "prune-*"], { timeoutMs: 15_000 });
+  const units = await d.run(["systemctl", "list-units", "--all", "--plain", "--no-legend", "--no-pager", ...UNITS], { timeoutMs: 15_000 });
   if (units.code === 0) {
-    const enabled = await d.run(["systemctl", "list-unit-files", "--state=enabled", "--plain", "--no-legend", "--no-pager", "aidenhq-*", "prune-*"], { timeoutMs: 15_000 });
-    d.write(dir, "units.prom", renderUnits(units.out, enabled.code === 0 ? enabled.out : ""));
+    d.write(dir, "units.prom", renderUnits(units.out));
     wrote.push("units.prom");
   } else problems.push(`systemctl: ${(units.err || units.out).trim().slice(0, 200)}`);
   const ids = await d.run(["docker", "ps", "-aq", "--no-trunc"], { timeoutMs: 15_000 });

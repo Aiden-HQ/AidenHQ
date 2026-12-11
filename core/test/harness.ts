@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import pg from "pg";
-import { loadConfig } from "../src/config/index.ts";
 import { migrate, openStore, type Store } from "../src/store/index.ts";
 
 export const migrationsDir = new URL("../migrations/", import.meta.url);
@@ -36,7 +35,7 @@ async function template(c: pg.Client): Promise<string> {
   if ((await c.query("select 1 from pg_database where datname = $1", [name])).rowCount) return name;
   const building = `core_bld_${randomBytes(4).toString("hex")}`;
   await c.query(`create database ${building}`);
-  const store = openStore(loadConfig({ DATABASE_URL: urlFor(building) }), { role: "owner" });
+  const store = openStore(urlFor(building), { role: "owner" });
   try {
     await migrate(store, migrationsDir);
   } finally {
@@ -53,7 +52,7 @@ export async function withDb(): Promise<TestDb> {
   const name = `core_t_${randomBytes(6).toString("hex")}`;
   await admin(async (c) => c.query(`create database ${name} template ${await template(c)}`));
   const url = urlFor(name);
-  const cfg = loadConfig({ DATABASE_URL: url });
+  const cfg = url;
   const store = openStore(cfg);
   const owner = openStore(cfg, { role: "owner" });
   return {
@@ -76,7 +75,7 @@ export async function cloneDb(source: string): Promise<TestDb> {
   const name = `core_t_${randomBytes(6).toString("hex")}`;
   await admin((c) => c.query(`create database ${name} template ${source}`));
   const url = urlFor(name);
-  const cfg = loadConfig({ DATABASE_URL: url });
+  const cfg = url;
   const store = openStore(cfg);
   const owner = openStore(cfg, { role: "owner" });
   return {
@@ -95,7 +94,7 @@ export async function cloneEmptyDb(source: string): Promise<EmptyDb> {
   const name = `core_t_${randomBytes(6).toString("hex")}`;
   await admin((c) => c.query(`create database ${name} template ${source}`));
   const url = urlFor(name);
-  const store = openStore(loadConfig({ DATABASE_URL: url }), { role: "owner" });
+  const store = openStore(url, { role: "owner" });
   return {
     store,
     url,
@@ -125,7 +124,7 @@ export async function emptyDb(): Promise<EmptyDb> {
   const name = `core_t_${randomBytes(6).toString("hex")}`;
   await admin((c) => c.query(`create database ${name}`));
   const url = urlFor(name);
-  const store = openStore(loadConfig({ DATABASE_URL: url }), { role: "owner" });
+  const store = openStore(url, { role: "owner" });
   return {
     store,
     url,

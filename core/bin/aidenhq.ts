@@ -14,7 +14,7 @@
 //                               (the kernel's keys, adapter bearers, the send key, the gate's secret and key, module services' keys) and write each
 //                               mounted file from the vault; --prune removes the folder's other files the vault holds
 //   setup-link [--hash h] [--email e] [--name n]   a one-time /setup?token= path (--hash stores the caller's own token hash instead)
-//   reset <email>               end the account's sessions, clear its authenticator, print a setup link bound to its email
+//   reset <email>               end the account's sessions, devices and MCP grants, clear its authenticator, print a setup link bound to its email
 //   verify --from <legacy root> [--pc-schema s] [--warehouse-url u | --no-warehouse]   check the imported core against the frozen legacy stores
 //                               (the warehouse URL defaults to AIDENHQ_LEGACY_WAREHOUSE_URL); prints the report JSON,
 //                               writes it to cutover.report, exits 0 only when every check passes
@@ -45,7 +45,6 @@ import { closeSync, constants, mkdtempSync, openSync, rmSync, writeSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Manifest } from "@aidenhq/core-sdk";
-import { loadConfig } from "../src/config/index.ts";
 import { migrationsDir, moduleMigrations, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink, watchKernel, withVault } from "../src/lifecycle/index.ts";
 import { accountsLive, appHostOf, archiveLegacy, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, instanceAtHead, instanceDir, localLine, localManifests, modulesDir, portLocalModules, type LocalModule, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
 import { bwrapSandbox } from "../src/modhost/index.ts";
@@ -133,7 +132,7 @@ switch (cmd) {
   case "open": {
     const release = flag("--release");
     if (!release) throw new Error(usage);
-    const owner = openStore(loadConfig(process.env), { role: "owner" });
+    const owner = openStore(process.env.DATABASE_URL ?? "", { role: "owner" });
     try {
       await recordOpen(owner, release);
     } finally {
@@ -183,7 +182,7 @@ switch (cmd) {
     const root = flag("--from");
     if (!root) throw new Error(`verify needs --from\n${usage}`);
     const warehouseUrl = warehouseUrlOf("verify", flag("--warehouse-url") ?? process.env.AIDENHQ_LEGACY_WAREHOUSE_URL);
-    const owner = openStore(loadConfig(process.env), { role: "owner" });
+    const owner = openStore(process.env.DATABASE_URL ?? "", { role: "owner" });
     try {
       // The carried sign-ins are checked by the held kernel, which holds the module host they are bound through.
       const carried = async () => CarriedStates.parse(await askKernel(controlSocket(process.env), "/credentials", {})).carried;
@@ -261,7 +260,7 @@ switch (cmd) {
   }
   case "accounts": {
     if (!args.includes("--live")) throw new Error(usage);
-    const owner = openStore(loadConfig(process.env), { role: "owner" });
+    const owner = openStore(process.env.DATABASE_URL ?? "", { role: "owner" });
     try {
       console.log(`${await accountsLive(owner)} accounts live`);
     } finally {

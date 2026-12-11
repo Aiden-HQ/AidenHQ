@@ -494,6 +494,17 @@ test("Test shows the vendor's outage sentence without a reconnect, and leaves ne
   expect(r.body).toEqual({ state: "checked", status: "connected", problem: "Glean is unavailable: its token endpoint answered 503 after 3 tries" });
 });
 
+test("a connection removed mid-Test answers unknown_connection", async () => {
+  const c = await setup();
+  c.signin.port.check = async () => {
+    await c.w.db.owner.tx((tx) => tx.query("delete from core.connections where name = 'glean'"));
+    return { ok: true };
+  };
+  const r = await c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: {} });
+  expect(r.status).toBe(404);
+  expect(r.body).toMatchObject({ code: "unknown_connection" });
+});
+
 test("connect, ingest and setup are the owner's", async () => {
   const c = await setup();
   const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { returnTo: "/#/connections" } });

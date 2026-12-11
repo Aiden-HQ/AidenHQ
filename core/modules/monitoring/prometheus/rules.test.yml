@@ -67,32 +67,7 @@ tests:
         alertname: AppsCpuStarved
         exp_alerts: []
 
-  # A unit that failed is still in the snapshot, so it reads as UnitFailed.
-  - name: a failed CI runner unit reads as UnitFailed
-    interval: 1m
-    input_series:
-      - series: 'aidenhq_unit_active{scope="user",unit="aidenhq-ci-runner@7.service"}'
-        values: '0x1200'
-      - series: 'aidenhq_unit_failed{scope="user",unit="aidenhq-ci-runner@7.service"}'
-        values: '1x1200'
-      - series: 'aidenhq_unit_declared{scope="user",unit="aidenhq-ci-runner@7.service"}'
-        values: '1x1200'
-      - series: 'aidenhq_fleet_draining'
-        values: '0x1200'
-      - series: 'node_textfile_mtime_seconds{file="/data/modules/monitoring/textfile/units.prom"}'
-        values: '0+60x1200'
-    alert_rule_test:
-      - eval_time: 12h
-        alertname: UnitFailed
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              scope: user
-              unit: aidenhq-ci-runner@7.service
-            exp_annotations:
-              summary: "systemd unit aidenhq-ci-runner@7.service (user) has failed (CI runners, aidenhq-ci-net, timers); it cannot report the updater itself"
-
-  # A healthy core host, as the updater's textfiles write it (src/updater/host-metrics.ts: units are the host's own, scope="system"; the
+  # A healthy core host, as the updater's textfiles write it (src/updater/host-metrics.ts: units are the host's own; the
   # kernel and its services are compose containers of project aidenhq, a stopped one is the updater's own incident, not a rule here):
   # nothing fires, though an exited unit and a stopped container are in the series.
   - name: a healthy core host fires nothing
@@ -106,13 +81,13 @@ tests:
         values: '0x40'
       - series: 'aidenhq_container_running{id="/system.slice/docker-bbb.scope",project="aidenhq",service="monitoring-grafana",name="aidenhq-monitoring-grafana-1"}'
         values: '0x40'
-      - series: 'aidenhq_unit_active{scope="system",unit="aidenhq-updater.service"}'
+      - series: 'aidenhq_unit_active{unit="aidenhq-updater.service"}'
         values: '1x40'
-      - series: 'aidenhq_unit_failed{scope="system",unit="aidenhq-updater.service"}'
+      - series: 'aidenhq_unit_failed{unit="aidenhq-updater.service"}'
         values: '0x40'
-      - series: 'aidenhq_unit_active{scope="system",unit="aidenhq-kernel-updates.service"}'
+      - series: 'aidenhq_unit_active{unit="aidenhq-kernel-updates.service"}'
         values: '0x40'
-      - series: 'aidenhq_unit_failed{scope="system",unit="aidenhq-kernel-updates.service"}'
+      - series: 'aidenhq_unit_failed{unit="aidenhq-kernel-updates.service"}'
         values: '0x40'
       - series: 'node_textfile_mtime_seconds{file="/textfile/units.prom"}'
         values: '0+60x40'
@@ -288,11 +263,11 @@ tests:
             exp_annotations:
               summary: "textfile /textfile/units.prom not rewritten for over 5 minutes (the updater writes every textfile here)"
 
-  # A failed unit of the host's own systemd (the updater runs as root, so scope="system").
+  # A failed unit of the host's own systemd.
   - name: a failed system unit reads as UnitFailed
     interval: 1m
     input_series:
-      - series: 'aidenhq_unit_failed{scope="system",unit="aidenhq-kernel-updates.service"}'
+      - series: 'aidenhq_unit_failed{unit="aidenhq-kernel-updates.service"}'
         values: '1x40'
       - series: 'node_textfile_mtime_seconds{file="/textfile/units.prom"}'
         values: '0+60x40'
@@ -305,4 +280,77 @@ tests:
               scope: system
               unit: aidenhq-kernel-updates.service
             exp_annotations:
-              summary: "systemd unit aidenhq-kernel-updates.service (system) has failed (CI runners, aidenhq-ci-net, timers); it cannot report the updater itself"
+              summary: "systemd unit aidenhq-kernel-updates.service has failed (a kernel-updates run or timer, the apps node); it cannot report the updater itself, which writes this file"
+
+  # A filesystem over 80% full for 15 minutes warns once; a roomy one beside it stays quiet.
+  - name: a nearly full filesystem reads as DiskSpaceLow
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_size_bytes{mountpoint="/var/lib/aidenhq",fstype="ext4"}'
+        values: '100x30'
+      - series: 'node_filesystem_avail_bytes{mountpoint="/var/lib/aidenhq",fstype="ext4"}'
+        values: '15x30'
+      - series: 'node_filesystem_size_bytes{mountpoint="/",fstype="ext4"}'
+        values: '100x30'
+      - series: 'node_filesystem_avail_bytes{mountpoint="/",fstype="ext4"}'
+        values: '70x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: DiskSpaceLow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              mountpoint: /var/lib/aidenhq
+              fstype: ext4
+            exp_annotations:
+              summary: "filesystem /var/lib/aidenhq is over 80% full or on course to fill within 24 hours (850m); inspect that mount (du -x), and for the data disk /var/lib/aidenhq fleet_status deploy.disk_used_by says where it goes"
+
+  - name: a filesystem over 95% full reads as DiskNearlyFull
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_size_bytes{mountpoint="/var/lib/aidenhq",fstype="ext4"}'
+        values: '100x30'
+      - series: 'node_filesystem_avail_bytes{mountpoint="/var/lib/aidenhq",fstype="ext4"}'
+        values: '3x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DiskNearlyFull
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              mountpoint: /var/lib/aidenhq
+              fstype: ext4
+            exp_annotations:
+              summary: "filesystem /var/lib/aidenhq is over 95% full; inspect that mount (du -x), and for the data disk /var/lib/aidenhq fleet_status deploy.disk_used_by says where it goes"
+
+  - name: low available memory reads as MemoryPressure
+    interval: 1m
+    input_series:
+      - series: 'node_memory_MemTotal_bytes'
+        values: '100x30'
+      - series: 'node_memory_MemAvailable_bytes'
+        values: '5x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: MemoryPressure
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "memory pressure on the host: under 10% available, or tasks stalled on memory over 10% of the time"
+
+  - name: an OOM kill reads as OomKill
+    interval: 1m
+    input_series:
+      - series: 'node_vmstat_oom_kill{instance="node-exporter:9100",job="node"}'
+        values: '0 0 0 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: OomKill
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: node-exporter:9100
+              job: node
+            exp_annotations:
+              summary: "the kernel killed 1 process(es) for memory in the last 10 minutes"

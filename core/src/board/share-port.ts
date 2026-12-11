@@ -19,7 +19,7 @@ const Tip = z.object({ tip: z.string().nullable(), removes: z.array(z.string()),
 type Read = { kind: string; result?: unknown; code?: string; why?: string; error?: string };
 const said = (r: Read) => (r.kind === "refused" ? `${r.why ?? r.code ?? "refused"}` : r.error ?? r.why ?? r.kind);
 
-export function sharePort(m: ModuleHost, writes: Pick<Writes, "ownerWrite">): SharePort {
+export function sharePort(m: ModuleHost, writes: Pick<Writes, "ownerWriteOnce">): SharePort {
   // Only the official hub and GitHub module may attest to the files and the destination: another module that claimed a connection's name first never does.
   const official = () => m.registry.ownerOf("library_hub")?.name === "library-hub" && m.registry.ownerOf("github")?.name === "github";
   const exported = async (module: string): Promise<z.infer<typeof Export> | Refusal> => {
@@ -48,10 +48,7 @@ export function sharePort(m: ModuleHost, writes: Pick<Writes, "ownerWrite">): Sh
       if (x.sha !== a.source || x.digest !== a.digest) return refuse("changed", `${a.module} changed since the preview: preview it again`);
       // The same preview is the same write, so a second press settles on the first's outcome.
       const key = `share:${createHash("sha256").update(JSON.stringify([a.module, a.repo, a.ref, a.source, a.base, a.digest])).digest("hex")}`;
-      const send = (k: string) => writes.ownerWrite(ws, { connection: "github", tool: "publish_module", args: { repo: a.repo, ref: a.ref, base: a.base, source: x.sha, module: a.module, files: x.files.map((f) => ({ path: f.path, text: f.text })) }, user, key: k });
-      const first = await send(key);
-      // A write still being sent, or delivered, is not sent again; one that failed or was refused before sending (a permission the owner has since fixed) is a new write for this fresh save.
-      const r = first.kind === "ok" || first.kind === "unknown" || (first.kind === "refused" && first.code === "in_flight") ? first : await send(`${key}:${crypto.randomUUID()}`);
+      const r = await writes.ownerWriteOnce(ws, { connection: "github", tool: "publish_module", args: { repo: a.repo, ref: a.ref, base: a.base, source: x.sha, module: a.module, files: x.files.map((f) => ({ path: f.path, text: f.text })) }, user, key });
       if (r.kind === "refused") return refuse(r.code, r.why);
       if (r.kind === "failed") return refuse("publish_failed", r.error.slice(0, 300));
       if (r.kind === "unknown") return refuse("delivery_unknown", `GitHub may or may not hold the share: look at ${a.repo} before saving again`);

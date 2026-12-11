@@ -3,7 +3,8 @@ import type { Logged } from "../events/index.ts";
 import { episodeKey } from "./unarmed-sql.ts";
 import { Selector } from "./selector.ts";
 import { moduleSelects } from "./subscribe.ts";
-import { emit, filerModule, recordEffect, type W } from "./tasks.ts";
+import { emit, filerModule, type W } from "./tasks.ts";
+import { recordEffect } from "../engine/index.ts";
 
 /** The event a module filing the task is told through (core/src/work/subscribe.ts delivers it only to that module). */
 export const UNARMED_EVENT = "task.unarmed";

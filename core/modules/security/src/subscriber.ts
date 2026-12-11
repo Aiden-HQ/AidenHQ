@@ -47,7 +47,7 @@ function taskFor(d: Record<string, unknown>, src: { name: string; version: strin
       src.version
         ? `This task stands for every critical or high finding of ${src.name} ${src.version}${text(d.pkg_type) ? ` (${text(d.pkg_type)})` : ""}, on any package built from it and any target; the subscriber files no other, and Security Watch's triage covers later rows. Query src_security.findings for the present ones (${text(d.pkg_type) ? `pkg_type ${text(d.pkg_type)}: ` : ""}package ${src.name} version ${src.version}, or a purl naming its source (${purls})) and file the remediation task(s) that clear them.`
         : "",
-      "Verify it as your handbook's \"Each run\" says. Record one verdict per vulnerability over every target that carries it (finding_verdict takes the package, version and vuln_id), and file the remediation task(s). Close this task with the outcome.",
+      "Verify it as skill `security-triage` says. Record one verdict per vulnerability over every target that carries it (finding_verdict takes the package, version and vuln_id), and file the remediation task(s). Close this task with the outcome.",
     ].filter(Boolean).join("\n\n"),
   };
 }

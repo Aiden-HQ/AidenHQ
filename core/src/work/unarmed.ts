@@ -4,7 +4,8 @@ import { lowest } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { episodeKey, unarmedSql } from "./unarmed-sql.ts";
 import { tellFiler, UNARMED_EVENT, unarmedFiler, type UnarmedWhy } from "./unarmed-event.ts";
-import { claimOnce, lockNumbering, recordEffect, saidOn, tellRequester, type W, type WorkDeps } from "./tasks.ts";
+import { lockNumbering, saidOn, tellRequester, type W, type WorkDeps } from "./tasks.ts";
+import { claimOnce, recordEffect } from "../engine/index.ts";
 
 export { UNARMED_EVENT };
 

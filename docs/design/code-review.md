@@ -148,7 +148,7 @@ classifier (`classify`), the facts and the default rules are `recipe/tiers.ts`.
   Globs are case-sensitive `posix.matchesGlob` on repo-relative paths, dot-names matching like any other. `parseRules` refuses an
   invalid list and with it the repo's entry.
 - **Default rules**, in order: a critical repo is `sensitive`; a bot's PR touching only manifests and lockfiles is `skip`; a
-  change to an agent's rules (`AGENTS.md`, `REVIEW.md`, and the rule files a folder's `AGENTS.md` links to, `FOLDER_RULES`) is `sensitive`; a member's PR of only docs-folder prose and developer
+  change to an agent's rules (`AGENTS.md`, `REVIEW.md`, a skill's `SKILL.md` and `references/`, and the rule files a folder's `AGENTS.md` links to, `FOLDER_RULES`) is `sensitive`; a member's PR of only docs-folder prose and developer
   guidance (`CLAUDE.md`, `docs/conventions-*.md`) is `standard`; any `SENSITIVE` path is `sensitive` (`.github/`, Dockerfiles, `package.json`, lockfiles, lint, test and tsconfig
   config, `CODEOWNERS`, migrations, `*.tf`, `infra/`, `.env*`, `config/`, compose files, `.codex/`, and names holding
   auth, secur, token, session or permission); an outsider's PR is `sensitive`; a sandbox repo's is `trivial`; a PR with no

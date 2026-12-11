@@ -13,7 +13,7 @@ The rules live in the conventions, each as a bullet with a stable id (`[R:code.n
 2. `references/conventions-design.md` when a `design` rule id is cited to you and before a design decision: `design.one-way`
    and `design.simplest` apply in every repository. In the AidenHQ product repository also read `docs/conventions-safety-delivery.md`
    (the `aidenhq-product` skill points there). Another repository's own CLAUDE.md or AGENTS.md adds to these and never replaces them.
-3. For work under `core/`, also `references/conventions-core.md`.
+3. For work under `core/`, also the `references/conventions-core-*.md` that cover the area you change: `store` (state, events, data, migrations), `runtime` (tool policy, model request, agent loop), `modules` (SDK, module sandbox, executors, Board), `sandbox` (boxes, code sessions).
 
 ## Apply
 

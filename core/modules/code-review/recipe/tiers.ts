@@ -22,8 +22,8 @@ const RISKY = ["auth", "secur", "token", "session", "permission"].flatMap((w) =>
 export const PROSE = ["docs/**/*.md", "docs/**/*.rst"]; // not mdx: it can run code
 /** Rule files a folder's AGENTS.md links to (`core/modules/`): a change to one steers an agent as much as the guide does. */
 export const FOLDER_RULES = ["core/modules/agent-anatomy.md"];
-/** Agent handbooks and the review's own rules: what the product's agents do, so any change to one is sensitive. */
-const AGENT_RULES = ["**/AGENTS.md", "**/AGENTS.override.md", "**/REVIEW.md", ...FOLDER_RULES];
+/** Agent handbooks, the skills that carry their procedures and the review's own rules: what the product's agents do, so any change to one is sensitive. */
+const AGENT_RULES = ["**/AGENTS.md", "**/AGENTS.override.md", "**/REVIEW.md", "**/skills/*/SKILL.md", "**/skills/*/references/**", ...FOLDER_RULES];
 /** A repo's developer guidance: a change to one is standard (trivial only in a sandbox repo, as everything there), sensitive only through the rest of its PR. */
 const DEV_GUIDES = ["**/CLAUDE.md", "docs/conventions-*.md"];
 /** The files that steer an agent (a reviewer reads them as guidance): never reviewed as prose. */

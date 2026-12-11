@@ -89,6 +89,7 @@ const CONFLICT = new Set(["wrong_release", "stale_base", "changed_since", "ratin
 const MISSING = new Set(["not_found", "unknown_task", "unknown_agent", "unknown_module", "unknown_connection"]);
 const FORBIDDEN = new Set(["not_owner", "forbidden", "oidc_only", "needs_owner_authority"]);
 export function statusOf(code: string): number {
+  if (code === "rate_limited") return 429;
   if (CONFLICT.has(code)) return 409;
   if (MISSING.has(code)) return 404;
   if (FORBIDDEN.has(code)) return 403;

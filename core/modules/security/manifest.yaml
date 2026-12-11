@@ -172,6 +172,8 @@ agents:
     description: Verifies vulnerability scanner hits and security news for the stack, files one fix task per remediation, logs the day's posture for the Fleet Ops digest and tells the owner only what needs their decision.
     reports_to: chief-of-staff
     skills:
+      - security.security-triage
+      - security.security-weekly
       - tasks.delegate-work
       - tasks.owner-triage
     connections:
@@ -216,6 +218,7 @@ agents:
     model: ~z-ai/glm-flash-latest
     reports_to: chief-of-staff
     skills:
+      - security.red-team
       - tasks.delegate-work
     connections:
       core?: [fleet_catalog]
@@ -235,7 +238,7 @@ routines:
     title: Security scan triage
     agent: security-watch
     description: |
-      Today is {{date}}. The scanner finished a pass (or this is the daily check). Follow "Each run" in your handbook:
+      Today is {{date}}. The scanner finished a pass (or this is the daily check). Follow skill `security-triage`:
       triage the new src_security rows since your cursor, verify each new high or critical finding, file fix tasks
       (deduplicated by finding), tell the owner only what is theirs — a clean triage sends nothing and logs its posture for the Fleet Ops digest — then close this task with counts.
     concurrency: skip_if_active
@@ -254,7 +257,7 @@ routines:
     title: Security weekly summary
     agent: security-watch
     description: |
-      Today is {{date}}. Follow "Weekly summary" in your handbook: news and advisories for our stack, the week's
+      Today is {{date}}. Follow skill `security-weekly`: news and advisories for our stack, the week's
       medium and low findings, open fix tasks; one summary task for the owner, then close this task.
     concurrency: skip_if_active
     needs:
@@ -267,7 +270,7 @@ routines:
     title: Red team new apps and agents
     agent: red-teamer
     description: |
-      Today is {{date}}. Follow "Daily pass" in your handbook: diff each app and agent against its last Red team log line
+      Today is {{date}}. Follow "Daily pass" in skill `red-team`: diff each app and agent against its last Red team log line
       and test at the depth the change calls for, under the rules of engagement. Post one log comment with the exact tested
       shas, then close this task with one line (or "nothing new").
     concurrency: skip_if_active
@@ -281,9 +284,9 @@ routines:
     title: Red team weekly pass
     agent: red-teamer
     description: |
-      Today is {{date}}. Follow "Weekly rolling pass" in your handbook: the next targets in rotation, under the rules
+      Today is {{date}}. Follow "Weekly rolling pass" in skill `red-team`: the next targets in rotation, under the rules
       of engagement; findings with a proof of concept, each filed as a finding task (task_create), with a fix task, and the owner
-      alerted only for an owner-only decision as "Reporting a finding" in the handbook says. Then close this task with counts.
+      alerted only for an owner-only decision as "Reporting a finding" in skill `red-team` says. Then close this task with counts.
     concurrency: skip_if_active
     needs:
       - apps

@@ -1,6 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
-import { loadConfig } from "../../src/config/index.ts";
 import { cleanupLag, engineUpkeep, handler, isEngineControl, startEngine, waitName, type Handler } from "../../src/engine/index.ts";
 import { migrate, openStore, type Store } from "../../src/store/index.ts";
 import { emptyDb, migrationsDir, withDb } from "../harness.ts";
@@ -41,7 +40,7 @@ test("migration matches Absurd 0.5.1", async () => {
   cleanups.push(() => d.drop());
   await migrate(d.store, migrationsDir);
   expect((await d.store.pool.query("select absurd.get_schema_version() as v")).rows).toEqual([{ v: "0.5.1" }]);
-  const app = openStore(loadConfig({ DATABASE_URL: d.url }));
+  const app = openStore(d.url);
   cleanups.push(() => app.close());
   const engine = await engineOn(app, { noop: handler({ contract: 1, input: z.object({}), run: async () => "ok" }) });
   const id = await app.tx((tx) => engine.spawn(tx, spec("noop", "noop:1")));

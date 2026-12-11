@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { NEVER, nextSlot } from "../schedule/index.ts";
+import { NEVER_RUNS, nextSlot } from "../schedule/index.ts";
 import { z } from "zod";
-import type { Engine } from "../engine/index.ts";
+import { claimEffect, claimOnce, recordEffect, type Engine } from "../engine/index.ts";
 import { conversationKey } from "../conversation/index.ts";
 import { append, lockHead, NOTICE_EVENT, recordNotice } from "../events/index.ts";
 import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
@@ -77,22 +77,6 @@ export async function emit(w: Pick<W, "tx" | "ws">, kind: string, o: { actor?: A
     body: o.body ?? {},
   });
 }
-
-// Claims a local step's effect key; on a rerun returns the recorded reference instead, so the step acts once.
-export async function claimEffect(w: Pick<W, "tx" | "ws">, key: string, item: string, kind: string): Promise<{ fresh: true } | { fresh: false; ref: string; result: unknown }> {
-  const ins = await w.tx.query(
-    "insert into core.effects (workspace_id, effect_key, work_item, kind) values ($1, $2, $3, $4) on conflict do nothing",
-    [w.ws, key, item, kind],
-  );
-  if (ins.rowCount) return { fresh: true };
-  const { rows } = await w.tx.query("select ref_id, result from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, key]);
-  return { fresh: false, ref: z.string().parse(rows[0]?.ref_id), result: rows[0]?.result };
-}
-/** True the first time `key` is claimed: an act that may happen once, whatever run asks. */
-export const claimOnce = async (w: Pick<W, "tx" | "ws">, key: string, item: string, kind: string) =>
-  ((await w.tx.query("insert into core.effects (workspace_id, effect_key, work_item, kind) values ($1, $2, $3, $4) on conflict do nothing", [w.ws, key, item, kind])).rowCount ?? 0) > 0;
-export const recordEffect = (w: Pick<W, "tx" | "ws">, key: string, ref: string, result: unknown = null) =>
-  w.tx.query("update core.effects set ref_id = $3, result = $4 where workspace_id = $1 and effect_key = $2", [w.ws, key, ref, JSON.stringify(result)]);
 
 // Files attached to a task once per effect key (`attach` for each): a replay returns the ids the first call stored.
 export async function attachOnce(w: Pick<W, "tx" | "ws">, task: TaskId, files: { name: string; mime: string; bytes: Uint8Array }[], o: { key: string; item: string; by: Actor }): Promise<string[]> {
@@ -893,8 +877,10 @@ export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; n
      on conflict (workspace_id, key) do nothing`,
     [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note, tools],
   );
+  // A concurrent wake with the same key can land between the check above and this insert: only the one that armed it says so.
   // A wake's life is in the log (set, fired, dropped), so an audit sees whether one was armed and what became of it.
-  if (ins.rowCount) await emit(w, "wake.set", { actor: o.sender, task: o.task, body: { key: o.key, agent: o.agent, due: o.due.toISOString(), kind: "reminder" } });
+  if (!ins.rowCount) return false;
+  await emit(w, "wake.set", { actor: o.sender, task: o.task, body: { key: o.key, agent: o.agent, due: o.due.toISOString(), kind: "reminder" } });
   return true;
 }
 
@@ -1100,7 +1086,7 @@ export async function unblock(w: W, task: TaskId): Promise<number> {
   const agent = AgentId.nullable().optional().parse(rows[0]?.assignee_agent_id);
   if (gone && agent) {
     await loadPending(w, agent, task);
-    await w.tx.query("update core.pending set due_at = $4 where workspace_id = $1 and agent_id = $2 and task_id = $3 and due_at = $5", [w.ws, agent, task, w.now(), NEVER]);
+    await w.tx.query("update core.pending set due_at = $4 where workspace_id = $1 and agent_id = $2 and task_id = $3 and due_at = $5", [w.ws, agent, task, w.now(), NEVER_RUNS]);
     await applyPending(w, { agent, task }, { kind: "due", now: w.now() });
   }
   return gone;
@@ -1127,7 +1113,7 @@ async function releaseEdges(w: W, closed: TaskId): Promise<Freed[]> {
 
 /**
  * The one result of a real close, to the agent that asked for the task (never to the run that closed it from that same task). A
- * requester still blocked on other open tasks keeps it owed, not due (NEVER): its last edge, or any other wake, runs it once with
+ * requester still blocked on other open tasks keeps it owed, not due (NEVER_RUNS): its last edge, or any other wake, runs it once with
  * every result so far. It carries the lowest authority of the closer, what the task was asked with and every reply it includes, and
  * the scope those runs share. Answers the requester task it went to.
  */
@@ -1145,7 +1131,7 @@ async function deliverClose(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
   const tools = scopes.length ? scopes.reduce((a, b) => a.filter((x) => b.includes(x))) : undefined;
   const closedAt = z.date().parse((await w.tx.query("select closed_at from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.closed_at);
   const body = { kind: "child.done", child: task, number: t.number, status: as, ...(words.reply ? { reply: words.reply } : {}), ...(words.earlier.length ? { earlier: words.earlier.map((e) => e.body) } : {}) };
-  await enqueue(w, { agent: r.agent, task: r.task, key: `closed:${task}:${closedAt.toISOString()}`, ...(blocked ? { due: NEVER } : {}), ...(tools ? { tools } : {}), input: { sender: by, authority, body } });
+  await enqueue(w, { agent: r.agent, task: r.task, key: `closed:${task}:${closedAt.toISOString()}`, ...(blocked ? { due: NEVER_RUNS } : {}), ...(tools ? { tools } : {}), input: { sender: by, authority, body } });
   return r.task;
 }
 
@@ -1364,7 +1350,7 @@ export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; b
   if (!agent) throw new Error("recur: only a task an agent runs repeats");
   if (t.schedule_id) return t.schedule_id;
   const next = nextSlot(b.cron, b.tz, w.now());
-  if (next.getTime() === NEVER.getTime()) return refuse("invalid", "that schedule never runs");
+  if (next.getTime() === NEVER_RUNS.getTime()) return refuse("invalid", "that schedule never runs");
   // Each run names its definition, whose later comments change what the runs do.
   const template = { title: t.title, body: `Definition: task #${t.number}.\n\n${t.body}`, authority: t.created_authority, ...(t.tools ? { tools: t.tools } : {}) };
   const made = await w.tx.query("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6) returning id", [w.ws, agent, JSON.stringify(template), b.cron, b.tz, next]);

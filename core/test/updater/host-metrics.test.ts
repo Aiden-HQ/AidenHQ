@@ -18,7 +18,7 @@ const exprs: string[] = [
   ...(JSON.parse(read("grafana/dashboards/containers.json")) as { panels: { targets?: { expr?: string }[] }[] }).panels.flatMap((p) => (p.targets ?? []).flatMap((t) => (t.expr ? [t.expr] : []))),
 ];
 const HOST_METRICS = /\baidenhq_(?:unit|container)_[a-z_]+\b/g;
-const LABELS = ["id", "project", "service", "name", "scope", "unit", "exit_code", "signal", "oom_killed", "finished", "tail"];
+const LABELS = ["id", "project", "service", "name", "unit", "exit_code", "signal", "oom_killed", "finished", "tail"];
 function needed(): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
   for (const e of exprs) {
@@ -76,8 +76,8 @@ const CONTAINERS = [
   inspect({ id: "o1", name: "aidenhq-migrate", running: false }),
   inspect({ id: "s1", name: "sbom-batch", running: true, image: "anchore/syft:v1.57.2@sha256:00" }),
 ];
-const UNITS = ["aidenhq-updater.service loaded active running AidenHQ updater", "aidenhq-kernel-updates.service loaded failed failed Kernel updates", "prune-docker.service loaded inactive dead Prune", "aidenhq-ci-runner@3.service loaded active running a runner"].join("\n");
-const ENABLED = ["aidenhq-updater.service enabled enabled", "aidenhq-ci-runner@.service enabled enabled", "prune-docker.timer enabled enabled"].join("\n");
+const UNITS = ["aidenhq-updater.service loaded active running AidenHQ updater", "aidenhq-kernel-updates.service loaded failed failed Kernel updates", "aidenhq-kernel-updates.timer loaded active waiting Daily kernel updates", "aidenhq-apps-node.service loaded failed failed Apps node"].join("\n");
+
 type Call = string[];
 function host(
   o: {
@@ -101,8 +101,6 @@ function host(
         return o.volume === "missing" ? { code: 1, out: "", err: "Error response from daemon: no such volume: x" } : { code: 0, out: `${o.volume ?? dir}\n`, err: "" };
       case "systemctl list-units":
         return { code: 0, out: UNITS, err: "" };
-      case "systemctl list-unit-files":
-        return { code: 0, out: ENABLED, err: "" };
       case "docker ps":
         return { code: 0, out: `${CONTAINERS.map((c) => c.Id).join("\n")}\nk1\n`, err: "" };
       case "docker inspect":
@@ -131,6 +129,19 @@ function host(
     file: (n: string) => readFileSync(join(dir, n), "utf8"),
   };
 }
+
+test("units.prom asks systemd for exactly the units setup installs and writes active and failed for each", async () => {
+  const h = host();
+  await h.round();
+  const listed = h.calls.find((c) => c[0] === "systemctl" && c[1] === "list-units") ?? [];
+  expect(listed.slice(listed.indexOf("--no-pager") + 1)).toEqual(["aidenhq-updater.service", "aidenhq-kernel-updates.service", "aidenhq-kernel-updates.timer", "aidenhq-apps-node.service"]);
+  const text = h.file("units.prom");
+  expect(text).toContain('aidenhq_unit_failed{unit="aidenhq-kernel-updates.service"} 1');
+  expect(text).toContain('aidenhq_unit_active{unit="aidenhq-kernel-updates.timer"} 1');
+  expect(text).toContain('aidenhq_unit_failed{unit="aidenhq-apps-node.service"} 1');
+  expect(text).not.toContain("declared");
+  expect(text).not.toContain("scope=");
+});
 
 test("every aidenhq_unit_* and aidenhq_container_* series the rules and the Containers dashboard read is written, with the labels they match and join on", async () => {
   const want = needed();

@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
-import type { Config } from "../config/index.ts";
+import { z } from "zod";
 import { BASELINE_MIGRATION } from "../kinds/index.ts";
 
 export { setBySql } from "./set-by.ts";
-export { scopeEmpty, sourceEmpty, type RowsQuery } from "./source-probe.ts";
+export { scopesEmpty, sourceEmpty, type RowsQuery } from "./source-probe.ts";
 export type Tx = pg.PoolClient;
 /** One lock for every change to a login's catalog rows (`grant connect on database`, `revoke create on schema public`, `alter role`):
  * they update one shared tuple (the database's, `public`'s), so two provisioners at once fail with "tuple concurrently updated".
@@ -30,8 +30,8 @@ export function afterCommit(tx: Tx, fn: () => void): void {
   else fn();
 }
 
-export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "app" }): Store {
-  const conn = connection(cfg, o.role);
+export function openStore(databaseUrl: string, o: { role: "app" | "owner" } = { role: "app" }): Store {
+  const conn = connection(z.url({ protocol: /^postgres(ql)?$/ }).parse(databaseUrl), o.role);
   const pool = new pg.Pool(conn);
   pool.on("error", (err) => console.error("store: idle connection failed", err.message));
   const listeners = new Set<Promise<{ close(): Promise<void> }>>();
@@ -76,9 +76,9 @@ export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "a
 // the login role. pg lets a URL's own `options` replace the config's, so the URL's are folded in with the role last.
 // JIT is off: the kernel's queries are short, and a correlated subquery's cost estimate made Postgres compile them for
 // hundreds of milliseconds each (415 of a 526 ms spend check).
-function connection(cfg: Config, role: "app" | "owner"): pg.ClientConfig {
-  if (role === "owner") return { connectionString: cfg.databaseUrl };
-  const url = new URL(cfg.databaseUrl);
+function connection(databaseUrl: string, role: "app" | "owner"): pg.ClientConfig {
+  if (role === "owner") return { connectionString: databaseUrl };
+  const url = new URL(databaseUrl);
   const own = url.searchParams.get("options");
   url.searchParams.delete("options");
   return { connectionString: url.toString(), options: [own, "-c jit=off -c role=aidenhq_app"].filter(Boolean).join(" ") };

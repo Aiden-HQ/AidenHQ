@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { loadConfig } from "../../src/config/index.ts";
 import { openStore } from "../../src/store/index.ts";
 import { withDb } from "../harness.ts";
 
@@ -33,7 +32,7 @@ test("kernel queries run as the non-bypass role", async () => {
     // A URL that carries its own startup options keeps them and still gets the role.
     const url = new URL(db.url);
     url.searchParams.set("options", "-c statement_timeout=5000");
-    const withOptions = openStore(loadConfig({ DATABASE_URL: url.toString() }));
+    const withOptions = openStore(url.toString());
     try {
       const r = await withOptions.tx((tx) => tx.query("select current_user as u, current_setting('statement_timeout') as t"));
       expect(r.rows[0]).toEqual({ u: "aidenhq_app", t: "5s" });
