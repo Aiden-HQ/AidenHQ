@@ -39,21 +39,26 @@ export function serialPass(name: string, pass: () => Promise<void>, backstopMs: 
 }
 
 // A pass run only when kicked (no timer), never two at once, a kick during a pass running one more after it, and a pass that
-// says more is waiting kicking itself; `exclusive` runs other work in the same line, between passes.
+// says more is waiting kicking itself; a kick settles once the pass it queued or joined has run. `exclusive` runs other work
+// in the same line, between passes.
 export function serialLane(name: string, pass: () => Promise<boolean>) {
   let tail: Promise<void> = Promise.resolve();
-  let queued = false;
+  // The pass queued and not begun yet, which a kick joins; it settles once that pass has run.
+  let queued: Promise<void> | undefined;
   let closing = false;
-  const kick = () => {
-    if (closing || queued) return;
-    queued = true;
-    tail = tail.then(async () => {
-      queued = false;
+  const kick = (): Promise<void> => {
+    if (closing) return Promise.resolve();
+    if (queued) return queued;
+    const run = tail.then(async () => {
+      queued = undefined;
       // A pass queued before a close never begins: a drain only waits for what is already running.
       if (closing) return;
       const more = await pass().catch((err: unknown) => (console.error(`${name}: pass failed`, err), false));
-      if (more) kick();
+      if (more) void kick();
     });
+    queued = run;
+    tail = run;
+    return run;
   };
   const idle = async () => {
     for (let t = tail; ; t = tail) {

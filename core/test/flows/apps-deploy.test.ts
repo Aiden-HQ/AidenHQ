@@ -287,8 +287,8 @@ test("the owner turns a running app's module off: the app stops at once, not at 
   await save(false);
   try {
     // Well inside the minute between the scheduler's checks: only the module's own change can have stopped it.
-    await until("the app stops", async () => a.fake.stops.some((s) => s.name === "dash"), 10_000);
-    expect(await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: null }]);
+    const retired = async () => a.fake.stops.some((s) => s.name === "dash") && (await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws]))[0]?.address === null;
+    await until("the app stops and leaves the gate", retired, 10_000);
   } finally {
     await save(true);
     await until("the module runs again", async () => a.host.registry.modules.has("dash"));

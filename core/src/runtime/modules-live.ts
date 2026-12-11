@@ -36,10 +36,7 @@ export async function startModuleConvergence(store: Store, host: ModuleHost, cha
     for (const n of names) owed.delete(n);
   };
   const lane = serialLane("modhost: converging the modules on their revisions", () => pass().then(() => false));
-  const kick = (): Promise<void> => {
-    lane.kick();
-    return lane.idle();
-  };
+  const kick = lane.kick;
   const sub = await store.listen("core_settings", { notify: (ws) => void (ws === host.registry.ws && kick()), reconnected: () => void kick() });
   void kick();
   return {

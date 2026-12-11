@@ -700,7 +700,6 @@ export async function startCore(
   // `only`: just those `<module>/<source>` (a retry of declarations that failed): the module's other sources stay as they are.
   const modulesChanged = async (changed: string[], only?: ReadonlySet<string>) => {
     if (!host) return;
-    appsFollow?.kick();
     await syncSubscribers(store, host.registry.ws, host);
     if (deps.sources) return;
     if (!runSources || !schemaDeps) {
@@ -805,7 +804,8 @@ export async function startCore(
   // Behind the reopen gate with the other writers: a held kernel starts or stops no module.
   let modulesLive: Awaited<ReturnType<typeof startModuleConvergence>> | undefined;
   const startModulesLive = async () => {
-    if (host && !closing) modulesLive = await startModuleConvergence(store, host, modulesChanged);
+    // The apps follow once the modules' sources are in place: their grants read the source schemas.
+    if (host && !closing) modulesLive = await startModuleConvergence(store, host, (names) => modulesChanged(names).finally(() => appsFollow?.kick()));
   };
   // The `sources.*` host functions exist before the writers open the lease keeper, whose first pass starts each listen at once.
   const reader = runSources && schemaDeps ? sourceReader(schemaDeps) : undefined;
@@ -984,6 +984,7 @@ export async function startCore(
       started.pause();
       if (sourcesDeps) pausePasses(sourcesDeps);
       for (const w of [writers?.consumer, writers?.scheduler]) void w?.close().catch((err: unknown) => console.error("runtime: pausing a writer failed", err));
+      void appsFollow?.close();
     },
     async close() {
       closing = true;

@@ -265,10 +265,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       (err: unknown) => (console.error("settings: host apply waits for the updater:", err instanceof Error ? err.message : err), false),
     ),
   );
-  const kick = (): Promise<void> => {
-    lane.kick();
-    return lane.idle();
-  };
+  const kick = lane.kick;
   const sub = store.listen("core_settings", { notify: () => void kick(), reconnected: () => void kick() });
   const timer = setInterval(() => void kick(), o.pollMs ?? 60_000);
   void kick();
