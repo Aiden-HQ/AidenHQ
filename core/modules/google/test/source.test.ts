@@ -118,7 +118,8 @@ test("docs: the views an outside reader selects keep their columns and types, an
     const kind = (name: string) => got.rows.find((r) => r.table_name === name)?.table_type;
     const T = "timestamp with time zone";
     expect([kind("doc"), kind("docs"), kind("changes")]).toEqual(["BASE TABLE", "VIEW", "VIEW"]);
-    expect(got.rows.find((r) => r.table_name === "doc" && r.column_name === "workspace_id")?.data_type).toBe("uuid");
+    const pk = await s.db.owner.pool.query(`select a.attname from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey) where i.indrelid = 'src_docs.doc'::regclass and i.indisprimary`);
+    expect(pk.rows.map((r) => r.attname).sort()).toEqual(["account", "doc_id", "source", "workspace_id"]);
     expect(rel("docs")).toEqual({
       account: "text", baseline: "boolean", container: "text", created_at_src: T, doc_id: "text", first_seen_at: T, ingested_at: T, last_modified_by: "text", mime_type: "text", owner_email: "text", owner_name: "text",
       revision: "text", seq: "bigint", source: "text", source_updated_at: T, summarized_at: T, summary: "text", summary_model: "text", summary_prompt: "text", summary_rev: "text", title: "text", trashed: "boolean", tsv: "tsvector", url: "text",
