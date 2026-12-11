@@ -4,13 +4,12 @@ Read this before changing an agent, skill, routine or memory.
 
 - **Parts.** `manifest.yaml` declares the agents, routines, connections and grants. `agents/<key>/AGENTS.md` is the mission
   only; `skills/<name>/SKILL.md` is the how-to. An agent grants a connection as `connection: read|write|[tools]`.
-- **Skills.** Each agent lists every skill it uses in `skills:`; the effective list is
-  `(skills ∪ overrides.all.skills.add ∪ overrides.agents.<key>.skills.add) − overrides.agents.<key>.skills.remove`.
-  `overrides.all.skills.add` is the owner's every-agent list (Settings → Skills): a kit every agent gets, its own
-  description saying when it applies; a per-agent `remove` wins. One that calls connection tools is refused at load, naming
-  it, unless every agent holds them.
-  A skill that calls connection tools declares them in its SKILL.md frontmatter (`tools: [ <connection>.<tool> ]`); load
-  refuses an agent that lists the skill without a grant reaching each (`core/src/modhost/declarations.ts`).
+- **Skills.** Each agent lists the skills it uses in `skills:`. The owner's every-agent list (Settings → Skills,
+  `overrides.all.skills.add`) is added to every agent's effective list; a kit there says when it applies.
+  A skill declares the connection tools it calls in its SKILL.md frontmatter (`tools: [ <connection>.<tool> ]`). Load
+  checks each skill an agent lists in its `skills:` and refuses the module if that agent lacks a grant reaching each tool
+  (`checkSkillTools`, `core/src/modhost/declarations.ts`). The every-agent list is not checked at load: a tool-calling skill
+  there reaches an agent without the grant, which can read the skill but has its tool calls refused.
 - **Moving work between agents** changes both agents' `skills:` lists and grants. The skill text stays where it is.
 - **Routines** run on a schedule or on events (and, with `after_connect: <connection>`, once when that connection first connects): `event: <selector>` (`connection`, `resource`, `kind`, `author`, `label`,
   `contains`, `bot`, `data`; the same selector a module's `subscribes:` uses). A routine with `event` and no schedule is live

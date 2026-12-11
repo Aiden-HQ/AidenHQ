@@ -9,7 +9,8 @@ The value is read from stdin, never from the command line. Put the new value in 
 `secret put` in its container as root, and remove the file only after it succeeds:
 
 ```sh
-sudo bash -c 'umask 077; read -rs v; printf "%s" "$v" > /root/new-secret; unset v'   # type or paste the value; it is not echoed
+sudo bash -c 'umask 077; IFS= read -rsd "" v; printf "%s" "$v" > /root/new-secret; unset v'
+# paste the whole value (a multi-line key too), then press Ctrl-D on a new line; nothing is echoed
 sudo sh -c 'docker compose -p aidenhq -f /opt/aidenhq/compose.yaml run --rm -T kernel secret put <name> < /root/new-secret' \
   && sudo rm -f /root/new-secret
 ```

@@ -34,14 +34,21 @@ says so.
 
 `status` shows the update's phase and the reason. Two phases need a decision:
 
-- `failed_forward`: the new release stays and is fixed forward. It is terminal: nothing retries it. Read the log, fix the
-  cause, then retry with `sudo aidenhq-updater update <release> --force` (for a release installed by hand, `sudo aidenhq-updater install --release <release>`).
+- `failed_forward`: the new release stays and is fixed forward. It is terminal: nothing retries it. Read the log and fix the
+  cause, then:
+  - A release that is not installed by hand: `sudo aidenhq-updater update <release> --force` re-runs its steps, whether or
+    not it answers now.
+  - A release installed by hand: `sudo aidenhq-updater install --release <release>` re-runs its steps only while it does not
+    answer. Once it answers again, the installer only re-verifies it and the phase stays `failed_forward`. Then do not restore
+    the dump; tell the owner, because no runbook step moves this state on.
 - `failed_hard`: the rollback itself did not finish. Follow the alert's text.
 
-Use `sudo aidenhq-updater restore-dump` only to return deliberately to the pre-upgrade database. It replaces the database
-and discards every write made since the dump. It prints the command that starts the earlier release (`install --release`
-or `update <release> --force`); run that command, then redeploy any app box it reports as not started.
+Before any restore, read the dump's record: `sudo cat /var/lib/aidenhq/dumps/pre-upgrade.dump.release`. Its `from.release`
+is the release the dump belongs to, and the file has its own date. An update without migrations can leave an older dump in
+place, so a restore may go back further than the failed update. Restore only when every write since that dump can be lost.
 
-`backup` refuses while a failed rollback awaits repair, because the dump on disk is then the good one.
+`sudo aidenhq-updater restore-dump` replaces the database and discards every write made since the dump. It prints the
+command that starts the earlier release (`install --release` or `update <release> --force`); run that command, then
+redeploy any app box it reports as not started. `backup` writes the dumps folder again, so do not run it while you decide.
 
 Keep a copy of the dumps folder and the master key off the server (see [restore](restore.md)).

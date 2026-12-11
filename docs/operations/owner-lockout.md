@@ -21,6 +21,10 @@ sudo aidenhq-updater reset <email>
 This ends the owner's sessions, clears its authenticator and lifts the lockout. It prints a link bound to that email, which
 works once, so the owner enrols again. `reset` works only on the workspace's owner account; any other email is refused.
 
+`reset` prints only the path, which starts `/setup?token=`. Open it at the board's address: the address that
+`sudo aidenhq-updater link` prints, with the path after it. On a local-only board, that address is reached through the SSH
+tunnel command `link` prints.
+
 ## Check what happened
 
 ```sh
