@@ -143,7 +143,7 @@ test("a removed device decides nothing", async () => {
   }
 });
 
-test("agent token dies with its attempt", async () => {
+test("agent token dies with its attempt; every family's tokens keep their bytes", async () => {
   const { db, ws, id } = await setup();
   try {
     const attempt = AttemptId.parse("run-1");
@@ -153,9 +153,41 @@ test("agent token dies with its attempt", async () => {
       await tx.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'w1', $2, $3, 0, 1, 'o')", [ws, agent, task]);
       await tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, 's', 'w1', 'owner', 1)", [ws, attempt, agent, task]);
     });
-    const token = id.mintAgentToken(attempt, 1);
+    // Token bytes are a stored contract: each family's value here was minted before the families shared one frame, and
+    // still mints and opens.
+    const minted = {
+      agent: "ahqa_cnVuLTEuMQ.HIGSfs88aQI8OBIAN5wJP9US9TePxEqDzKrSx9x3c5I",
+      cap: "ahqm_eyJ3b3JrZXIiOiJtb2Qtd29ya2VyIiwiZ2VuIjozfQ.USO453Jalolw1ikLu9yT8tClohd6Sr6rW1JDhXaVAMs",
+      box: "ahqs_c2J4XzAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Ny4x.u5hJODl6cHwKhYhFIBBkoEiOxjQIHrupqH_VIIFXpfk",
+      invite:
+        "ahqi_eyJ3b3Jrc3BhY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJlbWFpbCI6Im5ld0BleGFtcGxlLmNvbSIsInVudGlsIjoyMDAwMDAwMDAwMDAwLCJpc3N1ZWQiOjE3MDAwMDAwMDAwMDB9.veIljJIYO0pqqev08CfOK65dC2el1pd8GOMjZgbxxqI",
+    };
+    const token = minted.agent;
+    expect(id.mintAgentToken(attempt, 1)).toBe(token);
     const verify = (t: string) => db.store.tx((tx) => id.verifyAgentToken(tx, t));
     expect(await verify(token)).toMatchObject({ workspace: ws, attempt });
+
+    const capToken = minted.cap;
+    expect(id.mintCapToken("mod-worker", 3)).toBe(capToken);
+    expect(id.verifyCapToken(capToken)).toEqual({ worker: "mod-worker", gen: 3 });
+
+    const sbx = SandboxId.parse("sbx_0123456789abcdef01234567");
+    const boxToken = minted.box;
+    expect(id.mintSandboxToken(sbx, 1)).toBe(boxToken);
+    expect(id.readSandboxToken(boxToken)).toEqual({ id: sbx, gen: 1 });
+
+    // An invitation is read only when it is accepted, so the pre-change one is accepted for its own workspace and address.
+    const invited = WorkspaceId.parse("00000000-0000-4000-8000-000000000001");
+    const invite = minted.invite;
+    await db.owner.tx(async (tx) => {
+      await tx.query("insert into core.workspaces (id) values ($1)", [invited]);
+      await tx.query("insert into core.invites (workspace_id, email, issued) values ($1, 'new@example.com', 1700000000000)", [invited]);
+    });
+    // A body re-framed under another family's prefix never opens: each family's MAC covers its own domain.
+    expect(id.verifyCapToken(`ahqm_${boxToken.slice(5)}`)).toBeUndefined();
+    expect(id.readSandboxToken(`ahqs_${capToken.slice(5)}`)).toBeUndefined();
+    expect(await id.acceptInvite(invited, `ahqi_${invite.slice(5, invite.lastIndexOf("."))}${capToken.slice(capToken.lastIndexOf("."))}`, { name: "New", password: owner.password })).toMatchObject({ code: "invalid_invite" });
+    expect(await id.acceptInvite(invited, invite, { name: "New", password: owner.password }, 1_800_000_000_000)).toEqual(expect.any(String));
 
     // Why a call is refused, typed: a token that doesn't verify names no box; a verified one whose session is over is told so.
     const flipped = token.slice(0, -2) + (token.at(-2) === "A" ? "B" : "A") + token.slice(-1);
