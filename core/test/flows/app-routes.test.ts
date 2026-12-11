@@ -2,13 +2,13 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { planNeed } from "../src/modhost/index.ts";
+import { planNeed } from "../../src/modhost/index.ts";
 
 // The GitHub module's App routes mint what each write needs: a direct merge may need contents and workflows (GitHub refuses an
 // App short of workflows on a PR that changes .github/workflows/; the plan narrows it to contents otherwise), a branch update
 // both contents and pull requests (docs/design/github-identity.md). The merge queue's enqueue is GraphQL, the owner's sign-in:
 // no App route; nor is the async merge API a stacked PR's queue entry goes through (GitHub refuses an App there).
-const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "../modules/github/manifest.yaml"), "utf8")), "official");
+const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "../../modules/github/manifest.yaml"), "utf8")), "official");
 if (!parsed.ok) throw new Error(parsed.errors.join("; "));
 const github = Object.values(parsed.manifest.connections ?? {}).find((c) => c.app);
 if (!github) throw new Error("the github manifest declares no App connection");

@@ -57,15 +57,19 @@ mkdirSync(out, { recursive: true });
 // What the screenshots show: the commit checked out here and the tree of the working files (uncommitted changes included),
 // so a capture taken before the code host commits still matches the head it publishes. Empty outside a git checkout.
 function source() {
+  let dir;
   try {
     const git = (a, env) => execFileSync("git", a, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ...env } }).trim();
     const commit = git(["rev-parse", "HEAD"]);
-    const index = join(mkdtempSync(join(tmpdir(), "aidenhq-tree-")), "index");
+    dir = mkdtempSync(join(tmpdir(), "aidenhq-tree-"));
+    const index = join(dir, "index");
     git(["read-tree", "HEAD"], { GIT_INDEX_FILE: index });
     git(["add", "-A", "--", git(["rev-parse", "--show-toplevel"])], { GIT_INDEX_FILE: index });
     return { commit, tree: git(["write-tree"], { GIT_INDEX_FILE: index }) };
   } catch {
     return {};
+  } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
 }
 const at = source();

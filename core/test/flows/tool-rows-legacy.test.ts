@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { isLocalCore } from "../src/loop/index.ts";
-import { LEGACY_TOOLS } from "../src/tool-rows/index.ts";
+import { isLocalCore } from "../../src/loop/index.ts";
+import { LEGACY_TOOLS } from "../../src/tool-rows/index.ts";
 
 // core__tool_find points a legacy tool's name at its successors: each must be a real core tool, and the legacy name no longer one.
 test("every legacy tool name maps to core tools that exist, and is none itself", () => {

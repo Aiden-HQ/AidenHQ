@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { runProvision } from "../src/lifecycle/index.ts";
-import { vaultWorld } from "./vault-world.ts";
+import { runProvision } from "../../src/lifecycle/index.ts";
+import { vaultWorld } from "../vault-world.ts";
 
 test("provision makes the kernel's keys, the adapter's bearer, the send key pair and the gate's two files, and never replaces one", async () => {
   const w = await vaultWorld();

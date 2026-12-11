@@ -1,4 +1,4 @@
-// The model client: the Responses format through the gateway (@aidenhq/sdk/responses), images as input_image parts, JSON schema output. Reads only OPENROUTER_BASE_URL and OPENROUTER_API_KEY. Hard timeout per call; a timeout or transit failure is retried once, a model error (plan limit included) never. The first image call is the vision probe: an `unsupported` answer is VisionUnavailable and no later call sends images. A non-JSON answer is retried once with the parse error quoted.
+// The model client: the Responses format through the gateway (@aidenhq/sdk/responses), images as input_image parts, JSON schema output. Reads only OPENROUTER_BASE_URL and OPENROUTER_API_KEY. Hard timeout per call; `respond({ retry: true })` is the one retry owner (a transient failure is tried again, a model error such as a plan limit never). The first image call is the vision probe: an `unsupported` answer is VisionUnavailable and no later call sends images. A non-JSON answer is retried once with the parse error quoted.
 import { readFileSync } from "node:fs";
 import { ModelError, respond } from "@aidenhq/sdk/responses";
 
@@ -28,27 +28,25 @@ type Message = { role: string; content: unknown };
 // The first image call per gateway and model runs alone and the rest wait for it: a provider that refuses images sees one screenshot, not the batch.
 const noVision = new Set<string>(), probes = new Map<string, Promise<unknown>>();
 
-/** One streamed Responses call through the gateway. The reader retries a transient failure once (reset, timeout, 5xx, plain 429); `quota`, `auth`, `unsupported` and other model answers never. */
+/** One streamed Responses call through the gateway. `respond` retries a transient failure (reset, timeout, 5xx, plain 429); `quota`, `auth`, `unsupported` and other model answers never. */
 async function complete(o: AskOptions, input: Message[], withImages: boolean): Promise<string> {
   const base = o.base ?? process.env.OPENROUTER_BASE_URL;
   const key = o.key ?? process.env.OPENROUTER_API_KEY;
   if (!base || !key) throw new Error("ui-review: OPENROUTER_BASE_URL and OPENROUTER_API_KEY are required for a model call");
   const id = `${base}|${o.model}`;
   const call = async (): Promise<string> => {
-    for (let n = 0; ; n++) {
-      try {
-        const r = await respond({
-          url: base, headers: { authorization: `Bearer ${key}` }, model: o.model, effort: o.effort ?? "low", instructions: o.system, input, maxOutputTokens: 32000,
-          schema: { name: "answer", schema: o.schema }, timeoutMs: CALL_TIMEOUT_MS, retry: true,
-        });
-        spend.usd += r.usage.costUsd ?? 0;
-        spend.calls++;
-        if (r.incomplete) throw new Error(`ui-review: the model's answer was cut off (${r.incomplete})`);
-        return r.text;
-      } catch (e) {
-        if (withImages && e instanceof ModelError && e.kind === "unsupported") { noVision.add(id); throw new VisionUnavailable(e.message); }
-        if (e instanceof ModelError || n > 0 || o.over?.()) throw e;
-      }
+    try {
+      const r = await respond({
+        url: base, headers: { authorization: `Bearer ${key}` }, model: o.model, effort: o.effort ?? "low", instructions: o.system, input, maxOutputTokens: 32000,
+        schema: { name: "answer", schema: o.schema }, timeoutMs: CALL_TIMEOUT_MS, retry: true,
+      });
+      spend.usd += r.usage.costUsd ?? 0;
+      spend.calls++;
+      if (r.incomplete) throw new Error(`ui-review: the model's answer was cut off (${r.incomplete})`);
+      return r.text;
+    } catch (e) {
+      if (withImages && e instanceof ModelError && e.kind === "unsupported") { noVision.add(id); throw new VisionUnavailable(e.message); }
+      throw e;
     }
   };
   if (!withImages) return call();

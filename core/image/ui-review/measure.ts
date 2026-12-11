@@ -1,5 +1,6 @@
 // Design measurements: what a page's numbers say about consistency (type, colour, radius, spacing, alignment, CTAs, contrast). Measures only; taste is decided by the review prompts and rules.
 import type { Page as PwPage } from "playwright-core";
+import type { PageUi } from "./browser.ts";
 import type { Capture, Measures } from "./types.ts";
 
 type Component = keyof Measures["signatures"];
@@ -47,7 +48,7 @@ const MEASURE = () => {
   const cs = new Map(all.map((e) => [e, getComputedStyle(e)]));
   const count = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
   const top = (m: Map<string, number>, n: number) => [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, n);
-  const sel = (e: Element) => e.tagName.toLowerCase() + (typeof e.className === "string" && e.className.trim() ? "." + e.className.trim().split(/\s+/).slice(0, 2).join(".") : "");
+  const { sel } = (window as unknown as { __ui: PageUi }).__ui; // as: PAGE_PRELUDE (browser.ts) sets it
 
   const textEls = all.filter((e) => [...e.childNodes].some((c) => c.nodeType === 3 && (c.textContent ?? "").trim()));
   const fonts = new Map<string, number>(), colours = new Map<string, number>();

@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { keptPort } from "../fakes/app-port.ts";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
+import { HELD_APPS_MAX_AGE_MS } from "../../src/kinds/index.ts";
 import { appsPart, BuildFailed, retireApps, type AppImages } from "../../src/apps/index.ts";
 import { replaceAsk } from "../../modules/apps-platform/src/main.ts";
 import type { ReviewHook } from "../../src/writes/index.ts";
@@ -1030,6 +1031,19 @@ test("an app an update holds down is not judged while an exited app it does not 
     { app: "dash", kind: "exited", closed: false },
   ]);
   expect(await a.events("app.incident")).toHaveLength(before + 2);
+}, 60_000);
+
+test("a held-apps marker older than an update can run is ignored: an updater that died hides no outage", async () => {
+  const a = await runWorld();
+  await a.write("app_deploy", { name: "dash" });
+  await a.db.owner.pool.query(`update "mod_apps_platform".deploys set at = now() - interval '10 minutes'`);
+  const tick = await healthTicks(a);
+  await tick();
+  const before = (await a.events("app.incident")).length;
+  writeFileSync(join(a.dataDir, "held-apps.json"), JSON.stringify({ at: Date.now() - HELD_APPS_MAX_AGE_MS - 1, apps: ["dash"] }));
+  a.fake.now.delete("dash");
+  await tick();
+  expect(await a.events("app.incident")).toHaveLength(before + 1);
 }, 60_000);
 
 test("an app the update started back is held through its own startup grace, then judged once it passes", async () => {

@@ -58,7 +58,15 @@ export async function launch(o: { mode: Mode; port?: number; out?: string; polit
 }
 
 /** Init script for every page, before the app's scripts: Date pinned (to the baseline's instant so "2m ago" reads alike in before|after), a fetch/XHR/DOM-change tracker for the readiness wait, buffered LCP and layout shifts. */
-export const initScript = (frozenAt: string) => `(() => {
+/** The in-page helpers the engine's page functions share, written once. `sel` labels an element (`withId`: a `#id` wins); `visible` is the layout rules' notion of shown: a box, not hidden, not in a closed dialog. */
+export type PageUi = { routeOf(u: URL | string): string; sel(e: Element, withId?: boolean): string; visible(e: Element): boolean };
+const sel = (e: Element, withId = false) => withId && e.id ? "#" + e.id : e.tagName.toLowerCase() + (typeof e.className === "string" && e.className.trim() ? "." + e.className.trim().split(/\s+/).slice(0, 2).join(".") : "");
+const visible = (e: Element) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && !e.closest("[hidden],dialog:not([open])"); };
+/** Runs before the app's scripts on every page of a context that has `initScript`; a page function reads it as `window.__ui`. */
+export const PAGE_PRELUDE = `window.__ui = { routeOf: ${routeOf}, sel: ${sel}, visible: ${visible} };`;
+
+export const initScript = (frozenAt: string) => `${PAGE_PRELUDE}
+(() => {
   const T = ${Date.parse(frozenAt)};
   window.Date = new Proxy(Date, { construct: (d, a, nt) => Reflect.construct(d, a.length ? a : [T], nt), apply: (d) => new d(T).toString(), get: (d, k) => k === "now" ? () => T : Reflect.get(d, k) });
   const u = (window.__uiReview = { pending: 0, started: 0, changed: false, lcp: 0, cls: 0 }), end = () => { u.pending--; };
