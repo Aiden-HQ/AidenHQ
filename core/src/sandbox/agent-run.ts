@@ -10,7 +10,7 @@ import type { LauncherClient } from "./client.ts";
 import { whyText } from "./decide.ts";
 import { catalogDigest } from "./catalog.ts";
 import { repoScope, type CodeHost } from "./codehost.ts";
-import { securityPrsNote, securityPrsOff, securityPrsWords, type PushScope } from "./push.ts";
+import { securityPrsNote, securityPrsOff, securityPrsWords, type PushScope } from "./scope.ts";
 import { sandboxIdOf } from "./session.ts";
 
 // An agent's run as one turn of its harness in its computer (ADR 0024): Codex, or Claude Code on the owner's Claude plan (legacy

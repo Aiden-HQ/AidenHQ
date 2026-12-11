@@ -60,7 +60,7 @@ describe("the checks.* host functions", () => {
     h = await hostWorld({ dirs: { official, local }, livenessMs: 10_000 });
     for (const m of ["keeper", "outsider", "localscan"]) if (!h.host.registry.modules.has(m)) throw new Error(`${m} did not load: ${h.host.registry.refused.get(m) ?? "absent"}`);
     const store = h.core.store, limits = h.core.settings.limits;
-    const reach: CodeHost = { reach: async (r) => r !== "acme/gone", reachable: async (r) => r !== "acme/gone", as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => `https://example.test/${r}.git`, openPulls: async () => [] };
+    const reach: CodeHost = { reachable: async (r) => r !== "acme/gone", as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => `https://example.test/${r}.git`, openPulls: async () => [] };
     const git = { fetch: async () => ({ head: TIP, defaultBranch: "trunk" }), resolve: async (_repo: string, ref: string) => (ref === "trunk" || ref === "dev" ? TIP : undefined) };
     bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: (r) => r === "acme/notes", git, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: (id) => keptRead(id) } });
   });

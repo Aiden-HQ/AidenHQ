@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { refuse, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { errText, refuse, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type ModuleHost } from "../modhost/index.ts";
-import { KeptEntry, markUntrusted, publishScopeRefusal, unverifiedFacts, type CodeHost, type GitCache, type PublishFacts, type PushScope, type ReviewTarget } from "../sandbox/index.ts";
+import { INSTANCE_WHY, isInstance, KeptEntry, markUntrusted, publishScopeRefusal, taskBranchRefusal, unverifiedFacts, type CodeHost, type GitCache, type PublishFacts, type PushScope, type ReviewTarget } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 
 // The kernel's side of the code host module: who owns a branch's open PRs (`publish_facts`, answered by the module that
@@ -44,9 +44,7 @@ export function moduleFacts(host: ModuleHost, codeHost: CodeHost): PublishFacts 
       // A full page may hide more: no module can vouch for PRs nobody read.
       if (open.length >= 100) throw new Error(`${repo} ${branch} has too many open pull requests to verify`);
       const answers = await Promise.all(
-        [...host.registry.modules.values()]
-          .filter((x) => x.manifest.provides?.includes("publish_facts"))
-          .map(async (m) => {
+        providers(host, "publish_facts").map(async (m) => {
             const r = await host.workers.invoke(m.name, "codehost:facts", { repo, branch, task, open }, FACTS_MS);
             if (!("ok" in r)) throw new Error(`${m.name} could not say who owns ${repo} ${branch}: ${r.why}`);
             const a = FactsAnswer.safeParse(r.value);
@@ -66,6 +64,12 @@ export function moduleFacts(host: ModuleHost, codeHost: CodeHost): PublishFacts 
   };
 }
 
+type Role = NonNullable<ReturnType<ModuleHost["registry"]["modules"]["get"]>>["manifest"]["provides"] extends (infer R)[] | undefined ? R : never;
+/** The loaded modules declaring `provides: [cap]`. */
+export const providers = (host: Pick<ModuleHost, "registry"> | undefined, cap: Role) => [...(host?.registry.modules.values() ?? [])].filter((m) => m.manifest.provides?.includes(cap));
+/** `registerHostFn`'s caller check: only a module declaring `provides: [cap]`. */
+export const provides = (cap: Role) => (m: { manifest: { provides?: string[] | undefined } }) => m.manifest.provides?.includes(cap) === true;
+
 /**
  * Tells the code host about the pull request the kernel opens for the owner's own app code (`codehost:published`, to every module declaring
  * `provides: [pr_origin]`): the branch before it opens, so the PR is known as the install's own the moment it exists, and its number (and
@@ -74,8 +78,7 @@ export function moduleFacts(host: ModuleHost, codeHost: CodeHost): PublishFacts 
  */
 export function publicationRecorder(host: ModuleHost): (repo: string, branch: string, opened?: { number: number; head?: string }) => Promise<void> {
   return async (repo, branch, opened) => {
-    for (const m of host.registry.modules.values()) {
-      if (!m.manifest.provides?.includes("pr_origin")) continue;
+    for (const m of providers(host, "pr_origin")) {
       // The call speaks for the module's first connection, so the event it says (the PR opened) is the module's own like any it sends.
       const connection = Object.keys(m.manifest.connections ?? {})[0];
       const r = await host.workers.invoke(m.name, "codehost:published", { repo, branch, ...(opened ? { number: opened.number, ...(opened.head ? { head: opened.head } : {}) } : {}) }, FACTS_MS, connection ? { bound: { connection, account: "default" } } : {});
@@ -95,15 +98,14 @@ const MarkUntrusted = z.strictObject({ task: TaskId, why: z.string().min(1).max(
  * task's code untrusted (a fork's PR), which only ever narrows what its sessions may do. Both are the code host's alone.
  */
 export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId, scope: Pick<PushScope, "listed" | "securityPrs" | "agentsOrgs" | "holderTools" | "instanceRepo" | "platform"> | undefined): void {
-  const codeHost = (m: { manifest: { provides?: string[] | undefined } }) => m.manifest.provides?.includes("publish_facts") === true;
+  const codeHost = provides("publish_facts");
   host.registerHostFn(
     "codehost.publish_check",
     PublishCheck,
     async (call, args) => {
       const { repo, branch } = PublishCheck.parse(args);
       if (!scope) return refuse("not_wired", "pull requests need the install's publish settings (its protected repos), as pushes do");
-      const instance = scope.instanceRepo();
-      if (instance && instance.toLowerCase() === repo.toLowerCase()) return refuse("instance-repo", "the instance repo changes only through apply");
+      if (isInstance(scope.instanceRepo(), repo)) return refuse("instance-repo", INSTANCE_WHY);
       if (!scope.listed(repo)) return refuse("repo_out_of_scope", `${repo} is not one of this install's repositories`);
       const ref = call.ref;
       // A module's own write (no task) changes a repo in scope; opening a PR is always a task's.
@@ -116,7 +118,8 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
           const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, task]);
           const n = z.coerce.number().safeParse(rows[0]?.number);
           if (!n.success) return refuse("unknown_task", "the call's task is gone");
-          if (!branch.startsWith(`agent/${n.data}/`)) return refuse("branch-namespace", `\`${branch}\` isn't this task's branch: name it \`agent/${n.data}/<topic>\` and publish again`);
+          const outside = taskBranchRefusal(branch, n.data);
+          if (outside) return refuse("branch-namespace", outside);
         }
         return (await publishScopeRefusal(tx, ws, task, repo, scope, listed)) ?? { ok: true };
       });
@@ -133,8 +136,7 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
       const task = call.ref?.task;
       if (!task) return { filed: false };
       const open = [{ number: a.number, repo: a.repo }];
-      for (const m of host.registry.modules.values()) {
-        if (!m.manifest.provides?.includes("publish_facts")) continue;
+      for (const m of providers(host, "publish_facts")) {
         const r = await host.workers.invoke(m.name, "codehost:facts", { repo: a.repo, branch: a.branch, task, open }, FACTS_MS);
         if (!("ok" in r)) throw new HostRefused(`${m.name} could not say who owns ${a.repo} ${a.branch}: ${r.why}`);
         const f = FactsAnswer.safeParse(r.value);
@@ -187,10 +189,10 @@ export function bindRepairFn(host: ModuleHost, git: GitCache, listed: (repo: str
       try {
         return await git.repairMerge(a.repo, a.base_ref, { head: a.head, base: a.base, entries: a.entries, globs: a.globs, ciRegenerates: a.ci_regenerates });
       } catch (e) {
-        throw new HostRefused(`the repair's merge could not be made: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
+        throw new HostRefused(`the repair's merge could not be made: ${errText(e).slice(0, 300)}`);
       }
     },
-    (m) => m.manifest.provides?.includes("publish_facts") === true,
+    provides("publish_facts"),
   );
 }
 
@@ -213,7 +215,7 @@ export function securityPrsFrom(host: ModuleHost | undefined, base: PushScope["s
  */
 export function reviewModelsFrom(host: ModuleHost | undefined, resolve: (model: string) => string = (m) => m): () => Promise<string[]> {
   return async () => {
-    const m = [...(host?.registry.modules.values() ?? [])].find((x) => x.manifest.provides?.includes("review_gate"));
+    const m = providers(host, "review_gate")[0];
     if (!host || !m) return [];
     const r = await host.workers.invoke(m.name, "review:models", {}, FACTS_MS);
     const list = "ok" in r ? z.array(z.string().min(1).max(200)).max(1000).safeParse(r.value) : undefined;
@@ -236,7 +238,7 @@ function reviewRoute(engine: string, harness?: string): ReviewTarget["route"] {
  */
 export function reviewTargetsFrom(host: ModuleHost | undefined, resolve: (model: string) => string = (m) => m): () => Promise<ReviewTarget[]> {
   return async () => {
-    const m = [...(host?.registry.modules.values() ?? [])].find((x) => x.manifest.provides?.includes("review_gate"));
+    const m = providers(host, "review_gate")[0];
     if (!host || !m) return [];
     const r = await host.workers.invoke(m.name, "review:targets", {}, FACTS_MS);
     const list = "ok" in r ? ReviewTargets.safeParse(r.value) : undefined;
@@ -254,7 +256,7 @@ export function reviewTargetsFrom(host: ModuleHost | undefined, resolve: (model:
 /** The same answer, but an unreadable setting rejects instead of saying no: a reader that must not mistake "unknown" for "off" (the scan's scope) waits and asks again. */
 export function securityPrsKnown(host: ModuleHost | undefined, base: PushScope["securityPrs"]): (repo: string) => Promise<boolean | undefined> {
   return async (repo) => {
-    const m = [...(host?.registry.modules.values() ?? [])].find((x) => x.manifest.provides?.includes("security_prs"));
+    const m = providers(host, "security_prs")[0];
     if (!host || !m) return base(repo);
     const r = await host.workers.invoke(m.name, "maintained:security_prs", {}, FACTS_MS);
     const answer = "ok" in r ? Maintained.safeParse(r.value) : undefined;
@@ -275,9 +277,9 @@ export function bindCreateCheckFn(host: ModuleHost, instanceRepo: (() => string 
       const { repo } = z.strictObject({ repo: z.string() }).parse(args);
       // Without the install's publish settings the instance repository isn't known: nothing is created or shared.
       if (!instanceRepo) return refuse("no_publish_settings", "this install has no publish settings, so no repository can be created or shared to");
-      return instanceRepo()?.toLowerCase() === repo.toLowerCase() ? refuse("instance-repo", "the instance repo changes only through apply") : { ok: true };
+      return isInstance(instanceRepo(), repo) ? refuse("instance-repo", INSTANCE_WHY) : { ok: true };
     },
-    (m) => m.manifest.provides?.includes("publish_facts") === true,
+    provides("publish_facts"),
   );
 }
 

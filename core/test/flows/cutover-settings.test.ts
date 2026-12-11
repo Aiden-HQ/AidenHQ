@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { computersOpts, repoSettings } from "../../src/code/index.ts";
+import { computersOpts, githubCodeHost, repoSettings } from "../../src/code/index.ts";
 import { importLegacy, legacyOffered, newInCore, stageCopy, verifyImport, type ImportReport } from "../../src/cutover/index.ts";
 import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index.ts";
 import { reserveKeyed } from "../../src/policy/index.ts";
@@ -565,7 +565,7 @@ test("the instance repo, the product repo and the agents org carry from legacy's
   await until("the view holds the carried repos", async () => get("instance_repo") === "acme-agents/instance" && get("github_product_repo") === "acme/product" && get("github_fleet_org") === "acme-agents");
   // What runKernel hands the computers: the pin, the push scope and the module proposals all call the same `instanceRepo`.
   const dir = mkdtempSync(join(tmpdir(), "cutover-repos-"));
-  const sb = computersOpts({ AIDENHQ_COMPUTER_IMAGE: "img", AIDENHQ_LAUNCHER_URL: "http://127.0.0.1:1", AIDENHQ_LAUNCHER_BOX_URL: "http://10.231.10.1:8200", AIDENHQ_LAUNCHER_KEY_FILE: join(dir, "key") }, { vault: fileVault(join(dir, "vault")), models: { catalog: () => "cold" } as never, dataDir: dir, ...repoSettings(get) });
+  const sb = computersOpts({ AIDENHQ_COMPUTER_IMAGE: "img", AIDENHQ_LAUNCHER_URL: "http://127.0.0.1:1", AIDENHQ_LAUNCHER_BOX_URL: "http://10.231.10.1:8200", AIDENHQ_LAUNCHER_KEY_FILE: join(dir, "key") }, { vault: fileVault(join(dir, "vault")), github: githubCodeHost(() => undefined), models: { catalog: () => "cold" } as never, dataDir: dir, ...repoSettings(get) });
   expect(sb?.publish?.instanceRepo()).toBe("acme-agents/instance");
   expect(sb?.publish?.productRepo()).toBe("acme/product");
   expect(sb?.scope.agentsOrgs()).toEqual(["acme-agents", "local"]);

@@ -110,7 +110,7 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
   });
   h.host.registerOpNamespace("page", (await import("zod")).z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
   const store = h.core.store, limits = h.core.settings.limits;
-  const reach: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
+  const reach: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
   bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async () => undefined } });
 
   const answer = (k: string, v: unknown) => h.db.owner.pool.query("insert into mod_github.answers (k, v) values ($1, $2) on conflict (k) do update set v = excluded.v", [k, JSON.stringify(v)]);

@@ -39,13 +39,15 @@ function fakeLauncher(now: () => number = () => 0) {
   };
 }
 
-function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<Mint>; raised?: { org: string; since?: number }[]; outages?: { org: string; since: number }[] } = {}) {
+function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<Mint>; raised?: string[]; outages?: { org: string; since: number }[] } = {}) {
   let clock = 1_000_000;
   const l = fakeLauncher(() => clock);
   const needs: { org: string; need: unknown; since?: number }[] = [];
   const logs: string[] = [];
   const alerts: { id: string; text: string }[] = [];
   const recovered: string[] = [];
+  // The open incidents, as the kernel's store holds them: what `alert` files and `recovered` resolves is what the next pass reads.
+  const open = new Map((o.outages ?? []).map((x) => [x.org.toLowerCase(), x.since]));
   let tokens = 0;
   const r = startRunners(
     {
@@ -55,9 +57,9 @@ function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<M
       orgs: async () => ORGS,
       mint: o.mint ?? (async () => ({ token: `TOKEN${++tokens}abcdefgh` })),
       need: async (org, need, since) => void needs.push({ org, need, ...(since === undefined ? {} : { since }) }),
-      alert: async (org, since, text) => void alerts.push({ id: `ci-runners-${org.toLowerCase()}-${since}`, text }),
-      recovered: async (org, since) => (recovered.push(`ci-runners-${org.toLowerCase()}-${since}`), true),
-      outages: async () => o.outages ?? [],
+      alert: async (org, since, text) => void (alerts.push({ id: `ci-runners-${org.toLowerCase()}-${since}`, text }), open.set(org.toLowerCase(), since)),
+      recovered: async (org, since) => (recovered.push(`ci-runners-${org.toLowerCase()}-${since}`), open.delete(org.toLowerCase()), true),
+      outages: async () => [...open].map(([org, since]) => ({ org, since })),
       raisedOrgs: async () => o.raised ?? [],
       whenOpen: async () => undefined,
       now: () => clock,
@@ -178,12 +180,10 @@ test("a refusal that is not a missing permission alerts the operator after ten m
   await w.r.close();
 });
 
-test("a kernel restarted mid-outage files the outage's alert once, under the id the line already carries", async () => {
-  const since = 900_000;
-  const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), mint: async () => ({ refused: "other", why: "502: bad gateway" }), raised: [{ org: "aidenhq-alpha", since }] });
+test("a kernel restarted mid-outage continues the filed incident's episode and files nothing again", async () => {
+  const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), mint: async () => ({ refused: "other", why: "502: bad gateway" }), outages: [{ org: "aidenhq-alpha", since: 900_000 }] });
   await w.r.pass();
-  // The earlier kernel's episode, not this kernel's first refusal, so the event log drops it as the same alert.
-  expect(w.alerts).toEqual([{ id: `ci-runners-aidenhq-alpha-${since}`, text: expect.stringContaining("502: bad gateway") }]);
+  expect(w.alerts).toEqual([]);
   // An outage the owner cannot act on raises no line of theirs again: it is the fleet's incident alone.
   expect(w.needs).toEqual([]);
   await w.r.close();
