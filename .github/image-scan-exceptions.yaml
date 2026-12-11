@@ -6,7 +6,6 @@
 #
 # One entry per line, in this flow style (other lines are refused):
 #   - { image: <name without tag or digest>, path: /<dir>/<dir or file>[/…], when: <condition>, reason: "…" }
-#   - { image: <name>, vulnerability: <GHSA-…, CVE-… or GO-…>, reason: "…" }   (holds until a PR removes it)
 # `when` is checked against every Dockerfile using the image, and the path is scanned again as soon as one fails it
 # (nothing may be RUN --mount'ed from the image either way):
 #   build-stage     no final image is built on this image, and every COPY out of it names explicit paths that can't
@@ -45,9 +44,3 @@ exceptions:
   - { image: postgres, path: /var/lib/dpkg/status, when: "RUN apt-get upgrade", reason: "the trixie base lags trixie-security; the Dockerfile takes the distro's security upgrade for every installed package, so the base's package list never ships" }
   - { image: pgvector/pgvector, path: /var/lib/dpkg/status, when: "RUN apt-get upgrade", reason: "the trixie base lags trixie-security; the Dockerfile takes the distro's security upgrade for every installed package, so the base's package list never ships" }
   - { image: postgres, path: /usr/local/bin/gosu, when: "RUN gosu --version", reason: "the Dockerfile replaces the upstream prebuilt gosu 1.20 (go1.24.6) with one built from its source by Go 1.26.9" }
-  # Accepted findings with no fixed release yet, each until a PR removes it.
-  - { image: docker, vulnerability: GO-2026-6612, reason: "golang.org/x/net 0.58.0 (critical) in the docker CLI and compose binaries apps-mcp copies from docker:29.9.2-cli, the newest -cli release (2026-10-22); they talk only to the local Docker socket. Rescanned once a fixed docker CLI is out" }
-  - { image: docker, vulnerability: GO-2026-6603, reason: "golang.org/x/net 0.58.0 in the docker CLI and compose binaries apps-mcp copies from docker:29.9.2-cli, the newest -cli release (2026-10-22); they talk only to the local Docker socket. Rescanned once a fixed docker CLI is out" }
-  - { image: docker, vulnerability: GO-2026-6611, reason: "golang.org/x/net 0.58.0 in the docker CLI and compose binaries apps-mcp copies from docker:29.9.2-cli, the newest -cli release (2026-10-22); they talk only to the local Docker socket. Rescanned once a fixed docker CLI is out" }
-  - { image: docker, vulnerability: GO-2026-6617, reason: "golang.org/x/net 0.58.0 in the docker CLI and compose binaries apps-mcp copies from docker:29.9.2-cli, the newest -cli release (2026-10-22); they talk only to the local Docker socket. Rescanned once a fixed docker CLI is out" }
-  - { image: docker, vulnerability: GO-2026-6865, reason: "github.com/klauspost/compress 1.20.0 in the docker CLI and compose binaries apps-mcp copies from docker:29.9.2-cli, the newest -cli release (2026-10-22); they talk only to the local Docker socket. Rescanned once a fixed docker CLI is out" }
