@@ -825,8 +825,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     settingsChanged: async () => {
       registry.resolve();
       mcp.reset();
-      await toolHost.refresh();
+      // Before the vendors' lists: the status rows follow the new destinations without waiting on a slow vendor.
       await reconcileBindings();
+      await toolHost.refresh();
     },
     timezoneChanged: () => {
       // In turn with module publishes; the saved zone is read in turn too, so the last of two quick saves wins.
