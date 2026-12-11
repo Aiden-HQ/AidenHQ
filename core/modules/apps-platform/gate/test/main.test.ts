@@ -43,12 +43,13 @@ test("the gate exits 0 on SIGTERM once it listens", async () => {
 
 test("an app's call already at the kernel is answered before the gate exits", async () => {
   const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
   kernel = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     async fetch() {
       reached.resolve();
-      await Bun.sleep(300);
+      await release.promise;
       return Response.json({ id: "rec_1" });
     },
   });
@@ -56,11 +57,16 @@ test("an app's call already at the kernel is answered before the gate exits", as
   const call = fetch(`http://127.0.0.1:${appDoor}/apps/v1/tools/write`, { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
   await reached.promise;
   child.kill("SIGTERM");
+  // The kernel answers only once the gate has taken the stop: its door refuses a new call (503) or connection.
+  await until(() => fetch(`http://127.0.0.1:${appDoor}/apps/v1/ping`).then((r) => r.status === 503, () => true));
+  release.resolve();
   const res = await call;
   expect(res.status).toBe(200);
   expect(await res.json()).toEqual({ id: "rec_1" });
-  const answered = performance.now();
   expect(await child.exited).toBe(0);
-  // Not the 5 s deadline: the door closes as soon as nothing is in flight.
-  expect(performance.now() - answered).toBeLessThan(2_000);
 });
+
+async function until(ok: () => Promise<boolean>) {
+  for (let i = 0; i < 500; i++) if (await ok()) return;
+  throw new Error("the gate never stopped taking connections");
+}

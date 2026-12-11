@@ -20,14 +20,17 @@ const key = signer(readFileSync(keyFile, "utf8"));
 const kernel = kernelClient({ url: kernelUrl, secret });
 const log = (msg: string, port: number) => console.log(JSON.stringify({ msg, port }));
 const visitors = createGate({ kernel, signer: () => key, pool, secret }).listen(3130, "0.0.0.0", () => log("gate listening (visitors)", 3130));
-const apps = createAppDoor({ kernel: kernelUrl, secret, pool }).listen(3131, "0.0.0.0", () => log("gate listening (apps)", 3131));
+let stopping = false;
+const apps = createAppDoor({ kernel: kernelUrl, secret, pool, stopping: () => stopping }).listen(3131, "0.0.0.0", () => log("gate listening (apps)", 3131));
 const canary = createTestDoor({ kernel, signer: () => key, pool }).listen(TEST_DOOR_PORT, "0.0.0.0", () => log("gate listening (canary)", TEST_DOOR_PORT));
 
 // The gate is its container's PID 1, where a signal with no handler is ignored and a stop waits out the whole grace for a
 // SIGKILL. On a stop every door closes, but an app's call already on its way to the kernel gets up to STOP_MS to be answered:
-// cut short, the app's retry (a new idempotency key) could run the same write twice.
+// cut short, the app's retry (a new idempotency key) could run the same write twice. A call that arrives after the stop, on a
+// connection kept alive, is refused before it reaches the kernel.
 const STOP_MS = 5_000;
 const stop = () => {
+  stopping = true;
   for (const door of [visitors, canary]) {
     door.close();
     door.closeAllConnections();

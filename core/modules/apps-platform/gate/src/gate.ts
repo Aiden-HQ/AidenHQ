@@ -536,9 +536,12 @@ export function createGate(d: GateDeps): Server {
 }
 
 /** The app door (:3131): an app's calls to /apps/v1/* go to the kernel with its own Authorization and the gate secret, nothing else. */
-export function createAppDoor(d: { kernel: string; secret: () => string; pool: Pool }): Server {
+// `stopping`: the gate is shutting down; a call that has not reached the kernel yet is refused, so the app's retry is the
+// only copy of it.
+export function createAppDoor(d: { kernel: string; secret: () => string; pool: Pool; stopping?: () => boolean }): Server {
   const k = new URL(d.kernel);
   const server = createServer((req, res) => {
+    if (d.stopping?.()) return void res.writeHead(503, { "content-type": "text/plain", "retry-after": "1", connection: "close" }).end("the gate is stopping\n");
     const path = String(req.url ?? "").split("?")[0] ?? "";
     // The canary range (test-door.ts) is the canary browser's, never an app's: it reaches the test door alone.
     // With `policy`, the NetworkPolicy admits only app pods to this door.
