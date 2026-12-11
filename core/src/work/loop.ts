@@ -46,6 +46,8 @@ export function serialLane(name: string, pass: () => Promise<boolean>) {
     queued = true;
     tail = tail.then(async () => {
       queued = false;
+      // A pass queued before a close never begins: a drain only waits for what is already running.
+      if (closing) return;
       const more = await pass().catch((err: unknown) => (console.error(`${name}: pass failed`, err), false));
       if (more) kick();
     });
