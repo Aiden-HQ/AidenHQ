@@ -247,7 +247,7 @@ async function pinDigest(repos: RepoTrees, repo: string, sha: string, entries: T
 export function shareFns(d: ShareDeps): Map<string, HostFn> {
   const fns = new Map<string, HostFn>();
   const add = <S extends z.ZodType>(name: string, args: S, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) =>
-    fns.set(name, { args, declared: (m: LoadedModule) => m.manifest.hub === true, run: (call, a) => run(call, args.parse(a)) });
+    fns.set(name, { args, declared: (m: LoadedModule) => m.manifest.powers?.includes("hub") === true, run: (call, a) => run(call, args.parse(a)) });
 
   // A local module's package at the commit the install pins (never a commit the worker names), or the scan's findings.
   add("share.export", z.strictObject({ module: NAME, sha: SHA.optional() }), async (_call, a) => {

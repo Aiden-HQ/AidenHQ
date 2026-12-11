@@ -5,7 +5,7 @@ name: library-hub
 title: Module library
 description: Shares the instance's own modules, scanned in the kernel before anything leaves, and watches the saved marketplaces for advisories against the installed modules.
 requires: [chief-of-staff]
-hub: true
+powers: [hub]
 migrations: true
 worker: { entry: src/main.ts }
 connections:

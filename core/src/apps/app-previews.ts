@@ -45,7 +45,7 @@ function previewSpec(decl: Decl, o: { image: string; name: string; url: string; 
 }
 
 export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
-  const declared = (m: LoadedModule) => m.manifest.apps_host === true;
+  const declared = (m: LoadedModule) => m.manifest.powers?.includes("apps_host") === true;
   const add = <S extends z.ZodType>(name: string, args: S, run: (a: z.infer<S>) => Promise<unknown>) => host.registerHostFn(name, args, (_call, a) => run(args.parse(a)), declared);
   const q = d.store.pool;
 

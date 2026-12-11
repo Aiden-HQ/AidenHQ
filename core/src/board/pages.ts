@@ -35,7 +35,7 @@ export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "man
   for (const m of [...modules].sort((a, b) => a.name.localeCompare(b.name))) {
     for (const [id, { view, settings, secret_maps, static: fixed, ...rest }] of Object.entries(m.manifest.pages ?? {})) {
       // The Board draws `apps` itself on the apps host's tools: no other module serves that id.
-      if (id === NATIVE_APPS_PAGE && !m.manifest.apps_host) {
+      if (id === NATIVE_APPS_PAGE && !m.manifest.powers?.includes("apps_host")) {
         console.error(`board: module ${m.name}'s page ${id} is left out: the Apps page is the apps platform's`);
         continue;
       }

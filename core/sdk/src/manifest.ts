@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ToolName } from "./protocol.ts";
 import { hostMatches, numberProblem } from "./setting-checks.ts";
+import { isMap } from "./util.ts";
 
 export { numberProblem } from "./setting-checks.ts";
 
@@ -969,12 +970,11 @@ export const Manifest = z.strictObject({
   group: z.string().optional(),
   sample: z.string().max(400).optional(),
   sources: z.record(z.string(), SourceEntry).optional(),
-  // The module library's host powers: export an instance module's tree for sharing, and read marketplace advisories.
-  hub: z.literal(true).optional(),
-  // The apps platform's host powers: run the declared apps on the launcher (start, stop, status, logs, images).
-  apps_host: z.literal(true).optional(),
-  // Reads the owner's own comment a tool carries (`owner.words`): a tool that files something in the owner's words.
-  owner_words: z.literal(true).optional(),
+  // Host powers only an official module holds: `hub`, the module library's (export an instance module's tree for sharing, read
+  // marketplace advisories); `apps_host`, the apps platform's (run the declared apps on the launcher: start, stop, status, logs,
+  // images); `owner_words`, reading the owner's own comment a tool carries (`owner.words`: a tool that files something in the
+  // owner's words); `local_repos`, the local code host's (create repos of org `local`, open and merge their change requests).
+  powers: z.array(z.enum(["hub", "apps_host", "owner_words", "local_repos"])).min(1).optional(),
   services: z.record(name, Service).optional(),
   // An official adapter's environment from its module's settings (`NAME: ${settings.<key>}`): the host-apply body carries the values and the updater puts them in the adapter's container (a chat exclusion list).
   adapter_env: z.record(z.string().regex(ENV_NAME, "an environment name is letters, digits and _"), z.string().regex(/^\$\{settings\.[A-Za-z0-9_.-]+\}$/, "a single ${settings.<key>}")).optional(),
@@ -983,8 +983,6 @@ export const Manifest = z.strictObject({
   provides: Provides.optional(),
   publish_scope: PublishScope.optional(),
   checks: Checks.optional(),
-  // The local code host's powers: create repos of org `local` and open and merge their change requests (product-only).
-  local_repos: z.literal(true).optional(),
   subscribes: Subscribes.optional(),
   journeys: Journeys.optional(),
 }).superRefine((m, ctx) => {
@@ -1150,28 +1148,7 @@ export const Manifest = z.strictObject({
 });
 export type Manifest = z.infer<typeof Manifest>;
 
-export const PRODUCT_ONLY = [
-  "connections.<name>.tools.review: none | owner",
-  "connections.<name>.tools.gated",
-  "connections.<name>.tools.owner_actions",
-  "connections.<name>.returns: trusted",
-  "connections.<name>.channel",
-  "connections.<name>.attests: true",
-  "connections.<name>.app",
-  "provides",
-  "publish_scope",
-  "hub: true",
-  "apps_host: true",
-  "owner_words: true",
-  "local_repos: true",
-  "adapter_env",
-  "legacy_import",
-  "checks.<name>.images: true",
-  "prompts and default_grants entries that reach other modules' agents (open: when.fields.module is the module's own name)",
-] as const;
 
-const asList = (v: unknown): unknown[] => (v == null ? [] : Array.isArray(v) ? v : [v]);
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /**
  * A local module's manifest written before manifests named their version (module API 1.0.0): version 1.0.0 working with
@@ -1182,39 +1159,38 @@ export function withLegacyLocalHeader(raw: unknown): unknown {
   return isMap(raw) && raw.protocol === 2 ? { version: MANIFEST_HEADER.version, core: MANIFEST_HEADER.core, ...raw } : raw;
 }
 
-function productOnlyUses(m: Manifest): string[] {
-  const out: string[] = [];
-  for (const [c, def] of Object.entries(m.connections ?? {})) {
-    for (const [t, v] of Object.entries(def.tools.review ?? {})) if (v === "none" || v === "owner") out.push(`connections.${c}.tools.review.${t}: ${v}`);
-    if (def.tools.gated?.length) out.push(`connections.${c}.tools.gated`);
-    if (def.tools.owner_actions !== undefined) out.push(`connections.${c}.tools.owner_actions`);
-    if (def.returns === "trusted") out.push(`connections.${c}.returns: trusted`);
-    if (def.channel) out.push(`connections.${c}.channel`);
-    if (def.attests === true) out.push(`connections.${c}.attests: true`);
-    if (def.app) out.push(`connections.${c}.app`);
-  }
-  if (m.provides !== undefined) out.push("provides");
-  if (m.publish_scope !== undefined) out.push("publish_scope");
-  if (m.hub) out.push("hub: true");
-  if (m.apps_host) out.push("apps_host: true");
-  if (m.owner_words) out.push("owner_words: true");
-  if (m.local_repos) out.push("local_repos: true");
-  if (m.adapter_env !== undefined) out.push("adapter_env");
-  if (m.legacy_import !== undefined) out.push("legacy_import");
-  for (const [id, c] of Object.entries(m.checks ?? {})) if (c.images) out.push(`checks.${id}.images: true`);
-  const own = (e: unknown) => isMap(e) && isMap(e.when) && isMap(e.when.fields) && e.when.fields.module === m.name;
-  for (const k of ["prompts", "default_grants"] as const) {
-    asList(m[k]).forEach((e, i) => {
-      if (!own(e)) out.push(`${k}.${isMap(e) && typeof e.id === "string" ? e.id : i}: reaches other modules' agents`);
-    });
-  }
-  return out;
-}
+const connections = (m: Manifest) => Object.entries(m.connections ?? {});
+const onConnection = (field: string, holds: (c: Connection) => boolean) => (m: Manifest) => connections(m).flatMap(([c, def]) => (holds(def) ? [`connections.${c}.${field}`] : []));
+const declared = (key: "provides" | "publish_scope" | "adapter_env" | "legacy_import") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
+const reaching = (k: "prompts" | "default_grants") => (m: Manifest) => {
+  const entries: { id?: string | undefined; when?: { fields?: Record<string, unknown> | undefined } | undefined }[] = m[k] ?? [];
+  return entries.flatMap((e, i) => (e.when?.fields?.module === m.name ? [] : [`${k}.${e.id ?? i}: reaches other modules' agents`]));
+};
+
+/** What only an official module may declare: each key, and where a manifest uses it. */
+export const PRODUCT_ONLY: readonly { key: string; uses: (m: Manifest) => string[] }[] = [
+  { key: "connections.<name>.tools.review: none | owner", uses: (m) => connections(m).flatMap(([c, def]) => Object.entries(def.tools.review ?? {}).flatMap(([t, v]) => (v === "none" || v === "owner" ? [`connections.${c}.tools.review.${t}: ${v}`] : []))) },
+  { key: "connections.<name>.tools.gated", uses: onConnection("tools.gated", (c) => Boolean(c.tools.gated?.length)) },
+  { key: "connections.<name>.tools.owner_actions", uses: onConnection("tools.owner_actions", (c) => c.tools.owner_actions !== undefined) },
+  { key: "connections.<name>.returns: trusted", uses: onConnection("returns: trusted", (c) => c.returns === "trusted") },
+  { key: "connections.<name>.channel", uses: onConnection("channel", (c) => c.channel !== undefined) },
+  { key: "connections.<name>.attests: true", uses: onConnection("attests: true", (c) => c.attests === true) },
+  { key: "connections.<name>.app", uses: onConnection("app", (c) => c.app !== undefined) },
+  { key: "provides", uses: declared("provides") },
+  { key: "publish_scope", uses: declared("publish_scope") },
+  { key: "powers", uses: (m) => (m.powers ?? []).map((p) => `powers: ${p}`) },
+  { key: "adapter_env", uses: declared("adapter_env") },
+  { key: "legacy_import", uses: declared("legacy_import") },
+  { key: "checks.<name>.images: true", uses: (m) => Object.entries(m.checks ?? {}).flatMap(([id, c]) => (c.images ? [`checks.${id}.images: true`] : [])) },
+  // Open when `when.fields.module` is the module's own name.
+  { key: "prompts that reach other modules' agents", uses: reaching("prompts") },
+  { key: "default_grants that reach other modules' agents", uses: reaching("default_grants") },
+];
 
 function tierErrors(m: Manifest, tier: Tier): string[] {
   const errors: string[] = [];
   if (tier !== "official") {
-    for (const use of productOnlyUses(m)) errors.push(`${use} is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it`);
+    for (const use of PRODUCT_ONLY.flatMap((p) => p.uses(m))) errors.push(`${use} is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it`);
   }
   // The connection's state is the release's own to read: only an official module's services are placed from it.
   if (tier !== "official") {

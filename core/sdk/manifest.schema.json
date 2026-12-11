@@ -3087,17 +3087,18 @@
         "additionalProperties": false
       }
     },
-    "hub": {
-      "type": "boolean",
-      "const": true
-    },
-    "apps_host": {
-      "type": "boolean",
-      "const": true
-    },
-    "owner_words": {
-      "type": "boolean",
-      "const": true
+    "powers": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "hub",
+          "apps_host",
+          "owner_words",
+          "local_repos"
+        ]
+      }
     },
     "services": {
       "type": "object",
@@ -3702,10 +3703,6 @@
         ],
         "additionalProperties": false
       }
-    },
-    "local_repos": {
-      "type": "boolean",
-      "const": true
     },
     "subscribes": {
       "type": "object",

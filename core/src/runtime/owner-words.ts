@@ -26,6 +26,6 @@ export function bindOwnerWords(host: ModuleHost, d: { store: Store; ws: Workspac
         return { id: words.id, body: words.body, owner: typeof owner === "string" ? owner : null };
       });
     },
-    (m) => m.manifest.owner_words === true,
+    (m) => m.manifest.powers?.includes("owner_words") === true,
   );
 }
