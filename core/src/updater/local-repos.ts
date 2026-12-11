@@ -73,10 +73,11 @@ export async function addLocalRepos(run: Exec, image: string, o: { repos: string
   writeWhole(join(o.gen, LOCAL_REPOS_FOR), `${o.sha256} ${await sha256File(join(o.gen, LOCAL_REPOS_FILE))}\n`, { mode: 0o600 });
 }
 
-/** A backup's archive, checked against its dump: in its generation, or beside an older layout's dump in `folder`. Null when the
- *  backup has none; throws when it is cut short or was made with another dump. */
+/** A backup's archive, checked against its dump: in its generation, else at the folder's top (where the older layout kept it, and
+ *  where a copy may have put it). Null when the backup has none; throws when it is cut short or was made with another dump. */
 export async function pairedLocalRepos(folder: string, g: Generation, rec: DumpRecord): Promise<string | null> {
-  const dir = g.name ? dirname(g.dump) : folder;
+  const has = (d: string) => existsSync(join(d, LOCAL_REPOS_FILE)) || existsSync(join(d, LOCAL_REPOS_FOR));
+  const dir = g.name && has(dirname(g.dump)) ? dirname(g.dump) : folder;
   const tar = join(dir, LOCAL_REPOS_FILE);
   const pairing = join(dir, LOCAL_REPOS_FOR);
   if (!existsSync(tar) && !existsSync(pairing)) return null;
