@@ -20,8 +20,8 @@ export const MANIFESTS = ["**/package.json", "**/go.mod", "**/Cargo.toml", "**/p
 const RISKY = ["auth", "secur", "token", "session", "permission"].flatMap((w) => [w, w[0]!.toUpperCase() + w.slice(1)]).flatMap((w) => [`**/*${w}*`, `**/*${w}*/**`]);
 /** Prose: the docs folder's documents (plans, specs, designs). A change that is only these is judged by what it says, not by a keyword in a path. */
 export const PROSE = ["docs/**/*.md", "docs/**/*.rst"]; // not mdx: it can run code
-/** Rule files a folder's AGENTS.md links to (`modules/AGENTS.md`): a change to one steers an agent as much as the guide does. */
-export const FOLDER_RULES = ["modules/agent-anatomy.md", "modules/teammates.md"];
+/** Rule files a folder's AGENTS.md links to (`core/modules/`): a change to one steers an agent as much as the guide does. */
+export const FOLDER_RULES = ["core/modules/agent-anatomy.md"];
 /** Agent handbooks and the review's own rules: what the product's agents do, so any change to one is sensitive. */
 const AGENT_RULES = ["**/AGENTS.md", "**/AGENTS.override.md", "**/REVIEW.md", ...FOLDER_RULES];
 /** A repo's developer guidance: a change to one is standard (trivial only in a sandbox repo, as everything there), sensitive only through the rest of its PR. */

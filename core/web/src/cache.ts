@@ -13,6 +13,9 @@ const signedOut = (e: unknown) => e instanceof Error && e.message === "sign in";
 
 const PREFIX = "aidenhq.cache.";
 const ACCOUNT_KEY = `${PREFIX}account`;
+const DRAFT_PREFIX = "draft:";
+// Outside PREFIX: an expired session drops the cache but keeps unsent drafts for the same account to come back to.
+const DRAFT_OWNER = "aidenhq.drafts.account";
 const DATA_KEY = `${PREFIX}data`;
 /** The shape of what is kept: an entry written by a board whose responses had another shape is never painted (the persister's buster). Bump it when a cached response changes shape. */
 const SCHEMA = 9;
@@ -111,6 +114,14 @@ export function setAccount(id: string | null) {
     if (id) storage()?.setItem(ACCOUNT_KEY, id);
   // ignore: no storage: the account isn't remembered
   } catch {}
+  try {
+    const s = storage();
+    if (s && id) {
+      if (s.getItem(DRAFT_OWNER) !== null && s.getItem(DRAFT_OWNER) !== id) dropDrafts();
+      s.setItem(DRAFT_OWNER, id);
+    }
+  // ignore: no storage: drafts aren't tied to an account
+  } catch {}
   if (id !== account) {
     account = id;
     attach();
@@ -142,6 +153,20 @@ export function clearCache() {
     if (s) for (let i = s.length - 1; i >= 0; i--) if (s.key(i)?.startsWith(PREFIX)) s.removeItem(s.key(i)!);
   // ignore: no storage: nothing to clear
   } catch {}
+}
+
+function dropDrafts() {
+  const s = storage();
+  try {
+    if (s) for (let i = s.length - 1; i >= 0; i--) if (s.key(i)?.startsWith(DRAFT_PREFIX) || s.key(i) === DRAFT_OWNER) s.removeItem(s.key(i)!);
+  // ignore: no storage: nothing to clear
+  } catch {}
+}
+
+/** Explicit sign-out: the cache and every unsent chat draft go (an expired session keeps the drafts for the same account's return). */
+export function clearSession() {
+  clearCache();
+  dropDrafts();
 }
 
 /** The cached response for this key (the same object until it changes). */

@@ -10,8 +10,7 @@ things to you. You rarely need to open anything else.
 | Your Telegram bot or Slack DM with Aiden | Everything day to day: asks, forwards, answers, decisions |
 | The board (the address the installer printed; it depends on the door you chose, see below) | Reviewing: today's tasks, chase drafts, approvals, longer threads with an agent, the fleet, costs and settings |
 
-**The door to the board** is chosen at install: HTTPS on the server's public IP (the default off a tailnet), Tailscale, a
-Cloudflare tunnel on your domain, or an SSH tunnel. Every door sits behind board sign-in: your account (password and authenticator), or your identity provider
+**The door to the board** is chosen at install: HTTPS on the server's public IP (the default off a tailnet), Tailscale, or an SSH tunnel. Every door sits behind board sign-in: your account (password and authenticator), or your identity provider
 when the instance uses `login: oidc`.
 See [design/access.md](design/access.md#exposure-modes).
 
