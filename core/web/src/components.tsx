@@ -1,11 +1,26 @@
 // Small shared parts: the menu popover, a date step, icons and the credit line.
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { isTyping, useGlobalKey } from "./ui/keys";
 import { addDays } from "./util";
 
 /** A menu's controls, in order: what its arrows and Tab walk. */
 const controls = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex="0"]')];
+
+/** Whether a line-clamped element is cut off: measured while it is closed, and again when its width or words change. */
+export function useClampedOverflow(ref: RefObject<HTMLElement | null>, expanded: boolean, content: unknown): boolean {
+  const [overflow, setOverflow] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || expanded) return;
+    const measure = () => setOverflow(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [ref, expanded, content]);
+  return overflow;
+}
 
 /**
  * A menu opened from a button. It's drawn on the page itself, over everything (the drawer too), below
