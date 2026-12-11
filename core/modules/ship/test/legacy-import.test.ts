@@ -39,7 +39,7 @@ test("each legacy record becomes an adoption with its hand-off, hold and counter
   expect(first).toMatchObject({ ok: true, value: { counts: { records: { carried: 4, skipped: { "not in the legacy shape (no repo or number)": 1, "handed back: Ship adopts the PR again only on a fresh hand-off": 1 } } } } });
   const dropped = (first as { value: { dropped: { table: string; why: string }[] } }).value.dropped;
   expect(dropped.map((d) => d.table)).toEqual(expect.arrayContaining(["loop.json", "contributor-prs.json", "records.counters.acted", "records.hold", "records"]));
-  expect(await rows(h, "select repo, number, state, via, head, generation, handed_by, next_at is not null as due, merge_asked, fork, task, wakes, rounds from mod_ship.adoptions order by number")).toEqual([
+  expect(await rows(h, "select a.repo, a.number, state, via, head, generation, handed_by, d.next_at is not null as due, merge_asked, fork, task, wakes, rounds from mod_ship.adoptions a left join mod_ship.due d on d.repo = a.repo and d.number = a.number order by a.number")).toEqual([
     { repo: "acme/api", number: 1, state: "active", via: "task", head: SHA("a"), generation: 2, handed_by: null, due: true, merge_asked: SHA("a"), fork: false, task: TASK_ID, wakes: 2, rounds: 3 },
     { repo: "acme/api", number: 2, state: "active", via: "label", head: SHA("b"), generation: 1, handed_by: "maya", due: true, merge_asked: null, fork: false, task: null, wakes: 1, rounds: 3 },
     { repo: "acme/api", number: 3, state: "stopped", via: "comment", head: SHA("c"), generation: 1, handed_by: "maya", due: true, merge_asked: null, fork: false, task: null, wakes: 0, rounds: 0 },

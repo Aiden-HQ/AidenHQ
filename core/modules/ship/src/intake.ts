@@ -90,13 +90,14 @@ export const url = (repo: string, n: number) => `https://github.com/${repo}/pull
 async function adopt(q: Query, e: Ev, n: number, via: string, pr?: Facts, at?: string): Promise<void> {
   const author = pr ? pr.author || null : e.kind === "pull_request.opened" && e.author ? e.author : null;
   await q(
-    `insert into adoptions (repo, number, state, via, head, author, fork, can_modify, head_repo, task, at, next_at) values ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9, coalesce($10::timestamptz, now()), now())
+    `insert into adoptions (repo, number, state, via, head, author, fork, can_modify, head_repo, task, at) values ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9, coalesce($10::timestamptz, now()))
      on conflict (repo, number) do update set state = 'active', via = excluded.via, generation = adoptions.generation + 1, head = excluded.head, regen = false, carry_head = null,
        wakes = 0, rounds = 0, merge_asked = null, refused = null, refused_at = null, handed_back = false, needs_handoff = null, told = null, wait_code = null, wait_why = null, wait_key = null, wait_since = null,
-       said = null, saying = null, saying_ref = null, saying_at = null, at = excluded.at, next_at = now(), fails = 0, fork = excluded.fork or adoptions.fork,
+       said = null, saying = null, saying_ref = null, saying_at = null, at = excluded.at, fork = excluded.fork or adoptions.fork,
        can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author), task = coalesce(excluded.task, adoptions.task)`,
     [e.repo.toLowerCase(), n, via, e.data.head ?? "", author, pr?.fork === true, pr?.fork === true && pr.canModify, pr?.fork ? pr.headRepo : null, pr?.task ?? null, at ?? null],
   );
+  await q("insert into due (repo, number, next_at) values ($1, $2, now()) on conflict (repo, number) do update set next_at = now(), tries = 0, err = null", [e.repo.toLowerCase(), n]);
   // A new hand-off tries again each code-made write a wait may have come from; the head's one re-run stays spent, and so does a
   // landed fork review (the head has been reviewed).
   await q("delete from asks where repo = $1 and number = $2 and kind <> 'rerun' and not (kind = 'fork_review' and landed)", [e.repo.toLowerCase(), n]);
@@ -148,7 +149,8 @@ const CLOSE_WORDS: Record<CloseHow, string> = { merged: "merged", closed: "close
  *  PR is told what the close means (no effect closes another agent's task). */
 export async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: CloseHow): Promise<Effect[]> {
   if (how !== "handed back" && !(await q("select 1 from adoptions where repo = $1 and number = $2 and handed_back", [repo, n])).rowCount) await setClosed(q, repo, n, true);
-  await q("update adoptions set next_at = null, wait_code = null, wait_why = null, wait_key = null, wait_since = null where repo = $1 and number = $2", [repo, n]);
+  await q("update adoptions set wait_code = null, wait_why = null, wait_key = null, wait_since = null where repo = $1 and number = $2", [repo, n]);
+  await q("update due set next_at = null where repo = $1 and number = $2", [repo, n]);
   const { rows } = await q("update fixes set run = 'ended', ended_at = now() where repo = $1 and number = $2 and run <> 'ended' returning marker", [repo, n]);
   const markers = rows.map((r) => String(r.marker)).sort();
   const what = how === "handed back" && e.data.actor ? `handed back by @${e.data.actor}` : CLOSE_WORDS[how];
@@ -267,8 +269,14 @@ export async function onPr(q: Query, rd: Reads, e: Ev, n: number, cfg: Cfg, at?:
   return out;
 }
 
-/** The PR is due a round now (the work pass takes it in due order; a handler's `ship.due` asks for that pass). */
-export const due = (q: Query, repo: string, n: number) => q("update adoptions set next_at = least(coalesce(next_at, now()), now()) where repo = $1 and number = $2 and state <> 'closed'", [repo.toLowerCase(), n]);
+/** The PR is due now (the work pass takes it in due order; a handler's `ship.due` asks for that pass): an adopted one, or any with an
+ *  intent waiting (`intent`). One backing off after a failed or cut round waits it out whole. */
+export const due = (q: Query, repo: string, n: number, intent = false) =>
+  q(
+    `insert into due (repo, number, next_at) select $1, $2, now() where $3 or exists (select 1 from adoptions where repo = $1 and number = $2 and state <> 'closed')
+     on conflict (repo, number) do update set next_at = case when (due.tries > 0 or due.cuts > 0) and due.next_at > now() then due.next_at else now() end`,
+    [repo.toLowerCase(), n, intent],
+  );
 
 // A stop label that is on the PR keeps a `ship` label from adopting it: the stop wins until someone removes it.
 async function isStopped(q: Query, repo: string, n: number): Promise<boolean> {
@@ -292,7 +300,7 @@ export async function onTask(q: Query, raw: unknown): Promise<Effect[]> {
   }
   // Ship's settings changed: every PR it holds is rounded under them now (a repo turned back on has no other event to wait for).
   if (e.data.kind === "settings.changed") {
-    await q("update adoptions set next_at = now() where state <> 'closed'");
+    await q("update due d set next_at = now() from adoptions a where a.repo = d.repo and a.number = d.number and a.state <> 'closed'");
     return [];
   }
   if (!e.data.taskId) return [];
@@ -371,12 +379,15 @@ export async function onGithub(q: Query, raw: unknown, cfg: Cfg): Promise<Effect
   // move, no read per PR; never one whose merge ask is in flight.
   if (e.kind === "push") {
     const { rows } = await q(
-      `update adoptions set refused_at = case when refused_at is null then null else 'epoch'::timestamptz end, next_at = now() where (repo, number) = (
+      `update adoptions set refused_at = case when refused_at is null then null else 'epoch'::timestamptz end where (repo, number) = (
          select repo, number from adoptions where repo = $1 and state = 'active' and (refused_at is not null or wait_code = 'settling')
          order by coalesce(refused_at, wait_since), number limit 1) returning repo, number, head`,
       [e.repo.toLowerCase()],
     );
-    for (const r of rows) await q("delete from asks where repo = $1 and number = $2 and head = $3 and kind = 'settle'", [r.repo, r.number, r.head]);
+    for (const r of rows) {
+      await q("update due set next_at = now() where repo = $1 and number = $2", [r.repo, r.number]);
+      await q("delete from asks where repo = $1 and number = $2 and head = $3 and kind = 'settle'", [r.repo, r.number, r.head]);
+    }
     return [];
   }
   const s = cfg.of(e.repo);
@@ -386,6 +397,7 @@ export async function onGithub(q: Query, raw: unknown, cfg: Cfg): Promise<Effect
     // An event that reads is an intent for the PR's work, and so is every later event of its PR, so each PR's events keep their order.
     if (reads(e, s) || (await q("select 1 from pending where repo = $1 and number = $2 limit 1", [repo, n])).rowCount > 0) {
       await q("insert into pending (position, repo, number, body) values ($1, $2, $3, $4) on conflict do nothing", [e.position, repo, n, JSON.stringify(raw)]);
+      await due(q, repo, n, true);
       continue;
     }
     out.push(...(await onPr(q, NO_READS, e, n, cfg)));
@@ -441,8 +453,8 @@ export async function onState(q: Query, raw: unknown): Promise<void> {
   await q("delete from seen where repo = $1 and not (number = any($2))", [repo, open.filter((n) => held.has(n))]);
   const moved = prior && String(prior.tip) !== s.default_tip ? s.prs.filter((pr) => pr.base_ref === s.default_branch).map((pr) => pr.number) : [];
   const { rows } = await q(
-    `update adoptions set next_at = now() where repo = $1 and state <> 'closed' and (next_at is null or next_at > now())
-       and ($4 or not (number = any($2)) or number = any($3)) returning number`,
+    `update due d set next_at = now() from adoptions a where a.repo = d.repo and a.number = d.number and a.state <> 'closed' and d.repo = $1
+       and (d.next_at is null or d.next_at > now()) and ($4 or not (d.number = any($2)) or d.number = any($3)) returning d.number`,
     [repo, open, [...changed, ...moved], s.reason === "loss"],
   );
   // Each mark is said, so a feed whose edges keep missing what its snapshot shows is visible.

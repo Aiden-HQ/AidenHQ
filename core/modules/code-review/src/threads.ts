@@ -1,7 +1,6 @@
 // Resolving the review threads of answered and dismissed findings.
-import { isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
+import { isMap, readTool, text, type HostApi, isPassCut, passRead, passRoom } from "@aidenhq/core-sdk";
 import type { CallEffect } from "./status.ts";
-import { NoRoom, hasRoom, readWithin } from "./room.ts";
 import { storeTail } from "./delivery.ts";
 
 /** The ref of a thread resolve's call: the PR, the finding, the thread's first comment. */
@@ -21,15 +20,15 @@ export async function resolveThreads(ctx: HostApi, position: string, room: () =>
   const out: CallEffect[] = [];
   const prs = (await ctx.db.query("select distinct repo, number from thread_due where ready_at <= now() order by repo, number limit 20")).rows;
   for (const p of prs) {
-    if (!room() || !hasRoom(ctx)) break;
+    if (!room() || !passRoom(ctx)) break;
     const at = { repo: text(p.repo), number: Number(p.number) };
     let roots: { finding: string; comment: number }[];
     try {
-      const got = await readWithin(ctx, "reading a PR's review threads", () => readTool(ctx, "github", "pr_review_runs", at));
+      const got = await passRead(ctx, "reading a PR's review threads", () => readTool(ctx, "github", "pr_review_runs", at));
       roots = (isMap(got) && Array.isArray(got.comments) ? got.comments.filter(isMap) : []).flatMap((c) => (typeof c.comment === "number" ? [{ finding: text(c.finding), comment: c.comment }] : []));
     } catch (err) {
       // No room: the thread stays due, for the continuation pass to resolve.
-      if (err instanceof NoRoom) break;
+      if (isPassCut(err)) break;
       console.warn(`code-review: the threads of ${at.repo}#${at.number} could not be read, tried again in 5 minutes: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`);
       await ctx.db.query("update thread_due set ready_at = now() + interval '5 minutes' where repo = $1 and number = $2", [at.repo, at.number]);
       continue;

@@ -3,11 +3,11 @@
 // check, after its receipt verifies against this module's recipe, that head and that result's exact bytes. Nothing an agent
 // says becomes a review.
 import { createHash } from "node:crypto";
-import { isMap, text, type HostApi } from "@aidenhq/core-sdk";
+import { isMap, text, type HostApi, isPassCut, passRead, passRoom } from "@aidenhq/core-sdk";
 import { reportHealth } from "./health.ts";
 import { failRun, markDue, recordReview } from "./state.ts";
 import { absorbDeepsec } from "./deepsec.ts";
-import { NoRoom, forget, hasRoom, readWithin } from "./room.ts";
+import { forget } from "./cache.ts";
 import { wake, type Emit, type Head } from "./delivery.ts";
 import { specOf, type RunRow } from "./spec.ts";
 
@@ -45,18 +45,18 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
   const unclaim = (r: RunRow) => ctx.db.query("update runs set status = 'queued', started_at = null where id = $1 and status = 'running' and check_id is null", [r.id]);
   for (let r = room() ? await claimOne(ctx) : undefined; r; r = room() ? await claimOne(ctx) : undefined) {
     let check: { id: string; hash: string };
-    if (!hasRoom(ctx)) {
+    if (!passRoom(ctx)) {
       await unclaim(r);
       break;
     }
     try {
       const spec = await ctx.db.tx((tx) => specOf(tx, ctx, r));
       // The spec's own host reads may have used the room a start needs: the claim is released rather than left to strand.
-      if (!hasRoom(ctx)) {
+      if (!passRoom(ctx)) {
         await unclaim(r);
         break;
       }
-      const started = await readWithin(ctx, "laying its check", () => ctx.host("checks.run", { check: CHECK, repo: r.repo, sha: r.head, spec, key: `${r.id}:${r.created_at}` }));
+      const started = await passRead(ctx, "laying its check", () => ctx.host("checks.run", { check: CHECK, repo: r.repo, sha: r.head, spec, key: `${r.id}:${r.created_at}` }));
       if (!isMap(started) || typeof started.id !== "string" || typeof started.hash !== "string") throw new Error("the kernel did not start the check");
       check = { id: started.id, hash: started.hash };
       // The link names the attempt it claimed: a run skipped or re-queued while its box was being laid is not this one's any more.
@@ -74,7 +74,7 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
       await forget(ctx.db, `spec:${r.id}:`);
     } catch (e) {
       // The room ran out inside the spec: nothing was laid, so the claim goes back to the queue for the continuation pass.
-      if (e instanceof NoRoom) {
+      if (isPassCut(e)) {
         await unclaim(r);
         break;
       }
@@ -87,13 +87,13 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
     heads.push(r);
     // A check that ended before it was linked had its `check.finished` find no run: it is settled like any other. The check is
     // linked and running, so with no room left to ask, its own finish event or the 30-minute probe settles it.
-    const view = await readWithin(ctx, "reading the started check's state", () => ctx.host("checks.result", { id: check.id })).catch((e: unknown) => {
-      if (e instanceof NoRoom) return undefined;
+    const view = await passRead(ctx, "reading the started check's state", () => ctx.host("checks.result", { id: check.id })).catch((e: unknown) => {
+      if (isPassCut(e)) return undefined;
       throw e;
     });
     if (isMap(view) && view.state === "exited") await ctx.db.query("insert into finished (check_id) values ($1) on conflict do nothing", [check.id]);
   }
-  if (hasRoom(ctx)) await reportHealth(ctx);
+  if (passRoom(ctx)) await reportHealth(ctx);
   return heads;
 }
 
@@ -124,14 +124,14 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
     return await settleRun(ctx, run);
   } catch (e) {
     // No room: the check stays in `finished` for the continuation pass to settle, never failed for it.
-    if (e instanceof NoRoom) return false;
+    if (isPassCut(e)) return false;
     throw e;
   }
 }
 
 async function settleRun(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }): Promise<boolean> {
-  if (!hasRoom(ctx)) return false;
-  const view = await readWithin(ctx, "reading a review check's result", () => ctx.host("checks.result", { id: run.check }));
+  if (!passRoom(ctx)) return false;
+  const view = await passRead(ctx, "reading a review check's result", () => ctx.host("checks.result", { id: run.check }));
   const receipt = isMap(view) ? view.receipt : undefined;
   const result = isMap(view) && isMap(view.result) && typeof view.result.result === "string" ? view.result.result : undefined;
   // Only a run still waiting on its check fails: one the other path settled stays.
@@ -143,7 +143,7 @@ async function settleRun(ctx: HostApi, run: { id: string; repo: string; number: 
   // deepsec's records are kept whatever the review came to (a failed or capped run still analysed files).
   const engine = (await ctx.db.query("select engine from runs where id = $1", [run.id])).rows[0]?.engine;
   if (engine === "deepsec") {
-    if (!hasRoom(ctx)) return false;
+    if (!passRoom(ctx)) return false;
     await absorbDeepsec(ctx, run);
   }
   if (receipt.verdict !== "pass" || result === undefined) {
@@ -151,8 +151,8 @@ async function settleRun(ctx: HostApi, run: { id: string; repo: string; number: 
     return true;
   }
   const binding = { repo: run.repo, head: run.head, run: CHECK, hash: run.hash, result: createHash("sha256").update(result).digest("hex") };
-  if (!hasRoom(ctx)) return false;
-  const v = await readWithin(ctx, "verifying a review's receipt", () => ctx.host("checks.verify", { receipt, binding, id: run.check }));
+  if (!passRoom(ctx)) return false;
+  const v = await passRead(ctx, "verifying a review's receipt", () => ctx.host("checks.verify", { receipt, binding, id: run.check }));
   if (!isMap(v) || v.ok !== true) return fail(`the review's receipt is refused: ${isMap(v) ? text(v.why) : "no answer"}`);
   let review: unknown;
   try {

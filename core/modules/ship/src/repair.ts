@@ -13,8 +13,7 @@
 // stale clean read never hides a stuck one); a new one starts only while the PR conflicts. Its own state is one
 // `repairs` row per head and hand-off generation.
 import { createHash } from "node:crypto";
-import { readTool, z, type HostApi } from "@aidenhq/core-sdk";
-import { PassCut, readWithin, roomIn, within } from "./deadline.ts";
+import { passRead, readTool, z, type HostApi } from "@aidenhq/core-sdk";
 import { backoff } from "./round.ts";
 import type { Settings } from "./settings.ts";
 
@@ -77,18 +76,13 @@ const quote = (paths: string[]) => paths.slice(0, 20).map((p) => `\`${p.replace(
 // Words from the box (a generator's output) are data: kept short, on their own lines, with no backticks to break out of.
 const said = (t: string) => t.replace(/`/g, "'").slice(0, 1500);
 
-export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { dirty: boolean }, s: Settings, cutoff?: number, aside?: Query): Promise<Repair> {
+export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { dirty: boolean }, s: Settings, aside?: Query): Promise<Repair> {
   const repo = pr.repo.toLowerCase();
   const key = [repo, pr.number, pr.head, pr.generation];
-  const read = (connection: string, tool: string, args: unknown) => (cutoff === undefined ? readTool(ctx, connection, tool, args) : readWithin(ctx, cutoff, connection, tool, args));
-  // A host read inside the pass: a cut is a deferral, the round left due. `checks.run` is a write, so it is never retried blindly:
-  // it is bounded by the pass too, and its stable key makes a launch the pass cut find the check it started instead of a second one.
-  const hostRead = async (fn: string, args: unknown): Promise<unknown> => {
-    if (cutoff !== undefined && !roomIn(cutoff)) throw new PassCut(`the ${fn} read did not start inside the pass`);
-    const answer = cutoff === undefined ? await ctx.host(fn, args) : await within(cutoff, ctx.host(fn, args));
-    if (answer === undefined) throw new PassCut(`the ${fn} read did not finish inside the pass`);
-    return answer;
-  };
+  // Reads inside the pass: a cut is a deferral, the round left due. `checks.run` is a write, so it is never retried blindly: it is
+  // bounded by the pass too, and its stable key makes a launch the pass cut find the check it started instead of a second one.
+  const read = (connection: string, tool: string, args: unknown) => passRead(ctx, `reading ${tool}`, () => readTool(ctx, connection, tool, args));
+  const hostRead = (fn: string, args: unknown): Promise<unknown> => passRead(ctx, `reading ${fn}`, () => ctx.host(fn, args));
   const got = (await q(`select attempt, check_id, hash, base, base_ref, plan, phase, (extract(epoch from now() - started_at) * 1000)::float8 as age, held, refused, engineer_why from repairs where repo = $1 and number = $2 and head = $3 and generation = $4`, key)).rows[0];
   const row = got ? Row.parse(got) : undefined;
   const set = async (fields: string) => void (await q(`update repairs set ${fields} where repo = $1 and number = $2 and head = $3 and generation = $4`, key));
@@ -118,13 +112,10 @@ export async function repairConflict(q: Query, ctx: HostApi, pr: RepairPr & { di
     // A model check reserves its spend envelope first: past the install's spend limit it can't start, and the PR waits (said, and
     // asked again later) instead of failing its round.
     let started: unknown;
-    if (cutoff !== undefined && !roomIn(cutoff)) throw new PassCut("the repair check did not start inside the pass");
     try {
       // A stable key per head, generation and attempt: a launch whose row was lost (the call ended first) finds its own check
       // on the replay instead of starting a second one.
-      const launch = ctx.host("checks.run", { check: REPAIR_CHECK, repo: pr.repo, sha: pr.head, spec, key: `ship-repair:${createHash("sha256").update(`${key.join("|")}|${attempt}`).digest("hex").slice(0, 48)}` });
-      started = cutoff === undefined ? await launch : await within(cutoff, launch);
-      if (started === undefined) throw new PassCut("the repair check did not finish launching inside the pass");
+      started = await hostRead("checks.run", { check: REPAIR_CHECK, repo: pr.repo, sha: pr.head, spec, key: `ship-repair:${createHash("sha256").update(`${key.join("|")}|${attempt}`).digest("hex").slice(0, 48)}` });
     } catch (e) {
       const words = e instanceof Error ? e.message : String(e);
       if (!/the check can't start/.test(words)) throw e;

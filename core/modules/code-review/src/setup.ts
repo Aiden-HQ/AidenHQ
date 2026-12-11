@@ -4,8 +4,7 @@
 // aidenhq/setup-<sha> branch, and closes an earlier setup PR; it never merges). A setup PR still open blocks a second request
 // (unreadable counts as open); a refused one is asked again after a day, a lost one after an hour. Until the PR merges, a deepsec run scans with the
 // branch's files (`pendingFiles`) instead of setting the repo up again.
-import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
-import { NoRoom, readWithin } from "./room.ts";
+import { text, type HostApi, isMap, isPassCut, passRead } from "@aidenhq/core-sdk";
 import type { CallEffect } from "./status.ts";
 
 /** The files a setup PR may add, as the code host allows them. */
@@ -22,13 +21,13 @@ const strings = (v: unknown): Record<string, string> => (isMap(v) ? Object.fromE
 /** The open setup PR the github module sees on the repo: its files, none when no setup PR is open, undefined when it can't be read. */
 async function pending(ctx: HostApi, repo: string): Promise<{ number: number; files: Record<string, string> } | null | undefined> {
   try {
-    const got = await readWithin(ctx, "reading a setup PR", () => ctx.tools.call("github", "setup_pending", { repo }));
+    const got = await passRead(ctx, "reading a setup PR", () => ctx.tools.call("github", "setup_pending", { repo }));
     const res = isMap(got) && got.kind === "ok" ? got.result : undefined;
     if (!isMap(res) || !("pr" in res)) return undefined;
     return isMap(res.pr) ? { number: Number(res.pr.number), files: strings(res.pr.files) } : null;
   } catch (e) {
     // No room is not an unreadable setup PR: the pass stops here and the continuation reads it again.
-    if (e instanceof NoRoom) throw e;
+    if (isPassCut(e)) throw e;
     // ignore: an unreadable setup PR reads as open, so a second one is not asked for
     return undefined;
   }

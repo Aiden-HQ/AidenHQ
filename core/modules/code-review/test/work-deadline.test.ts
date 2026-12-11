@@ -28,17 +28,17 @@ test("a pass stops inside an item at the reserve, keeps the pages read and resum
     { files: [{ filename: "src/b.ts", additions: 1, deletions: 0 }], more: "1" },
     { files: [{ filename: "src/c.ts", additions: 1, deletions: 0 }] },
   ]);
-  // Each diff read takes 4 s: two fit a 25 s call's 10 s of room, a third does not.
+  // Each diff read takes 4 s: two fit a 15 s call's 10 s of room, a third does not.
   await setSlow(h, 4_000);
   // The live read is the drift item: it settles the row and asks for the next item, which reads its first two pages.
-  const first: unknown = await tick(h, 25_000);
+  const first: unknown = await tick(h, 15_000);
   expect(Array.isArray(first) && first.some((e) => isEmit(e, "code-review.due"))).toBe(true);
   expect(await dueNow(h, REPO, 7)).toBe(true);
   expect((await h.db.owner.pool.query(`select state_pos is not null as read, tier_head from ${T}.prs where repo = $1 and number = 7`, [REPO])).rows).toEqual([{ read: true, tier_head: null }]);
   expect((await h.db.owner.pool.query(`select key from ${T}.pass_cache where starts_with(key, $1) order by key`, [`diff:${REPO}#7:`])).rows.map((r) => String(r.key).split(":").slice(-2).join(":"))).toEqual(["files:0", "files:1"]);
   expect([await reads(h, "pr_facts"), await reads(h, "github_pr_files")]).toEqual([1, 3]);
   // The continuation reads the last page and the patch, and finishes the head without reading its first pages again.
-  await tick(h, 25_000);
+  await tick(h, 15_000);
   expect((await h.db.owner.pool.query(`select tier_head from ${T}.prs where repo = $1 and number = 7`, [REPO])).rows).toEqual([{ tier_head: A }]);
   expect(await dueNow(h, REPO, 7)).toBe(false);
   expect([await reads(h, "pr_facts"), await reads(h, "github_pr_files")]).toEqual([2, 5]);

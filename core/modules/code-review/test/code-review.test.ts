@@ -1237,7 +1237,7 @@ test("a tick with too little of its call left starts no review: the queued one w
   // Another look at A was queued while no pass ran.
   await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ('cr-room', '${REPO}', 7, '${A}', 'open', 'command', 'codex', '~deepseek/deepseek-flash-latest', 'medium', true, 'queued')`);
   // The tick has no room to lay its check (its call ends inside the reserve).
-  await tick(h, 10_000);
+  await tick(h, 5_000);
   expect(await rows(h, `select status, check_id from ${T}.runs where id = 'cr-room'`)).toEqual([{ status: "queued", check_id: null }]);
   await tick(h);
   expect(await started(h)).toEqual(["cr-room"]);

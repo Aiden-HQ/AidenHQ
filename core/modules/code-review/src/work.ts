@@ -1,5 +1,5 @@
 // The work pass, the module's one worker: what the event path and the kernel's word left is done here, with the call's room.
-import { isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
+import { isMap, readTool, text, type HostApi, isPassCut, passRead, passRoom } from "@aidenhq/core-sdk";
 import { entryOf, gatesAny } from "./config.ts";
 import { backoffSecs } from "./coverage.ts";
 import { loadConfig } from "./settings.ts";
@@ -8,7 +8,7 @@ import { CONTEXT, isCall, pendingStatus, statusCall, type CallEffect } from "./s
 import { DUE, statusFor, storeTail, wake, type Emit } from "./delivery.ts";
 import { resolveThreads } from "./threads.ts";
 import { settleFinished, startQueued } from "./checks.ts";
-import { NoRoom, forget, hasRoom, readWithin } from "./room.ts";
+import { forget } from "./cache.ts";
 import { toldAsks, type Comment } from "./asks.ts";
 import { setupOutcome } from "./setup.ts";
 import { stuckReviews } from "./stuck.ts";
@@ -38,7 +38,7 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
   // Pages and spec pieces a pass read before it stopped are resumed from for a while; older ones are dropped.
   await ctx.db.query("delete from pass_cache where at < now() - interval '1 hour'");
   // No room means the next item waits, owed, for the continuation pass.
-  const room = () => hasRoom(ctx);
+  const room = () => passRoom(ctx);
   const prior: unknown = (await ctx.db.query("select effects from deliveries where position = $1", [position])).rows[0]?.effects;
   const out: WorkEffect[] = Array.isArray(prior) ? prior.flatMap(asEffect) : [];
   const roomy = () => room() && out.length < WORK_EFFECTS;
@@ -155,14 +155,14 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
       if (row?.open !== true) return finish([]);
       if (d.intent === true && row.wordless === true) {
         // A read that fails leaves the review without the PR's words rather than holding up its review.
-        const said = await readWithin(ctx, "reading the PR's words", () => readTool(ctx, "github", "github_issue_read", { repo: key[0], number: key[1] })).catch((e: unknown) => {
-          if (e instanceof NoRoom) throw e;
+        const said = await passRead(ctx, "reading the PR's words", () => readTool(ctx, "github", "github_issue_read", { repo: key[0], number: key[1] })).catch((e: unknown) => {
+          if (isPassCut(e)) throw e;
           return undefined;
         });
         if (isMap(said) && typeof said.title === "string") {
           await tx.query("update prs set intent = $3 where repo = $1 and number = $2", [...key, `${said.title}\n\n${text(said.body)}`.slice(0, 2000)]);
           // The words are kept even when the head's files no longer fit: the continuation classifies from them.
-          if (!hasRoom(ctx)) {
+          if (!passRoom(ctx)) {
             await markDue(tx, { repo: key[0], number: key[1] });
             return finish([]);
           }
@@ -220,7 +220,7 @@ async function drain(ctx: HostApi, out: WorkEffect[], table: "due" | "inbox", gi
     } catch (err) {
       if (!key) throw err;
       // No room: the claim rolled back, so the row is owed again; the pass's wake asks for the continuation.
-      if (err instanceof NoRoom) break;
+      if (isPassCut(err)) break;
       const why = err instanceof Error ? err.message : String(err);
       if (table === "due") {
         // The claim rolled back, so the row is as it was (or an event marked it since). Each failure doubles its wait; the last one gives the PR up, said on its status.

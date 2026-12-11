@@ -1,9 +1,8 @@
 // Ship's worker: its tools, its push-gate answer, and its subscribers. A delivery is one event handled once, by its position
 // (`deliveries`): the rows it changes and the effects it owes commit together, so a re-delivery returns exactly what the first did.
-import { defineModule, deliverBatch, deliverOnce, RetryAt, z, type HostApi } from "@aidenhq/core-sdk";
-import { batchYield, effectsCost } from "./deadline.ts";
+import { defineModule, deliverBatch, deliverOnce, EVENT_BUDGET_MS, passRoom, RetryAt, z, type HostApi } from "@aidenhq/core-sdk";
 import { DUE_PRS, onTick } from "./duties.ts";
-import { tracked } from "./health.ts";
+import { reportHealth } from "./health.ts";
 import { onGithub, onState, onTask, storedEffects, type Effect, type Query } from "./intake.ts";
 import legacyImport from "./legacy-import.ts";
 import page from "./page.html" with { type: "text" };
@@ -37,8 +36,7 @@ export default defineModule({
       return { contents: [{ uri: "ui://ship/page", mimeType: "text/html;profile=mcp-app", text: page }] };
     },
     // `subscriber:ship.<handler>`, the handler the `subscribes` entry names.
-    // Each batch counts toward Ship's health (health.ts): a pass failing for 15 minutes reaches the fleet's settler.
-    subscriber: (rest, input, ctx) => tracked(rest, input, ctx, () => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx)),
+    subscriber: (rest, input, ctx) => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx),
     // The push gate's question (`codehost:facts`, kernel-routed to every module providing publish_facts): the adoption on
     // this branch as the code host's Ship type, or nothing when Ship does not hold it.
     "codehost": async (rest, input, ctx) => {
@@ -106,7 +104,15 @@ async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Ef
   }
   if (handler !== "on_ship") throw new Error(`ship has no subscriber ${handler}`);
   // The work pass (the tick, `ship.due`) and the outcomes riding its subscription. A pass runs each PR in its own transaction
-  // (`workPass`); an outcome is one transaction of its own.
+  // (`duePrs`); an outcome is one transaction of its own. Each work delivery then tells Ship's health (health.ts).
+  try {
+    return await work(ctx, events, cfg, stored, last);
+  } finally {
+    await reportHealth(ctx, cfg);
+  }
+}
+
+async function work(ctx: HostApi, events: { position: string; kind: string | undefined; raw: unknown }[], cfg: Cfg, stored: (effects: unknown) => Effect[], last: string | undefined): Promise<Effect[]> {
   const out: Effect[] = [];
   let outcome = false;
   let dueAsked = false;
@@ -115,7 +121,7 @@ async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Ef
   for (const e of events) {
     // Between events: the batch's own budget and the delivery's reserve decide, whether or not the last event returned anything. Each
     // event's delivery row is already stored, so the retry skips it and starts here.
-    if (handled > 0 && batchYield(performance.now() - batchStarted, ctx.call.deadline(), Date.now())) {
+    if (handled > 0 && (performance.now() - batchStarted >= EVENT_BUDGET_MS || !passRoom(ctx))) {
       throw new RetryAt(`ship: the batch's budget is used up at ${e.position}: the rest runs in the next call`, Date.now());
     }
     if (e.kind === "call.outcome") {
@@ -123,7 +129,7 @@ async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Ef
       out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, e.position, stored, () => onOutcome(q, e.raw)))));
     } else {
       const prior = (await ctx.db.query("select effects from deliveries where position = $1", [e.position])).rows[0];
-      const pass = prior ? { effects: stored(prior.effects), more: false, failed: false } : await onTick(ctx, e.raw, cfg, e.kind === DUE, effectsCost(out));
+      const pass = prior ? { effects: stored(prior.effects), more: false, failed: false } : await onTick(ctx, e.raw, cfg, e.kind === DUE);
       const mine = pass.effects;
       // A full page asks for the next pass directly, unless something in it failed (the tick then tries again, so a failing read never loops).
       if (pass.more && !pass.failed && !dueAsked) {
