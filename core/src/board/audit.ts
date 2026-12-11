@@ -107,6 +107,8 @@ export function auditRoutes(d: AuditDeps): AnyRoute[] {
            left join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id
           where l.workspace_id = $1
             and (l.actor->>'kind' = 'user' or (l.kind = 'ops.audit' and l.source = 'ops' and l.actor->>'kind' = 'system'))
+            -- A module save appends both settings.changed and module.changed (the host's own signal): the setting row is the action.
+            and l.kind <> 'module.changed'
             and l.at >= now() - make_interval(days => $8::int)
             and ($2::uuid is null or nullif(l.actor->>'user', '')::uuid = $2::uuid)
             and ($3::text is null or l.kind = $3)
@@ -120,7 +122,7 @@ export function auditRoutes(d: AuditDeps): AnyRoute[] {
       const people = (await pool.query("select id, email, name from core.users where workspace_id = $1 order by role desc, created_at", [ctx.ws])).rows;
       const actions = (await pool.query(
         `select distinct kind from events.log
-          where workspace_id = $1 and (actor->>'kind' = 'user' or (kind = 'ops.audit' and source = 'ops' and actor->>'kind' = 'system')) and at >= now() - make_interval(days => $2::int)
+          where workspace_id = $1 and (actor->>'kind' = 'user' or (kind = 'ops.audit' and source = 'ops' and actor->>'kind' = 'system')) and kind <> 'module.changed' and at >= now() - make_interval(days => $2::int)
           order by kind`,
         [ctx.ws, LOG_DAYS],
       )).rows;

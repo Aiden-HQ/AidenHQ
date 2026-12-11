@@ -211,7 +211,13 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
 
   return {
     // The workspace's one owner at first run, or a member the owner adds; each enrols an authenticator before signing in.
-    async signUp(ws: WorkspaceId, b: { email: string; name: string; password: string }, role: "owner" | "member" = "owner", guard?: (tx: Tx) => Promise<Refusal | undefined>): Promise<UserId | Refusal> {
+    async signUp(
+      ws: WorkspaceId,
+      b: { email: string; name: string; password: string },
+      role: "owner" | "member" = "owner",
+      guard?: (tx: Tx) => Promise<Refusal | undefined>,
+      after?: (tx: Tx, id: UserId) => Promise<void>,
+    ): Promise<UserId | Refusal> {
       const ctx = await auth.$context;
       if (!z.email().safeParse(b.email).success) return refuse("invalid_email", "that is not an email address");
       const { minPasswordLength: min, maxPasswordLength: max } = ctx.password.config;
@@ -224,6 +230,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
           const { rows } = await tx.query("insert into core.users (workspace_id, email, name, role) values ($1, $2, $3, $4) returning id", [ws, b.email.toLowerCase(), b.name, role]);
           const id = UserId.parse(rows[0]?.id);
           await tx.query(`insert into auth.account ("accountId", "providerId", "userId", password, "updatedAt") values ($1::text, 'credential', $1::uuid, $2, now())`, [id, hash]);
+          await after?.(tx, id);
           return id;
         });
       } catch (err) {
@@ -252,7 +259,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       fails.delete(email.toLowerCase());
     },
 
-    async resetAuthenticator(email: string): Promise<boolean> {
+    async resetAuthenticator(email: string, after?: (tx: Tx, id: UserId) => Promise<void>): Promise<boolean> {
       const key = email.toLowerCase();
       const id = await store.tx(async (tx) => {
         const { rows } = await tx.query("select id from core.users where email = $1 for update", [key]);
@@ -263,6 +270,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
         await tx.query(`delete from auth.two_factor where "userId" = $1`, [user]);
         await tx.query("update core.users set two_factor_enabled = false, updated_at = now() where id = $1", [user]);
         await announceIn(tx);
+        await after?.(tx, user);
         return user;
       });
       // The transaction is committed: drop anything a read that overlapped it may have cached.
@@ -401,14 +409,19 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     },
 
     // A deleted row ends that session on its next request (the remembered sessions are cleared here).
-    async revokeSession(user: UserId, id: string): Promise<boolean> {
+    async revokeSession(user: UserId, id: string, after?: (tx: Tx) => Promise<void>): Promise<boolean> {
       if (!z.uuid().safeParse(id).success) return false;
       forget();
-      const { rowCount } = await store.pool.query(`delete from auth.session where "userId" = $1 and id = $2`, [user, id]);
-      await announce();
+      const revoked = await store.tx(async (tx) => {
+        const { rowCount } = await tx.query(`delete from auth.session where "userId" = $1 and id = $2`, [user, id]);
+        if (rowCount !== 1) return false;
+        await announceIn(tx);
+        await after?.(tx);
+        return true;
+      });
       // The delete is committed: drop anything a read that overlapped it may have cached.
       forget();
-      return rowCount === 1;
+      return revoked;
     },
 
     // New backup codes replace the old ones; the password is asked again, as Better Auth's endpoint requires.
@@ -484,7 +497,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     },
 
     // Its tokens end at once and the client must ask again.
-    async revokeMcpClient(user: UserId, id: string): Promise<boolean> {
+    async revokeMcpClient(user: UserId, id: string, after?: (tx: Tx) => Promise<void>): Promise<boolean> {
       if (!z.uuid().safeParse(id).success) return false;
       return store.tx(async (tx) => {
         // Every consent row of that client goes: Better Auth may have stored two for overlapping first approvals.
@@ -502,6 +515,7 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
              then value::jsonb ->> 'userId' = $1::text and value::jsonb -> 'query' ->> 'client_id' = $2 else false end`,
           [user, rows[0].clientId],
         );
+        await after?.(tx);
         return true;
       });
     },

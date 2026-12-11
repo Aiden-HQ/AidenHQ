@@ -9,7 +9,7 @@ import { AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { mountOps } from "../../src/ops/index.ts";
 import { comment } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
-import { settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
+import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { until } from "../until.ts";
 
 // The audit log reads the one event log: every person's board action appears once, the operator's as Operator, and
@@ -17,7 +17,7 @@ import { until } from "../until.ts";
 
 const ORIGIN = "https://board.example.com";
 const SECRET = (n: string) => `${n}-test-secret-0123456789abcdef0123456789`;
-const OPS_KEY = "ops-key-0123456789-0123456789";
+const OPS_KEY = "0123456789abcdef0123456789abcdef";
 const Audit = z.object({
   rows: z.array(z.object({ position: z.string(), at: z.string(), person: z.object({ id: z.string(), email: z.string(), name: z.string() }).nullable(), action: z.string(), target: z.string(), detail: z.string() })),
   people: z.array(z.object({ id: z.string(), email: z.string(), name: z.string() })),
@@ -245,5 +245,30 @@ test("backfilled app role changes keep their own time and page behind a newer ro
   const next = await read({ limit: 1, after: first.rows[0]!.position });
   expect(next.rows.map((r) => r.detail)).toEqual(["ana@example.com blocked → admin"]);
   expect((await w.q("select count(*)::int as n from events.log where kind = 'app.role' and workspace_id = $1", [w.ws]))[0]?.n).toBe(2);
+});
+
+test("a module save is one settings row, not its host signal", async () => {
+  const { w, owner, read } = await open();
+  await w.addModule(moduleFacts("roadmap", { tier: "local" }));
+  const pin = { repo: "acme/instance", path: "modules/roadmap", sha: "a".repeat(40), digest: `sha256:${"b".repeat(64)}` };
+  const saved = await w.s.ownerSave(w.ws, owner, [{ subject: { kind: "module", module: "roadmap" }, value: { on: true, source: pin }, base: 0 }], "board");
+  expect(saved).not.toMatchObject({ kind: "refused" });
+  // The host still gets its own module.changed event; the audit reads the setting the person saved.
+  expect((await w.q("select count(*)::int as n from events.log where kind = 'module.changed' and workspace_id = $1", [w.ws]))[0]?.n).toBe(1);
+  const got = await read();
+  expect(got.rows.map((r) => r.action)).toEqual(["settings.changed"]);
+  expect(got.rows[0]).toMatchObject({ target: "module:roadmap", detail: "Saved" });
+  expect(got.actions).toEqual(["settings.changed"]);
+});
+
+test("an account change and its audit row commit together", async () => {
+  const { w } = await open();
+  const before = (await w.q("select count(*)::int as n from core.users where email = 'new@example.com'"))[0]?.n;
+  await expect(
+    w.core.identity.signUp(w.ws, { email: "new@example.com", name: "New", password: "another long password" }, "member", undefined, async () => {
+      throw new Error("audit failed");
+    }),
+  ).rejects.toThrow("audit failed");
+  expect((await w.q("select count(*)::int as n from core.users where email = 'new@example.com'"))[0]?.n).toBe(before);
 });
 

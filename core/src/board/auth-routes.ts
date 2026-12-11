@@ -182,6 +182,9 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         const r = await d.identity.changePassword(req.headers.get("cookie") ?? "", user, b);
         // A wrong current password is 422, not 401: the web reads every 401 as signed out.
         if ("kind" in r) return r.code === "weak_password" ? answer(400, { code: r.code, why: r.why }) : answer(422, { error: "wrong_password", code: "wrong_password", why: r.why });
+        // Better Auth owns the password change's transaction; the audit row follows its commit, as the change has taken effect.
+        const { rows } = await d.store.pool.query("select email from core.users where id = $1", [user]);
+        await audit(ws, user, { kind: "account.password_changed", target: z.string().parse(rows[0]?.email), detail: "Password changed" });
         return answer(200, { ok: true }, setCookies(r.cookie));
       },
     },
@@ -208,9 +211,10 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if (!user) return refuse("not_owner", "sign in");
         // A member signs in with a password and an authenticator, which `login: oidc` closes.
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
-        const id = await d.identity.signUp(ws, input, "member");
+        const id = await d.identity.signUp(ws, input, "member", undefined, async (tx) => {
+          await recordUserAction(tx, ws, user, { kind: "account.member_added", target: input.email.toLowerCase(), detail: "Member added" });
+        });
         if (typeof id !== "string") return id;
-        await audit(ws, user, { kind: "account.member_added", target: input.email.toLowerCase(), detail: "Member added" });
         return { id };
       },
     }),
@@ -230,9 +234,11 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         const { rows } = await d.store.pool.query("select email, role from core.users where workspace_id = $1 and id = $2", [ws, id.data]);
         if (!rows[0]) return refuse("not_found", "no such person");
         if (rows[0].role === "owner") return refuse("forbidden", "the owner's authenticator is recovered with a setup link from the host");
-        await d.identity.resetAuthenticator(z.string().parse(rows[0].email));
+        const email = z.string().parse(rows[0].email);
+        await d.identity.resetAuthenticator(email, async (tx) => {
+          await recordUserAction(tx, ws, user, { kind: "account.authenticator_reset", target: email, detail: "Authenticator reset" });
+        });
         d.identity.liftLockout(z.string().parse(rows[0].email));
-        await audit(ws, user, { kind: "account.authenticator_reset", target: z.string().parse(rows[0].email), detail: "Authenticator reset" });
         return { ok: true as const };
       },
     }),
@@ -363,7 +369,14 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "session",
       input: NoInput,
       output: Ok,
-      handle: async ({ user, params }) => (user && (await d.identity.revokeSession(user, params.id ?? "")) ? { ok: true } : refuse("not_found", "no such session")),
+      handle: async ({ ws, user, params }) =>
+        user &&
+        (await d.identity.revokeSession(user, params.id ?? "", async (tx) => {
+          const { rows } = await tx.query("select email from core.users where id = $1", [user]);
+          await recordUserAction(tx, ws, user, { kind: "account.session_revoked", target: z.string().parse(rows[0]?.email), detail: "Session revoked" });
+        }))
+          ? { ok: true }
+          : refuse("not_found", "no such session"),
     }),
     route({
       method: "GET",
@@ -379,7 +392,14 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "session",
       input: NoInput,
       output: Ok,
-      handle: async ({ user, params }) => (user && (await d.identity.revokeMcpClient(user, params.id ?? "")) ? { ok: true } : refuse("not_found", "no such MCP client")),
+      handle: async ({ ws, user, params }) =>
+        user &&
+        (await d.identity.revokeMcpClient(user, params.id ?? "", async (tx) => {
+          const { rows } = await tx.query("select email from core.users where id = $1", [user]);
+          await recordUserAction(tx, ws, user, { kind: "account.mcp_client_revoked", target: z.string().parse(rows[0]?.email), detail: "MCP client access revoked" });
+        }))
+          ? { ok: true }
+          : refuse("not_found", "no such MCP client"),
     }),
     route({
       method: "POST",
