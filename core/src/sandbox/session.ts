@@ -237,7 +237,7 @@ const CODE_TOOLS = [
     access: "destructive",
     fenced: true,
     description:
-      "Change your own skills and routines: `changes` is a list of skill / skills / routine_def changes, `why` the evidence. It becomes a commit on the instance's local `library` module (a routine your own module already declares is edited in that module) that the AI reviewer reads first, and the module is pinned at it once it lands (a change that did not take effect says so).",
+      "Change your own skills and routines: `changes` is a list of skill / skills / routine_def changes, `why` the evidence. It becomes a commit on the instance's local `library` module (a routine your own module already declares is edited in that module) that the AI reviewer reads first (with everything else the module would run that its running pin lacks), and the module is pinned at it once it lands (a change that did not take effect says so).",
     schema: LIBRARY_SCHEMA,
   },
   { tool: "push_reviewed", access: "destructive", fenced: true, description: "Push a finished session whose push needs the AI reviewer (a default-branch push in the agents org, a change under .github/).", schema: PUSH_SCHEMA },
@@ -256,8 +256,16 @@ const CODE_TOOLS = [
     access: "destructive",
     fenced: true,
     description:
-      "Land a branch of the instance repository that changes one local module (`modules/<name>/`) on its main, and pin the module at that commit: run `aidenhq apply <org/repo> <branch>` in your computer, which uploads the branch and calls this. The AI reviewer reads the module's files first; the branch must sit on the instance's current main.",
+      "Land a branch of the instance repository that changes one local module (`modules/<name>/`) on its main, and pin the module at that commit: run `aidenhq apply <org/repo> <branch>` in your computer, which uploads the branch and calls this. The AI reviewer reads the module's files and the whole change from its running pin first; the branch must sit on the instance's current main.",
     schema: BOX_PUBLISH_SCHEMA,
+  },
+  {
+    tool: "pin_module",
+    access: "destructive",
+    fenced: true,
+    description:
+      "Pin a local module at what the instance's main holds for it (a commit made straight to main, or a proposal that landed unpinned), so those files run. Nothing is committed; the AI reviewer reads the whole change from the module's running pin first.",
+    schema: { type: "object", required: ["name"], properties: { name: { type: "string", description: "The local module's name (its folder under modules/)" } }, additionalProperties: false },
   },
   { tool: "publish_reviewed", access: "destructive", fenced: true, description: "code.publish for a branch whose push needs the AI reviewer (a default-branch push in the agents org, a change under .github/): `aidenhq publish` calls it.", schema: BOX_PUBLISH_SCHEMA },
 ] as const;

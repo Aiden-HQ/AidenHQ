@@ -1,7 +1,7 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
 import { loadConfig } from "../../src/config/index.ts";
-import { cleanupLag, engineUpkeep, handler, startEngine, waitName, type Handler } from "../../src/engine/index.ts";
+import { cleanupLag, engineUpkeep, handler, isEngineControl, startEngine, waitName, type Handler } from "../../src/engine/index.ts";
 import { migrate, openStore, type Store } from "../../src/store/index.ts";
 import { emptyDb, migrationsDir, withDb } from "../harness.ts";
 import { until } from "../until.ts";
@@ -23,7 +23,7 @@ const marks = async (s: Store, name: string) =>
   (await s.tx((tx) => tx.query("select n from public.marks where name = $1", [name]))).rows[0]?.n ?? 0;
 const taskState = async (s: Store, id: string) =>
   (await s.tx((tx) => tx.query("select state from absurd.t_runs where task_id = $1", [id]))).rows[0]?.state;
-async function engineOn(s: Store, handlers: Record<string, Handler>, o: { backstopMs?: number } = {}) {
+async function engineOn(s: Store, handlers: Record<string, Handler>, o: { backstopMs?: number; leaseSeconds?: number } = {}) {
   const e = await startEngine(s, () => handlers, { leaseSeconds: 30, retry: { attempts: 3, baseSeconds: 0 }, ...o });
   cleanups.push(() => e.close());
   return e.engine;
@@ -168,4 +168,78 @@ test("cleanup removes finished runs past the TTL, in batches sized above what ar
   expect(await taskState(d.store, ids[0] ?? "")).toBeUndefined();
   expect(await taskState(d.store, ids[1] ?? "")).toBe("completed");
   expect(await cleanupLag(d.store)).toBe(0);
+});
+
+// The SDK arms a process-killing timer at twice the lease and re-arms it on every heartbeat or checkpoint, even one that lands
+// after the run completed. Work a handler left behind (a deadline race the handler won) must never reach the run again.
+// The watchdog is observed as the timers the SDK arms and clears, so nothing here waits on the clock.
+test("work that outlives its handler never re-arms the lease watchdog, and a run that heartbeats ends with none armed", async () => {
+  const d = await db();
+  const lease = 7;
+  const armed = new Set<unknown>();
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  const set = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...args: unknown[]) => {
+    const h = realSet(fn, ms, ...args);
+    if (ms === lease * 2000) armed.add(h);
+    return h;
+  }) as typeof setTimeout);
+  const clear = spyOn(globalThis, "clearTimeout").mockImplementation(((h?: Parameters<typeof clearTimeout>[0]) => {
+    armed.delete(h);
+    realClear(h);
+  }) as typeof clearTimeout);
+  cleanups.push(async () => {
+    for (const h of armed) realClear(h as Parameters<typeof clearTimeout>[0]);
+    set.mockRestore();
+    clear.mockRestore();
+  });
+  let orphan: Promise<unknown> | undefined;
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const engine = await engineOn(
+    d.store,
+    {
+      orphaned: handler({
+        contract: 1,
+        input: z.object({}),
+        async run(_i, ctx) {
+          let started!: () => void;
+          const running = new Promise<void>((resolve) => (started = resolve));
+          orphan = ctx
+            .step("late", async () => {
+              started();
+              await released;
+              return "late";
+            })
+            .catch((err: unknown) => err);
+          await running;
+          return "returned first";
+        },
+      }),
+      beating: handler({
+        contract: 1,
+        input: z.object({}),
+        async run(_i, ctx) {
+          for (let i = 0; i < 3; i++) {
+            await ctx.heartbeat();
+            await ctx.step(`page:${i}`, async () => i);
+          }
+          return "done";
+        },
+      }),
+    },
+    { leaseSeconds: lease },
+  );
+  const a = await d.store.tx((tx) => engine.spawn(tx, spec("orphaned", "o:1")));
+  const b = await d.store.tx((tx) => engine.spawn(tx, spec("beating", "b:1")));
+  await until("both complete", async () => (await taskState(d.store, a)) === "completed" && (await taskState(d.store, b)) === "completed");
+  // The orphan's step finishes only after its run completed, as a pass abandoned at its deadline does.
+  release();
+  expect(isEngineControl(await orphan)).toBe(true);
+  // Each execution clears its watchdog as it returns, just after the database shows the run completed.
+  await until("no lease watchdog left armed", async () => armed.size === 0, 2_000);
+  const late = await d.store.tx((tx) => tx.query("select 1 from absurd.c_runs where task_id = $1 and checkpoint_name like 'late%'", [a]));
+  expect(late.rowCount).toBe(0);
+  const attempts = await d.store.tx((tx) => tx.query("select attempts from absurd.t_runs where task_id = $1", [b]));
+  expect(attempts.rows[0].attempts).toBe(1);
 });

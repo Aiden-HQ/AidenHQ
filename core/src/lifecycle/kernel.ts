@@ -19,7 +19,7 @@ import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir,
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
-import { checkRefusedModules } from "./module-compat.ts";
+import { checkPinDrift, checkRefusedModules } from "./module-compat.ts";
 import { ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
 import { deployPort } from "./updater-client.ts";
 import { envVault } from "./links.ts";
@@ -372,7 +372,17 @@ export async function runKernel(env: Env): Promise<void> {
       // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
       if (!host) return;
       let busy = false;
+      let drifting = false;
       const attest = () => {
+        // A local module whose files on the instance's main moved past its running pin is the fleet's to pin, reviewed. Its own
+        // pass: a slow instance repository never holds up the sign-in checks, nor they it.
+        const drift = core.pinDrift;
+        if (drift && !drifting) {
+          drifting = true;
+          void checkPinDrift({ store: core.store, ws, run: core.incidents, drift: (names) => drift(ws, names) })
+            .catch((err: unknown) => console.error("kernel: checking the local modules' pins failed", err))
+            .finally(() => (drifting = false));
+        }
         if (busy) return;
         busy = true;
         void (async () => {

@@ -63,6 +63,8 @@ export type AttemptCtx = {
   // Set when an agent box acts for the attempt (ADR 0024): every authority check also needs the box at this generation.
   box?: AttemptRef["box"];
   inputs: Input[];
+  /** The item's inputs as they stand now: a comment the run read mid-turn is one of them (`inputs` is the snapshot it started with). */
+  inputsNow(): Promise<Input[]>;
   token: string;
   step: StepCtx["step"];
   heartbeat: StepCtx["heartbeat"];
@@ -492,6 +494,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     authority: ref.authority,
     ...(ref.box ? { box: ref.box } : {}),
     inputs: inputs,
+    inputsNow: () => tx(async (w) => (await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [w.ws, i.item])).rows.map((r) => Input.parse(r))),
     token: deps.mint(ref.attempt, ref.fence),
     step: (name, fn) => ctx.step(name, fn),
     heartbeat: () => ctx.heartbeat(),

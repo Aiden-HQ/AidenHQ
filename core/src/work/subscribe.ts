@@ -944,7 +944,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       // The delivery's cost per handler, its calls filed included, to find the ones doing slow work on the event path.
       const took = Math.round(performance.now() - started);
       timed(s.module, { handler: s.handler, kind, ms: took, events: events.length, outcome, at: deps.now() });
-      if (took >= SLOW_HANDLER_MS) console.warn(`consumer: handler ${s.module}.${s.handler} took ${took} ms for ${events.length} events (${Math.round(took / events.length)} ms/event)`);
+      if (took >= SLOW_HANDLER_MS) console.warn(`consumer: ${kind === "work" ? "work pass" : "handler"} ${s.module}.${s.handler} took ${took} ms for ${events.length} events (${Math.round(took / events.length)} ms/event)`);
     }
     // A call's own failure to be filed is not the handler's: it is thrown, and the batch runs again with no try counted.
     async function answer(): Promise<{ effects: Keyed[] } | { error: string; retryAt?: number; breach?: { reason: HandlerBreach["reason"]; ms: number } }> {

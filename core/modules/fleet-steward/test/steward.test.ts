@@ -60,7 +60,8 @@ test("the manifest provides fleet_ops with one agent that reports to the chief o
 test("every connection granted is one a core module declares, with each tool listed there", () => {
   for (const [raw, g] of Object.entries(agent.connections ?? {})) {
     const c = raw.replace(/\?$/, "");
-    if (c === "core") continue;
+    // The core's own connections (`code`: sandbox/session.ts) are declared by no module.
+    if (c === "core" || c === "code") continue;
     // Ship's port is still in flight; its grant holds once it lands.
     if (c === "ship") continue;
     expect([c, declared.has(c)]).toEqual([c, true]);
