@@ -167,8 +167,8 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
       if (!("found" in held)) return error(held.code, held.error);
       const assignee = held.found;
-      // A heads-up the owner's operator posted into the chat is no ask of the owner: filing it back to them is noise on their board.
-      if (e.chat && "user" in assignee && operatorOnly(a.inputs)) return error("operator_post", "this run was woken only by a post from the owner's operator, so it files nothing for the owner: answer in the chat, or file the work for an agent (name `assignee`)");
+      // A heads-up the owner's operator posted into the chat is no ask of the owner (a typed `owner` call is the exception, it passes the owner gate): filing it back to them is noise on their board.
+      if (e.chat && "user" in assignee && p.owner === undefined && operatorOnly(await a.inputsNow())) return error("operator_post", "this run was woken only by a post from the owner's operator, so it files nothing for the owner: answer in the chat, or file the work for an agent (name `assignee`)");
       // The owner-decision marker is the Steward's, for its own manager: a release authorization or another call the owner's
       // standing decisions reserve, where none of the four `owner` classes fits.
       if (p.owner_decision === true) {
