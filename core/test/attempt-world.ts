@@ -19,10 +19,15 @@ export async function seedAttempt(tx: Tx, ws: WorkspaceId) {
 export async function attemptDb() {
   const db = await withDb();
   const ws = WorkspaceId.parse(crypto.randomUUID());
-  const { agent, task, ref } = await db.owner.tx(async (tx) => {
-    await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
-    return seedAttempt(tx, ws);
-  });
+  const { agent, task, ref } = await db.owner
+    .tx(async (tx) => {
+      await tx.query("insert into core.workspaces (id) values ($1)", [ws]);
+      return seedAttempt(tx, ws);
+    })
+    .catch(async (err: unknown) => {
+      await db.drop();
+      throw err;
+    });
   const owner: EnvelopeOwner = { workItem: "w1", attempt: ref };
   const q = async (sql: string, params: unknown[] = []) => (await db.store.pool.query(sql, params)).rows;
   const held = async () => Number((await q("select coalesce(sum(usd), 0)::float8 as usd from core.ledger"))[0].usd);

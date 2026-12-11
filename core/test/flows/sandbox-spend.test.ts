@@ -182,3 +182,11 @@ test("a standing run that runs past midnight is charged against the new day's sp
   await x.child(ref, 4, limits);
   expect(await chargeChild(x.db.store, ref, 4, "m", limits)).toMatchObject({ kind: "refused", code: "task_limit" });
 });
+
+test("a reservation is held in the ledger while its attempt runs and counts nothing once the attempt failed", async () => {
+  const x = await setup();
+  await x.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, reserved_usd, model, at) values ($1, 'run-1', 's1', 'model:1', 'reserved', 0.75, 'm', now())", [x.ws]);
+  expect(await x.held()).toBe(0.75);
+  await x.q("update core.attempts set state = 'failed' where workspace_id = $1 and id = 'run-1'", [x.ws]);
+  expect(await x.held()).toBe(0);
+});

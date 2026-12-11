@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { refuse } from "../../src/kinds/index.ts";
 import { appCode, githubPulls, gitCache, ownerTickets, PublishArgs, publishApp, publishRefusal, repoRefusal, type CodeHost, type PullApi } from "../../src/sandbox/index.ts";
-import { bareRepo, sh } from "../box-world.ts";
+import { sh } from "../box-world.ts";
 
 // An app's code from the owner's Claude (`code.publish_app`, with `appCode`) on real git: the remotes are local bare repos, the
 // pull request side a recorder. The repository is `acme-agents/<name>`, as an agents-org repository is on GitHub.
@@ -28,7 +28,15 @@ async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "
   }
   /** A repository as GitHub makes one with auto_init: a README on its default branch. */
   const create = async (name: string, files: Record<string, string> = { "README.md": "# app\n" }) => {
-    await bareRepo(join(remotes, `${name}.git`), [files]);
+    const work = join(dir, `work-${name}`);
+    await sh(dir, "git", "init", "-q", "-b", "main", work);
+    for (const [p, t] of Object.entries(files)) {
+      mkdirSync(join(work, p, ".."), { recursive: true });
+      writeFileSync(join(work, p), t);
+    }
+    await sh(work, "git", "add", "-A");
+    await sh(work, "git", "commit", "-q", "-m", "initial");
+    await sh(dir, "git", "clone", "-q", "--bare", work, join(remotes, `${name}.git`));
     // A rule nothing could read beforehand: GitHub refuses any commit not made by itself, in its own words.
     if (o.signed === "hidden") {
       const hook = join(remotes, `${name}.git`, "hooks", "pre-receive");
