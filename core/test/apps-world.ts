@@ -36,8 +36,8 @@ export function appsPort(o: { request?: AppPort["request"] } = {}) {
   const doors: { name: string; gen: number }[] = [];
   const gate = { door: (_name: string, _gen: number, _path: string, _forged: boolean): number => 401 };
   const flaky = new Set<string>();
-  const images = new Map<number, string>();
-  const reads = new Map<number, number>();
+  const images = new Map<string, string>();
+  const reads = new Map<string, number>();
   const bad = new Set<string>();
   // An image in `crashing` starts and exits at once, over and over: the deploy sees a crash loop, without waiting out its grace.
   const crashing = new Set<string>();
@@ -58,7 +58,7 @@ export function appsPort(o: { request?: AppPort["request"] } = {}) {
       const crash = crashing.has(spec.image);
       const s: AppStatus = { gen, state: crash ? "exited" : "running", healthy: !bad.has(spec.image) && !crash, restarts: crash ? 4 : 0, exitCode: crash ? 1 : null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
       now.set(name, s);
-      images.set(gen, spec.image);
+      images.set(`${name}:${gen}`, spec.image);
       if (lost.has(spec.image)) throw new Error("the launcher's answer was lost");
       return s;
     },
@@ -69,9 +69,10 @@ export function appsPort(o: { request?: AppPort["request"] } = {}) {
     async status(name) {
       if (down.on) throw new Error("Cannot connect to the Docker daemon at unix:///var/run/docker.sock");
       const s = now.get(name);
-      if (!s || !flaky.has(images.get(s.gen) ?? "")) return s ?? null;
-      reads.set(s.gen, (reads.get(s.gen) ?? 0) + 1);
-      return { ...s, healthy: (reads.get(s.gen) ?? 0) < 2 };
+      const at = `${name}:${s?.gen}`;
+      if (!s || !flaky.has(images.get(at) ?? "")) return s ?? null;
+      reads.set(at, (reads.get(at) ?? 0) + 1);
+      return { ...s, healthy: (reads.get(at) ?? 0) < 2 };
     },
     async logs(name, o) {
       return [[`${name} log`, o?.service, o?.tail].filter(Boolean).join(" "), ...logged].join("\n");
@@ -89,7 +90,7 @@ export function appsPort(o: { request?: AppPort["request"] } = {}) {
     restoreAs: (name, gen) => (crashing.has(starts.find((x) => x.name === name && x.gen === gen)?.spec.image ?? "") ? { state: "exited", healthy: false, restarts: 4, exitCode: 1 } : {}),
   });
   // The launcher as it held the world when `keep()` was called (empty until then): what `reset()` puts back.
-  const kept = { now: new Map<string, AppStatus>(), images: new Map<number, string>() };
+  const kept = { now: new Map<string, AppStatus>(), images: new Map<string, string>() };
   const keep = () => {
     for (const [k, v] of now) kept.now.set(k, v);
     for (const [k, v] of images) kept.images.set(k, v);

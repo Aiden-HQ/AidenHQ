@@ -362,12 +362,14 @@ test("a candidate that serves without sign-in is probed at its own generation, n
   };
   doors.length = 0;
   w.launcher.starts.length = 0;
+  w.launcher.stops.length = 0;
   const open = await w.write("app_deploy", { name: "site", image: IMG("2") });
   expect(open).toMatchObject({ ok: false, gen: 4, restored: true, detail: expect.stringContaining("answers without the platform's sign-in") });
   expect(doors.every((d) => d.startsWith("4 "))).toBe(true);
   expect(new Set(routes)).toEqual(new Set([3]));
   // Nothing new started in its place: the kept generation came back.
   expect(w.launcher.starts.map((x) => x.gen)).toEqual([4]);
+  expect(w.launcher.stops).toEqual([]);
   expect(await w.q("select address, gen from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ address: ADDRESS, gen: 3 }]);
   // Outside an agent's run nobody reads the answer: the app's agent hears of it.
   expect(await w.events("app.incident")).toHaveLength(1);

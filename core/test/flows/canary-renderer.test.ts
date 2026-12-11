@@ -51,6 +51,7 @@ describe("app_page_canary's renderer", () => {
     // The intake is the POST whose reference the page shows, not any POST with an id.
     // A whole token only: a body's id 42 is not shown by "142" or "4200" the page prints for something else.
     expect(script).toContain("shows(shown, v) && !shows(beforeShown, v)");
+    expect(script).toContain("t.replace(/[.:]+$/, '')");
     expect(script).toContain("intake.some((x) => x.status == null)");
     // The listener's address is the gate's host entry on the canary's own network, looked up before the browser starts.
     expect(script).toContain('lookup("gate"');
