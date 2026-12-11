@@ -128,6 +128,7 @@ connections:
 
 // One world and one vendor for the file: each test starts from the vendor's default answer and an empty record, and
 // reads only its own tasks' writes.
+const CREDENTIALS: Record<string, Record<string, string>> = { "exhttp/default": { authorization: "Bearer http-token" }, "exmail/default": { authorization: "Bearer http-token" }, "expin/default": { authorization: "Bearer http-token" } };
 let h: HostWorld;
 let vendor: Awaited<ReturnType<typeof fakeHttp>>;
 let agent: AgentId;
@@ -139,7 +140,7 @@ beforeAll(async () => {
     dirs: { official: root },
     livenessMs: 10_000,
     net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }),
-    credentials: { "exhttp/default": { authorization: "Bearer http-token" }, "exmail/default": { authorization: "Bearer http-token" }, "expin/default": { authorization: "Bearer http-token" } },
+    credentials: CREDENTIALS,
   });
   const w = h;
   await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('exhttp', 'exmail', 'expush', 'expin')", [w.ws]);
@@ -313,6 +314,22 @@ test("any 4xx to a write's first request is failed with the vendor's reason, exc
   const later = await w.task(agent);
   await until("the second request's 4xx to leave the write unknown", async () => (await writesOf(w, later))[0]?.state === "unknown");
 }, 60_000);
+
+test("a credential the vendor echoes JSON-escaped in an error body never reaches the agent", async () => {
+  const { w, v, agent } = await setup();
+  const key = 'k3y/with"quote-and/slash';
+  CREDENTIALS["expin/default"] = { authorization: `Bearer ${key}` };
+  try {
+    // A PHP-style encoder escapes `/` as well as `"`; the body is not JSON the executor decodes.
+    const escaped = JSON.stringify(key).slice(1, -1).replaceAll("/", "\\/");
+    v.state.answer = () => ({ status: 401, body: `{"error":"invalid token ${escaped}"}` });
+    const { result } = await call(w, agent, { connection: "expin", tool: "pin_head", args: { head: "abc" } });
+    expect(result).toMatchObject({ kind: "failed", error: expect.stringContaining("invalid token <redacted>") });
+    expect(JSON.stringify(result)).not.toContain("k3y");
+  } finally {
+    CREDENTIALS["expin/default"] = { authorization: "Bearer http-token" };
+  }
+}, 30_000);
 
 test("telegram's token reaches the vendor in the path and stays out of every table", async () => {
   const { w, v, agent } = await setup();

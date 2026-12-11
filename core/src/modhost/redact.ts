@@ -16,8 +16,12 @@ export const secretsOf = (headers: Record<string, string> | undefined, more: (st
 export const tooShort = (value: string): string | undefined =>
   (value.split(" ").at(-1) ?? "").length < MIN_CREDENTIAL ? `a key is at least ${MIN_CREDENTIAL} characters: a shorter one could not be kept out of what the vendor answers` : undefined;
 
-/** One text with every secret (and its URL-encoded form) replaced. */
-export const redactText = (t: string, secrets: readonly string[]): string => secrets.reduce((x, s) => x.split(s).join("<redacted>").split(encodeURIComponent(s)).join("<redacted>"), t);
+/** One text with every secret replaced: as sent, URL-encoded, and JSON-escaped (an undecoded body may escape `/` too). */
+export const redactText = (t: string, secrets: readonly string[]): string =>
+  secrets.reduce((x, s) => {
+    const json = JSON.stringify(s).slice(1, -1);
+    return [s, encodeURIComponent(s), json, json.replaceAll("/", "\\/")].reduce((y, form) => y.split(form).join("<redacted>"), x);
+  }, t);
 
 /** A decoded answer with every string and key redacted, and a number that is a secret replaced: it stays valid JSON. */
 export function redactValue(v: unknown, secrets: readonly string[]): unknown {
