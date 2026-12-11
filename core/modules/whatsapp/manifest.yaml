@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.2.0
+core: ^2.5.0
 name: whatsapp
 title: WhatsApp
 description: "Your own WhatsApp account as a linked device: every chat is stored and triaged for what you owe or are asked, agents read and (reviewed) send as you, and you can chat with Aiden in a WhatsApp group of your own. Unofficial: WhatsApp may restrict accounts that use it."

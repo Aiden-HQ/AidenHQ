@@ -7,7 +7,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AssignPicker } from "./AssignPicker";
 import { AssignTrigger } from "./AssignTrigger";
-import { DateForm, Popover } from "./components";
+import { DateForm, Popover, useClampedOverflow } from "./components";
 import { BoardCard, BoardColumns, LayoutSwitch, MineCard, useLayoutMode, type AssignOpen } from "./DelegatedBoard";
 import { AnswerForm } from "./AnswerForm";
 import { answerTask, BUCKETS, BUCKET_NAMES, prefixOf, StaleAnswer, tasksApi, type Board, type Bucket, type Card, type IssueView, type WorkCard } from "./kernel-tasks";
@@ -776,10 +776,7 @@ function Activity({ issue, prefix, onChanged }: { issue: IssueView; prefix: stri
           <li key={c.id} className={c.kind === "notice" ? "notice" : undefined}>
             {c.kind === "comment" && <Monogram name={c.author.name} size={20} />}
             <div>
-              <span className="tk-etext">
-                {c.kind === "comment" && <b>{c.author.kind === "me" ? "You" : c.author.name} </b>}
-                {c.kind === "notice" ? c.body : <span className={c.untrusted ? "fenced" : undefined}><Markdown text={c.body} prefix={prefix} className="tk-emd" /></span>}
-              </span>
+              <ActivityText item={c} prefix={prefix} />
               <small>{when(c.createdAt)}</small>
             </div>
           </li>
@@ -792,6 +789,22 @@ function Activity({ issue, prefix, onChanged }: { issue: IssueView; prefix: stri
         <button type="submit" className="icon-btn" aria-label="Send" disabled={sending || !text.trim()}><Icon name="send" size={16} /></button>
       </form>
     </section>
+  );
+}
+
+/** One activity item's words: five lines until Show more, shown only when the words actually overflow. */
+function ActivityText({ item, prefix }: { item: IssueView["comments"][number]; prefix: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  const overflow = useClampedOverflow(ref, expanded, item.body);
+  return (
+    <>
+      <span ref={ref} className={`tk-etext${expanded ? " open" : ""}`}>
+        {item.kind === "comment" && <b>{item.author.kind === "me" ? "You" : item.author.name} </b>}
+        {item.kind === "notice" ? item.body : <span className={item.untrusted ? "fenced" : undefined}><Markdown text={item.body} prefix={prefix} className="tk-emd" /></span>}
+      </span>
+      {overflow && <button type="button" className="link-btn small tk-expand" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show more"}</button>}
+    </>
   );
 }
 

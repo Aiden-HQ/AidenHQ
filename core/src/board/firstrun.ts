@@ -11,7 +11,7 @@ import type { Identity } from "../identity/index.ts";
 import { UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { refuse } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { setCookies } from "./auth-routes.ts";
+import { setCookies } from "./cookies.ts";
 import type { AnyRoute } from "./route.ts";
 
 const TTL_MS = 24 * 3_600_000;

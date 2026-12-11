@@ -142,6 +142,24 @@ describe("the launcher control API", () => {
     expect(started).toHaveLength(1);
   });
 
+  test("an untrusted app on a host without gVisor is refused with 400 before anything starts", async () => {
+    const runc = controlServer(cfg, { ...fake, runtimeClass: "runc" });
+    await new Promise<void>((resolve) => runc.listen(0, "127.0.0.1", resolve));
+    try {
+      const at = runc.address();
+      const url = `http://127.0.0.1:${typeof at === "object" && at ? at.port : 0}/runs/app-untrusted`;
+      const spec = { kind: "app", image: `sha256:${"a".repeat(64)}`, port: 8080, health: "/health", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, env: {}, secrets: {}, untrusted: true };
+      const before = started.length;
+      const r = await fetch(url, { method: "PUT", headers: { authorization: "Bearer k", "content-type": "application/json" }, body: JSON.stringify({ gen: 1, spec }) });
+      expect(r.status).toBe(400);
+      expect(await r.json()).toMatchObject({ error: "refused" });
+      expect(started).toHaveLength(before);
+    } finally {
+      runc.closeClaude();
+      runc.close();
+    }
+  });
+
   test("a launch at a generation below the running one is refused before anything starts", async () => {
     const r = await put("rt1", session("rt1", 1));
     expect(r.status).toBe(409);

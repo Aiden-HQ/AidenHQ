@@ -895,9 +895,9 @@ test("task_get shows a task's latest runs: a silent run that ran, and one that f
 test("task_create is idempotent per marker: a task carrying it (or a related marker) comes back, a closed one only with dedupe_closed", async () => {
   w = await fresh();
   const agent = await w.agent("filer");
-  const other = await w.agent("other");
-  w.replyAs(other, ...Array.from({ length: 4 }, () => ({ events: answer("NO_REPLY") })));
-  const make = (extra: Record<string, unknown>) => ({ title: "Reply to Sam", body: "Sam asked.", assignee: { agent: "other" }, ...extra });
+  // Filed for the owner: no agent runs on them, so nothing reported back (an idle child's `child.unarmed`, at no set time) wakes
+  // the filer on `t` to take the replies scripted for `t2`.
+  const make = (extra: Record<string, unknown>) => ({ title: "Reply to Sam", body: "Sam asked.", ...extra });
   w.replyAs(
     agent,
     { events: calls(call("c1", "core__task_create", make({ marker: "source:slack:C1:1.0", labels: ["needs-response"] }))) },
@@ -917,9 +917,6 @@ test("task_create is idempotent per marker: a task carrying it (or a related mar
   expect((await w.q("select marker from core.task_markers where task_id = $1 order by marker", [first?.id])).map((r) => r.marker)).toEqual(["source:slack:C1:1.0", "source:slack:C1:2.0"]);
   expect((await w.q("select labels from core.tasks where id = $1", [first?.id]))[0]?.labels).toEqual(["needs-response"]);
   // Closed: with dedupe_closed the closed task comes back; without it a new task is filed.
-  // The assignee's runs on the filed tasks finish first: one finishing later wakes the filer on `t` and takes the replies scripted next.
-  const w1 = w;
-  await until("no run in flight", async () => (await w1.q("select 1 from core.attempts where state = 'running'")).length === 0 || undefined);
   await w.q("update core.tasks set status = 'done' where id = any($1)", [kids.map((k) => k.id)]);
   w.replyAs(agent, { events: calls(call("d1", "core__task_create", make({ marker: "source:slack:C1:1.0", dedupe_closed: true }))) }, { events: calls(call("d2", "core__task_create", make({ marker: "source:slack:C1:1.0" }))) }, { events: answer("NO_REPLY") });
   const t2 = await w.task(agent, { title: "scan again" });

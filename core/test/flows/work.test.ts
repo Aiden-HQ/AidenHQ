@@ -211,12 +211,20 @@ const inputsOf = async (agent: AgentId, task: TaskId) => (await w.q("select key,
 const as = (agent: AgentId): Actor => ({ kind: "agent", agent, attempt: AttemptId.parse(randomUUID()) });
 const status = async (task: TaskId) => String((await w.q("select status from core.tasks where id = $1", [task]))[0]?.status);
 
+// A child still at work: its run ends armed (a timed wake past any clock step here). A run that ends idle leaves a dead end, which
+// its requester hears of (`child.unarmed`) from the unarmed check beside a later pass, blocked on it or not: a wake at no set time.
+const working: AttemptBody = async (ctx) => {
+  await ctx.wake("check-back", { due: new Date(Date.now() + 86_400_000), note: "check back" });
+  return {};
+};
+
 // A parent with a child task the parent's agent asked for (created_by the parent's agent, under the parent).
-// `childBody` is installed before the kids exist: a kid's first run starts the moment it is created, so a body set after would race it.
+// `childBody` (by default `working`) is installed before the kids exist: a kid's first run starts the moment it is created, so a
+// body set after would race it.
 async function family(o: { kids?: number; childBody?: AttemptBody } = {}) {
   const parent = await w.agent("parent");
   const child = await w.agent("child");
-  if (o.childBody) w.bodies.set(child, o.childBody);
+  w.bodies.set(child, o.childBody ?? working);
   const seen: string[][] = [];
   w.bodies.set(parent, async (ctx) => {
     seen.push(kinds(ctx));
@@ -317,7 +325,7 @@ test("a child that closes silently still tells its requester, and a run closing 
       kids: 2,
       childBody: async (ctx) => {
         await known.promise;
-        return ctx.task === silent ? { close: "done" } : {};
+        return ctx.task === silent ? { close: "done" } : working(ctx);
       },
     });
     silent = f.kids[0];
@@ -344,8 +352,8 @@ test("a child that closes silently still tells its requester, and a run closing 
 
 test("a parent blocked on its child gets one run when the child closes: its result, no separate unblocked", async () => {
   w = await shared();
-  // The kid's first run does nothing; the finishing body replaces it between settled runs.
-  const f = await family({ childBody: async () => ({}) });
+  // The kid's first run leaves it at work; the finishing body replaces it between settled runs.
+  const f = await family({ childBody: working });
   const [kid] = f.kids;
   if (!kid) throw new Error("no kid");
   await w.settled(kid);

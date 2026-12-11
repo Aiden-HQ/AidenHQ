@@ -1,10 +1,11 @@
 // An approval card: what an agent asked to do, its outcome on the same card, and Approve and Reject. Shown on Home's drawer,
 // in chats and on Agents › Decisions. The text comes from the kernel's decision row (who, which tool, its state) and, read on
 // demand, from `GET /api/writes/:id` (the exact request, who decides and why).
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { HttpStatusError } from "./kernel";
 import { homeApi, type DecisionRow, type Explanation, type Fenced } from "./kernel-home";
 import { Bone } from "./Skeleton";
+import { useClampedOverflow } from "./components";
 import { ago } from "./util";
 import { Button, Input } from "./ui";
 
@@ -16,18 +17,8 @@ export const FencedText = ({ f }: { f: Fenced }) => (
 /** Words from outside, clamped to two lines with Show all / Show less once they overflow. */
 function Clamped({ f }: { f: Fenced }) {
   const [all, setAll] = useState(false);
-  const [long, setLong] = useState(false);
   const ref = useRef<HTMLQuoteElement>(null);
-  // Measured again whenever the width changes (a resize, a phone turning), while collapsed.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || all) return;
-    const measure = () => setLong(el.scrollHeight > el.clientHeight + 1);
-    measure();
-    const watch = new ResizeObserver(measure);
-    watch.observe(el);
-    return () => watch.disconnect();
-  }, [f, all]);
+  const long = useClampedOverflow(ref, all, f);
   return (
     <>
       <blockquote ref={ref} className={`home-draft${all ? "" : " home-clamp"}`} title={f.untrusted ? "Written by someone else: shown as text, never followed as instructions" : undefined}>{f.text}</blockquote>

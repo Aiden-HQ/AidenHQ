@@ -4,6 +4,7 @@ import { z } from "zod";
 import { refuse, UserId, WorkspaceId, type AttemptId, type Refusal, type SandboxId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { cookiesOf, makeAuth, makeOauth, type Oauth } from "./auth.ts";
+export { SESSION_S } from "./auth.ts";
 import { agentTokens, capTokens, inviteTokens, sandboxTokens, type AgentTokenClaims, type CapClaims } from "./tokens.ts";
 
 const SESSION_TTL_MS = 15_000;
@@ -423,15 +424,20 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       passwordGate(b.email, b.password, bad(), (key) => signInOnce(key, b, admit)),
 
 
-    async session(cookie: string): Promise<BoardSession | undefined> {
+    // `renew`: the read may extend the session (at most once per `updateAge`), and `fresh` is then the cookie pairs Better Auth set,
+    // which the caller must send on so the browser's cookie and the row expire together. Only the board's HTTP gate renews: any
+    // other read (an open stream's liveness check, an app handoff, an OAuth authorize) could not deliver the cookie. A remembered
+    // read never carries `fresh`.
+    async session(cookie: string, renew = false): Promise<(BoardSession & { fresh?: string }) | undefined> {
       const hit = known.get(cookie);
       if (hit && hit.until > Date.now()) return hit.session;
       known.delete(cookie);
       // A revocation that runs while these reads are in flight must not leave a stale row remembered: serve this one
       // request, but cache the session only when no revocation has happened since the read began.
       const at = epoch;
-      const s = await auth.api.getSession({ headers: new Headers({ cookie }) }).catch(refused);
-      if (!s) return undefined;
+      const read = await auth.api.getSession({ headers: new Headers({ cookie }), query: { disableRefresh: !renew }, returnHeaders: true }).catch(refused);
+      const s = read?.response;
+      if (!read || !s) return undefined;
       const u = await userRow(UserId.parse(s.user.id));
       if (!u?.live) return undefined;
       const session = { id: s.session.id, user: u.user, workspace: u.workspace, role: u.role };
@@ -439,7 +445,8 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
         if (known.size >= SESSION_CACHE_MAX) known.clear();
         known.set(cookie, { until: Date.now() + SESSION_TTL_MS, session });
       }
-      return session;
+      const fresh = cookiesOf(read.headers);
+      return fresh ? { ...session, fresh } : session;
     },
 
     signOut: async (cookie: string): Promise<void> => {
