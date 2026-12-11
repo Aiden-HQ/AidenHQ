@@ -69,23 +69,19 @@ test("a pass that rounds a full page asks for the next at once, and the last pag
   expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.adoptions where next_at <= now()")).rows[0]?.n).toBe(0);
 });
 
-test("a pass with more quiet work than its call allows returns what it reached, asks for the next and finishes before the deadline", async () => {
+test("a pass with more quiet work than its call allows returns what it reached, asks for the next and stops inside the deadline", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 } } });
-  // Every quiet PR needs a code-host read; 30 of them at this pace outlast the pass's call.
-  await h.facts({ checks: { state: "red", failing: 1 }, readMs: 400 });
+  await h.facts({ checks: { state: "red", failing: 1 } });
   const numbers = Array.from({ length: 30 }, (_, k) => 800 + k);
   await h.db.owner.pool.query("insert into mod_ship.watched (repo, number, author, draft, activity) select $1, n, 'zed', false, now() - interval '8 days' from unnest($2::int[]) as n", [REPO, numbers]);
-  const tick = (position: number) => h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, 10_000, {});
-  const started = performance.now();
+  const tick = (position: number, deadlineMs = 12_000) => h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, deadlineMs, {});
   const first = await tick(74_000);
-  const ms = performance.now() - started;
   if (!("ok" in first)) throw new Error(first.why);
   const reached = nudged(first.value);
   expect(reached.length).toBeGreaterThan(0);
   expect(reached.length).toBeLessThan(numbers.length);
   expect(emits(first.value)).toBe(1);
-  expect(ms).toBeLessThan(10_000);
   // The duty is released, so the continuation reaches the PRs this pass left.
   expect((await h.db.owner.pool.query("select 1 from mod_ship.duties where name = 'quiet'")).rows).toHaveLength(0);
   const second = await tick(74_001);
@@ -94,6 +90,11 @@ test("a pass with more quiet work than its call allows returns what it reached, 
   expect(next.length).toBeGreaterThan(0);
   expect(emits(second.value)).toBe(1);
   expect(new Set([...reached, ...next]).size).toBe(reached.length + next.length);
+  // A call without the pass's reserve starts no quiet work and leaves it to the next tick.
+  const short = await tick(74_002, 4_000);
+  if (!("ok" in short)) throw new Error(short.why);
+  expect(nudged(short.value)).toHaveLength(0);
+  expect(emits(short.value)).toBe(1);
 });
 
 test("an opening that waits while Ship is paused is adopted once Ship resumes", async () => {

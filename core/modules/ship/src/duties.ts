@@ -260,7 +260,8 @@ export async function onTick(ctx: HostApi, raw: unknown, cfg: Cfg, asked = false
       return mine;
     }));
     out.push(...owed);
-    halt.calls += callEffects(owed);
+    // A retried pass returns a stored duty's effects without running it: those calls count against what is left now.
+    if (ran) halt.calls += callEffects(owed);
   }
   return out;
 }

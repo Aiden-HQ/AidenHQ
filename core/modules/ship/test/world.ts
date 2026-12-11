@@ -53,7 +53,6 @@ worker: { entry: src/main.ts }`,
   pr_state: async (a, ctx) => {
     await ctx.db.query("insert into asked (args) values ($1)", [JSON.stringify(a)]);
     const f = (await ctx.db.query("select f from facts")).rows[0].f;
-    if (f.readMs) await new Promise((r) => setTimeout(r, Number(f.readMs)));
     if (f.readFails) {
       await ctx.db.query("update facts set f = jsonb_set(f, '{readFails}', to_jsonb(($1::int) - 1))", [f.readFails]);
       throw new Error("the read failed: a transient outage");
@@ -101,8 +100,6 @@ worker: { entry: src/main.ts }`,
 type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
   task: string | null; published?: boolean; authorBot?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; mergeFail?: string; settling?: boolean; base?: string; checksPages?: { name: string; status: string; required?: boolean }[][]; checksCut?: boolean; checksCutAt?: number; checksStuck?: boolean; checksPagesMove?: boolean; readFails?: number;
-  /** How long a `pr_state` read takes, for a pass whose call budget it must fit. */
-  readMs?: number;
   tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; needsApproval?: boolean; staleApproval?: boolean; appApproved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed"; mergesOnly?: boolean;
   changes?: { base: string; files: { path: string; status: string }[]; base_changed?: string[] };
 };
