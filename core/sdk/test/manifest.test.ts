@@ -252,6 +252,41 @@ describe("manifest", () => {
   });
 });
 
+describe("dotted tool references", () => {
+  // `<connection>.<tool>` names a tool of another connection of this module; each declaration keeps its own access rule.
+  const refs = (demo: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    base({
+      connections: {
+        demo: conn(demo),
+        bot: conn({ tools: { read: ["peek"], write: ["react"], destructive: ["wipe"] }, sends: { react: { none: "an emoji reaction, no text" }, wipe: { signs: "text" } } }),
+      },
+      ...extra,
+    });
+  const summon = (s: Record<string, unknown>) => refs({}, { sources: { demo: { connection: "demo", summon: s } } });
+  const rows: [string, Record<string, unknown>, string | null][] = [
+    ["by_entry bot.react", refs({ channel: { send: "post", by_entry: { e: "bot.react" } } }), null],
+    ["by_entry bare", refs({ channel: { send: "post", by_entry: { e: "react" } } }), "connections.demo.channel.by_entry.e: react names no connection: write <connection>.<tool>"],
+    ["by_entry leading dot", refs({ channel: { send: "post", by_entry: { e: ".react" } } }), "connections.demo.channel.by_entry.e: .react names no connection: write <connection>.<tool>"],
+    ["by_entry a read", refs({ channel: { send: "post", by_entry: { e: "bot.peek" } } }), "connections.demo.channel.by_entry.e: bot.peek is not a write tool of a connection of this module"],
+    ["by_entry no connection", refs({ channel: { send: "post", by_entry: { e: "ghost.react" } } }), "connections.demo.channel.by_entry.e: ghost.react is not a write tool of a connection of this module"],
+    ["pair_link bare read", refs({ attests: true, pair_link: "list" }), null],
+    ["pair_link bare write", refs({ attests: true, pair_link: "post" }), "connections.demo.pair_link: pair_link post must be a read tool of an attesting connection"],
+    ["pair_link bot.peek", refs({ attests: true, pair_link: "bot.peek" }), null],
+    ["pair_stalled a write", refs({ attests: true, pair_stalled: "bot.react" }), "connections.demo.pair_stalled: pair_stalled bot.react must be a read tool of one of this module's connections"],
+    ["pair_link no connection", refs({ attests: true, pair_link: "ghost.peek" }), "connections.demo.pair_link: pair_link ghost.peek must be a read tool of one of this module's connections"],
+    ["react bare, unchecked", summon({ react: "nope" }), null],
+    ["react bot.react", summon({ react: "bot.react" }), null],
+    ["react a read", summon({ react: "bot.peek" }), "sources.demo.summon.react: bot.peek is not a write tool of a connection of this module"],
+    ["react by entry", summon({ by_entry: { e: "ghost.react" } }), "sources.demo.summon.react: ghost.react is not a write tool of a connection of this module"],
+    ["reply bare, own connection", summon({ reply: "post" }), null],
+    ["reply a signed destructive", summon({ reply: "bot.wipe" }), null],
+    ["reply unsigned", summon({ reply: "bot.react" }), "sources.demo.summon.reply: bot.react must declare sends.react.signs: text"],
+    ["reply a read", summon({ reply_first: "bot.peek" }), "sources.demo.summon.reply: bot.peek is not a write tool of a connection of this module"],
+    ["reply bare, missing", summon({ reply_by_entry: { e: "nope" } }), "sources.demo.summon.reply: nope is not a write tool of a connection of this module"],
+  ];
+  for (const [label, raw, want] of rows) test(label, () => expect(errorsOf(raw)).toEqual(want === null ? [] : [want]));
+});
+
 describe("oauth scope groups", () => {
   const withScopes = (scopes: Record<string, unknown>) =>
     base({ connections: { demo: { transport: { kind: "http", base: "https://api.example.test", auth: { oauth: { register: "dynamic", scopes } } }, tools: { read: ["list"], write: [], destructive: [] } } } });
