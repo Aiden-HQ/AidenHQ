@@ -203,8 +203,9 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs, o: { owner?: 
       if (conn.decl.app?.only && !minted) refuse(need ? `app_required: the ${need.identity} App is not installed on ${need.target}, or is not set up` : `app_required: ${bound.connection} is the ${conn.decl.app.identity ?? "install"} App's alone, and this request is not a repository read it can send`);
       if (minted && need) asApp = { id: minted.app, target: need.target, identity: need.identity, ...(conn.decl.app?.only ? { only: true as const } : {}) };
       const cred = minted ? { headers: { authorization: `Bearer ${minted.token}` } } : await credentialFor(d.credentials, appOf(bound.account) !== undefined ? { connection: bound.connection, account: "default" } : bound);
-      // An outage is the vendor's sentence, never a missing sign-in.
+      // An outage, or a lookup that failed, is a failure the module may retry, never a missing sign-in.
       if ("outage" in cred) throw new Error(cred.outage);
+      if ("error" in cred) throw cred.error;
       const creds = "headers" in cred ? cred.headers : missing();
       for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
       Object.assign(headers, creds);

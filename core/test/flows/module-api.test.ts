@@ -599,11 +599,13 @@ describe("a vendor's echo", () => {
     ["json-escaped", (v) => JSON.stringify(v).slice(1, -1).replaceAll("/", "\\/")],
     ["unicode-escaped", (v) => [...v].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("")],
   ];
-  test.each([
-    ["a sign-in's key", { credential: true } as const, 'vendor/tok"en-echoed', "vendor/tok"],
-    ["a numeric key", { credential: true } as const, "98765432123", "98765432123"],
-    ["a map secret's short entry", { secret: "app_keys", secret_key: "aria", secret_field: "bot_token" } as const, "k9", "k9"],
-  ])("%s the vendor echoes in any spelling, in the body, a key, a header or an error page, never reaches the module", async (_n, how, key, needle) => {
+  test("a key the vendor echoes in any spelling, in the body, a key, a header or an error page, never reaches the module", async () => {
+    // Each case binds its own account (a sign-in's key, a numeric key) or sends a map secret's short entry.
+    const cases = [
+      { account: "a", how: { credential: true }, key: 'vendor/tok"en-echoed', needle: "vendor/tok" },
+      { account: "n", how: { credential: true }, key: "98765432123", needle: "98765432123" },
+      { account: "a", how: { secret: "app_keys", secret_key: "aria", secret_field: "bot_token" }, key: "k9", needle: "k9" },
+    ];
     const table = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
@@ -617,19 +619,22 @@ describe("a vendor's echo", () => {
     });
     try {
       const n = netPolicy({ allow: [`127.0.0.1:${table.port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true });
-      h = await hostWorld({ net: n, credentials: { "probe-vendor/a": { authorization: `Bearer ${key}` } } });
-      await h.vault.vault.put("secrets/probe/app_keys", JSON.stringify({ aria: { app_token: "unused-app-token", bot_token: key } }));
-      const calls = SPELLINGS.flatMap(([name]) => ["", "?error"].map((q) => ({ fn: "http.fetch", args: { url: `http://vendor.test:${table.port}/${name}${q}`, ...how } })));
-      const out = await probe(h, calls, { ref: { bound: { connection: "probe-vendor", account: "a" } } });
-      const answers = z.object({ ok: z.literal(true), value: z.array(z.object({ ok: z.object({ status: z.number(), body: z.string(), headers: z.record(z.string(), z.string()) }) })) }).parse(out).value;
-      expect(answers.map((a) => a.ok.status)).toEqual(SPELLINGS.flatMap(() => [200, 500]));
+      h = await hostWorld({ net: n, credentials: { "probe-vendor/a": { authorization: `Bearer ${cases[0]?.key}` }, "probe-vendor/n": { authorization: `Bearer ${cases[1]?.key}` } } });
+      await h.vault.vault.put("secrets/probe/app_keys", JSON.stringify({ aria: { app_token: "unused-app-token", bot_token: cases[2]?.key } }));
       // Every spelling read back as the module would: URL-decoded, and a JSON body's keys, strings and numbers.
       const texts = (v: unknown): string[] => (v !== null && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => [k, ...texts(x)]) : [String(v)]);
-      for (const { ok } of answers) {
-        const seen = [ok.body, ok.headers["x-debug-auth"] ?? ""];
-        const read = [...seen, ...seen.map((t) => decodeURIComponent(t.replace(/%(?![0-9A-Fa-f]{2})/g, "%25"))), ...(ok.status === 200 ? texts(JSON.parse(ok.body)) : [])];
-        for (const t of read) expect(t).not.toContain(needle);
-        expect(ok.body).toContain("<redacted>");
+      for (const c of cases) {
+        const calls = SPELLINGS.flatMap(([name]) => ["", "?error"].map((q) => ({ fn: "http.fetch", args: { url: `http://vendor.test:${table.port}/${name}${q}`, ...c.how } })));
+        const out = await probe(h, calls, { ref: { bound: { connection: "probe-vendor", account: c.account } } });
+        const answers = z.object({ ok: z.literal(true), value: z.array(z.object({ ok: z.object({ status: z.number(), body: z.string(), headers: z.record(z.string(), z.string()) }) })) }).parse(out).value;
+        expect(answers.map((a) => a.ok.status)).toEqual(SPELLINGS.flatMap(() => [200, 500]));
+        for (const { ok } of answers) {
+          const read = [ok.body, decodeURIComponent(ok.body.replace(/%(?![0-9A-Fa-f]{2})/g, "%25")), ...(ok.status === 200 ? texts(JSON.parse(ok.body)) : [])];
+          for (const t of read) expect(t).not.toContain(c.needle);
+          expect(ok.body).toContain("<redacted>");
+          // The header carried the key alone, in the same spelling: all of it is cut.
+          if (ok.status === 200) expect(ok.headers["x-debug-auth"]).toBe("<redacted>");
+        }
       }
     } finally {
       table.stop(true);

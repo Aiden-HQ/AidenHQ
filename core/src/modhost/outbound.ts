@@ -12,15 +12,16 @@ export type Credentials = {
 };
 
 /** A connection's credential headers for one account: `outage` is the vendor's sentence when its token endpoint is down
- *  (not a missing sign-in, so the owner is not sent to reconnect), `missing` when no usable credential is saved. */
-export async function credentialFor(credentials: Credentials, at: { connection: string; account: string }): Promise<{ headers: Record<string, string> } | { outage: string } | { missing: true }> {
+ *  (not a missing sign-in, so the owner is not sent to reconnect), `missing` when no usable credential is saved, or with
+ *  `error` when the lookup itself failed (the kernel's store, not the sign-in): a caller that can retry says so. */
+export async function credentialFor(credentials: Credentials, at: { connection: string; account: string }): Promise<{ headers: Record<string, string> } | { outage: string } | { missing: true; error?: unknown }> {
   try {
     const headers = await credentials.headers(at);
     return headers ? { headers } : { missing: true };
   } catch (err) {
     if (err instanceof SignInUnavailable) return { outage: err.message };
     console.error(`modhost: the credential of ${at.connection} could not be had`, err);
-    return { missing: true };
+    return { missing: true, error: err };
   }
 }
 
