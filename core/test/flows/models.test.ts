@@ -661,9 +661,12 @@ const canaryLimits = { dayUsd: 100, monthUsd: 1000, taskUsd: 50 };
 const on = (model: string, provider: "openrouter" | "chatgpt" = "openrouter") => ({ model, provider });
 const messages = (model: string) => ({ model, provider: "openrouter" as const, engine: "claude-code", route: "messages" as const });
 
-async function canaryWorld(o: { dayUsd?: number; priceIn?: number; classify?: GatewayDeps["classify"] } = {}) {
+// The day's limit is the install's: a case that fits a probe to it takes a database of its own.
+async function canaryWorld(o: { dayUsd?: number; priceIn?: number; classify?: GatewayDeps["classify"]; ownDb?: boolean } = {}) {
+  const d = o.ownDb ? await withDb() : db;
+  if (o.ownDb) stop.push(() => d.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
-  await db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
+  await d.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
   // One model's endpoint refuses what the others take; another is rate limited; a third refuses only its first probe.
   let flaky = 0;
   const failed = { type: "response.failed", response: { status: "failed", error: { code: 400, message: "stream refused" } } };
@@ -685,15 +688,15 @@ async function canaryWorld(o: { dayUsd?: number; priceIn?: number; classify?: Ga
   });
   stop.push(() => or.stop());
   const gateway: GatewayDeps = {
-    store: db.store,
+    store: d.store,
     limits: () => ({ ...canaryLimits, ...(o.dayUsd === undefined ? {} : { dayUsd: o.dayUsd }) }),
     price: (m) => (m === "vendor/cold" ? "cold" : m.startsWith("vendor/") ? { ...PRICE(m), ...(o.priceIn === undefined ? {} : { in: o.priceIn, out: o.priceIn }) } : "unlisted"),
     openrouterKey: () => "or-key",
     upstream: or.url,
     classify: o.classify ?? ((_p, status, text) => createOpenRouter({ secret: { secret: () => "k" } }).classify(status, text)),
   };
-  const deps = { store: db.store, ws, gateway, release: "core-2026.12.20", confirmMs: 0, log: () => undefined };
-  const open = async () => (await db.owner.tx((tx) => tx.query("select 1 from core.spend where workspace_id = $1 and status = 'reserved'", [ws]))).rows.length;
+  const deps = { store: d.store, ws, gateway, release: "core-2026.12.20", confirmMs: 0, log: () => undefined };
+  const open = async () => (await d.owner.tx((tx) => tx.query("select 1 from core.spend where workspace_id = $1 and status = 'reserved'", [ws]))).rows.length;
   return { ws, or, deps, open };
 }
 
@@ -792,7 +795,7 @@ for (const [name, world, targets, want] of [
   ["one over the spend limit is skipped, not unhealthy", { dayUsd: 0 }, [on(BROKEN)], { checked: 0, requests: 0 }],
   ["a model whose price list never loaded is skipped: no request reached a provider", {}, [on("vendor/cold")], { checked: 0, requests: 0 }],
   // A model priced so its call cannot fit under the day limit: the gateway answers 402 without contacting the vendor.
-  ["the gateway's own spend refusal is never the model's, even for a provider that reads a 402 as a refusal", { dayUsd: 0.05, priceIn: 1e6, classify: (_p: unknown, _s: unknown, text: string) => ({ kind: "request" as const, message: text }) }, [on(GOOD)], { requests: 0 }],
+  ["the gateway's own spend refusal is never the model's, even for a provider that reads a 402 as a refusal", { ownDb: true, dayUsd: 0.05, priceIn: 1e6, classify: (_p: unknown, _s: unknown, text: string) => ({ kind: "request" as const, message: text }) }, [on(GOOD)], { checked: 0, requests: 0 }],
 ] as const) {
   test(name, async () => {
     const w = await canaryWorld(world as Parameters<typeof canaryWorld>[0]);
@@ -805,6 +808,8 @@ for (const [name, world, targets, want] of [
 
 test("the probe's models are code review's alone, each with its engine and the engine's route", async () => {
   expect(await configuredModels({})).toEqual([]);
+  const only = await configuredModels({ review: async () => [{ engine: "codex", model: "vendor/c", route: "responses" }, { engine: "codex", model: "vendor/review", route: "responses" }] });
+  expect(only.map((t) => `${t.provider}:${t.model}`).sort()).toEqual(["openrouter:vendor/c", "openrouter:vendor/review"]);
   const list = await configuredModels({
     review: async () => [
       { engine: "claude-code", model: "vendor/claude", route: "messages" },
