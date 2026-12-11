@@ -14,6 +14,7 @@ agents:
     description: Designs new agents from a one-line wish (definition, handbook, grants, schedules) and onboards each on its first work until it runs on its own.
     reports_to: chief-of-staff
     skills:
+      - agent-builder.agent-build-flow
       - agent-builder.agent-definition
       - agent-builder.agent-design
       - agent-builder.design-doc
