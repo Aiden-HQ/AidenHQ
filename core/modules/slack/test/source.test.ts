@@ -1080,6 +1080,32 @@ test("with bulk ingest off, what Intake needs is stored and announced and chatte
     expect((await s.events()).map((e) => e.source_id)).toEqual(["T1/D1:1701000200.000100/"]);
   }));
 
+test("a channel's member count is Slack's own, asked once a day per channel, and unknown when Slack does not say", async () => {
+  forgetDms();
+  const calls: string[] = [];
+  const ask: ReturnType<Push["ask"]> = async (_r, method, p) => {
+    calls.push(`${method}:${p.channel}:${p.include_num_members}`);
+    if (p.channel === "CBROKEN") throw new SlackError(method, "internal_error");
+    return { ok: true, channel: { id: p.channel, is_channel: true, ...(p.channel === "CSMALL" ? { num_members: 4 } : {}) } };
+  };
+  const size = async (channel: string, ts: string) => {
+    const r = await webhook(pushOf({ ask }), { type: "events_api", payload: { team_id: "T1", authorizations: [{ is_bot: false }], event: { type: "message", channel, channel_type: "channel", user: "UOTHER", text: "can you look?", ts } } });
+    if (!("items" in r)) throw new Error("refused");
+    return [r.items[0]?.events?.[0]?.addressing?.conversation_size, r.items[0]?.requiredBy];
+  };
+  // A small channel's untagged message is Intake's to read; a channel of unknown size keeps needing a tag.
+  expect(await size("CSMALL", "1701000900.000100")).toEqual([4, ["intake"]]);
+  expect(await size("CSMALL", "1701000901.000100")).toEqual([4, ["intake"]]);
+  expect(calls).toEqual(["conversations.info:CSMALL:true"]);
+  expect(await size("CBROKEN", "1701000902.000100")).toEqual([null, []]);
+  expect(await size("CNOCOUNT", "1701000903.000100")).toEqual([null, []]);
+  // Deliveries arriving together share one read.
+  forgetDms();
+  calls.length = 0;
+  await Promise.all(["1701000910.000100", "1701000911.000100", "1701000912.000100"].map((ts) => size("CSMALL", ts)));
+  expect(calls).toEqual(["conversations.info:CSMALL:true"]);
+});
+
 test("parties: a DM or group DM names its members, a channel message the users it mentions, as Slack gives them", async () => {
   forgetDms();
   const ask: ReturnType<Push["ask"]> = async (_r, method, p) =>

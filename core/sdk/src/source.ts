@@ -116,6 +116,9 @@ export const Addressing = z.strictObject({
 });
 export type Addressing = z.infer<typeof Addressing>;
 
+// A channel or group conversation of this many members or more is wide: a message in it that reaches nobody is nobody's ask of the owner.
+export const GROUP_GATE = 6;
+
 export const SourceEvent = z.strictObject({
   connection: z.string().optional(),
   // The vendor namespace the id is unique in, for a source that declares `namespace: "event"`.
