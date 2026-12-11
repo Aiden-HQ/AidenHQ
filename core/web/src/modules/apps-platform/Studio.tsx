@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { chatApi } from "../../kernel-chat";
 import { tasksApi } from "../../kernel-tasks";
-import { Composer, Conversation, type Mate } from "../../ChatPane";
+import { Conversation } from "../../ChatPane";
+import { Composer, type Mate } from "../../Composer";
 import { useQuery } from "../../cache";
 import { appsApi } from "./apps-api";
 import { APP_QUERIES } from "./hooks";
@@ -378,7 +379,7 @@ function Thread({ kind, name, title, task, mates }: { kind: StudioKind; name: st
     if (!request.id) return <div className="apps-skeleton" aria-busy="true" />;
     const id = request.id;
     // The thread is the request's own task: a follow-up is a comment on it, never a message to the builder's standing chat.
-    return <Conversation key={id} agent={builder ?? { key: BUILDER_KEYS[kind], name: KIND[kind].builder }} task={id} mates={mates} compact intercept={async (text, files) => {
+    return <Conversation key={id} agent={builder ?? { key: BUILDER_KEYS[kind], name: KIND[kind].builder }} task={id} mates={mates} variant="sheet" intercept={async (text, files) => {
       // The attachments go to the request's task first, then the words, as the conversation itself would.
       for (const f of files) await chatApi.attach(id, f);
       if (text.trim()) await tasksApi.comment(id, text);

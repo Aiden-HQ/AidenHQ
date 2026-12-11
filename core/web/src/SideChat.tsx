@@ -1,7 +1,8 @@
 // The side chat beside a task (the task page): ask about the task without posting on it or waking its agent. The first question
 // makes the chat (with Aiden, one per task); after that it is a chat like any other, kept with the task and listed on it.
 import { useRef, useState } from "react";
-import { Composer, Conversation, PendingBubble, UnconfirmedSend, carryDraft, dropDraft, useMates, type Pending } from "./ChatPane";
+import { Conversation, PendingBubble, useMates, type Pending } from "./ChatPane";
+import { Composer, UnconfirmedSend, carryDraft, dropDraft } from "./Composer";
 import { HttpStatusError } from "./kernel";
 import { chatApi } from "./kernel-chat";
 import type { IssueView } from "./kernel-tasks";
@@ -71,7 +72,7 @@ export function SideChat({ issue, onChanged }: Props) {
       ) : (
         <div className="side-chat-box">
           {issue.aside ? (
-            <Conversation key={issue.aside.id} task={issue.aside.id} agent={aiden} mates={mates} compact empty="Ask what is going on, or why it stopped." />
+            <Conversation key={issue.aside.id} task={issue.aside.id} agent={aiden} mates={mates} variant="sheet" empty="Ask what is going on, or why it stopped." />
           ) : (
             <div className="chatpane">
               <section className="ws-main conv">
