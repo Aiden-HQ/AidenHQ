@@ -2,7 +2,7 @@ import { labelRoute } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { Refusal, UserId, WorkspaceId } from "../kinds/index.ts";
 import { setCookies } from "./cookies.ts";
-import { InputError, isRaw, isRefusal, refusalBody, statusOf, type AnyRoute, type Ctx } from "./route.ts";
+import { bodyOf, InputError, isRaw, isRefusal, refusalBody, statusOf, WithCookies, type AnyRoute, type Ctx } from "./route.ts";
 
 // The legacy board's headers; `frame-src 'self'` keeps module page frames on this origin.
 export const SECURITY_HEADERS: Record<string, string> = {
@@ -31,7 +31,8 @@ type Hit = { route: AnyRoute; params: Record<string, string> };
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { ...SECURITY_HEADERS, "cache-control": "no-store", ...headers } });
-export const refused = (status: number, r: Refusal & Record<string, unknown>) => json(status, refusalBody(r));
+// A 429 says when to try again.
+export const refused = (status: number, r: Refusal & Record<string, unknown>) => json(status, refusalBody(r), status === 429 ? { "retry-after": "1" } : {});
 const bearerOf = (req: Request) => /^Bearer (\S{1,2000})$/.exec(req.headers.get("authorization") ?? "")?.[1];
 
 function match(routes: AnyRoute[], method: string, path: string): Hit | undefined {
@@ -59,11 +60,14 @@ function match(routes: AnyRoute[], method: string, path: string): Hit | undefine
 
 // A cookie can ride a request another site makes, so a cookie mutation must prove it came from this origin's own page:
 // a JSON body (a cross-site form can't send one without a preflight) and exactly this Origin. SameSite doesn't stop a sibling
-// host of the same site (an app), and a browser always sends Origin on a non-GET fetch, so a missing one is refused.
-export function sameOrigin(req: Request, origin: string): boolean {
+// host of the same site (an app), and a browser always sends Origin on a non-GET fetch, so a missing one is refused, except
+// in `scripts` mode: a route that only sets the session cookies (sign-in) also takes a script's request with no Origin.
+function fromPage(req: Request, origin: string, mode: "strict" | "scripts"): boolean {
   const type = (req.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
-  return type === "application/json" && req.headers.get("origin") === origin;
+  const from = req.headers.get("origin");
+  return type === "application/json" && (from === origin || (mode === "scripts" && from === null));
 }
+const CROSS_SITE = { code: "cross_site", why: "this request didn't come from the board's own page" };
 
 // `Secure` on every cookie a raw route sets, when the board is served over https.
 function finish(res: Response, https: boolean): Response {
@@ -94,13 +98,14 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
   const who = async (req: Request, hit: Hit, origin: string, fresh: string[]): Promise<Who | Response> => {
     switch (hit.route.auth) {
       case "none":
+        if (hit.route.csrf && !fromPage(req, origin, hit.route.csrf)) return json(403, CROSS_SITE);
         return { ws: gate.ws };
       case "session": {
         const s = await gate.identity.session(req.headers.get("cookie") ?? "", true);
         // A credential of another workspace in the same store is no credential here (this listener serves `gate.ws` only).
         if (!s || s.workspace !== gate.ws) return json(401, { code: "signed_out", why: "sign in" });
         if (s.role !== "owner") return json(403, { code: "not_owner", why: "only the owner uses the board" });
-        if (req.method !== "GET" && !sameOrigin(req, origin)) return json(403, { code: "cross_site", why: "this request didn't come from the board's own page" });
+        if (req.method !== "GET" && !fromPage(req, origin, "strict")) return json(403, CROSS_SITE);
         // A read that extended the session carries the cookie to re-send, so the browser's expires with the row.
         if (s.fresh) fresh.push(...setCookies(s.fresh));
         return { ws: s.workspace, user: s.user };
@@ -147,13 +152,16 @@ export function serveBoard(gate: Gate, routes: AnyRoute[]): (req: Request) => Pr
       if (!(err instanceof InputError)) throw err;
       return json(400, { code: "invalid_input", why: "the input doesn't match", errors: err.errors });
     }
-    if (isRefusal(out)) return refused(statusOf(out.code), out);
-    const parsed = r.output.safeParse(out);
+    if (isRefusal(out)) return refused(statusOf(out.code, r.statuses), out);
+    const parsed = r.output.safeParse(bodyOf(out));
     if (!parsed.success) {
       console.error("board: a route's answer didn't match its contract", r.method, r.path, parsed.error.message);
       return json(500, { code: "internal", why: "the kernel's answer didn't match its contract" });
     }
-    return json(200, parsed.data);
+    const res = json(200, parsed.data);
+    if (!(out instanceof WithCookies)) return res;
+    for (const c of out.cookies) res.headers.append("set-cookie", c);
+    return finish(res, origin.startsWith("https:"));
   };
 
   return async (req) => {

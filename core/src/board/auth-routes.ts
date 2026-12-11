@@ -34,8 +34,8 @@ import {
   Ok,
 } from "./contract.ts";
 import { cleared, setCookies } from "./cookies.ts";
-import { refused, sameOrigin } from "./http.ts";
-import { NoInput, route, type AnyRoute, type RawRoute } from "./route.ts";
+import { refused } from "./http.ts";
+import { NoInput, route, WithCookies, type AnyRoute, type RawRoute } from "./route.ts";
 
 export type AuthDeps = {
   store: Store;
@@ -71,17 +71,8 @@ const redirect = (to: string, cookies: string[] = []) => {
   for (const c of cookies) h.append("set-cookie", c);
   return new Response(null, { status: 302, headers: h });
 };
-const answer = (status: number, body: unknown, cookies: string[] = [], headers: Record<string, string> = {}) => {
-  const h = new Headers({ "content-type": "application/json", "cache-control": "no-store", ...headers });
-  for (const c of cookies) h.append("set-cookie", c);
-  return new Response(JSON.stringify(body), { status, headers: h });
-};
-const jsonFromHere = (req: Request, origin: string): boolean => {
-  if ((req.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() !== "application/json") return false;
-  const from = req.headers.get("origin");
-  return from === null || from === origin;
-};
-const bad = () => answer(400, { code: "invalid_input", why: "the input doesn't match" });
+// An account of another workspace, or a wrong password or code: one answer, so neither is told apart.
+const WRONG = refuse("invalid_credentials", "the email, password or code is wrong");
 
 /** Sign-in, sessions, devices, the owner MCP's OAuth server, and OIDC, all on the one origin (3a's sign-in routes share the listener). */
 export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: string, path: string, ws: WorkspaceId): (Refusal & { status: number }) | undefined } {
@@ -125,60 +116,54 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       output: SignInOptions,
       handle: async ({ ws }) => ({ login: oidcMode(ws) ? "oidc" : "password", issuer: oidcMode(ws) ? (oidcSettings()?.issuer ?? null) : null }),
     }),
-    {
+    route({
+      // Sign-in sets the session cookies, so a cross-site form (text/plain JSON) must not sign a browser in as someone else;
+      // a client with no browser headers (a script) passes. Every refusal but a closed door or the rate limit is a wrong credential.
       method: "POST",
       path: "/api/sign-in",
       auth: "none",
-      raw: async (req, { ws }) => {
-        // Sign-in sets the session cookies, so a cross-site form (text/plain JSON) must not sign a browser in as someone else;
-        // a client with no browser headers (a script) passes.
-        if (!jsonFromHere(req, d.origin())) return answer(403, { code: "cross_site", why: "this request didn't come from the board's own page" });
-        const b = await readJson(req, SignInInput);
-        if (!b) return bad();
+      csrf: "scripts",
+      statuses: { "*": 401 },
+      input: SignInInput,
+      output: Ok,
+      handle: async ({ ws, input }) => {
         // An account of another workspace answers like a wrong password: this listener signs in its own workspace only.
-        const r = await d.identity.signIn(b, async (own) => (own !== ws ? refuse("invalid_credentials", "the email, password or code is wrong") : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined));
-        if ("kind" in r) return answer(r.code === OIDC_ONLY.code ? OIDC_ONLY.status : r.code === "rate_limited" ? 429 : 401, { code: r.code, why: r.why }, [], r.code === "rate_limited" ? { "retry-after": "1" } : {});
-        return answer(200, { ok: true }, setCookies(r.cookie));
+        const r = await d.identity.signIn(input, async (own) => (own !== ws ? WRONG : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined));
+        return "kind" in r ? r : new WithCookies({ ok: true }, setCookies(r.cookie));
       },
-    },
-    {
+    }),
+    route({
       // A new account's first authenticator (a member the owner added): the answer's otpauth URI goes into an
       // authenticator app, and the first sign-in with its code confirms it. Refused once one is confirmed, and limited as
       // sign-in is.
       method: "POST",
       path: "/api/sign-in/enroll",
       auth: "none",
-      raw: async (req, { ws }) => {
-        const b = await readJson(req, EnrollInput);
-        if (!b) return bad();
-        // An account of another workspace answers like a wrong password; the committed login policy is read again.
-        const r = await d.identity.enrollTotp(b, async (own) => (own !== ws ? refuse("invalid_credentials", "the email, password or code is wrong") : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined));
-        if (!("kind" in r)) return answer(200, Enrolled.parse(r));
-        return answer(r.code === OIDC_ONLY.code ? OIDC_ONLY.status : r.code === "rate_limited" ? 429 : 401, { code: r.code, why: r.why }, [], r.code === "rate_limited" ? { "retry-after": "1" } : {});
-      },
-    },
-    {
+      statuses: { "*": 401 },
+      input: EnrollInput,
+      output: Enrolled,
+      // An account of another workspace answers like a wrong password; the committed login policy is read again.
+      handle: ({ ws, input }) => d.identity.enrollTotp(input, async (own) => (own !== ws ? WRONG : (await d.store.tx((tx) => d.login(tx, ws))).oidc ? OIDC_ONLY : undefined)),
+    }),
+    route({
       // The committed policy is read again, as for backup codes: a switch to OIDC closes this at once.
       method: "POST",
       path: "/api/password",
       auth: "session",
-      raw: async (req, { ws, user }) => {
-        const b = await readJson(req, PasswordChange);
-        if (!b || !user) return bad();
-        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return answer(OIDC_ONLY.status, { code: OIDC_ONLY.code, why: OIDC_ONLY.why });
-        const r = await d.identity.changePassword(req.headers.get("cookie") ?? "", user, b);
-        // A wrong current password is 422, not 401: the web reads every 401 as signed out.
-        if ("kind" in r) {
-          if (r.code === "weak_password") return answer(400, { code: r.code, why: r.why });
-          if (r.code === "rate_limited") return answer(429, { code: r.code, why: r.why }, [], { "retry-after": "1" });
-          return answer(422, { error: "wrong_password", code: "wrong_password", why: r.why });
-        }
+      // A wrong current password is 422, not 401: the web reads every 401 as signed out.
+      statuses: { weak_password: 400 },
+      input: PasswordChange,
+      output: Ok,
+      handle: async ({ ws, user, input, req }) => {
+        if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
+        const r = await d.identity.changePassword(req.headers.get("cookie") ?? "", user, input);
+        if ("kind" in r) return r.code === "weak_password" || r.code === "rate_limited" ? r : refuse("wrong_password", r.why);
         // Better Auth owns the password change's transaction; the audit row follows its commit, as the change has taken effect.
         const { rows } = await d.store.pool.query("select email from core.users where id = $1", [user]);
         await audit(ws, user, { kind: "account.password_changed", target: z.string().parse(rows[0]?.email), detail: "Password changed" });
-        return answer(200, { ok: true }, setCookies(r.cookie));
+        return new WithCookies({ ok: true }, setCookies(r.cookie));
       },
-    },
+    }),
     route({
       method: "GET",
       path: "/api/people",
@@ -315,19 +300,21 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         return typeof id === "string" ? { id } : id;
       },
     }),
-    {
+    route({
       // Any signed-in person ends their own session here, a member too (the session gate admits only the owner), with the
       // same check the gate makes on a mutation that it came from the board's own page.
       method: "POST",
       path: "/api/sign-out",
       auth: "none",
-      raw: async (req) => {
-        if (!sameOrigin(req, d.origin())) return answer(403, { code: "cross_site", why: "this request didn't come from the board's own page" });
+      csrf: "strict",
+      input: NoInput,
+      output: Ok,
+      handle: async ({ req }) => {
         const cookie = req.headers.get("cookie") ?? "";
         await d.identity.signOut(cookie);
-        return answer(200, { ok: true }, cleared(cookie));
+        return new WithCookies({ ok: true }, cleared(cookie));
       },
-    },
+    }),
     route({
       method: "GET",
       path: "/api/session",
@@ -450,7 +437,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
           }
           return redirect(`/#/sign-in?next=${encodeURIComponent(here)}`);
         }
-        if (s.role !== "owner") return answer(403, { code: "not_owner", why: "only the owner connects an MCP client" });
+        if (s.role !== "owner") return refused(403, refuse("not_owner", "only the owner connects an MCP client"));
         return oauth(req, "/oauth2/authorize");
       },
     },
@@ -470,7 +457,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "session",
       raw: async (req) => {
         const b = await readJson(req, ConsentInput);
-        if (!b) return bad();
+        if (!b) return refused(400, refuse("invalid_input", "the input doesn't match"));
         const h = new Headers(req.headers);
         h.set("content-type", "application/json");
         h.delete("content-length");

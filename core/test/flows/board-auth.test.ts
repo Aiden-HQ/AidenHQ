@@ -17,8 +17,8 @@ import { until } from "../until.ts";
 
 afterEach(closeBoards);
 
-// A malformed body's 400 names nothing more today.
-const MALFORMED_EXTRA: string[] = [];
+// A malformed body's 400 also names each field that didn't match.
+const MALFORMED_EXTRA = ["errors"];
 
 
 
@@ -797,7 +797,7 @@ test("sessions mark this browser, the session names its build, and a new passwor
 
   // A wrong current password is not "signed out": the web reads every 401 that way.
   const wrong = await b.post("/api/password", first, { current: "not it at all", password: "a brand new password" });
-  expect([wrong.status, await wrong.json()]).toEqual([422, expect.objectContaining({ error: "wrong_password" })]);
+  expect([wrong.status, await wrong.json()]).toEqual([422, expect.objectContaining({ code: "wrong_password" })]);
   expect((await b.post("/api/password", first, { current: owner.password, password: "short" })).status).toBe(400);
   const changed = await b.post("/api/password", first, { current: owner.password, password: "a brand new password" });
   expect(changed.status).toBe(200);
@@ -1090,7 +1090,7 @@ test("the sign-in, password and first-run doors answer the same statuses and bod
     "password, signed out": refused(401, "signed_out"),
     "password, malformed": refused(400, "invalid_input", MALFORMED_EXTRA),
     "password, weak": refused(400, "weak_password"),
-    "password, wrong current": refused(422, "wrong_password", ["error"]),
+    "password, wrong current": refused(422, "wrong_password"),
     "password, changed": ok(["ok"], true),
     "state, unknown link": refused(410, "setup_link_used"),
     "state, the link": ok(["email", "name", "step"]),

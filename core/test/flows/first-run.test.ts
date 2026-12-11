@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { connectionStatusPort, firstRunRoutes, hashToken, issueSetupLink, isRaw, providerSignin, type FirstRunDeps } from "../../src/board/index.ts";
+import { connectionStatusPort, firstRunRoutes, hashToken, issueSetupLink, providerSignin, serveBoard, type FirstRunDeps } from "../../src/board/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { newMasterKey } from "../../src/modhost/index.ts";
@@ -39,12 +39,11 @@ async function setup(o: { after?: FirstRunDeps["after"]; now?: () => Date; verif
     return "kind" in r ? r : { connected: true as const };
   } : async (key: string) => (vault.set("openrouter_key", key), puts.push("openrouter_key"), { connected: true as const }));
   const routes = firstRunRoutes({ store: db.store, identity, ws, vault: { get: (n) => vault.get(n) }, ...(o.verifyKey ? { verifyKey: o.verifyKey } : {}), setKey, ...(o.after ? { after: o.after } : {}), ...(o.now ? { now: o.now } : {}) });
+  // Through the Board's gate, as the first-run page calls it (no session, no Origin).
+  const gate = serveBoard({ identity, ws, origin: () => "http://localhost:3121" }, routes);
   const call = async (method: string, path: string, body?: unknown) => {
-    const r = routes.find((x) => x.method === method && x.path === path);
-    if (!r || !isRaw(r)) throw new Error(`no route ${method} ${path}`);
     const url = `http://localhost:3121${path}${method === "GET" && body ? `?token=${(body as { token: string }).token}` : ""}`;
-    const req = new Request(url, { method, ...(method === "GET" ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }) });
-    const res = await r.raw(req, { ws, via: "board", params: {}, req });
+    const res = await gate(new Request(url, { method, ...(method === "GET" ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }) }));
     return { status: res.status, body: (await res.json()) as Record<string, unknown>, cookie: res.headers.get("set-cookie") };
   };
   const link = async (extra: { email?: string; name?: string; now?: Date } = {}) => {

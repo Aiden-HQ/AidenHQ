@@ -36,6 +36,16 @@ export const EnrollInput = Credentials;
 export const Enrolled = z.object({ uri: z.string() });
 export const PasswordChange = z.object({ current: z.string().max(1024), password: z.string().max(1024) });
 
+// First run's four steps, each bound to the one-time setup token (an unknown or missing one is a used link).
+const SetupToken = z.string().min(16).max(200);
+export const FirstRunQuery = z.object({ token: z.string().max(200).default("") });
+export const FirstRunState = z.object({ step: z.enum(["account", "totp", "finish"]), email: z.string().nullable(), name: z.string().nullable() });
+export const FirstRunAccount = z.strictObject({ token: SetupToken, email: z.email(), name: z.string().trim().min(1).max(200), password: z.string().min(1).max(1_000) });
+export const FirstRunAccountMade = z.object({ ok: z.literal(true), enrolled: z.boolean() });
+export const FirstRunTotp = z.strictObject({ token: SetupToken, password: z.string().min(1).max(1_000) });
+export const FirstRunTotpAnswer = z.union([z.object({ enrolled: z.literal(true) }), z.object({ enrolled: z.literal(false), uri: z.string() })]);
+export const FirstRunFinish = z.strictObject({ token: SetupToken, password: z.string().min(1).max(1_000), totp_code: z.string().regex(/^\d{6}$/), openrouter_key: z.string().trim().min(8).max(500).optional() });
+
 // --- People ---
 /** `enrolled`: the account has confirmed an authenticator (a member signs in with it; until then they enrol at the sign-in page). */
 export const Person = z.object({ id: z.string(), email: z.string(), name: z.string(), role: z.enum(["owner", "member"]), disabled: z.boolean(), enrolled: z.boolean() });
