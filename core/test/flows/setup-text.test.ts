@@ -4,10 +4,9 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 
 const flowsOf = (module: string) => {
-  const r = parseManifest(parse(readFileSync(join(import.meta.dir, "..", "..", "modules", module, "manifest.yaml"), "utf8")), "official");
+  const r = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "..", "..", "modules", module, "manifest.yaml"), "utf8")), "official");
   if (!r.ok) throw new Error(r.errors.join("; "));
   return r.manifest.setup_flows ?? [];
 };

@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import { checkPlan } from "../../../src/modhost/index.ts";
 import { type Api, client, type Google, GOOGLE } from "../src/client.ts";
 import { gmailWrites } from "../src/gmail-writes.ts";
@@ -87,7 +86,7 @@ test("gmail_draft_delete plans exactly one draft's deletion", async () => {
 
 /** The connection's declared verify for a tool, parsed from the real manifest. */
 function verifyOf(tool: string) {
-  const parsed = parseManifest(parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
+  const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   const c = parsed.manifest.connections?.google_workspace;
   const sends = c?.sends?.[tool];

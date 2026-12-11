@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parse as parseYaml } from "yaml";
 import { Paths, TEXTFILE_VOLUME, moduleVolume, renderCompose, renderContainers, textfileDir, writeTextfile, writeHostMetrics, type ContainerExits, type Exposure, type Result } from "../../src/updater/index.ts";
 import { VENDOR_TOKEN_SAMPLES } from "../vendor-tokens.ts";
 import { manifest } from "./world.ts";
@@ -14,7 +13,7 @@ const read = (p: string) => readFileSync(join(monitoring, p), "utf8");
 // aidenhq_container_* series an expression names, and the labels it matches, joins on or keeps from it.
 type Rule = { expr?: string };
 const exprs: string[] = [
-  ...(parseYaml(read("prometheus/rules.yml")) as { groups: { rules: Rule[] }[] }).groups.flatMap((g) => g.rules.flatMap((r) => (r.expr ? [r.expr] : []))),
+  ...(Bun.YAML.parse(read("prometheus/rules.yml")) as { groups: { rules: Rule[] }[] }).groups.flatMap((g) => g.rules.flatMap((r) => (r.expr ? [r.expr] : []))),
   ...(JSON.parse(read("grafana/dashboards/containers.json")) as { panels: { targets?: { expr?: string }[] }[] }).panels.flatMap((p) => (p.targets ?? []).flatMap((t) => (t.expr ? [t.expr] : []))),
 ];
 const HOST_METRICS = /\baidenhq_(?:unit|container)_[a-z_]+\b/g;

@@ -3,7 +3,6 @@ import { cpSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import pg from "pg";
-import { parse } from "yaml";
 import { z } from "zod";
 import { netPolicy, type NetPolicy } from "../../src/modhost/index.ts";
 import { schemaOf } from "../../src/sources/index.ts";
@@ -72,7 +71,7 @@ export type RunOpts = {
 export async function runSourceTape(o: RunOpts): Promise<{ output: Output; unused: string[]; missed: string[]; kinds: Record<string, number> }> {
   const official = mkdtempSync(join(tmpdir(), "ahq-port-"));
   for (const d of [o.dir, ...(o.requires ?? [])]) cpSync(d, join(official, basename(d)), { recursive: true });
-  const manifest = z.object({ name: z.string(), sources: z.record(z.string(), z.object({ connection: z.string() })) }).parse(parse(readFileSync(join(o.dir, "manifest.yaml"), "utf8")));
+  const manifest = z.object({ name: z.string(), sources: z.record(z.string(), z.object({ connection: z.string() })) }).parse(Bun.YAML.parse(readFileSync(join(o.dir, "manifest.yaml"), "utf8")));
   const connection = manifest.sources[o.source]?.connection;
   if (!connection) throw new Error(`module ${manifest.name} declares no source ${o.source}`);
   const opened = openTape(o.tape);

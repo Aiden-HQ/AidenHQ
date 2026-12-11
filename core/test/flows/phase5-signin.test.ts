@@ -4,7 +4,6 @@ import { createOTP } from "@better-auth/utils/otp";
 import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parse, stringify } from "yaml";
 import { z } from "zod";
 import { createIdentity } from "../../src/identity/index.ts";
 import { netPolicy, SIGNIN_LOOPBACK } from "../../src/modhost/index.ts";
@@ -57,7 +56,7 @@ function withoutPairing(flows: unknown): unknown {
 }
 
 function realModule(name: string, base: string): { root: string; connections: string[]; secrets: string[]; manifest: Obj; revocable: boolean } {
-  const real = obj(parse(readFileSync(join(modules, name, "manifest.yaml"), "utf8")));
+  const real = obj(Bun.YAML.parse(readFileSync(join(modules, name, "manifest.yaml"), "utf8")));
   const connections: Obj = {};
   const secrets: string[] = [];
   // A provider with fixed endpoints is revocable only if it declares `revoke`; one found by discovery, if its metadata says so (the fake's does).
@@ -82,7 +81,7 @@ function realModule(name: string, base: string): { root: string; connections: st
   const manifest = { protocol: 2, version: "1.0.0", core: "^2.0.0", name, title: name, description: `The real ${name} sign-in declaration.`, connections, signins: real.signins, settings: real.settings, ...(real.secrets ? { secrets: real.secrets } : {}), setup_flows: withoutPairing(real.setup_flows) };
   const root = mkdtempSync(join(tmpdir(), "ahq-p5signin-"));
   mkdirSync(join(root, name));
-  writeFileSync(join(root, name, "manifest.yaml"), stringify(manifest));
+  writeFileSync(join(root, name, "manifest.yaml"), Bun.YAML.stringify(manifest));
   return { root, connections: Object.keys(connections), secrets, manifest, revocable };
 }
 
@@ -102,7 +101,7 @@ async function ownerCookie(w: HostWorld): Promise<string> {
 
 async function setup(p: (typeof providers)[number], o: { expiresIn?: number; seed?: boolean } = {}) {
   // The fake's address is needed to build the module, and the module's declaration decides whether the fake advertises revocation.
-  const declared = obj(parse(readFileSync(join(modules, p.module, "manifest.yaml"), "utf8")));
+  const declared = obj(Bun.YAML.parse(readFileSync(join(modules, p.module, "manifest.yaml"), "utf8")));
   const fixedWithoutRevoke = Object.values(obj(declared.connections)).some((d) => {
     const e = obj(obj(obj(obj(obj(d).transport).auth).oauth).endpoints);
     return Object.keys(e).length > 0 && !("revoke" in e);
@@ -157,7 +156,7 @@ const scopesOf = (m: Obj, connection: string): string[] => {
 };
 
 for (const p of providers) {
-  const real = obj(parse(readFileSync(join(modules, p.module, "manifest.yaml"), "utf8")));
+  const real = obj(Bun.YAML.parse(readFileSync(join(modules, p.module, "manifest.yaml"), "utf8")));
   const mode = p.device ? "device" : Object.values(obj(real.connections)).some((d) => obj(obj(obj(obj(obj(d).transport).auth).oauth)).register === "preregistered") ? "preregistered" : "dynamic";
 
   test(`${p.module} (${mode}): redirect, exchange, refresh, and a dead grant asks to reconnect`, async () => {
@@ -271,7 +270,7 @@ test("a paste step that declares a shape rejects a malformed value and stores a 
   const secrets = { tok: { header: "authorization", prefix: "Bearer ", hosts: ["example.test"], shape: { pattern: "^tok-[a-z]{8}$" } } };
   const connections = { pasty: { transport: { kind: "http", base: "https://example.test", auth: { header: "authorization", secret: "tok", prefix: "Bearer " } }, tools: { read: [] } } };
   const setup_flows = [{ id: "pasty", label: "Pasty", steps: [{ id: "tok", kind: "paste", secret: "tok" }] }];
-  writeFileSync(join(root, "pasty", "manifest.yaml"), stringify({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "pasty", title: "Pasty", description: "A paste-only fixture.", connections, secrets, setup_flows }));
+  writeFileSync(join(root, "pasty", "manifest.yaml"), Bun.YAML.stringify({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "pasty", title: "Pasty", description: "A paste-only fixture.", connections, secrets, setup_flows }));
   h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: root } });
   const w = h;
   const http = w.core.http;

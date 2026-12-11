@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { z } from "zod";
 import type { Http } from "../http/index.ts";
 import { readyState } from "../kinds/index.ts";
-import { parse } from "yaml";
 import { MIGRATION_FILE, type Store } from "../store/index.ts";
 
 // The reopen gate (plan p7, "Rollback rule"). A new kernel starts held: it reports `prepared` and opens its writers only when
@@ -115,7 +115,7 @@ export function moduleMigrations(modules: string): string {
   for (const m of readdirSync(modules).sort()) {
     const dir = join(modules, m, "migrations");
     const manifest = join(modules, m, "manifest.yaml");
-    const active = existsSync(manifest) && parse(readFileSync(manifest, "utf8"))?.migrations === true;
+    const active = existsSync(manifest) && z.looseObject({ migrations: z.unknown() }).safeParse(Bun.YAML.parse(readFileSync(manifest, "utf8"))).data?.migrations === true;
     if (!existsSync(dir) && !active) continue;
     h.update(`${m}\0migrations:${active}\0`);
     if (!existsSync(dir)) continue;

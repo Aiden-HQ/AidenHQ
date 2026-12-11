@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parse } from "yaml";
 import { z } from "zod";
 import { setupGuide } from "../../src/board/index.ts";
 import { AttemptId, TaskId, type Actor, type AgentId, type Authority } from "../../src/kinds/index.ts";
@@ -499,7 +498,7 @@ test("Open Loops' sweep: it joins the owner's task, drafts on its part, hands th
 
 test("fleet_catalog reads a module's setup for chat: its ways first, one way's steps with the redirect filled and no step markers, and nothing for an unknown module", async () => {
   const Flows = z.object({ setup_flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), secret: z.string().optional() }).loose()) })) }).loose();
-  const manifestOf = (module: string) => Flows.parse(parse(readFileSync(join(import.meta.dir, "../../modules", module, "manifest.yaml"), "utf8")));
+  const manifestOf = (module: string) => Flows.parse(Bun.YAML.parse(readFileSync(join(import.meta.dir, "../../modules", module, "manifest.yaml"), "utf8")));
   const manifest = manifestOf("google");
   const slack = manifestOf("slack");
   const guide: SetupGuidePort = (module) =>
