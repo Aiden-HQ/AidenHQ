@@ -116,9 +116,8 @@ The `microsoft_365` connection, tagged in `core/modules/microsoft/manifest.yaml`
   `onedrive_read_file` reads text files up to 2 MB and checks the download's status.
 - **Calendar edits.** `calendar_update_event` refuses a description change on an online meeting, because its body holds
   the join details.
-- **Provenance.** Every agent send and draft carries an `X-AidenHQ-Token` header (Graph `internetMessageHeaders`). The
-  service keeps its recent tokens, and the feed drops a message that carries one of them, so an agent's send never comes
-  back as the owner's words.
+- **Provenance.** Every agent send carries an `X-AidenHQ-Token` header (Graph `internetMessageHeaders`), and the feed drops
+  a Sent Items message that carries one, so an agent's send never comes back as the owner's words.
 
 ## Mail and OneDrive events
 
