@@ -245,8 +245,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // the listed ones its task names, unless a recipe scope or a third-party module holds it to a narrower boundary (which covers
     // the credential-free bundle too). `spec.repos` enables only the read-only bundle and a read token.
     const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
-    const mayRead = engineer || ((await store.tx((tx) => scopeOf(tx, a.ws, a.item))) === null && !(await thirdPartyAgent(store, a)));
-    const named = mayRead ? Named.parse(await a.step("codex:repos", () => d.runs.named(a, engineer ? "clone" : "listed"))) : { repos: [], notes: [] };
+    // A recipe scope or a third-party module keeps even an Engineer's run from any bundle or read token.
+    const bounded = (await store.tx((tx) => scopeOf(tx, a.ws, a.item))) !== null || (await thirdPartyAgent(store, a));
+    const named = bounded ? { repos: [], notes: [] } : Named.parse(await a.step("codex:repos", () => d.runs.named(a, engineer ? "clone" : "listed")));
     const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
     // A release proof's one turn, on the route it was filed for (loop/proof.ts): no reply, pause, nudge or retry.
     const proof = row.executor?.proof;
