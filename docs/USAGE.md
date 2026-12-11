@@ -65,7 +65,9 @@ See [design/access.md](design/access.md#exposure-modes).
 ## Secrets
 
 Secrets live in the install's database, each sealed under one master key (`/var/lib/aidenhq/master.key`). Keep that key in a
-password manager: without it a restored database has no usable secrets. See [restore](operations/restore.md).
+password manager: without it a restored database has no usable secrets. See [restore](operations/restore.md). Rotating one and a lost key are in [secrets](operations/secrets.md).
+
+Locked out, or an update stuck: [owner lockout](operations/owner-lockout.md) and [updates](operations/updates.md).
 
 ## Connect Jira
 

@@ -181,7 +181,11 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return answer(OIDC_ONLY.status, { code: OIDC_ONLY.code, why: OIDC_ONLY.why });
         const r = await d.identity.changePassword(req.headers.get("cookie") ?? "", user, b);
         // A wrong current password is 422, not 401: the web reads every 401 as signed out.
-        if ("kind" in r) return r.code === "weak_password" ? answer(400, { code: r.code, why: r.why }) : answer(422, { error: "wrong_password", code: "wrong_password", why: r.why });
+        if ("kind" in r) {
+          if (r.code === "weak_password") return answer(400, { code: r.code, why: r.why });
+          if (r.code === "rate_limited") return answer(429, { code: r.code, why: r.why }, [], { "retry-after": "1" });
+          return answer(422, { error: "wrong_password", code: "wrong_password", why: r.why });
+        }
         // Better Auth owns the password change's transaction; the audit row follows its commit, as the change has taken effect.
         const { rows } = await d.store.pool.query("select email from core.users where id = $1", [user]);
         await audit(ws, user, { kind: "account.password_changed", target: z.string().parse(rows[0]?.email), detail: "Password changed" });

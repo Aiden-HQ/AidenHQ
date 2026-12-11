@@ -32,14 +32,16 @@ const STEADY_MS = 60_000;
 // Every live supervised child's process group, killed when this process exits: `detached: true` puts each child in its
 // own group, so the terminal's SIGINT/SIGTERM no longer reaches it and nothing else would stop an orphan.
 const liveGroups = new Set<number>();
-const killLiveGroups = () => {
-  for (const pid of liveGroups) {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {
-      // ignore: the group is already gone.
-    }
+// SIGKILL to a whole group; a group already gone is no error. The leader, when given, is killed alone instead.
+function killGroup(pid: number, leader?: ChildProcess): void {
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    leader?.kill("SIGKILL");
   }
+}
+const killLiveGroups = () => {
+  for (const pid of liveGroups) killGroup(pid);
   liveGroups.clear();
 };
 let shutdownHooked = false;
@@ -77,14 +79,8 @@ export function supervise(spec: SuperviseSpec): Supervised {
   const emit = (ev: "up" | "down", why: string, code?: number | null) => {
     for (const f of listeners[ev]) f(why, code);
   };
-  const killGroup = (c: ChildProcess) => {
-    if (c.pid === undefined || c.exitCode !== null || c.signalCode !== null) return;
-    try {
-      process.kill(-c.pid, "SIGKILL");
-    } catch {
-      // ignore: the group is gone; kill the leader alone in case it never made one.
-      c.kill("SIGKILL");
-    }
+  const killLive = (c: ChildProcess) => {
+    if (c.pid !== undefined && c.exitCode === null && c.signalCode === null) killGroup(c.pid, c);
   };
   const again = (startedAt: number) => {
     if (stopped) return;
@@ -132,13 +128,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
       if (ended) return;
       ended = true;
       // The group may hold grandchildren after the leader exits.
-      if (c.pid !== undefined) {
-        try {
-          process.kill(-c.pid, "SIGKILL");
-        } catch {
-          // ignore: the group is already gone.
-        }
-      }
+      if (c.pid !== undefined) killGroup(c.pid);
       exits.get(c)?.();
       if (child !== c) return;
       child = undefined;
@@ -160,7 +150,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
     const c = child;
     if (!c) return;
     reason ??= why;
-    killGroup(c);
+    killLive(c);
   };
   const timer = setInterval(() => {
     if (child && Date.now() - lastSeen > 2 * spec.livenessMs) {
@@ -191,7 +181,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
         const exited = new Promise<void>((resolve) => exits.set(c, resolve));
         reason = "stopped";
         c.kill("SIGTERM");
-        const hard = setTimeout(() => killGroup(c), spec.drainMs ?? 5_000);
+        const hard = setTimeout(() => killLive(c), spec.drainMs ?? 5_000);
         await exited;
         clearTimeout(hard);
       })();

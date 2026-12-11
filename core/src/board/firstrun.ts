@@ -152,7 +152,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         if (own) {
           if (own.email !== email) return WRONG;
           const ok = await d.identity.checkPassword({ email, password: b.password });
-          if ("kind" in ok) return WRONG;
+          if ("kind" in ok) return ok.code === "rate_limited" ? ok : WRONG;
           if (t.pending_user === null) {
             await tx.query("update core.setup_tokens set pending_user = $3 where workspace_id = $1 and hash = $2", [d.ws, h, own.id]);
             d.after?.("pending");
@@ -166,7 +166,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         d.after?.("pending");
         return { enrolled: false };
       });
-      if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "email_bound" ? 403 : r.code === "invalid_credentials" ? 401 : 422, r);
+      if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "email_bound" ? 403 : r.code === "invalid_credentials" ? 401 : r.code === "rate_limited" ? 429 : 422, r);
       return json(200, { ok: true, enrolled: r.enrolled });
     },
   };
@@ -182,7 +182,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         const o = await owner(tx);
         if (!o || o.id !== t.pending_user) return refuse("account_first", "make the account first");
         const ok = await d.identity.checkPassword({ email: o.email, password: b.password });
-        if ("kind" in ok) return WRONG;
+        if ("kind" in ok) return ok.code === "rate_limited" ? ok : WRONG;
         // Already enrolled (a reload after the scan): the page goes straight to finish.
         if (ok.enrolled) return { enrolled: true as const };
         const e = await d.identity.enrollTotp({ email: o.email, password: b.password });
@@ -190,7 +190,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         d.after?.("enrollTotp");
         return { enrolled: false as const, uri: e.uri };
       });
-      if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "invalid_credentials" ? 401 : 422, r);
+      if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "invalid_credentials" ? 401 : r.code === "rate_limited" ? 429 : 422, r);
       return json(200, r.enrolled ? { enrolled: true } : { enrolled: false, uri: r.uri });
     },
   };

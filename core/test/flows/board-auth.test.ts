@@ -8,6 +8,8 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { authRoutes, buildIdOf, DEVICE_HEADER, isRaw, type Route } from "../../src/board/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
+import { runReset } from "../../src/lifecycle/index.ts";
+import { newMasterKey, openVault, readMasterKey } from "../../src/modhost/index.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
 import { until } from "../until.ts";
 
@@ -20,6 +22,12 @@ afterEach(closeBoards);
 // no Origin anywhere but the web's consent post.
 // `beforeExchange` runs between consent and the code exchange (the exchange may then be refused).
 async function mcpToken(b: Board, cookie: string, beforeExchange?: () => Promise<void>): Promise<string> {
+  return (await mcpGrant(b, cookie, beforeExchange)).access;
+}
+
+// The whole grant: its tokens, whether its refresh token still refreshes, and whether a fresh authorize by the same client
+// (with `cookie`'s session) asks for consent again instead of answering at once.
+async function mcpGrant(b: Board, cookie: string, beforeExchange?: () => Promise<void>, consent = (post: () => Promise<Response>) => post()) {
   const challenge = (await b.at("/mcp", { method: "POST", body: "{}" })).headers.get("www-authenticate") ?? "";
   const meta = await (await fetch(/resource_metadata="([^"]+)"/.exec(challenge)?.[1] ?? "")).json();
   expect(meta.resource).toBe(`${b.base}/mcp`);
@@ -35,20 +43,30 @@ async function mcpToken(b: Board, cookie: string, beforeExchange?: () => Promise
   const q = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", state: "s1", resource: meta.resource, scope: "offline_access" });
   const auth = await fetch(`${as.authorization_endpoint}?${q}`, { headers: { cookie }, redirect: "manual" });
   expect(auth.status).toBe(302);
-  const consent = new URL(auth.headers.get("location") ?? "", b.base);
-  expect(consent.hash.startsWith("#/consent")).toBe(true);
+  const page = new URL(auth.headers.get("location") ?? "", b.base);
+  expect(page.hash.startsWith("#/consent")).toBe(true);
   // The consent page asks the kernel for the name the client registered under, as the signed-in owner only.
   const named = await b.at(`/api/consent-client?client_id=${encodeURIComponent(clientId)}`, { headers: { cookie } });
   expect(await named.json()).toEqual({ name: "Claude" });
   expect((await b.at(`/api/consent-client?client_id=${encodeURIComponent(clientId)}`)).status).toBe(401);
   expect(await (await b.at("/api/consent-client?client_id=unknown", { headers: { cookie } })).json()).toEqual({ name: null });
-  const ok = await b.post("/oauth2/consent", cookie, { accept: true, oauth_query: consent.hash.slice(consent.hash.indexOf("?") + 1) });
+  const ok = await consent(() => b.post("/oauth2/consent", cookie, { accept: true, oauth_query: page.hash.slice(page.hash.indexOf("?") + 1) }));
   expect(ok.status).toBe(200);
   const code = new URL(String((await ok.json()).url)).searchParams.get("code") ?? "";
   if (beforeExchange) await beforeExchange();
   const tok = await fetch(as.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirect, client_id: clientId, code_verifier: verifier, resource: meta.resource }) });
   if (!beforeExchange) expect(tok.status).toBe(200);
-  return String((await tok.json()).access_token ?? "");
+  const got = await tok.json();
+  const refresh = String(got.refresh_token ?? "");
+  return {
+    access: String(got.access_token ?? ""),
+    refresh,
+    refreshes: async () => (await fetch(as.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refresh, client_id: clientId, resource: meta.resource }) })).status === 200,
+    asksConsent: async (session: string) => {
+      const again = await fetch(`${as.authorization_endpoint}?${q}`, { headers: { cookie: session }, redirect: "manual" });
+      return new URL(again.headers.get("location") ?? "", b.base).hash.startsWith("#/consent");
+    },
+  };
 }
 
 const callMcp = (b: Board, token: string) => b.at("/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "status", arguments: {} } }) });
@@ -739,3 +757,209 @@ test("the build id is the web entry's hashed name", () => {
   expect(buildIdOf(undefined)).toBe("");
   rmSync(dir, { recursive: true });
 });
+
+// What an account holds besides its sessions: a paired device and a pairing code not yet used. `paired` asks the device; `pairs`
+// spends the code (ask it last).
+async function holdings(b: Board, user: string, role: "owner" | "member") {
+  const as = { user: UserId.parse(user), workspace: b.w.ws, role };
+  const device = await b.w.core.identity.pairDevice(await b.w.core.identity.pairCode(as), "phone");
+  if (!("deviceKey" in device)) throw new Error(device.why);
+  const code = await b.w.core.identity.pairCode(as);
+  return {
+    paired: async () => (await b.w.core.identity.device(device.deviceKey)) !== undefined,
+    pairs: async () => "deviceKey" in (await b.w.core.identity.pairDevice(code, "tablet")),
+  };
+}
+
+// A member's MCP grant as rows (the /mcp door is the owner's, so a member's token can't be called): its token, refresh token and consent.
+async function memberGrant(b: Board, user: string) {
+  await b.w.db.owner.tx(async (tx) => {
+    await tx.query(`insert into auth.oauth_client ("clientId", "redirectUris") values ('member-client', '[]') on conflict do nothing`);
+    await tx.query(`insert into auth.oauth_access_token (token, "clientId", "userId", resources, "expiresAt", "createdAt", scopes) values ($1, 'member-client', $2, '[]', now() + interval '1 hour', now(), '[]')`, [randomBytes(8).toString("hex"), user]);
+    await tx.query(`insert into auth.oauth_refresh_token (token, "clientId", "userId", "expiresAt", "createdAt", scopes) values ($1, 'member-client', $2, now() + interval '1 day', now(), '[]')`, [randomBytes(8).toString("hex"), user]);
+    await tx.query(`insert into auth.oauth_consent ("clientId", "userId", scopes, "createdAt", "updatedAt") values ('member-client', $1, '[]', now(), now())`, [user]);
+  });
+  return async () =>
+    Number((await b.w.db.owner.pool.query(
+      `select (select count(*) from auth.oauth_access_token where "userId" = $1) + (select count(*) from auth.oauth_refresh_token where "userId" = $1) + (select count(*) from auth.oauth_consent where "userId" = $1) as n`,
+      [user],
+    )).rows[0].n);
+}
+
+test("a password change ends the account's devices, pairing codes and MCP grants, keeps this browser, and leaves the other account's", async () => {
+  const b = await setup();
+  const m = await member(b);
+  const cookie = m.owned;
+  const mine = await holdings(b, b.user, "owner");
+  const grant = await mcpGrant(b, cookie);
+  const theirs = await holdings(b, m.id, "member");
+  const theirGrant = await memberGrant(b, m.id);
+  // Two more sessions (a code signs in once, so by backup codes); ending one is a logout of that session only.
+  const codes = ((await (await b.post("/api/backup-codes", cookie, { password: owner.password })).json()) as { codes: string[] }).codes;
+  const another = async (code: string) => cookieOf(await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, backupCode: code }) }));
+  const [ended, kept] = [await another(codes[0] ?? ""), await another(codes[1] ?? "")];
+  const { sessions } = (await (await b.at("/api/sessions", { headers: { cookie: ended } })).json()) as { sessions: { id: string; current: boolean }[] };
+  expect((await b.post(`/api/sessions/${sessions.find((x) => x.current)?.id}`, cookie, {}, "DELETE")).status).toBe(200);
+  expect([(await b.at("/api/session", { headers: { cookie: ended } })).status, (await b.at("/api/session", { headers: { cookie: kept } })).status]).toEqual([401, 200]);
+  expect([await mine.paired(), (await callMcp(b, grant.access)).status]).toEqual([true, 200]);
+  // A wrong current password changes nothing, and nor does the right one from a session that has ended.
+  expect((await b.post("/api/password", cookie, { current: "not it at all", password: "a brand new password" })).status).toBe(422);
+  expect(await b.w.core.identity.changePassword(ended, UserId.parse(b.user), { current: owner.password, password: "a brand new password" })).toMatchObject({ code: "invalid_credentials" });
+  expect([await mine.paired(), (await callMcp(b, grant.access)).status]).toEqual([true, 200]);
+
+  const changed = await b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });
+  expect(changed.status).toBe(200);
+  const fresh = cookieOf(changed);
+  expect((await b.at("/api/session", { headers: { cookie: fresh } })).status).toBe(200);
+  for (const old of [cookie, kept]) expect((await b.at("/api/session", { headers: { cookie: old } })).status).toBe(401);
+  expect((await callMcp(b, grant.access)).status).toBe(401);
+  expect(await grant.refreshes()).toBe(false);
+  expect(await grant.asksConsent(fresh)).toBe(true);
+  expect([await mine.paired(), await mine.pairs()]).toEqual([false, false]);
+  // The member's are untouched.
+  expect([await theirs.paired(), await theirGrant(), await theirs.pairs()]).toEqual([true, 3, true]);
+  // New backup codes take the password through the same guess limit: locked, the right one is refused in the same words.
+  for (let i = 0; i < 10; i++) expect((await b.post("/api/backup-codes", fresh, { password: `wrong password ${i}` })).status).toBe(422);
+  expect(await (await b.post("/api/backup-codes", fresh, { password: "a brand new password" })).json()).toMatchObject({ code: "invalid_credentials" });
+});
+
+test("a member's password reset and authenticator reset each end their devices, pairing codes and MCP grants, and leave the owner's", async () => {
+  const b = await setup();
+  const m = await member(b);
+  const mine = await holdings(b, b.user, "owner");
+  const grant = await mcpGrant(b, m.owned);
+  await b.w.db.owner.tx((tx) => tx.query("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth, label) values ($1, gen_random_uuid(), 'https://push.example/1', 'k', 'a', 'Phone')", [b.w.ws]));
+  let theirs = await holdings(b, m.id, "member");
+  let theirGrant = await memberGrant(b, m.id);
+  const link = ((await (await b.post(`/api/people/${m.id}/link`, m.owned)).json()) as { link: string }).link.split("/#/reset/")[1] ?? "";
+  const reset = await b.at("/api/password/reset", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: link, password: "a brand new password" }) });
+  expect(reset.status).toBe(200);
+  expect([await theirs.paired(), await theirGrant(), await theirs.pairs()]).toEqual([false, 0, false]);
+  theirs = await holdings(b, m.id, "member");
+  theirGrant = await memberGrant(b, m.id);
+  expect((await b.post(`/api/people/${m.id}/reset`, m.owned)).status).toBe(200);
+  expect([await theirs.paired(), await theirGrant(), await theirs.pairs()]).toEqual([false, 0, false]);
+  // The owner's device, MCP grant and carried phone stand.
+  expect([await mine.paired(), (await callMcp(b, grant.access)).status, await grant.refreshes(), await mine.pairs()]).toEqual([true, 200, true, true]);
+  expect((await b.w.db.owner.pool.query("select 1 from core.push_subscriptions")).rowCount).toBe(1);
+});
+
+test("`aidenhq reset` ends the owner's devices, pairing codes and MCP grants, and leaves a member's", async () => {
+  const b = await setup();
+  const m = await member(b);
+  const mine = await holdings(b, b.user, "owner");
+  const grant = await mcpGrant(b, m.owned);
+  const theirs = await holdings(b, m.id, "member");
+  const theirGrant = await memberGrant(b, m.id);
+  // A phone the legacy kernel carried over, with no device of its own: the owner's.
+  await b.w.db.owner.tx((tx) => tx.query("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth, label) values ($1, gen_random_uuid(), 'https://push.example/1', 'k', 'a', 'Phone')", [b.w.ws]));
+  // The install's vault, as the CLI opens it from its environment.
+  const dir = mkdtempSync(join(tmpdir(), "ahq-files-"));
+  const keyFile = join(mkdtempSync(join(tmpdir(), "ahq-key-")), "master.key");
+  writeFileSync(keyFile, `${newMasterKey()}\n`, { mode: 0o600 });
+  const v = await openVault({ store: b.w.db.owner, ws: b.w.ws, key: readMasterKey(keyFile), dir });
+  for (const n of ["auth_secret", "agent_token_key"]) v.put(n, vault(n));
+  await v.close();
+  expect(await runReset({ DATABASE_URL: b.w.db.url, AIDENHQ_SECRETS: dir, AIDENHQ_MASTER_KEY_FILE: keyFile }, owner.email)).toContain("/setup?token=");
+  await until("the reset reaches this process", async () => (await b.at("/api/session", { headers: { cookie: m.owned } })).status === 401);
+  expect((await callMcp(b, grant.access)).status).toBe(401);
+  expect(await grant.refreshes()).toBe(false);
+  expect([await mine.paired(), await mine.pairs()]).toEqual([false, false]);
+  expect((await b.w.db.owner.pool.query(`select 1 from auth.oauth_consent where "userId" = $1 union all select 1 from core.push_subscriptions`, [b.user])).rowCount).toBe(0);
+  expect([await theirs.paired(), await theirGrant(), await theirs.pairs()]).toEqual([true, 3, true]);
+  rmSync(dir, { recursive: true });
+  rmSync(keyFile);
+});
+
+test("a password change cut off after its password write changes nothing, and repeated ends as an uninterrupted one", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const mine = await holdings(b, b.user, "owner");
+  const grant = await mcpGrant(b, cookie);
+  // The change fails at its last revocation, after the password is written, as a crash there would leave it.
+  await b.w.db.owner.tx((tx) =>
+    tx.query(`create function public.cut() returns trigger language plpgsql as $$ begin raise exception 'cut'; end $$;
+      create trigger cut before delete on core.pair_codes for each row execute function public.cut()`),
+  );
+  const cut = await b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });
+  expect(cut.status).toBeGreaterThanOrEqual(500);
+  // One transaction: the old password, this session, the device and the grant all stand.
+  expect(await b.w.core.identity.checkPassword(owner)).toEqual({ enrolled: true });
+  expect([(await b.at("/api/session", { headers: { cookie } })).status, await mine.paired(), (await callMcp(b, grant.access)).status]).toEqual([200, true, 200]);
+  await b.w.db.owner.tx((tx) => tx.query("drop trigger cut on core.pair_codes; drop function public.cut()"));
+  const again = await b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });
+  expect(again.status).toBe(200);
+  expect((await b.at("/api/session", { headers: { cookie: cookieOf(again) } })).status).toBe(200);
+  expect(await b.w.core.identity.checkPassword({ email: owner.email, password: "a brand new password" })).toEqual({ enrolled: true });
+  expect(await b.w.core.identity.checkPassword(owner)).toMatchObject({ code: "invalid_credentials" });
+  expect([await mine.paired(), (await callMcp(b, grant.access)).status, await grant.refreshes(), await mine.pairs()]).toEqual([false, 401, false, false]);
+});
+
+test("a device being issued as a password change starts ends with the change", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  // A device's issue holds the account's row (as `holdSession` does) and commits once the change is waiting on it.
+  const held = await b.w.db.owner.pool.connect();
+  const key = `ahqd_${randomBytes(16).toString("base64url")}`;
+  try {
+    await held.query("begin");
+    await held.query("select 1 from core.users where id = $1 for share", [b.user]);
+    const pid = (await held.query("select pg_backend_pid() as pid")).rows[0].pid;
+    const changing = b.post("/api/password", cookie, { current: owner.password, password: "a brand new password" });
+    await until("the change to wait on the account row", async () => (await b.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid)) and query like '%core.users%for no key update%'", [pid])).rowCount === 1, 30_000);
+    await held.query("insert into core.devices (workspace_id, user_id, name, key_hash) values ($1, $2, 'phone', $3)", [b.w.ws, b.user, createHash("sha256").update(key).digest("hex")]);
+    await held.query("commit");
+    expect((await changing).status).toBe(200);
+  } finally {
+    await held.query("rollback").catch(() => undefined);
+    held.release();
+  }
+  expect(await b.w.core.identity.device(key)).toBeUndefined();
+}, 60_000);
+
+test("a consent written after its session ended leaves no MCP grant", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  // The consent's write waits on its table; meanwhile a revocation ends the consenting session.
+  const held = await b.w.db.owner.pool.connect();
+  try {
+    const grant = await mcpGrant(b, cookie, async () => undefined, async (post) => {
+      await held.query("begin");
+      await held.query("lock table auth.oauth_consent in exclusive mode");
+      const pid = (await held.query("select pg_backend_pid() as pid")).rows[0].pid;
+      const posting = post();
+      await until("the consent to wait on its table", async () => (await b.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid))", [pid])).rowCount === 1, 30_000);
+      await b.w.db.owner.tx((tx) => tx.query(`delete from auth.session where "userId" = $1`, [b.user]));
+      await held.query("commit");
+      return posting;
+    });
+    expect(grant.access).toBe("");
+  } finally {
+    await held.query("rollback").catch(() => undefined);
+    held.release();
+  }
+  expect((await b.w.db.owner.pool.query(`select 1 from auth.oauth_consent where "userId" = $1`, [b.user])).rowCount).toBe(0);
+}, 60_000);
+
+test("a password change whose session is being signed out changes nothing", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const mine = await holdings(b, b.user, "owner");
+  // The sign-out's delete holds the session row; the change waits on it, then finds it gone.
+  const held = await b.w.db.owner.pool.connect();
+  try {
+    await held.query("begin");
+    await held.query(`delete from auth.session where "userId" = $1`, [b.user]);
+    const pid = (await held.query("select pg_backend_pid() as pid")).rows[0].pid;
+    const changing = b.w.core.identity.changePassword(cookie, UserId.parse(b.user), { current: owner.password, password: "a brand new password" });
+    await until("the change to wait on its session row", async () => (await b.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid)) and query like '%auth.session%for update%'", [pid])).rowCount === 1, 30_000);
+    await held.query("commit");
+    expect(await changing).toMatchObject({ code: "invalid_credentials" });
+  } finally {
+    await held.query("rollback").catch(() => undefined);
+    held.release();
+  }
+  expect(await b.w.core.identity.checkPassword(owner)).toEqual({ enrolled: true });
+  expect(await mine.paired()).toBe(true);
+  expect((await b.w.db.owner.pool.query(`select 1 from auth.session where "userId" = $1`, [b.user])).rowCount).toBe(0);
+}, 60_000);

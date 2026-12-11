@@ -14,7 +14,7 @@ import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts"
 import { CALL_COST_MS, DEFAULT_CALL_COST_MS, effectsCost, isPassCut, passDeadline, PassCut, roomIn } from "./deadline.ts";
 import { health, passKey } from "./health.ts";
 import { effective } from "./settings.ts";
-import { call, pass, QUIET_MARKER, storedEffects, workPr, type Cfg, type Effect, type Query } from "./subscriber.ts";
+import { call, DUE_PRS, pass, QUIET_MARKER, storedEffects, workPr, type Cfg, type Effect, type Query } from "./subscriber.ts";
 
 const DAILY = "20 hours";
 const DUE_PER_PASS = 20;
@@ -281,20 +281,7 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
   const done = new Set(prior.map((r) => String(r.position)));
   for (const r of prior) out.push(...storedEffects(r.effects));
   halt.spent += effectsCost(out);
-  const { rows } = await ctx.db.query(
-    `select repo, number from (
-       select repo, number, ready_at as due from pending p where ready_at <= now()
-         -- A PR backing off after a failure waits whole: an intent recorded since does not cut its backoff short.
-         and not exists (select 1 from pending o where o.repo = p.repo and o.number = p.number and o.tries > 0 and o.ready_at > now())
-         and not exists (select 1 from adoptions a where a.repo = p.repo and a.number = p.number and a.fails > 0 and a.next_at > now())
-         -- A PR a pass deferred waits whole too: an intent recorded since does not cut its backoff short.
-         and not exists (select 1 from adoptions a where a.repo = p.repo and a.number = p.number and a.deferrals > 0 and a.next_at > now())
-       union all
-       select repo, number, next_at from adoptions a where state <> 'closed' and next_at <= now()
-         and not exists (select 1 from pending p where p.repo = a.repo and p.number = a.number and p.ready_at > now())
-     ) d where not exists (select 1 from round_claims c where c.repo = d.repo and c.number = d.number and c.until > now())
-     group by repo, number order by min(due), repo, number limit ${DUE_PER_PASS}`,
-  );
+  const { rows } = await ctx.db.query(`select repo, number from ${DUE_PRS} group by repo, number order by min(due), repo, number limit ${DUE_PER_PASS}`);
   if (rows.length === DUE_PER_PASS) pass.more = true;
   // A round starting with room before the tail is left behind there. One that would start with less than a call's filing room
   // has already lost the tail, and a short call's tail is behind it: it gets the pass's own deadline (where its reads and calls

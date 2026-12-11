@@ -1,17 +1,15 @@
 # Agent anatomy
 
-Part of the modules' `AGENTS.md` (building a module). Read this before changing an agent, skill, routine or memory.
+Read this before changing an agent, skill, routine or memory.
 
 - **Parts.** `manifest.yaml` declares the agents, routines, connections and grants. `agents/<key>/AGENTS.md` is the mission
   only; `skills/<name>/SKILL.md` is the how-to. An agent grants a connection as `connection: read|write|[tools]`.
-- **Skills.** Each agent lists every skill it uses in `skills:`; the effective list is
-  `(skills ∪ overrides.all.skills.add ∪ overrides.agents.<key>.skills.add) − overrides.agents.<key>.skills.remove`.
-  `overrides.all.skills.add` is the owner's every-agent list (Settings → Skills): a kit every agent gets, its own
-  description saying when it applies; a per-agent `remove` wins. One that calls connection tools fails compile naming it
-  unless every agent holds them.
-  A skill that calls connection tools declares them in its SKILL.md frontmatter (`tools: [ <connection>.<tool> ]`); compile
-  fails for an agent that lists the skill without a grant reaching each.
-- **Teammates.** See "Teammates" below.
+- **Skills.** Each agent lists the skills it uses in `skills:`. The owner's every-agent list (Settings → Skills,
+  `overrides.all.skills.add`) is added to every agent's effective list; a kit there says when it applies.
+  A skill declares the connection tools it calls in its SKILL.md frontmatter (`tools: [ <connection>.<tool> ]`). Load
+  checks each skill an agent lists in its `skills:` and refuses the module if that agent lacks a grant reaching each tool
+  (`checkSkillTools`, `core/src/modhost/declarations.ts`). The every-agent list is not checked at load: a tool-calling skill
+  there reaches an agent without the grant, which can read the skill but has its tool calls refused.
 - **Moving work between agents** changes both agents' `skills:` lists and grants. The skill text stays where it is.
 - **Routines** run on a schedule or on events (and, with `after_connect: <connection>`, once when that connection first connects): `event: <selector>` (`connection`, `resource`, `kind`, `author`, `label`,
   `contains`, `bot`, `data`; the same selector a module's `subscribes:` uses). A routine with `event` and no schedule is live
@@ -29,14 +27,12 @@ Part of the modules' `AGENTS.md` (building a module). Read this before changing 
   - A schedule the owner switches on starts `status: paused`. A routine whose work needs a connection declares
     `needs: [<connection>]` (`name?` when the connection is optional): its schedules wait until that connection is ready (docs/design/featureful-start.md). On/off is the routine's live Resume/Pause, and the time is the `overrides.routines.<key>.schedules` field.
   - User-written instructions reach the run through `${settings.<key>}` in the routine's `description`.
-  - Limits such as "at most N a night" go in that prompt or the skill, not in a code counter.
   - A service runs its own scheduler only for many dynamic slots that one fixed routine can't express: server-manager's
     per-machine windows, design's always-on passes per app.
 - **One output path per run type.** A run's words go to one place, and code routes them:
-  - an owner's chat or task: the final message is the reply, relayed to the channel the owner wrote from
-    (`kernel/src/relay.ts`);
+  - an owner's chat or task: the final message is the reply, relayed to the channel the owner wrote from;
   - a summoned task: its final message is its reply in the conversation it was summoned in, posted through the source's signed
-    `summon.reply` tool (`src/work/attempt.ts` `conversationReply`), and never reaches the owner's own channel; a source with no
+    `summon.reply` tool (`core/src/work/attempt.ts` `conversationReply`), and never reaches the owner's own channel; a source with no
     reply tool keeps it on the task; the owner's own summons on a chat source (no entry) are chats answered the same way, from
     their account and signed, only where their words started the run (a chat they continue on the Board answers there), and a
     chat that came in through a bot or an app answers through its entry's notice; an email summons is answered in its thread
@@ -48,15 +44,16 @@ Part of the modules' `AGENTS.md` (building a module). Read this before changing 
   - a routine or delegated task: a report on its task. The owner hears of it only through `notify`;
   - a fast-lane chat: the lane's reply on the agent's chat task, or `core__notify` from a background run.
 
-  A run with nothing to say ends with exactly `NO_REPLY` as its whole final message. Empty messages are never sent
-  (`kernel/src/notify.ts`). A new run type names its one path here and in code.
+  A run with nothing to say ends with exactly `NO_REPLY` as its whole final message (`core/src/loop/parse.ts`). A new run
+  type names its one path here and in code.
 - **Required reading fits under the cut.** A skill, prompt or doc agents are told to read stays under 10,000 characters;
-  detail goes in a reference file it links. Compile fails for an official module's longer SKILL.md or prompt, and warns for a local or marketplace module's.
+  detail goes in a reference file it links.
 - **Designing an agent:** the agent-builder's `agent-design` skill.
-- **Memory** is the kernel's, one file per agent at `data/kernel/memory/agents/<key>.json`; the repo and the instance hold
+- **Memory** is the kernel's: rows in Postgres (`core/src/memory`), one set per agent; the repo and the instance hold
   no memory files. An agent uses `memory_note`, `memory_forget`, `memory_read` and `memory_rewrite`.
-- **Self-change.** An agent edits its own handbook, skill list, `library` skills and `library` routines with `self_change`;
-  each change is a Tier 1 card.
+- **Self-change.** `self_change` writes only the caller's own rules (`{ kind: "rules" }`: a module agent's instance rules,
+  or a hand-made agent's handbook) as a plain settings revision with Undo (`core/src/settings/executor.ts`). Skills, skill
+  lists and routines change through the reviewed `code.library_change` path (`core/AGENTS.md`).
 - **Sharing.** The owner publishes a local module (`github.publish_module`): its `manifest.yaml` (each agent's identity is its
   entry there, in every module), agents' `AGENTS.md`, skills and code go out, memory never (docs/design/sharing.md).
 

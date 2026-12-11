@@ -13,7 +13,7 @@ import type { GitCache } from "../sandbox/index.ts";
 
 // `untrusted`: the app runs only under gVisor, so it may build from any repository (legacy checkOrg). `compose`: its compose
 // file's name in the folder (legacy's registry default, compose.yaml).
-// `thirdParty`: a third-party module's app, which never reads with the install's credential (only public source builds).
+// `thirdParty`: a third-party module's app, which builds nothing here: it deploys digest-pinned images only (ADR 0023).
 // `healthHost`: the host its health.url names (the main service of a compose file that publishes no port).
 export type AppSource = { name: string; repo?: string; path?: string; branch?: string; pr?: number; untrusted?: boolean; thirdParty?: boolean; compose?: string; healthHost?: string };
 // `image`: the main service's. `run`: the compose file's settings for every service (the others' images, built or pulled and
@@ -95,13 +95,13 @@ const CHANGE_MAX = 60_000;
 export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherBuilds; buildable(repo: string): boolean; never?(repo: string): boolean; now?: () => number }): AppImages {
   const now = d.now ?? Date.now;
   const sourceOf = (app: AppSource) => {
+    if (app.thirdParty) throw new HostRefused(`app ${app.name} is a third-party module's: a third-party module deploys digest-pinned images only`);
     const repo = app.repo;
     if (!repo) throw new HostRefused(`app ${app.name} names no repository to build from: deploy a digest-pinned image`);
     // The instance repo changes only through apply, and no app builds from it (legacy `reach`).
     if (d.never?.(repo)) throw new HostRefused(`app ${app.name} may not build from ${repo}: it is the instance repository`);
     // Outside the install's orgs only an untrusted app builds, read anonymously (never with the install's credential).
-    if (app.thirdParty && repo.toLowerCase().startsWith("local/")) throw new HostRefused(`app ${app.name} is a third-party module's: it builds only from a public repository, not ${repo}`);
-    const anonymous = app.thirdParty === true || !d.buildable(repo);
+    const anonymous = !d.buildable(repo);
     if (anonymous && !app.untrusted) throw new HostRefused(`app ${app.name}'s repository ${repo} is outside the orgs this install builds trusted apps from (the agents orgs, the synced github_orgs and local/*): add its org to github_orgs, or declare the app isolation: untrusted`);
     const path = (app.path ?? ".").replace(/^\.\/|\/$/g, "") || ".";
     if (path !== "." && !inside(path)) throw new HostRefused(`app ${app.name}'s path ${app.path} is not a folder inside its repository`);

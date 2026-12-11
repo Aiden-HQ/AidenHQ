@@ -520,3 +520,19 @@ test("repeated deferral of a PR waits out next_at instead of asking for an immed
   expect((await h.db.owner.pool.query("select deferrals from mod_ship.adoptions where number = 840")).rows).toEqual([{ deferrals: 2 }]);
   expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending where number = 840")).rows[0]?.n).toBe(1);
 });
+
+test("an event of a PR backing off wakes no pass, and an event of a due PR still does", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, handed_by) values ($1, 830, 'active', 'label', 'h1', 'maya'), ($1, 831, 'active', 'label', 'h1', 'maya')", [REPO]);
+  // 830's earlier intent failed and waits out its backoff; its events queue behind it.
+  await h.db.owner.pool.query("insert into mod_ship.pending (position, repo, number, kind, body, tries, ready_at) values ('83000', $1, 830, 'event', '{}', 2, now() + interval '1 hour')", [REPO]);
+  const event = (position: string, n: number) => ({ position, source: "github", kind: "check_run.completed", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data: { prs: [n], head: "h1" } } });
+  const backed = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [event("83001", 830)] }, 30_000, {});
+  if (!("ok" in backed)) throw new Error(backed.why);
+  expect(emits(backed.value)).toBe(0);
+  const live = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [event("83002", 831)] }, 30_000, {});
+  if (!("ok" in live)) throw new Error(live.why);
+  expect(emits(live.value)).toBe(1);
+});

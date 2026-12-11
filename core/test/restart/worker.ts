@@ -1,6 +1,5 @@
 import pg from "pg";
 import { z } from "zod";
-import { loadConfig } from "../../src/config/index.ts";
 import { pingParent } from "../../src/proc/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { adapterClient } from "../../src/modhost/index.ts";
@@ -66,7 +65,7 @@ const Args = z.object({ step: z.string() });
 
 const adapter = env.ADAPTER_URL
   ? adapterClient({
-      store: openStore(loadConfig({ DATABASE_URL: env.DATABASE_URL })),
+      store: openStore(env.DATABASE_URL),
       ws: WorkspaceId.parse(env.WS),
       vault: fileVault(env.VAULT_DIR),
       locate: (c) => (c === "t" ? { service: "fake", url: env.ADAPTER_URL } : undefined),
@@ -220,8 +219,8 @@ const sandbox = env.SANDBOX_LAUNCHER
   : undefined;
 
 const stopPing = pingParent();
-const lifecycle = env.AIDENHQ_RELEASE ? createLifecycle(openStore(loadConfig({ DATABASE_URL: env.DATABASE_URL })), env.AIDENHQ_RELEASE, { backstopMs: 200 }) : undefined;
-const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
+const lifecycle = env.AIDENHQ_RELEASE ? createLifecycle(openStore(env.DATABASE_URL), env.AIDENHQ_RELEASE, { backstopMs: 200 }) : undefined;
+const core = await startCore(env.DATABASE_URL, {
   // A kernel restart resumes carried (imported) work, as the kernel does.
   parts: { cutover: cutoverPart, ...(sandbox ? { code: codePart } : {}) },
   body,

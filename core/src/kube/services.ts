@@ -1,4 +1,4 @@
-// The release's services on Kubernetes: the same plan compose writes (updater/plan.ts), each service a Deployment and a Service
+// The release's services on Kubernetes: the same plan compose writes (updater/compose.ts), each service a Deployment and a Service
 // named as on compose. Mounts follow one rule: a vault file becomes the pod's own Secret (from the host's in-memory folder, never
 // the backed-up claim), the master key and the host's keys come from the platform's Secrets, Postgres's data is the `pg` claim,
 // every other path a subPath of `data` at the server's layout. A mount of the node's own paths is refused by name.

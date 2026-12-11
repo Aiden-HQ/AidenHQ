@@ -34,4 +34,4 @@ export { aptUpdate, hostSetup } from "./setup.ts";
 export { TRUSTED_WEB, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 export { checkPhases, routeWatch } from "./overdue.ts";
 export { APPS_NODE_UNIT, appsNodeUnit, appsServeConfig, legacyAppsNode, loopbackProblem, startAppsNode, type LegacyAppsNode } from "./apps-node.ts";
-export { planCompose, type ComposeDoc, type ComposeOpts, type Service } from "./plan.ts";
+export { planCompose, type ComposeDoc, type ComposeOpts, type Service } from "./compose.ts";

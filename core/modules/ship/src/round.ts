@@ -6,7 +6,7 @@
 // checks and members' comments or code review's findings go to the Engineer as one task; a green PR is merged. Whatever did not
 // land, or a fix that pushed nothing, is asked again after a wait that doubles (never capped: a stuck one is reported).
 import type { Facts } from "./codehost.ts";
-import type { Settings } from "./settings.ts";
+import { isStopLabel, type Settings } from "./settings.ts";
 
 export type Fix = "conflicts" | "ci" | "review" | "carry" | "intent";
 /** What the approval check said, as Ship reads it (approval-carry's verdict reason): `outage` is the checker's to finish, `approval` needs a person's approval, `changes` a reviewer asked for changes, `substantive` is a change a person must see. */
@@ -213,7 +213,7 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
   if (f.state !== "open") return { kind: "done" };
   if (paused) return wait("paused", "ship is paused");
   if (!s.enabled) return wait("off", "ship is off for this repo");
-  if (b.stopped || f.draft || f.labels.includes(s.stop_label)) return wait("stopped", "stopped: a draft or the stop label");
+  if (b.stopped || f.draft || f.labels.some((l) => isStopLabel(l, s))) return wait("stopped", "stopped: a draft or the stop label");
   // A fork's commit Ship can't vouch for: only a fresh hand-off takes the PR on.
   if (b.needsHandoff) return wait("fork_handoff", b.needsHandoff);
   // The App's approval of an earlier commit may still count for GitHub's rules (whoever merges): dismissed first, whatever else is
@@ -348,7 +348,7 @@ export const PAUSED = "Ship is paused on this pull request (a draft or the stop 
 /** Who a wait waits on, as a status line names them. */
 const OWNER_WORDS: Record<Owner, string> = { ship: "its own step", engineer: "the Engineer's fix", github: "GitHub", checker: "the approval check", code_review: "code review", person: "a person" };
 
-export function statusLine(d: Decision | { kind: "adopted" } | { kind: "refused"; why: string } | { kind: "late"; owner: Owner; why: string; head: string }): string | undefined {
+export function statusLine(d: Decision | { kind: "adopted"; stopLabel: string } | { kind: "refused"; why: string } | { kind: "late"; owner: Owner; why: string; head: string }): string | undefined {
   switch (d.kind) {
     case "refused":
       return `GitHub refused Ship's merge of this pull request: ${d.why}. Ship asks again soon, then less often (at most hourly).`;
@@ -356,7 +356,7 @@ export function statusLine(d: Decision | { kind: "adopted" } | { kind: "refused"
       // The head is named, so a later head's late wait is said again (a note is not repeated word for word).
       return `Ship has waited on ${OWNER_WORDS[d.owner]} longer than expected at ${d.head.slice(0, 7)}: ${d.why}. Ship keeps checking.`;
     case "adopted":
-      return "Ship is taking this pull request to merge: it fixes conflicts, red checks and review comments, and merges once everything passes. Add the `ship:stop` label to stop it.";
+      return `Ship is taking this pull request to merge: it fixes conflicts, red checks and review comments, and merges once everything passes. Add the \`${d.stopLabel}\` label to stop it.`;
     case "merge":
       return "Ship asked to merge this pull request: everything passed at its current head.";
     case "reapprove":

@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { loadConfig } from "../../src/config/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor, type AttemptRef, type Authority } from "../../src/kinds/index.ts";
 import { admit, authorityOf, authorize, check, isOwnerPrincipal, lowest, modelStep, PolicyRefused, type ModelAttempt, type PolicyInput } from "../../src/policy/index.ts";
 import { openStore, type Store } from "../../src/store/index.ts";
@@ -227,8 +226,8 @@ test("spend limit refuses before the call", async () => {
 
 test("two reservations racing for the last spend overshoot by at most one call (ADR 0032)", async () => {
   const db = await withDb();
-  const a = openStore(loadConfig({ DATABASE_URL: db.url }));
-  const b = openStore(loadConfig({ DATABASE_URL: db.url }));
+  const a = openStore(db.url);
+  const b = openStore(db.url);
   try {
     const f = await fixture(db.store);
     await db.store.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 0.7)", [f.ws]));

@@ -136,3 +136,11 @@ test("the read tools reach only the module's own services", async () => {
   expect(await call(h, "tool:monitoring.prometheus_query", { query: "up == 0" })).toMatchObject({ status: "success" });
   expect(h.fakes.asked.at(-1)).toBe("/api/v1/query?query=up%20%3D%3D%200");
 });
+
+test("mcp_grafana_url's default host is the one the release lets mcp-grafana serve (--allowed-hosts)", () => {
+  const manifest = parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")) as { settings: { mcp_grafana_url: { default: string } } };
+  const pins = JSON.parse(readFileSync(new URL("../../../release-pins.json", import.meta.url), "utf8")) as { foreign: { monitoring: { services: { "mcp-grafana": { entrypoint: string[] } } } } };
+  const argv = pins.foreign.monitoring.services["mcp-grafana"].entrypoint;
+  const allowed = argv[argv.indexOf("--allowed-hosts") + 1];
+  expect(new URL(manifest.settings.mcp_grafana_url.default).host).toBe(allowed ?? "");
+});

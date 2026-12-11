@@ -1,13 +1,11 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, type Config } from "../config/index.ts";
 import { appsPart } from "../apps/index.ts";
 import { boardPart, firstRunRoutes, search } from "../board/index.ts";
-import { WorkspaceId } from "../kinds/index.ts";
-import { kernelFacts } from "./facts.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, netPolicy, ownServiceUrl, placeLocal, type FetchOpts, type Registry } from "../modhost/index.ts";
+import { validZone, WorkspaceId } from "../kinds/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type Facts } from "../loop/index.ts";
+import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, netPolicy, ownServiceUrl, placeLocal, type AdapterAt, type FetchOpts, type Registry } from "../modhost/index.ts";
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS, type ProviderId } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
@@ -16,17 +14,67 @@ import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRep
 import { mountOps, readAgents, startMetrics } from "../ops/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
-import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { checkPinDrift, checkRefusedModules } from "./module-compat.ts";
 import { ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
 import { deployPort } from "./updater-client.ts";
 import { envVault } from "./links.ts";
-import { upgradeVector } from "./vector.ts";
 
 type Env = Record<string, string | undefined>;
 const packaged = new URL("../../migrations/", import.meta.url);
+
+const ADAPTER_PORT = 8090;
+
+/** Where a connection's adapter listens: the compose service the updater placed for it, reached by the transport service's name on the
+ * internal network (the service carries that name as an alias). Absent until the module host has loaded the manifests. */
+function adapterAt(registry: Registry | undefined, connection: string): AdapterAt | undefined {
+  for (const m of registry?.modules.values() ?? []) {
+    const t = m.manifest.connections?.[connection]?.transport;
+    if (t?.kind === "adapter") return { service: t.service, url: `http://${t.service}:${ADAPTER_PORT}/mcp` };
+  }
+  return undefined;
+}
+
+/** The database seam the vector extension upgrade reads and writes, narrowed so its decision is testable without a server. */
+export type VectorRow = { installed?: string; available?: string; path?: string | null };
+export type VectorDb = { query(text: string, values?: unknown[]): Promise<{ rows: VectorRow[]; rowCount: number | null }> };
+
+/** Update pgvector after the updater has replaced the Postgres container. A migration runs against the old server, where the
+ * extension's new script is absent; every later kernel start checks the server it actually reached. A server that still runs
+ * 0.8.7, or one rolled back after the upgrade, has no forward path and is left alone. */
+export async function upgradeVector(db: VectorDb): Promise<string | undefined> {
+  const present = await db.query(
+    `select e.extversion as installed, a.default_version as available
+       from pg_extension e
+       join pg_available_extensions a on a.name = e.extname
+      where e.extname = 'vector'`,
+  );
+  const v = present.rows[0];
+  if (!v?.installed || !v.available || v.installed === v.available) return undefined;
+  const path = await db.query("select path from pg_extension_update_paths('vector') where source = $1 and target = $2", [v.installed, v.available]);
+  if (!path.rows[0]?.path) return undefined;
+  await db.query("alter extension vector update");
+  return v.available;
+}
+
+const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+/** The `timezone` setting the schedules and the owner's day use; UTC only until the owner has saved one. */
+const zone = (v: unknown) => (typeof v === "string" && validZone(v) ? v : "UTC");
+
+/** The facts every agent's prompt carries: the agents org, product and instance repos are the same live settings the push scope and apps read; the owner's name, timezone and time format are read at each run, so a change applies to the next one. */
+export const kernelFacts = (get: (key: string) => unknown, repos: Pick<ReturnType<typeof repoSettings>, "agentsOrgs" | "productRepo" | "instanceRepo">) => (): Facts => {
+  const productRepo = repos.productRepo();
+  const instanceRepo = repos.instanceRepo();
+  return {
+    ownerName: text(get("owner_name")) ?? "Owner",
+    timezone: zone(get("timezone")),
+    timeFormat: get("time_format") === "24h" ? "24h" : "12h",
+    agentsOrgs: repos.agentsOrgs(),
+    ...(productRepo ? { productRepo } : {}),
+    ...(instanceRepo ? { instanceRepo } : {}),
+  };
+};
 
 /** The packaged migrations, plus (tests only) the files in `AIDENHQ_MIGRATIONS_EXTRA` merged into one directory. */
 export function migrationsDir(env: Env): URL {
@@ -54,7 +102,7 @@ export function libraryCredential(codeHost: { as(repo: string, access: "read"): 
 
 /** `aidenhq migrate`: one transaction under the advisory lock, then the install's one workspace row (idempotent). */
 export async function runMigrate(env: Env): Promise<string[]> {
-  const owner = openStore(loadConfig(env), { role: "owner" });
+  const owner = openStore(env.DATABASE_URL ?? "", { role: "owner" });
   try {
     const { applied } = await migrate(owner, migrationsDir(env));
     await owner.pool.query("insert into core.workspaces (id) select gen_random_uuid() where not exists (select 1 from core.workspaces)");
@@ -66,8 +114,8 @@ export async function runMigrate(env: Env): Promise<string[]> {
 
 // Migrations are the updater's step (dump, then `aidenhq migrate`), never a held kernel's: one still pending here means the
 // updater skipped it, and applying it now would be a migration with no dump behind it.
-async function assertMigrated(cfg: Config, dir: URL) {
-  const owner = openStore(cfg, { role: "owner" });
+async function assertMigrated(databaseUrl: string, dir: URL) {
+  const owner = openStore(databaseUrl, { role: "owner" });
   try {
     const done = await owner.pool.query("select name from core_meta.migrations").then((r) => new Set<string>(r.rows.map((x: { name: string }) => x.name)), () => new Set<string>());
     const pending = readdirSync(dir).filter((f) => MIGRATION_FILE.test(f) && !done.has(f));
@@ -91,17 +139,17 @@ async function openRouterAccepts(key: string): Promise<boolean> {
 export async function runKernel(env: Env): Promise<void> {
   const release = env.AIDENHQ_RELEASE;
   if (!release) throw new Error("AIDENHQ_RELEASE names this kernel's release; the updater's compose file sets it");
-  const cfg = loadConfig(env);
+  const databaseUrl = env.DATABASE_URL ?? "";
   const dir = migrationsDir(env);
-  await assertMigrated(cfg, dir);
+  await assertMigrated(databaseUrl, dir);
   const sandbox = detectSandbox();
   // No worker may run unsandboxed: without a sandbox the kernel never reports prepared.
   if ("unavailable" in sandbox) throw new Error(sandbox.unavailable);
   // The development sandbox (macOS) runs official code unsandboxed: the kernel entry accepts only the real one.
   if (sandbox.sandbox.kind !== "bwrap") throw new Error("the kernel needs the bubblewrap sandbox; the development sandbox is for tests only");
 
-  const lcStore = openStore(cfg);
-  const owner = openStore(cfg, { role: "owner" });
+  const lcStore = openStore(databaseUrl);
+  const owner = openStore(databaseUrl, { role: "owner" });
   const ws = WorkspaceId.parse((await owner.pool.query("select id from core.workspaces order by created_at limit 1")).rows[0]?.id);
   const vector = await upgradeVector(owner.pool);
   if (vector) console.error(`kernel: the vector extension was updated to ${vector}`);
@@ -225,7 +273,7 @@ export async function runKernel(env: Env): Promise<void> {
         status: () => ownerUpdatesNow().status(),
       }
     : undefined;
-  const core = await startCore(cfg, {
+  const core = await startCore(databaseUrl, {
     // The kernel composes every part.
     parts: { board: boardPart, apps: appsPart, cutover: cutoverPart, code: codePart },
     // What a call really cost, read back from the gateway's generation, so a close or the gateway books the true figure and not an estimate.
@@ -304,7 +352,7 @@ export async function runKernel(env: Env): Promise<void> {
     });
   }
   // The cutover's control (an import stage, the sign-in check), for `aidenhq` run in this container only.
-  const cutoverOwner = openStore(cfg, { role: "owner" });
+  const cutoverOwner = openStore(databaseUrl, { role: "owner" });
   const host = core.modules;
   const control = host
     ? serveCutover(controlSocket(env), {
@@ -313,7 +361,7 @@ export async function runKernel(env: Env): Promise<void> {
         // A declaration that fails stops the copy, since an unapplied source would not be known to be served and its rows skipped.
         modules: hostImports(host, async () => {
           const failed = new Set<string>();
-          await hostSources(host, { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store: core.store, vault }, ws, undefined, failed);
+          await hostSources(host, { databaseUrl, admin: () => openStore(databaseUrl, { role: "owner" }), store: core.store, vault }, ws, undefined, failed);
           if (failed.size) throw new Error(`sources: ${[...failed].join(", ")} did not load; the warehouse copy stops so their legacy rows are not dropped`);
         }),
         vault, vaultDir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets",
