@@ -2,7 +2,7 @@ import { z } from "zod";
 import { pacedUntil } from "@aidenhq/core-sdk/adapter";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
 import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, type Refusal, TaskId, type WorkspaceId } from "../kinds/index.ts";
-import { admit, boxHolds, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
+import { admit, boxHolds, holds, holdsUnderTaskLock, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { Recovery } from "./decide.ts";
@@ -163,7 +163,7 @@ const lockTask = (tx: Tx, ref: { ws: string; task: string }) => tx.query("select
 // AUTH(run) in a local step, after the task's lock.
 async function auth(tx: Tx, ref: AttemptRef): Promise<void> {
   await lockTask(tx, ref);
-  if (!(await holds(tx, ref))) throw new PolicyRefused("stale_authority", "this attempt no longer holds its task");
+  if (!(await holdsUnderTaskLock(tx, ref))) throw new PolicyRefused("stale_authority", "this attempt no longer holds its task");
 }
 
 /** A refusal the owner must act on (their own limit); every other refusal is an authority decision the owner is never paged for. */
