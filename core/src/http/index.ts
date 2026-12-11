@@ -84,6 +84,27 @@ function match(parts: string[], path: string): Record<string, string> | undefine
 // door reaches a writer before the reopen row exists.
 const ALWAYS_UP = new Set(["/live", "/ready"]);
 
+// What a browser sees while the kernel is held: the page checks every 3 s whether the Board is back and reloads when it is,
+// and after 90 s stops and offers a Reload button. Colours meet WCAG AA in light and dark.
+const UPDATING_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AidenHQ is updating</title>
+<style>:root{color-scheme:light dark;--bg:#fff;--fg:#1a1a1a;--muted:#4d4d4d;--btn:#1f4fd8}@media(prefers-color-scheme:dark){:root{--bg:#121212;--fg:#f2f2f2;--muted:#b8b8b8;--btn:#8fb0ff}}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;padding:24px;box-sizing:border-box}
+main{max-width:28rem}h1{font-size:1.25rem;margin:0 0 8px}p{margin:0 0 16px;color:var(--muted)}
+button{font:inherit;padding:8px 16px;border-radius:6px;border:2px solid var(--btn);background:var(--btn);color:var(--bg);cursor:pointer}[hidden]{display:none}</style></head>
+<body><main role="status"><h1>AidenHQ is updating</h1><p id="wait">This page reloads by itself when the Board is back.</p>
+<p id="gone" hidden>This is taking longer than usual.</p><button id="reload" hidden onclick="location.reload()">Reload</button></main>
+<script>var t=Date.now(),h=setInterval(function(){if(Date.now()-t>90000){clearInterval(h);wait.hidden=true;gone.hidden=false;reload.hidden=false;return}
+fetch(location.href,{cache:"no-store",headers:{accept:"text/html"}}).then(function(r){if(r.status!==503&&r.status!==502)location.reload()},function(){})},3000)</script></body></html>`;
+
+/** The answer while held: a page for a browser navigation, the refusal shape for the Board's own calls, plain text otherwise. */
+const heldAnswer = (req: Request): Response => {
+  const accept = req.headers.get("accept") ?? "";
+  const headers = { "retry-after": "3", "cache-control": "no-store" };
+  if ((req.method === "GET" || req.method === "HEAD") && accept.includes("text/html")) return new Response(UPDATING_PAGE, { status: 503, headers: { ...headers, "content-type": "text/html; charset=utf-8" } });
+  if (accept.includes("application/json")) return Response.json({ code: "updating", why: "AidenHQ is updating" }, { status: 503, headers });
+  return new Response("aidenhq-held", { status: 503, headers });
+};
+
 const tooLarge = (max: number) => new Response(`a request to this route is at most ${max} bytes`, { status: 413 });
 
 // The request with its body held to `max`: a declared length is checked up front, a chunked body is read up to it.
@@ -142,7 +163,7 @@ export function startHttp(o: HttpOptions): Http {
   // The answer and the route template it matched (a label from the route tables, never from the path).
   const answer = async (req: Request, srv: { timeout(req: Request, seconds: number): void }): Promise<{ res: Response; label: string }> => {
     const path = new URL(req.url).pathname;
-    if (o.held?.() && !ALWAYS_UP.has(path)) return { res: new Response("aidenhq-held", { status: 503 }), label: "other" };
+    if (o.held?.() && !ALWAYS_UP.has(path)) return { res: heldAnswer(req), label: "other" };
     try {
       // Set before the handler runs: the idle cut also counts while a reply is being worked out.
       const seconds = slow.find((l) => l.path.test(path))?.seconds;

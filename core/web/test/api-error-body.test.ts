@@ -1,15 +1,17 @@
 // The kernel client's error path: a proxy's HTML error page is not the kernel's JSON, so the HTTP status decides instead of a
 // parse throw.
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { HttpStatusError, kernel } from "../src/kernel";
+import { HttpStatusError, kernel, reconnect, reconnecting } from "../src/kernel";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
-afterEach(unstubAllGlobals);
+const initial = { ...reconnect };
+afterEach(() => (unstubAllGlobals(), Object.assign(reconnect, initial)));
 
 const answer = (status: number, body: string) => stubGlobal("fetch", vi.fn(async () => ({ ok: status >= 200 && status < 300, status, text: async () => body })));
 
 describe("kernel on a non-JSON answer", () => {
   it("reads an HTML error page as the status, not a JSON parse error", async () => {
+    Object.assign(reconnect, { forMs: 0 });
     answer(502, "<html><body>Bad Gateway</body></html>");
     const err = await kernel.get("/api/connections").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(HttpStatusError);
@@ -17,4 +19,46 @@ describe("kernel on a non-JSON answer", () => {
     expect((err as HttpStatusError).body.why).toContain("502");
   });
 
+});
+
+describe("kernel across a restart", () => {
+  const sequence = (...answers: Array<[number, string] | "drop">) => {
+    const f = vi.fn(async () => {
+      const a = answers.shift()!;
+      if (a === "drop") throw new TypeError("network");
+      return { ok: a[0] < 300, status: a[0], text: async () => a[1] };
+    });
+    stubGlobal("fetch", f);
+    return f;
+  };
+
+  it("asks a read again through a 502, a held 503 and a dropped connection, and shows one reconnecting state meanwhile", async () => {
+    Object.assign(reconnect, { everyMs: 5, forMs: 5_000 });
+    const f = sequence([502, "<html>Bad Gateway</html>"], "drop", [503, JSON.stringify({ code: "updating", why: "AidenHQ is updating" })], [200, '{"ok":true}']);
+    const seen: boolean[] = [];
+    const off = reconnecting.subscribe(() => seen.push(reconnecting.get()));
+    expect(await kernel.get("/api/x")).toEqual({ ok: true });
+    off();
+    expect(f).toHaveBeenCalledTimes(4);
+    expect(seen).toEqual([true, false]);
+  });
+
+  it("gives up after the window with the last error, and never retries a kernel refusal", async () => {
+    Object.assign(reconnect, { everyMs: 5, forMs: 20 });
+    sequence(...Array.from({ length: 50 }, () => [502, "x"] as [number, string]));
+    expect(((await kernel.get("/api/x").catch((e: unknown) => e)) as HttpStatusError).status).toBe(502);
+    const f = sequence([503, JSON.stringify({ code: "busy", why: "no" })]);
+    expect(((await kernel.get("/api/x").catch((e: unknown) => e)) as HttpStatusError).code).toBe("busy");
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it("never sends a write again: an unanswered one says it is unconfirmed, a held one says nothing was sent", async () => {
+    const f = sequence("drop");
+    expect(((await kernel.post("/api/x", {}).catch((e: unknown) => e)) as Error).message).toBe("Couldn't confirm. Check before sending again.");
+    sequence([502, "Bad Gateway"]);
+    expect(((await kernel.put("/api/x", {}).catch((e: unknown) => e)) as Error).message).toContain("Couldn't confirm");
+    sequence([503, JSON.stringify({ code: "updating", why: "AidenHQ is updating" })]);
+    expect(((await kernel.patch("/api/x", {}).catch((e: unknown) => e)) as Error).message).toContain("Nothing was sent");
+    expect(f).toHaveBeenCalledTimes(1);
+  });
 });

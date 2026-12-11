@@ -78,6 +78,12 @@ test("/ready is held, then held prepared, then ready", async () => {
   // Every other door answers 503 while held, whatever it would have said.
   expect(await status("/webhook", "POST")).toEqual([503, "aidenhq-held"]);
   expect(await status("/nope")).toEqual([503, "aidenhq-held"]);
+  // A browser navigation gets the updating page; the Board's own calls get the refusal shape; both say when to come back.
+  const page = await fetch(`${http.url}/agents`, { headers: { accept: "text/html" } });
+  expect([page.status, page.headers.get("content-type"), page.headers.get("retry-after")]).toEqual([503, "text/html; charset=utf-8", "3"]);
+  expect(await page.text()).toContain("AidenHQ is updating");
+  const api = await fetch(`${http.url}/api/x`, { headers: { accept: "application/json" } });
+  expect([api.status, await api.json()]).toEqual([503, { code: "updating", why: "AidenHQ is updating" }]);
   await recordOpen(d.owner, "r1");
   void lc.whenOpen();
   await until("open", async () => lc.isOpen() || undefined, 2_000);
