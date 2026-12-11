@@ -93,6 +93,6 @@ devPgTest("a ledger without the baseline reads as schema 0, is refused with the 
   await db.store.pool.query("insert into core_meta.migrations (name, sha256) values ('0001_init.sql', 'x'), ('0096_last.sql', 'y')");
   const was = await ledger(db);
   expect(await hostOn(nameOf(db.url)).installedSchema()).toBe(0);
-  await expect(migrate(db.store, migrationsDir)).rejects.toThrow(/update through core-2026\.12\.10\.\d+ first/);
+  await expect(migrate(db.store, migrationsDir)).rejects.toThrow(/from before the baseline: update through core-2026\.12\.10\.22 first/);
   expect(await ledger(db)).toEqual(was);
 }, 120_000);
