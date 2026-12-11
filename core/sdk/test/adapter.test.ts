@@ -90,11 +90,16 @@ test("a doorbell rung by a push that rolled back keeps waiting for a committed o
   const db = new DatabaseSync(":memory:");
   db.exec(UPDATES_TABLE);
   const feed = updateFeed(db);
-  const parked = feed.wait(0, 10_000);
+  let answered: number | undefined;
+  const parked = feed.wait(0, 10_000).then((h) => (answered = h));
   db.exec("begin");
   feed.push({ kind: "rolled back" });
   db.exec("rollback");
-  setTimeout(() => feed.push({ kind: "kept" }), 20);
+  // The ring the rolled-back push queued has run: the wait is still parked.
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  expect(answered).toBeUndefined();
+  feed.push({ kind: "kept" });
   expect(await parked).toBe(1);
   expect(feed.page(0, 10).updates).toEqual([expect.objectContaining({ kind: "kept" })]);
 });

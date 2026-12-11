@@ -356,7 +356,8 @@ export function updateFeed(db: DatabaseSync) {
           resolve(head());
         };
         const ring = () => {
-          if (head() !== after) end();
+          // A ring queued before the wait ended (an abort, an earlier ring) finds itself gone and reads nothing.
+          if (waiters.has(ring) && head() !== after) end();
         };
         const timer = setTimeout(end, ms);
         waiters.add(ring);
