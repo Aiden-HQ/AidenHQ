@@ -438,17 +438,34 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   // The background jobs that take the updater lock take turns in this process: on their own timers they would otherwise find each
   // other holding it and skip their turn every round. One waits a minute at most (a long sweep never holds back the low-disk alert),
   // then is Busy; so is any holder outside the jobs (an update, a kernel verb).
-  let lane: Promise<void> = Promise.resolve();
+  let busy = false;
+  // Those waiting, first come first served; one that gives up leaves the line.
+  const waiting = new Set<() => void>();
   const inTurn = async <T>(fn: () => Promise<T>): Promise<T> => {
-    const before = lane;
-    let release!: () => void;
-    const mine = new Promise<void>((r) => (release = r));
-    lane = before.then(() => mine);
+    if (busy) {
+      const handed = await new Promise<boolean>((resolve) => {
+        const wake = () => {
+          clearTimeout(timer);
+          resolve(true);
+        };
+        const timer = setTimeout(() => {
+          waiting.delete(wake);
+          resolve(false);
+        }, TURN_MS);
+        waiting.add(wake);
+      });
+      if (!handed) throw new Busy("another of the updater's jobs holds the lock");
+    }
+    busy = true;
     try {
-      if (!(await Promise.race([before.then(() => true), Bun.sleep(TURN_MS).then(() => false)]))) throw new Busy("another of the updater's jobs holds the lock");
       return await fn();
     } finally {
-      release();
+      // Handed straight to the next in line, so none can slip in between.
+      const next = waiting.values().next().value;
+      if (next) {
+        waiting.delete(next);
+        next();
+      } else busy = false;
     }
   };
   const settledJob = <T>(fn: () => Promise<T>): Promise<T> => inTurn(() => withSettled(dir, store, fn));
@@ -602,7 +619,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   // The ladder's routine (every four hours) and tight (the disk alert's condition) rungs. Under the lock as the reserve prune is: an
   // upgrade's freshly pulled image is not yet in a container, so a busy lock skips the round rather than race the upgrade's pulls.
   const record = join(dir, "legacy-reclaim.json");
-  let legacy: Promise<void> | undefined;
+  let leftovers: Promise<void> | undefined;
   const reclaimRung = async (level: "routine" | "tight") => {
     await settledJob(async () => {
       // Read under the lock an upgrade swaps the manifests under. Unreadable, the keep set is unknown: every image stays rather
@@ -621,7 +638,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     });
     // Outside the lock: removing tens of GB takes minutes, and a settled `good` cutover never changes again. One run at a time:
     // the routine and tight rungs both ask, and each run rewrites its record.
-    legacy ??= reclaimLegacy({
+    leftovers ??= reclaimLegacy({
       run: exec,
       cutover: () => cutoverStore(dir).read(),
       read: () => (existsSync(record) ? readFileSync(record, "utf8") : null),
@@ -634,8 +651,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       now: () => new Date(),
     })
       .catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)))
-      .finally(() => (legacy = undefined));
-    await legacy;
+      .finally(() => (leftovers = undefined));
+    await leftovers;
   };
 
   const health = createHealth({
