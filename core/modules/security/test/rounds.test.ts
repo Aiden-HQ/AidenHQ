@@ -256,7 +256,9 @@ for (const c of FAILED_CHECKS) {
     const ctx = hostFor(s, { started: [], events: [], failing: new Set(c.failing) });
     await advance(ctx, c.seq);
     expect(await recordRound(ctx, 1)).toMatchObject(c.recorded);
-    const pass = (await s.query("select failure is not null as failed, cardinality(notes) as n, notes from passes")).rows[0];
+    const passes = (await s.query("select failure is not null as failed, cardinality(notes) as n, notes from passes")).rows;
+    expect(passes).toHaveLength(1);
+    const pass = passes[0];
     expect(pass?.n).toBe(c.notes);
     for (const t of c.failing) expect(String(pass?.notes)).toContain(t);
     expect(pass?.failed).toBe(c.failing.length === 3);
