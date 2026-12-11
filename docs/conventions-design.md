@@ -59,7 +59,8 @@ them), `conventions-safety-delivery.md` follows.
   fixed, and one end-to-end test proves it where it is reachable in normal use. The reviewer eval gates `REVIEWER_CODE`.
 - **[R:design.generic-core]** The core knows nothing about specific workflows. New behaviour is an agent definition, a
   tool or module code, never a special-case branch. Code finds an agent by its role (grants `roles`), never its key.
-  - MUST: no branch, list or constant names one vendor, host, agent, task, person or eval case; measure and fix generally.
+  - MUST: generic code (`core/src`, the SDK) has no branch, list or constant that names one agent, task, person or eval case,
+    or a vendor outside that vendor's adapter or module; measure and fix generally.
     Checked by: code review.
 - **[R:design.code-over-prompt]** Everything that can be deterministic code is code (owner, 2026-12-08).
   - Code owns routing, matching, dedupe, waits and wakes, retries, argument validation, limits, signatures and checks

@@ -84,7 +84,7 @@ check("rule-ids: every repo path a conventions doc names exists", () => {
   for (const f of docs) read(f).split("\n").forEach((line, i) => {
     for (const m of line.matchAll(/`([A-Za-z0-9_.@-]+(?:\/[A-Za-z0-9_.@-]+)+\/?)`/g)) {
       const p = m[1]!;
-      if (/\.(ts|tsx|mjs|js|md|json|yaml|yml|sh|css)$|\/$/.test(p) && !existsSync(join(dir, p))) bad.push(`${f}:${i + 1} names \`${p}\`, which does not exist; fix the path or delete the sentence`);
+      if (existsSync(join(dir, p.split("/")[0]!)) && !existsSync(join(dir, p))) bad.push(`${f}:${i + 1} names \`${p}\`, which does not exist; fix the path or delete the sentence`);
     }
   });
   if (bad.length) throw new Error(bad.join("\n"));

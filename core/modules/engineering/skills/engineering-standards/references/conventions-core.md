@@ -256,7 +256,7 @@ cite them) for any change under `core/`.
   `core/test/flows/connection-status.test.ts`.
 - **[R:core.migration-order]** The migrator applies every unapplied migration in file-name order, even one that sorts below the
   newest applied (lanes merge in parallel), and refuses one whose applied file was edited. New migrations are named
-  `core/migrations/YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name;
+  a file in `core/migrations/` named `YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name;
   `0000_baseline.sql`, the squash of every file up to core-2026.12.10.1 (ADR 0031), sorts first. A migration that needs
   another of yours takes a later minute than it. The ledger is keyed by file name. Enforced by:
   `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`, `core/test/updater/ledger.test.ts`.
