@@ -506,14 +506,15 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     mcp.registerOwnerTool(t);
   // The build handover: the owner's Claude downloads a kit (or a local module's files), edits it and proposes it back as the owner's own
   // `code.propose_module` write. The kits are the library hub's, the local module's files the loaded folder.
-  // A retry of a proposal whose module commit already landed (the answer was lost before the pin): the instance's main holds exactly these files.
-  const landedAlready = async (a: { name: string; files: Record<string, string>; plan: string }): Promise<boolean> => {
+  // A retry of a proposal whose module commit already landed (the answer was lost before the pin): the instance's main holds exactly
+  // these files. The main commit read, when it does.
+  const landedAt = async (a: { name: string; files: Record<string, string>; plan: string }): Promise<string | undefined> => {
     const had = await p.instanceModule?.(a.name).catch(() => undefined);
-    if (!had || "kind" in had) return false;
+    if (!had || "kind" in had) return undefined;
     const held = new Map(had.files.map((f) => [f.path, f.data?.toString("utf8")]));
     // The plan is written beside the files (propose.ts): the same proposal is the same files and the same plan.
     const wanted = new Map(Object.entries({ ...a.files, "PLAN.md": a.plan }));
-    return held.size === wanted.size && [...wanted].every(([path, text]) => held.get(path) === text);
+    return held.size === wanted.size && [...wanted].every(([path, text]) => held.get(path) === text) ? had.base : undefined;
   };
   const kit = buildKit({
     kit: (kind, name) => {
@@ -534,34 +535,33 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       // A name an official or marketplace module holds is refused before anything is written (the module's own write says so too, but later).
       const taken = appCodeSent ? (await store.pool.query("select tier from core.modules where workspace_id = $1 and name = $2 and tier <> 'local'", [ws, a.name])).rows[0] : undefined;
       if (taken) return refuse("name_taken", `${a.name} is already a module here: name the proposal something else`);
-      if (appCodeSent && (await p.instanceBase?.().catch(() => null)) !== a.base && !(await landedAlready(a))) return refuse("base_moved", `the instance's main is not ${a.base.slice(0, 12)}: download the kit again and propose on the new base`);
+      if (appCodeSent && (await p.instanceBase?.().catch(() => null)) !== a.base && !(await landedAt(a))) return refuse("base_moved", `the instance's main is not ${a.base.slice(0, 12)}: download the kit again and propose on the new base`);
       // The app's code first: its repository exists and holds its pull request before the module that names it is pinned.
       const app = appCodeSent
         ? p.appCode && p.appTickets
-          ? await publishAppCode({ code: p.appCode, tickets: p.appTickets, write: (w) => p.writes.ownerWrite(ws, { ...w, user }) }, whole, appCodeSent)
+          ? await publishAppCode({ code: p.appCode, tickets: p.appTickets, write: (w) => p.writes.ownerWriteOnce(ws, { ...w, user }) }, whole, appCodeSent)
           : refuse("no_app_code", "app code can't be proposed on this instance (no GitHub code host)")
         : undefined;
       if (app && "kind" in app) return app;
       const key = createHash("sha256").update(JSON.stringify([a.name, a.base, a.files, a.plan])).digest("hex");
-      // The same proposal is the same write: a delivered one is reused. One that did not deliver (a failure, an answer that was lost) is sent again as a new write.
-      const send = (k: string) => p.writes.ownerWrite(ws, { connection: "code", tool: "propose_module", args: a, user, key: k });
-      const sent = await send(`mcp:propose_module:${key}`);
-      // A write still being sent is not sent again.
-      const r = sent.kind === "ok" || (sent.kind === "refused" && sent.code === "in_flight") ? sent : await send(`mcp:propose_module:${key}:${crypto.randomUUID()}`);
+      // The same proposal is the same write: never sent twice.
+      const r = await p.writes.ownerWriteOnce(ws, { connection: "code", tool: "propose_module", args: a, user, key: `mcp:propose_module:${key}` });
       if (r.kind === "refused") return refuse(r.code, r.why);
       if (r.kind === "failed") return refuse("tool_failed", r.error.slice(0, 300));
-      if (r.kind === "unknown") return refuse("delivery_unknown", "the instance repository may or may not hold the proposal: propose again");
+      if (r.kind === "unknown") return refuse("delivery_unknown", "the instance repository may or may not hold the proposal: look at its main before proposing again");
+      const tip = await p.instanceBase?.().catch(() => null);
       const landed = Landed.safeParse(r.result);
-      if (!landed.success) return refuse("tool_failed", "the proposal landed but the write named no commit");
+      // A delivery the owner or a proof settled names no commit: the instance's main holding exactly this proposal is where it landed.
+      const commit = landed.success ? landed.data.commit : await landedAt(a);
+      if (!commit) return refuse("tool_failed", "the proposal landed but the write named no commit, and the instance's main does not hold it");
       // The module runs once pinned at the commit that landed (the owner's own save of the module's source), and only while the
       // instance's main still holds this module as proposed (another module's commit after it changes nothing here): a retry of an older proposal must not put the module back.
-      const tip = await p.instanceBase?.().catch(() => null);
       const notActivated = !p.pin
         ? "this install pins no local modules"
-        : tip !== landed.data.commit && !(await landedAlready(a))
+        : tip !== commit && !(await landedAt(a))
           ? "the instance repository's main no longer holds this proposal's module (it moved on, or could not be read): propose again on its new base"
-          : await p.pin(a.name, landed.data.commit).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed"));
-      return { commit: landed.data.commit, ...(notActivated ? { notActivated } : {}), ...(app ? { app } : {}) };
+          : await p.pin(a.name, commit).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed"));
+      return { commit, ...(notActivated ? { notActivated } : {}), ...(app ? { app } : {}) };
     },
     stillOwner: async (ws, user) => (await store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ws, user])).rowCount === 1,
   });
