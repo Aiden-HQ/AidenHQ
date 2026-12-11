@@ -12,9 +12,9 @@ import { annotateClosedTasks } from "./stale-refs.ts";
 import { lockHead, recordNotice } from "../events/index.ts";
 import { spendLimitNotice } from "./owner-call.ts";
 import { episodeKey } from "./unarmed-sql.ts";
-import { unarmedFiler, type UnarmedWhy } from "./unarmed-event.ts";
+import { reportEpisode } from "./unarmed.ts";
 import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, comment, createTask, filingKey, lockNumbering, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, UNARMED, type W, type WorkDeps} from "./tasks.ts";
-import { claimEffect, recordEffect, claimOnce } from "../engine/index.ts";
+import { claimEffect, recordEffect } from "../engine/index.ts";
 
 export type AttemptCtx = {
   ws: WorkspaceId;
@@ -76,7 +76,8 @@ export type AttemptCtx = {
   waitOn<T>(key: string, o: { kind: "sandbox"; expiresAt: Date; schema: z.ZodType<T> }): Promise<T | "expired">;
   // A summoned task's answer, posted into the conversation it was summoned in through its source's signed reply tool (a
   // write of this attempt: the tool's review and the agent's signature apply). Undefined when the task answers nowhere else.
-  conversationReply(name: string, text: string): Promise<ToolResult | undefined>;
+  // `answered`: the words went into an owner chat's own conversation (or may have, or a self-task holds them for the owner's word).
+  conversationReply(name: string, text: string): Promise<(ToolResult & { answered?: true }) | undefined>;
   // A summoned answer that did not go out: the note on the task, and the owner told once per task (the people who summoned saw nothing).
   replyMissed(name: string, note: string): Promise<void>;
 };
@@ -89,7 +90,8 @@ export type AttemptCtx = {
 /** The task label a filer sets on work that is one run: the run's end closes it (see the finish step). */
 export const ONE_RUN = "one-run";
 
-export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: Unfinished; settle?: (w: W) => Promise<void> }>;
+// `answered`: a `conversationReply` answered the owner's chat in its own conversation, so finish sends no notice of the same words.
+export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: Unfinished; settle?: (w: W) => Promise<void>; answered?: true }>;
 /**
  * How a run that did not finish ended:
  * - `interrupted`: the machinery lost it (the launcher lost its box, the box made no progress, the kernel was unreachable). It runs
@@ -135,6 +137,22 @@ const PACED_WAIT_MS = 30_000;
 const PACED_MARGIN_MS = 500;
 const SNAPSHOT = `select n.sender, n.authority, n.body, wi.to_rev from core.work_items wi
   join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev`;
+/** The inputs a work item answers, as they stand now (a comment its run read mid-turn is one of them). */
+const inputsOf = async (tx: Tx, ws: WorkspaceId, item: string): Promise<Input[]> =>
+  (await tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [ws, item])).rows.map((r) => Input.parse(r));
+
+/** What the attempt waits on (the Board's task view and a box's calls read it), or null once the wait is over. */
+const setWaiting = (w: W, ref: AttemptRef, waiting: Record<string, unknown> | null, authority?: Authority) =>
+  w.tx.query("update core.attempts set waiting = $3, authority = coalesce($4, authority) where workspace_id = $1 and id = $2", [w.ws, ref.attempt, waiting && JSON.stringify(waiting), authority ?? null]);
+const storedAt = async (w: W, wait: string): Promise<unknown> => (await w.tx.query("select payload from core.wait_results where workspace_id = $1 and wait = $2", [w.ws, wait])).rows[0]?.payload;
+/**
+ * The result stored under the item's wait, else its expiry stored in its place: whichever lands first is the result for every retry
+ * and successor of the item. `expired`: this call stored the expiry.
+ */
+async function resolveWait(w: W, wait: string): Promise<{ payload: unknown; expired: boolean }> {
+  const ins = await w.tx.query("insert into core.wait_results (workspace_id, wait, payload) values ($1, $2, $3) on conflict do nothing", [w.ws, wait, JSON.stringify(EXPIRED)]);
+  return { payload: await storedAt(w, wait), expired: ins.rowCount === 1 };
+}
 
 // The number people and the core tools name a task by: a question or failure input carries it beside the id.
 const numberOf = async (w: W, task: TaskId): Promise<number> => Number((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number);
@@ -155,64 +173,65 @@ async function auth(tx: Tx, ref: AttemptRef): Promise<void> {
   if (!rowCount || !(await boxHolds(tx, ref))) throw new PolicyRefused("stale_authority", "this attempt no longer holds its task");
 }
 
-/** The plain words for a run's end code; other reasons are already words. */
-const WHY = new Map([
-  ["stale_authority", "the run no longer held the task"],
-  ["agent_off", "its agent is turned off (its work waits until it is back)"],
-  ["spend_limit", "the install's spend limit is reached (raise it in Settings to go on)"],
-]);
 /** A refusal the owner must act on (their own limit); every other refusal is an authority decision the owner is never paged for. */
 const OWNER_REFUSALS = new Set(["spend_limit"]);
-/** What the requester reads when a run fails or is refused: which task, whose run, and why, never a bare code. */
-const failedNotice = (number: number, agent: string, state: "refused" | "failed", why: string): string =>
-  why === "spend_limit" ? spendLimitNotice(number, agent) : `Task #${number}: ${agent.slice(0, 80)}'s run ${state === "refused" ? "was refused" : "failed"}: ${(WHY.get(why) ?? why).slice(0, 1000)}`;
+
+const emitEnd = (w: W, ref: AttemptRef, actor: Actor, o: Outcome) =>
+  o.kind === "done"
+    ? emit(w, "attempt.done", { actor, task: ref.task, sourceId: `attempt.done:${ref.attempt}` })
+    : emit(w, `attempt.${o.kind}`, { actor, task: ref.task, body: { why: o.why }, sourceId: `attempt.${o.kind}:${ref.attempt}:${ref.fence}` });
+
+/**
+ * A run that did not finish gives its item back: it parks (or, `resume`, runs again by itself), and a parked one is reported once
+ * (`reportEpisode`; input already owed runs it again at once, and that run reports if it parks). Without `item` nothing is reported.
+ */
+async function parkItem(w: W, ref: AttemptRef, o: { item: string | null | undefined; kind: "parked" | "refused"; why: string; by: Actor; recovery: Recovery; reply?: string }): Promise<{ parked: boolean; module: boolean }> {
+  const after = await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now(), recovery: o.recovery });
+  const parked = after.failedRev !== null;
+  if (!parked || !o.item) return { parked, module: false };
+  const module = await reportEpisode(w, { task: ref.task, agent: ref.agent, item: o.item, kind: o.kind, from: "run", by: o.by, reason: o.why, ran: ref.authority, ...(o.reply ? { reply: o.reply } : {}) });
+  return { parked, module };
+}
 
 // A4 and A6: the attempt ends refused or failed. A failure parks its item (or, `interrupted`, resumes it) and a parked one is
-// reported once (`report`); a refusal tells nobody, except an install limit the owner must raise.
+// reported once; a refusal tells nobody but a filing module, except an install limit the owner must raise.
 export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed"; why: string; actor: Actor; recovery?: Recovery }): Promise<Outcome> {
   const { state, why, actor } = o;
   await lockTask(w.tx, ref);
   // The numbering lock before anything takes the event head: a report may file the settler's task (createTask's order). A
   // refusal files nothing but the owner's own limit.
+  // A run that lost its box's generation while still holding the task is the machinery's to resume; anything else parks.
   const recovery: Recovery = o.recovery ?? (state === "refused" && why === "stale_authority" ? { kind: "resume" } : { kind: "park" });
   if (state === "failed" || OWNER_REFUSALS.has(why)) await lockNumbering(w.tx, w.ws);
   const outcome: Outcome = state === "refused" ? { kind: "refused", code: why, why } : { kind: "failed", why };
-  const ended = await w.tx.query(
-    "update core.attempts set state = $4, why = $5, outcome = $6, waiting = null, ended_at = $7 where workspace_id = $1 and id = $2 and state = 'running' and fence = $3",
+  const done = await w.tx.query(
+    "update core.attempts set state = $4, why = $5, outcome = $6, waiting = null, ended_at = $7 where workspace_id = $1 and id = $2 and state = 'running' and fence = $3 returning work_item",
     [w.ws, ref.attempt, ref.fence, state, why, JSON.stringify(outcome), w.now()],
   );
-  if (!ended.rowCount) return outcome;
+  if (!done.rowCount) return outcome;
   // A dead run never takes a reply: the task's wait on it goes with it.
   await w.tx.query(
     "update core.tasks set waiting_on = null, status = case when status = 'waiting_owner' then 'open' else status end, updated_at = now() where workspace_id = $1 and id = $2 and waiting_on->>'run' = $3",
     [w.ws, ref.task, ref.attempt],
   );
-  const before = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, ref.agent, ref.task]);
-  // A run that lost its box's generation while still holding the task is the machinery's to resume; anything else parks.
-  const after = await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now(), recovery });
-  await emit(w, `attempt.${state}`, { actor, task: ref.task, body: { why }, sourceId: `attempt.${state}:${ref.attempt}:${ref.fence}` });
-  if (before.rows[0]?.live_run !== ref.attempt) return outcome;
-  const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
-  // Reported only when it really parked: input already owed runs it again at once, and that run reports if it parks.
-  const parked = after.failedRev !== null;
-  if (state === "failed" && parked) await report(w, ref, item, why, actor);
-  // A refusal that parked its item is told once to the module that filed the task, as a parked failure is (one report per episode).
-  const toModule = state === "refused" && parked ? await reportToModule(w, ref, item, "refused") : false;
+  // Only the task's live run reports: one a newer run replaced is that run's to tell.
+  const live = (await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, ref.agent, ref.task])).rows[0]?.live_run === ref.attempt;
+  const item = z.string().parse(done.rows[0]?.work_item);
+  const { parked, module } = await parkItem(w, ref, { item: live ? item : undefined, kind: state === "failed" ? "parked" : "refused", why, by: actor, recovery });
+  await emitEnd(w, ref, actor, outcome);
+  if (!live) return outcome;
   // An install limit is the owner's own to raise: page them, and tell an agent that asked (the filing module has its event already).
   if (state === "refused" && OWNER_REFUSALS.has(why)) {
     const number = await numberOf(w, ref.task);
-    const text = failedNotice(number, await agentName(w, ref.agent), state, why);
-    const told = toModule
+    const text = spendLimitNotice(number, await agentName(w, ref.agent));
+    const told = module
       ? undefined
       : await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task was refused", body: { kind: "child.failed", child: ref.task, number, why }, notice: { kind: "alert", text }, by: actor, authority: ref.authority, noticeDirectOwner: true });
     if (told?.kind !== "owner") await recordNotice(w.tx, w.ws, { source: "core", key: `requester:failed:${ref.attempt}`, actor, task: ref.task, notice: { kind: "alert", text } });
   }
   // A5/P4: a parked failure's reply (a chat answers that it stopped), once per failed attempt.
   const reply = state === "failed" && parked && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
-  if (reply) {
-    const by: Actor = { kind: "agent", agent: ref.agent, attempt: ref.attempt };
-    await comment(w, ref.task, { body: reply, by, effect: { key: effectKey(item, `failed:${ref.attempt}`), item } });
-  }
+  if (reply) await comment(w, ref.task, { body: reply, by: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, effect: { key: effectKey(item, `failed:${ref.attempt}`), item } });
   return outcome;
 }
 
@@ -223,41 +242,12 @@ export async function parkUnclaimed(w: W, o: { agent: AgentId; task: TaskId; run
   await lockTask(w.tx, { ws: w.ws, task: o.task });
   await lockNumbering(w.tx, w.ws);
   const held = await w.tx.query("select item from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and live_run = $4", [w.ws, o.agent, o.task, o.run]);
-  const item = z.string().nullable().optional().parse(held.rows[0]?.item);
-  const after = await applyPending(w, { agent: o.agent, task: o.task }, { kind: "failed", run: o.run, now: w.now(), recovery: { kind: "park" } });
-  if (item && after.failedRev !== null) await report(w, { ws: w.ws, agent: o.agent, task: o.task, attempt: AttemptId.parse(o.run), fence: 0, authority: "external" }, item, o.why, { kind: "system" });
+  // It never ran, so it held nothing.
+  const ref: AttemptRef = { ws: w.ws, agent: o.agent, task: o.task, attempt: AttemptId.parse(o.run), fence: 0, authority: "external" };
+  await parkItem(w, ref, { item: z.string().nullable().optional().parse(held.rows[0]?.item), kind: "parked", why: o.why, by: { kind: "system" }, recovery: { kind: "park" } });
 }
 
 const agentName = async (w: W, agent: AgentId) => String((await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2", [w.ws, agent])).rows[0]?.name ?? "its agent");
-
-/**
- * A parked item the module that filed the task reads `task.unarmed` for is that module's to be told, by the same check as an idle
- * item (after commit, honoring the module's own waits), under the episode claim, so the settler never hears of it. False when no
- * module reads it: the task's other route applies.
- */
-async function reportToModule(w: W, ref: AttemptRef, item: string, why: UnarmedWhy): Promise<boolean> {
-  const gen = z.number().parse((await w.tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [w.ws, item])).rows[0]?.exec_gen);
-  if (!(await unarmedFiler(w, { task: ref.task, agent: ref.agent, number: await numberOf(w, ref.task), item, gen, why }))) return false;
-  await requestUnarmed(w, [ref.task]);
-  return true;
-}
-
-/**
- * A parked item's one report to whoever asked (tellRequester: the agent that asked, the settler, or the owner as the last resort;
- * the owner's own task lists it under Needs you, with no page), under the item's episode key, with what the task's runs said.
- */
-async function report(w: W, ref: AttemptRef, item: string, why: string, actor: Actor, reply?: string): Promise<void> {
-  // The filing module that reads `task.unarmed` is told instead, under the same claim.
-  if (await reportToModule(w, ref, item, "parked")) return;
-  // One claim per episode, before routing: wherever the requester resolves to now or later, it is told once.
-  if (!(await claimOnce(w, episodeKey(item), item, "episode"))) return;
-  const number = await numberOf(w, ref.task);
-  const earlier = await saidOn(w, ref.task);
-  const body = { kind: "child.failed", child: ref.task, number, why, ...(reply ? { reply } : {}), ...(earlier.length ? { earlier: earlier.map((e) => e.body) } : {}) };
-  const text = failedNotice(number, await agentName(w, ref.agent), "failed", why);
-  const authority = lowest([ref.authority, ...earlier.map((e) => e.authority)]);
-  await tellRequester(w, ref.task, { key: episodeKey(item), item, title: "A delegated task failed", body, notice: { kind: "alert", text }, by: actor, authority, noticeDirectOwner: false, answer: true });
-}
 
 export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
   const replyExpiryMs = deps.replyExpiryMs ?? 7 * 86_400_000;
@@ -384,36 +374,31 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               await comment(w, i.task, { body: out.reply, by: actor, effect: own("finish:reply") });
               // The item's inputs as they stand now: a comment its Codex turn read mid-run (ADR 0024) is one of them, so the answer goes where
               // the last of the owner's words came from, as legacy routed a reply by the words its turn read.
-              const seen = (await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [w.ws, i.item])).rows.map((r) => Input.parse(r));
+              const seen = await inputsOf(w.tx, w.ws, i.item);
               // A chat the owner summoned in their own account was answered there as the owner (the run's reply write): no notice too.
               const asked = await askedBy(w, { task: i.task, origKey: ctx.origKey }, seen);
               const posted = deps.replyTo ? await deps.replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt) : undefined;
-              if (!(answeredInConversation.has(a) && posted?.chat && asked?.kind === "connector" && asked.connection === posted.chat)) await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, seen, out.reply, actor, asked);
+              if (!(out.answered && posted?.chat && asked?.kind === "connector" && asked.connection === posted.chat)) await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, seen, out.reply, actor, asked);
             }
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: own("finish:note").key, item: i.item });
             const answer = out.reply || out.note;
-            if (unfinished) {
-              const after = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "failed", run: ref.attempt, now: w.now(), recovery: recoveryOf(unfinished) });
-              // Reported only when it really parked (input already owed runs it again at once).
-              if (after.failedRev !== null) await report(w, ref, i.item, unfinished.why, actor, answer);
-              await emit(w, "attempt.failed", { actor, task: i.task, body: { why: unfinished.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
-              return ended;
+            if (unfinished) await parkItem(w, ref, { item: i.item, kind: "parked", why: unfinished.why, by: actor, recovery: recoveryOf(unfinished), ...(answer ? { reply: answer } : {}) });
+            else {
+              const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
+              if (out.settle) await out.settle(w);
+              // Only when nothing newer is owed: input that arrived during the run is the next item's, and closing now would ack it unread.
+              // The close delivers the child's result to whoever asked (`close`), with this run's answer and what it said before.
+              // A task its filer labelled one run (`ONE_RUN`) ends with a run that ended done and left it open, waiting on no one and with
+              // nothing armed to wake it: what follows that run is its filer's code, not another run of the agent.
+              const oneRun =
+                !out.close && !out.unfinished && next.revision <= next.acked &&
+                Boolean((await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.status = 'open' and $3 = any(t.labels) and ${UNARMED}`, [w.ws, i.task, ONE_RUN])).rowCount);
+              const closeAs = out.close ?? (oneRun ? "done" : undefined);
+              if (closeAs && next.revision <= next.acked) await close(w, i.task, closeAs, actor, undefined, { ...(answer ? { reply: answer } : {}), earlier: out.close ? earlier : said });
+              // A run that ends with nothing armed on a task it still holds is looked at right after commit (`work/unarmed.ts`).
+              await requestUnarmed(w, [i.task]);
             }
-            const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
-            if (out.settle) await out.settle(w);
-            // Only when nothing newer is owed: input that arrived during the run is the next item's, and closing now would ack it unread.
-            // The close delivers the child's result to whoever asked (`close`), with this run's answer and what it said before.
-            // A task its filer labelled one run (`ONE_RUN`) ends with a run that ended done and left it open, waiting on no one and with
-            // nothing armed to wake it: what follows that run is its filer's code, not another run of the agent.
-            const oneRun =
-              !out.close && !out.unfinished && next.revision <= next.acked &&
-              Boolean((await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.status = 'open' and $3 = any(t.labels) and ${UNARMED}`, [w.ws, i.task, ONE_RUN])).rowCount);
-            const closeAs = out.close ?? (oneRun ? "done" : undefined);
-            if (closeAs && next.revision <= next.acked) await close(w, i.task, closeAs, actor, undefined, { ...(answer ? { reply: answer } : {}), earlier: out.close ? earlier : said });
-            // A run that ends with nothing armed on a task it still holds is looked at right after commit (`work/unarmed.ts`).
-            await requestUnarmed(w, [i.task]);
-            if (out.unfinished) await emit(w, "attempt.failed", { actor, task: i.task, body: { why: out.unfinished.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
-            else await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
+            await emitEnd(w, ref, actor, ended);
             return ended;
           }),
         );
@@ -434,9 +419,6 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
 
 /** The calls one step context lends an attempt: the engine's, or, for a call from a box while the attempt waits on it, a shim. */
 type CtxStep = Pick<StepCtx, "runId" | "origKey" | "step" | "heartbeat" | "waitFor" | "sleepUntil">;
-
-// The attempts that put their answer into an owner chat's own conversation (the reply write was made).
-const answeredInConversation = new WeakSet<object>();
 
 // What the body gets: every effect it makes is the attempt's own, keyed under its work item and checked against its fence.
 function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: WorkspaceId; agent: AgentId; task: TaskId; item: string; gen: number }; ref: AttemptRef; agentName: string; inputs: Input[]; ctx: CtxStep }): AttemptCtx {
@@ -464,7 +446,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     authority: ref.authority,
     ...(ref.box ? { box: ref.box } : {}),
     inputs: inputs,
-    inputsNow: () => tx(async (w) => (await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [w.ws, i.item])).rows.map((r) => Input.parse(r))),
+    inputsNow: () => tx((w) => inputsOf(w.tx, w.ws, i.item)),
     token: deps.mint(ref.attempt, ref.fence),
     step: (name, fn) => ctx.step(name, fn),
     heartbeat: () => ctx.heartbeat(),
@@ -481,10 +463,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       // answers there): the same word the finish step's notice follows.
       if (to.chat) {
         // The inputs as they stand now: a comment the run read mid-turn is one of them, as at the finish step.
-        const asked = await tx(async (w) => {
-          const seen = (await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [w.ws, i.item])).rows.map((r) => Input.parse(r));
-          return askedBy(w, { task: i.task, origKey: ctx.origKey }, seen);
-        });
+        const asked = await tx(async (w) => askedBy(w, { task: i.task, origKey: ctx.origKey }, await inputsOf(w.tx, w.ws, i.item)));
         if (!(asked?.kind === "connector" && asked.connection === to.chat)) return undefined;
       }
       // A claim with no account names no sign-in to answer as: nothing goes out as whichever is linked now.
@@ -525,12 +504,9 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         await a.sleepUntil(`${name}:pace:wait:${retry}`, new Date(until.getTime() + PACED_MARGIN_MS));
         sent = await send(`${name}:pace${retry === 1 ? "" : `:${retry}`}`, target, target);
       }
-      // The answer went into the conversation, may have (its delivery is unknown), or is held by a self-task for the owner's word: the
-      // finish step then sends no notice of the same words. A refused or failed write left the conversation unanswered, so the channel
-      // still hears it.
+      // A refused or failed write left the conversation unanswered, so the channel still hears it.
       const held = sent.kind === "refused" && (sent.code === "delivery_unknown" || sent.code === "awaiting_owner");
-      if (to.chat && (sent.kind === "ok" || sent.kind === "unknown" || held)) answeredInConversation.add(a);
-      return sent;
+      return to.chat && (sent.kind === "ok" || sent.kind === "unknown" || held) ? { ...sent, answered: true } : sent;
     },
     comment: (name, text, on) =>
       local(`comment:${name}`, async (w) => {
@@ -613,34 +589,24 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     origKey: ctx.origKey,
     async waitOn(name, o) {
       const wait = waitName(ctx.origKey, o.kind, name);
-      const stored = (w: W) => w.tx.query("select payload from core.wait_results where workspace_id = $1 and wait = $2", [w.ws, wait]).then((r) => r.rows[0]?.payload);
-      await local(`wait:${o.kind}:${name}`, (w) =>
-        w.tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, JSON.stringify({ kind: o.kind, name: wait, expires_at: o.expiresAt })]),
-      );
-      if ((await tx(stored)) === undefined) await ctx.waitFor(name, { kind: o.kind, expiresAt: o.expiresAt, schema: z.unknown() });
-      // An expiry is stored under the item's wait key like a result: whichever lands first wins, for every retry and
-      // successor of the item.
+      await local(`wait:${o.kind}:${name}`, (w) => setWaiting(w, ref, { kind: o.kind, name: wait, expires_at: o.expiresAt }));
+      if ((await tx((w) => storedAt(w, wait))) === undefined) await ctx.waitFor(name, { kind: o.kind, expiresAt: o.expiresAt, schema: z.unknown() });
       const got = await local(`wait:${o.kind}:${name}:resumed`, async (w) => {
-        let payload = await stored(w);
-        if (payload === undefined) {
-          payload = EXPIRED;
-          await w.tx.query("insert into core.wait_results (workspace_id, wait, payload) values ($1, $2, $3) on conflict do nothing", [w.ws, wait, JSON.stringify(payload)]);
-          payload = await stored(w);
-        }
-        await w.tx.query("update core.attempts set waiting = null where workspace_id = $1 and id = $2", [w.ws, ref.attempt]);
+        const { payload } = await resolveWait(w, wait);
+        await setWaiting(w, ref, null);
         return payload;
       });
       return Expired.safeParse(got).success ? "expired" : o.schema.parse(got);
     },
     async sleepUntil(name, when, pause) {
       await local(`sleep:${name}`, async (w) => {
-        await w.tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, JSON.stringify({ kind: "timer", name, expires_at: when, ...(pause ? { pause } : {}) })]);
+        await setWaiting(w, ref, { kind: "timer", name, expires_at: when, ...(pause ? { pause } : {}) });
         // A plan-limit pause shows on the chat at once (the Board's task view reads the wait record), not at the next reconcile.
         if (pause) await emit(w, "attempt.paused", { task: ref.task, body: { state: pause.state }, sourceId: `attempt.paused:${ref.attempt}:${name}` });
       });
       await ctx.sleepUntil(name, when);
       await local(`sleep:${name}:woke`, async (w) => {
-        await w.tx.query("update core.attempts set waiting = null where workspace_id = $1 and id = $2", [w.ws, ref.attempt]);
+        await setWaiting(w, ref, null);
         if (pause) await emit(w, "attempt.resumed", { task: ref.task, sourceId: `attempt.resumed:${ref.attempt}:${name}` });
       });
     },
@@ -691,11 +657,10 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
   // A2 then the reply wait; the answer lives in core.wait_results, so a retry or successor of the item finds it.
   const ask = async (name: string, question: string, route?: AskRoute): Promise<{ reply: string; operator?: true } | "expired"> => {
     const wait = waitName(ctx.origKey, "reply", name);
-    const stored = (w: W) => w.tx.query("select payload from core.wait_results where workspace_id = $1 and wait = $2", [w.ws, wait]).then((r) => (r.rows[0] ? Result.parse(r.rows[0].payload) : undefined));
     const asked = Asked.parse(
       await ctx.step(`ask:${name}`, () =>
         tx(async (w) => {
-          if (await stored(w)) return { expiresAt: null };
+          if ((await storedAt(w, wait)) !== undefined) return { expiresAt: null };
           await auth(w.tx, ref);
           const k = key(`ask:${name}`);
           const claim = await claimEffect(w, k.key, k.item, "ask");
@@ -707,24 +672,20 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
             rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
             await recordEffect(w, k.key, asked, rec);
           } else rec = AskRecord.parse(claim.result);
-          await w.tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, JSON.stringify({ kind: "reply", name: wait, expires_at: rec.expiresAt })]);
+          await setWaiting(w, ref, { kind: "reply", name: wait, expires_at: rec.expiresAt });
           await waitOn(w, i.task, { kind: "reply", run: ref.attempt, wait, requester: RequesterRow.parse(rec.requester) });
           return { expiresAt: rec.expiresAt };
         }),
       ),
     );
-    if (asked.expiresAt && !(await tx(stored))) await ctx.waitFor(name, { kind: "reply", expiresAt: new Date(asked.expiresAt), schema: z.unknown() });
+    if (asked.expiresAt && (await tx((w) => storedAt(w, wait))) === undefined) await ctx.waitFor(name, { kind: "reply", expiresAt: new Date(asked.expiresAt), schema: z.unknown() });
     // Under the task lock a reply and an expiry are exclusive: whichever is stored first is the result, for every replay.
     const got = Result.parse(
       await local(`ask:${name}:resumed`, async (w) => {
-        let result = await stored(w);
-        if (!result) {
-          result = { expired: true };
-          await w.tx.query("insert into core.wait_results (workspace_id, wait, payload) values ($1, $2, $3)", [w.ws, wait, JSON.stringify(result)]);
-          await applyTask(w, i.task, { kind: "wait_expired", wait }, actor);
-        }
-        const authority = "expired" in result ? ref.authority : lowest([ref.authority, result.authority]);
-        await w.tx.query("update core.attempts set waiting = null, authority = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, authority]);
+        const r = await resolveWait(w, wait);
+        const result = Result.parse(r.payload);
+        if (r.expired) await applyTask(w, i.task, { kind: "wait_expired", wait }, actor);
+        await setWaiting(w, ref, null, "expired" in result ? ref.authority : lowest([ref.authority, result.authority]));
         return result;
       }),
     );
@@ -759,8 +720,7 @@ export function boxAttempt(deps: AttemptDeps): (ref: AttemptRef, item: string, s
       if (!origKey || (waiting !== wait && waiting !== `${wait}:late`)) return undefined;
       // And only to the box's generation that asked: a relaunch retires the old one, reads included.
       if (!(await boxHolds(tx, ref))) return undefined;
-      const { rows } = await tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [ref.ws, item]);
-      const inputs = rows.map((x) => Input.parse(x));
+      const inputs = await inputsOf(tx, ref.ws, item);
       return { inputs, authority: lowest([ref.authority, ...inputs.map((n) => n.authority)]), origKey, gen: z.number().parse(meta.rows[0]?.exec_gen), name: z.string().parse(meta.rows[0]?.name) };
     });
     if (!r) return undefined;

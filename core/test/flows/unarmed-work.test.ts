@@ -66,6 +66,24 @@ test("a retried execution of an already-reported item does not tell its requeste
   expect(await heard(f.parent, f.ptask)).toHaveLength(1);
 }, 30_000);
 
+test("the same item failed through both paths (a run that did not finish, then a thrown error) is reported once", async () => {
+  w = await world({ attempts: 1 });
+  const f = await family();
+  let runs = 0;
+  w.bodies.set(f.child, async () => {
+    if (runs++ === 0) return { unfinished: { why: "stuck", cause: "failed" as const } };
+    throw new Error("poison");
+  });
+  const kid = await w.tx((x) => createTask(x, { title: "kid", assignee: { agent: f.child }, parent: f.ptask, by: as(f.parent), authority: "owner" }));
+  await w.settled(kid);
+  await until("the requester is told", async () => (await heard(f.parent, f.ptask)).length === 1);
+  await w.tx((x) => retry(x, f.child, kid, w.owner));
+  await w.settled(kid, 2);
+  expect((await w.attempts(kid)).map((a) => a.state)).toEqual(["failed", "failed"]);
+  await quiet();
+  expect(await heard(f.parent, f.ptask)).toHaveLength(1);
+}, 30_000);
+
 test("a report already made under the episode key (a parked failure's) is the report: nothing more is said", async () => {
   w = await world();
   const f = await family();
