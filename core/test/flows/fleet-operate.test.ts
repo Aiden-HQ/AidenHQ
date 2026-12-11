@@ -27,7 +27,7 @@ async function sourceAccount(x: SettingsWorld, o: { account?: string; scopes?: s
   for (const scope of o.scopes ?? []) await x.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, history_days, every_ms) values ($1, $2, $3, $4, 'starting', 'keep', 0, 60000)", [x.ws, SOURCE, account, scope]);
 }
 
-function host(services: string[] | null = ["monitoring-grafana", "code-review"]) {
+function host(services: string[] | null = ["monitoring-grafana", "code-review", "postgres"]) {
   const restarted: string[] = [];
   const h: FleetHost = { services: async () => services, restart: async (s) => (restarted.push(s), { restarted: s }) };
   return { h, restarted };
@@ -226,14 +226,15 @@ test("a stop is bound to the run on its card: a run that replaced it before the 
   run.release();
 }, 60_000);
 
-test("a restart names only a module's own service; a target that is no name, or an op core has not, is refused before review", async () => {
+test("a restart names only a service this host can restart; a target that is no name, or an op core has not, is refused before review", async () => {
   const { x, steward, restarted } = await open();
   expect(await operate(x, steward, { op: "restart_service", target: "monitoring-grafana", reason: "its datasource calls hang while the host is fine" })).toMatchObject({ kind: "ok" });
-  expect(restarted).toEqual(["monitoring-grafana"]);
+  expect(await operate(x, steward, { op: "restart_service", target: "postgres", reason: "the database is wedged while the app under test stays up" })).toMatchObject({ kind: "ok" });
+  expect(restarted).toEqual(["monitoring-grafana", "postgres"]);
   expect(await operate(x, steward, { op: "restart_service", target: "kernel", reason: "x" })).toMatchObject({ kind: "refused", code: "unknown_service" });
   expect(await operate(x, steward, { op: "restart_service", target: "a; rm -rf /", reason: "x" })).toMatchObject({ kind: "refused", code: "bad_args" });
   expect(await operate(x, steward, { op: "rollback", target: "last_good", reason: "bad release" })).toMatchObject({ kind: "refused", code: "bad_args" });
-  expect(restarted).toEqual(["monitoring-grafana"]);
+  expect(restarted).toEqual(["monitoring-grafana", "postgres"]);
 }, 60_000);
 
 test("an updater from before the restart verb: the restart is refused with that reason", async () => {

@@ -8,7 +8,7 @@ import { chownSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, st
 import { hostname, release } from "node:os";
 import { join } from "node:path";
 import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
-import { type Exposure, type Front, PROJECT, Paths, RESERVED, UID, keyFingerprint, masterKeyFile } from "./compose.ts";
+import { type Exposure, type Front, PROJECT, Paths, UID, keyFingerprint, masterKeyFile } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf, settled } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { trustedOf } from "./trusted-web.ts";
@@ -35,6 +35,8 @@ import { keptStore, withKept } from "./kept-addresses.ts";
 import { RestartUnknown, type ApiDeps, type Available, type Config, type ConfigResult } from "./api.ts";
 
 const RESTART_MS = 5 * 60_000;
+/** The kernel asks for these restarts (restarting it would kill the caller), and the launcher owns live session computers: neither is restartable. */
+const NOT_RESTARTABLE = new Set(["kernel", "launcher"]);
 /** Where the Docker reclaim records its last run, which `reclaim.prom` reads. */
 const reclaimStateFile = (dir: string) => join(dir, "reclaim.json");
 /** The last success a failed run keeps: a failed run never erases when it last worked. */
@@ -333,13 +335,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       const d = await host.disk();
       return { free: d.free, reserve: reserveBytes(d.total), total: d.total, fs: paths.data };
     },
-    // A module's own services are every compose service the release does not reserve, as the health loop tells them apart. Calls
-    // that arrive together share one listing.
+    // The services this host can restart are every compose service but the kernel (the caller) and the launcher (live session
+    // computers). Calls that arrive together share one listing.
     moduleServices: () =>
       (listing ??= (async () => {
         const r = await exec([...compose, "config", "--services"], { timeoutMs: RESTART_MS });
         if (r.code !== 0) throw new Error(`listing the compose services failed: ${(r.err || r.out).trim().slice(0, 300)}`);
-        return r.out.split("\n").map((l) => l.trim()).filter((n) => n && !RESERVED.has(n));
+        return r.out.split("\n").map((l) => l.trim()).filter((n) => n && !NOT_RESTARTABLE.has(n));
       })().finally(() => (listing = undefined))),
     // A deadline, so a hung Docker daemon never keeps the lock; a recreate cut off by it may have happened.
     restart: async (service) => {
