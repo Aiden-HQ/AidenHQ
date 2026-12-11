@@ -42,33 +42,36 @@ const cutter = (secrets: readonly string[]): Cut => {
   return (t) => each.reduce((x, { url, json }) => x.split(url).join("<redacted>").replace(json, "<redacted>"), t);
 };
 
-/** One text with every secret replaced: as sent, URL-encoded, and in any JSON-escaped spelling (an undecoded body). */
-export const redactText = (t: string, secrets: readonly string[]): string => cutter(secrets)(t);
-
-/** A decoded answer with every string and key redacted, and a number that is a secret replaced: it stays valid JSON. */
-export function redactValue(v: unknown, secrets: readonly string[]): unknown {
-  if (!secrets.some((s) => s !== "")) return v;
-  const cut = cutter(secrets);
+/** Every secret replaced, with each secret's patterns built once for all the texts of one answer: in a text as sent,
+ *  URL-encoded, and in any JSON-escaped spelling; in a decoded value's strings and keys, and a number holding a secret
+ *  (so it stays valid JSON); in a body, as a value when it is JSON, else as text. */
+export function redactor(secrets: readonly string[]): { text(t: string): string; value(v: unknown): unknown; body(t: string): string } {
+  const live = secrets.filter((s) => s !== "");
+  const cut = cutter(live);
   const walk = (x: unknown): unknown => {
     if (typeof x === "string") return cut(x);
-    if (typeof x === "number") return secrets.includes(String(x)) ? "<redacted>" : x;
+    if (typeof x === "number") return live.some((s) => String(x).includes(s)) ? "<redacted>" : x;
     if (Array.isArray(x)) return x.map(walk);
     if (typeof x === "object" && x !== null) return Object.fromEntries(Object.entries(x).map(([k, y]) => [cut(k), walk(y)]));
     return x;
   };
-  return walk(v);
+  const value = (v: unknown) => (live.length ? walk(v) : v);
+  return {
+    text: cut,
+    value,
+    body(t) {
+      if (!live.length) return t;
+      let v: unknown;
+      try {
+        v = JSON.parse(t);
+      } catch {
+        return cut(t);
+      }
+      const out = JSON.stringify(value(v));
+      return out === JSON.stringify(v) ? cut(t) : out;
+    },
+  };
 }
 
-/** An answer's text as the vendor sent it: a JSON body is redacted as a value (a number that is a secret included) and
- *  stays JSON; any other text, or JSON that held no secret once decoded, is redacted as text. */
-export function redactBody(t: string, secrets: readonly string[]): string {
-  if (!secrets.some((s) => s !== "")) return t;
-  let v: unknown;
-  try {
-    v = JSON.parse(t);
-  } catch {
-    return redactText(t, secrets);
-  }
-  const out = JSON.stringify(redactValue(v, secrets));
-  return out === JSON.stringify(v) ? redactText(t, secrets) : out;
-}
+export const redactText = (t: string, secrets: readonly string[]): string => redactor(secrets).text(t);
+export const redactValue = (v: unknown, secrets: readonly string[]): unknown => redactor(secrets).value(v);

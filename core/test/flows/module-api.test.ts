@@ -614,7 +614,10 @@ describe("a vendor's echo", () => {
         const spell = SPELLINGS.find(([n]) => new URL(req.url).pathname === `/${n}`)?.[1] ?? ((v: string) => v);
         const s = spell(token);
         if (new URL(req.url).searchParams.has("error")) return new Response(`<html>bad token ${s}</html>`, { status: 500 });
-        return new Response(`{"saw":"${s}","${s}":1,"n":${/^\d+$/.test(token) ? token : 0}}`, { headers: { "content-type": "application/json", "x-debug-auth": s } });
+        const n = /^\d+$/.test(token) ? `${token},"long":9${token}9` : "0";
+        // The plain spelling is real JSON (a key's `"` escaped); the others are what a serializer that escapes more would send.
+        const body = new URL(req.url).pathname === "/plain" ? `{"saw":${JSON.stringify(token)},${JSON.stringify(token)}:1,"n":${n}}` : `{"saw":"${s}","${s}":1,"n":${n}}`;
+        return new Response(body, { headers: { "content-type": "application/json", "x-debug-auth": s } });
       },
     });
     try {

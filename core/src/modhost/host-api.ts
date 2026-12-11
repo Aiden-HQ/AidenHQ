@@ -16,7 +16,7 @@ import type { ResolvedConnection } from "./connection.ts";
 import { TIER } from "./module.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { appToken, credentialFor, type Credentials } from "./outbound.ts";
-import { redactBody, redactText, secretsOf } from "./redact.ts";
+import { redactor, secretsOf } from "./redact.ts";
 import { HostRefused, HostUnauthorized, type HostFn, type LiveCall } from "./workers.ts";
 import { errText } from "../kinds/index.ts";
 
@@ -366,7 +366,8 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
         // A vendor's answer, or a failure, may echo the path, and with it a path token.
         const token = r.token;
         const cut = [token, ...(r.redact ?? [])].filter((v): v is string => v !== undefined && v !== "");
-        const clean = (t: string) => redactText(t, cut);
+        const scrub = redactor(cut);
+        const clean = scrub.text;
         const bytes = a.answer === "base64";
         const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal }).catch((err: unknown) => {
           throw new Error(clean(errText(err)));
@@ -377,7 +378,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
         const headers = cut.length ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers;
         if (bytes && res.status >= 200 && res.status < 300) return { status: res.status, headers, body: "", body_base64: res.body.toString("base64"), ...(r.app ? { app: r.app.id } : {}) };
         const text = res.body.toString("utf8");
-        return { status: res.status, headers, body: redactBody(text, cut), ...(r.app ? { app: r.app.id } : {}) };
+        return { status: res.status, headers, body: scrub.body(text), ...(r.app ? { app: r.app.id } : {}) };
       };
       let r = await prepared(d, call, a);
       let answer = await send(r);
@@ -427,7 +428,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       // A stream's frames can't be redacted as they arrive, so a path token never opens one.
       if (r.token) refuse("a path-token connection streams nothing");
       const secrets = r.redact ?? [];
-      if (secrets.length) hide = (t) => redactText(t, secrets);
+      if (secrets.length) hide = redactor(secrets).text;
       e = ending(call);
     } catch (err) {
       held.delete(key);
