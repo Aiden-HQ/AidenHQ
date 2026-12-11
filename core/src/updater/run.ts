@@ -89,7 +89,7 @@ const NEEDS_DB = new Set<Phase>(["preflight", "dumped", "migrated", "started", "
 const DB_WAIT_MS = 120_000;
 const GATE_MS = 180_000;
 /** How often `draining` reads the kernel's work in flight. */
-const BUSY_POLL_MS = 500;
+const BUSY_POLL_MS = 250;
 
 export const archKey = (): "linux-amd64" | "linux-arm64" => (process.arch === "arm64" ? "linux-arm64" : "linux-amd64");
 const images = (m: CoreManifest) => Object.values(m.images);

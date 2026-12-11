@@ -348,7 +348,9 @@ const ident = (s: string) => {
   if (!/^[A-Za-z0-9_]+$/.test(s)) throw new Error(`${s} is not a plain database name`);
   return s;
 };
-const POLL_MS = 500;
+const POLL_MS = 250;
+// The services an update's quiesce leaves running: reserved, with no database login, so none can write what the dump reads.
+const FRONT_SERVICES = new Set(["caddy", "cloudflared", "front"]);
 // A pull is retried this many times in all: a reset partway through a layer is transient, and containerd resumes what it has.
 const PULL_ATTEMPTS = 3;
 function fsyncPath(path: string) {
@@ -576,17 +578,19 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     if (rest.length) await ok([...compose, "stop", ...rest], "stopping the services");
   }
 
-  // Every service of the release but Postgres, stopped.
-  async function stopCompose() {
-    await stopInOrder((await ok([...compose, "config", "--services"], "listing the services")).out.split("\n").map((l) => l.trim()).filter((n) => n && n !== pgService));
+  // Every service of the release but Postgres, stopped. `front`: the release's front services stay up too (below).
+  async function stopCompose(o: { front?: boolean } = {}) {
+    await stopInOrder((await ok([...compose, "config", "--services"], "listing the services")).out.split("\n").map((l) => l.trim()).filter((n) => n && n !== pgService && !(o.front && FRONT_SERVICES.has(n))));
   }
 
   // And the launcher's boxes, for a restore. The app boxes among them are returned: a restore starts exactly those again once the
   // database is back (sessions, jobs and runners stay stopped).
   // `apps`: only the app boxes among the launcher's (an update's quiesce: checks, builds and sessions reach the database only through
   // the kernel, which is stopped, so they keep running and their results stand).
-  async function stopServices(o: { apps?: boolean } = {}): Promise<string[]> {
-    await stopCompose();
+  // `front`: Caddy, cloudflared and the front door keep running (an update's quiesce): they hold no database login, and a browser
+  // then gets Caddy's reconnecting page instead of a refused connection.
+  async function stopServices(o: { apps?: boolean; front?: boolean } = {}): Promise<string[]> {
+    await stopCompose({ front: o.front });
     // The launcher's boxes outlive it (Docker's live restore keeps them): an app or a session may hold a database writer or a
     // login the restore replaces, so every one of them stops with the services. The apps come back afterwards; the rest do not.
     // They come back in the launcher's own start order (`aidenhq.order`, an older box has none): a service whose restart policy is
@@ -913,7 +917,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     // own database roles; recorded first, in `restore-apps.pending`, so a kill leaves the record). `all`: every launcher box too, as
     // the manual restore does, before the database is dropped and restored under them. Already stopped is fine: a replay does it again.
     async quiesce(o = {}) {
-      await stopServices({ apps: !o.all });
+      await stopServices({ apps: !o.all, front: !o.all });
     },
 
     // The apps the record holds, started again once the release (or the restored one) answers /ready. Nothing recorded: nothing to do.

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { expect, test } from "bun:test";
-import { adapterBearer, serveAdapter } from "../src/adapter-serve.ts";
+import { adapterBearer, SHUTDOWN_MS, serveAdapter } from "../src/adapter-serve.ts";
 
 test("an adapter serves /healthz open, and /mcp only behind the kernel's bearer, one server per request", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sdk-serve-"));
@@ -27,5 +27,24 @@ test("an adapter serves /healthz open, and /mcp only behind the kernel's bearer,
   } finally {
     http.close();
     delete process.env.SECRETS_DIR;
+  }
+});
+
+test("an adapter whose close never ends still exits on SIGTERM within the shutdown cap", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sdk-serve-"));
+  writeFileSync(join(dir, "adapter_chat-live_key"), "k3y\n");
+  const src = join(import.meta.dir, "../src/adapter-serve.ts");
+  const code = `import { serveAdapter } from ${JSON.stringify(src)}; import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"; serveAdapter({ name: "t", bearer: "k", port: 0, close: () => new Promise(() => undefined), build: () => new McpServer({ name: "t", version: "0" }) }); console.log("up");`;
+  const p = Bun.spawn(["bun", "-e", code], { cwd: join(import.meta.dir, ".."), env: { ...process.env, SECRETS_DIR: dir }, stdout: "pipe", stderr: "pipe" });
+  try {
+    const reader = p.stdout.getReader();
+    let seen = "";
+    while (!seen.includes("up")) seen += new TextDecoder().decode((await reader.read()).value ?? new Uint8Array());
+    const at = Date.now();
+    p.kill("SIGTERM");
+    expect(await p.exited).toBe(0);
+    expect(Date.now() - at).toBeLessThan(SHUTDOWN_MS + 1_500);
+  } finally {
+    p.kill("SIGKILL");
   }
 });
