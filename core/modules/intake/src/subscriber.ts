@@ -425,7 +425,7 @@ async function noteRefused(q: Query, host: HostApi["host"], e: Delivered): Promi
   // The agent reads the closed task by its number (`closed_task`), as for any message in a conversation whose task closed.
   const [closed] = typeof b.task === "string" ? await find(host, { task: b.task }) : [];
   const hint = { action: "judge", ...(closed ? { closed_task: closed.number } : {}) };
-  const { rowCount } = await q("update items set state = 'queued', outcome = null, decided_at = null, hint = $2, claim = null, claim_until = null, reader = null, next_at = now(), fails = 0 where state = 'decided' and outcome = 'note' and hint->>'noted' = $1::text || ':' || $3::text", [b.position, JSON.stringify(hint), typeof b.task === "string" ? b.task : ""]);
+  const { rowCount } = await q("update items set state = 'queued', outcome = null, decided_at = null, hint = $2, claim = null, claim_until = null, reader = null, next_at = now(), fails = 0 where state = 'decided' and outcome = 'note' and (position = $1 or hint->>'noted' = $1::text || ':' || $3::text)", [b.position, JSON.stringify(hint), typeof b.task === "string" ? b.task : ""]);
   return rowCount ? [{ kind: "emit", event: DUE, body: {} }] : [];
 }
 

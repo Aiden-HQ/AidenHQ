@@ -252,9 +252,12 @@ async function main() {
     // The model's answers per configuration (model and both prompts): another skill or model is judged afresh.
     const armsFile = join(dir, `arms-${createHash("sha256").update(JSON.stringify([model, pa, pb])).digest("hex").slice(0, 12)}.json`);
     const prior: Record<string, Record<string, boolean>> = existsSync(armsFile) ? JSON.parse(readFileSync(armsFile, "utf8")) : {};
+    // Each item's answers are kept by what both arms read: changed evidence is judged afresh.
+    const armKey = (i: Item) => `${i.id}:${createHash("sha256").update(describe(i, owner, { facts: true, reply: false })).digest("hex").slice(0, 12)}`;
     await pool(picked, conc, async (i) => {
-      if (prior[i.id]) {
-        decided[i.id] = prior[i.id] ?? {};
+      const had = prior[armKey(i)];
+      if (had) {
+        decided[i.id] = had;
         return;
       }
       const [da, db] = await Promise.all([
@@ -265,7 +268,8 @@ async function main() {
       const owned = (d: z.infer<typeof Decision>) => d.outcome === "owner" && d.kind !== "todo";
       decided[i.id] = { model_today: owned(da), model_facts: owned(db) };
     });
-    writeFileSync(armsFile, JSON.stringify({ ...prior, ...decided }), { mode: 0o600 });
+    const keyed = Object.fromEntries(picked.flatMap((i) => (decided[i.id] ? [[armKey(i), decided[i.id]]] : [])));
+    writeFileSync(armsFile, JSON.stringify({ ...prior, ...keyed }), { mode: 0o600 });
   }
   const rows: Row[] = picked.flatMap((i) => {
     const l = labels[labelKey(i)];

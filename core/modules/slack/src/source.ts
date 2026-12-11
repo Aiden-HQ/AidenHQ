@@ -769,7 +769,8 @@ async function withContext(read: Env["read"], team: string, m: Mapped | null, ch
   const facts = a && owner && ts && e.author !== owner
     ? {
         ...a,
-        ...(a.owner_in_thread === null && e.thread && e.thread !== ts ? { owner_in_thread: await hit("owner_in_thread", [channel, e.thread, owner, ts]) } : {}),
+        // Only a thread whose first message the warehouse holds is known from its start: elsewhere a miss stays unknown.
+        ...(a.owner_in_thread === null && e.thread && e.thread !== ts && root !== undefined ? { owner_in_thread: await hit("owner_in_thread", [channel, e.thread, owner, ts]) } : {}),
         owner_active_recent: await hit("owner_recent", [channel, owner, ts]),
       }
     : a;
