@@ -51,6 +51,7 @@ test("lint: a bare timer fails in a page and passes in the directories that own 
     const page = lint("src/pages/tick.tsx", src);
     assert.equal(page.status, 1, `${timer}: ${page.out}`);
     assert.ok(page.out.includes("into a hook in hooks/ or lib/"), page.out);
+    assert.equal(lint("src/pages/tick.tsx", `export type Handle = ReturnType<typeof ${timer.split("(")[0]}>\n`).status, 0, `${timer} in a type`);
     assert.equal(lint("src/pages/tick.tsx", `export const later = ${timer.split("(")[0]}\n`).status, 1, `${timer} by reference`);
     assert.equal(lint("src/pages/tick.tsx", `export const t = (${timer.split("(")[0]}: () => void) => ${timer.split("(")[0]}()\n`).status, 0, `a parameter named ${timer}`);
     for (const owner of ["src/hooks/use-tick.ts", "src/lib/tick.ts", "src/components/blocks/tick.tsx", "src/components/ui/tick.tsx"])
@@ -59,7 +60,7 @@ test("lint: a bare timer fails in a page and passes in the directories that own 
 });
 
 test("lint: a routing library or a hand-built DOM in a component test fails with the fix, subpaths included", () => {
-  for (const src of ['import { Link } from "react-router/dom"\nexport const L = Link\n', 'export { Link } from "wouter"\n', 'export * from "@tanstack/react-router"\n', 'export const r = () => import("react-router-dom")\n']) {
+  for (const src of ['import { Link } from "react-router/dom"\nexport const L = Link\n', 'export { Link } from "wouter"\n', 'export * from "@tanstack/react-router"\n', 'export const r = () => import("react-router-dom")\n', 'export const r = () => import(`wouter`)\n']) {
     for (const as of ["src/pages/nav.tsx", "src/test/nav.test.tsx", "src/components/blocks/nav.tsx", "src/lib/navigation.tsx"]) {
       const router = lint(as, src);
       assert.equal(router.status, 1, router.out);

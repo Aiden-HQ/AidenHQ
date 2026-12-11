@@ -35,6 +35,7 @@ const groups = {
   // Its own group: unlike the rest of nav, it binds the router's home and the blocks too.
   router: [
     { selector: `:matches(ImportDeclaration, ImportExpression, ExportNamedDeclaration, ExportAllDeclaration)[source.value=${router}]`, message: nav("the starter has its own router") },
+    { selector: `ImportExpression > TemplateLiteral.source[expressions.length=0] > TemplateElement[value.cooked=${router}]`, message: nav("the starter has its own router") },
   ],
   header: [
     { selector: "JSXOpeningElement[name.name='header']", message: "Use TopBarShell, SidebarShell or BareShell from components/blocks for the app header and brand (a hand-rolled <header> brings a brand link that does not navigate and no mobile layout). Pick the shell that fits and pass it your nav items." },
@@ -59,7 +60,7 @@ const groups = {
     { selector: "MemberExpression[object.name='React'][property.name=/^(useEffect|useLayoutEffect)$/]", message: effectMsg("this useEffect") },
     { selector: "ImportDeclaration[source.value='react'] > ImportSpecifier[imported.name=/^(useEffect|useLayoutEffect)$/]", message: effectMsg("this useEffect") },
     { selector: `MemberExpression[object.name='window'][property.name=${timer}]`, message: effectMsg("this timer") },
-    { selector: `Identifier[name=${timer}]`, message: effectMsg("this timer"), when: isGlobal },
+    { selector: `Identifier[name=${timer}]:not(TSTypeQuery > Identifier)`, message: effectMsg("this timer"), when: isGlobal },
   ],
 }
 
