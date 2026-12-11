@@ -1,8 +1,10 @@
 // The kernel client's error path: a proxy's HTML error page is not the kernel's JSON, so the HTTP status decides instead of a
 // parse throw.
-import { describe, expect, it, vi } from "bun:test";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import { HttpStatusError, kernel } from "../src/kernel";
-import { stubGlobal } from "./stubs";
+import { stubGlobal, unstubAllGlobals } from "./stubs";
+
+afterEach(unstubAllGlobals);
 
 const answer = (status: number, body: string) => stubGlobal("fetch", vi.fn(async () => ({ ok: status >= 200 && status < 300, status, text: async () => body })));
 

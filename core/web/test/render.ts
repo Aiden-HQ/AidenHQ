@@ -11,7 +11,7 @@ import { stubGlobal, unstubAllGlobals } from "./stubs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-export type Sent = { path: string; method: string; body: any; signal?: AbortSignal };
+export type Sent = { path: string; method: string; body: unknown; signal?: AbortSignal };
 /** A JSON body at `status`, in the shape `fetch` gives back. */
 class Answer {
   readonly ok: boolean;
@@ -21,11 +21,11 @@ class Answer {
   text = async () => JSON.stringify(this.body);
 }
 export const answer = (body: unknown, status = 200) => new Answer(status, body);
-export type Routes = (path: string, method: string, body: any, init?: RequestInit) => unknown;
+export type Routes = (path: string, method: string, body: unknown, init?: RequestInit) => unknown;
 
 let root: Root | undefined;
 
-export const settle = async (n = 8, ms = 25) => {
+export const settle = async (n = 6, ms = 10) => {
   for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, ms))));
 };
 

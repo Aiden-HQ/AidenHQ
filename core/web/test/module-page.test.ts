@@ -126,7 +126,7 @@ describe("module page", () => {
     await act(async () => button(el, "Save").click());
     await settle(12);
     const save = sent.find((s) => s.path === "/api/settings" && s.method === "POST")!;
-    expect(save.body.changes[0].value).toBe(14);
+    expect(save.body).toMatchObject({ changes: [{ value: 14 }] });
   });
 
 });
@@ -152,7 +152,7 @@ describe("Agents › Modules", () => {
     await act(async () => slack.click());
     await settle();
     const on = sent.find((s) => s.path === "/api/settings" && s.method === "POST")!;
-    expect(on.body.changes).toEqual([{ subject: { kind: "module", module: "slack" }, value: { on: true }, base: 3 }]);
+    expect(on.body).toMatchObject({ changes: [{ subject: { kind: "module", module: "slack" }, value: { on: true }, base: 3 }] });
     expect(el.textContent).toContain("Saved");
     await act(async () => button(el, "Undo").click());
     await settle();
@@ -233,7 +233,7 @@ describe("module page Contents", () => {
     expect(el.textContent).toContain("Watches your repos.");
     await act(async () => button(el, "Pause").click());
     await settle();
-    expect(sent.find((s) => s.path === "/api/settings" && s.method === "POST")!.body.changes).toEqual([{ subject: { kind: "schedule", schedule: "s-1", field: "paused" }, value: true, base: 5 }]);
+    expect(sent.find((s) => s.path === "/api/settings" && s.method === "POST")!.body).toMatchObject({ changes: [{ subject: { kind: "schedule", schedule: "s-1", field: "paused" }, value: true, base: 5 }] });
   });
 });
 

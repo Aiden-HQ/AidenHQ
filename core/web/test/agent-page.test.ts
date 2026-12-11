@@ -68,7 +68,7 @@ describe("agent page", () => {
     await typeInto(el.querySelector("input[aria-label='Parallel jobs']") as HTMLInputElement, "5");
     await act(async () => button(el, "Save", 1).click());
     await settle();
-    expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-iris", field: "max_parallel" }, value: 5, base: 4 }]);
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "agent", agent: "id-iris", field: "max_parallel" }, value: 5, base: 4 }] });
     expect(el.textContent).toContain("Saved");
     await act(async () => button(el, "Undo").click());
     await settle();
@@ -160,10 +160,10 @@ describe("agent page", () => {
     await typeInto(el.querySelector("textarea[aria-label='Your rules']") as HTMLTextAreaElement, "Be brief. Never guess.");
     await act(async () => button(el, "Save", 0).click());
     await settle();
-    expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-iris", field: "rules" }, value: "Be brief. Never guess.", base: 6 }]);
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "agent", agent: "id-iris", field: "rules" }, value: "Be brief. Never guess.", base: 6 }] });
     await act(async () => button(el, "Reset", 0).click());
     await settle();
-    expect(posts(sent, "/api/settings")[1]!.body.changes[0].value).toBeNull();
+    expect(posts(sent, "/api/settings")[1]!.body).toMatchObject({ changes: [{ value: null }] });
     for (const word of ["Fork", "Update", "Diff", "Compiled"]) expect(el.textContent).not.toContain(word);
   });
 
@@ -182,12 +182,12 @@ describe("agent page", () => {
     await typeInto(el.querySelector("textarea[aria-label='Description']") as HTMLTextAreaElement, "Routes billing mail.");
     await act(async () => button(el, "Save", 2).click());
     await settle();
-    expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-iris", field: "description" }, value: "Routes billing mail.", base: 9 }]);
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "agent", agent: "id-iris", field: "description" }, value: "Routes billing mail.", base: 9 }] });
     // Reset is only offered on what the instance overrides, and clears the override on its revision.
     expect(el.querySelectorAll(".agp-described-note button")).toHaveLength(1);
     await act(async () => (el.querySelector(".agp-described-note button") as HTMLButtonElement).click());
     await settle();
-    expect(posts(sent, "/api/settings")[1]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-iris", field: "title" }, value: null, base: 8 }]);
+    expect(posts(sent, "/api/settings")[1]!.body).toMatchObject({ changes: [{ subject: { kind: "agent", agent: "id-iris", field: "title" }, value: null, base: 8 }] });
   });
 
   it("saves one grant revision with the tools ticked, and says what a refused tool is above", async () => {
@@ -198,7 +198,7 @@ describe("agent page", () => {
     await act(async () => (el.querySelector("input[type=checkbox]:not(:checked)") as HTMLInputElement).click());
     await act(async () => button(el, "Save", 2).click());
     await settle();
-    expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: ["get_pr", "merge_pr"], base: 7 }]);
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: ["get_pr", "merge_pr"], base: 7 }] });
   });
 
   it("marks the tools its module granted and Reset to default saves a null on the grant's revision", async () => {
@@ -210,7 +210,7 @@ describe("agent page", () => {
     expect(el.textContent).toContain("module default");
     await act(async () => button(el, "Reset to default").click());
     await settle();
-    expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: null, base: 7 }]);
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: null, base: 7 }] });
   });
 
 });

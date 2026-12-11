@@ -43,7 +43,7 @@ export async function mountApp(hash: string, routes: Routes = () => undefined, o
     return answer({ error: `no route ${path}` }, 404);
   });
   const el = await mountNode(o.strict ? createElement(StrictMode, null, createElement(App)) : createElement(App));
-  await settle();
+  await settle(8, 25);
   return { el, sent };
 }
 

@@ -9,7 +9,7 @@ import { cardsOf, delegatedOf, upcomingGroups } from "../src/own-tasks";
 import { TasksPage, type TasksTab } from "../src/Tasks";
 import { useTasks } from "../src/tasks-state";
 import { stubGlobal } from "./stubs";
-import { fakeEvents, mountNode, settle, typeInto } from "./render";
+import { fakeEvents, mountNode, settle as wait, typeInto } from "./render";
 
 const TODAY = new Date().toISOString().slice(0, 10);
 const plus = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
@@ -45,6 +45,8 @@ const deferred = <T,>() => {
 };
 
 /** A key press where a person's would land: on what holds focus. */
+/** These views need 25 ms steps: at 10 ms the first reads are still half applied. */
+const settle = (n = 6) => wait(n, 25);
 const key = async (k: string, shiftKey = false) => (await act(async () => void (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: k, shiftKey, bubbles: true, cancelable: true }))), await settle(3));
 const click = async (el: Element | null | undefined) => {
   expect(el).toBeTruthy();

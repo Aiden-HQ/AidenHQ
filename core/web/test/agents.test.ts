@@ -64,7 +64,7 @@ describe("Teammates", () => {
     await typeInto(input, "Alfred");
     await act(async () => button(document.body as unknown as Element, "Rename").click());
     await settle();
-    expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-chief-of-staff", field: "name" }, value: "Alfred", base: 7 }]);
+    expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "agent", agent: "id-chief-of-staff", field: "name" }, value: "Alfred", base: 7 }] });
     expect(el.textContent).toContain("Saved");
     await act(async () => button(el, "Undo").click());
     await settle();
