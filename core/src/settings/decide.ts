@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { numberProblem, SettingDecl } from "../../sdk/src/manifest.ts";
+import { numberProblem, SettingDecl, type SecretShape } from "../../sdk/src/manifest.ts";
 import { urlProblem } from "../../sdk/src/setting-checks.ts";
 import { repoValue } from "../../sdk/src/repo-name.ts";
 import { AgentId, DECISIONS_HEAD, DECISIONS_HEADING, isMap, ownerDecisions, MarketplacePin, PIN_URL, type Refusal, refuse, validZone } from "../kinds/index.ts";
@@ -115,12 +115,6 @@ export const whenActive = (d: SettingDecl, valueOf: (key: string) => unknown): b
   Object.entries(d.when ?? {}).every(([k, want]) => valueOf(k) === want);
 
 // ---- Secrets: a pasted value is checked here, in the kernel, and never reaches a module's worker.
-
-export const SecretShape = z.strictObject({
-  pattern: z.string().optional(),
-  fields: z.array(z.strictObject({ name: z.string().min(1), pattern: z.string().optional(), maxLength: z.number().int().positive().optional(), optional: z.literal(true).optional() })).optional(),
-});
-export type SecretShape = z.infer<typeof SecretShape>;
 
 /** Why a pasted secret breaks its declared shape (field names only, never the value), or undefined. */
 export function shapeProblem(name: string, shape: SecretShape | undefined, value: unknown): Refusal | undefined {
