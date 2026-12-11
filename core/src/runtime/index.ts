@@ -510,11 +510,12 @@ export async function startCore(
   // The summon reactions are this start's (a module reload keeps them); the channels' are read at each write, so a
   // channel turned on live can send.
   const summonReactions = [...sourceList.values()].flatMap((x) => (x.summon ? reactions(x.summon).map((react) => reactTarget(x.connection, react)) : []));
-  const isSummonReaction = (call: { connection: string; tool: string }) => summonReactions.some((t) => t.connection === call.connection && t.tool === call.tool);
+  const same = (a: { connection: string; tool: string }) => (b: { connection?: string; tool: string }) => a.connection === b.connection && a.tool === b.tool;
+  const isSummonReaction = (call: { connection: string; tool: string }) => summonReactions.some(same(call));
+  const startReceipts = [...(deps.systemTools ?? []), ...summonReactions];
   // A source keeps its summons only where each reaction is one of this start's kernel receipts (a new one joins at the next
   // start); one without a reaction needs no receipt.
-  const keepsSummon = (l: LoadedSource) => reactionAllowed(host, l) && reactions(l.summon!).every((react) => isSummonReaction(reactTarget(l.connection, react)));
-  const startReceipts = [...(deps.systemTools ?? []), ...summonReactions];
+  const keepsSummon = (l: LoadedSource) => reactionAllowed(host, l) && reactions(l.summon!).every((react) => startReceipts.some(same(reactTarget(l.connection, react))));
   const kernelReceipt = (call: { connection: string; tool: string }) =>
     isSummonReaction(call) ? { kind: "refused" as const, code: "tool_refuses" as const, why: `${call.connection} ${call.tool} is the kernel's acknowledgement of a summons; an agent does not call it` } : undefined;
   const systemTools = () => [...startReceipts, ...channelReceipts(channels())];

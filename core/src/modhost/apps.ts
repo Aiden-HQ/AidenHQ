@@ -7,7 +7,7 @@ import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { grantSourceReads } from "../sources/index.ts";
 import { lockCatalog, type Store, type Tx } from "../store/index.ts";
 import type { ToolCall, ToolResult } from "../writes/index.ts";
-import type { Registry } from "./registry.ts";
+import type { ResolvedConnection } from "./connection.ts";
 
 // The apps modules declare (phase 3b Task 9; ported from kernel/src/app-principal.ts and apps-mcp's database.ts and
 // app-sources.ts). Their rows are written with the module's other declarations; each app with `database` gets its own
@@ -328,7 +328,7 @@ type AppCalls = {
   fromGate(req: Request): boolean;
   ws: WorkspaceId;
   store: Store;
-  registry: Pick<Registry, "connection">;
+  registry: { connection(name: string): ResolvedConnection | undefined };
   // A read as the owner agent (its grants), outside any attempt.
   read(by: { module: string; agent: string; app: string }, call: ToolCall): Promise<ToolResult>;
   // The core's module write (`writes.moduleWrite`), as the owner agent with `external` authority.
