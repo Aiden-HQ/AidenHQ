@@ -55,8 +55,10 @@ function world() {
       w.asked.push(fn);
       if (fn === "checks.run") {
         if (w.refuse) throw new Error(w.refuse);
+        // The kernel accepts the launch at once; a slow return is the call, not the check, being cut.
+        w.runs.push(args);
         if (w.runDelayMs) await new Promise((r) => setTimeout(r, w.runDelayMs));
-        return (w.runs.push(args), { id: `chk_${w.runs.length}`, hash: "recipe-hash" });
+        return { id: `chk_${w.runs.length}`, hash: "recipe-hash" };
       }
       if (fn === "checks.result") return w.view;
       if (fn === "checks.verify") return w.verified;
