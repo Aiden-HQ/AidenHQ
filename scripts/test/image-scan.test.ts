@@ -215,6 +215,19 @@ test("an accepted risk's 14-day cap is whole calendar days: 14 days out passes, 
   assert.equal(readAccepted(entry("2026-12-13"), Date.parse("2026-12-14T00:00:00Z")).expired.length, 1);
 });
 
+test("an undated accepted risk or vulnerability exception holds until a PR removes it; a dated one still expires", () => {
+  const d = "@sha256:" + "a".repeat(64);
+  const far = Date.parse("2030-01-01T00:00:00Z");
+  const undated = `- { id: CVE-2026-1234, image: postgres${d}, reason: "no release fixes it yet" }\n`;
+  assert.equal(readAccepted(undated, far).entries.length, 1);
+  assert.equal(readAccepted(undated, far).expired.length, 0);
+  assert.equal(readAccepted(`- { id: CVE-2026-1234, image: postgres${d}, expires: 2026-12-13, reason: "no release fixes it yet" }\n`, far).expired.length, 1);
+  const ex = readExceptions(`- { image: docker, vulnerability: GO-2026-6612, reason: "no fixed docker CLI yet" }\n`, far);
+  assert.deepEqual(ignored({ ref: "docker:29@sha256:" + "b".repeat(64), uses: [] }, ex, far).vulnerabilities, ["GO-2026-6612"]);
+  const dated = readExceptions(`- { image: docker, vulnerability: GO-2026-6612, expires: 2026-12-13, reason: "no fixed docker CLI yet" }\n`, Date.parse("2026-12-01T00:00:00Z"));
+  assert.deepEqual(ignored({ ref: "docker:29@sha256:" + "b".repeat(64), uses: [] }, dated, far).vulnerabilities, []);
+});
+
 // image-scan's exit code as CI sees it. grype exit 2 is a completed scan with findings, any other non-zero (or a spawn
 // failure, no grype on PATH) is a scan that did not run. --advisory lets findings through; a cannot-run failure and a
 // malformed accepted or exceptions file are non-zero in both modes. Runs `main()` for real in a scratch checkout with a
