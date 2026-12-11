@@ -275,8 +275,11 @@ const CODE_TOOLS = [
  * steps and a wait of up to hours. So the watchdog counts it as a write, and owner chat is never offered it. [R:core.no-chat-suspension]
  */
 export const suspends = (t: { connection: string; tool: string }): boolean => t.connection === CODE && t.tool === "code_session";
+const COMPUTER_TOOLS = ["publish", "publish_reviewed", "apply"];
 /** `code.publish`: pushes a branch an agent's own run uploaded from its computer (ADR 0024), so only a Codex run is offered it. */
-export const fromComputer = (t: { connection: string; tool: string }): boolean => t.connection === CODE && (t.tool === "publish" || t.tool === "publish_reviewed" || t.tool === "apply");
+export const fromComputer = (t: { connection: string; tool: string }): boolean => t.connection === CODE && COMPUTER_TOOLS.includes(t.tool);
+/** The code tools that work in a workspace or on branches: an agent granted one is a coding agent (an Engineer). */
+export const CODING_TOOLS: readonly string[] = ["code_session", ...COMPUTER_TOOLS];
 
 /** Writes the `code` connection's tool rows for a workspace (idempotent). */
 export async function installCodeTools(tx: Tx, ws: WorkspaceId): Promise<void> {

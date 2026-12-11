@@ -292,16 +292,20 @@ test("task_merge refuses an owner task a coding agent still works under, whateve
   const l = (w = await loopWorld());
   const rhea = await l.agent("rhea");
   const coder = await l.agent("coder");
+  const crew = await l.agent("crew");
   await grantCore(l, rhea, "task_merge");
-  await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'publish')", [l.ws, coder]);
+  await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'publish'), ($1, $3, 'code', 'library_change')", [l.ws, coder, crew]);
   const weekly = await ownerTask(l, "Weekly team update");
-  const dup = await ownerTask(l, "Weekly team update (again)");
-  const part = await agentTask(l, coder, { parent: dup });
-  await l.settled(part);
-  await l.q("update core.tasks set status = 'open' where id = $1", [part]);
-  const r = await run(l, rhea, () => agentTask(l, rhea), ["task_merge", { task: await numberOf(l, dup), into: await numberOf(l, weekly) }]);
+  const coded = await ownerTask(l, "Weekly team update (again)");
+  const drafted = await ownerTask(l, "Weekly team update (draft)");
+  const parts = [await agentTask(l, coder, { parent: coded }), await agentTask(l, crew, { parent: drafted })];
+  for (const part of parts) await l.settled(part);
+  await l.q("update core.tasks set status = 'open' where id = any($1::uuid[])", [parts]);
+  const r = await run(l, rhea, () => agentTask(l, rhea), ["task_merge", { task: await numberOf(l, coded), into: await numberOf(l, weekly) }], ["task_merge", { task: await numberOf(l, drafted), into: await numberOf(l, weekly) }]);
   expect(r.out[0]).toContain("agent_work");
-  expect(await l.q("select status, merged_into from core.tasks where id = $1", [dup])).toEqual([{ status: "open", merged_into: null }]);
+  expect(await l.q("select status, merged_into from core.tasks where id = $1", [coded])).toEqual([{ status: "open", merged_into: null }]);
+  // A crew agent's own-skills grant makes no coding agent: its open part does not hold the merge.
+  expect(r.out[1]).toContain("merged");
 }, 30_000);
 
 test("owner-only tools: a run on outside input cannot snooze, schedule or merge the owner's tasks", async () => {
