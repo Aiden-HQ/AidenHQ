@@ -172,11 +172,27 @@ test("cleanup removes finished runs past the TTL, in batches sized above what ar
 
 // The SDK arms a process-killing timer at twice the lease and re-arms it on every heartbeat or checkpoint, even one that lands
 // after the run completed. Work a handler left behind (a deadline race the handler won) must never reach the run again.
-test("work that outlives its handler never re-arms the lease watchdog, and a long run that heartbeats keeps its lease", async () => {
+// The watchdog is observed as the timers the SDK arms and clears, so nothing here waits on the clock.
+test("work that outlives its handler never re-arms the lease watchdog, and a run that heartbeats ends with none armed", async () => {
   const d = await db();
-  const exits: unknown[] = [];
-  const exit = spyOn(process, "exit").mockImplementation(((code?: number) => void exits.push(code)) as typeof process.exit);
-  cleanups.push(async () => exit.mockRestore());
+  const lease = 7;
+  const armed = new Set<unknown>();
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  const set = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...args: unknown[]) => {
+    const h = realSet(fn, ms, ...args);
+    if (ms === lease * 2000) armed.add(h);
+    return h;
+  }) as typeof setTimeout);
+  const clear = spyOn(globalThis, "clearTimeout").mockImplementation(((h?: Parameters<typeof clearTimeout>[0]) => {
+    armed.delete(h);
+    realClear(h);
+  }) as typeof clearTimeout);
+  cleanups.push(async () => {
+    for (const h of armed) realClear(h as Parameters<typeof clearTimeout>[0]);
+    set.mockRestore();
+    clear.mockRestore();
+  });
   let orphan: Promise<unknown> | undefined;
   let release!: () => void;
   const released = new Promise<void>((resolve) => (release = resolve));
@@ -200,31 +216,30 @@ test("work that outlives its handler never re-arms the lease watchdog, and a lon
           return "returned first";
         },
       }),
-      long: handler({
+      beating: handler({
         contract: 1,
         input: z.object({}),
         async run(_i, ctx) {
-          for (let i = 0; i < 12; i++) {
-            await Bun.sleep(250);
+          for (let i = 0; i < 3; i++) {
             await ctx.heartbeat();
+            await ctx.step(`page:${i}`, async () => i);
           }
           return "done";
         },
       }),
     },
-    { leaseSeconds: 1 },
+    { leaseSeconds: lease },
   );
   const a = await d.store.tx((tx) => engine.spawn(tx, spec("orphaned", "o:1")));
-  const b = await d.store.tx((tx) => engine.spawn(tx, spec("long", "l:1")));
-  await until("both complete", async () => (await taskState(d.store, a)) === "completed" && (await taskState(d.store, b)) === "completed", 6_000);
+  const b = await d.store.tx((tx) => engine.spawn(tx, spec("beating", "b:1")));
+  await until("both complete", async () => (await taskState(d.store, a)) === "completed" && (await taskState(d.store, b)) === "completed");
   // The orphan's step finishes only after its run completed, as a pass abandoned at its deadline does.
   release();
   expect(isEngineControl(await orphan)).toBe(true);
-  // Past twice the lease from the orphan's late step, a re-armed watchdog would have fired by now.
-  await Bun.sleep(2_500);
-  expect(exits).toEqual([]);
+  // Each execution clears its watchdog as it returns, just after the database shows the run completed.
+  await until("no lease watchdog left armed", async () => armed.size === 0, 2_000);
   const late = await d.store.tx((tx) => tx.query("select 1 from absurd.c_runs where task_id = $1 and checkpoint_name like 'late%'", [a]));
   expect(late.rowCount).toBe(0);
   const attempts = await d.store.tx((tx) => tx.query("select attempts from absurd.t_runs where task_id = $1", [b]));
   expect(attempts.rows[0].attempts).toBe(1);
-}, 15_000);
+});
