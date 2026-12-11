@@ -197,10 +197,13 @@ set, which never carries `wraps`) is never touched by `backup`. `restore` takes 
    `aidenhq key-wraps --out <file>`. It uses the private channel that `aidenhq secret get` already uses (`wire.ts`): the
    answer goes to a root-only file on a folder the kernel mounts, never to stdout, because every container logs to the
    journal, and never in argv. The entry exports every valid wrap: the password wrap if its binding matches, and the
-   current recovery wrap. If the owner has none of the kind it needs, the entry asks for enrolment.
+   current recovery wrap. With them it exports a change stamp: the `login` setting's revision, the credential row's
+   `updatedAt` and each wrap row's `made_at`. If the owner has none of the kind it needs, the entry asks for enrolment.
    - **A password owner with no valid password wrap.** The updater needs a controlling terminal. It reads the password
-     with echo off, or one line from stdin with `--password-stdin`, removing only the final newline. It passes the password
-     to the entry through a second root-only file, which it deletes afterwards. The entry checks the password against the
+     with echo off, or with `--password-stdin` reads stdin raw to EOF, removing nothing, so a password holding any
+     character the board accepts (a newline included) round-trips. Input is bounded at Better Auth's maximum password
+     length. It pipes the password from memory into the one-shot entry's stdin, which is never logged; no file holds it.
+     The entry checks the password against the
      owner's credential hash with Better Auth's verifier. It writes the wrap under the one rule above and exports. One
      attempt per run: a wrong password writes nothing, and `backup` stops with no dump made. A one-shot process cannot
      reach the running board's lockout counter, and the verb is root-only, so one attempt per run is the limit.
@@ -208,16 +211,17 @@ set, which never carries `wraps`) is never touched by `backup`. `restore` takes 
      to the board, which offers the recovery code through the confirmation flow above. The CLI never mints a code, so no
      code becomes current that the owner has not typed back.
 3. **Dump.** The dump and roles are written into the partial folder.
-4. **Export again.** The entry runs once more. If its wraps differ from step 2's (a password change or a code
-   confirmation landed while the dump ran), the partial folder is deleted and `backup` fails, saying to run it again.
+4. **Export again.** The entry runs once more. If its wraps or its change stamp differ from step 2's (a password change,
+   a code confirmation or a `login` switch landed while the dump ran, even one switched back), the partial folder is deleted and `backup` fails, saying to run it again.
    Nothing is published. So the wraps in the record are those of the dumped database: the backup opens with the
    credential the restored install also signs in with.
 5. **Record and publish.** The record is written with the wraps in one whole write, then the folder is renamed into place and the parent `dumps/` folder is synced
    (`fsync`) before the older `backup-*` folders are deleted.
 
 `master.key` is never copied into the dumps folder, and its value is never printed, logged or returned. The message names
-the three files and says the backup opens with the owner's password, or with the recovery code. `backup` refuses while no
-owner exists (first run not finished): there is nothing to wrap for yet.
+the three files and says the backup opens with the owner's password, or with the recovery code. `backup` refuses until
+first run has finished: the owner exists and is live (an enrolled authenticator or an admitted OIDC link, `userRow`'s
+`live`), and no setup token is open. A backup taken earlier would restore an owner who still cannot sign in.
 
 ### Restore
 
@@ -229,7 +233,7 @@ the vault. It looks for the key in this order:
 2. This host's own `master.key`, if its fingerprint equals the record's. This is the same install restoring its own backup,
    and it covers an owner who forgot the password but still has the host.
 3. Otherwise the record's `wraps`, parsed as above. The updater asks once for the password or the recovery code, on the
-   terminal or with `--password-stdin`. It tries each wrap with the shared module, and needs no database and no kernel.
+   terminal or with `--password-stdin` (read raw to EOF, as in Backup). It tries each wrap with the shared module, and needs no database and no kernel.
 
 If none of the three yields the fingerprinted key, `restore` refuses and changes nothing: no service is stopped, and no key,
 roles, dump or files are written.
