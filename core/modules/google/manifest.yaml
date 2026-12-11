@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^2.4.0
 name: google
 title: Google Workspace
 description: Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels, read marks and restoring a thread to the Inbox.

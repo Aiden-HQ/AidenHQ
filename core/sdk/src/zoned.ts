@@ -33,9 +33,10 @@ export const validZone = (zone: string | undefined): zone is string => {
 
 /** The one Intl read: what `zone`'s wall clock shows at the instant `at` (epoch ms), and the offset from UTC that gives. */
 function wallAt(at: number, zone: string): { date: string; time: string; offset: number } {
-  const p = Object.fromEntries(reader(zone).formatToParts(new Date(at)).map((x) => [x.type, x.value]));
+  const p = Object.fromEntries(reader(zoneOrUtc(zone)).formatToParts(new Date(at)).map((x) => [x.type, x.value]));
   const second = Math.floor(at / 1000) * 1000;
-  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}:${p.second}`, offset: Date.parse(`${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}Z`) - second };
+  const date = `${String(p.year).padStart(4, "0")}-${p.month}-${p.day}`;
+  return { date, time: `${p.hour}:${p.minute}:${p.second}`, offset: Date.parse(`${date}T${p.hour}:${p.minute}:${p.second}Z`) - second };
 }
 
 /** `zone`'s offset from UTC at the instant `at` (epoch ms), in milliseconds. */
@@ -46,9 +47,10 @@ export function renderInZone(iso: string, zone: string | undefined): string {
   const epochMs = Date.parse(iso);
   if (Number.isNaN(epochMs)) return iso;
   const { date, time, offset } = wallAt(epochMs, zoneOrUtc(zone));
-  const minutes = Math.abs(offset) / 60_000;
+  const secs = Math.abs(offset) / 1000;
+  const [h, m, sec] = [Math.floor(secs / 3600), Math.floor((secs % 3600) / 60), secs % 60].map((n) => String(n).padStart(2, "0"));
   const millis = epochMs % 1000;
-  return `${date}T${time}${millis ? `.${String(millis).padStart(3, "0")}` : ""}${offset < 0 ? "-" : "+"}${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+  return `${date}T${time}${millis ? `.${String(millis).padStart(3, "0")}` : ""}${offset < 0 ? "-" : "+"}${h}:${m}${sec === "00" ? "" : `:${sec}`}`;
 }
 
 /**

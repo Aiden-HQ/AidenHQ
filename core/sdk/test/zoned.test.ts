@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { dateIn, dayBounds, instantIn, nextDate, offsetMs, renderInZone, validZone, wallInstant, wallOn, zoneOrUtc } from "../src/zoned.ts";
+import { dateIn, dayBounds, instantIn, nextDate, offsetMs, renderInZone, validZone, wallInstant, wallOn, zoneOrUtc } from "../src/index.ts";
 
 const H = 3_600_000;
 const iso = (ms: number | undefined) => (ms === undefined ? undefined : new Date(ms).toISOString());
@@ -18,6 +18,13 @@ test("offsets and renders: whole, half and no-DST zones, across a DST change, fr
   // The instant before and after New York's spring-forward (2026-03-08 07:00Z).
   expect(renderInZone("2026-03-08T06:59:59Z", "America/New_York")).toBe("2026-03-08T01:59:59-05:00");
   expect(renderInZone("2026-03-08T07:00:00Z", "America/New_York")).toBe("2026-03-08T03:00:00-04:00");
+});
+
+test("edges: an unknown zone reads as UTC everywhere, a year before 1000 and a historical offset with seconds still work", () => {
+  expect(dateIn(Date.parse("2026-11-16T21:00:00Z"), "Mars/Base")).toBe("2026-11-16");
+  expect(offsetMs(Date.parse("2026-11-16T21:00:00Z"), "Mars/Base")).toBe(0);
+  expect(dayBounds("0999-01-02", "UTC")).toEqual(["0999-01-02T00:00:00.000Z", "0999-01-03T00:00:00.000Z"]);
+  expect(renderInZone("1900-01-01T00:00:00Z", "Europe/Paris")).toBe("1900-01-01T00:09:21+00:09:21");
 });
 
 test("the zone names: valid, or UTC", () => {
