@@ -251,9 +251,12 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const login = await (app ??= appLogin().then((l) => l, () => "unknown" as const));
     return login === "unknown" ? "unknown" : who.toLowerCase() === login?.toLowerCase();
   }
-  // `pending`: a write with this text is still being sent, so its target is not known yet: outside for now, judged again later.
+  // `pending`: the bot's App identity can't be read now, or a write with this text is still being sent (its target is not known
+  // yet): outside for now, judged again later. Uncertain text never gets the owner's authority.
   async function judge(who: string, association: string, isSigned: boolean, receipt: () => Promise<Receipt>): Promise<{ kind: Kind; sure: boolean; pending?: true }> {
-    if ((await appBotOf(who)) === true) return { kind: "agent", sure: true };
+    const appBot = await appBotOf(who);
+    if (appBot === true) return { kind: "agent", sure: true };
+    if (appBot === "unknown") return { kind: "outside", sure: false, pending: true };
     if (isSigned) {
       // The fleet's echo is written through the sign-in itself: a receipt never makes someone else's PR, issue or comment the agent's.
       if (who.toLowerCase() !== (await self())) return { kind: "outside", sure: true };

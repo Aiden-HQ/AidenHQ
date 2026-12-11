@@ -310,6 +310,28 @@ test("a PR opened by the install's own App is the agent's (never an outsider), b
   expect((await scope.pass()).items.length).toBe(1);
 });
 
+test("a bot whose App identity can't be read is never the owner's, however much it may write: a PR reads outside, an issue waits", async () => {
+  const gh = fakeGithub();
+  const clock = { now: T0 };
+  const login = { fail: true };
+  const scope = scopeDriver(githubSource({ http: gh.http, now: () => clock.now, config: config({ repos: ["o/r"] }), appLogin: async () => (login.fail ? Promise.reject(new Error("GitHub 500")) : "Acme-Fleet[bot]") }), "feed:o/r");
+  gh.quietRepo("o/r");
+  gh.head("o/r", "a".repeat(40), 0);
+  await scope.pass();
+  // The App can write to the repo, so membership alone would call its text the owner's.
+  const bots = { ...pr(1, { user: "acme-fleet[bot]" }), author_association: "MEMBER" };
+  gh.set("/repos/o/r/collaborators/acme-fleet%5Bbot%5D/permission", { permission: "write" });
+  clock.now += 60_000;
+  gh.quietRepo("o/r", { pulls: [bots] });
+  gh.head("o/r", bots.head.sha, 1);
+  gh.set("/repos/o/r/issues?state=all&sort=created&direction=desc", [{ id: 99, node_id: "I_kw20", number: 20, title: "Bug", body: "It broke.", user: { login: "acme-fleet[bot]" }, author_association: "MEMBER", created_at: "2026-12-01T12:00:30Z", html_url: "https://github.com/o/r/issues/20", labels: [], state: "open" }]);
+  const p = events(await scope.pass());
+  expect(p.map((e) => [e.kind, e.data?.author_kind])).toEqual([["pull_request.opened", "outside"]]);
+  login.fail = false;
+  clock.now += 60_000;
+  expect(events(await scope.pass()).map((e) => [e.kind, e.data?.author_kind])).toEqual([["pull_request.edited", "agent"], ["issues.opened", "agent"]]);
+});
+
 test("a comment carries the App bot's mark only on the install's own login", async () => {
   const gh = fakeGithub();
   const clock = { now: T0 };
