@@ -57,13 +57,14 @@ async function snapshot(db: string) {
 
 const hostOn = (db: string) =>
   dockerHost({
+    packages: async () => undefined,
     paths: { ...Paths, dumps: mkdtempSync(join(tmpdir(), "ledger-dumps-")) },
     exec,
     compose,
     pg: { db },
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
     verifyRoute: async () => ({ ok: true }),
-    selfReplace: async () => undefined,
+    selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0,
   });
 
 pgTest("an install on core-2026.12.10.22 takes the files after it and ends where a fresh install does", async () => {

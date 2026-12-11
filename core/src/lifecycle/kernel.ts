@@ -10,7 +10,7 @@ import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS, type ProviderId } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import { catalogsLoaded, configuredModels, hostSources, mountBusy, mountDrain, openCanaryTargets, proofResults, proveRelease, providerConnected, settleCanary, startBoxProof, startCanary, startCore } from "../runtime/index.ts";
-import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
+import { codePart, computersOpts, githubCodeHost, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { mountOps, readAgents, startMetrics } from "../ops/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
@@ -29,11 +29,8 @@ const ADAPTER_PORT = 8090;
 /** Where a connection's adapter listens: the compose service the updater placed for it, reached by the transport service's name on the
  * internal network (the service carries that name as an alias). Absent until the module host has loaded the manifests. */
 function adapterAt(registry: Registry | undefined, connection: string): AdapterAt | undefined {
-  for (const m of registry?.modules.values() ?? []) {
-    const t = m.manifest.connections?.[connection]?.transport;
-    if (t?.kind === "adapter") return { service: t.service, url: `http://${t.service}:${ADAPTER_PORT}/mcp` };
-  }
-  return undefined;
+  const auth = registry?.connection(connection)?.auth;
+  return auth?.kind === "pairing" ? { service: auth.service, url: `http://${auth.service}:${ADAPTER_PORT}/mcp` } : undefined;
 }
 
 /** The database seam the vector extension upgrade reads and writes, narrowed so its decision is testable without a server. */
@@ -259,7 +256,10 @@ export async function runKernel(env: Env): Promise<void> {
   // Page renders run the computer image as one-shot jobs on the same launcher.
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
   const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, dataDir, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
-  const computers = computersOpts(env, { vault, models, chatgpt, ...(claude ? { claude } : {}), classify: (p, status, text) => (p === "chatgpt" ? chatgpt : p === "claude" && claude ? claude : openrouter).classify(status, text), dataDir, ...repos, owner: async () => (await startedCore?.modules?.credentials.get("github"))?.value, listed: () => (startedCore?.modules && startedCore.view ? listedRepos(startedCore.modules, (k) => startedCore?.view?.get(ws, k)) : []) });
+  // The install's one GitHub App client: its installation and token caches serve the code host and the connections' `install` account alike.
+  // `owner`: the owner's own GitHub sign-in (the github connection's default account), once the module host is up: the credential where the App is not installed.
+  const github = githubCodeHost((name) => vault.get(name), { owner: async () => (await startedCore?.modules?.credentials.get("github"))?.value });
+  const computers = computersOpts(env, { vault, models, github, chatgpt, ...(claude ? { claude } : {}), classify: (p, status, text) => (p === "chatgpt" ? chatgpt : p === "claude" && claude ? claude : openrouter).classify(status, text), dataDir, ...repos, listed: () => (startedCore?.modules && startedCore.view ? listedRepos(startedCore.modules, (k) => startedCore?.view?.get(ws, k)) : []) });
   // Fetched third-party modules land in `<data>/modules` (its git cache beside it): the Library lists and installs from it and the module host loads each pin from it.
   // A repository the owner named (the instance repository above all) is read with the install's own credential for it, as the kernel's other git reads are.
   const credential = computers ? libraryCredential(computers.codeHost) : undefined;
@@ -311,7 +311,7 @@ export async function runKernel(env: Env): Promise<void> {
     // The Board is the listener: its API, the sign-in callbacks, first run and the built web (core/web/dist in the image).
     board: { ws, library, stream: loop.stream, models, boxProof, search: { embed: (texts, x) => models.embed(texts, x), models, ready: (what) => gate.isOpen() && (what === "summary" || !keyed || Boolean(vault.get(keyed.secret))) }, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }, { id: "chatgpt", label: "ChatGPT", terms: chatgpt.terms }, ...(claude ? [{ id: "claude" as const, label: "Claude", terms: claude.terms }] : [])], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, setKey: async (key) => { const r = await provider(p.store).setKey(p.ws, "openrouter", key); return "kind" in r ? r : { connected: true as const }; }, admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
     // GitHub writes and repository reads go as the install's App where it covers them (docs/design/github-identity.md).
-    modules: { ws, adapter, mints: installApps(vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
+    modules: { ws, adapter, mints: installApps(github.app, vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
   startedCore = core;
   boot.lap("core and modules");
@@ -349,7 +349,7 @@ export async function runKernel(env: Env): Promise<void> {
   mountDrain(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, pause: () => (markDrain(), core.pause()) });
   // The operator API (`ops_key`) rides the board's listener; `/metrics` has its own (`metrics_key`, 9464) so no public route can reach it.
   const metrics = startMetrics({ port: Number(env.AIDENHQ_METRICS_PORT ?? 9464), key: () => vault.get("metrics_key"), read: () => readAgents(core.store, ws) });
-  mountOps(core.http, { store: core.store, ws, key: () => vault.get("ops_key"), settings: core.settings, work: () => core.work, identity: core.identity, ...(core.modules ? { signin: core.modules.signin } : {}), transport: (c) => core.modules?.registry.ownerOf(c)?.manifest.connections?.[c]?.transport.kind, ...(updater ? { updater } : {}) });
+  mountOps(core.http, { store: core.store, ws, key: () => vault.get("ops_key"), settings: core.settings, work: () => core.work, identity: core.identity, ...(core.modules ? { signin: core.modules.signin } : {}), transport: (c) => core.modules?.registry.connection(c)?.transport, ...(updater ? { updater } : {}) });
   const gateway = core.gateway;
   if (gateway) {
     const log = (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "");
@@ -389,12 +389,11 @@ export async function runKernel(env: Env): Promise<void> {
         localPins: { place: (name, from) => placeLocal(library.root, name, from), load: () => host.converge() },
         signin: {
           check: (c) => host.signin.check(c),
-          serves: (c) => host.registry.ownerOf(c) !== undefined,
+          serves: (c) => host.registry.connection(c) !== undefined,
           ownService: (c) => {
-            const m = host.registry.ownerOf(c);
-            const t = m?.manifest.connections?.[c]?.transport;
+            const r = host.registry.connection(c);
             // A module's own mcp service is placed once the core is open: asked again until its check stops waiting.
-            return Boolean(m && t?.kind === "mcp" && ownServiceUrl(m.name, m.manifest.services, t.url));
+            return Boolean(r?.transport === "mcp" && r.endpoint !== undefined && ownServiceUrl(r.module.name, r.module.manifest.services, r.endpoint));
           },
         },
         // The model providers' own check: a carried key or sign-in reads connected once it passes.

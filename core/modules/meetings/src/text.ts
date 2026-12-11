@@ -1,11 +1,11 @@
+/** Lowercased letter and digit runs (a combining mark stays in its word), accents kept: the one way meeting text is split into words. */
+export function words(text: string): string[] {
+  return text.toLowerCase().split(/[^\p{L}\p{N}\p{M}]+/u).filter(Boolean);
+}
+
+/** Title words with accents stripped, so "Café" and "Cafe" match; stopwords, one-letter and all-digit words dropped. */
 export function normalizeTokens(text: string, stopwords: Set<string>): string[] {
-  const tokens = text
-    .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((t) => t.length > 1 && !stopwords.has(t) && !/^\d+$/.test(t));
-  return [...new Set(tokens)];
+  return [...new Set(words(text.normalize("NFKD").replace(/[̀-ͯ]/g, "")).filter((t) => t.length > 1 && !stopwords.has(t) && !/^\d+$/.test(t)))];
 }
 
 function editDistanceAtMostOne(a: string, b: string): boolean {
@@ -68,3 +68,6 @@ export function containsWord(haystackLower: string, word: string): boolean {
   if (word.length < 3) return false;
   return new RegExp(`(^|[^a-z0-9])${escapeRegExp(word.toLowerCase())}($|[^a-z0-9])`).test(haystackLower);
 }
+
+/** Words `containsWord` can find: its boundaries are ASCII, so a name in another script would match inside a longer one. */
+export const latinWords = (text: string): string[] => words(text).filter((w) => /^[\p{Script=Latin}0-9]+$/u.test(w));

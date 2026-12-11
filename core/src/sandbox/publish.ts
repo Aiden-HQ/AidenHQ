@@ -3,6 +3,8 @@
 // action. Pure: no I/O. A refused part names legacy's rule and text; a Tier 1 part goes to the AI reviewer through
 // `code.push_reviewed`. PR opens, merges and the rest of the code host's kinds are 3b's.
 
+import { INSTANCE_WHY, taskBranchRefusal } from "./scope.ts";
+
 export type Part = { tier: 0 | 1 | 2; rule: string; reason: string; reject?: boolean };
 type ShipHold = { kind: string; reason?: string };
 /** A push onto one adopted PR's branch, as the code host reads it now (legacy `Ship`, the push fields). */
@@ -74,7 +76,7 @@ export function publishParts(b: Branch, s: PublishState): Part[] {
 }
 
 function publishPart(b: Branch, s: PublishState): Part {
-  if (same(b.repo, s.instanceRepo)) return REJECT("instance-repo", "the instance repo changes only through apply");
+  if (same(b.repo, s.instanceRepo)) return REJECT("instance-repo", INSTANCE_WHY);
   if (!Array.isArray(b.files)) return REJECT("unknown-files", `couldn't tell which files ${b.repo} \`${b.branch}\` changes; try again`);
   if (b.ship) {
     const refused = shipRefusal(b.ship, `${b.repo}#${b.ship.number}`);
@@ -82,8 +84,8 @@ function publishPart(b: Branch, s: PublishState): Part {
     if (b.ship.headRepo && !same(b.ship.headRepo, b.repo)) return T(0, "outside-push", `a push to ${b.ship.headRepo}, a contributor's fork of ${b.repo} (outside the agents org)`);
   }
   if (!b.ship && SHIP_SCRATCH.test(b.branch)) return REJECT("ship-scratch-branch", `\`${b.branch}\` is ship's own scratch branch for an adoption: never publish it`);
-  const foreign = !b.ship && !b.adopted && !s.requester.platform && !b.branch.startsWith(`agent/${s.namespace}/`);
-  const namespace = () => REJECT("branch-namespace", `\`${b.branch}\` isn't this task's branch: name it \`agent/${s.namespace}/<topic>\` and publish again`);
+  const outside = !b.ship && !b.adopted && !s.requester.platform ? taskBranchRefusal(b.branch, s.namespace) : undefined;
+  const foreign = outside === undefined ? undefined : REJECT("branch-namespace", outside);
   const grant = () =>
     b.handoff
       ? T(0, "handoff-push", `a push to ${b.repo} \`${b.branch}\`: the branch of an open PR whose task is no longer open, which its successor finishes`)
@@ -92,7 +94,7 @@ function publishPart(b: Branch, s: PublishState): Part {
         : undefined;
   if (same(b.repo, s.productRepo)) {
     if (b.empty || b.branch === b.defaultBranch) return REJECT("product-default-branch", `\`${b.branch}\` is the product repo's default branch: publish a branch and open a PR`);
-    return grant() ?? (foreign ? namespace() : T(0, "product-push-branch", "a branch push to the product repo"));
+    return grant() ?? foreign ?? T(0, "product-push-branch", "a branch push to the product repo");
   }
   if (inAgentsOrg(b.repo, s)) {
     return !b.empty && b.branch === b.defaultBranch
@@ -100,6 +102,6 @@ function publishPart(b: Branch, s: PublishState): Part {
       : T(0, "agents-org-branch", `${b.empty ? "the first push to empty" : `\`${b.branch}\` of`} ${b.repo} in the agents org`);
   }
   if (b.empty || b.branch === b.defaultBranch) return REJECT("outside-default-branch", `\`${b.branch}\` is ${b.repo}'s default branch, outside the agents org: publish a branch and open a PR`);
-  if (foreign) return grant() ?? namespace();
+  if (foreign) return grant() ?? foreign;
   return T(0, "outside-push", `a branch push to ${b.repo}, outside the agents org`);
 }

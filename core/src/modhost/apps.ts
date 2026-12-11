@@ -51,14 +51,17 @@ type Declaring = { name: string; manifest: Manifest };
 export async function writeApps(tx: Tx, ws: WorkspaceId, m: Declaring): Promise<string | undefined> {
   const apps = m.manifest.apps ?? [];
   const names = apps.map((a) => a.name);
-  const taken = await tx.query("select name, module from core.apps where name = any($1) and (workspace_id <> $2 or module <> $3)", [names, ws, m.name]);
-  if (taken.rows[0]) return `app ${String(taken.rows[0].name)} belongs to ${taken.rows[0].module === m.name ? "another workspace" : `module ${String(taken.rows[0].module)}`}: give the app another name`;
+  // A name in this workspace is claimed with the module's other names (claims.ts); an app name is the install's across workspaces.
+  const taken = await tx.query("select name from core.apps where name = any($1) and workspace_id <> $2", [names, ws]);
+  if (taken.rows[0]) return `app ${String(taken.rows[0].name)} belongs to another workspace: give the app another name`;
   for (const a of apps) {
-    await tx.query(
+    const up = await tx.query(
       `insert into core.apps (workspace_id, name, module, owner, decl) values ($1, $2, $3, $4, $5)
-       on conflict (workspace_id, name) do update set owner = excluded.owner, decl = excluded.decl, enabled = true, updated_at = now()`,
+       on conflict (workspace_id, name) do update set owner = excluded.owner, decl = excluded.decl, enabled = true, updated_at = now()
+       where core.apps.module = excluded.module`,
       [ws, a.name, m.name, a.owner, JSON.stringify(a)],
     );
+    if (!up.rowCount) return `app ${a.name} belongs to another module: give the app another name`;
     // An app that no longer calls connections loses its credential at once.
     if (!Object.keys(a.calls ?? {}).length) await tx.query("delete from core.app_tokens where workspace_id = $1 and app = $2", [ws, a.name]);
   }

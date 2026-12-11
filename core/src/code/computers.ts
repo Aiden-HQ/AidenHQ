@@ -5,8 +5,8 @@ import { z } from "zod";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope, type SessionHarness } from "../sandbox/index.ts";
-import { secretValues, type WorkspaceId } from "../kinds/index.ts";
-import type { AppMints, Vault } from "../modhost/index.ts";
+import { isRepo, secretValues, type WorkspaceId } from "../kinds/index.ts";
+import { moduleSecretName, type AppMint, type AppMints, type Vault } from "../modhost/index.ts";
 import type { Models } from "../models/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 
@@ -58,11 +58,11 @@ export type SandboxOpts = {
   githubApi?: string;
 };
 
-// The install's GitHub Apps as connections' account `app` (the code host's own, and the checker's): wired whether or not computers run, so writes go as them too.
-// `api`: where GitHub lives (a test points it at its fake).
-export const installApps = (vault: Vault, o: { api?: string } = {}): AppMints => ({
-  install: githubCodeHost((name) => vault.get(name), o).app,
-  checker: githubCodeHost((name) => vault.get(name), { ...o, names: { id: "secrets/github/github_checker_app_id", key: "secrets/github/github_checker_app_key", label: "GitHub checker App" } }).app,
+// The install's GitHub Apps as connections' account `app` (the code host's own `install`, built once by the kernel and shared with the code host, and the checker's):
+// wired whether or not computers run, so writes go as them too. `api`: where GitHub lives (a test points it at its fake).
+export const installApps = (install: AppMint, vault: Vault, o: { api?: string } = {}): AppMints => ({
+  install,
+  checker: githubCodeHost((name) => vault.get(name), { ...o, names: { id: moduleSecretName("github", "github_checker_app_id"), key: moduleSecretName("github", "github_checker_app_key"), label: "GitHub checker App" } }).app,
 });
 
 /**
@@ -90,7 +90,7 @@ export function listedRepos(host: Pick<ModuleHost, "registry" | "loaded">, value
       let at: unknown = value(key);
       for (const part of decl.repos.split("/").slice(1)) at = z.record(z.string(), z.unknown()).safeParse(at).data?.[part.replace(/~1/g, "/").replace(/~0/g, "~")];
       const names = Array.isArray(at) ? at.map((e) => (typeof e === "object" && e !== null && "repo" in e ? e.repo : e)) : typeof at === "object" && at !== null ? Object.keys(at) : [];
-      for (const r of names) if (typeof r === "string" && /^[\w.-]+\/[\w.-]+$/.test(r) && !/^local\//i.test(r)) out.set(r.toLowerCase(), r);
+      for (const r of names) if (typeof r === "string" && isRepo(r) && !/^local\//i.test(r)) out.set(r.toLowerCase(), r);
     }
   }
   return [...out.values()];
@@ -106,7 +106,7 @@ const roleModel = (models: Models) => (id: string): string => {
   }
 };
 
-export function computersOpts(env: Env, o: { vault: Vault; models: Models; dataDir: string; /** The owner's own GitHub sign-in token (the github connection's default account), once the module host is up: the code host's credential where the App is not installed. */ owner?: () => Promise<string | undefined>; /** The repos the loaded modules list (`listedRepos`), once the module host is up. */ listed?: () => string[]; /** The ChatGPT plan's provider. */ chatgpt?: GatewayDeps["chatgpt"]; /** The Claude plan's provider. */ claude?: GatewayDeps["claude"]; /** How each provider reads a refusal. */ classify?: GatewayDeps["classify"] } & ReturnType<typeof repoSettings>): SandboxOpts | undefined {
+export function computersOpts(env: Env, o: { vault: Vault; models: Models; dataDir: string; /** The install's one GitHub code host (`githubCodeHost`, which the kernel also hands `installApps`). */ github: CodeHost; /** The repos the loaded modules list (`listedRepos`), once the module host is up. */ listed?: () => string[]; /** The ChatGPT plan's provider. */ chatgpt?: GatewayDeps["chatgpt"]; /** The Claude plan's provider. */ claude?: GatewayDeps["claude"]; /** How each provider reads a refusal. */ classify?: GatewayDeps["classify"] } & ReturnType<typeof repoSettings>): SandboxOpts | undefined {
   const image = env.AIDENHQ_COMPUTER_IMAGE;
   const url = env.AIDENHQ_LAUNCHER_URL;
   const boxUrl = env.AIDENHQ_LAUNCHER_BOX_URL;
@@ -120,7 +120,7 @@ export function computersOpts(env: Env, o: { vault: Vault; models: Models; dataD
   };
   return {
     launcher: { url, boxUrl, key: () => readFileSync(keyFile, "utf8").trim() },
-    codeHost: codeHostFor({ local: localCodeHost(join(o.dataDir, "codehost-local")), github: githubCodeHost((name) => o.vault.get(name), o.owner ? { owner: o.owner } : {}) }),
+    codeHost: codeHostFor({ local: localCodeHost(join(o.dataDir, "codehost-local")), github: o.github }),
     localRepos: join(o.dataDir, "codehost-local"),
     dataDir: o.dataDir,
     // Legacy's `reach` (what a job's git token and the merge rules cover) and its dispatch clone grant (the same, and `@instance`).

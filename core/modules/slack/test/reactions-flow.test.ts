@@ -68,11 +68,14 @@ async function setup() {
       if (url.pathname === "/api/auth.test") return reply({ ok: true, user_id: ws.user, team_id: `T-${ws.user}`, url: "https://acme.slack.com/" }, { "x-oauth-scopes": SCOPES });
       if (url.pathname === "/api/conversations.info") return reply({ ok: true, channel: { id: url.searchParams.get("channel"), is_channel: true } });
       if (url.pathname === "/api/reactions.list") {
-        const items = ws.pins.map((p) => {
+        // One page of `limit` at a time, resumed by the cursor (an offset).
+        const from = Number(url.searchParams.get("cursor") ?? 0);
+        const size = Number(url.searchParams.get("limit") ?? 100);
+        const items = ws.pins.slice(from, from + size).map((p) => {
           const [channel, ts] = p.split(":");
           return { type: "message", channel, message: { ts, text: `pinned ${ts}`, reactions: [{ name: "pushpin", users: [ws.user] }] } };
         });
-        return reply({ ok: true, items, response_metadata: { next_cursor: "" } });
+        return reply({ ok: true, items, response_metadata: { next_cursor: from + size < ws.pins.length ? String(from + size) : "" } });
       }
       return reply({ ok: true, channels: [], members: [], response_metadata: { next_cursor: "" } });
     },

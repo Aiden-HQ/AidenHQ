@@ -1,17 +1,14 @@
 // Slack's payloads as rows and events (nothing here touches a store or a socket).
-import { capText, GROUP_GATE, type Addressing, type Json, type Row, type SourceEvent } from "@aidenhq/core-sdk";
+import { capText, GROUP_GATE, retryAfterMs as retryAfterOf, type Addressing, type Json, type Row, type SourceEvent } from "@aidenhq/core-sdk";
 
 export type Obj = Record<string, unknown>;
 export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 export const str = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
-/** How long Slack asked a 429 caller to wait (its `Retry-After` is seconds, any header case); 30 s when it says nothing usable. */
-export const retryAfterMs = (headers: Record<string, string>): number => {
-  const sent = Object.entries(headers).find(([k]) => k.toLowerCase() === "retry-after")?.[1];
-  return (Number(sent) || 30) * 1000;
-};
+/** How long Slack asked a 429 caller to wait; 30 s when it says nothing usable. */
+export const retryAfterMs = (headers: Record<string, string>): number => retryAfterOf(headers) || 30_000;
 export const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 export const objs = (v: unknown): Obj[] => list(v).filter(isObj);
-const asJson = (v: unknown): Json | undefined => {
+export const jsonOf = (v: unknown): Json | undefined => {
   try {
     return JSON.parse(JSON.stringify(v)) ?? undefined;
   } catch {
@@ -63,15 +60,14 @@ function messageRow(team: Team, channel: string, m: Obj, type: string | undefine
   };
 }
 
-const tombstoneRow = (team: Team, channel: string, ts: string, type?: string): Row => ({ team_id: team.team, channel_id: channel, ts, ...(type ? { channel_type: type } : {}), text: null, text_truncated: false, deleted: true, permalink: permalink(channel, ts, team.domain) });
-export const tombstone = tombstoneRow;
+export const tombstone = (team: Team, channel: string, ts: string, type?: string): Row => ({ team_id: team.team, channel_id: channel, ts, ...(type ? { channel_type: type } : {}), text: null, text_truncated: false, deleted: true, permalink: permalink(channel, ts, team.domain) });
 
 export type Write = { row: Row; tombstone: boolean };
 
 // A Slack message object as its write: a message row, or a tombstone for a deleted thread parent. A pairing code in the DM with the
 // instance's own bot (`direct`) keeps its metadata and loses its text.
 export function messageWrite(team: Team, channel: string, m: Obj, type: string | undefined, direct: boolean): Write {
-  if (m.subtype === "tombstone") return { row: tombstoneRow(team, channel, String(m.ts), type), tombstone: true };
+  if (m.subtype === "tombstone") return { row: tombstone(team, channel, String(m.ts), type), tombstone: true };
   if (direct && carriesCode(m)) return { row: { ...messageRow(team, channel, { ...m, text: "" }, type), text: null }, tombstone: false };
   return { row: messageRow(team, channel, m, type), tombstone: false };
 }
@@ -84,7 +80,7 @@ export function eventWrite(body: unknown, team: Team, direct: boolean): Write | 
   const type = channelType(ev.channel_type);
   if (ev.subtype === "message_deleted") {
     const ts = str(ev.deleted_ts);
-    return ts ? { row: tombstoneRow(team, channel, ts, type), tombstone: true } : null;
+    return ts ? { row: tombstone(team, channel, ts, type), tombstone: true } : null;
   }
   // An edit's new text lives under `message`; the DM-ness is the outer event's.
   const m = ev.subtype === "message_changed" ? (isObj(ev.message) ? ev.message : undefined) : ev;
@@ -160,11 +156,13 @@ export function addressingOf(m: { type: string | undefined; text: string; owner:
 }
 
 // What a pin is announced as: one event per observed transition, keyed by the message and the transition's own time. It has no `object` of its
-// own to share with the message it is on (each transition is its own work for Intake); `data.target` names the message.
+// own to share with the message it is on (each transition is its own work for Intake); `thread` is the message it is on, `data.target` names it
+// for the scope's held pins.
 export type Pin = { channel: string; ts: string };
 export const pinEvent = (pin: Pin, kind: "reaction_added" | "reaction_removed", at: string, owner: string, team: string, how: "event" | "seen" = "event"): SourceEvent => ({
   connection: "slack", ns: team, resource: pin.channel, id: `${eventId(pin.channel, pin.ts)}:${kind}:${how === "seen" ? "seen:" : ""}${at}`, kind, author: owner,
-  text: `:${TASK_EMOJI}: ${kind === "reaction_added" ? "added to" : "removed from"} the message ${pin.ts}`, bot: false, url: permalink(pin.channel, pin.ts), data: { target: { channel: pin.channel, ts: pin.ts } },
+  text: `:${TASK_EMOJI}: ${kind === "reaction_added" ? "added to" : "removed from"} the message ${pin.ts}`, bot: false, url: permalink(pin.channel, pin.ts), thread: pin.ts,
+  data: { emoji: TASK_EMOJI, ...(tsDate(pin.ts) ? { sent_at: tsDate(pin.ts) } : {}), target: { channel: pin.channel, ts: pin.ts } },
 });
 
 // The owner's task emoji added or removed on a message; anyone else's reaction or another emoji is no event.
@@ -233,6 +231,8 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
   const otherBot = !target && !dm && !bot && HUMAN.test(str(ev.user) ?? "") && author !== owner && (!subtype || OWN_SUBTYPES.has(subtype)) && !namedOwner && !ownerThread && named.some((u) => u !== owner && !ours && route?.isBot?.(u) === true);
   const parties = [...new Set([...named, ...(dm ? (route?.members ?? []) : [])])].filter((u) => u !== author);
   const revision = edit;
+  // A message is at its own time through its edits: the owner's edit of an old post is no later reply.
+  const sentAt = tsDate(ts);
   const addressing = addressingOf({ type, text, owner, reply: root !== undefined && root !== ts, parentUser: str(ev.parent_user_id), members: type === "mpim" ? route?.members?.length : route?.size, userTeam: str(ev.user_team), team });
   // A person's message in a small channel (a size Slack stated) is read by Intake though it names nobody: it may still be an ask.
   const small = !bot && addressing.conversation === "channel" && addressing.conversation_size !== null && addressing.conversation_size < GROUP_GATE;
@@ -242,7 +242,7 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
     event: {
       connection: "slack", ns: team, resource: channel, id: eventId(channel, ts), ...(revision ? { revision } : {}), object: eventId(channel, ts), kind: target ? "message" : kind, ...(author ? { author } : {}), text: text.slice(0, 2000), bot,
       url: permalink(channel, ts), ...(thread ? { thread } : {}), from_owner: fromOwner, ...(parties.length ? { parties } : {}),
-      ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true } : {}), ...(otherBot ? { data: { other_bot: true } } : {}), addressing,
+      ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true } : {}), data: { ...(sentAt ? { sent_at: sentAt } : {}), ...(otherBot ? { other_bot: true } : {}) }, addressing,
     },
   };
 }
@@ -257,4 +257,3 @@ export function messageEvent(m: Obj, channel: string, type: string | undefined, 
   return { needed: mapped.needed, event: { ...e, url: permalink(channel, String(m.ts), o.team.domain), ...(Object.keys(data).length ? { data } : {}) } };
 }
 
-export const jsonOf = asJson;

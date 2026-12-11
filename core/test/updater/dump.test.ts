@@ -37,6 +37,7 @@ const migrateWith = async (env: Record<string, string>) => {
 };
 const hostFor = (run: Exec = exec): Host & { restoreRoles(): Promise<void> } =>
   dockerHost({
+    packages: async () => undefined,
     paths: { ...Paths, dumps },
     exec: run,
     compose,
@@ -44,7 +45,7 @@ const hostFor = (run: Exec = exec): Host & { restoreRoles(): Promise<void> } =>
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
     verifyRoute: async () => ({ ok: true }),
 
-    selfReplace: async () => undefined,
+    selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0,
   });
 const listable = async () => (await exec([...compose, "exec", "-T", "postgres", "pg_restore", "--list"], { stdinFile: join(dumps, "pre-upgrade.dump") })).code === 0;
 

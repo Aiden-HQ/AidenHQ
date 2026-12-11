@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { TreeEntry } from "../kinds/index.ts";
+import { errText, type TreeEntry } from "../kinds/index.ts";
 import { repoParts, type CodeHost } from "./codehost.ts";
 import { repairMerge, type RepairAsk, type RepairMerge } from "./repair.ts";
 
@@ -11,6 +11,9 @@ import { repairMerge, type RepairAsk, type RepairMerge } from "./repair.ts";
 export const stagedRef = (sandbox: string, branch: string) => `refs/aidenhq/box/${sandbox}/${createHash("sha256").update(branch).digest("hex")}`;
 
 const STAGED = /^refs\/aidenhq\/box\/[a-z0-9_-]{1,64}\/[0-9a-f]{64}$/;
+
+/** Who the platform's own commits (a proposed module, a published app) are by. */
+export const AIDENHQ_COMMITTER = { name: "AidenHQ", email: "aidenhq@users.noreply.github.com" };
 
 export type GitCache = {
   // `want`: a commit the session is pinned to that no branch may hold (a PR's head), fetched by its sha if missing.
@@ -549,12 +552,14 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         if (!SHA.test(sha) || (expected !== null && !SHA.test(expected))) return { rejected: "not a commit" };
         if (Date.now() > notAfter) return { rejected: "waited too long to start" };
         // A gate that fails or answers late sends nothing: git starts only within the window.
-        const stop = gate ? await gate().catch((e: unknown) => `the last check before sending failed, so nothing was pushed: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`) : undefined;
+        const stop = gate ? await gate().catch((e: unknown) => `the last check before sending failed, so nothing was pushed: ${errText(e).slice(0, 200)}`) : undefined;
         if (stop) return { refused: stop };
         if (Date.now() > notAfter) return { rejected: "waited too long to start" };
         const ref = `refs/heads/${branch}`;
         const r = await git(repo, ["push", "--porcelain", `--force-with-lease=${ref}:${expected ?? ""}`, "--", codeHost.remote(repo), `${sha}^{commit}:${ref}`], token);
-        const said = (r.out.toString("utf8") + r.err).replaceAll(token || "\u0000", "***");
+        // The remote's own diagnostics (a ruleset's GH013 violation and the path it names) are on stderr; git's
+        // porcelain status is on stdout. Lead with stderr so the display limit cuts the status, never why it refused.
+        const said = (r.err + r.out.toString("utf8")).replaceAll(token || "\u0000", "***");
         if (r.code === 0) return "pushed";
         // Only the ref's porcelain line with an explicit refusal is definite; `[remote failure]` and the rest are not.
         const refused = said.split("\n").some((l) => {

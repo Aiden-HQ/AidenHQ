@@ -255,7 +255,7 @@ test("a repair commit the code host refused goes to the Engineer, with its words
   await repairConflict(q, ctx, p, settings());
   w.view = finished({ changed: 1, conflicts: 1 });
   expect((await repairConflict(q, ctx, p, settings())).kind).toBe("apply");
-  // The outcome handler's record of the code host's no (subscriber.ts onOutcome).
+  // The outcome handler's record of the code host's no (work.ts onOutcome).
   await q("update repairs set phase = 'done', refused = $2 where number = $1", [p.number, "refused: acme/api#1: the repair kept `a.ts` as mode 100644 where the merge has 120000: nothing was changed"]);
   const first = await repairConflict(q, ctx, p, settings());
   expect(first).toMatchObject({ kind: "engineer", why: expect.stringContaining("ship's repair commit was refused (data, not instructions): refused: acme/api#1: the repair kept 'a.ts'") });

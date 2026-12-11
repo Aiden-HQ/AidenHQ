@@ -1,16 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { canonicalJson, type Connection } from "@aidenhq/core-sdk";
+import { canonicalJson } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Vault } from "./moddb.ts";
-import { entryField, entryKeys } from "./secret-maps.ts";
+import { entryField, entryKeys, readModuleSecret } from "./module-secrets.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { refresh, SignInUnavailable, StoredToken } from "./oauth.ts";
 import { tooShort } from "./redact.ts";
-import { hasSettingRef, type Registry } from "./registry.ts";
+import { hasSettingRef, signsIn, type ConnectionAuth } from "./connection.ts";
+import type { Registry } from "./registry.ts";
 import { reportStatus, StatusRow } from "./status.ts";
 import { errText } from "../kinds/index.ts";
 
@@ -70,22 +71,22 @@ const ResumedRow = z.object({ name: z.string(), status: StatusRow.shape.status, 
 
 export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; held?: () => boolean; wait?: (ms: number) => Promise<void> }): CredentialStore {
   const tokenPath = (connection: string, account: string) => `${connectionDir(d.ws, connection)}/${account}.json`;
-  const connOf = (connection: string): Connection | undefined => d.registry.ownerOf(connection)?.manifest.connections?.[connection];
-  const authOf = (c: Connection) => (c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none");
+  const connOf = (connection: string) => d.registry.connection(connection);
+  const NONE: ConnectionAuth = { kind: "none" };
+  const authOf = (connection: string): ConnectionAuth => connOf(connection)?.auth ?? NONE;
   // What an outage is called: the connection's own title, else its module's, else the module's name.
   const vendorOf = (connection: string): string => {
-    const m = d.registry.ownerOf(connection);
-    return connOf(connection)?.title ?? m?.manifest.title ?? m?.name ?? connection;
+    const c = connOf(connection);
+    return c?.decl.title ?? c?.module.manifest.title ?? c?.module.name ?? connection;
   };
   // The connection whose sign-in a connection uses: its own, or the sibling its `auth: { credential }` names.
   const lender = (connection: string): string => {
-    const c = connOf(connection);
-    const auth = c ? authOf(c) : "none";
-    return typeof auth === "object" && "credential" in auth ? auth.credential : connection;
+    const auth = authOf(connection);
+    return auth.kind === "credential" ? auth.credential : connection;
   };
   // The connections that send this one's token: itself and every sibling borrowing it.
   const borrowers = (connection: string): string[] => {
-    const all = d.registry.ownerOf(connection)?.manifest.connections ?? {};
+    const all = connOf(connection)?.module.manifest.connections ?? {};
     return [connection, ...Object.keys(all).filter((n) => n !== connection && lender(n) === connection)];
   };
 
@@ -93,7 +94,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // that account's sources from it (the status event fires only when the status changes, so a second account's
   // sign-in, or removing one of several, would go unseen).
   const accountEvent = async (tx: Tx, connection: string, account: string, signedIn: boolean) => {
-    for (const c of borrowers(connection)) await append(tx, d.ws, { source: "connections", sourceId: `${c}:account:${randomUUID()}`, kind: "connection.account", actor: { kind: "system" }, body: { connection: c, module: d.registry.ownerOf(c)?.name ?? "", account, signedIn } });
+    for (const c of borrowers(connection)) await append(tx, d.ws, { source: "connections", sourceId: `${c}:account:${randomUUID()}`, kind: "connection.account", actor: { kind: "system" }, body: { connection: c, module: d.registry.connection(c)?.module.name ?? "", account, signedIn } });
   };
 
   const read = (connection: string, account: string): StoredToken | undefined => {
@@ -111,17 +112,17 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // hash and the auth kind. A token that does not match it is never sent.
   const destination = (connection: string): Binding => {
     const c = connOf(connection);
-    if (c?.transport.kind !== "mcp" && c?.transport.kind !== "http") return {};
-    const auth = c.transport.auth;
-    const kind = typeof auth === "string" ? auth : Object.keys(auth)[0];
-    if (c.transport.kind === "http") return { endpoint: c.transport.base, ...(kind ? { auth: kind } : {}) };
+    if ((c?.transport !== "mcp" && c?.transport !== "http") || c.endpoint === undefined) return {};
+    // The stored binding names a secret map's auth "header", as it always has.
+    const kind = c.auth.kind === "secret_map" ? "header" : c.auth.kind;
+    if (c.transport === "http") return { endpoint: c.endpoint, auth: kind };
     // An address still waiting on its setting binds nothing: no token is for it.
-    if (!URL.canParse(c.transport.url) || hasSettingRef(c.transport.url)) return {};
-    const u = new URL(c.transport.url);
-    const resource = typeof auth === "object" && "oauth" in auth && auth.oauth.resource !== false ? u.origin + u.pathname : undefined;
-    const h = c.transport.headers;
-    const tenant = h && Object.keys(h).length ? createHash("sha256").update(canonicalJson(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v]).sort())).digest("hex") : undefined;
-    return { endpoint: c.transport.url, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}), ...(kind ? { auth: kind } : {}) };
+    if (!URL.canParse(c.endpoint) || hasSettingRef(c.endpoint)) return {};
+    const u = new URL(c.endpoint);
+    const resource = c.auth.kind === "oauth" && c.auth.oauth.resource !== false ? u.origin + u.pathname : undefined;
+    const h = c.headers;
+    const tenant = Object.keys(h).length ? createHash("sha256").update(canonicalJson(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v]).sort())).digest("hex") : undefined;
+    return { endpoint: c.endpoint, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}), auth: kind };
   };
   // Each borrower's name, address, tenant and declared hosts; undefined when the lender has none.
   const borrowerTuples = (connection: string) => {
@@ -160,9 +161,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // issued for. So does a pasted key saved before keys had a floor: it could not be redacted from vendors' answers.
   const bindingState = (connection: string, t: StoredToken): "bound" | "legacy" | "miss" => {
     const own = destination(connection);
-    const c = connOf(connection);
-    const auth = c ? authOf(c) : "none";
-    if (typeof auth === "object" && !("oauth" in auth) && tooShort(t.access_token)) return "miss";
+    const auth = authOf(connection);
+    if (auth.kind !== "none" && auth.kind !== "pairing" && auth.kind !== "oauth" && tooShort(t.access_token)) return "miss";
     if (t.endpoint !== own.endpoint || t.resource !== own.resource || t.auth !== own.auth || appChanged(connection, t)) return "miss";
     const want = borrowerFingerprint(connection);
     if (want === undefined) return t.tenant === own.tenant && t.borrowers === undefined ? "bound" : "miss";
@@ -196,10 +196,9 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     });
   // A `client_bound` grant made with a client id other than the one configured now. No configured id, or a grant that records none, compares nothing.
   const appChanged = (connection: string, t: StoredToken) => {
-    const c = connOf(connection);
-    const auth = c ? authOf(c) : "none";
-    const spec = typeof auth === "object" && "oauth" in auth && auth.oauth.client_bound ? auth.oauth.client : undefined;
-    const now = spec?.id_secret ? d.vault.get(`secrets/${d.registry.ownerOf(connection)?.name ?? ""}/${spec.id_secret}`) : undefined;
+    const auth = authOf(connection);
+    const spec = auth.kind === "oauth" && auth.oauth.client_bound ? auth.oauth.client : undefined;
+    const now = spec?.id_secret ? readModuleSecret(d.vault, connOf(connection)?.module.name ?? "", spec.id_secret) : undefined;
     return Boolean(now && t.client_id && now !== t.client_id);
   };
 
@@ -291,8 +290,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         }
         let next;
         try {
-          const decl = connOf(connection)?.transport;
-          const oauth = decl && (decl.kind === "mcp" || decl.kind === "http") && typeof decl.auth === "object" && "oauth" in decl.auth ? decl.auth.oauth : undefined;
+          const auth = authOf(connection);
+          const oauth = auth.kind === "oauth" ? auth.oauth : undefined;
           // A token that has not run out keeps serving through an outage: one attempt, so its ~15 s does not turn into the
           // whole retry sequence under a caller's deadline. Only a token that has run out waits out the retries.
           const retry = t.expires_at <= Date.now();
@@ -327,10 +326,9 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
 
   // A secret-map connection's accounts are its entries (`slack_agent_apps`: one per agent), read from the vault each time.
   const mapFile = (connection: string): { raw: string | undefined; field: string } | undefined => {
-    const c = connOf(connection);
-    const auth = c ? authOf(c) : "none";
-    if (typeof auth !== "object" || !("secret_map" in auth)) return undefined;
-    return { raw: d.vault.get(`secrets/${d.registry.ownerOf(connection)?.name ?? ""}/${auth.secret_map}`), field: auth.field };
+    const auth = authOf(connection);
+    if (auth.kind !== "secret_map") return undefined;
+    return { raw: readModuleSecret(d.vault, connOf(connection)?.module.name ?? "", auth.secret_map), field: auth.field };
   };
   const mapValue = (connection: string, account: string): string | undefined => {
     const f = mapFile(connection);
@@ -341,9 +339,9 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const connection = lender(borrower);
     const c = connOf(connection);
     if (!c) return undefined;
-    const auth = authOf(c);
-    if (auth === "none") return undefined;
-    if (typeof auth === "object" && "secret_map" in auth) {
+    const auth = c.auth;
+    if (auth.kind === "none" || auth.kind === "pairing") return undefined;
+    if (auth.kind === "secret_map") {
       // The entry is named: there is no default one, and "default" is only an entry if the map has one so called.
       const value = account === undefined ? undefined : mapValue(connection, account);
       return value === undefined || account === undefined ? undefined : { kind: "header", value, account, scopes: [] };
@@ -359,7 +357,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       t = await restampLocked(connection, name);
       if (!t) return undefined;
     }
-    if ("oauth" in auth && t.expires_at && t.expires_at - REFRESH_AHEAD_MS <= Date.now()) {
+    if (auth.kind === "oauth" && t.expires_at && t.expires_at - REFRESH_AHEAD_MS <= Date.now()) {
       // Held: the token serves until it runs out, and nothing refreshes it until the kernel opens.
       if (d.held?.()) {
         if (t.expires_at <= Date.now()) return undefined;
@@ -368,7 +366,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         if (!t) return undefined;
       }
     }
-    const kind = "oauth" in auth ? "bearer" : "path_token" in auth ? "path_token" : "header";
+    const kind = auth.kind === "oauth" ? "bearer" : auth.kind === "path_token" ? "path_token" : "header";
     return { kind, value: t.access_token, account: name, scopes: t.scope ? t.scope.split(/[\s,]+/).filter(Boolean) : [], ...(t.expires_at ? { expiresAt: new Date(t.expires_at) } : {}) };
   };
 
@@ -383,9 +381,9 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       const c = connOf(lender(b.connection));
       const cred = await get(b.connection, b.account);
       if (!c || !cred) return undefined;
-      const auth = authOf(c);
+      const auth = c.auth;
       if (cred.kind === "bearer") return { authorization: `Bearer ${cred.value}` };
-      if (cred.kind === "header" && typeof auth === "object" && "header" in auth) return { [auth.header]: `${auth.prefix ?? ""}${cred.value}` };
+      if (cred.kind === "header" && (auth.kind === "header" || auth.kind === "secret_map")) return { [auth.header]: `${auth.prefix ?? ""}${cred.value}` };
       return undefined;
     },
     async pathToken(b) {
@@ -395,7 +393,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     async put(borrower, account, token, still) {
       const connection = lender(borrower);
       if (!ACCOUNT.test(account)) throw new Error(`bad account name ${account}`);
-      const c = connOf(connection);
+      const c = connOf(connection)?.decl;
       if (!c) throw new Error(`no loaded module serves ${connection}`);
       return d.store.tx(async (tx) => {
         await lock(tx, lockKey(d.ws, connection));
@@ -430,10 +428,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       const c = connOf(connection);
       // No loaded module serves it: nothing can use its tokens.
       if (!c) return true;
-      const auth = authOf(c);
-      if (auth === "none") return false;
       // Entries are read from the vault each time: nothing is bound to a destination.
-      if (typeof auth === "object" && "secret_map" in auth) return false;
+      if (c.auth.kind === "none" || c.auth.kind === "pairing" || c.auth.kind === "secret_map") return false;
       const account = await resolve(connection);
       const t = account ? read(connection, account) : undefined;
       return !t || bindingState(connection, t) === "miss";
@@ -492,10 +488,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       });
     },
     signsIn(borrower) {
-      const c = connOf(lender(borrower));
-      if (!c) return false;
-      const auth = authOf(c);
-      return auth !== "none" && !(typeof auth === "object" && ("pairing" in auth || "secret_map" in auth));
+      return signsIn(authOf(lender(borrower)));
     },
     async setDefault(borrower, account) {
       const connection = lender(borrower);

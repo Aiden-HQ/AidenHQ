@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Manifest } from "@aidenhq/core-sdk";
 import { importLegacy } from "../../src/cutover/index.ts";
-import { credentialStore, signins, SIGNIN_LOOPBACK, type NetPolicy, type Registry } from "../../src/modhost/index.ts";
+import { credentialStore, resolveConnections, signins, SIGNIN_LOOPBACK, type NetPolicy, type Registry } from "../../src/modhost/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { credentialsPort, manifestOf } from "../cutover-credentials.ts";
 import { dropImportedTemplate, importedWorld, type Imported } from "../cutover-world.ts";
@@ -86,7 +86,8 @@ async function carry(o: { meta?: Record<string, string>; lan?: string; replace?:
   const run = () => importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: createSettings(i.w.core.store, NO_MODULES), only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port });
   // The core's sign-ins over the carried vault, on the board's origin.
   const modules = new Map(MANIFESTS.map((m: Manifest) => [m.name, { name: m.name, manifest: m }]));
-  const registry = { modules, ownerOf: (c: string) => [...modules.values()].find((m) => m.manifest.connections?.[c]) } as unknown as Registry;
+  const resolved = resolveConnections([...modules.values()].map((m) => ({ ...m, tier: "official" })) as never, () => undefined);
+  const registry = { modules, connection: (c: string) => resolved.get(c) } as unknown as Registry;
   const net = {} as NetPolicy;
   const creds = credentialStore({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, registry, net });
   const at = (origin: string) => signins({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, registry, net, creds, board: new URL(origin), probe: async () => ({ kind: "ok", value: {} }) as never });

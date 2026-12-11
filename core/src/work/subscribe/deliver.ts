@@ -710,6 +710,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
 
   const pass = async () => {
     const t0 = performance.now();
+    // Module lanes read only to the router's checkpoint, so they may run before its catch-up too: a long route then
+    // never holds work that is already routed, and the second kick picks up what the route just routed.
+    const kickLanes = async () => {
+      if (!ports.workspace) return;
+      const listed = await store.pool.query("select distinct module from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1", [ports.workspace]);
+      for (const r of listed.rows.map((x) => z.object({ module: z.string() }).parse(x))) laneOf(ports.workspace, r.module).kick();
+    };
+    await kickLanes();
     if (o.route) await o.route();
     const t1 = performance.now();
     const agents = await store.pool.query("select s.workspace_id, s.id from core.subscriptions s where (s.task_id is not null or s.routine is not null) and s.owner_kind = 'agent' and s.state = 'active'");
@@ -720,10 +728,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     await each(agents.rows.map((r) => z.object({ workspace_id: WorkspaceId, id: z.string() }).parse(r)), agentPass);
     const t2 = performance.now();
     if (t2 - t0 >= SLOW_PASS_MS) console.warn(`consumer: pass took ${Math.round(t2 - t0)} ms (route ${Math.round(t1 - t0)}, agents ${Math.round(t2 - t1)})`);
-    if (!ports.workspace) return;
     // Each module's lanes run on their own: the pass kicks them and never waits for a handler.
-    const listed = await store.pool.query("select distinct module from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1", [ports.workspace]);
-    for (const r of listed.rows.map((x) => z.object({ module: z.string() }).parse(x))) laneOf(ports.workspace, r.module).kick();
+    await kickLanes();
   };
   // One lane a module: its subscriptions in turn, one invocation at a time, as module code expects (a work pass never runs beside
   // the handler that records its work); the lanes of different modules run side by side.

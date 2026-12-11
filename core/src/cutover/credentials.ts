@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { callbackOrigin, canRefresh, connectionDir, hasSettingRef, LEGACY_SIGNED_OUT, legacySignedOut, pasteableSecrets, SIGNIN_LOOPBACK, StoredToken } from "../modhost/index.ts";
+import { authOf, callbackOrigin, canRefresh, connectionDir, hasSettingRef, LEGACY_SIGNED_OUT, legacySignedOut, pasteableSecrets, readModuleSecret, SIGNIN_LOOPBACK, signingSecret, StoredToken } from "../modhost/index.ts";
 import { ADAPTER_ACCOUNT, BUILTIN_ACCOUNT, CARRIED_ACCOUNT } from "./connections.ts";
 import { KIND, listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
@@ -119,10 +119,13 @@ const text = (dir: string, name: string): string => (existsSync(join(dir, name))
 
 /** The one OAuth connection a module signs in with (a sibling borrowing it does not count), or none. */
 export function oauthConnectionOf(m: Manifest | undefined): string | undefined {
-  const own = Object.entries(m?.connections ?? {}).filter(([, c]) => (c.transport.kind === "mcp" || c.transport.kind === "http") && typeof c.transport.auth === "object" && "oauth" in c.transport.auth);
+  const own = Object.entries(m?.connections ?? {}).filter(([, c]) => authOf(c).kind === "oauth");
   return own.length === 1 ? own[0]?.[0] : undefined;
 }
-const oauthOf = (c: Connection | undefined) => (c && (c.transport.kind === "mcp" || c.transport.kind === "http") && typeof c.transport.auth === "object" && "oauth" in c.transport.auth ? c.transport.auth.oauth : undefined);
+const oauthOf = (c: Connection | undefined) => {
+  const auth = c && authOf(c);
+  return auth?.kind === "oauth" ? auth.oauth : undefined;
+};
 
 /** Every sign-in legacy's vault holds, and the files that hold one the new core has no connection for. */
 function signins(dir: string, port: CredentialsPort, added: string[]): { found: Found[]; unmapped: { file: string; why: string }[] } {
@@ -350,10 +353,7 @@ async function everySaved(ctx: StepCtx, port: CredentialsPort, connections: stri
 /** The connections of a module that sign with one of its keys (a key header or a path token). */
 export const signingWith = (m: Manifest, name: string): string[] =>
   Object.entries(m.connections ?? {})
-    .filter(([, c]) => {
-      const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-      return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("secret" in auth && auth.secret === name));
-    })
+    .filter(([, c]) => signingSecret(authOf(c)) === name)
     .map(([c]) => c);
 
 /** Records a carried sign-in (`<connection>/<account>`) by the legacy file it came from, for verification. */
@@ -402,7 +402,7 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       }
       // Saved whole by an earlier run of this stage (the key, and each connection's sign-in from it): saving again would log
       // the sign-in a second time.
-      const done = ctx.vault?.get(`secrets/${module}/${name}`) === value && (await everySaved(ctx, port, signs, { access_token: value }));
+      const done = (ctx.vault && readModuleSecret(ctx.vault, module, name)) === value && (await everySaved(ctx, port, signs, { access_token: value }));
       const r = done ? ({ ok: true } as const) : await port.saveSecret(module, name, value);
       if (!("ok" in r)) {
         drop("refused");
@@ -516,7 +516,7 @@ async function seedRedirects(ctx: StepCtx, port: CredentialsPort, kept: Found[])
     if (!module || !decl || oauth?.register !== "preregistered" || oauth.device || decl.route.https_only || decl.route.loopback_only) continue;
     // The client the sign-in will start with (signin.ts `preregistered`): a pasted id, else the module's public one.
     const spec = oauth.client;
-    const id = (spec?.id_secret ? ctx.vault?.get(`secrets/${module}/${spec.id_secret}`) : undefined) || (spec?.id && !hasSettingRef(spec.id) ? spec.id : undefined);
+    const id = (spec?.id_secret ? (ctx.vault && readModuleSecret(ctx.vault, module, spec.id_secret)) : undefined) || (spec?.id && !hasSettingRef(spec.id) ? spec.id : undefined);
     if (!id) continue;
     const accounts = kept.filter((f) => f.connection === connection);
     // Only legacy's memory for this very client is taken as is: the sign-in's unkeyed memory and the board's callback are this
@@ -603,9 +603,9 @@ function boundTo(b: Binding, stored: z.infer<typeof Stored>, folded: Binding | u
 
 /** The module host as the credentials step uses it. */
 export function hostCredentials(host: {
-  registry: { modules: Map<string, { manifest: Manifest; tier: string }>; ownerOf(connection: string): { manifest: Manifest; tier: string } | undefined };
+  registry: { modules: Map<string, { manifest: Manifest; tier: string }>; connection(name: string): { decl: Connection } | undefined };
   credentials: { put(connection: string, account: string, token: StoredToken): Promise<boolean>; binding(connection: string): Binding; folded(connection: string): Binding | undefined; destination(connection: string): Binding };
-  saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | { kind: "refused"; why: string }>;
+  secrets: { put(module: string, name: string, value: string): Promise<{ ok: true } | { kind: "refused"; why: string }> };
   readOwner(c: { connection: string; tool: string; args: unknown }): Promise<{ kind: string; error?: string; why?: string; code?: string }>;
 }): CredentialsPort {
   // Legacy's values go only to the release's own modules: its vault names are flat, and a local or third-party module
@@ -614,12 +614,12 @@ export function hostCredentials(host: {
   return {
     manifests: () => new Map([...host.registry.modules].map(([name, m]) => [name, m.manifest])),
     official: () => new Map([...host.registry.modules].filter(([, m]) => official(m)).map(([name, m]) => [name, m.manifest])),
-    decl: (connection) => host.registry.ownerOf(connection)?.manifest.connections?.[connection],
+    decl: (connection) => host.registry.connection(connection)?.decl,
     binding: (connection) => host.credentials.binding(connection),
     folded: (connection) => host.credentials.folded(connection),
     destination: (connection) => host.credentials.destination(connection),
     put: (connection, account, token) => host.credentials.put(connection, account, token),
-    saveSecret: (module, name, value) => host.saveSecret(module, name, value),
+    saveSecret: (module, name, value) => host.secrets.put(module, name, value),
     // Only a call that reached the vendor answers for the token: a refusal before it (a tool not listed while held, a transport
     // the client does not read) leaves the bound token standing.
     probe: async (connection, tool, args) => {

@@ -38,3 +38,4 @@ export { TRUSTED_WEB, freeTailscalePort, trustedOf, type TrustedWeb } from "./tr
 export { checkPhases, routeWatch } from "./overdue.ts";
 export { APPS_NODE_UNIT, appsNodeUnit, appsServeConfig, legacyAppsNode, loopbackProblem, startAppsNode, type LegacyAppsNode } from "./apps-node.ts";
 export { planCompose, type ComposeDoc, type ComposeOpts, type Service } from "./compose.ts";
+export { LOCAL_REPOS_FILE, LOCAL_REPOS_FOR, RESTORE_SH, SNAPSHOT_SH } from "./local-repos.ts";

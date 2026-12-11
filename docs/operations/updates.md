@@ -16,7 +16,11 @@ when it has migrations, moves to the new release and records each phase.
 
 An update runs in its own systemd unit (`aidenhq-update-<time>`), so it carries on if the SSH session drops; the command
 follows its log and exits with its result (`--detach` returns at once). A second update queues behind a running one. The end
-of each run prints its phase timings.
+of each run prints its phase timings. `draining` (up to 20 s) lets the kernel finish its work in flight while the board still
+serves; `board dark` runs from `stopped` to the first `/ready`.
+
+On an update that takes the pre-upgrade dump, Caddy, cloudflared and the front door stay up while every database writer
+stops, so a browser sees the reconnecting page, not a refused connection. A restore's quiesce stops them as well.
 
 Before a release's images are pulled, the update installs the host package pins that release's updater carries (Docker,
 containerd and the Compose/Buildx plugins) from Docker's apt repository, so a security bump reaches an existing host and not

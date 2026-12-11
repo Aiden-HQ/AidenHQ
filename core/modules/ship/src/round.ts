@@ -237,7 +237,7 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
   if (b.busy?.kind === "settling") return wait("fix_settling", "a fix task's run ended; it may still push", b.busy.leftMs);
   if (b.busy?.kind === "capped") return wait("fix_capped", "a fix task is parked at its spend cap and runs again once there is room");
   // Nothing moves on the head it was retargeted at: the update's new head (or GitHub's word that there is nothing to bring in,
-  // subscriber.ts `onOutcome`) ends the wait.
+  // work.ts `onOutcome`) ends the wait.
   if (b.retargeted) return update("it must take the default branch in");
   const fixes = wantedAll(s, f, b);
   const fix = fixes[0];

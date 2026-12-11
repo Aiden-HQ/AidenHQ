@@ -76,7 +76,7 @@ function host(o: { runsc: boolean | "unanswered"; services: ModuleServiceSpec[];
     if (argv[1] === "network" && argv[2] === "connect") return { out: "", ...(o.connect?.(argv[3] ?? "") ?? { code: 0, err: "" }) };
     return { code: 0, out: "", err: "" };
   };
-  const h = dockerHost({ paths, exec, compose: ["docker", "compose"], state: async () => ({ exposure: local, launcher: false, moduleServices: o.services }), disabled: async (module, service, reason) => void told.push(`${module}/${service}: ${reason}`), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
+  const h = dockerHost({ packages: async () => undefined, paths, exec, compose: ["docker", "compose"], state: async () => ({ exposure: local, launcher: false, moduleServices: o.services }), disabled: async (module, service, reason) => void told.push(`${module}/${service}: ${reason}`), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0 });
   // `rerender` renders the release the last `up` wrote.
   writeFileSync(join(paths.opt, "manifest.json"), `${JSON.stringify(m)}\n`);
   return { h, paths, calls, told, file: () => doc(readFileSync(join(paths.opt, "compose.yaml"), "utf8")) };
@@ -114,7 +114,7 @@ test("services placed without runsc are placed again once the host has it, only 
   };
   const tool = spec("beta", "tool", { tier: "third-party" });
   const echo = spec("alpha", "echo");
-  const h = dockerHost({ paths, exec, compose: ["docker", "compose"], state: async () => ({ exposure: local, launcher: true, moduleServices: [tool, echo] }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
+  const h = dockerHost({ packages: async () => undefined, paths, exec, compose: ["docker", "compose"], state: async () => ({ exposure: local, launcher: true, moduleServices: [tool, echo] }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0 });
   const ups = () => calls.filter((c) => c.includes(" up "));
   // Nothing placed yet (an updater just started): placed once, and only the module services are started (never the launcher or the rest).
   await h.reconcilePlacement();

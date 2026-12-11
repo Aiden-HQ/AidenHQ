@@ -471,7 +471,7 @@ const ENDED_LANDED = /^([0-9a-f]{7,40}) \(([\w.-]+\/[\w.-]+)#\d+\) merged\. You 
 const ENDED_DEPLOY = /^(?:([0-9a-f]{7,40}) \()?([\w.-]+\/[\w.-]+)#(\d+)\)? is deployed \(generation \d+\)\. You waited:/;
 const ENDED_GENERATION = /^generation \d+ is deployed at ([0-9a-f]{7,40})\. You waited:/;
 const ENDED_TASK = /^[A-Z]+-\d+ closed \((?:done|cancelled)\)\. You waited:/;
-/** A legacy "your wait is over" as the core ends that wait: the github module's comment (waits.ts, deploys.ts), `unblocked`, or
+/** A legacy "your wait is over" as the core ends that wait: the github module's comment (waits.ts), `unblocked`, or
  * the agent's own reminder. A deploy legacy named by its commit alone is on the repository that deploys here (no `repo`). */
 export function waitEnded(text: string): CaseInput {
   const pr = ENDED_PR.exec(text);

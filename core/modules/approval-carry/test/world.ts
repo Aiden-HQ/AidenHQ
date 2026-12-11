@@ -110,7 +110,7 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
   });
   h.host.registerOpNamespace("page", (await import("zod")).z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
   const store = h.core.store, limits = h.core.settings.limits;
-  const reach: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
+  const reach: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
   bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async () => undefined } });
 
   const answer = (k: string, v: unknown) => h.db.owner.pool.query("insert into mod_github.answers (k, v) values ($1, $2) on conflict (k) do update set v = excluded.v", [k, JSON.stringify(v)]);
@@ -150,11 +150,8 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
     async elapse(ms) {
       const by = [ms / 1000];
       const q = (sql: string) => h.db.owner.pool.query(sql, by);
-      await q(`update "mod_approval_carry".due set next_at = next_at - make_interval(secs => $1)`);
+      await q(`update "mod_approval_carry".work set next_at = next_at - make_interval(secs => $1)`);
       await q(`update "mod_approval_carry".needs_app set retry_at = retry_at - make_interval(secs => $1)`);
-      await q(`update "mod_approval_carry".pending_dismissals set retry_at = retry_at - make_interval(secs => $1)`);
-      await q(`update "mod_approval_carry".groups set recheck_at = recheck_at - make_interval(secs => $1)`);
-      await q(`update "mod_approval_carry".listings set next_at = next_at - make_interval(secs => $1)`);
     },
     async failStoring(number) {
       await h.db.owner.pool.query(`alter table "mod_approval_carry".verdicts add constraint fail_store check (number <> ${Number(number)}) not valid`);

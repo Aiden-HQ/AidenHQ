@@ -13,6 +13,7 @@ import type { NetPolicy } from "./netpolicy.ts";
 import { SignInUnavailable } from "./oauth.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { pointerGet, pushRequest, Rendered, targetOf, type PlanRequest } from "./plan-check.ts";
+import { TOOL_MS, type ResolvedConnection } from "./connection.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
 import { ownerOnly } from "./setup.ts";
 import { capped, mcpText } from "./tools.ts";
@@ -37,7 +38,6 @@ type Deps = {
   vault: Vault;
   // The board's own origin: a refusal that names an optional scope links the connection's Connect dialog.
   board?: string;
-  timeoutOf(connection: string): number;
   // Foreign-runtime adapters' client (Task 8); absent, an adapter write fails before anything is sent.
   adapter?: Executor;
   // Saves a vendor-issued value as the module's secret (a send's `save`).
@@ -169,11 +169,11 @@ const Vapid = z.object({ subject: z.string().min(1), publicKey: z.string().min(1
 const lower = (h: Record<string, string> | undefined) => Object.fromEntries(Object.entries(h ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
 
 export function createExecutor(d: Deps): Executor {
-  const owner = (connection: string): { m: LoadedModule; c: Connection } | undefined => {
-    const m = d.registry.ownerOf(connection);
-    const c = m?.manifest.connections?.[connection];
-    return m && c ? { m, c } : undefined;
+  const owner = (connection: string): { m: LoadedModule; c: Connection; r: ResolvedConnection } | undefined => {
+    const r = d.registry.connection(connection);
+    return r && { m: r.module, c: r.decl, r };
   };
+  const timeoutOf = (connection: string) => d.registry.connection(connection)?.timeoutMs ?? TOOL_MS;
 
   const load = async (id: string): Promise<Row | undefined> => {
     const { rows } = await d.store.pool.query(
@@ -224,7 +224,7 @@ export function createExecutor(d: Deps): Executor {
   // A tool that declares `recheck`: its `hook:args` again, with the stored arguments, right before the first request. A
   // refusal, a failure or any change sends nothing; it only ever vetoes, so what is sent stays what was decided.
   async function recheck(r: Row, m: LoadedModule): Promise<string | undefined> {
-    const out = await d.workers.invoke(m.name, "hook:args", { connection: r.connection, tool: r.tool, args: r.args, ...(r.account ? { account: r.account } : {}), recheck: true }, d.timeoutOf(r.connection), callOpts(r, m));
+    const out = await d.workers.invoke(m.name, "hook:args", { connection: r.connection, tool: r.tool, args: r.args, ...(r.account ? { account: r.account } : {}), recheck: true }, timeoutOf(r.connection), callOpts(r, m));
     if (!("ok" in out)) return `the last check before sending could not run, so nothing was sent: ${out.why}`;
     if (isMap(out.value) && typeof out.value.refuse === "string") return `no longer allowed, so nothing was sent: ${out.value.refuse}`;
     if (isMap(out.value) && "args" in out.value && !isDeepStrictEqual(out.value.args, r.args)) return "what this write does changed since it was decided, so nothing was sent: ask for it again";
@@ -235,21 +235,21 @@ export function createExecutor(d: Deps): Executor {
   // which may be a self-task resuming it) so it can record what the vendor made (a PR's number). Awaited; a failure is
   // logged and changes nothing about the delivery.
   async function delivered(r: Row, m: LoadedModule, result: unknown): Promise<void> {
-    const out = await d.workers.invoke(m.name, "hook:delivered", { connection: r.connection, tool: r.tool, args: r.args, result, task: r.task_id }, d.timeoutOf(r.connection), callOpts(r, m));
+    const out = await d.workers.invoke(m.name, "hook:delivered", { connection: r.connection, tool: r.tool, args: r.args, result, task: r.task_id }, timeoutOf(r.connection), callOpts(r, m));
     if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:delivered failed: ${out.why}`);
   }
 
   async function answered(r: Row, answer: { status: number; headers: Record<string, string>; body: string; path: string }): Promise<void> {
-    const m = d.registry.ownerOf(r.connection);
+    const m = d.registry.connection(r.connection)?.module;
     if (!m?.bundle) return;
-    const out = await d.workers.invoke(m.name, "hook:answered", { connection: r.connection, tool: r.tool, ...answer }, d.timeoutOf(r.connection), callOpts(r, m));
+    const out = await d.workers.invoke(m.name, "hook:answered", { connection: r.connection, tool: r.tool, ...answer }, timeoutOf(r.connection), callOpts(r, m));
     if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:answered failed: ${out.why}`);
   }
 
   async function worker(r: Row, m: LoadedModule, c: Connection): Promise<Outcome> {
     const done = await receipt(r.effect_key);
     if (done) return workerOutcome(done.result, r, c);
-    const out = await d.workers.invoke(m.name, `tool:${r.connection}.${r.tool}`, r.args, d.timeoutOf(r.connection), {
+    const out = await d.workers.invoke(m.name, `tool:${r.connection}.${r.tool}`, r.args, timeoutOf(r.connection), {
       ...callOpts(r, m),
       execute: { effectKey: r.effect_key },
     });
@@ -321,7 +321,7 @@ export function createExecutor(d: Deps): Executor {
       }
       let left = false;
       try {
-        const res = await d.net.request(built.url, { method: "POST", headers: { ...built.headers, "content-length": String(built.body.length) }, body: built.body, timeoutMs: Math.min(d.timeoutOf(r.connection), budget), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
+        const res = await d.net.request(built.url, { method: "POST", headers: { ...built.headers, "content-length": String(built.body.length) }, body: built.body, timeoutMs: Math.min(timeoutOf(r.connection), budget), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
         if (res.status >= 200 && res.status < 300) {
           delivered++;
           await d.store.pool.query("update core.push_subscriptions set last_ok = now() where workspace_id = $1 and id = $2", [d.ws, p.subscription]);
@@ -354,10 +354,9 @@ export function createExecutor(d: Deps): Executor {
   // here, so what is sent is exactly what was reviewed. Nothing sent yet and a documented no-effect rejection of the first
   // request are `failed`; once any request has left, every other trouble is `unknown` and nothing is sent again.
   // `observed`: the answers to the sign-in's own requests, told to the module after the plan, so telling it never spends the plan's time.
-  async function http(r: Row, c: Connection, observed: Parameters<typeof answered>[1][]): Promise<Outcome> {
+  async function http(r: Row, { decl: c, auth }: ResolvedConnection, observed: Parameters<typeof answered>[1][]): Promise<Outcome> {
     const rendered = Rendered.safeParse(r.rendered);
     if (!rendered.success || c.transport.kind !== "http") return failed(`${r.connection} sends a rendered request, and this write has none`);
-    const auth = c.transport.auth;
     let headers: Record<string, string> = {};
     let token: string | undefined;
     // A write filed as the App goes as the App or not at all: no answer here, nor GitHub's refusal later, sends it as the owner.
@@ -377,11 +376,11 @@ export function createExecutor(d: Deps): Executor {
       if (!minted) return failed(`${r.connection}'s App no longer covers ${app.target} with what this write needs, so nothing was sent: ask for it again`);
       if (minted.app !== filedAs) return failed(`${r.connection}'s App was replaced since this write was filed, so nothing was sent: ask for it again`);
       headers = { authorization: `Bearer ${minted.token}` };
-    } else if (auth !== "none") {
+    } else if (auth.kind !== "none") {
       // An optional scope group this send needs: the grant is checked here, before the first request, because a module
       // cannot tell whether `drive.file` covers a Doc (the write's own 403 is the first reliable signal).
       const need = c.sends?.[r.tool]?.requires_scope;
-      if (need && typeof auth === "object" && "oauth" in auth) {
+      if (need && auth.kind === "oauth") {
         const group = auth.oauth.scopes.optional?.[need.group];
         const accounts = group ? await d.creds.accounts(r.connection) : [];
         const account = r.account && r.account !== "default" ? r.account : accounts.find((a) => a.isDefault)?.account;
@@ -401,7 +400,7 @@ export function createExecutor(d: Deps): Executor {
         if (err instanceof SignInUnavailable) outage = err;
         return undefined;
       };
-      const have = "path_token" in auth
+      const have = auth.kind === "path_token"
         ? (await d.creds.get(r.connection, r.account ?? undefined).catch(note))?.value
         : await d.credentials.headers({ connection: r.connection, account: r.account ?? "default" }).catch(note);
       if (outage) return failed(outage.message);
@@ -473,7 +472,7 @@ export function createExecutor(d: Deps): Executor {
       let left = false;
       let res: Awaited<ReturnType<NetPolicy["request"]>>;
       try {
-        res = await d.net.request(url, { method, headers: out, ...(body ? { body } : {}), timeoutMs: Math.min(d.timeoutOf(r.connection), budget), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
+        res = await d.net.request(url, { method, headers: out, ...(body ? { body } : {}), timeoutMs: Math.min(timeoutOf(r.connection), budget), maxBytes: MAX_HTTP_REPLY, onConnect: () => (left = true) });
       } catch (err) {
         const why = errText(err);
         if (!left) return stopped(i, why);
@@ -527,7 +526,7 @@ export function createExecutor(d: Deps): Executor {
     const wrote = requests.findLastIndex((q) => q.expect === undefined);
     const last = answers[wrote] ?? null;
     // A field the tool saves becomes the module's secret on the owner's own press; a failed save is reported, never fails the delivered write.
-    const mod = d.registry.ownerOf(r.connection);
+    const mod = d.registry.connection(r.connection)?.module;
     const unsaved: { secret: string; why: string }[] = [];
     if (r.origin?.kind === "owner" && mod) {
       for (const [at, secret] of Object.entries(c.sends[r.tool]?.save ?? {})) {
@@ -557,7 +556,7 @@ export function createExecutor(d: Deps): Executor {
     const { rows } = await d.store.pool.query("select id from core.writes where workspace_id = $1 and effect_key = $2", [d.ws, effectKey]);
     const r = rows[0] ? await load(String(rows[0].id)) : undefined;
     if (!r || writeDigest(r) !== r.digest) return "unknown";
-    const out = await d.workers.invoke(m.name, "hook:status", { connection: r.connection, tool: r.tool, args: r.args, rendered: r.rendered }, d.timeoutOf(r.connection), {
+    const out = await d.workers.invoke(m.name, "hook:status", { connection: r.connection, tool: r.tool, args: r.args, rendered: r.rendered }, timeoutOf(r.connection), {
       bound: { connection: r.connection, account: r.account ?? "default" },
     });
     if (!("ok" in out) && out.error === "no_handler") return "unsupported";
@@ -605,7 +604,7 @@ export function createExecutor(d: Deps): Executor {
             if (bad) return failed(bad);
           }
           const observed: Parameters<typeof answered>[1][] = [];
-          let out = await http(r, o.c, observed);
+          let out = await http(r, o.r, observed);
           for (const a of observed) await answered(r, a);
           if (out.outcome === "unknown" && m) {
             // A lost answer the module can prove delivered (its own mark at the vendor) is delivered now. Anything else

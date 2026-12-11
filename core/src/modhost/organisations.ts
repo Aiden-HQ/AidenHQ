@@ -2,7 +2,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
+import { authOf } from "./connection.ts";
 import type { LoadedModule } from "./registry.ts";
+import { readModuleSecret } from "./module-secrets.ts";
 
 // The organisations catalogue: shared sign-in clients that an organisation (Polygon) offers its members. The product ships it
 // as `core/modules/organisations.json` (legacy's `modules/marketplace.json` `organisations`, same format): each `clients` key
@@ -33,8 +35,8 @@ const Entry = z.object({
 /** The sign-in client secrets a module declares (an OAuth connection's client id and secret): the only secrets a catalogue may carry. */
 function clientSecrets(m: Pick<LoadedModule, "manifest">): string[] {
   return Object.values(m.manifest.connections ?? {}).flatMap((c) => {
-    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-    return typeof auth === "object" && "oauth" in auth ? [auth.oauth.client?.id_secret, auth.oauth.client?.secret_secret].filter((s): s is string => typeof s === "string") : [];
+    const auth = authOf(c);
+    return auth.kind === "oauth" ? [auth.oauth.client?.id_secret, auth.oauth.client?.secret_secret].filter((s): s is string => typeof s === "string") : [];
   });
 }
 
@@ -70,6 +72,6 @@ export async function sharedApp(d: { store: Store; ws: WorkspaceId; vault: { get
   const chosen = rows[0]?.value;
   const org = typeof chosen === "string" && chosen ? d.orgs().find((o) => o.id === chosen) : undefined;
   const client = org?.clients.find((c) => c.module === module && c.secret === idSecret);
-  if (!org || !client || d.vault.get(`secrets/${module}/${idSecret}`) !== client.value) return undefined;
+  if (!org || !client || readModuleSecret(d.vault, module, idSecret) !== client.value) return undefined;
   return { read_only: org.read_only.includes(module), desktop: org.desktop.includes(module) };
 }

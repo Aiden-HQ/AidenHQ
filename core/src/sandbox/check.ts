@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { CheckResult } from "../../launcher/protocol.ts";
-import { SandboxId, type WorkspaceId } from "../kinds/index.ts";
+import { isRepo, Repo, SandboxId, type WorkspaceId } from "../kinds/index.ts";
 import { CHECK_SPEC_KINDS, type CheckSpecKind } from "@aidenhq/core-sdk";
 import { append } from "../events/index.ts";
 import { envelopeUsd, reserveEnvelope, type LimitsOf } from "../policy/index.ts";
@@ -38,7 +38,7 @@ const isObject = (v: string) => {
 const SPEC_KINDS: Record<CheckSpecKind, (v: string) => boolean> = {
   sha: (v) => SHA.test(v),
   merge_base: (v) => SHA.test(v) || BRANCH.test(v),
-  slug: (v) => /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(v),
+  slug: isRepo,
   policy: (v) => /^[0-9a-f]{7,64}$/.test(v),
   dir: (v) => /^(\.|(?!.*(^|\/)\.\.(\/|$))[\w.-]+(\/[\w.-]+)*)$/.test(v),
   int: (v) => /^[1-9][0-9]{0,9}$/.test(v),
@@ -67,7 +67,7 @@ export const CheckSpec = z
   .object({
     module: z.string().min(1),
     recipe: Recipe,
-    repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "owner/name"),
+    repo: Repo,
     sha: z.string().regex(SHA, "a full commit sha"),
     run: z.string().min(1).max(100),
     judge: z.string().min(1).nullable(),

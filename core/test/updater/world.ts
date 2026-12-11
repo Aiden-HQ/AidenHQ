@@ -62,13 +62,16 @@ export function memFs(log: string[], files = new Map<string, string>()): Fs & { 
 export class Killed extends Error {}
 
 /** `dbDown`: how many more `dbReady` asks Postgres refuses; `appsFailed`: what `resumeApps` reports did not start. */
-type FakeHost = Host & { calls: string[]; fail: Partial<Record<string, string>>; installed: number; digest: string; modules: boolean; route: { ok: true } | { ok: false; hop: string }; dbDown: number; appsFailed: string[] };
+/** `busyReads`: what each `busy` read answers, in turn (the last one repeats; empty: 0). */
+type FakeHost = Host & { calls: string[]; fail: Partial<Record<string, string>>; installed: number; digest: string; modules: boolean; route: { ok: true } | { ok: false; hop: string }; dbDown: number; appsFailed: string[]; busyReads: (number | undefined)[] };
 
 /** A Host whose every method succeeds and logs its name (and the release for up/open), unless `fail[name]` holds a reason. */
 export function fakeHost(log: string[], o: { installed?: number; digest?: string } = {}): FakeHost {
   const host: FakeHost = {
-    calls: log, fail: {}, modules: false, dbDown: 0, appsFailed: [], installed: o.installed ?? 17, digest: o.digest ?? manifest().updater[process.arch === "arm64" ? "linux-arm64" : "linux-amd64"], route: { ok: true },
+    calls: log, fail: {}, modules: false, dbDown: 0, appsFailed: [], busyReads: [], installed: o.installed ?? 17, digest: o.digest ?? manifest().updater[process.arch === "arm64" ? "linux-arm64" : "linux-amd64"], route: { ok: true },
     pull: async () => rec("pull"),
+    drain: async () => rec("drain"),
+    busy: async () => (rec("busy"), host.busyReads.length > 1 ? host.busyReads.shift() : host.busyReads.length ? host.busyReads[0] : 0),
     stop: async () => rec("stop"),
     dump: async () => rec("dump"),
     restoreDump: async () => rec("restoreDump"),
@@ -94,6 +97,8 @@ export function fakeHost(log: string[], o: { installed?: number; digest?: string
     moduleMigrationsChanged: async () => (rec("moduleMigrationsChanged"), host.modules),
     tidySecrets: async () => (rec("tidySecrets"), null),
     selfDigest: async () => (rec("selfDigest"), host.digest),
+    packages: async () => rec("packages"),
+    packagesPending: () => false,
     selfReplace: async () => rec("selfReplace"),
   };
   function rec(name: string, arg?: string) {

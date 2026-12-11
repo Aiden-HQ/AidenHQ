@@ -19,7 +19,7 @@ function setup(o: { exported?: unknown; tip?: unknown; write?: ToolResult } = {}
   const reads: Call[] = [];
   const writes: (Call & { key: string; user: UserId })[] = [];
   const host = {
-    registry: { ownerOf: (c: string) => ({ name: c === "github" ? "github" : "library-hub" }) },
+    registry: { connection: (c: string) => ({ module: { name: c === "github" ? "github" : "library-hub" } }) },
     async readOwner(c: Call) {
       reads.push(c);
       return { kind: "ok", result: c.tool === "share_preview" ? (o.exported ?? { module: "notes", sha: SHA, digest: DIGEST, files: FILES }) : (o.tip ?? { tip: TIP, removes: ["notes/old.md"], conflict: null }) };

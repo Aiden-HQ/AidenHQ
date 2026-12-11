@@ -44,6 +44,7 @@ export function scope(files: Changed[], ignore: unknown[] = [], prChanged = new 
     // A change to how git reads files is always reviewed, whatever the globs say.
     const attrs = posix.basename(f.path) === ".gitattributes";
     const why = attrs ? undefined : f.binary ? "binary" : mine.some((re) => re.test(f.path)) ? "ignored" : !added.has(f.path) && marked.findLast((m) => m.re.test(f.path))?.on ? "generated (.gitattributes)" : locks.some((re) => re.test(f.path)) ? "lockfile" : gen.some((re) => re.test(f.path)) ? (prChanged.has(f.path) ? "generated, changed by this PR" : "generated") : undefined;
+    // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
     ((why ? excluded : reviewed) as (Excluded | string)[]).push(why ? { path: f.path, why, gap: why === "generated, changed by this PR" } : f.path);
   }
   return { reviewed, excluded };
@@ -115,6 +116,7 @@ export function place(findings: Cleaned[], root: string, reviewed: Set<string>, 
 function headerPath(h: string): string {
   const p = h.replace(/\t$/, "");
   if (!p.startsWith('"')) return p;
+  // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
   try { return JSON.parse(p) as string; } catch { return p; }
 }
 

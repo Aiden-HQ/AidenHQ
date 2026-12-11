@@ -19,7 +19,7 @@ afterEach(async () => {
 
 // E1: the native Apps page is the apps platform's alone.
 test("no other module serves the native `apps` page id, whatever the module order", () => {
-  const mod = (name: string) => ({ name, manifest: { pages: { apps: { title: name, icon: "grid", order: 1, connection: name, tools: ["app_list"] } } } });
+  const mod = (name: string) => ({ name, manifest: { ...(name === "apps-platform" ? { apps_host: true } : {}), pages: { apps: { title: name, icon: "grid", order: 1, connection: name, tools: ["app_list"] } } } });
   const pick = (names: string[]) => declaredPages(names.map(mod) as unknown as Parameters<typeof declaredPages>[0]).map((p) => p.module);
   // "aaa" sorts before "apps-platform": it used to win.
   expect(pick(["aaa-rogue", "apps-platform"])).toEqual(["apps-platform"]);
@@ -67,7 +67,7 @@ async function setup() {
     read: async (_c, tool) => ({ kind: "ok", result: { tool, repos: ["a/b"] } }),
   };
   const first = firstRunRoutes({ store: x.core.store, identity: x.core.identity, ws: x.ws, vault: { get: () => undefined }, setKey: async () => ({ connected: true as const }) });
-  const routes = pageRoutes({ store: x.core.store, pages: port, settings: x.s, modules: () => x.facts, writes: x.core.writes, secrets: { keys: async () => [], put: async () => ({ ok: true }) } });
+  const routes = pageRoutes({ store: x.core.store, pages: port, settings: x.s, modules: () => x.facts, writes: x.core.writes, secrets: { keys: async () => [], putEntry: async () => ({ ok: true }) } });
   const http = boardHttp({
     store: x.core.store,
     identity: x.core.identity,

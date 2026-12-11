@@ -3,7 +3,7 @@
 // `open-loops.due` and the tick) repairs the rows against the open `waiting-on` tasks (adoption, a missed event), closes what
 // was judged delivered, notes what cannot be chased, prunes old closed rows and hands the agent the rows that are due,
 // claimed so a dead run's claim expires and the row comes due again.
-import { isMap, type HostApi } from "@aidenhq/core-sdk";
+import { backoff, isMap, type HostApi } from "@aidenhq/core-sdk";
 import { addWorkdays, chaseEntries, convOf, partsOf, safe, type Chase } from "./chase.ts";
 
 type Query = HostApi["db"]["query"];
@@ -30,7 +30,6 @@ export type Effect = { position: string } & Out;
 
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string" && typeof v.source === "string" && typeof v.kind === "string";
 const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
-const backoffMin = (fails: number): number => Math.min(2 ** fails, 60);
 
 type Filing = { key: string; role: string; evidence: Record<string, unknown> };
 type Found = { task: string; number: number; status: string; labels: string[]; filings: Filing[]; created_at?: string };
@@ -210,7 +209,7 @@ async function work(q: Query, host: HostApi["host"], position: string, tick: boo
   for (const r of done.rows) {
     const note = isMap(r.decision) ? str(r.decision.note) : undefined;
     out.push({ kind: "close_keyed", key: String(r.key), as: "done", body: note ? `Delivered: ${note}` : "Delivered." });
-    await q("update obligations set fails = fails + 1, next_at = now() + make_interval(mins => $2) where task_id = $1", [r.task_id, backoffMin(Number(r.fails) || 0)]);
+    await q("update obligations set fails = fails + 1, next_at = now() + make_interval(mins => $2) where task_id = $1", [r.task_id, backoff(Number(r.fails) || 0, { firstMs: 1, maxMs: 60 }) /* minutes: the helper only counts units */]);
   }
   // A loop that cannot be chased says why once, on its task.
   const mute = await q("select task_id, unaddressable from obligations where unaddressable is not null and not noted and closed_at is null limit $1", [PASS_ROWS]);

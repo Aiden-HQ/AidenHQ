@@ -1,8 +1,9 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { HostRefused, reportNeed, type ModuleHost, type Vault } from "../modhost/index.ts";
+import { HostRefused, moduleSecretName, reportNeed, type ModuleHost, type Vault } from "../modhost/index.ts";
 import { APP_GAP, APP_SETUP, AppGap, githubCodeHost, type AppGapKind } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
+import { provides } from "./codehost.ts";
 
 // The install's own GitHub App (docs/design/github-identity.md), made from the board with GitHub's manifest flow: the github module's
 // setup steps build the manifest and send the owner's browser to GitHub, and these host functions turn GitHub's one-time code into
@@ -104,7 +105,8 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
   const api = o.api ?? "https://api.github.com";
   const fetchImpl = o.fetchImpl ?? fetch;
   const ws = host.registry.ws;
-  const codeHost = (m: { tier: string; manifest: { provides?: string[] | undefined } }) => m.tier === "official" && m.manifest.provides?.includes("publish_facts") === true;
+  const publisher = provides("publish_facts");
+  const codeHost = (m: { tier: string; manifest: { provides?: string[] | undefined } }) => m.tier === "official" && publisher(m);
   // Create and Remove change the id and key as one pair: one at a time (two tabs' Creates can't interleave), and a half-written pair is removed.
   let changing: Promise<unknown> = Promise.resolve();
   const serial = <T>(f: () => Promise<T>): Promise<T> => {
@@ -154,7 +156,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
     z.strictObject({}),
     async (call) => {
       setupOnly(call.op);
-      const pasted = { id: `secrets/${call.module.name}/github_app_id`, key: `secrets/${call.module.name}/github_app_key` };
+      const pasted = { id: moduleSecretName(call.module.name, "github_app_id"), key: moduleSecretName(call.module.name, "github_app_key") };
       const id = vault.get(pasted.id)?.trim() ?? "";
       const key = vault.get(pasted.key) ?? "";
       if (!id || !key) throw new HostRefused("paste the App's ID and its private key first");

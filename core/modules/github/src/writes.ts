@@ -1,9 +1,11 @@
 import { RepoInput, z } from "@aidenhq/core-sdk";
-import { errorDetail, HttpError, NAME, parse as parseBody, parseRef, ref, Refused, request, splitRepo, writtenBy, type GitHub, type Ref } from "./client.ts";
+import { errorDetail, HttpError, NAME, parseRef, ref, Refused, request, splitRepo, writtenBy, type GitHub, type Ref } from "./client.ts";
+import { parse } from "./json.ts";
 import { assertTrusted, maintained } from "./maintainer.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { labelNames, threads } from "./reads.ts";
 import { cleaned, outside, publicText } from "./scrub.ts";
+import { endsLinkingUs } from "./signed.ts";
 import { write, type Write } from "./tool.ts";
 
 // The github connection's writes as plans, ported from the legacy github.ts: each decides at intent time the requests the
@@ -22,8 +24,6 @@ type Issue = { number: number; html_url: string; state: string; body?: string | 
 
 /** "🔍  Triage" and "triage" are the same status. */
 const statusKey = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-// AidenHQ's own text ends with its signature (the kernel's, or the legacy footer): both link aidenhq.ai on the last line.
-const signedByUs = (text: string) => /\(https:\/\/aidenhq\.ai\)[^\n]*\s*$/.test(text);
 
 /** The repository's own labels, with their exact names, for what the agent wrote; refuses one that doesn't exist (GitHub would
  *  create it) and the owner's agent-build label. */
@@ -194,9 +194,9 @@ export const writes: Record<string, Write> = {
       const r = parseRef(a);
       const base = `/repos/${r.owner}/${r.repo}/issues/${r.number}`;
       const read = await gh.raw(base);
-      if (read.status >= 300) throw new HttpError(read.status, `GitHub ${read.status} for GET ${base}: ${errorDetail(parseBody(read.body))}`);
+      if (read.status >= 300) throw new HttpError(read.status, `GitHub ${read.status} for GET ${base}: ${errorDetail(parse(read.body))}`);
       // as: GitHub's documented issue answer.
-      const issue = parseBody(read.body) as Issue;
+      const issue = parse(read.body) as Issue;
       if (a.state && issue.pull_request) throw new Refused("pull requests aren't closed or reopened from here");
       if (a.body !== undefined && issue.pull_request) throw new Refused("a pull request's text isn't replaced from here");
       // A refresh never overwrites someone else's issue: only an AidenHQ-signed one opening with the new body's marker line.
@@ -204,7 +204,7 @@ export const writes: Record<string, Write> = {
       // Opened by this connection's own account (anyone can type a signature), signed and opening with the marker. Its App
       // (`performed_via_github_app`) or its sign-in, whichever identity this read went as.
       const mine = a.body === undefined || (await writtenBy(gh, issue));
-      if (a.body !== undefined && !(mine && marker && signedByUs(issue.body ?? "") && (issue.body ?? "").split("\n")[0]?.trim() === marker)) throw new Refused(`#${r.number} isn't an AidenHQ issue holding the marker line that opens the new body (an HTML comment); its text isn't replaced`);
+      if (a.body !== undefined && !(mine && marker && endsLinkingUs(issue.body ?? "") && (issue.body ?? "").split("\n")[0]?.trim() === marker)) throw new Refused(`#${r.number} isn't an AidenHQ issue holding the marker line that opens the new body (an HTML comment); its text isn't replaced`);
       const current = labelNames(issue);
       const remove = (a.remove_labels ?? []).map((l) => current.find((c) => c.toLowerCase() === l.trim().toLowerCase())).filter((l): l is string => Boolean(l));
       const stateChange = a.state && a.state !== issue.state ? { state: a.state, ...(a.state === "closed" ? { state_reason: a.reason ?? "completed" } : {}) } : {};

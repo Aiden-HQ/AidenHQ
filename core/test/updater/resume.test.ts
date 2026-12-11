@@ -27,7 +27,8 @@ const opts = { origin: "kernel" as const, manifestSha256: h("9") };
 const UP = `up ${TARGET.release}`;
 const OPEN = [`open ${TARGET.release}`, "ready"];
 const SETTLE = [UP, "resumeApps", "verifyRoute", "tidySecrets", "prune"];
-const UPGRADE = ["selfDigest", "installedSchema", "disk", "missingImageBytes", "dbBytes", "pull", "quiesce", "dump", "migrate", UP, "prepared", `heldChecks ${TARGET.release}`, ...OPEN, ...SETTLE];
+// A running release drains first, while the board serves: the stop follows as soon as nothing runs.
+const UPGRADE = ["selfDigest", "packages", "installedSchema", "disk", "missingImageBytes", "dbBytes", "pull", "drain", "busy", "quiesce", "dump", "migrate", UP, "prepared", `heldChecks ${TARGET.release}`, ...OPEN, ...SETTLE];
 const AT = (c: string) => UPGRADE.indexOf(c);
 const BACK = [`up ${PREVIOUS.release}`, "ready", "resumeApps"];
 // Before a restore every launcher box stops too, as the manual restore does: the database is dropped under them.
@@ -60,6 +61,26 @@ describe("runUpgrade", () => {
     };
     expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "failed", last: "preflight", why: "preflight: apt-get install failed" });
     expect(w.hostCalls()).toEqual(["selfDigest", "hostPackages"]);
+  });
+
+  test("an upgrade converges the package pins once, before the pull; a converged host still reaches good", async () => {
+    const w = setup();
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
+    expect(w.hostCalls()).toEqual(UPGRADE);
+    expect(w.hostCalls().filter((c) => c === "packages")).toHaveLength(1);
+    expect(AT("packages")).toBeLessThan(AT("pull"));
+  });
+
+  test("a package failure ends failed at verified: nothing stops and the previous release keeps running", async () => {
+    const w = setup();
+    w.host.fail.packages = "apt-get install failed (exit 100): the pinned docker-ce is not in the archive";
+    const s = await runUpgrade(w.host, w.store, TARGET, opts);
+    expect(s).toMatchObject({ phase: "failed", last: "verified", from: { release: PREVIOUS.release }, why: expect.stringMatching(/^verified: apt-get install failed/) });
+    expect(w.hostCalls()).toEqual(["selfDigest", "packages"]);
+    expect(w.hostCalls()).not.toContain("stop");
+    expect(w.hostCalls()).not.toContain("quiesce");
+    expect(w.hostCalls()).not.toContain("restoreDump");
+    expect((await w.store.alerts())[0]?.text).toBe(`The update to ${TARGET.release} failed and will not be retried automatically (verified: ${w.host.fail.packages}). ${PREVIOUS.release} keeps running.`);
   });
 
   test("no core migration but other module migrations: the dump is made, and a failed start restores it", async () => {
@@ -160,6 +181,9 @@ describe("runUpgrade", () => {
     expect(w.hostCalls()).toEqual(["selfDigest", "selfReplace"]);
     w.host.digest = TARGET.updater[archKey()];
     expect(await resume(w.host, w.store)).toMatchObject({ phase: "good", settled: true });
+    // The restarted binary converges this release's pins before anything is pulled.
+    expect(w.hostCalls()).toEqual(["selfDigest", "selfReplace", ...UPGRADE]);
+    expect(w.hostCalls().indexOf("packages")).toBeLessThan(w.hostCalls().indexOf("pull"));
   });
 
 });
@@ -261,7 +285,7 @@ describe("recovery", () => {
   test("every phase's start is recorded in state.json, and the dark time runs from the stop to the first /ready", async () => {
     const w = setup();
     const s = await runUpgrade(w.host, w.store, TARGET, { ...opts, now: ticking() });
-    expect(Object.keys(s.phases ?? {})).toEqual(["verified", "preflight", "pulled", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "good"]);
+    expect(Object.keys(s.phases ?? {})).toEqual(["verified", "preflight", "pulled", "draining", "stopped", "dumped", "migrated", "started", "prepared", "reopening", "good"]);
     const secs = phaseSeconds(s, s.at);
     expect(secs.dark).toBe(6);
     expect(secs.total).toBeGreaterThan(secs.dark ?? 0);
@@ -275,6 +299,63 @@ describe("recovery", () => {
     const w = setup(state("migrated", { dumpDue: true, dumped: true, phases: { stopped: at, dumped: at, migrated: "2026-12-06T00:01:00.000Z" } }), { installed: 19 });
     const s = await resume(w.host, w.store, ticking());
     expect(s?.phases?.migrated).toBe("2026-12-06T00:01:00.000Z");
+  });
+});
+
+describe("draining", () => {
+  // A clock that moves only when the drain's wait sleeps, so the deadline is reached without wall time.
+  function clock(start = "2026-12-06T00:00:00.000Z") {
+    let t = Date.parse(start);
+    return { now: () => new Date(t), sleep: async (ms: number) => void (t += ms), at: () => t - Date.parse(start) };
+  }
+  const drained = (calls: string[]) => calls.slice(calls.indexOf("pull") + 1, calls.indexOf("quiesce"));
+
+  test("waits while work runs, and stops once nothing does", async () => {
+    const w = setup();
+    const c = clock();
+    w.host.busyReads = [2, 1, 0];
+    expect(await runUpgrade(w.host, w.store, TARGET, { ...opts, now: c.now, sleep: c.sleep })).toMatchObject({ phase: "good", settled: true });
+    expect(drained(w.hostCalls())).toEqual(["drain", "busy", "busy", "busy"]);
+  });
+
+  test("busy past the deadline, or never readable: the stop follows at the deadline, and the update goes on", async () => {
+    for (const reads of [[3], [undefined]]) {
+      const w = setup();
+      const c = clock();
+      w.host.busyReads = reads;
+      expect(await runUpgrade(w.host, w.store, TARGET, { ...opts, now: c.now, sleep: c.sleep })).toMatchObject({ phase: "good", settled: true });
+      expect(c.at()).toBe(20_000);
+      expect(w.hostCalls()).toContain("quiesce");
+    }
+  });
+
+  test("a kernel that does not take the drain is stopped at once; a failing busy read never fails the update", async () => {
+    const w = setup();
+    w.host.fail.drain = "the kernel answered 404";
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
+    expect(drained(w.hostCalls())).toEqual(["drain"]);
+    const b = setup();
+    const c = clock();
+    b.host.fail.busy = "connection refused";
+    expect(await runUpgrade(b.host, b.store, TARGET, { ...opts, now: c.now, sleep: c.sleep })).toMatchObject({ phase: "good", settled: true });
+    expect(c.at()).toBe(20_000);
+  });
+
+  test("a resume keeps the persisted deadline: it drains again, waits only what is left, and goes forward to the stop", async () => {
+    const started = "2026-12-06T00:00:00.000Z";
+    const c = clock("2026-12-06T00:00:15.000Z");
+    const w = setup(state("draining", { dumpDue: true, phases: { draining: started } }));
+    w.host.busyReads = [5];
+    expect((await resume(w.host, w.store, c.now, c.sleep))?.phase).toBe("good");
+    expect(c.at()).toBe(5_000);
+    expect(w.hostCalls()[0]).toBe("drain");
+    expect((await w.store.read())?.phases?.draining).toBe(started);
+  });
+
+  test("a fresh install has no kernel to drain", async () => {
+    const w = setup(null);
+    expect(await runUpgrade(w.host, w.store, TARGET, { ...opts, origin: "install" })).toMatchObject({ phase: "good" });
+    expect(w.hostCalls()).not.toContain("drain");
   });
 });
 
@@ -310,8 +391,9 @@ describe("resume", () => {
   // Each recorded phase, resumed with a Host where everything succeeds: where it ends and exactly what it calls.
   const fromPhase: [UpdaterState, UpdaterState["phase"], string[]][] = [
     [state("verified"), "good", UPGRADE],
-    [state("preflight"), "good", UPGRADE.slice(1)],
+    [state("preflight"), "good", UPGRADE.slice(AT("installedSchema"))],
     [state("pulled", { dumpDue: true }), "good", UPGRADE.slice(AT("pull"))],
+    [state("draining", { dumpDue: true }), "good", UPGRADE.slice(AT("drain"))],
     // Nothing was migrated yet: a resume runs the stop and the dump again and goes on forward.
     [state("stopped", { dumpDue: true }), "good", UPGRADE.slice(AT("quiesce"))],
     [state("dumped", { dumpDue: true }), "good", UPGRADE.slice(AT("dump"))],

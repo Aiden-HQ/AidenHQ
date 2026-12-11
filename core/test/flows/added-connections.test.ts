@@ -29,7 +29,7 @@ async function setup(allow: string[], credentials: Record<string, Record<string,
   reviewed.length = 0;
   h = await hostWorld({ dirs: { official: "/nonexistent" }, net: netPolicy({ allow, allowHttp: true }), credentials, review });
   const w = h;
-  const routes = connectionRoutes({ store: w.core.store, settings: { read: (ws, s) => w.core.settings.read(ws, s), checkSecret: async () => undefined, ownerSave: (...a) => w.core.settings.ownerSave(...a) }, connections: { decls: () => [...w.host.registry.modules.values()].flatMap((m) => Object.keys(m.manifest.connections ?? {}).map((name) => ({ name, module: m.name, title: m.manifest.title, kind: "connection" as const, ...(m.name === "connections" ? { added: true } : {}) }))) }, providers: [], added: w.host.added });
+  const routes = connectionRoutes({ store: w.core.store, settings: { read: (ws, s) => w.core.settings.read(ws, s), ownerSave: (...a) => w.core.settings.ownerSave(...a) }, connections: { decls: () => [...w.host.registry.modules.values()].flatMap((m) => Object.keys(m.manifest.connections ?? {}).map((name) => ({ name, module: m.name, title: m.manifest.title, kind: "connection" as const, ...(m.name === "connections" ? { added: true } : {}) }))) }, providers: [], added: w.host.added });
   const find = (method: string, path: string): Route => {
     const r = routes.find((x) => x.method === method && x.path === path);
     if (!r) throw new Error(`no route ${method} ${path}`);
@@ -142,7 +142,7 @@ test("a name another connection holds is refused and leaves nothing behind; the 
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'notes', 'search')", [w.ws, agent]);
   const again = await h!.restart();
   try {
-    expect(again.modules?.registry.ownerOf("notes")?.name).toBe("connections");
+    expect(again.modules?.registry.connection("notes")?.module.name).toBe("connections");
     expect(await w.q("select tool from core.tools where connection = 'notes'")).toEqual([{ tool: "search" }]);
     expect(await w.q("select tool from core.grants where connection = 'notes'")).toEqual([{ tool: "search" }]);
   } finally {
@@ -229,7 +229,7 @@ test("an owner-added OAuth server signs in through 3a's sign-in and returns to t
   expect(w.host.signin.callbackPaths()).toContain(ADDED_CALLBACK);
   expect((await call("POST", "/api/connections/added/try", { input: { kind: "mcp", url: vendor.url, auth: { mode: "oauth" } } })).body).toEqual({ ok: true, signin: true });
   expect((await call("POST", "/api/connections/added", { input: { name: "wiki", kind: "mcp", url: vendor.url, auth: { mode: "oauth", client: true }, tools: [], clientId: "client-123", clientSecret: "shh-NEVER-RETURNED" } })).body).toEqual({ revision: 1 });
-  const m = w.host.registry.ownerOf("wiki");
+  const m = w.host.registry.connection("wiki")?.module;
   expect(m?.manifest.signins).toEqual([expect.objectContaining({ id: "wiki", connection: "wiki", callback_path: ADDED_CALLBACK })]);
   expect(w.vault.vault.get("secrets/connections/wiki_client_secret")).toBe("shh-NEVER-RETURNED");
   expect((await w.q("select status from core.connections where name = 'wiki'"))[0]).toEqual({ status: "needs_connect" });

@@ -14,10 +14,12 @@ import type { AdapterPairing } from "./adapter-client.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { authorize, deviceStart, devicePoll, discover, exchange, register, revoke, sameIssuer, SignInError, SignInUnavailable, type Client, type Pair, type StoredToken } from "./oauth.ts";
-import { hasSettingRef, type LoadedModule, type Registry } from "./registry.ts";
+import { hasSettingRef } from "./connection.ts";
+import type { LoadedModule, Registry } from "./registry.ts";
 import { hostMatches } from "./host-api.ts";
 import { redirectOf, resolveRoute, type Route } from "./route.ts";
 import { legacySignedOut, reportStatus } from "./status.ts";
+import { readModuleSecret } from "./module-secrets.ts";
 
 // Sign-ins for a module's connections, held by the kernel: the browser flow (PKCE state single use, 10 minutes, bound
 // to its callback path and redirect), the device flow, and the live check. The owner's routes call these; the
@@ -87,28 +89,28 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   const devices = new Map<string, DeviceState & { cancel(): void }>();
 
   const target = (connection: string): Target | Refusal => {
-    const m = d.registry.ownerOf(connection);
-    const c = m?.manifest.connections?.[connection];
-    if (!m || !c) return refuse("unknown_connection", `no loaded module serves ${connection}`);
+    const r = d.registry.connection(connection);
+    if (!r) return refuse("unknown_connection", `no loaded module serves ${connection}`);
+    const { module: m, auth } = r;
     const decl = m.manifest.signins?.find((s) => s.connection === connection);
-    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-    if (auth === "none") return refuse("no_signin", `${connection} signs in to nothing`);
-    if ("credential" in auth) return refuse("no_signin", `${connection} signs in through ${auth.credential}: connect that one`);
-    if (!("oauth" in auth)) return refuse("paste", `${connection} connects with a pasted key, not a browser sign-in`);
+    if (auth.kind === "none" || auth.kind === "pairing") return refuse("no_signin", `${connection} signs in to nothing`);
+    if (auth.kind === "credential") return refuse("no_signin", `${connection} signs in through ${auth.credential}: connect that one`);
+    if (auth.kind !== "oauth") return refuse("paste", `${connection} connects with a pasted key, not a browser sign-in`);
     if (!decl) return refuse("no_signin", `module ${m.name} declares no sign-in for ${connection}`);
-    if (c.transport.kind === "mcp" && (!URL.canParse(c.transport.url) || hasSettingRef(c.transport.url) || Object.values(c.transport.headers ?? {}).some(hasSettingRef))) return refuse("not_ready", `${connection} has a setting still to fill in: set it in Settings first`);
+    const mcpUrl = r.transport === "mcp" ? r.endpoint : undefined;
+    if (mcpUrl !== undefined && (!URL.canParse(mcpUrl) || hasSettingRef(mcpUrl) || Object.values(r.headers).some(hasSettingRef))) return refuse("not_ready", `${connection} has a setting still to fill in: set it in Settings first`);
     // A host-bound module secret (`secrets:`) goes only to its hosts: it is never a sign-in client's id or secret.
     const spec = auth.oauth.client;
     for (const name of spec ? [spec.id_secret, spec.secret_secret] : []) if (name && m.manifest.secrets && Object.hasOwn(m.manifest.secrets, name)) return refuse("bad_client", `${name} is a host-bound secret, not a sign-in client`);
-    return { m, decl, oauth: auth.oauth, ...(c.transport.kind === "mcp" ? { mcpUrl: c.transport.url, ...(c.transport.headers ? { headers: c.transport.headers } : {}) } : {}) };
+    return { m, decl, oauth: auth.oauth, ...(mcpUrl !== undefined ? { mcpUrl, ...(r.decl.transport.kind === "mcp" && r.decl.transport.headers ? { headers: r.headers } : {}) } : {}) };
   };
   const preregistered = (t: Target): Client | undefined => {
     const spec = t.oauth.client;
     // A pasted id overrides the module's public one; a public id still waiting on its setting is no client yet.
-    const pasted = spec?.id_secret ? d.vault.get(`secrets/${t.m.name}/${spec.id_secret}`) : undefined;
+    const pasted = spec?.id_secret ? readModuleSecret(d.vault, t.m.name, spec.id_secret) : undefined;
     const id = pasted || (spec?.id && !hasSettingRef(spec.id) ? spec.id : undefined);
     if (!spec || !id) return undefined;
-    const secret = spec.secret_secret ? d.vault.get(`secrets/${t.m.name}/${spec.secret_secret}`) : undefined;
+    const secret = spec.secret_secret ? readModuleSecret(d.vault, t.m.name, spec.secret_secret) : undefined;
     return { id, ...(secret ? { secret } : {}) };
   };
   // A registered client per redirect and issuer, so a sign-in in flight keeps its own client's secret.
@@ -124,7 +126,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   };
   // No account, or "default", means the connection's default account (or "default" for the first sign-in).
   const accountFor = async (connection: string, account?: string): Promise<string | Refusal> => {
-    const c = d.registry.ownerOf(connection)?.manifest.connections?.[connection];
+    const c = d.registry.connection(connection)?.decl;
     if (c?.accounts !== "many" && account !== undefined && account !== "default") return refuse("one_account", `${connection} holds one account`);
     const saved = await d.creds.accounts(connection);
     // A saved account literally named "default" (the first sign-in's) is that account even once another is main.
@@ -211,13 +213,14 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   };
   // An adapter connection links by its adapter's pairing (`aidenhq_pair_*`): the kernel relays, the adapter holds the vendor's session.
   const adapterPair = (connection: string): { decl: Decl; pair: AdapterPairing } | Refusal => {
-    const m = d.registry.ownerOf(connection);
-    if (m?.manifest.connections?.[connection]?.transport.kind !== "adapter") return refuse("no_pairing", `${connection} is not linked by pairing`);
+    const r = d.registry.connection(connection);
+    if (r?.transport !== "adapter") return refuse("no_pairing", `${connection} is not linked by pairing`);
+    const m = r.module;
     const decl = m.manifest.signins?.find((s) => s.connection === connection);
     if (!decl) return refuse("no_signin", `module ${m.name} declares no sign-in for ${connection}`);
     return d.pair ? { decl, pair: d.pair } : refuse("not_wired", `${connection}'s adapter isn't placed on this install`);
   };
-  const isAdapter = (connection: string) => d.registry.ownerOf(connection)?.manifest.connections?.[connection]?.transport.kind === "adapter";
+  const isAdapter = (connection: string) => d.registry.connection(connection)?.transport === "adapter";
   const setProblem = (connection: string, problem: string, observedAt: number) => d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "problem", problem, observedAt }));
 
   const startDevice = async (t: Target, account: string, groups?: string[]): Promise<StartResult | Refusal> => {
@@ -297,10 +300,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   const checkConnection = async (connection: string, o: { selfOnly?: true } = {}): Promise<SigninCheck> => {
     const observedAt = Date.now();
     const only = o.selfOnly ? { selfOnly: true as const } : {};
-    const m = d.registry.ownerOf(connection);
-    const c = m?.manifest.connections?.[connection];
-    if (!c) return { ok: false, problem: `no loaded module serves ${connection}`, fix: "install or enable the module that provides it" };
-    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+    const r = d.registry.connection(connection);
+    if (!r) return { ok: false, problem: `no loaded module serves ${connection}`, fix: "install or enable the module that provides it" };
+    const { decl: c, auth } = r;
     // A pairing is the adapter's to prove, and it proves it by its own pairing status (never through the gated health read: a
     // carried session starts `needs_connect`, which that read refuses, so it could never be proven). Signed in means connected.
     if (c.transport.kind === "adapter") {
@@ -349,11 +351,11 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       await downgradeHeld(problem);
       return { ok: false, problem, fix: "pair it from its setup page" };
     }
-    if (auth !== "none") {
+    if (auth.kind !== "none") {
       let cred;
       try {
         // A secret map has no default entry to ask for: its connection is signed in while the map holds an entry.
-        cred = typeof auth === "object" && "secret_map" in auth ? (await d.creds.accounts(connection))[0] : await d.creds.get(connection);
+        cred = auth.kind === "secret_map" ? (await d.creds.accounts(connection))[0] : await d.creds.get(connection);
       } catch (err) {
         // An outage is not a sign-out: say so, and never mark it `needs_connect` (the grant is fine).
         if (err instanceof SignInUnavailable) return { ok: false, problem: err.message, fix: "try again when the vendor is back; no need to reconnect", outage: true };
@@ -574,7 +576,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     },
 
     async primary(connection, account) {
-      if (!d.registry.ownerOf(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
+      if (!d.registry.connection(connection)) return refuse("unknown_connection", `no loaded module serves ${connection}`);
       if (!(await d.creds.setDefault(connection, account))) return refuse("unknown_account", `${connection} has no account ${account}`);
       // The status follows the new main account: a healthy backup clears the reconnect the lapsed one raised, and the reverse.
       // A refresh can take a while: the status is set only if this account is still the main one when it lands.
@@ -590,8 +592,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     },
 
     async disconnect(connection, which) {
-      const m = d.registry.ownerOf(connection);
-      if (!m) return refuse("unknown_connection", `no loaded module serves ${connection}`);
+      const conn = d.registry.connection(connection);
+      if (!conn) return refuse("unknown_connection", `no loaded module serves ${connection}`);
       if (isAdapter(connection)) {
         const a = adapterPair(connection);
         if ("kind" in a) return a;
@@ -601,9 +603,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "needs_connect", account: null, forget: true }));
         return { ok: true };
       }
-      const t = m.manifest.connections?.[connection]?.transport;
-      if ((t?.kind === "mcp" || t?.kind === "http") && typeof t.auth === "object" && "credential" in t.auth) return refuse("no_signin", `${connection} signs in through ${t.auth.credential}: disconnect that one`);
-      if ((t?.kind === "mcp" || t?.kind === "http") && typeof t.auth === "object" && "secret_map" in t.auth) return refuse("no_signin", `${connection} has no sign-in: remove its entry from its secret map`);
+      if (conn.auth.kind === "credential") return refuse("no_signin", `${connection} signs in through ${conn.auth.credential}: disconnect that one`);
+      if (conn.auth.kind === "secret_map") return refuse("no_signin", `${connection} has no sign-in: remove its entry from its secret map`);
       const account = await accountFor(connection, which);
       if (typeof account !== "string") return account;
       devices.get(`${connection}/${account}`)?.cancel();
@@ -652,10 +653,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         if (only && !only.has(name)) continue;
         // A connection legacy itself had signed out waits for the owner, as its import report says, whatever token it carried.
         if (signedOut.has(`${name}/${account}`)) continue;
-        const c = d.registry.ownerOf(name)?.manifest.connections?.[name];
-        if (!c || c.transport.kind === "adapter") continue;
-        const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-        if (auth === "none" || (typeof auth === "object" && "secret_map" in auth)) continue;
+        const auth = d.registry.connection(name)?.auth;
+        if (!auth || auth.kind === "pairing" || auth.kind === "none" || auth.kind === "secret_map") continue;
         // An outage or an unreadable token leaves the row as it is and is tried again; a refusal (no credential) waits for the owner.
         o.checked?.add(name);
         const observedAt = Date.now();
@@ -706,15 +705,14 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       for (const r of rows) {
         const name = z.string().parse(r.name);
         if (o.skip?.has(name) || checked.includes(name)) continue;
-        const c = d.registry.ownerOf(name)?.manifest.connections?.[name];
-        if (!c) continue;
-        const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+        const conn = d.registry.connection(name);
+        if (!conn) continue;
+        const { decl: c, auth } = conn;
         // Nothing here can prove this row healthy: an adapter attests its own pairing, a probe answers for itself, and a
         // sign-in's saved credential is read. A worker with no probe, an unprobed route with no sign-in (the App-only
         // github_approve), or one that borrows another's credential has no such proof: reporting it connected would clear a
         // problem the module raised (and, for a borrow, rows this check never observed).
-        const borrows = typeof auth === "object" && "credential" in auth;
-        if (!c.health && (c.transport.kind === "worker" || (c.transport.kind !== "adapter" && (auth === "none" || borrows)))) continue;
+        if (!c.health && (auth.kind === "none" || auth.kind === "credential")) continue;
         checked.push(name);
         await checkConnection(name, { selfOnly: true }).catch((err: unknown) => console.error(`modhost: re-checking ${name}'s problem failed`, err));
       }

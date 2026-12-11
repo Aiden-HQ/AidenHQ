@@ -6,7 +6,7 @@
 // owed). The kernel holds the open set (`incident.open`), so a restart reconciles against the rows and a replayed raise is a
 // no-op. A repo no longer watched, or a head whose tier is not read yet, is not looked at: that is no observation.
 import { text, type HostApi } from "@aidenhq/core-sdk";
-import { entryOf, rowAuthorKind, sameCombo, tierOf, tierStamp, type Entry } from "./config.ts";
+import { entryOf, reviewsItself, sameCombo, storedTier, type Entry } from "./config.ts";
 import { need } from "./coverage.ts";
 import { hasRoom } from "./room.ts";
 import { loadConfig } from "./settings.ts";
@@ -26,18 +26,15 @@ const rotated = <T>(list: T[]): T[] => {
  *  confirmation bound. A review still owed after that is stuck, whatever it is doing now. */
 const BOUND_MS = 10 * MIN + 180 * MIN + POST_CONFIRM_MS;
 
-/** A draft or a manual fork is reviewed on request only (subscriber.ts autoReviews). */
-const auto = (entry: Entry, p: { draft: boolean; fork: boolean }) => !(p.draft && !entry.drafts) && !(p.fork && entry.forks === "manual");
-
 /** What an open PR's head waits on now, from the coverage decision (the one the gate reads): the moment its owed mandatory
  *  reviews belong to and the first attempt at it; null when it waits on nothing; undefined when its tier is not read yet. */
 async function waitOf(ctx: HostApi, entry: Entry, pr: Record<string, unknown>): Promise<{ moment: string; since: Date } | null | undefined> {
   const at = { repo: text(pr.repo), number: Number(pr.number) };
   const head = text(pr.head);
-  const tier = pr.tier_head === head && pr.tier_config === tierStamp(entry, rowAuthorKind(pr)) ? tierOf(entry, text(pr.tier)) : undefined;
+  const tier = storedTier(entry, pr, head);
   if (!tier) return undefined;
   const runs = await prRuns(ctx.db, at, head, text(pr.base_ref));
-  const n = need(tier.cfg, runs, head, auto(entry, { draft: pr.draft === true, fork: pr.fork === true }));
+  const n = need(tier.cfg, runs, head, reviewsItself(entry, { draft: pr.draft === true, fork: pr.fork === true }));
   // A review on request only (`waiting`) waits on a person, never on the module.
   if (!n.moment || !n.slots.some((s) => s.state !== "covered" && s.state !== "waiting")) return null;
   // Each owed review waits from its own first attempt since that reviewer's last review that posted (a recheck after it is a new

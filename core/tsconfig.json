@@ -31,7 +31,6 @@
   ],
   "exclude": [
     "test/fixtures/modules/broken",
-    "modules/code-review/test/recipe",
     "image/ui-review"
   ]
 }

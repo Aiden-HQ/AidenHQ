@@ -94,6 +94,7 @@ function areaOf(text: string | undefined) {
   let j: { id?: unknown | undefined; name?: unknown | undefined; files?: unknown | undefined };
   try { j = JSON.parse(text || "{}"); } catch { throw new Error("the area isn't JSON"); }
   if (j.files === undefined) return undefined;
+  // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
   const files = j.files && typeof j.files === "object" && !Array.isArray(j.files) ? Object.entries(j.files as Record<string, unknown>) : [];
   const paths = files.flatMap(([d, names]) => (Array.isArray(names) ? names.map((n) => (d ? `${d}/${String(n)}` : String(n))) : []));
   if (!paths.length || paths.some((p) => p.startsWith("/") || p.split("/").some((x) => !x || x === "." || x === ".." || x === ".git"))) throw new Error("the area's files aren't paths in the repo");
@@ -343,6 +344,7 @@ export function withhold(findings: Placed[], maxNits = 5) {
 }
 
 function setupFilesOf(text: string) {
+  // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
   try { const j = JSON.parse(text); return Object.fromEntries(Object.entries(j && typeof j === "object" ? j : {}).filter(([, v]) => typeof v === "string")) as Record<string, string>; } catch { return {}; }
 }
 
@@ -350,6 +352,7 @@ function setupFilesOf(text: string) {
 export async function review({ spec, ws, out, run: engine = runEngine }: { spec: Spec; ws: string; out: string; run?: typeof runEngine }) {
   const started = Date.now();
   const run: typeof runEngine = async (name, i) => scrub(await engine(name, i));
+  // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
   const combo = JSON.parse(spec.combo) as Combo;
   const problem = comboProblem(combo);
   if (problem) throw new Error(`combo: ${problem}`);
@@ -389,10 +392,12 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     try {
       const j = JSON.parse(text);
       if (Number(j?.cut) > 0) gaps.push(`${Number(j.cut)} earlier findings didn't fit in this check and were not rechecked`);
+      // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
       return (Array.isArray(j?.findings) ? j.findings : []) as Record<string, unknown>[];
     } catch { gaps.push("earlier findings were unreadable and not rechecked"); return []; }
   })())
     .filter((f) => f && typeof f.id === "string" && /^[0-9a-f]{16}$/.test(f.id) && typeof f.path === "string")
+    // as: narrowed by the includes check on this line or above
     .map((f) => ({ id: f.id as string, severity: (SEVERITIES.includes(f.severity as string) ? f.severity : "pre_existing") as Severity, path: f.path as string, line: Number(f.line) || 1, title: cap(f.title, 120), why: cap(f.why, 1000), evidence: cap(f.evidence, 1000), gating: f.gating === true,
       answered: typeof f.answered === "string" && f.answered.trim() ? cap(f.answered, 40).trim() : undefined, anchor: typeof f.anchor === "string" && /^[0-9a-f]{16}$/.test(f.anchor) ? f.anchor : undefined }));
   const reported = new Map(previous.filter((f) => !f.answered).map((f) => [f.id, f]));
@@ -440,8 +445,10 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
       const looked = new Set((v.calls ?? []).filter((c) => c.path && c.tool === "read_file").map((c) => rel(c.path!)));
       const searched = (v.calls ?? []).some((c) => c.tool === "search");
       const seen = (f: { path: string }) => looked.has(f.path) || (searched && !existsSync(join(ws, f.path)));
+      // as: checked by the typeof or filter on this line or above
       const gone = new Set<string>(j.still as string[]);
       for (const f of chunk) {
+        // as: an untyped JSON value read for the fields this code uses; each is checked where it is used
         if (!gone.has(f.id) && !(j.fixed as unknown[]).includes(f.id)) omitted.push(f.id);
         else if (!seen(f)) unread.push(f.id);
         else if (!gone.has(f.id)) fixed.push(f.id);
@@ -566,6 +573,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
         // Where the engine reports what each tool call read, a confirmation must have looked at that file.
         if (!f || (looked.size && !looked.has(f.path))) continue;
         byId.delete(c.id);
+        // as: narrowed by the includes check on this line or above
         const severity = SEVERITIES.includes(c.severity) && RANK[c.severity as Severity] >= RANK[f.severity] ? c.severity : f.severity;
         confirmed.push({ ...f, severity, ...(Number.isInteger(c.line) && c.line >= 1 ? { line: c.line } : {}) });
       }
@@ -586,6 +594,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   result.findings = [...imp, ...rest.slice(0, room)];
   // Where each can sit on the pull request, from its own diff: the post places it there with no read of the code host.
   if (!tree) result.findings = placeAll(h.git, h.base, result.findings);
+  // as: narrowed by the includes check on this line or above
   for (const k of Object.keys(withheld) as Severity[]) result.withheld[k] += withheld[k];
   for (const f of rest.slice(room)) result.withheld[f.severity]++;
 

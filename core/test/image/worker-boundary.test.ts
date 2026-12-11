@@ -28,10 +28,13 @@ const project = `ahqtest${crypto.randomUUID().replaceAll("-", "").slice(0, 8)}`;
 const composeFile = join(paths.opt, "compose.yaml");
 const compose = ["docker", "compose", "-p", project, "-f", composeFile];
 const host = dockerHost({
+  packages: async () => undefined,
   paths,
   project,
   state: async () => ({ exposure, launcher: false }),
   verifyRoute: async () => ({ ok: true }),
+  drain: async () => undefined,
+  busy: async () => 0,
 
   selfReplace: async () => undefined,
 });

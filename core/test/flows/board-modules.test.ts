@@ -83,7 +83,7 @@ async function modulesWorld() {
     return { status: 200, body: r.output.parse(JSON.parse(JSON.stringify(out))) };
   };
   const load = async (dirs: Partial<ModuleDirs> = {}) => {
-    registry = await loadModules(w.core.store, w.ws, { official, ...dirs }, { settings: { get: () => undefined }, bundles: { lib: run, out: join(run, "bundles"), sdk: join(run, "sdk.js"), builder: join(run, "bundle.ts") }, sandbox: { unavailable: "these modules run no worker" }, decl: { seed: seedDefault, timezone: "UTC", now: () => new Date() } });
+    registry = await loadModules(w.core.store, w.ws, { official, ...dirs }, { setting: () => undefined, bundles: { lib: run, out: join(run, "bundles"), sdk: join(run, "sdk.js"), builder: join(run, "bundle.ts") }, sandbox: { unavailable: "these modules run no worker" }, decl: { seed: seedDefault, timezone: "UTC", now: () => new Date() } });
     return registry;
   };
   // What the host does on `module.changed`: fetch every pinned source, then load.

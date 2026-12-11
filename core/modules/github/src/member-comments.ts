@@ -1,5 +1,5 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
-import { Refused, type GitHub } from "./client.ts";
+import { MEMBERS, Refused, type GitHub } from "./client.ts";
 import { signatureOf, signer as signerOf } from "./signed.ts";
 
 // What members asked of a PR that nobody has answered (ported from legacy member-comments.ts; owner, 2026-11-26): Ship fixes
@@ -14,7 +14,6 @@ import { signatureOf, signer as signerOf } from "./signed.ts";
 type CommentsAsk = { since: string; author?: string | undefined; ignore?: string[] | undefined };
 type OpenItem = { id: string; kind: "thread" | "comment"; author: string; path?: string; line?: number };
 
-const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 /** Ship's notes (its status, a quiet reminder, closing words): signed like any AidenHQ text, but they answer nothing. */
 const REPORT_MARK = /^<!-- aidenhq-ship(?:-quiet|-closed)? -->/;
 const MAX_PAGES = 10;

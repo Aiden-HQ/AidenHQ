@@ -8,7 +8,9 @@ import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { buildModule } from "./bundle.ts";
-import type { LoadedModule } from "./module.ts";
+import { TIER, type LoadedModule } from "./module.ts";
+import { byTrust, claimPass, contested, ownersOf } from "./claims.ts";
+import { authOf, resolveConnections, signsIn, type ResolvedConnection } from "./connection.ts";
 
 export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
@@ -24,7 +26,10 @@ export type Registry = {
   refused: Map<string, string>;
   // Only a connection an official module declares `attests: true` can carry owner authority.
   attests(connection: string): boolean;
-  ownerOf(connection: string): LoadedModule | undefined;
+  // The served connection by that name, as its module and settings resolve it now.
+  connection(name: string): ResolvedConnection | undefined;
+  // Builds every connection again from `modules` and the settings: after a publish, an unpublish or a setting change.
+  resolve(): void;
 };
 /** A module folder fetched at its pinned source (fetch.ts `pinnedRoots`), its manifest naming `name`; or why its source can't be had. */
 export type PinnedDir = { name: string; tier: "local" | "third-party" } & ({ dir: string } | { refused: string; /** The source could not be reached or identified yet (a fetch failed, a setting is not loaded): the host tries the pin again, unlike a refusal about what the pin names. */ retry?: true });
@@ -117,7 +122,7 @@ function graphqlOf(dir: string, m: Manifest): Map<string, string> | Refused {
 /** Why module code of this tier may not run under this sandbox, if it may not: the loader's and a live publish's one rule. */
 export function codeRefused(tier: Tier, sandbox: Sandbox | { unavailable: string }): string | undefined {
   if ("unavailable" in sandbox) return `sandbox unavailable: ${sandbox.unavailable}`;
-  if (tier === "third-party" && !sandbox.untrustedOk) return "third-party module code runs only in the Linux sandbox";
+  if (TIER[tier].buildInSandbox && !sandbox.untrustedOk) return "third-party module code runs only in the Linux sandbox";
   return undefined;
 }
 
@@ -125,13 +130,13 @@ async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: stri
   const refused = codeRefused(m.tier, sandbox);
   if (refused || "unavailable" in sandbox) return { refused: refused ?? "sandbox unavailable" };
   // The build policy is part of the key: a bundle built in the kernel never answers for one that must be built in the sandbox.
-  const key = createHash("sha256").update(m.tier === "third-party" ? "sandboxed" : "kernel").update(m.digest).update(readFileSync(b.sdk)).update(readFileSync(b.builder)).digest("hex").slice(0, 24);
+  const key = createHash("sha256").update(TIER[m.tier].buildInSandbox ? "sandboxed" : "kernel").update(m.digest).update(readFileSync(b.sdk)).update(readFileSync(b.builder)).digest("hex").slice(0, 24);
   const out = join(b.out, `${m.name}-${key}.js`);
   if (existsSync(out)) return out;
   mkdirSync(b.out, { recursive: true });
   const stage = mkdtempSync(join(b.out, `.stage-${m.name}-`));
   try {
-    if (m.tier !== "third-party") {
+    if (!TIER[m.tier].buildInSandbox) {
       const r = await buildModule({ entry: m.entry, root: m.dir, sdk: b.sdk, out: join(stage, "bundle.js") });
       if (!r.ok) return { refused: `build failed: ${r.why}` };
     } else {
@@ -198,12 +203,11 @@ function folders(dirs: ModuleDirs): { dir: string; tier: Tier; pin?: string; ref
 }
 
 // A worker connection is served by the module's own code: declared without a worker, it stays visibly unavailable.
+// A secret map's entries are the accounts, held in the vault already: there is nothing to connect.
 const transportStatus = (m: LoadedModule, t: Connection): { status: "connected" | "needs_connect" | "problem"; problem: string | null } => {
   if (t.transport.kind === "worker") return m.manifest.worker ? { status: "connected", problem: null } : { status: "problem", problem: `module ${m.name} has no worker yet: these tools are not implemented` };
-  if ((t.transport.kind === "mcp" || t.transport.kind === "http") && t.transport.auth === "none") return { status: "connected", problem: null };
-  // A secret map's entries are the accounts, held in the vault already: there is nothing to connect.
-  if ((t.transport.kind === "mcp" || t.transport.kind === "http") && typeof t.transport.auth === "object" && "secret_map" in t.transport.auth) return { status: "connected", problem: null };
-  return { status: "needs_connect", problem: null };
+  const auth = authOf(t);
+  return signsIn(auth) || auth.kind === "pairing" ? { status: "needs_connect", problem: null } : { status: "connected", problem: null };
 };
 
 // One transaction per module revision: every check first (a connection, agent, setting, label or contribution another
@@ -216,8 +220,9 @@ class Taken extends Error {
   }
 }
 
-/** The loader's options: `all` is every module read for this load, `admitted` those already admitted (see `Load`). */
-type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean };
+/** The loader's options: `all` is every module read for this load, `admitted` those already admitted (see `Load`); `rivals` the
+ *  candidates whose names compete with this revision's (default `all`). */
+type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean; rivals?: ReadonlyMap<string, LoadedModule> };
 
 export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   try {
@@ -244,8 +249,8 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     // The core's own connections (settings changes, the coding tools): no module publishes tools under their names.
     const builtIn = names.find((n) => BUILT_IN_CONNECTIONS.has(n));
     if (builtIn) return { refused: `connection ${builtIn} is the core's own` };
-    const taken = await tx.query("select name, module from core.connections where workspace_id = $1 and name = any($2) and module <> $3", [ws, names, m.name]);
-    if (taken.rows[0]) return { refused: `connection ${String(taken.rows[0].name)} belongs to module ${String(taken.rows[0].module)}` };
+    const claimed = contested(m, await ownersOf(tx, ws, [m], o.admitted), { running: o.admitted, pass: o.all, rivals: (o.rivals ?? o.all).values() });
+    if (claimed) return { refused: claimed };
     await upsertModule(tx, ws, m.name, { tier: m.tier, version: m.manifest.version, digest: m.digest, why: null, services: m.manifest.services ?? {} });
     if (m.manifest.publish_scope) await tx.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, $2, $3) on conflict do nothing", [ws, m.name, m.manifest.publish_scope.holder_tool]);
     // Every row this revision may report on is locked before the first status event takes the event head.
@@ -329,8 +334,6 @@ export async function refuseModule(store: Store, ws: WorkspaceId, name: string, 
 
 // The order modules publish in: a module after the ones it names (requires, a routine's or manager's agent, a grant's
 // connection, a contribution's point), names in order otherwise; a cycle falls back to name order.
-const TIER_RANK: Record<Tier, number> = { official: 0, local: 1, "third-party": 2 };
-
 export function publishOrder(mods: LoadedModule[]): LoadedModule[] {
   const owner = new Map<string, string>();
   for (const m of mods) {
@@ -355,7 +358,7 @@ export function publishOrder(mods: LoadedModule[]): LoadedModule[] {
     };
     return { required: new Set(named(false)), preferred: new Set(named(true)) };
   };
-  const left = [...mods].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || a.name.localeCompare(b.name));
+  const left = [...mods].sort(byTrust);
   const done = new Set<string>();
   const out: LoadedModule[] = [];
   while (left.length) {
@@ -373,32 +376,23 @@ export function publishOrder(mods: LoadedModule[]): LoadedModule[] {
 // A module's setting as the install holds it now; phase 5 binds the live rows, until then the declared default.
 export type SettingsView = { get(module: string, key: string): string | undefined };
 
-const SETTING_REF = /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
-/** Whether `text` still holds a `${settings.x}` placeholder, which is not an address or a header value yet. */
-export const hasSettingRef = (text: string): boolean => new RegExp(SETTING_REF.source).test(text);
-
-/** The module with every `${settings.x}` of a connection's address, base and headers replaced by the setting's value; a setting with no value stays a placeholder, which no request is sent for. */
-function withSettings(m: LoadedModule, view: SettingsView): LoadedModule {
-  const conns = m.manifest.connections;
-  if (!conns) return m;
-  const sub = (text: string) => text.replace(SETTING_REF, (all, key: string) => view.get(m.name, key) ?? all);
-  const connections = Object.fromEntries(
-    Object.entries(conns).map(([name, c]) => {
-      const t = c.transport;
-      // A public OAuth client id may be a setting too (GitHub's device client).
-      const auth = t.kind === "mcp" || t.kind === "http" ? t.auth : undefined;
-      const client = typeof auth === "object" && "oauth" in auth ? auth.oauth.client : undefined;
-      const withAuth = client?.id && typeof auth === "object" && "oauth" in auth ? { auth: { oauth: { ...auth.oauth, client: { ...client, id: sub(client.id) } } } } : {};
-      if (t.kind === "mcp") return [name, { ...c, transport: { ...t, url: sub(t.url), ...(t.headers ? { headers: Object.fromEntries(Object.entries(t.headers).map(([k, v]) => [k, sub(v)])) } : {}), ...withAuth } }];
-      if (t.kind === "http") return [name, { ...c, transport: { ...t, base: sub(t.base), ...withAuth } }];
-      return [name, c];
-    }),
-  );
-  return { ...m, manifest: { ...m.manifest, connections } };
+/** The registry over a live module map: its connections are resolved again by `resolve()`. */
+export function registryOf(ws: WorkspaceId, modules: Map<string, LoadedModule>, refused: Map<string, string>, setting: (m: LoadedModule, key: string) => string | undefined): Registry {
+  let connections = resolveConnections(modules.values(), setting);
+  return {
+    ws,
+    modules,
+    refused,
+    attests: (c) => connections.get(c)?.attests === true,
+    connection: (name) => connections.get(name),
+    resolve() {
+      connections = resolveConnections(modules.values(), setting);
+    },
+  };
 }
 
 type LoadOpts = {
-  settings: SettingsView;
+  setting(m: LoadedModule, key: string): string | undefined;
   bundles: Bundles;
   sandbox: Sandbox | { unavailable: string };
   decl: DeclOpts;
@@ -521,31 +515,34 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     if (why) await refuse(name, tier, why, digest);
     else if (module && !off.has(name)) read.set(name, module);
   }
-  // A connection or agent key two modules of this load declare goes to the more trusted one (official, then local,
-  // then third-party; names in order within a tier), whatever order dependencies publish them in.
-  // A name a module of this load already owns stays its own: ownership is never moved by a load.
-  const claims = new Map<string, string>();
-  const owned = await store.pool.query(
-    "select 'connection' as kind, name as n, module from core.connections where workspace_id = $1 union all select 'agent', key, module from core.agents where workspace_id = $1 and module is not null",
-    [ws],
-  );
-  // Only a name the incumbent's new revision still declares: one it drops is free for another module in the same load.
-  for (const r of owned.rows) {
-    const m = read.get(String(r.module));
-    const decl = r.kind === "connection" ? m?.manifest.connections : m?.manifest.agents;
-    if (decl && Object.hasOwn(decl, String(r.n))) claims.set(`${String(r.kind)} ${String(r.n)}`, String(r.module));
-  }
-  for (const m of [...read.values()].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || a.name.localeCompare(b.name))) {
-    const names = [...Object.keys(m.manifest.connections ?? {}).map((c) => `connection ${c}`), ...Object.keys(m.manifest.agents ?? {}).map((a) => `agent ${a}`)];
-    const taken = names.find((n) => claims.has(n) && claims.get(n) !== m.name);
-    if (taken) await refuse(m.name, m.tier, `${taken} belongs to module ${claims.get(taken) ?? "?"}`, m.digest);
-    else for (const n of names) claims.set(n, m.name);
-  }
-  for (const m of publishOrder([...read.values()])) {
-    const pub = await publishModule(store, ws, m, { ...o.decl, all: read, admitted: modules, settled: false });
-    const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : { ok: true as const };
-    if ("refused" in prep) await refuse(m.name, m.tier, prep.refused, m.digest);
-    else modules.set(m.name, m);
+  // A name two modules of this load declare goes by the one claim rule before anything publishes. A module that lost one,
+  // or was refused while one was held back, is tried once more after the rest, as a live pass does: its winner or a
+  // provider may have changed meanwhile.
+  const publishAll = async (mods: Iterable<LoadedModule>) => {
+    const failed: LoadedModule[] = [];
+    for (const m of publishOrder([...mods])) {
+      const pub = await publishModule(store, ws, m, { ...o.decl, all: read, admitted: modules, settled: false });
+      const prep = "refused" in pub ? pub : o.prepare ? await o.prepare(m) : { ok: true as const };
+      if ("refused" in prep) {
+        await refuse(m.name, m.tier, prep.refused, m.digest);
+        failed.push(m);
+      } else {
+        refused.delete(m.name);
+        modules.set(m.name, m);
+      }
+    }
+    return failed;
+  };
+  const first = await claimPass(store, ws, read, new Map(), false);
+  for (const { m } of first.lost) read.delete(m.name);
+  const failed = await publishAll(first.kept.values());
+  // A winner refused in the last try frees its names: the candidates it beat get that try again, until none is refused.
+  for (let left = first.lost.length ? [...first.lost.map(({ m }) => m), ...failed] : []; left.length; ) {
+    const last = await claimPass(store, ws, new Map(left.map((m) => [m.name, m])), modules, true);
+    for (const m of last.kept.values()) read.set(m.name, m);
+    const refusedNow = await publishAll(last.kept.values());
+    left = refusedNow.length ? last.lost.map(({ m }) => m) : [];
+    if (!left.length) for (const { m, why } of last.lost) await refuse(m.name, m.tier, why, m.digest);
   }
   // Nothing still recorded reaches a module that is off, wherever its folder is: no tools, schedules, prompts or agents.
   await store.tx(async (tx) => {
@@ -575,19 +572,5 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     if (!refusedAny) break;
     await settleDeclarations(store, ws, modules, o.decl.seed);
   }
-  // Read from the live map, so a published revision's connections are served at once.
-  const ownerOf = (c: string) => {
-    const m = [...modules.values()].find((x) => x.manifest.connections && Object.hasOwn(x.manifest.connections, c));
-    return m && withSettings(m, o.settings);
-  };
-  return {
-    ws,
-    modules,
-    refused,
-    attests: (c) => {
-      const m = ownerOf(c);
-      return m?.tier === "official" && m.manifest.connections?.[c]?.attests === true;
-    },
-    ownerOf,
-  };
+  return registryOf(ws, modules, refused, o.setting);
 }

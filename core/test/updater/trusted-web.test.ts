@@ -96,7 +96,7 @@ function tailnetHost(serve: string, front?: { address: string; port: number }, d
   const told: string[] = [];
   const exec: Exec = async (argv) => (calls.push(argv.join(" ")), { code: 0, out: argv[0] === "tailscale" && argv[2] === "status" ? serve : argv[1] === "info" ? "{}" : "", err: "" });
   const state = async () => ({ exposure: modes.tailscale!, launcher: false, foreignEnabled: ["monitoring"], ...(front ? { front } : {}) });
-  const h = dockerHost({ paths, exec, compose: ["docker", "compose"], state, disabled: async (module, service, reason) => void told.push(`${module}/${service}: ${reason}`), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
+  const h = dockerHost({ packages: async () => undefined, paths, exec, compose: ["docker", "compose"], state, disabled: async (module, service, reason) => void told.push(`${module}/${service}: ${reason}`), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0 });
   writeFileSync(join(paths.opt, "manifest.json"), `${JSON.stringify(withMonitoring)}\n`);
   return { h, dir, calls, told, caddyfile: () => readFileSync(join(paths.opt, "Caddyfile"), "utf8"), compose: () => doc(readFileSync(join(paths.opt, "compose.yaml"), "utf8")) };
 }
@@ -110,7 +110,7 @@ function cloudflareHost(apps?: string[]) {
   const exec: Exec = async (argv) => ({ code: 0, out: argv[1] === "info" ? "{}" : "", err: "" });
   const exposure: Exposure = { mode: "cloudflare", domain: "example.test", ...(apps === undefined ? {} : { apps }) };
   const state = async () => ({ exposure, launcher: false, foreignEnabled: ["monitoring"] });
-  const h = dockerHost({ paths, exec, compose: ["docker", "compose"], state, disabled: async (module, service, reason) => void told.push(`${module}/${service}: ${reason}`), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined });
+  const h = dockerHost({ packages: async () => undefined, paths, exec, compose: ["docker", "compose"], state, disabled: async (module, service, reason) => void told.push(`${module}/${service}: ${reason}`), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0 });
   writeFileSync(join(paths.opt, "manifest.json"), `${JSON.stringify(withMonitoring)}\n`);
   return { h, told, caddyfile: () => readFileSync(join(paths.opt, "Caddyfile"), "utf8") };
 }

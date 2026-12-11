@@ -1,5 +1,5 @@
 import { z, isoZ, DAY_MS, NeedsAuthorization, type Cursor, type Item, type Json, type Page } from "@aidenhq/core-sdk";
-import { forbiddenNeed, sec, type Read, type Tuning } from "./api.ts";
+import { forbiddenNeed, OVERLAP_MS, sec, type Read, type Tuning } from "./api.ts";
 import { dig, isRec, list, str, type Row } from "./json.ts";
 import { isContentRefusal, issuePeople, issueRow, itemRow } from "./rows.ts";
 
@@ -11,7 +11,6 @@ import { isContentRefusal, issuePeople, issueRow, itemRow } from "./rows.ts";
 //   b|<after>              the boards listing (after that cursor)
 //   i|<number>|<after>     the items of board <number>
 // The window start moves up when a window fills the 1000 results search gives.
-const OVERLAP_MS = 2 * 3_600_000;
 const PER_PAGE = 100;
 const SEARCH_PAGES = 10;
 const BOARD_EVERY = 3_600_000;

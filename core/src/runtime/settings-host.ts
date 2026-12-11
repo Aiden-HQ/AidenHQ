@@ -38,12 +38,19 @@ function factsOf(m: LoadedModule): ModuleFacts {
  * module's own `hook:validate` (a module without one validates nothing). `host` is read lazily: settings start first.
  */
 export function registrySettingsPorts(ws: WorkspaceId, host: () => ModuleHost | undefined): SettingsPorts {
+  // The same list while the same revisions run, so the settings catalog is built once per module set.
+  let last: { mods: LoadedModule[]; facts: ModuleFacts[] } = { mods: [], facts: [] };
+  const facts = () => {
+    const mods = [...(host()?.registry.modules.values() ?? [])];
+    if (mods.length !== last.mods.length || mods.some((m, i) => m !== last.mods[i])) last = { mods, facts: mods.map(factsOf) };
+    return last.facts;
+  };
   return {
     // The registry is one workspace's: another workspace sees no modules, and is never validated against them.
-    modules: (w) => (w === ws ? [...(host()?.registry.modules.values() ?? [])].map(factsOf) : []),
+    modules: (w) => (w === ws ? facts() : []),
     ceilingOf,
     organisations: (w) => (w === ws ? (host()?.organisations() ?? []) : []),
-    shareSecrets: async (set, unset) => host()?.shareSecrets(set, unset) ?? { kind: "refused", code: "not_wired", why: "no module host runs in this build" },
+    shareSecrets: async (set, unset) => host()?.secrets.shareSet(set, unset) ?? { kind: "refused", code: "not_wired", why: "no module host runs in this build" },
     validate: async (w, module, input) => {
       const h = host();
       if (!h || w !== ws) return { ok: true };
@@ -73,6 +80,7 @@ export function bindSettingsHostFns(host: ModuleHost, settings: Settings, ws: Wo
       return Object.fromEntries(rows.map((r) => [r.key.replace(/^setting:/, ""), { value: r.value, rev: r.rev }]));
     },
     () => true,
+    true,
   );
   host.registerHostFn(
     "settings.save",

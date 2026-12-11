@@ -1,10 +1,15 @@
-import { defineModule, z } from "@aidenhq/core-sdk";
-import legacyImport from "./legacy-import.ts";
-import { onTick } from "./duties.ts";
+// Ship's worker: its tools, its push-gate answer, and its subscribers. A delivery is one event handled once, by its position
+// (`deliveries`): the rows it changes and the effects it owes commit together, so a re-delivery returns exactly what the first did.
+import { defineModule, deliverBatch, deliverOnce, RetryAt, z, type HostApi } from "@aidenhq/core-sdk";
+import { batchYield, effectsCost } from "./deadline.ts";
+import { DUE_PRS, onTick } from "./duties.ts";
 import { tracked } from "./health.ts";
+import { onGithub, onState, onTask, storedEffects, type Effect, type Query } from "./intake.ts";
+import legacyImport from "./legacy-import.ts";
 import page from "./page.html" with { type: "text" };
-import { DUE, handle } from "./subscriber.ts";
+import { readConfig, type Cfg } from "./settings.ts";
 import { checkArgs, shipTools, validateSettings } from "./tools.ts";
+import { onOutcome } from "./work.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
 const REPO = { type: "string", description: "owner/name or the repository's GitHub address, or `defaults` for the entry every repo without its own takes" };
@@ -33,12 +38,12 @@ export default defineModule({
     },
     // `subscriber:ship.<handler>`, the handler the `subscribes` entry names.
     // Each batch counts toward Ship's health (health.ts): a pass failing for 15 minutes reaches the fleet's settler.
-    subscriber: (rest, input, ctx) => tracked(rest, input, ctx, () => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx, (ctx, raw, cfg, reservedMs) => onTick(ctx, raw, cfg, z.object({ kind: z.string() }).loose().safeParse(raw).data?.kind === DUE, reservedMs))),
+    subscriber: (rest, input, ctx) => tracked(rest, input, ctx, () => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx)),
     // The push gate's question (`codehost:facts`, kernel-routed to every module providing publish_facts): the adoption on
     // this branch as the code host's Ship type, or nothing when Ship does not hold it.
     "codehost": async (rest, input, ctx) => {
       if (rest !== "facts") throw new Error(`ship has no op codehost:${rest}`);
-      const q = z.object({ repo: z.string(), branch: z.string(), task: z.string().optional(), open: z.array(z.object({ number: z.number(), repo: z.string() })).default([]) }).parse(input);
+      const q = z.object({ repo: z.string(), branch: z.string(), task: z.string().optional(), open: z.array(z.object({ number: z.number(), repo: z.string() })).default([]), markers: z.array(z.string()).default([]) }).parse(input);
       const r = (await ctx.db.query("select number, generation, head, head_ref, state, needs_handoff, task, fork, head_repo, can_modify from adoptions where repo = $1 and head_ref = $2 and state <> 'closed'", [q.repo.toLowerCase(), q.branch])).rows[0];
       if (!r) return {};
       // The push lands on every open PR of the branch: Ship vouches only when its adoption is the only one.
@@ -53,10 +58,83 @@ export default defineModule({
       // task has no end Ship can know, so it counts only at the hand-off its row names; otherwise a task finished before the
       // import would take the opener's push away for good. With no fix at work the opener's task pushes, and a row without a task
       // names no task that could push, so it never takes the opener's push away.
-      const filedRows = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and (filed or generation = $3) and task is not null and not ended", [q.repo.toLowerCase(), r.number, r.generation])).rows;
+      // A fix filed moments ago can reach its first push before its `task.created` event links it: the task's own marker links it now.
+      if (q.task) await ctx.db.query("update fixes set task = $2 where marker = any($1) and task is null and filed and run <> 'ended'", [q.markers, q.task]);
+      const filedRows = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and (filed or generation = $3) and task is not null and run <> 'ended'", [q.repo.toLowerCase(), r.number, r.generation])).rows;
       const fixes = [...new Set(filedRows.map((x) => String(x.task)))];
       const filed = typeof r.task === "string" && !fixes.length ? [r.task] : fixes;
       return { ship: { ...(q.task ? { task: q.task } : {}), filedOn: filed, number: Number(r.number), generation: Number(r.generation), expected: String(r.head), head: String(r.head), headRef: String(r.head_ref), ...(r.fork === true ? { headRepo: typeof r.head_repo === "string" ? r.head_repo : null, canModify: r.can_modify === true } : {}), branch: q.branch, current: Number(r.generation), ...(hold ? { hold } : {}) } };
     },
   },
 });
+
+/** Ship's own `ship.due` when the work pass has something to do now (an intent, a PR an event made due) in a repo Ship works and is
+ *  not paused: the event path never waits on it. */
+async function wake(q: Query, position: string | undefined, cfg: Cfg): Promise<Effect[]> {
+  if (!position || cfg.paused) return [];
+  // The PRs the work pass would pick: a backing-off PR has nothing for a pass until its wait runs out.
+  const { rows } = await q(`select distinct repo from ${DUE_PRS}`);
+  return rows.some((r) => cfg.of(String(r.repo))?.enabled) ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
+}
+const DUE = "ship.due";
+
+/** One subscriber delivery: the event handlers (intake.ts), and on Ship's own subscription the work pass (the tick, `ship.due`) and
+ *  the outcomes of its named writes. */
+async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
+  const raw = z.object({ events: z.array(z.unknown()) }).safeParse(input);
+  const events = (raw.success ? raw.data.events : []).flatMap((v) => {
+    const p = z.object({ position: z.string(), kind: z.string().optional() }).loose().safeParse(v);
+    return p.success ? [{ position: p.data.position, kind: p.data.kind, raw: v }] : [];
+  });
+  const cfg = await readConfig(ctx);
+  // A replay returns what the first delivery owed, except Ship's own writes once it is paused: the kill switch holds them.
+  const stored = (effects: unknown) => storedEffects(effects).filter((x) => !(cfg.paused && x.kind === "call"));
+  const last = events.at(-1)?.position;
+  // The event handlers are database work only, one transaction a batch. A delivery stored before they were may hold calls:
+  // an event delivery returns none.
+  const noCalls = (effects: unknown) => storedEffects(effects).filter((x) => x.kind !== "call");
+  if (handler === "on_state") {
+    await deliverBatch(ctx, events, noCalls, async (e, tx) => {
+      await onState(tx.query, e.raw);
+      return [];
+    });
+    return wake(ctx.db.query, last, cfg);
+  }
+  if (handler === "on_github" || handler === "on_task") {
+    const out = await deliverBatch(ctx, events, noCalls, (e, tx) => (handler === "on_github" ? onGithub(tx.query, e.raw, cfg) : onTask(tx.query, e.raw)));
+    return [...out, ...(await wake(ctx.db.query, last, cfg))];
+  }
+  if (handler !== "on_ship") throw new Error(`ship has no subscriber ${handler}`);
+  // The work pass (the tick, `ship.due`) and the outcomes riding its subscription. A pass runs each PR in its own transaction
+  // (`workPass`); an outcome is one transaction of its own.
+  const out: Effect[] = [];
+  let outcome = false;
+  let dueAsked = false;
+  let handled = 0;
+  const batchStarted = performance.now();
+  for (const e of events) {
+    // Between events: the batch's own budget and the delivery's reserve decide, whether or not the last event returned anything. Each
+    // event's delivery row is already stored, so the retry skips it and starts here.
+    if (handled > 0 && batchYield(performance.now() - batchStarted, ctx.call.deadline(), Date.now())) {
+      throw new RetryAt(`ship: the batch's budget is used up at ${e.position}: the rest runs in the next call`, Date.now());
+    }
+    if (e.kind === "call.outcome") {
+      outcome = true;
+      out.push(...(await ctx.db.tx(({ query: q }) => deliverOnce(q, e.position, stored, () => onOutcome(q, e.raw)))));
+    } else {
+      const prior = (await ctx.db.query("select effects from deliveries where position = $1", [e.position])).rows[0];
+      const pass = prior ? { effects: stored(prior.effects), more: false, failed: false } : await onTick(ctx, e.raw, cfg, e.kind === DUE, effectsCost(out));
+      const mine = pass.effects;
+      // A full page asks for the next pass directly, unless something in it failed (the tick then tries again, so a failing read never loops).
+      if (pass.more && !pass.failed && !dueAsked) {
+        mine.push({ position: e.position, kind: "emit", event: DUE, body: {} });
+        dueAsked = true;
+      }
+      if (!prior) await ctx.db.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [e.position, JSON.stringify(mine)]);
+      out.push(...mine);
+    }
+    handled++;
+  }
+  // An outcome that made a PR due asks for a pass too.
+  return outcome ? [...out, ...(await wake(ctx.db.query, last, cfg))] : out;
+}

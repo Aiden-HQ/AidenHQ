@@ -35,6 +35,10 @@ const RELEASE = "release:";
 const REACT_WAIT_MS = 10 * 60_000;
 const CHECK_MS = 60_000;
 const DEBOUNCE_MS = 5_000;
+// A catch-up pass routes at most this many events per workspace, and for at most this long: one flood must not hold the
+// consumer pass (and every module lane behind it) for the whole backlog.
+const ROUTE_PASS_EVENTS = 200;
+const ROUTE_PASS_MS = 250;
 const Fields = z.looseObject({
   id: z.string().optional(),
   resource: z.string().optional(),
@@ -410,11 +414,13 @@ const claimConversation = (f: Fields, ns: string, connection: string, entry: str
   return under ? under.conversation : conversationKey(connection, ns, resource, f.thread, entry);
 };
 
-export function startRouter(d: RouterDeps, o: { backstopMs?: number } = {}) {
-  const passWs = async (ws: WorkspaceId): Promise<boolean> =>
+export function startRouter(d: RouterDeps, o: { backstopMs?: number; maxEvents?: number; budgetMs?: number } = {}) {
+  const maxEvents = o.maxEvents ?? ROUTE_PASS_EVENTS;
+  const budgetMs = o.budgetMs ?? ROUTE_PASS_MS;
+  const passWs = async (ws: WorkspaceId): Promise<number> =>
     d.store.tx(async (tx) => {
       const locked = await tx.query("select position from core.subscriptions where workspace_id = $1 and owner_kind = 'router' for update skip locked", [ws]);
-      if (!locked.rowCount) return false;
+      if (!locked.rowCount) return 0;
       const after = z.coerce.bigint().parse(locked.rows[0]?.position);
       // The router routes what retention left: a gap is behind every reader too, and each reader records its own.
       // One event per transaction: a comment takes its task's lock before the event head's, so a transaction that already holds
@@ -425,12 +431,20 @@ export function startRouter(d: RouterDeps, o: { backstopMs?: number } = {}) {
       // A backlog retention removed whole still moves the router to the watermark, so readers see their gap.
       const to = rows.at(-1)?.position ?? (prunedThrough > after ? prunedThrough : undefined);
       if (to !== undefined) await tx.query("update core.subscriptions set position = $2 where workspace_id = $1 and owner_kind = 'router'", [ws, to.toString()]);
-      return rows.length === 1;
+      return rows.length;
     });
   const pass = async () => {
+    const deadline = performance.now() + budgetMs;
     for (const ws of await workspaces(d.store)) {
       await d.store.pool.query("insert into core.subscriptions (workspace_id, owner_kind) values ($1, 'router') on conflict (workspace_id) where owner_kind = 'router' do nothing", [ws]);
-      while (await passWs(ws));
+      let routed = 0;
+      // At least one event always routes: setup must not use the whole budget and leave a pending event untouched.
+      for (;;) {
+        if (routed > 0 && (routed >= maxEvents || performance.now() >= deadline)) return;
+        const n = await passWs(ws);
+        if (n === 0) break;
+        routed += n;
+      }
     }
   };
   return { pass };

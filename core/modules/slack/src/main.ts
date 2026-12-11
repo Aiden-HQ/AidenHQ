@@ -1,4 +1,4 @@
-import { defineModule, z, type HostApi, type PlanResult, isMap } from "@aidenhq/core-sdk";
+import { callingAgent, defineModule, z, type HostApi, type PlanResult, isMap } from "@aidenhq/core-sdk";
 import { toSlackMrkdwn } from "./mrkdwn.ts";
 import { argsOf, Refused, str } from "./args.ts";
 import page from "./page.html" with { type: "text" };
@@ -41,8 +41,7 @@ function postArgs(input: unknown): { channel: string; text: string; thread: stri
 // The instance's bot posts under the asking agent's own name (`chat:write.customize`), so a summoned or bound reply reads as
 // Aria or the Researcher in the channel. The name is the kernel's, never an argument.
 async function botPost(input: unknown, ctx: HostApi): Promise<PlanResult> {
-  const who = z.object({ name: z.string().min(1) }).safeParse(await ctx.host("agent.key", {}).catch(() => undefined));
-  return slackPost(input, who.success ? who.data.name.slice(0, 80) : undefined);
+  return slackPost(input, (await callingAgent(ctx))?.name.slice(0, 80));
 }
 
 export function slackPost(input: unknown, username?: string): PlanResult {
@@ -84,8 +83,7 @@ function summonReply(input: unknown, username?: string): PlanResult {
   return slackPost({ channel, text: str(a, "text") ?? "", ...(thread ? { thread_ts: thread } : {}) }, username);
 }
 async function botSummonReply(input: unknown, ctx: HostApi): Promise<PlanResult> {
-  const who = z.object({ name: z.string().min(1) }).safeParse(await ctx.host("agent.key", {}).catch(() => undefined));
-  return summonReply(input, who.success ? who.data.name.slice(0, 80) : undefined);
+  return summonReply(input, (await callingAgent(ctx))?.name.slice(0, 80));
 }
 
 // --- An agent's own Slack app: its bot reacts and posts as itself, through the `slack_app` connection. The account of a write is
@@ -96,6 +94,11 @@ const entryOf = (conversation: string) => conversation.split("|")[4] ?? "";
 function ownerSummonReply(input: unknown): PlanResult {
   if (entryOf(str(argsOf(input), "conversation") ?? "")) throw new Refused("a conversation that came in through a bot or an app is answered by that bot, not from the owner's account");
   return summonReply(input);
+}
+// The agent whose own Slack app an entry (`slack:app:<id>`) names, while that app is connected.
+async function connectedAgent(ctx: HostApi, entry: string): Promise<string | undefined> {
+  const row = entry.startsWith(APP_ENTRY) ? (await ctx.db.query("select agent from agent_apps where app_id = $1 and state = 'connected'", [entry.slice(APP_ENTRY.length)])).rows[0] : undefined;
+  return typeof row?.agent === "string" ? row.agent : undefined;
 }
 async function appArgs(input: unknown, ctx: HostApi) {
   const i = isMap(input) ? input : {};
@@ -120,30 +123,25 @@ async function appArgs(input: unknown, ctx: HostApi) {
     if (ctx.call.ref) return refuse("the kernel sends this acknowledgement; an agent does not");
     const conversation = str(args, "conversation") ?? "";
     const entry = entryOf(conversation);
-    const row = entry.startsWith(APP_ENTRY) ? (await ctx.db.query("select agent from agent_apps where app_id = $1 and state = 'connected'", [entry.slice(APP_ENTRY.length)])).rows[0] : undefined;
-    agent = typeof row?.agent === "string" ? row.agent : undefined;
+    agent = await connectedAgent(ctx, entry);
     if (!agent) return refuse("that conversation did not come in through an agent's own Slack app");
     if ((conversation.split("|")[2] ?? "").split(":").at(-1) !== messageOf(str(args, "message") ?? "")?.channel) return refuse("that message is not in the conversation");
   } else if (i.tool === "summon_reply") {
     // The kernel's summoned reply for a conversation that came in through an agent's own app: that app answers, and only for its
     // own agent's task.
     const entry = entryOf(str(args, "conversation") ?? "");
-    const row = entry.startsWith(APP_ENTRY) ? (await ctx.db.query("select agent from agent_apps where app_id = $1 and state = 'connected'", [entry.slice(APP_ENTRY.length)])).rows[0] : undefined;
-    agent = typeof row?.agent === "string" ? row.agent : undefined;
+    agent = await connectedAgent(ctx, entry);
     if (!agent) return refuse("that conversation did not come in through an agent's own Slack app that is still connected");
-    const who = z.object({ key: z.string() }).safeParse(await ctx.host("agent.key", {}).catch(() => undefined));
-    if (!who.success || who.data.key !== agent) return refuse("that conversation's Slack app is another agent's");
+    if ((await callingAgent(ctx))?.key !== agent) return refuse("that conversation's Slack app is another agent's");
   } else if (i.tool === "send_notice") {
     // The kernel's notice into a DM thread this app received: the account is the app its entry names (`slack:app:<id>`), the
     // only bot in that DM. An app with no connected entry refuses, so the reply never falls back to a timeline post.
     const entry = str(args, "entry") ?? "";
-    const row = entry.startsWith(APP_ENTRY) ? (await ctx.db.query("select agent from agent_apps where app_id = $1 and state = 'connected'", [entry.slice(APP_ENTRY.length)])).rows[0] : undefined;
-    agent = typeof row?.agent === "string" ? row.agent : undefined;
+    agent = await connectedAgent(ctx, entry);
     if (!agent) return refuse("that thread's Slack app is no longer connected, so nothing can answer it there");
   } else {
-    const who = z.object({ key: z.string() }).safeParse(await ctx.host("agent.key", {}).catch(() => undefined));
-    if (!who.success) return refuse("only an agent's own call posts as its Slack app");
-    agent = who.data.key;
+    agent = (await callingAgent(ctx))?.key;
+    if (!agent) return refuse("only an agent's own call posts as its Slack app");
     // The agent is still listed: a save that took it off the list is honoured at once, before the grant it derived is seeded away.
     if (!(await wantedAgents(ctx).catch((): string[] => [])).includes(agent)) return refuse("your Slack app is no longer listed in slack_agent_apps");
   }
@@ -250,6 +248,18 @@ const APP_INPUT = {
   },
 };
 
+// One post's input, for the bot's `slack_post` and an agent's own app's `post`.
+const POST_INPUT = {
+  type: "object" as const,
+  required: ["channel", "text"],
+  additionalProperties: false,
+  properties: {
+    channel: { type: "string", pattern: "^[CGDU][A-Z0-9]{6,}$", description: "channel id (C…, G…), DM conversation id (D…) or user id (U…)" },
+    text: { type: "string", minLength: 1, maxLength: POST_MAX, description: "Slack mrkdwn" },
+    thread_ts: { type: "string", description: "reply in this thread" },
+  },
+};
+
 const SUMMON_REPLY_INPUT = {
   type: "object" as const,
   required: ["conversation", "message", "text"],
@@ -276,16 +286,7 @@ const TOOLS = {
     slack_post: {
       description:
         "Post a message to a Slack channel or a DM from the instance's bot, signed as you: a channel id (C… or G…), a DM conversation id (D…), or a user id (U…), which the bot opens a DM with. The AI reviewer reads every post first, and is told whether the destination is in the owner's slack_post_channels setting. Never as the owner, never @channel/@here. The outcome (with the message's ts) lands on your task; read a reply in a channel with the Slack read tools (thread_ts = that ts), a DM reply is not readable that way. Pass your current task's context in the text.",
-      input_schema: {
-        type: "object",
-        required: ["channel", "text"],
-        additionalProperties: false,
-        properties: {
-          channel: { type: "string", pattern: "^[CGDU][A-Z0-9]{6,}$", description: "channel id (C…, G…), DM conversation id (D…) or user id (U…)" },
-          text: { type: "string", minLength: 1, maxLength: POST_MAX, description: "Slack mrkdwn" },
-          thread_ts: { type: "string", description: "reply in this thread" },
-        },
-      },
+      input_schema: POST_INPUT,
     },
     send_notice: { description: "A notice to the owner's own Slack DM with the bot, or into a thread the owner asked in (the kernel's notice queue sends these).", input_schema: NOTICE },
     summon_reply: {
@@ -319,16 +320,7 @@ const TOOLS = {
     post: {
       description:
         "Post a message to a Slack channel or a DM as your own Slack app (the bot people reach you through), signed as you: a channel id (C… or G…), a DM conversation id (D…), or a user id (U…), which your app opens a DM with. The AI reviewer reads every post first. Never @channel/@here. Use slack_post instead when you have no app of your own.",
-      input_schema: {
-        type: "object",
-        required: ["channel", "text"],
-        additionalProperties: false,
-        properties: {
-          channel: { type: "string", pattern: "^[CGDU][A-Z0-9]{6,}$", description: "channel id (C…, G…), DM conversation id (D…) or user id (U…)" },
-          text: { type: "string", minLength: 1, maxLength: POST_MAX, description: "Slack mrkdwn" },
-          thread_ts: { type: "string", description: "reply in this thread" },
-        },
-      },
+      input_schema: POST_INPUT,
     },
   },
   slack_config: {

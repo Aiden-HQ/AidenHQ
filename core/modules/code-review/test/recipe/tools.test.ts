@@ -29,9 +29,9 @@ test("a failed tool is listed with its stderr tail, the run carries on, and it i
     }),
   });
   assert.deepEqual(r.coverage.failed.map((f) => f.id), ["x.crash", "x.hang", "x.garbage"]);
-  assert.match(r.coverage.failed[0].why, /exit 127.*boom: tool missing/);
-  assert.match(r.coverage.failed[1].why, /timed out/);
-  assert.match(r.coverage.failed[2].why, /isn't sarif/);
+  assert.match(r.coverage.failed[0]!.why, /exit 127.*boom: tool missing/);
+  assert.match(r.coverage.failed[1]!.why, /timed out/);
+  assert.match(r.coverage.failed[2]!.why, /isn't sarif/);
   assert.deepEqual(r.findings.map((f) => [f.option, f.lens, f.severity, f.line]), [["maint.vulture", "maintainability", "nit", 1]]);
   assert.deepEqual(r.coverage.options, ["maint.vulture"]);
   assert.match(String(r.coverage.incomplete), /3 tools failed/);
@@ -43,11 +43,11 @@ test("tool env has no OPENROUTER_API_KEY, spec or result path, and a tool really
   assert.equal(env.PATH, "/bin");
   const { ws, out } = checkout({ "a.txt": "x\n" });
   const r = await runTools({ ws, out, env: { PATH: process.env.PATH, HOME: out, OPENROUTER_API_KEY: RUN_KEY }, spec: spec({ "x.env": { lens: "security", cmd: "echo \"a.txt:1: key=${OPENROUTER_API_KEY:-absent} (60% confidence)\"", output: "vulture" } }) });
-  assert.match(r.findings[0].title, /key=absent/);
+  assert.match(r.findings[0]!.title, /key=absent/);
   // The word "undefined" survives (scrub's default secret is the unset model key), a key-shaped string doesn't.
   const key = ["sk", "abcdefghijklmnopqrstuvwx"].join("-"); // built, so no secret scanner flags this file
   const k = await runTools({ ws, out, spec: spec({ "x.k": { lens: "security", cmd: `echo "a.txt:1: undefined variable ${key} (60% confidence)"`, output: "vulture" } }) });
-  assert.equal(k.findings[0].title, "undefined variable [redacted]");
+  assert.equal(k.findings[0]!.title, "undefined variable [redacted]");
 });
 
 test("a tool sees no link out of the checkout", async () => {
@@ -55,5 +55,5 @@ test("a tool sees no link out of the checkout", async () => {
   writeFileSync(join(root, "secret"), "TOPSECRET\n");
   symlinkSync(join(root, "secret"), join(ws, "leak"));
   const r = await runTools({ ws, out, spec: spec({ "x.read": { lens: "security", cmd: "echo \"a.txt:1: $(cat leak 2>/dev/null || echo none) (60% confidence)\"", output: "vulture" } }) });
-  assert.equal(r.findings[0].title, "none");
+  assert.equal(r.findings[0]!.title, "none");
 });

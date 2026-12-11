@@ -258,7 +258,7 @@ const GENERATION = /\{"n":(\d+),"at":"([^"]+)","product":"([0-9a-f]+)","health":
  * live (a refused or failed apply never switched the product), while the newest apply says the phase, health and last error. */
 export function deployOf(recorded: string, o: { settled?: boolean } = {}): Deploy | undefined {
   const all = [...recorded.matchAll(GENERATION)];
-  // `settled`: only a generation live and healthy, as a deploy wait asks of the last settled deploy (deploys.ts).
+  // `settled`: only a generation live and healthy, as a deploy wait asks of the last settled deploy (waits.ts).
   const [top, before] = all.filter((m) => m[4] === "good" || (!o.settled && m[4] === "pending"));
   const last = all[0];
   if (!top || !last) return undefined;
@@ -330,7 +330,7 @@ function latestNear(list: readonly StoreRead[] | undefined, at: number, tool: st
 }
 
 const WAIT_ARGS = z.looseObject({ repo: z.string().optional(), url: z.string().optional(), ref: z.string().optional(), number: z.union([z.number(), z.string()]).optional(), sha: z.string().optional(), until: z.string().optional() });
-/** A wait as the github module answers one that arms (waits.ts, deploys.ts): the task runs again when the thing ends. */
+/** A wait as the github module answers one that arms (waits.ts): the task runs again when the thing ends. */
 function armed(args: unknown, live?: Deploy): { armed: true; now: string } {
   const a = WAIT_ARGS.catch({}).parse(args);
   const what = a.sha ? `${a.repo ?? ""}@${a.sha.toLowerCase()}` : (a.url ?? a.ref ?? `${a.repo ?? ""}#${a.number ?? ""}`);
@@ -380,7 +380,7 @@ function writeAnswer(tool: string, args: unknown): unknown {
   return tool === "source_ack" ? { view: a["view"], cursor: a["cursor"] } : { delivered: true };
 }
 
-/** The github module's comment when a deploy settles after a deploy wait (deploys.ts `wakeText`), from the live deploy at the case. */
+/** The github module's comment when a deploy settles after a deploy wait (waits.ts `wakeText`), from the live deploy at the case. */
 const deployedText = (live: Deploy | undefined, n: { repo?: string; text?: string }, product: string | undefined) =>
   `GitHub: release ${live?.release ?? "(unknown)"}${live?.product ? ` (product ${live.product.slice(0, 7)})` : ""} is live on ${n.repo ?? product ?? "the product repository"}. Ask github_wait again for ${n.text ?? ""} with until "deployed" to learn whether it carries it.`;
 
@@ -505,7 +505,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     }
     return undefined;
   };
-  /** A wait as the github module answers it (waits.ts, deploys.ts), from the recordings: armed, or already ended. Undefined:
+  /** A wait as the github module answers it (waits.ts), from the recordings: armed, or already ended. Undefined:
    * a deploy wait with no deploy ever recorded, which the replay cannot answer. */
   const waited = (args: unknown): { armed: boolean; now: string } | undefined => {
     const w = WAIT_ARGS.catch({}).parse(args);

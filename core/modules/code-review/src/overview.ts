@@ -1,6 +1,6 @@
 // What the board's page shows: each watched repo, and its open pull requests with the gate's verdict and the findings still open.
 import { isMap, type HostApi } from "@aidenhq/core-sdk";
-import { DEFAULT_MODEL, ENGINES, PRESETS, entryOf, type Entry } from "./config.ts";
+import { comboEfforts, DEFAULT_MODEL, PRESETS, entryOf, type Entry } from "./config.ts";
 import { DEFAULT_RULES } from "../recipe/tiers.ts";
 import { verdict } from "./rubric.ts";
 import { loadConfig, readSetting } from "./settings.ts";
@@ -47,7 +47,7 @@ export async function overview(_input: unknown, ctx: HostApi) {
     // What each reviewer has cost per review so far, by moment: the editor says what a change to the reviewers adds.
     const costs = (await tx.query("select engine, model, effort, moment, count(*)::int as n, avg((review->>'cost_usd')::float8) as usd from runs where status = 'done' and number > 0 and kind <> 'carried' and review->>'cost_usd' is not null group by engine, model, effort, moment")).rows.map((c) => ({ engine: text(c.engine), model: text(c.model), effort: text(c.effort), moment: text(c.moment), n: Number(c.n), usd: Number(c.usd) }));
     const day = Number((await tx.query("select coalesce(sum((review->>'cost_usd')::float8), 0) as usd from runs where status = 'done' and ended_at > now() - interval '1 day'")).rows[0]?.usd);
-    return { repos, errors: cfg.errors, presets: PRESETS, default_rules: DEFAULT_RULES, engines: Object.fromEntries(Object.entries(ENGINES).map(([k, v]) => [k, v.efforts])), models: MODELS, week: { reviewed: Number(week?.reviewed), findings: Number(week?.findings), usd: Number(week?.usd) }, day_usd: day, costs };
+    return { repos, errors: cfg.errors, presets: PRESETS, default_rules: DEFAULT_RULES, engines: comboEfforts(), models: MODELS, week: { reviewed: Number(week?.reviewed), findings: Number(week?.findings), usd: Number(week?.usd) }, day_usd: day, costs };
   });
   return out;
 }

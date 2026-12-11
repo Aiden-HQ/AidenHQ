@@ -115,9 +115,10 @@ function setup(o: { fail?: (line: string) => { code: number; out: string; err: s
   };
   const setupHost = hostSetup({ run: exec, paths, log: () => undefined, roots });
   const host = dockerHost({
+    packages: async () => undefined,
     paths, exec, apparmorDir: join(tmp, "apparmor"), computerNet: join(tmp, "computer-net.sh"), daemonFile: join(roots.etc, "docker", "daemon.json"),
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }),
-    verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined,
+    verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0,
     ...(o.now ? { now: o.now } : {}),
   });
   let updaters = 0;

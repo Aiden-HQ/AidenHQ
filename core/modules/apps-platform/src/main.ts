@@ -4,7 +4,6 @@ import { dataDeclared, dataTools } from "./data.ts";
 import { appIncident } from "./incidents.ts";
 import { writeStatus } from "./status.ts";
 import { statefulArgs } from "./stateful.ts";
-import { previewCheck } from "./previews.ts";
 import { appCheck, appView, pageCanary, webView } from "./render.ts";
 
 export { replaceAsk } from "./deploy.ts";
@@ -28,10 +27,4 @@ export default defineModule({
     },
   },
   hooks: { tools: () => ({ apps: dataDeclared }), args: statefulArgs, status: writeStatus },
-  ops: {
-    preview: (rest, input, ctx) => {
-      if (rest !== "check") throw new Error(`apps-platform has no op preview:${rest}`);
-      return previewCheck(input, ctx);
-    },
-  },
 });

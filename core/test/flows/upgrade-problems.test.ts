@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { append, fileDeploySettled, pagedSince, recordNotice } from "../../src/events/index.ts";
 import { ownerNotice, upgradeProblems } from "../../src/lifecycle/index.ts";
-import { credentialStore, netPolicy, type Registry } from "../../src/modhost/index.ts";
+import { credentialStore, netPolicy, resolveConnections, type Registry } from "../../src/modhost/index.ts";
 import { fileVault } from "../file-vault.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
 import { world } from "../fixture.ts";
@@ -113,7 +113,9 @@ test("with no filer the owner gets each problem once as a link, and nothing publ
   await owner("update events.log set at = now() - interval '2 hours' where source_id = 'extra:x'");
   await owner("insert into core.connections (workspace_id, name, module, transport, status, last_ok_at, optional) values ($1, 'extra', 'chat', '{}', 'needs_connect', now() - interval '2 hours', true)", [w.ws]);
   let now = new Date();
-  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), decl: (k) => (k === "chat_mode" ? "chat" : undefined), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  // Settings the catalog left out are a problem, never a refusal: an official module's are filed, a local one's only counted.
+  const declErrors = () => [{ module: "chat", why: "chat_mode is declared by both acme-ledger and chat", others: ["acme-ledger"] }, { module: "acme-ledger", why: "acme_private_key looks like a secret" }];
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), decl: (k) => (k === "chat_mode" ? "chat" : undefined), declErrors, repo: () => "Aiden-HQ/AidenHQ", now: () => now });
   await check.run(RELEASE, PRODUCT);
   const problems = (await w.q("select body from events.log where kind = 'upgrade.problem' order by source_id")).map((r) => r.body as { fingerprint: string });
   expect(problems.map((p) => p.fingerprint).sort()).toEqual([
@@ -122,6 +124,8 @@ test("with no filer the owner gets each problem once as a link, and nothing publ
     "product-bug:upgrade-module-kit",
     "product-bug:upgrade-setting-chat",
     "product-bug:upgrade-setting-undeclared",
+    "product-bug:upgrade-settings-chat",
+    "product-bug:upgrade-settings-local",
   ]);
   for (const s of secret) expect(JSON.stringify(problems)).not.toContain(s);
   // The local module's refusal, and the official name a third-party folder claims, are the install's own: told by module-compat.ts,
@@ -168,7 +172,8 @@ test("a sign-in lost after an update pages the owner once, as its lender, unless
   };
   await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'chat', 'official', 'd', 'loaded')", [w.ws]);
   for (const [name, c] of Object.entries(connections)) await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, 'chat', $3, 'needs_connect')", [w.ws, name, JSON.stringify(c.transport)]);
-  const registry = { ownerOf: (n: string) => (n in connections ? { name: "chat", manifest: { title: "Chat", connections } } : undefined), modules: new Map() } as unknown as Registry;
+  const resolved = resolveConnections([{ name: "chat", tier: "official", manifest: { title: "Chat", connections } } as never], () => undefined);
+  const registry = { connection: (n: string) => resolved.get(n), modules: new Map() } as unknown as Registry;
   const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-upgrade-vault-")));
   const net = netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true, lookup: async () => [{ address: "127.0.0.1", family: 4 }] });
   const creds = credentialStore({ store: w.core.store, ws: w.ws, vault, registry, net, wait: async () => undefined });

@@ -7,8 +7,6 @@ import { z } from "zod";
 // `codehost.ts` appToken and `github-app.ts`), or the bare repos of org `local` for installs without GitHub. Bundles and
 // pushes are made here, never in a box; a box's `gh` is handed only a read token (`pulls`), per call, by the kernel's `/sandbox/git-token`.
 export type CodeHost = {
-  // `fresh`: the installation is looked up again (a repository just created may not have been covered when it was last asked about).
-  reach(repo: string, o?: { fresh?: boolean }): Promise<boolean>;
   defaultBranch(repo: string): Promise<string>;
   token(repo: string, access: Access): Promise<{ token: string; expiresAt: Date }>;
   remote(repo: string): string;
@@ -283,10 +281,6 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
       if (r.status !== 200) throw new Error(`GitHub could not list the ${names.label}'s installations (it said ${r.status})`);
       return Installations.parse(r.json).flatMap((i) => (i.account ? [{ login: i.account.login, permissions: i.permissions ?? {} }] : []));
     },
-    reach: async (repo, o) => {
-      if (o?.fresh) forget(repo);
-      return (await installation(repo)).id !== null;
-    },
     async reachable(repo, o = {}) {
       if (o.fresh) forget(repo);
       try {
@@ -351,13 +345,6 @@ export function localCodeHost(dir: string): CodeHost {
     return out.trim();
   };
   return {
-    reach: async (repo) => {
-      try {
-        return statSync(path(repo)).isDirectory() && existsSync(join(path(repo), "HEAD"));
-      } catch {
-        return false;
-      }
-    },
     async defaultBranch(repo) {
       const head = await git(repo, ["symbolic-ref", "HEAD"]);
       if (!head.startsWith("refs/heads/")) throw new Error(`${repo}'s HEAD names no branch`);
@@ -386,7 +373,6 @@ export function codeHostFor(o: { local: CodeHost; github?: CodeHost }): CodeHost
     return o.github;
   };
   return {
-    reach: async (repo, ro) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).reach(repo, ro) : false),
     defaultBranch: (repo) => pick(repo).defaultBranch(repo),
     token: (repo, access) => pick(repo).token(repo, access),
     as: (repo, access, ao) => pick(repo).as(repo, access, ao),
