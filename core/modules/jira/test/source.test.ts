@@ -1,15 +1,13 @@
 import { expect, test } from "bun:test";
-import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
-import { portSuite, withWorld, type PortSuite } from "../../../test/fixtures/port-suite.ts";
-import relations from "./tapes/relations.legacy.json" with { type: "json" };
+import { jira as expected } from "../../../test/fixtures/expected-jira.ts";
+import { sourceSuite, withWorld, type SourceSuite } from "../../../test/fixtures/source-suite.ts";
 
 import { jira } from "../src/source.ts";
 import { jiraVendor, T0 } from "./vendor.ts";
 
-const golden = readGolden(new URL("./tapes/scenario.legacy.json", import.meta.url).pathname);
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
-const suite: PortSuite<ReturnType<typeof jiraVendor>> = {
+const suite: SourceSuite<ReturnType<typeof jiraVendor>> = {
   module: "jira",
   connection: "jira",
   impl: (now) => jira({ now, paceMs: 0 }),
@@ -25,11 +23,10 @@ const suite: PortSuite<ReturnType<typeof jiraVendor>> = {
     v.later();
     await w.advance(8 * DAY);
   },
-  golden,
-  relations,
+  expected,
 };
 
-portSuite(suite);
+sourceSuite(suite);
 
 test("a listed project's history is read once, over 365 days, and never runs again", () =>
   withWorld(suite, async (w) => {
