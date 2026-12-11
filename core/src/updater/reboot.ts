@@ -21,7 +21,7 @@ import type { StateStore } from "./state.ts";
 
 const REBOOT_FLAG = "/var/run/reboot-required";
 /** The quiet window: local hours, from inclusive to exclusive. */
-export const WINDOW = { from: 3, to: 5 };
+const WINDOW = { from: 3, to: 5 };
 /** A reboot waiting this long behind running work stops waiting for it. */
 export const BLOCKED_MS = 24 * 60 * 60_000;
 /** How long the drained kernel gets to finish what runs before the host reboots anyway. */
