@@ -20,6 +20,7 @@ const Waiting = z.object({ kind: z.string(), wait: z.string(), requester: z.obje
 export function answerFns(d: { store: Store; ws: WorkspaceId }): Record<string, HostFn> {
   return {
     "notices.answered": {
+      db: true,
       args: Answered,
       declared: (m) => Object.values(m.manifest.connections ?? {}).some((c) => c.channel !== undefined),
       async run(call, args) {

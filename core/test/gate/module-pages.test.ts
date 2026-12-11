@@ -15,7 +15,7 @@ for (const name of readdirSync(MODULES).sort()) {
   if (!parsed.ok) throw new Error(`${name}: ${JSON.stringify(parsed.errors)}`);
   const manifest = parsed.manifest;
   for (const [id, page] of Object.entries(manifest.pages ?? {})) {
-    if (id === NATIVE_APPS_PAGE && name === "apps-platform") continue;
+    if (id === NATIVE_APPS_PAGE && manifest.apps_host) continue;
     test(`${name} serves its page ${id}`, async () => {
       const entry = manifest.worker?.entry ?? "src/worker.ts";
       const def = (await import(pathToFileURL(join(MODULES, name, entry)).href)).default as ModuleDef;

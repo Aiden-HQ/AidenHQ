@@ -123,7 +123,7 @@ test("the import pins each clean module at the instance commit, keeps the rest o
   const run = temp("run-");
   // The module host's convergence on a saved pin: every pinned source loads from the pin store.
   const load = async () =>
-    (registry = await loadModules(w.core.store, w.ws, { official: temp("official-"), pinned: await pinnedRoots(w.core.store, w.ws, { root: pins, fetch: { cacheDir: temp("cache-") }, marketplaces: [] }) }, { settings: { get: () => undefined }, bundles: { lib: run, out: join(run, "bundles"), sdk: join(run, "sdk.js"), builder: join(run, "bundle.ts") }, sandbox: { unavailable: "no worker" }, decl: { seed: seedDefault, timezone: "UTC", now: () => new Date() } }));
+    (registry = await loadModules(w.core.store, w.ws, { official: temp("official-"), pinned: await pinnedRoots(w.core.store, w.ws, { root: pins, fetch: { cacheDir: temp("cache-") }, marketplaces: [] }) }, { setting: () => undefined, bundles: { lib: run, out: join(run, "bundles"), sdk: join(run, "sdk.js"), builder: join(run, "bundle.ts") }, sandbox: { unavailable: "no worker" }, decl: { seed: seedDefault, timezone: "UTC", now: () => new Date() } }));
   const ctx: StepCtx = {
     store: w.core.store, owner: w.db.owner, ws: w.ws, src: { root: staged, pcSchema: "cutover_pc", warehouseUrl: "" }, stage: "final", now: () => new Date(), dumpSchema: async () => "", settings: w.core.settings,
     work: { engine: w.core.engine, now: () => new Date(), attests: () => false },
@@ -210,7 +210,7 @@ test("a heartbeat of some hours keeps its interval; one that does not divide the
   cleanups.push(() => w.close());
   await w.agent("chief-of-staff");
   const run = temp("run-");
-  await loadModules(w.core.store, w.ws, { official: temp("official-"), local: join(oddScratch, "modules") }, { settings: { get: () => undefined }, bundles: { lib: run, out: join(run, "bundles"), sdk: join(run, "sdk.js"), builder: join(run, "bundle.ts") }, sandbox: { unavailable: "no worker" }, decl: { seed: seedDefault, timezone: "UTC", now: () => new Date() } });
+  await loadModules(w.core.store, w.ws, { official: temp("official-"), local: join(oddScratch, "modules") }, { setting: () => undefined, bundles: { lib: run, out: join(run, "bundles"), sdk: join(run, "sdk.js"), builder: join(run, "bundle.ts") }, sandbox: { unavailable: "no worker" }, decl: { seed: seedDefault, timezone: "UTC", now: () => new Date() } });
   const [row] = await w.q("select state, why from core.modules where workspace_id = $1 and name = 'odd'", [w.ws]);
   expect(row?.state).toBe("refused");
   expect(String(row?.why)).toContain("routines.bot-check-in.schedules.0.schedule: unfinished port step");
@@ -241,7 +241,7 @@ test("legacy's plain-English schedules become the cron lines legacy ran; one cro
   cleanups.push(() => w.close());
   await w.agent("chief-of-staff");
   const run = temp("run-");
-  await loadModules(w.core.store, w.ws, { official: temp("official-"), local: join(scratch, "modules") }, { settings: { get: () => undefined }, bundles: { lib: run, out: join(run, "bundles"), sdk: join(run, "sdk.js"), builder: join(run, "bundle.ts") }, sandbox: { unavailable: "no worker" }, decl: { seed: seedDefault, timezone: "UTC", now: () => new Date() } });
+  await loadModules(w.core.store, w.ws, { official: temp("official-"), local: join(scratch, "modules") }, { setting: () => undefined, bundles: { lib: run, out: join(run, "bundles"), sdk: join(run, "sdk.js"), builder: join(run, "bundle.ts") }, sandbox: { unavailable: "no worker" }, decl: { seed: seedDefault, timezone: "UTC", now: () => new Date() } });
   expect(await w.q("select name, state, why from core.modules where workspace_id = $1 and name = 'clock'", [w.ws])).toEqual([{ name: "clock", state: "loaded", why: null }]);
   expect((await w.q("select cron from core.schedules where workspace_id = $1 and module = 'clock' order by key", [w.ws])).map((r) => r.cron)).toEqual(["15 9 * * 1", "15 9 * * 2", "30 5 * * 5", "0 12,16 * * 5"]);
 });

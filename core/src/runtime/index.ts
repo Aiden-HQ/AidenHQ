@@ -264,6 +264,8 @@ export async function startCore(
       })
     : undefined;
   loadedHost = host;
+  // The settings catalog knows the loaded modules' keys and conditions only now, as each call's lookup did before.
+  host?.registry.resolve();
   const settling = new Set<Promise<unknown>>();
   if (host) {
     const ws = host.registry.ws;
@@ -876,7 +878,7 @@ export async function startCore(
         return a === "read" || a === "write" || a === "destructive" ? a : undefined;
       },
       open: (connection, tool) => {
-        const list = host.registry.ownerOf(connection)?.manifest.connections?.[connection]?.tools.app;
+        const list = host.registry.connection(connection)?.decl.tools.app;
         return list === undefined || list.includes(tool);
       },
       read: (by, call) => host.readAs(by, call, "external"),

@@ -6,8 +6,6 @@ import { redactText, redactValue, secretsOf } from "./redact.ts";
 import { targetOf, type Plan, type PlanRequest } from "./plan-check.ts";
 import { errText } from "../kinds/index.ts";
 
-/** The kernel-owned module that serves the connections the owner adds from the Board (added.ts). */
-export const ADDED_MODULE = "connections";
 
 // An owner-added HTTP API serves two built-in tools: `get` reads a path under
 // its base, and `request` sends any method there as a reviewed write. The kernel renders and sends both; nothing leaves

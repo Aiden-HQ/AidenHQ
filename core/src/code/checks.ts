@@ -185,6 +185,7 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       });
     },
     declaresChecks,
+    true,
   );
   // The caller's own check, no longer wanted (a review of a head the PR has left): its box is stopped to save the spend, as any
   // sandbox with a stop reason is (the reconciler's desired run). A finished check, and a repeat, change nothing.
@@ -252,6 +253,8 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       return d.checks.verify(a.receipt, a.binding);
     },
     declaresChecks,
+    // Without a check id, verify hashes the recipe's files in the kernel.
+    (a) => typeof a === "object" && a !== null && "id" in a && typeof a.id === "string" && a.id.length > 0,
   );
 }
 

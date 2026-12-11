@@ -7,7 +7,7 @@ import type { Credentials } from "./host-api.ts";
 import { SignInUnavailable } from "./oauth.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { redactText, redactValue, secretsOf } from "./redact.ts";
-import { hasSettingRef } from "./registry.ts";
+import { hasSettingRef } from "./connection.ts";
 import { errText } from "../kinds/index.ts";
 
 // The kernel's one MCP client: the SDK's `Client` over Streamable HTTP, one session per (connection, account), created

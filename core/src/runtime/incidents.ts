@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { HostRefused, type ModuleHost } from "../modhost/index.ts";
+import { HostRefused, TIER, type ModuleHost } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
 import { IncidentRaise, IncidentResolve, openIncidents, raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
 
@@ -24,12 +24,13 @@ export function bindIncidents(host: ModuleHost, d: { store: Store; ws: Workspace
       const r = IncidentRaise.parse(a);
       // A page to the owner is a kernel notice in the module's words: never a third-party module's (as `notify` refuses).
       const { severity, ...rest } = r;
-      return d.run(d.ws, (w) => raiseIncident(w, call.module.name, call.module.tier === "third-party" || !severity ? rest : { ...rest, severity }));
+      return d.run(d.ws, (w) => raiseIncident(w, call.module.name, !TIER[call.module.tier].ownerNotices || !severity ? rest : { ...rest, severity }));
     },
     all,
+    true,
   );
-  host.registerHostFn("incident.resolve", IncidentResolve, async (call, a) => ({ state: await d.run(d.ws, (w) => resolveIncident(w, call.module.name, IncidentResolve.parse(a))) }), all);
-  host.registerHostFn("incident.open", z.strictObject({}), async (call) => ({ open: await d.run(d.ws, (w) => openIncidents(w, call.module.name)) }), all);
+  host.registerHostFn("incident.resolve", IncidentResolve, async (call, a) => ({ state: await d.run(d.ws, (w) => resolveIncident(w, call.module.name, IncidentResolve.parse(a))) }), all, true);
+  host.registerHostFn("incident.open", z.strictObject({}), async (call) => ({ open: await d.run(d.ws, (w) => openIncidents(w, call.module.name)) }), all, true);
   host.registerHostFn(
     "module.health",
     z.strictObject({ state: z.enum(["ok", "degraded"]), detail: z.string().optional(), evidence: z.string().optional() }),
@@ -66,5 +67,6 @@ export function bindIncidents(host: ModuleHost, d: { store: Store; ws: Workspace
       return null;
     },
     all,
+    true,
   );
 }
