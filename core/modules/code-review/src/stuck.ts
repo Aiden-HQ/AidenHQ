@@ -10,7 +10,8 @@ import { entryOf, rowAuthorKind, sameCombo, tierOf, tierStamp, type Entry } from
 import { need } from "./coverage.ts";
 import { tickRoom } from "./room.ts";
 import { loadConfig } from "./settings.ts";
-import { POST_CONFIRM_MS, prRuns } from "./state.ts";
+import { POST_CONFIRM_MS } from "./coverage.ts";
+import { prRuns } from "./state.ts";
 
 const MIN = 60_000;
 /** The work pass runs after this one on the same tick (the kernel gives it 30 s): incidents take at most this long of it, so they never starve reviews. */

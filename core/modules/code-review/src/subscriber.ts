@@ -2,10 +2,10 @@
 // tier (no model call), and queues the review runs the tier names for this moment, each started as the module's own
 // `code-review` check (runs.ts). One review per head, moment and combo: the run id makes a replay start nothing twice.
 import { createHash } from "node:crypto";
-import { deliverBatch, isMap, readTool, repoNumberArgs, text, z, type HostApi } from "@aidenhq/core-sdk";
+import { deliverBatch, isMap, readTool, Refused, repoNumberArgs, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, TOO_MANY_RULE, type FileChange } from "../recipe/tiers.ts";
 import { entryOf, gatesAny, label, sameCombo, tierOf, tierStamp, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
-import { need, retryAfterMs } from "./coverage.ts";
+import { need, POST_CONFIRM_MS, retryAfterMs } from "./coverage.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { announce, CONTEXT, headOf, isCall, pendingStatus, statusCall, type CallEffect } from "./status.ts";
@@ -15,7 +15,7 @@ import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
 import { stuckReviews } from "./stuck.ts";
-import { markDue, POST_CONFIRM_MS, prRuns, runId, settlePost, type Ref, type Tx } from "./state.ts";
+import { markDue, prRuns, runId, settlePost, type Ref, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);
@@ -518,7 +518,7 @@ async function close(tx: Tx, entry: Entry, r: { repo: string; number: number; au
 async function closeAll(tx: Tx, r: { repo: string; number: number; author: string }, answers: { id: string; said: { word: string; reason: string } }[]): Promise<boolean> {
   let any = false;
   for (const { id, said } of answers) {
-    any = (await answer(tx, { repo: r.repo, number: r.number, id }, { word: said.word, reason: said.reason.slice(0, 1400) }, `reply:${r.author}`).catch(() => false)) || any;
+    any = (await answer(tx, { repo: r.repo, number: r.number, id }, { word: said.word, reason: said.reason.slice(0, 1400) }, `reply:${r.author}`).catch((e: unknown) => { if (e instanceof Refused) return false; throw e; })) || any;
   }
   return any;
 }

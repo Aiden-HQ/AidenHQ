@@ -461,8 +461,6 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     }
     if (omitted.length) gaps.push(`the recheck left ${omitted.length} earlier finding${omitted.length > 1 ? "s" : ""} unanswered, so ${omitted.length > 1 ? "they stay" : "it stays"} as ${omitted.length > 1 ? "they were" : "it was"}`);
     if (unread.length) gaps.push(`the recheck gave a verdict on ${unread.length} earlier finding${unread.length > 1 ? "s" : ""} without opening ${unread.length > 1 ? "their files" : "its file"}, so ${unread.length > 1 ? "they stay" : "it stays"} as ${unread.length > 1 ? "they were" : "it was"}`);
-    // A post resolves at most 100 threads (review-post.ts RESOLVE_MAX): the rest stay open for the next recheck, and it says so.
-    if (fixed.length > 100) { gaps.push(`${fixed.length - 100} more earlier findings are fixed; the next recheck confirms them`); fixed.length = 100; }
     if (failed.length + omitted.length + unread.length) gaps.push(`ids left as they were: ${ids([...failed, ...omitted, ...unread])}`);
     // Text addressed to a reviewer never closes a finding: `fixed` is withheld.
     if (addressed && fixed.length) {

@@ -17,14 +17,18 @@ const time = (v: unknown): number => (v instanceof Date ? v.getTime() : new Date
 export const runId = (r: Ref & { head: string; moment: Moment; kind: string }, c: { engine: string; model: string; effort: string; mandatory?: boolean }) =>
   `cr-${createHash("sha256").update(JSON.stringify([r.repo, r.number, r.head, r.moment, r.kind, label(c)])).digest("hex").slice(0, 16)}`;
 
-function runOf(r: Record<string, unknown>): Run {
+/** The run a row holds, or undefined for an engine this build does not know: that run is not current, so the head is owed its review again. */
+function runOf(r: Record<string, unknown>): Run | undefined {
+  const engine = r.engine;
+  if (engine !== "codex" && engine !== "claude-code" && engine !== "codegenie" && engine !== "codex-native") return undefined;
   const posted = r.posted === "pending" || r.posted === "posted" || r.posted === "refused" ? r.posted : null;
   const status = r.status === "queued" || r.status === "running" || r.status === "done" || r.status === "failed" || r.status === "skipped" ? r.status : "failed";
   return {
     id: text(r.id), kind: text(r.kind),
-    engine: r.engine === "codex" || r.engine === "claude-code" || r.engine === "codegenie" || r.engine === "codex-native" ? r.engine : "codex",
+    engine,
     model: text(r.model), effort: text(r.effort), moment: r.moment === "push" ? "push" : "open", head: text(r.head), status, posted,
     why: typeof r.why === "string" ? r.why : null, partial: typeof r.partial === "string" ? r.partial : null, claimed: r.post_position !== null && r.post_position !== undefined,
+    sent: r.post_claimed_at ? time(r.post_claimed_at) : null,
     tries: num(r.post_tries) || 0, mandatory: r.mandatory === true, created: time(r.created_at), ended: r.ended_at ? time(r.ended_at) : null,
   };
 }
@@ -38,10 +42,11 @@ export async function markDue(tx: Tx, p: Ref, at?: Date): Promise<void> {
 /** The PR's runs (advisory ones flagged) as the coverage decision reads them: a run at the head under another base branch (a retarget since) reviewed another change, so it counts as another head's. */
 export async function prRuns(tx: Tx, p: Ref, head: string, baseRef: string): Promise<Run[]> {
   const rows = (await tx.query("select * from runs where repo = $1 and number = $2 and kind <> 'oneoff'", [p.repo, p.number])).rows;
-  return rows.map((r) => {
+  return rows.flatMap((r) => {
     const run = runOf(r);
+    if (!run) return [];
     const other = run.head === head && typeof r.base_ref === "string" && r.base_ref !== "" && baseRef !== "" && r.base_ref !== baseRef;
-    return other ? { ...run, head: `${run.head}@${text(r.base_ref)}`, otherBase: true } : run;
+    return [other ? { ...run, head: `${run.head}@${text(r.base_ref)}`, otherBase: true } : run];
   });
 }
 
@@ -171,9 +176,6 @@ export async function settlePost(tx: Tx, ref: string, outcome: "delivered" | "re
   if (outcome === "delivered") await cover(tx, pr);
   return pr;
 }
-
-/** How long a sent post waits for its outcome before the marker on the PR decides it. */
-export const POST_CONFIRM_MS = 60 * 60_000;
 
 /**
  * Records `head` covered (legacy `cover`) when each mandatory review the head owes at its own moment is done, posted, whole
