@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { loadConfig } from "../../src/config/index.ts";
 import { effectKey } from "../../src/engine/index.ts";
 import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
 import { billedCall, PolicyRefused, releaseUnstarted, reserveKeyed, settleKeyed, stampGeneration, type BillingDeps, type Limits } from "../../src/policy/index.ts";
@@ -60,8 +59,8 @@ const settledRows = async (store: Store, ws: WorkspaceId) =>
 
 test("billedCall reserves and settles like ModelStep", async () => {
   const db = await spendDb();
-  const a = openStore(loadConfig({ DATABASE_URL: db.url }));
-  const b = openStore(loadConfig({ DATABASE_URL: db.url }));
+  const a = openStore(db.url);
+  const b = openStore(db.url);
   cleanups.push(() => Promise.all([a.close(), b.close()]));
   const f = await spendFixture(db.store);
   const ref = f.refs[0];
@@ -632,7 +631,7 @@ test("max_parallel holds spawns", async () => {
   // Every held body is released however the test ends, so teardown never waits on one.
   try {
     const x = w;
-    const stores = [0, 1, 2].map(() => openStore(loadConfig({ DATABASE_URL: x.db.url })));
+    const stores = [0, 1, 2].map(() => openStore(x.db.url));
     cleanups.push(() => Promise.all(stores.map((s) => s.close())));
     const go = latch();
     const filed = stores.map((s, i) =>

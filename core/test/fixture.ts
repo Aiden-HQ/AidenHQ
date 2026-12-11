@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { AgentRuns } from "../src/sandbox/index.ts";
 import type { createLoop, HostPorts } from "../src/loop/index.ts";
-import { loadConfig } from "../src/config/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor, type Authority, type UserId } from "../src/kinds/index.ts";
 import { startCore, type Billing, type FleetHost } from "../src/runtime/index.ts";
 import type { BoardOpts } from "../src/board/index.ts";
@@ -102,7 +101,7 @@ export async function world(o: WorldOpts = {}) {
       await tx.query("create table public.marks (name text primary key, n int not null); grant all on public.marks to aidenhq_app");
     });
   }
-  const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
+  const core = await startCore(db.url, {
     parts: o.parts ?? {},
     body,
     secret: () => "test-secret-0123456789-0123456789-0123456789",

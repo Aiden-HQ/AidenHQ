@@ -2,7 +2,6 @@ import type { Envelope } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
-import { loadConfig } from "../../src/config/index.ts";
 import { startHttp } from "../../src/http/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
 import type { SourceCalls, SourceWebhook } from "../../src/sources/index.ts";
@@ -397,7 +396,7 @@ test("one lease holder", async () => {
   const s = await setup();
   const other = fakePusher();
   const clock = { offsetMs: 0 };
-  const second = await startCore(loadConfig({ DATABASE_URL: s.w.db.url }), {
+  const second = await startCore(s.w.db.url, {
     parts: {},
     body: async () => ({}),
     secret: () => "test-secret-0123456789-0123456789-0123456789",

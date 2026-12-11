@@ -3,7 +3,7 @@ import { MIN_OUTPUT, createPriceCache, type CatalogStore, type PriceCache } from
 import { deadlines, judged, ranNothing, retryAfterMs } from "./outcome.ts";
 import { buildRequest } from "./request.ts";
 import { agentPick, resolveId } from "./roles.ts";
-import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream, refusalStatus, refusedInBand } from "./stream.ts";
+import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream, refusedInBand } from "./stream.ts";
 import {
   ModelError,
   type AgentModels,
@@ -33,7 +33,7 @@ export { launcherClaudeBox } from "./providers/claude-box.ts";
 export { activeFromSettings, ModelPicksSetting } from "./live.ts";
 export { MAX_OUTPUT, type CatalogStore } from "./prices.ts";
 export { backoffMs, deadlines, disposition, judged, ranNothing, retryable, retryAfterMs, type Disposition } from "./outcome.ts";
-export { GENERATION, refusalStatus, refusedInBand } from "./stream.ts";
+export { GENERATION, refusedInBand } from "./stream.ts";
 export { AgentModels, ModelError, ModelErrorKind, PROVIDER_CONNECTIONS, ROLES, Turn } from "./types.ts";
 export type {
   CallRecord,
@@ -50,7 +50,6 @@ export type {
   Role,
   SaveSecretPort,
   SecretPort,
-  ToolSchema,
   TurnRequest,
 } from "./types.ts";
 
@@ -59,7 +58,8 @@ export const FIRST_TOKEN_MS = 300_000;
 export const STREAM_IDLE_MS = 120_000;
 /** Task search's embedding model (OpenRouter, zero data retention) and its list price, USD per million input tokens. */
 export const EMBEDDING_MODEL = "openai/text-embedding-3-large";
-const EMBEDDING_USD_PER_M = 0.13;
+/** The embedding model's list price, USD per million input tokens (task search books its estimate with it). */
+export const EMBEDDING_USD_PER_M = 0.13;
 const EMBED_TIMEOUT_MS = 30_000;
 const Embedded = z.looseObject({
   id: z.string().optional(),

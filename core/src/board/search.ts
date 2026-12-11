@@ -8,7 +8,7 @@ import type { KeyedStatus } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { stripHidden } from "../loop/index.ts";
 import { serialPass } from "../work/index.ts";
-import { modelCall, ModelError, Turn, type ModelPick, type Models, type Receipt, type TurnRequest } from "../models/index.ts";
+import { EMBEDDING_USD_PER_M, modelCall, ModelError, Turn, type ModelPick, type Models, type Receipt, type TurnRequest } from "../models/index.ts";
 import { releaseUnstarted, stampGeneration } from "../policy/index.ts";
 import { SearchableResult, type Searchable } from "@aidenhq/core-sdk";
 import { fence } from "@aidenhq/core-sdk/fence";
@@ -190,8 +190,8 @@ export type SearchPorts = {
   };
 };
 
-// Input tokens at about three characters each, at the model's list price, doubled.
-const estimateUsd = (text: string) => (Math.ceil(text.length / 3) * 0.13 * 2) / 1e6;
+// Input tokens at about three characters each, at the embedding model's list price, doubled.
+const estimateUsd = (text: string) => (Math.ceil(text.length / 3) * EMBEDDING_USD_PER_M * 2) / 1e6;
 const refused = (r: unknown): r is Refusal => typeof r === "object" && r !== null && "kind" in r && r.kind === "refused";
 const zero = (model: string): Receipt => ({ model, tokens: { input: 0, cached: 0, output: 0 }, costUsd: 0 });
 
