@@ -74,7 +74,7 @@ async function moduleRules(host: HostApi["host"]): Promise<Rule[]> {
   });
 }
 
-async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> {
+export async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> {
   return entries(await host("points.read", { point: "sources" })).flatMap((e) => {
     if (!isMap(e.entry)) return [];
     const connection = s(e.entry.connection), prefix = s(e.entry.prefix), label = s(e.entry.label);
@@ -83,14 +83,14 @@ async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> {
 }
 
 /** A core task as `tasks.find` tells it: its filings carry the producer's key and (for Intake's own) evidence. */
-export type Found = { task: string; number: number; status: string; assignee: string | null; filings: { key: string; filer: string; role: string; evidence?: Record<string, unknown> | null }[] };
+export type Found = { task: string; number: number; title: string; created_at: string | null; status: string; assignee: string | null; filings: { key: string; filer: string; role: string; evidence?: Record<string, unknown> | null }[] };
 const asFound = (v: unknown): Found[] =>
   isMap(v) && Array.isArray(v.tasks)
-    ? v.tasks.flatMap((t) => (isMap(t) && typeof t.task === "string" && typeof t.status === "string" ? [{ task: t.task, number: Number(t.number), status: t.status, assignee: s(t.assignee) ?? null, filings: Array.isArray(t.filings) ? t.filings.filter(isMap).map((f) => ({ key: String(f.key), filer: String(f.filer), role: String(f.role), evidence: isMap(f.evidence) ? f.evidence : null })) : [] }] : []))
+    ? v.tasks.flatMap((t) => (isMap(t) && typeof t.task === "string" && typeof t.status === "string" ? [{ task: t.task, number: Number(t.number), title: s(t.title) ?? "", created_at: s(t.created_at) ?? null, status: t.status, assignee: s(t.assignee) ?? null, filings: Array.isArray(t.filings) ? t.filings.filter(isMap).map((f) => ({ key: String(f.key), filer: String(f.filer), role: String(f.role), evidence: isMap(f.evidence) ? f.evidence : null })) : [] }] : []))
     : [];
 
 /** The core's tasks carrying any of `markers` (conversation markers), or of the filing `keys`, or the one task `task`, newest first. */
-export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string } | { counterparty: string }): Promise<Found[]> {
+export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string } | { counterparty: string }, o: { since?: number } = {}): Promise<Found[]> {
   if ("markers" in by && !by.markers.length) return [];
   if ("keys" in by && !by.keys.length) return [];
   const out: Found[] = [];
@@ -99,6 +99,9 @@ export async function find(host: HostApi["host"], by: { markers: string[] } | { 
     const r = await host("tasks.find", { ...by, ...(after ? { after } : {}) });
     out.push(...asFound(r));
     after = isMap(r) && typeof r.next === "string" ? r.next : undefined;
+    // Newest first: a page ending before `since` holds nothing newer on the pages after it.
+    const last = out.at(-1);
+    if (o.since !== undefined && last && Date.parse(last.created_at ?? "") < o.since) break;
   } while (after);
   return out;
 }

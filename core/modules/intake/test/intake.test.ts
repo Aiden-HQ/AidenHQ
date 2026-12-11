@@ -211,6 +211,40 @@ test("a later top-level ask in the same Slack DM is offered its open task, and n
   expect(rest.items.find((i) => i.item === reaction)?.open_task).toBeUndefined();
 }, 60_000);
 
+test("an open task of another thread in the channel, for the same people in the last 72 hours, is offered as related", async () => {
+  h = await fresh();
+  const chan = (ts: string, over: Record<string, unknown> = {}) => logged("slack", "message", { resource: "C12", id: `C12:${ts}`, thread: ts, author: "U_DANA", author_name: "Dana", text: "Can you sign this off?", ...over });
+  const mk = (thread: string, author: string, parties: string[] = []) => coreTask(h, { markers: [`source:slack:C12:${thread}`, "channel:slack:C12"], key: `intake:item:${thread}`, evidence: { author, parties, conv: `slack:C12:${thread}` } });
+  const old = await mk("1796000000.000100", "U_DANA");
+  await sql(h, "update core.tasks set created_at = now() - interval '4 days' where id = $1", [old.id]);
+  const dana = await mk("1796229458.000100", "U_DANA", ["U_PAT"]);
+  await mk("1796229459.000100", "U_LEE");
+  const same = chan("1796305163.000200");
+  const lee = chan("1796305164.000300", { author: "U_LEE2", author_name: "Lee" });
+  const mentioned = chan("1796305165.000400", { author: "U_NEW", parties: ["U_DANA"] });
+  const inThread = chan("1796305166.000500", { thread: "1796229458.000100" });
+  // A reply by a party the earlier filing named, in no thread (found through the channel marker too).
+  const party = chan("1796305167.000600", { author: "U_PAT", thread: undefined });
+  await batch(h, [same, lee, mentioned, inThread, party]);
+  await claimQueued(h);
+  const read = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  const related = new Map(read.items.map((i) => [String(i.item), i.related_task]));
+  expect(related).toEqual(new Map([
+    ["slack:C12:1796305163.000200", { number: String(dana.number), title: "Email from Dana" }],
+    ["slack:C12:1796305164.000300", undefined],
+    ["slack:C12:1796305165.000400", { number: String(dana.number), title: "Email from Dana" }],
+    ["slack:C12:1796305166.000500", undefined],
+    ["slack:C12:1796305167.000600", { number: String(dana.number), title: "Email from Dana" }],
+  ]));
+  // The agent may note on the offered task; a task of another person in the channel is refused.
+  const other = await mk("1796229460.000100", "U_LEE");
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:C12:1796305163.000200", outcome: "note", task: other.number, text: "x" }] })).ok).toMatchObject({ refused: [expect.objectContaining({ item: "slack:C12:1796305163.000200" })] });
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:C12:1796305163.000200", outcome: "note", task: dana.number, text: "Dana asked again." }] })).ok).toMatchObject({ decided: 1 });
+  expect(await ops(h, "slack:C12:1796305163.000200")).toEqual([{ op: "note", task: dana.id, body: "Dana asked again." }]);
+  // Only the explicit note filed anything.
+  expect(await sql(h, "select count(*)::int as n from intake.items where filings <> '[]'::jsonb")).toEqual([{ n: 1 }]);
+}, 60_000);
+
 test("a route rule does not file a duplicate when the later DM message already has the DM's open task", async () => {
   h = await fresh();
   await sql(h, "insert into intake.rules (origin, match, action, key, source) values ('owner', $1, 'route:owner', $2, $3)", [

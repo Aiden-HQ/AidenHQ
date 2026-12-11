@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { conv, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, taskText, type Ctx, type Ev, type Settled } from "./rules.ts";
-import { asEv, base, find, isOpen, markers, ownFilings, type Base } from "./store.ts";
+import { asEv, base, find, isOpen, markers, ownFilings, type Base, type Found } from "./store.ts";
 import { isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
@@ -119,6 +119,7 @@ export function evidenceOf(ev: Ev, c: Pick<Ctx, "sources">, cv: string): Record<
     conv: cv,
     ...(k ? { key: k.key, ...(k.name ? { name: k.name } : {}) } : {}),
     ...(!pin && ev.author ? { author: ev.author } : {}),
+    ...(!pin && ev.parties?.length ? { parties: ev.parties.slice(0, 20) } : {}),
     ...(ev.connection === "google_workspace" ? { account: ev.resource } : {}),
   };
 }
@@ -150,6 +151,45 @@ export function findingMarkers(ev: Ev, convs: string[]): string[] {
   return [...convs.map((c) => `source:${c}`), ...(chat ? [chat] : [])];
 }
 
+/** The channel marker of a threaded chat message (an unthreaded one has its chat marker): how a task is found from another thread of the channel. */
+// A source that declares no channels (mail) has no channel to share between its threads.
+const channelOk = (ev: Ev, c: Pick<Ctx, "sources">) => c.sources.find((x) => x.connection === ev.connection)?.channels !== false && ev.connection !== "google_workspace" && !ev.kind.startsWith("reaction_");
+function channelMarker(ev: Ev, c: Pick<Ctx, "sources">): string | undefined {
+  const threaded = ev.thread ?? (typeof ev.data?.thread === "string" ? ev.data.thread : undefined);
+  return threaded && channelOk(ev, c) ? `channel:${ev.connection}:${ev.resource}` : undefined;
+}
+
+/** The markers a filed task carries: the finding markers, and its channel's when it was filed from a thread. */
+export function filingMarkers(ev: Ev, convs: string[], c: Pick<Ctx, "sources">): string[] {
+  const channel = channelMarker(ev, c);
+  return [...findingMarkers(ev, convs), ...(channel ? [channel] : [])];
+}
+
+const RELATED_WINDOW_MS = 72 * 3_600_000;
+/**
+ * The channel's newest open task Intake filed in the last 72 hours for the item's author or parties, under another thread than the
+ * item's own: advisory, never a filing key and never noted by code. One marker query per channel: `cache` shares it across a batch.
+ */
+export async function relatedTask(host: HostApi["host"], ev: Ev, c: Pick<Ctx, "sources">, o: { now?: number; cache?: Map<string, Promise<Found[]>> } = {}): Promise<{ task: string; number: number; title: string } | undefined> {
+  // Both kinds: a chat's unthreaded task and its threaded ones are each found from either.
+  const markers = [`chat:${ev.connection}:${ev.resource}`, `channel:${ev.connection}:${ev.resource}`];
+  if (!channelOk(ev, c)) return undefined;
+  const since = (o.now ?? Date.now()) - RELATED_WINDOW_MS;
+  const cacheKey = markers.join("|");
+  let found = o.cache?.get(cacheKey);
+  if (!found) {
+    found = find(host, { markers }, { since }).then((ts) => ts.filter((t) => isOpen(t) && Date.parse(t.created_at ?? "") >= since));
+    o.cache?.set(cacheKey, found);
+  }
+  const parties = new Set([ev.author, ...(ev.parties ?? [])].filter((p): p is string => typeof p === "string" && p.length > 0));
+  // The item's own conversation is no other thread: any task filed from it (it may hold several) is out.
+  const own = conv(ev, c);
+  // The people of a filing are its message's author and the other parties it named: a reply by one of them belongs to it.
+  const people = (e: Record<string, unknown> | null | undefined) => [e?.author, ...(Array.isArray(e?.parties) ? e.parties : [])].filter((p): p is string => typeof p === "string");
+  const t = (await found).find((x) => !ownFilings(x).some((f) => f.evidence?.conv === own) && ownFilings(x).some((f) => people(f.evidence).some((p) => parties.has(p))));
+  return t ? { task: t.task, number: t.number, title: t.title } : undefined;
+}
+
 /**
  * Writes one settled item's rows; `queued` says the agent has something to judge, `owed` that a filing waits for the
  * dispatcher. Code files and closes what the rules decided. A message in a conversation with an open task is judged with
@@ -174,7 +214,7 @@ async function settleItem(q: Query, it: { ev: Ev; s: Settled; c: Ctx; owner: boo
     const convs = ev.connection === "slack" && ev.kind === "reaction_added" ? [cv, pinnedThread(ev)] : [cv];
     const t = taskText(ev, s, c);
     await owe(q, { id: `route:${source}`, conv: cv, ev, outcome: target === "owner" ? "owner" : `agent:${target}`, position: it.position }, [
-      { op: "create", key, position: it.position, ...(target === "owner" ? { owner: true as const } : { agent: target }), title: t.title, body: t.body, ...(s.labels ? { labels: s.labels } : {}), markers: findingMarkers(ev, convs), evidence: evidenceOf(ev, c, cv) },
+      { op: "create", key, position: it.position, ...(target === "owner" ? { owner: true as const } : { agent: target }), title: t.title, body: t.body, ...(s.labels ? { labels: s.labels } : {}), markers: filingMarkers(ev, convs, c), evidence: evidenceOf(ev, c, cv) },
     ]);
     owed = true;
   }

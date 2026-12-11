@@ -235,6 +235,10 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   const replayTo = guard.kind === "pass" && guard.walk === "history" && scope?.resync != null && !owed ? Date.parse(scope.resync.to) : undefined;
   const silentAt = (at: Date) => page.silent === true || (replayTo !== undefined && at.getTime() < replayTo);
   const history = guard.kind === "pass" && guard.walk === "history";
+  // A new scope's first live read (its overlap before `liveSince`), its history backfill and a replay stay silent for rows older than
+  // `liveSince`: once the scope has read a complete live sequence, a feature-required row first seen on a live read is news,
+  // however old its vendor time (a late thread reply).
+  const liveRead = guard.kind === "pass" && guard.walk === "live" && scope?.coveredTo != null;
 
   let moduleState: Record<string, unknown> | undefined;
   if (page.state && scope) {
@@ -278,6 +282,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       await bad(problem, { table: item.table ?? "" });
       continue;
     }
+    const late = liveRead && (item.requiredBy?.length ?? 0) > 0;
     // The item's row, its replace and its events are written together behind one savepoint.
     const written = await isolated(tx, async () => {
       let up: Up = "none";
@@ -287,13 +292,14 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       if (item.requiredBy !== undefined && !ctx.writes(item.table ?? "", item.requiredBy)) return { up, appended };
       if (table && item.row && ctx.writes(table.name, item.requiredBy)) {
         const { baseline } = classify(item, "new", liveSince, { silent, owed });
-        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, snapshot: guard.kind === "pass", history, tombstone: item.tombstone === true, present: item.present === true }));
+        const born = classify(item, "new", liveSince, { silent, owed, late }).baseline;
+        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, born, snapshot: guard.kind === "pass", history, tombstone: item.tombstone === true, present: item.present === true }));
       }
       // A history walk reads an older snapshot: it never removes rows the live feed may have added since.
       const r = item.replace;
       const t = r ? tables.get(r.table) : undefined;
       if (r && t && !history && ctx.writes(t.name)) await replaceIn(tx, ws, schemaOf(key.source), t, r);
-      const { announce, recovered } = classify(item, up, liveSince, { silent, owed });
+      const { announce, recovered } = classify(item, up, liveSince, { silent, owed, late });
       if (!announce) return { up, appended };
       // Derived from the row as stored, when it moved or is owed; a tombstone's explicit events lose their text too.
       // A recovery re-read of an unchanged row keys as a new row: its first announcement, or the one a silent read never made.
@@ -393,7 +399,7 @@ const asText = (v: unknown): string | null => (v == null ? null : typeof v === "
 // differences are logged unless the write is a baseline. A deleted row comes back only with a newer edit, and a polled
 // write never overwrites a newer edit. A tombstone logs no text and blanks the row's earlier text revisions, so deleted
 // text stays readable nowhere.
-async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; snapshot: boolean; history: boolean; tombstone: boolean; present: boolean }): Promise<{ up: Upserted; row: Row }> {
+async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; born: boolean; snapshot: boolean; history: boolean; tombstone: boolean; present: boolean }): Promise<{ up: Upserted; row: Row }> {
   const s = ident(schema);
   const textual = (k: string) => t.cols[k] === "text";
   // A tombstone blanks every tracked or searched text column, whether or not the module sent it.
@@ -417,7 +423,7 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   const cur = (await tx.query(`WITH n AS (SELECT $1::uuid AS workspace_id, ${typed}) SELECT true AS found${[...diff, ...extra].map((d) => `, ${d}`).join("")} FROM n JOIN ${s}.${name} o ON ${on} FOR UPDATE OF o`, [ws, ...vals])).rows[0];
   if (!cur) {
     const names = ["workspace_id", ...cols, "baseline"].map(ident).join(", ");
-    await tx.query(`INSERT INTO ${s}.${name} (${names}) VALUES ($1, ${cols.map((k, i) => `$${i + 2}::${t.cols[k]}`).join(", ")}, $${cols.length + 2})`, [ws, ...vals, o.baseline]);
+    await tx.query(`INSERT INTO ${s}.${name} (${names}) VALUES ($1, ${cols.map((k, i) => `$${i + 2}::${t.cols[k]}`).join(", ")}, $${cols.length + 2})`, [ws, ...vals, o.born]);
     return { up: "new", row };
   }
   const deleting = o.tombstone || (t.deleted !== undefined && row[t.deleted] === true);

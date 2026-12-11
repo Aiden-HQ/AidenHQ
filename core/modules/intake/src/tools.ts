@@ -3,8 +3,8 @@
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { alertScope, fromOwner, matchOf, messageAt, unaddressed, type Ev } from "./rules.ts";
-import { asEv, base, teammateGap, find, isOpen, markers, storedRules, type Row } from "./store.ts";
-import { chatTask, DECIDED, evidenceOf, findingMarkers, itemKey, obKey, owe, type Op } from "./subscriber.ts";
+import { asEv, base, sourceDecls, teammateGap, find, isOpen, markers, storedRules, type Found, type Row } from "./store.ts";
+import { chatTask, DECIDED, evidenceOf, filingMarkers, findingMarkers, itemKey, obKey, owe, relatedTask, type Op } from "./subscriber.ts";
 import { isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
@@ -86,6 +86,8 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     const out: Row[] = [];
     let chars = 0;
     let next: string | undefined;
+    const channels = new Map<string, Promise<Found[]>>();
+    const sources = { sources: await sourceDecls(ctx.host) };
     for (const r of rows) {
       const ev = asEv(r.ev);
       if (!ev) continue;
@@ -98,7 +100,9 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       const closed = isMap(r.hint) && typeof r.hint.closed_task === "number" ? r.hint.closed_task : undefined;
       const missed = isMap(r.hint) && isMap(r.hint.missed) ? r.hint.missed : undefined;
       const open_waiting = await waitingOn(ctx.host, ev);
-      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(missed ? { missed } : {}), ...(open_waiting.length ? { open_waiting } : {}) };
+      // Another thread's open task in the same channel for the same people (a duplicate ask, a sign-off on the same subject): advisory.
+      const related = await relatedTask(ctx.host, ev, sources, { cache: channels });
+      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(missed ? { missed } : {}), ...(open_waiting.length ? { open_waiting } : {}), ...(related ? { related_task: { number: String(related.number), title: related.title } } : {}) };
       const n = JSON.stringify(item).length;
       if (out.length && (chars + n > PAGE_CHARS || out.length >= BATCH_ITEMS)) break;
       out.push(item);
@@ -213,12 +217,15 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       const position = typeof row.position === "string" ? row.position : "";
       if ((kept === "owner" || kept === "agent") && d.title && d.body) {
         const convs = isMap(row.hint) && Array.isArray(row.hint.convs) ? row.hint.convs.map(String) : [cv];
-        ops.push({ op: "create", key: itemKey(d.item), position, ...(kept === "owner" ? { owner: true as const } : { agent: d.agent ?? "" }), title: d.title, body: d.body, ...(d.kind ? { labels: [d.kind] } : {}), markers: findingMarkers(ev, convs), evidence: evidenceOf(ev, c, cv) });
+        ops.push({ op: "create", key: itemKey(d.item), position, ...(kept === "owner" ? { owner: true as const } : { agent: d.agent ?? "" }), title: d.title, body: d.body, ...(d.kind ? { labels: [d.kind] } : {}), markers: filingMarkers(ev, convs, c), evidence: evidenceOf(ev, c, cv) });
       }
       if (kept === "note" && d.task && d.text) {
-        const target = (await find(ctx.host, { markers: findingMarkers(ev, [cv]) })).find((t) => String(t.number) === d.task && isOpen(t));
+        // The conversation's open task, or the one `related_task` offered for it (same eligibility): never another task of the channel.
+        const own = (await find(ctx.host, { markers: findingMarkers(ev, [cv]) })).find((t) => String(t.number) === d.task && isOpen(t));
+        const related = own ? undefined : await relatedTask(ctx.host, ev, c);
+        const target = own ?? (related && String(related.number) === d.task ? related : undefined);
         if (!target) {
-          (out.refused ??= []).push({ item: d.item, why: `task #${d.task} is not an open task of this conversation: decide the item again (owner, to file a new task, or nothing)` });
+          (out.refused ??= []).push({ item: d.item, why: `task #${d.task} is not an open task of this conversation or its channel: decide the item again (owner, to file a new task, or nothing)` });
           continue;
         }
         ops.push({ op: "note", task: target.task, body: d.text });
@@ -241,7 +248,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
         for (const [i, w] of d.waiting.entries()) {
           const key = obKey(d.item, i + 1);
           const evidence = { ...origin, ...(w.party === "unknown" ? {} : { counterparty: { address: w.party, ...(w.party === ev.author && ev.author_name ? { name: ev.author_name } : {}) } }), action: w.text, action_id: i + 1 };
-          ops.push(w.same ? { op: "attach", key, onto: w.same, position, title: w.title, evidence } : { op: "create", key, position, owner: true, title: w.title, body: w.text, labels: ["waiting-on"], markers: findingMarkers(ev, [cv]), evidence });
+          ops.push(w.same ? { op: "attach", key, onto: w.same, position, title: w.title, evidence } : { op: "create", key, position, owner: true, title: w.title, body: w.text, labels: ["waiting-on"], markers: filingMarkers(ev, [cv], c), evidence });
         }
       }
       // Decided: the claim, its reader and its lease go with it (an owed filing makes the item due again, for the filing).
