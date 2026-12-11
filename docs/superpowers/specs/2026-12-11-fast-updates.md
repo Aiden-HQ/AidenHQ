@@ -127,7 +127,8 @@ online dump was weighed and rejected (see Not taken). Two changes make it cheape
     with its contents, roles and key fingerprint bound to the record, then a pointer is switched atomically to it.
   - A restore verifies the generation the pointer names before it drops the database.
   - Durability comes before publication. Every generation file and its directory are fsynced first, then the pointer
-    is written and fsynced. The previous generation is deleted only after that.
+    is renamed into place and its parent directory fsynced, as `writeWhole()` does. The previous generation is deleted
+    only after that.
   - `pg_restore` reads both formats, so an existing `-Fc` dump on a host stays restorable until the first new dump replaces
     it.
   - **A restore onto a new server uses the newest updater.** The first dump in the new format belongs to the release
