@@ -1,17 +1,19 @@
 {
   "name": "@aidenhq/core-sdk",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "private": true,
   "license": "MIT",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./adapter": "./src/adapter.ts",
+    "./adapter-serve": "./src/adapter-serve.ts",
     "./fence": "./src/fence.ts",
     "./reviewer": "./src/reviewer.ts",
     "./manifest.schema.json": "./manifest.schema.json"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "canonicalize": "5.1.0",
     "zod": "4.6.7"
   }
