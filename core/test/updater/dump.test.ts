@@ -82,21 +82,17 @@ pgTest("a dump is a generation the pointer names only once it is whole; a dump c
   expect(gens()).toEqual([first.name]);
   await psql("insert into public.probe values (3)");
 
-  // pg_dump killed midway (its container removed once it has written a file): the exit says so, its generation is gone and the
-  // pointer still names the good one.
+  // The tool container killed once pg_dump has written its files (it is held there, then removed): the exit says so, its
+  // generation is gone and the pointer still names the good one.
   const killed: Exec = async (argv, o) => {
-    if (!runs(argv, "pg_dump -Fd")) return exec(argv, o);
+    const at = argv.findIndex((a) => a.startsWith("pg_dump -Fd"));
+    if (argv[0] !== "docker" || at < 0) return exec(argv, o);
     const name = argv[argv.indexOf("--name") + 1] ?? "";
-    let exited = false;
-    const p = exec(argv, o).finally(() => (exited = true));
-    const wrote = () => gens().some((g) => g !== first.name && existsSync(join(dumps, g, "db")) && readdirSync(join(dumps, g, "db")).length > 0);
-    await until("pg_dump to write its first file", async () => {
-      if (exited) throw new Error("pg_dump ended before it wrote a file");
-      return wrote();
-    });
-    await exec(["docker", "rm", "-f", name]);
-    await p;
-    return { code: 137, out: "", err: "killed" };
+    const held = argv.with(at, `${argv[at]} && touch /gen/held && sleep 600`);
+    const p = exec(held, o);
+    await until("pg_dump to write its files", async () => gens().some((g) => g !== first.name && existsSync(join(dumps, g, "held"))), 60_000);
+    expect((await exec(["docker", "rm", "-f", name])).code).toBe(0);
+    return p;
   };
   await expect(hostFor(killed).dump()).rejects.toThrow("pg_dump failed");
   expect(gens()).toEqual([first.name]);
