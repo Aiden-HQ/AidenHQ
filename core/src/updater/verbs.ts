@@ -1,11 +1,12 @@
 // The owner's own root verbs: their authority is root on this host, so no review stands between them and the run, as with the host
 // CLI before. `link` and `reset` run the kernel's entries inside its container, where the database and the vault are.
-import { chownSync, copyFileSync, existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chownSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { CoreManifest, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
 import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
 import { rolesOf, writeWhole } from "./host.ts";
+import { LOCAL_REPOS_FILE, backupLocalRepos, localReposDir, restoreLocalRepos } from "./local-repos.ts";
 
 import { withLockWait as withLock } from "./state.ts";
 import { exec } from "./host.ts";
@@ -102,13 +103,19 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           if (!existsSync(masterKeyFile(w.paths))) throw new Error(`there is no master key at ${masterKeyFile(w.paths)}: a backup without it cannot be restored`);
           await w.secrets.get("auth_secret");
           await w.host.dump();
+          // The local code host's repositories, which may be the only copy of the instance repository; none, none kept.
+          const repos = localReposDir(w.paths.data);
+          const image = runningOf(s)?.images.aidenhq;
+          if (!image) throw new Error("the running release pins no kernel image");
+          const kept = await backupLocalRepos(exec, image, { repos, out: w.paths.dumps, exists: existsSync(repos) });
+          if (!kept) rmSync(join(w.paths.dumps, LOCAL_REPOS_FILE), { force: true });
         });
-        console.log(`the backup is in ${w.paths.dumps} (pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release); keep it with the master key ${masterKeyFile(w.paths)}`);
+        console.log(`the backup is in ${w.paths.dumps} (pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release, and ${LOCAL_REPOS_FILE} when this install keeps repositories locally); keep it with the master key ${masterKeyFile(w.paths)}`);
         return 0;
       }
       case "restore": {
         const from = args[0];
-        if (!from) throw new Error("usage: aidenhq-updater restore <folder holding pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release and master.key>");
+        if (!from) throw new Error("usage: aidenhq-updater restore <folder holding pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release and master.key, and codehost-local.tar if the backup has one>");
         const files = { dump: "pre-upgrade.dump", roles: "pre-upgrade.roles.sql", record: "pre-upgrade.dump.release", key: "master.key" };
         for (const f of Object.values(files)) if (!existsSync(join(from, f))) throw new Error(`${from} has no ${f}`);
         const rec = DumpRecord.parse(JSON.parse(readFileSync(join(from, files.record), "utf8")));
@@ -137,6 +144,16 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             // else can fail.
             writeWhole(masterKeyFile(w.paths), `${key}\n`, { mode: 0o640 });
             if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
+            // The local code host's repositories, before the kernel starts: it would otherwise provision an empty instance repository
+            // over them. A backup from before they were kept has none.
+            const repos = join(from, LOCAL_REPOS_FILE);
+            if (existsSync(repos)) {
+              const image = running.images.aidenhq;
+              if (!image) throw new Error(`${running.release} pins no kernel image`);
+              const into = localReposDir(w.paths.data);
+              mkdirSync(into, { recursive: true });
+              await restoreLocalRepos(exec, image, { tar: repos, repos: into });
+            }
             // Then the pair this server keeps for its own rollback.
             for (const f of ["dump", "roles", "record"] as const) copyFileSync(join(from, files[f]), f === "roles" ? rolesOf(w.paths) : join(w.paths.dumps, files[f]));
             // This server's own container files go; the release's start writes each one again from the restored vault.
