@@ -17,15 +17,15 @@ test("a setup read that runs past the reserve is not cached as an empty setup", 
      values ('cr-audit-slow', $1, 0, $2, 'open', 'oneoff', 'deepsec', 'deepsec', 'medium', true, 'queued', 'audit:sec.deepsec')`,
     [REPO, A],
   );
-  // The read takes 16 s against a 30 s call's 15 s of room: it stops the start instead of caching an empty setup.
+  // The read takes 16 s against a 20 s call's 15 s of room: it stops the start instead of caching an empty setup.
   await setSetupSlow(h, 16_000);
-  await tick(h, 30_000);
+  await tick(h, 20_000);
   expect((await h.db.owner.pool.query(`select status, check_id from ${T}.runs where id = 'cr-audit-slow'`)).rows).toEqual([{ status: "queued", check_id: null }]);
   expect((await h.db.owner.pool.query(`select 1 from ${T}.pass_cache where key = 'spec:cr-audit-slow:setup'`)).rowCount).toBe(0);
   expect(await reads(h, "setup_pending")).toBe(1);
   // The continuation reads the setup PR again, with room, and hands its files to the run.
   await setSetupSlow(h, 0);
-  await tick(h, 30_000);
+  await tick(h, 20_000);
   const started = (await h.db.owner.pool.query(`select check_id from ${T}.runs where id = 'cr-audit-slow'`)).rows[0];
   expect(typeof started?.check_id).toBe("string");
   const spec = (await h.core.store.pool.query("select spec from core.sandboxes where id = $1", [started.check_id])).rows[0]?.spec as { spec: Record<string, string> } | undefined;
@@ -47,7 +47,7 @@ test("a deepsec run starts from the setup files its setup PR was filed with, wit
   );
   // A setup PR read that takes 20 s would leave the start no room; the stored files mean it is never asked.
   await setSetupSlow(h, 20_000);
-  await tick(h, 30_000);
+  await tick(h, 20_000);
   const run = (await h.db.owner.pool.query(`select check_id from ${T}.runs where id = 'cr-audit'`)).rows[0];
   expect(typeof run?.check_id).toBe("string");
   const spec = (await h.core.store.pool.query("select spec from core.sandboxes where id = $1", [run.check_id])).rows[0]?.spec as { spec: Record<string, string> } | undefined;
@@ -71,7 +71,7 @@ test("a finding reply on a later thread page is found across passes instead of r
   );
   const page = (comment: number, finding: string, first = "") => ({ threads: [{ comment, finding, first, at: "src/a.ts:1", author: "aidenhq-alpha", last: {} }], more: String(comment + 1) });
   await setThreadPages(h, [page(1, ""), page(2, ""), { threads: [{ comment: root, finding: "f1", first: "<!-- aidenhq-review-run: cr-thread -->", at: "src/a.ts:1", author: "aidenhq-alpha", last: {} }] }]);
-  // Each thread page takes 4 s: two fit a 25 s call's 10 s of room, a third does not.
+  // Each thread page takes 4 s: two fit a 15 s call's 10 s of room, a third does not.
   await setThreadSlow(h, 4_000);
   const event = {
     position: "910001",
@@ -82,13 +82,13 @@ test("a finding reply on a later thread page is found across passes instead of r
   if (!("ok" in res)) throw new Error(res.why);
   expect((await h.db.owner.pool.query(`select position, ready_at <= now() as ready from ${T}.inbox`)).rows).toEqual([{ position: "910001", ready: true }]);
   // The first pass reads two pages, stops at the reserve and keeps them; the reply is not found yet.
-  await workPass(h, 25_000);
+  await workPass(h, 15_000);
   expect((await h.db.owner.pool.query(`select outcome from ${T}.findings where id = 'f1'`)).rows).toEqual([{ outcome: null }]);
   expect(Number((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.pass_cache where starts_with(key, $1)`, [`thread:${REPO}#7:${root}:`])).rows[0]?.n)).toBe(2);
   // The continuation reads the third page from the start of the first two, not from offset zero.
   await setThreadSlow(h, 0);
   const before = await reads(h, "github_pr_threads");
-  await workPass(h, 25_000);
+  await workPass(h, 15_000);
   expect(await reads(h, "github_pr_threads")).toBe(before + 1);
   expect((await h.db.owner.pool.query(`select outcome from ${T}.findings where id = 'f1'`)).rows).toEqual([{ outcome: "fixed" }]);
 }, 60_000);

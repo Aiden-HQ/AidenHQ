@@ -1,10 +1,10 @@
 // A PR head's risk tier from its changed files (no model call): the live facts, the diff pages (kept across passes), the
 // classification and the fingerprint that tells a bare rebase from a new change.
 import { createHash } from "node:crypto";
-import { isMap, readTool, text, z, type HostApi } from "@aidenhq/core-sdk";
+import { isMap, readTool, text, z, type HostApi, isPassCut, passRead, passRoom } from "@aidenhq/core-sdk";
 import { TOO_MANY_FILES, authorKind, classify, factsOf, tooMany, type FileChange } from "../recipe/tiers.ts";
 import { storedTier, tierStamp, type Entry } from "./config.ts";
-import { NoRoom, hasRoom, readWithin, resumable } from "./room.ts";
+import { resumable } from "./cache.ts";
 import type { Tx } from "./state.ts";
 
 export type Pr = { repo: string; number: number; head: string; base: string | null; base_ref: string; draft: boolean; fork: boolean; author: string; association: string; own: boolean; open: boolean; merged: boolean };
@@ -42,7 +42,7 @@ async function liveRaw(ctx: HostApi, repo: string, number: number): Promise<unkn
   const key = `${repo}#${number}`;
   let got = held.get(key);
   if (!got) {
-    got = readWithin(ctx, "reading the PR's facts", () => readTool(ctx, "github", "pr_facts", { repo, number }));
+    got = passRead(ctx, "reading the PR's facts", () => readTool(ctx, "github", "pr_facts", { repo, number }));
     held.set(key, got);
     got.catch(() => held.delete(key));
   }
@@ -60,7 +60,7 @@ export async function liveFacts(ctx: HostApi, repo: string, number: number): Pro
 async function diffAt(ctx: HostApi, p: Pr): Promise<Diff> {
   // A live read GitHub refuses leaves the row's own base in place; only the room running out stops the item.
   const live = await liveRaw(ctx, p.repo, p.number).catch((e: unknown) => {
-    if (e instanceof NoRoom) throw e;
+    if (isPassCut(e)) throw e;
     return undefined;
   });
   const m = isMap(live) ? live : {};
@@ -73,7 +73,7 @@ export const diffKeys = (p: { repo: string; number: number }) => `diff:${p.repo}
 
 /** A PR's diff page from the cache the pass filled before it ran out of room; a page is reused only for the head and base GitHub is diffing now. */
 async function diffPage(ctx: HostApi, p: Pr, kind: "files" | "patch", offset: number, at: Diff): Promise<unknown> {
-  return resumable(ctx, `${diffKeys(p)}${at.head}:${at.base}:${kind}:${offset}`, () => readWithin(ctx, "reading the PR's diff", () => readTool(ctx, "github", "github_pr_files", kind === "files" ? { repo: p.repo, number: p.number, offset } : { repo: p.repo, number: p.number, patches: true, offset })));
+  return resumable(ctx, `${diffKeys(p)}${at.head}:${at.base}:${kind}:${offset}`, () => passRead(ctx, "reading the PR's diff", () => readTool(ctx, "github", "github_pr_files", kind === "files" ? { repo: p.repo, number: p.number, offset } : { repo: p.repo, number: p.number, patches: true, offset })));
 }
 
 /** The PR's changed files, every page the GitHub module's reader gives (at most TOO_MANY_FILES); null when the PR has more. */
@@ -81,14 +81,14 @@ async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
   // The count comes first: a PR past what GitHub lists is never paged (some thirty sequential reads, past the pass's call), only said too big.
   // The pass's one live facts read answers it too; a count that cannot be read only loses the shortcut: the list is paged as before.
   const facts = await liveRaw(ctx, p.repo, p.number).catch((e: unknown) => {
-    if (e instanceof NoRoom) throw e;
+    if (isPassCut(e)) throw e;
     return undefined;
   });
   if (isMap(facts) && typeof facts.changed_files === "number" && facts.changed_files > TOO_MANY_FILES) return null;
   const out: FileChange[] = [];
   const at = await diffAt(ctx, p);
   // No room means the next item waits, owed, for the continuation pass.
-  const room = () => hasRoom(ctx);
+  const room = () => passRoom(ctx);
   for (let offset = 0; offset <= TOO_MANY_FILES; ) {
     // A list that outlasts the call is a failed read, not a big PR: the pass fails before its deadline, the failure is counted and the
     // next pass reads the list again (a PR past what GitHub lists never pages: the count above says so first).

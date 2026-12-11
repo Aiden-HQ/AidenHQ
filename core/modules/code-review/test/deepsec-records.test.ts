@@ -144,11 +144,11 @@ test("no room for a finished run's kept records settles nothing, so the continua
   const run = await deepsecAudit(h, A);
   const check = await checkOf(h, run);
   keptFiles.set(check, text({ records: { "src/a.ts": rec("src/a.ts", t1) }, removed: [] }));
-  // The read takes 16 s against a 30 s pass's 15 s of room: it stops the settle instead of dropping the records.
+  // The read takes 16 s against a 20 s pass's 15 s of room: it stops the settle instead of dropping the records.
   keptSlow.set(check, 16_000);
   await finishCheck(h, run, { findings: [] }, { settle: false });
   expect((await h.db.owner.pool.query(`select 1 from ${T}.finished where check_id = $1`, [check])).rowCount).toBe(1);
-  await workPass(h, 30_000);
+  await workPass(h, 20_000);
   expect(await stored(h)).toBeUndefined();
   expect((await h.db.owner.pool.query(`select status from ${T}.runs where id = $1`, [run])).rows[0]?.status).toBe("running");
   expect((await h.db.owner.pool.query(`select 1 from ${T}.finished where check_id = $1`, [check])).rowCount).toBe(1);

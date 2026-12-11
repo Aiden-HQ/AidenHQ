@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
@@ -23,10 +23,18 @@ const PUSHED = { connection: "core", resource: "*" as const, kind: ["code.pushed
 type Handle = (events: Delivered[], handler?: string, module?: string) => Promise<unknown>;
 async function setup(o: { review?: ReviewHook } = {}) {
   const sent: { tool: string; args: unknown }[] = [];
-  const executor: Executor = { execute: async (c) => (sent.push({ tool: c.tool, args: c.args }), { outcome: "delivered", result: { ok: true } }) };
   const handled: Delivered[][] = [];
   const asked: { module: string; handler: string; dbOnly: boolean; deadlineMs: number }[] = [];
-  const ref: { handle: Handle; calls: { as?: string; tools: Record<string, string[]> }; dbOnly: boolean } = { handle: async () => [], calls: { tools: {} }, dbOnly: true };
+  // `writeMs`: how long each write takes the vendor.
+  const ref: { handle: Handle; calls: { as?: string; tools: Record<string, string[]> }; dbOnly: boolean; writeMs: number } = { handle: async () => [], calls: { tools: {} }, dbOnly: true, writeMs: 0 };
+  const executor: Executor = {
+    execute: async (c) => {
+      // sleep: a slow vendor is the behaviour under test.
+      if (ref.writeMs) await new Promise((r) => setTimeout(r, ref.writeMs));
+      sent.push({ tool: c.tool, args: c.args });
+      return { outcome: "delivered", result: { ok: true } };
+    },
+  };
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
   const w = await world({
     executor,
@@ -660,6 +668,28 @@ test("an event delivery on module API 2.1 may not return a call: it is refused a
     await drained(s, own);
     expect(s.sent).toHaveLength(1);
   }));
+
+// A work pass's handler answers inside its deadline; the calls it returns are filed after, however long the vendor takes, so a
+// module never budgets its handler time for them.
+test("a work pass that returns 150 calls to a slow vendor is no breach: its handler kept its deadline, and every call is filed once", () =>
+  run(async (s) => {
+    await s.writer(["post"]);
+    const [, own] = await workPass(s);
+    s.ref.handle = async (events, handler) => (handler === "on_due" ? Array.from({ length: 150 }, (_, i) => ({ kind: "call", position: events[0]!.position, connection: CONN, tool: "post", args: { i } })) : []);
+    // 150 writes at 210 ms are past the work pass's 30 s.
+    s.ref.writeMs = 210;
+    const started = performance.now();
+    await s.emitOwn("w1");
+    await drained(s, own);
+    expect(performance.now() - started).toBeGreaterThan(30_000);
+    expect(s.asked.find((a) => a.handler === "on_due")?.deadlineMs).toBe(30_000);
+    expect(s.sent.map((x) => z.object({ i: z.number() }).parse(x.args).i)).toEqual(Array.from({ length: 150 }, (_, i) => i));
+    expect(await incidentOf(s, "watcher")).toEqual([]);
+    expect(await s.poison()).toEqual([]);
+    // Delivered once: another pass files nothing again.
+    await s.w.core.pass();
+    expect(s.sent).toHaveLength(150);
+  }), 120_000);
 
 test("a work pass's call acts for the source events it names (of), not for the system event that woke it", () =>
   run(async (s) => {
@@ -1848,4 +1878,92 @@ test("module lanes deliver already-routed events while the pass's route is still
     await consumer.close();
     expect(delivered.flat()).toHaveLength(5);
     expect(String((await h.w.q("select position from events.heads"))[0]?.position)).toBe(head.toString());
+  }));
+
+// A drain starts nothing: a module lane's pass queued behind its running one never begins once the consumer closes.
+test("closing the consumer never starts a module lane's queued pass", () =>
+  held(async (h) => {
+    await h.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_core", filter: { connection: "core", resource: "*" } }]));
+    await h.hostReboot("0");
+    const head = String((await h.w.q("select position from events.heads"))[0]?.position);
+    await h.w.q("insert into core.subscriptions (workspace_id, owner_kind, position) values ($1, 'router', $2)", [h.w.ws, head]);
+    const pool = h.w.core.store.pool;
+    const query = pool.query.bind(pool);
+    let listed = 0;
+    let lanePasses = 0;
+    const spy = spyOn(pool, "query").mockImplementation((async (...a: Parameters<typeof query>) => {
+      const sql = String(a[0]);
+      if (sql.includes("and module = $2 order by handler")) lanePasses++;
+      const r = await query(...a);
+      if (sql.includes("select distinct module")) listed++;
+      return r;
+    }) as never);
+    let handling = false;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const consumer = startConsumer(h.w.core.store, h.w.core.work, {
+      backstopMs: 60_000,
+      ports: {
+        workspace: h.w.ws,
+        subscribers: { handle: async () => ((handling = true), await gate, []) },
+        callsOf: () => ({ tools: {} }),
+        dbOnly: () => true,
+      },
+    });
+    try {
+      // The pass's closing kick finds the lane busy in its handler, so one more lane pass waits behind it.
+      await until("the lane to be handling and the pass to kick it again", async () => handling && listed >= 2);
+      await new Promise((r) => setImmediate(r));
+    } finally {
+      const closed = consumer.close();
+      release();
+      await closed;
+      spy.mockRestore();
+    }
+    expect(lanePasses).toBe(1);
+  }));
+
+// A close stops intake before it waits: the running pass routes more but kicks no lane, and a replay after it is refused.
+test("a closing consumer kicks no lane from its running pass and admits no replay", () =>
+  held(async (h) => {
+    await h.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_core", filter: { connection: "core", resource: "*" } }]));
+    const start = BigInt(String((await h.w.q("select position from events.heads"))[0]?.position ?? 0));
+    for (let i = 0; i < 10; i++) await h.hostReboot(String(i));
+    const routed = start + 5n;
+    await h.w.q("insert into core.subscriptions (workspace_id, owner_kind, position) values ($1, 'router', $2)", [h.w.ws, routed.toString()]);
+    const sub = z.string().parse((await h.w.q("select id from core.subscriptions where module = 'watcher' and handler = 'on_core'"))[0]?.id);
+    const delivered: Delivered[][] = [];
+    let routeStarted = false;
+    let release!: () => void;
+    const blocked = new Promise<void>((r) => (release = r));
+    const consumer = startConsumer(h.w.core.store, h.w.core.work, {
+      backstopMs: 60_000,
+      route: async () => {
+        routeStarted = true;
+        await blocked;
+        // While the consumer closes, the route catches up to the head and a second module subscribes: neither gets a lane pass.
+        await h.w.q("update core.subscriptions set position = (select position from events.heads) where owner_kind = 'router'");
+        await h.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "late", [{ handler: "on_core", filter: { connection: "core", resource: "*" } }]));
+        await h.w.q("update core.subscriptions set position = $1 where module = 'late'", [start.toString()]);
+      },
+      ports: {
+        workspace: h.w.ws,
+        subscribers: { handle: async (_module, _handler, events) => (delivered.push(events), []) },
+        callsOf: () => ({ tools: {} }),
+        dbOnly: () => true,
+      },
+    });
+    let replayed: unknown;
+    try {
+      await until("the lane to deliver the routed half", async () => routeStarted && String((await h.w.q("select position from core.subscriptions where id = $1", [sub]))[0]?.position) === routed.toString());
+    } finally {
+      const closed = consumer.close();
+      replayed = await consumer.replay(h.w.ws, sub, start + 1n, h.w.owner);
+      release();
+      await closed;
+      // Waits for any lane the closing pass started, so a late one shows in what was delivered.
+      await consumer.pass();
+    }
+    expect(replayed).toMatchObject({ code: "unavailable" });
+    expect(delivered.flat()).toHaveLength(5);
   }));

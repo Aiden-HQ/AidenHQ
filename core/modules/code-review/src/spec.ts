@@ -1,6 +1,6 @@
 // The `code-review` check's spec for a queued run: the base it reviews against, where an incremental review starts from and the earlier findings handed over.
 import { createHash } from "node:crypto";
-import { isMap, text, type HostApi } from "@aidenhq/core-sdk";
+import { isMap, text, type HostApi, PassCut, passRead, passRoom } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
 import { entryOf } from "./config.ts";
 import { loadConfig } from "./settings.ts";
@@ -8,7 +8,7 @@ import type { Tx } from "./state.ts";
 import { CATALOG } from "./catalog.ts";
 import { pendingFiles } from "./setup.ts";
 import { deepsecInput } from "./deepsec.ts";
-import { NoRoom, hasRoom, readWithin, resumable } from "./room.ts";
+import { resumable } from "./cache.ts";
 
 export type RunRow = { id: string; created_at: string; repo: string; number: number; head: string; kind: string; engine: string; model: string; effort: string; mandatory: boolean; why: string | null; base_sha: string | null; base_ref: string; intent: string; focus: string };
 
@@ -21,7 +21,7 @@ export async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<st
   // commit's first parent), whose merge base with the head is what the PR changed.
   const base = tree ? r.head : r.base_ref && r.base_ref.length < 200 ? r.base_ref : r.base_sha;
   if (!base) throw new Error("the pull request's base is not known yet: its next event records it");
-  const entry = entryOf(await resumable(ctx, `spec:${r.id}:config`, () => readWithin(ctx, "reading its settings", () => loadConfig(ctx))), r.repo);
+  const entry = entryOf(await resumable(ctx, `spec:${r.id}:config`, () => passRead(ctx, "reading its settings", () => loadConfig(ctx))), r.repo);
   const target = tree && r.why?.startsWith("audit:") ? r.why.slice("audit:".length) : "";
   const lens = LENSES.find((l) => l === target) ?? "";
   // deepsec's own spend cap (its catalog option's) and, while a setup PR it opened waits for its merge, that branch's small files.
@@ -94,8 +94,8 @@ async function previousInput(tx: Tx, ctx: HostApi, r: RunRow): Promise<string> {
     bytes += n;
   }
   const content = JSON.stringify({ findings: kept, cut: order.length - kept.length });
-  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room handing over the earlier findings");
-  const up = await readWithin(ctx, "handing over the earlier findings", () => ctx.host("checks.input", { content }));
+  if (!passRoom(ctx)) throw new PassCut("handing over the earlier findings");
+  const up = await passRead(ctx, "handing over the earlier findings", () => ctx.host("checks.input", { content }));
   const sha = isMap(up) ? up.sha256 : undefined;
   if (typeof sha !== "string" || sha !== createHash("sha256").update(content, "utf8").digest("hex")) throw new Error("the earlier findings could not be handed to the review");
   return sha;

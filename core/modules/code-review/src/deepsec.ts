@@ -2,16 +2,15 @@
 // records as a check input and, when its check ends, the records it changed are laid over the held ones (`mergeText`). They are kept in
 // this module's `deepsec_records`, never the repo.
 import { createHash } from "node:crypto";
-import { isMap, type HostApi } from "@aidenhq/core-sdk";
+import { isMap, type HostApi, isPassCut, passRead } from "@aidenhq/core-sdk";
 import { INPUT_MAX, mergeText } from "./deepsec-store.ts";
-import { NoRoom, readWithin } from "./room.ts";
 import type { Tx } from "./state.ts";
 
 /** The check's `deepsec_data` field: the sha256 of the uploaded records, or "" when none are held, or they are more than a check input holds (the run then starts afresh). */
 export async function deepsecInput(ctx: HostApi, tx: Tx, repo: string): Promise<string> {
   const held = (await tx.query("select data from deepsec_records where repo = $1", [repo])).rows[0]?.data;
   if (typeof held !== "string" || !held || held.length > INPUT_MAX) return "";
-  const up = await readWithin(ctx, "handing over deepsec's records", () => ctx.host("checks.input", { content: held }));
+  const up = await passRead(ctx, "handing over deepsec's records", () => ctx.host("checks.input", { content: held }));
   const sha = isMap(up) ? up.sha256 : undefined;
   // A different digest than the text's would name a file the kernel doesn't hold: the run starts without records rather than fail.
   return typeof sha === "string" && sha === createHash("sha256").update(held, "utf8").digest("hex") ? sha : "";
@@ -21,11 +20,11 @@ export async function deepsecInput(ctx: HostApi, tx: Tx, repo: string): Promise<
 export async function absorbDeepsec(ctx: HostApi, run: { repo: string; number: number; check: string }): Promise<void> {
   let left: string | undefined;
   try {
-    const got = await readWithin(ctx, "reading deepsec's kept records", () => ctx.host("checks.kept", { id: run.check }));
+    const got = await passRead(ctx, "reading deepsec's kept records", () => ctx.host("checks.kept", { id: run.check }));
     left = isMap(got) && typeof got.kept === "string" ? got.kept : undefined;
   } catch (e) {
     // No room: the finished check stays for the continuation pass to settle, so its records are not dropped.
-    if (e instanceof NoRoom) throw e;
+    if (isPassCut(e)) throw e;
     // A launcher that couldn't be read now is asked again (the throw leaves the run unsettled); any other refusal (none kept, over its cap, not text) keeps no records, as in legacy.
     if (e instanceof Error && e.message.includes("could not be read")) throw e;
     return;

@@ -5,10 +5,9 @@
 // only on observed progress: the PR closed, its head moved, or the head's reviews of that moment are all posted (or no longer
 // owed). The kernel holds the open set (`incident.open`), so a restart reconciles against the rows and a replayed raise is a
 // no-op. A repo no longer watched, or a head whose tier is not read yet, is not looked at: that is no observation.
-import { text, type HostApi } from "@aidenhq/core-sdk";
+import { text, type HostApi, passRoom } from "@aidenhq/core-sdk";
 import { entryOf, reviewsItself, sameCombo, storedTier, type Entry } from "./config.ts";
 import { need } from "./coverage.ts";
-import { hasRoom } from "./room.ts";
 import { loadConfig } from "./settings.ts";
 import { POST_CONFIRM_MS } from "./coverage.ts";
 import { prRuns } from "./state.ts";
@@ -60,7 +59,7 @@ function openOf(answer: unknown): { cause: string; episode: string }[] {
  *  room it leaves the work pass. Open incidents come first (a few, each a PR's own rows) and are left out of the scan, so neither a
  *  long backlog of stuck PRs nor an old incident held open starves the other. */
 export async function stuckReviews(ctx: HostApi): Promise<void> {
-  const inRoom = () => hasRoom(ctx);
+  const inRoom = () => passRoom(ctx);
   const stop = Date.now() + STUCK_BUDGET_MS;
   const room = () => inRoom() && Date.now() < stop;
   const cfg = await loadConfig(ctx);

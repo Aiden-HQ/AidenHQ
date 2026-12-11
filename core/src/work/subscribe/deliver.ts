@@ -715,7 +715,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const kickLanes = async () => {
       if (!ports.workspace) return;
       const listed = await store.pool.query("select distinct module from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1", [ports.workspace]);
-      for (const r of listed.rows.map((x) => z.object({ module: z.string() }).parse(x))) laneOf(ports.workspace, r.module).kick();
+      for (const r of listed.rows.map((x) => z.object({ module: z.string() }).parse(x))) if (!closed) laneOf(ports.workspace, r.module).kick();
     };
     await kickLanes();
     if (o.route) await o.route();
@@ -734,6 +734,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // One lane a module: its subscriptions in turn, one invocation at a time, as module code expects (a work pass never runs beside
   // the handler that records its work); the lanes of different modules run side by side.
   const lanes = new Map<string, ReturnType<typeof serialLane>>();
+  let closed = false;
   const laneOf = (ws: WorkspaceId, module: string) => {
     const known = lanes.get(module);
     if (known) return known;
@@ -833,6 +834,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       const delivery = first ? kindOf(first, s.module) : "event";
       // In the module's lane, so a replay never runs beside the module's live delivery.
       return laneOf(ws, s.module).exclusive(async () => {
+        // Checked where it starts, so a replay queued behind a busy handler never begins once the consumer closes.
+        if (closed) return refuse("unavailable", "the consumer is shutting down");
         // The lane may have waited on a busy handler while the caller's authority was revoked: recheck where the handler
         // starts. A replay that ran first has settled the row, so this one delivers nothing.
         const held = await still?.();
@@ -864,9 +867,11 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       });
     },
     async close() {
+      // Intake stops at once, before any wait: the loop, every lane, and any lane the running pass would add.
+      closed = true;
+      const stopping = [loop.close(), ...[...lanes.values()].map((l) => l.close())];
       await (await listening).close();
-      await loop.close();
-      await Promise.all([...lanes.values()].map((l) => l.close()));
+      await Promise.all(stopping);
     },
   };
 }

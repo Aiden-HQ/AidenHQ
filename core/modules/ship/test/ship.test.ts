@@ -51,7 +51,7 @@ const rows = async (x: ShipWorld, sql: string) => (await x.db.owner.pool.query(s
 // What a PR waits on, as its round stored it (round.ts `WAITS`): every wait is derived again each round, none is a stored hold.
 const waitRow = async (x: ShipWorld, n?: number) => (await rows(x, `select state, wait_code, wait_why from mod_ship.adoptions${n === undefined ? "" : ` where number = ${n}`}`))[0];
 // A PR's round made due now, as its own deadline passing would.
-const dueNow = (x: ShipWorld, n: number) => x.db.owner.pool.query("update mod_ship.adoptions set next_at = now() where number = $1", [n]);
+const dueNow = (x: ShipWorld, n: number) => x.db.owner.pool.query("update mod_ship.due set next_at = now() where number = $1", [n]);
 const ship = { defaults: "cautious", repos: { [REPO]: "cautious" } };
 // Ship's health once GitHub's merge refusals ended: the kernel took its ok and dropped the row, or (a kernel that does not take an
 // ok's evidence yet) refused the ok, leaving the row while Ship's own record shows nothing is left to report.
@@ -475,7 +475,7 @@ test("what the repair leaves goes to the Engineer in its words; a repair stuck f
   // Another PR whose repair never finishes: due again when its five minutes are up, the tick runs the repair again (no hold).
   await feed(h, event("pull_request.labeled", { number: 62, label: "ship", actor: "maya" }));
   const runs = h.checks.runs.length;
-  expect((await rows(h, "select next_at > now() + interval '4 minutes' as later from mod_ship.adoptions where number = 62"))[0]).toEqual({ later: true });
+  expect((await rows(h, "select next_at > now() + interval '4 minutes' as later from mod_ship.due where number = 62"))[0]).toEqual({ later: true });
   await h.db.owner.pool.query("update mod_ship.repairs set started_at = now() - interval '6 minutes' where number = 62");
   await dueNow(h, 62);
   const again = await tick(h);
@@ -868,12 +868,15 @@ test("a snapshot and the tick round the PRs waiting on time: an unanswered merge
   expect(await snapshot(h, [entry(22, "h1")])).toEqual([]);
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
   // Its deadline is the merge's wait: due then with no event of its own.
-  await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes', next_at = now()");
+  await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes'");
+  await h.db.owner.pool.query("update mod_ship.due set next_at = now()");
   expect(calls(await tick(h), "pr_merge")).toEqual([{ repo: REPO, number: 22, head: "h1", ask: expect.stringMatching(/^ship:/), stop_label: "ship:stop" }]);
   // The second ask waits twice as long; then it is asked again, and so on (a merge that never lands is reported stuck, not held).
-  await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes', next_at = now()");
+  await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes'");
+  await h.db.owner.pool.query("update mod_ship.due set next_at = now()");
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
-  await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '21 minutes', next_at = now()");
+  await h.db.owner.pool.query("update mod_ship.adoptions set merge_asked_at = now() - interval '21 minutes'");
+  await h.db.owner.pool.query("update mod_ship.due set next_at = now()");
   const third = await tick(h);
   expect(calls(third, "pr_merge")).toHaveLength(1);
   expect(third.filter((e) => e.kind === "comment")).toEqual([]);
@@ -886,7 +889,7 @@ test("the feed's snapshot makes a PR Ship holds due only when it drifted; a repl
   await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
   await feed(h, event("pull_request.opened", { number: 23, head: "h1" }, { author: "aidenhq" }));
   const reads = async () => (await h!.asked()).length;
-  const next = async () => (await rows(h!, "select next_at from mod_ship.adoptions where number = 23"))[0]?.next_at;
+  const next = async () => (await rows(h!, "select next_at from mod_ship.due where number = 23"))[0]?.next_at;
   // The first snapshot is news: the PR is read again (still waiting on its checks).
   let n = await reads();
   await snapshot(h, [entry(23, "h1")]);
@@ -958,7 +961,7 @@ test("a wait on a person's approval is read again when the snapshot shows its re
   await h.facts({ needsApproval: true, tier: "standard" });
   await feed(h, event("pull_request.labeled", { number: 43, label: "ship", actor: "maya" }));
   // A required-review rule can be lifted with no PR change at all: the wait keeps a recheck (30 minutes).
-  expect(await rows(h, "select wait_code, next_at > now() + interval '29 minutes' as recheck from mod_ship.adoptions where number = 43")).toEqual([{ wait_code: "approval", recheck: true }]);
+  expect(await rows(h, "select wait_code, d.next_at > now() + interval '29 minutes' as recheck from mod_ship.adoptions join mod_ship.due d using (repo, number) where number = 43")).toEqual([{ wait_code: "approval", recheck: true }]);
   await snapshot(h, [entry(43, "h1")]);
   const n = (await h.asked()).length;
   await snapshot(h, [entry(43, "h1")], { reason: "heartbeat" });
@@ -1030,7 +1033,7 @@ test("the tick rechecks a held merge verdict with no event: a changed reason rea
   expect(await waitRow(h, 28)).toMatchObject({ state: "active", wait_code: "verdict_fail", wait_why: "the code host won't merge it: GitHub won't merge it (blocked by a branch rule)" });
   // A branch rule's verdict is not in the feed's snapshot: the wait is read again on its recheck (30 minutes), without any PR event of its own.
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
-  expect((await rows(h, "select next_at between now() + interval '29 minutes' and now() + interval '31 minutes' as recheck from mod_ship.adoptions where number = 28"))[0]).toEqual({ recheck: true });
+  expect((await rows(h, "select next_at between now() + interval '29 minutes' and now() + interval '31 minutes' as recheck from mod_ship.due where number = 28"))[0]).toEqual({ recheck: true });
   await dueNow(h, 28);
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
   expect(await waitRow(h, 28)).toMatchObject({ wait_code: "verdict_fail" });
@@ -1064,12 +1067,14 @@ test("a merge GitHub refused is asked again hourly, said on the PR once per reas
   // Within the hour nothing is asked, however often it is rounded; after it, the merge is asked again through the full round.
   expect(calls(await feed(h, event("status", { head: "h1", prs: [24] })), "pr_merge")).toEqual([]);
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
-  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '61 minutes', next_at = now() where number = 24");
+  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '61 minutes' where number = 24");
+  await rows(h, "update mod_ship.due set next_at = now() where number = 24");
   expect((await tick(h)).filter((e) => e.tool === "pr_merge")).toEqual([merge(24, "h1")]);
   // Refused again for another reason: the fleet hears GitHub's latest words; never held, so no cap is reached.
   for (let i = 0; i < 4; i++) {
     expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected")).toEqual([]);
-    await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '61 minutes', next_at = now() where number = 24");
+    await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '61 minutes' where number = 24");
+  await rows(h, "update mod_ship.due set next_at = now() where number = 24");
     expect(calls(await tick(h), "pr_merge")).toHaveLength(1);
   }
   expect(await health()).toEqual(expect.stringContaining("405 Required status check"));
@@ -1096,7 +1101,8 @@ test("the fleet hears the latest refusal, whichever PR it is on", async () => {
   expect(await health()).toEqual(expect.stringContaining(`${REPO}#30: 405 newer rule`));
   // And a new refusal on the first PR becomes the latest again, with its new words.
   await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '1 hour' where number = 30");
-  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '3 hours', next_at = now() where number = 24");
+  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '3 hours' where number = 24");
+  await rows(h, "update mod_ship.due set next_at = now() where number = 24");
   expect((await tick(h)).filter((e) => e.tool === "pr_merge")).toEqual([merge(24, "h1")]);
   expect(await refuse(24, "403 changed permission")).toEqual([]);
   expect(await health()).toEqual(expect.stringContaining(`${REPO}#24: 403 changed permission`));
@@ -1113,7 +1119,8 @@ test("a refusal ends when the repo's settings leave the merge to a person", asyn
   expect(await health()).toEqual(expect.stringContaining("403 missing workflows permission"));
   // The owner leaves merges to a person: the retry hour comes, Ship asks nothing, and the refusal and its health row end.
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { preset: "cautious", by_tier: { standard: { merge: "off" } } } } });
-  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '61 minutes', next_at = now() where number = 24");
+  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '61 minutes' where number = 24");
+  await rows(h, "update mod_ship.due set next_at = now() where number = 24");
   expect(calls(await tick(h), "pr_merge")).toEqual([]);
   expect((await rows(h, "select refused, refused_at from mod_ship.adoptions where number = 24"))[0]).toEqual({ refused: null, refused_at: null });
   expect(await recovered(h)).toBe(true);
@@ -1145,7 +1152,8 @@ test("a member's PR is told GitHub's refusal once, and a new head clears it", as
   expect(calls(await delivered(h, await refuse()), "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused Ship's merge of this pull request: 405 Required status check is expected. Ship asks again soon, then less often (at most hourly).") })]);
   expect(calls(await refuse(), "pr_note")).toEqual([]);
   // The hourly ask says nothing of its own, and the same refusal again is not said twice.
-  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '61 minutes', next_at = now() where number = 224");
+  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '61 minutes' where number = 224");
+  await rows(h, "update mod_ship.due set next_at = now() where number = 224");
   const retry = await delivered(h, await tick(h));
   expect(calls(retry, "pr_merge")).toHaveLength(1);
   expect(calls(retry, "pr_note")).toEqual([]);
@@ -1175,7 +1183,7 @@ test("every wait Ship makes is bounded: an update that never lands, wedged check
   expect(calls(await feed(h, event("pull_request.opened", { number: 25, head: "h1" }, { author: "aidenhq" })), "pr_update_branch")).toHaveLength(1);
   expect(calls(await feed(h, event("status", { head: "h1", prs: [25] })), "pr_update_branch")).toEqual([]);
   // Its deadline is the update's own wait: due then with no event, and asked again.
-  expect((await rows(h, "select next_at between now() + interval '9 minutes' and now() + interval '11 minutes' as due from mod_ship.adoptions"))[0]).toEqual({ due: true });
+  expect((await rows(h, "select next_at between now() + interval '9 minutes' and now() + interval '11 minutes' as due from mod_ship.due"))[0]).toEqual({ due: true });
   await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where kind = 'update'");
   await dueNow(h, 25);
   const update = await tick(h);
@@ -1482,7 +1490,7 @@ test("the baseline snapshot rounds every adoption and starts quiet watches for t
   await feed(h, event("pull_request.labeled", { number: 70, label: "ship", actor: "maya" }));
   expect(await snapshot(h, [entry(70, "h1", { author: "zed" }), entry(71, "h7", { author: "Ann", draft: true }), entry(72, "h8", { author: "renovate[bot]" }), entry(73, "h9", { author: "aidenhq" })], { reason: "baseline" })).toEqual([]);
   // The snapshot makes the adoption due, and the pass it wakes rounds it at once.
-  expect(await rows(h, "select next_at > now() as rounded, wait_code from mod_ship.adoptions")).toEqual([{ rounded: true, wait_code: "checks_running" }]);
+  expect(await rows(h, "select d.next_at > now() as rounded, wait_code from mod_ship.adoptions join mod_ship.due d using (repo, number)")).toEqual([{ rounded: true, wait_code: "checks_running" }]);
   expect(await rows(h, "select number, author, draft from mod_ship.watched order by number")).toEqual([
     { number: 70, author: "zed", draft: false },
     { number: 71, author: "ann", draft: true },
@@ -1492,9 +1500,9 @@ test("the baseline snapshot rounds every adoption and starts quiet watches for t
   await h.facts({ task: "t9", checks: { state: "red", failing: 1 } });
   await h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '20 days' where number = 73");
   await h.db.owner.pool.query("update mod_ship.watched set activity = now() where number <> 73");
-  await h.db.owner.pool.query("update mod_ship.adoptions set next_at = now()");
+  await h.db.owner.pool.query("update mod_ship.due set next_at = now()");
   await tick(h);
-  expect(await rows(h, "select next_at > now() as rounded from mod_ship.adoptions")).toEqual([{ rounded: true }]);
+  expect(await rows(h, "select next_at > now() as rounded from mod_ship.due")).toEqual([{ rounded: true }]);
   expect(await rows(h, "select number from mod_ship.watched order by number")).toEqual([{ number: 70 }, { number: 71 }]);
 });
 
@@ -2028,7 +2036,7 @@ test("a queued fix that gets no attempt event at all ends after an hour and is a
   await taskEvent(h, "task.created", "t96", [marker]);
   expect(await waitRow(h, 96)).toMatchObject({ wait_code: "fix_queued" });
   // The round's own deadline is the bound: no event comes, the hour passes.
-  expect((await rows(h, "select next_at <= now() + interval '1 hour' as bounded from mod_ship.adoptions where number = 96"))[0]).toEqual({ bounded: true });
+  expect((await rows(h, "select next_at <= now() + interval '1 hour' as bounded from mod_ship.due where number = 96"))[0]).toEqual({ bounded: true });
   await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '61 minutes' where number = 96");
   await dueNow(h, 96);
   expect(await tick(h)).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("did not start within an hour") })]));
@@ -2218,7 +2226,7 @@ test("a PR's close ends its adoption whatever its state: a stopped one, and one 
   await feed(h, event("pull_request.closed", { number: 98, merged: true }));
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { enabled: false } } });
   await feed(h, event("pull_request.closed", { number: 99, merged: false }));
-  expect(await rows(h, "select number, state, next_at from mod_ship.adoptions where number in (98, 99) order by number")).toEqual([
+  expect(await rows(h, "select a.number, state, d.next_at from mod_ship.adoptions a left join mod_ship.due d using (repo, number) where a.number in (98, 99) order by a.number")).toEqual([
     { number: 98, state: "closed", next_at: null },
     { number: 99, state: "closed", next_at: null },
   ]);
@@ -2329,7 +2337,7 @@ test("a head moved only by a base merge keeps the fix at work; a push of someone
 
 // Merge races (12-10): GitHub's merge state is advisory, and a refused or unsent merge is asked again within minutes on a doubling
 // backoff (from a minute, at most an hour), never held; a move of the default branch brings the longest-waiting PR forward.
-const dueIn = async (x: ShipWorld, n: number) => Number((await rows(x, `select extract(epoch from next_at - now())::float8 as s from mod_ship.adoptions where number = ${n}`))[0]?.s);
+const dueIn = async (x: ShipWorld, n: number) => Number((await rows(x, `select extract(epoch from next_at - now())::float8 as s from mod_ship.due where number = ${n}`))[0]?.s);
 
 test("a merge refused at its head is asked again within minutes, never held: a recheck before sending, a merge that collided", async () => {
   h = await fresh();
