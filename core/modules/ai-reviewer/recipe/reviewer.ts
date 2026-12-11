@@ -54,6 +54,20 @@ export type Evidence = {
   chain: Block[];
 };
 
+// The strings inside the write's JSON, decoded: a model may quote a line as the JSON shows it (quotes escaped) or as the
+// source reads, and either is a line it was shown.
+function strings(v: unknown): string[] {
+  if (typeof v === "string") return [v];
+  return typeof v === "object" && v !== null ? Object.values(v).flatMap(strings) : [];
+}
+const decoded = (json: string): string[] => {
+  try {
+    return strings(JSON.parse(json));
+  } catch {
+    return [];
+  }
+};
+
 /** The text sent to the reviewer, and the text a finding may quote: the content shown, never code's labels, fence wrappers or the card's wording. */
 export function evidenceOf(e: Evidence): { text: string; quotable: string } {
   const card = [`CARD (code's own account of this write)`, `action: ${e.action}`, `authority: ${e.authority}`, `reason: ${DESTRUCTIVE_REASON}`, ...(e.facts ?? [])].join("\n");
@@ -64,7 +78,7 @@ export function evidenceOf(e: Evidence): { text: string; quotable: string } {
     ...(e.parent !== undefined ? [`## The task it is part of\n\n${fence(e.parent, "PARENT")}`] : []),
     `## The task's comments and the run's new input\n\n${e.chain.map((b) => b.shown).join("\n\n") || "(none)"}`,
   ].join("\n\n");
-  return { text, quotable: squash([e.action, e.payload, e.task, e.parent ?? "", ...e.chain.map((b) => b.text)].join("\n")) };
+  return { text, quotable: squash([e.action, e.payload, ...decoded(e.payload), e.task, e.parent ?? "", ...e.chain.map((b) => b.text)].join("\n")) };
 }
 
 /** What a verdict comes to: the decision, its code and the reason as the agent reads it. A reject stands only on a line it can quote; else it is approved (fail open). */
