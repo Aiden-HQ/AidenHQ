@@ -7,11 +7,11 @@ import { Button, Section, Tile, TileGrid } from "./ui";
 
 const list = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? ""));
 
-export function Suggestions({ onSignIn }: { onSignIn: () => void }) {
-  const q = useQuery(QUERIES.suggestions, onSignIn);
+export function Suggestions() {
+  const q = useQuery(QUERIES.suggestions);
   const reload = () => q.reload();
   useEvents(["connections", "settings"], reload);
-  const live = useLiveSave(reload, onSignIn);
+  const live = useLiveSave(reload);
   const fits = q.data?.suggestions ?? [];
   if (!fits.length && !live.receipt) return null;
   const turnOn = (name: string, base: number) => void live.save([{ subject: { kind: "module", module: name }, value: { on: true }, base }]);

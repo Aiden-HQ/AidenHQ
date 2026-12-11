@@ -57,10 +57,10 @@ const click = async (el: Element | null | undefined) => {
 /** How often the task page asked to close. */
 let closes = 0;
 function Page({ view, toast }: { view: TasksTab | "task"; toast: (t: string, a?: { label: string; run: () => void }) => void }) {
-  const t = useTasks(toast, () => {});
+  const t = useTasks(toast);
   if (!t.board) return null;
   // "task": the task page (#/t/<id>) on the first card.
-  return view === "task" ? createElement(TaskPage, { refId: uuid(1), t, onClose: () => closes++, onSignIn: () => {}, toast, mobile: false }) : createElement(TasksPage, { t, mobile: false, toast, view });
+  return view === "task" ? createElement(TaskPage, { refId: uuid(1), t, onClose: () => closes++, toast, mobile: false }) : createElement(TasksPage, { t, mobile: false, toast, view });
 }
 
 /** Mounts Tasks on a view against a stub kernel; `route` answers first (return undefined to fall through). */

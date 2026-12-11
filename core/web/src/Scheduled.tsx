@@ -2,7 +2,7 @@
 // runs it, its time in words, the next and last run, Run now (the schedule doesn't move), Change time (one English field) and
 // Pause. Rows are the board read's `schedules`; saves are live revisions of the schedule's fields.
 import { useState } from "react";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { HttpStatusError } from "./kernel";
 import { uuid } from "./kernel-chat";
 import { opsApi, type ScheduledRow } from "./kernel-ops";
 import { QUERIES, useQuery } from "./queries";
@@ -30,8 +30,8 @@ const inZone = (iso: string, tz: string) => {
 const message = (e: unknown) =>
   e instanceof HttpStatusError && e.code === "stale_base" ? "This schedule changed elsewhere. It now shows the latest." : e instanceof Error ? e.message : String(e);
 
-export function ScheduledView({ onSignIn }: { onSignIn: () => void }) {
-  const q = useQuery(QUERIES.board, onSignIn);
+export function ScheduledView() {
+  const q = useQuery(QUERIES.board);
   useEvents(["tasks", "settings"], q.reload);
   const header = <PageHeader title="Scheduled" sub="Everything that runs on its own. Times are in each schedule's time zone." actions={<a className="btn" href="#/agents/library">Browse the library</a>} />;
   const loading = <div className="sched-rows">{[0, 1, 2].map((i) => <div key={i} className="sched-row"><SkeletonLines lines={2} /></div>)}</div>;
@@ -43,14 +43,14 @@ export function ScheduledView({ onSignIn }: { onSignIn: () => void }) {
             <strong>Nothing is scheduled yet.</strong> Install a recipe, or ask Aiden in your own words: "Every weekday at 9, list my overdue tasks."
           </EmptyState>
         ) : (
-          <div className="sched-rows">{rows.map((r) => <ScheduleRow key={r.id} r={r} stale={q.stale} reload={q.reload} onSignIn={onSignIn} />)}</div>
+          <div className="sched-rows">{rows.map((r) => <ScheduleRow key={r.id} r={r} stale={q.stale} reload={q.reload} />)}</div>
         )
       }
     </QueryPage>
   );
 }
 
-function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: boolean; reload: () => Promise<void>; onSignIn: () => void }) {
+function ScheduleRow({ r, stale, reload }: { r: ScheduledRow; stale: boolean; reload: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [problem, setProblem] = useState("");
@@ -69,8 +69,7 @@ function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: b
       if (done) setNote(done);
       await reload();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else {
+      {
         setProblem(message(e));
         if (e instanceof HttpStatusError && e.code === "stale_base") await reload();
       }

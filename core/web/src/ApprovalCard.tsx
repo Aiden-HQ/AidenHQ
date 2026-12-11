@@ -2,7 +2,7 @@
 // in chats and on Agents › Decisions. The text comes from the kernel's decision row (who, which tool, its state) and, read on
 // demand, from `GET /api/writes/:id` (the exact request, who decides and why).
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { HttpStatusError } from "./kernel";
 import { homeApi, type DecisionRow, type Explanation, type Fenced } from "./kernel-home";
 import { Bone } from "./Skeleton";
 import { ago } from "./util";
@@ -64,7 +64,7 @@ const bad = (d: DecisionRow) => d.state === "failed" || d.state === "unknown" ||
  * request the digest covers is on screen (`shown`, from ExplainPanel). The kernel decides against that digest, so a card that
  * changed meanwhile fails alone and says so. A decision sent stays sent: the buttons come back only if it failed.
  */
-export function Decide({ d, shown, hold, size, onDecided, onBusy, onSignIn }: { d: DecisionRow; /** The digest of the full request shown beside it. */ shown: string | null; hold?: boolean; size?: "sm"; onSignIn?: () => void; /** Called once the decision is in (Home collapses the row to a receipt). */ onDecided?: (as: "approve" | "reject") => void; /** A decision is in flight (Home holds its other buttons meanwhile). */ onBusy?: (on: boolean) => void }) {
+export function Decide({ d, shown, hold, size, onDecided, onBusy }: { d: DecisionRow; /** The digest of the full request shown beside it. */ shown: string | null; hold?: boolean; size?: "sm"; /** Called once the decision is in (Home collapses the row to a receipt). */ onDecided?: (as: "approve" | "reject") => void; /** A decision is in flight (Home holds its other buttons meanwhile). */ onBusy?: (on: boolean) => void }) {
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
@@ -79,7 +79,6 @@ export function Decide({ d, shown, hold, size, onDecided, onBusy, onSignIn }: { 
       await homeApi.decide(pending.id, pending.digest, as, as === "reject" ? reason.trim() || undefined : undefined);
       onDecided?.(as);
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn?.();
       setError(e instanceof HttpStatusError && e.status === 409 ? `${e.message}. Reload to see its current state.` : (e as Error).message);
       setBusy(null);
     } finally {
@@ -107,7 +106,7 @@ export function Decide({ d, shown, hold, size, onDecided, onBusy, onSignIn }: { 
 }
 
 /** Who decides, why, and the exact request: read on demand. Another party's words (the request, the reviewer's note) are plain text. */
-export function ExplainPanel({ write, onSignIn, onShown, onRow, onSummary }: { write: string; onSignIn?: () => void; /** Called with the digest once the whole request shows. */ onShown?: (digest: string) => void; /** Called with the write's own decision row (read by any id the write opens by). */ onRow?: (row: DecisionRow) => void; /** Called once the explanation is in, so a card header can show its summary line. */ onSummary?: (summary: Explanation["summary"]) => void }) {
+export function ExplainPanel({ write, onShown, onRow, onSummary }: { write: string; /** Called with the digest once the whole request shows. */ onShown?: (digest: string) => void; /** Called with the write's own decision row (read by any id the write opens by). */ onRow?: (row: DecisionRow) => void; /** Called once the explanation is in, so a card header can show its summary line. */ onSummary?: (summary: Explanation["summary"]) => void }) {
   const [x, setX] = useState<Explanation | null>(null);
   const [error, setError] = useState("");
   const more = useRef<HTMLDetailsElement>(null);
@@ -121,10 +120,10 @@ export function ExplainPanel({ write, onSignIn, onShown, onRow, onSummary }: { w
         onSummary?.(r.summary);
         if (!r.request.partial && more.current?.open) onShown?.(r.digest);
       },
-      (e) => (e instanceof SignInRequired ? onSignIn?.() : live && setError((e as Error).message)),
+      (e) => live && setError((e as Error).message),
     );
     return () => void (live = false);
-  }, [write, onSignIn, onShown, onRow, onSummary]);
+  }, [write, onShown, onRow, onSummary]);
   if (error) return <p className="home-muted">Couldn't explain this: {error}</p>;
   if (!x) return <Bone h={96} />;
   const req = x.request;

@@ -4,7 +4,7 @@
 // /api/pages/<page>/tools/<tool> (the kernel lets through only the tools its page declares), and a setting it proposes is saved only by
 // the owner's own click on the bar below the frame. Docs: docs/design/board-ui.md "Modules".
 import { useEffect, useRef, useState } from "react";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { HttpStatusError } from "./kernel";
 import { agentsApi, takesChat } from "./kernel-agents";
 import { modulesApi, type PageRow } from "./kernel-modules";
 import { settingsApi } from "./kernel-settings";
@@ -98,7 +98,7 @@ function hostContext(frame?: HTMLIFrameElement | null) {
   return { theme: resolvedTheme(), styles: { variables }, displayMode: "inline", platform: matchMedia("(max-width: 720px)").matches ? "mobile" : "web", locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(visible ? { frameViewport: visible } : {}) };
 }
 
-export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined; /** The part of the address after the page's own (#/team/m/<id>/<sub>): handed to the view in its host context. */ sub?: string; onSignIn: () => void }) {
+export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The part of the address after the page's own (#/team/m/<id>/<sub>): handed to the view in its host context. */ sub?: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(480);
   const [proposal, setProposal] = useState<Proposal | null>(null);
@@ -134,7 +134,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   const [said, setSaid] = useState("");
   // After an Undo the page starts over from the live settings (and their revisions); a proposal still on the bar (a save that
   // failed or is finishing) keeps the page as it is, and a successful save restarts it below.
-  const saver = useLiveSave(() => void (newest.current === undefined && !proposalRef.current && setAttempt((a) => a + 1)), onSignIn);
+  const saver = useLiveSave(() => void (newest.current === undefined && !proposalRef.current && setAttempt((a) => a + 1)));
   // The bar names each setting by its title.
   const [titles, setTitles] = useState<Record<string, string>>({});
   const module = page?.module;
@@ -263,7 +263,6 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         try {
           res = await modulesApi.tool(id!, name, m.params?.arguments ?? {}, `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`);
         } catch (err) {
-          if (err instanceof SignInRequired) onSignIn();
           res = { error: { code: -32000, message: err instanceof HttpStatusError ? err.body.why : (err as Error).message } };
         }
         // A settings change the tool proposed: shown on the bar below, saved only by the owner's click. A newer call that failed
@@ -288,7 +287,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     }
     window.addEventListener("message", onMessage);
     return () => (live = false, window.removeEventListener("message", onMessage), dark.removeEventListener("change", restyle), unTheme(), box?.removeEventListener("scroll", moved), window.removeEventListener("scroll", moved), window.removeEventListener("resize", moved), window.visualViewport?.removeEventListener("resize", moved), window.visualViewport?.removeEventListener("scroll", moved), cancelAnimationFrame(queued));
-  }, [id, onSignIn, attempt]);
+  }, [id, attempt]);
 
   // A proposal that arrives is the next thing to do (Save): bring its bar into view, whatever the page was scrolled to.
   const proposing = proposal !== null;
@@ -371,7 +370,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         <iframe ref={frame} className="mv-frame" key={`${page.id}-${attempt}`} title={page.title} inert={saving} src={`/api/pages/${page.id}/frame`} sandbox="allow-scripts allow-forms" style={{ height }} onLoad={loaded} />
       )}
       {/* The page's sign-in keys (board.pages secret_maps), the board's own panel: values go to the vault from here, never through the frame. */}
-      <SecretMaps page={page.id} reload={attempt} onSignIn={onSignIn} />
+      <SecretMaps page={page.id} reload={attempt} />
     </Page>
   );
 }

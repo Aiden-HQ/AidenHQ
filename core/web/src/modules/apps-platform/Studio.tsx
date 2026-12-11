@@ -57,7 +57,7 @@ const framable = (url: string) => {
 const copy = (text: string, toast: (t: string) => void, said: string) =>
   void navigator.clipboard?.writeText(text).then(() => toast(said), () => toast("Couldn't copy: your browser blocked it"));
 
-export function Studio({ kind = "app", name, data, error, access, here, onSignIn, ...thread }: { kind?: StudioKind; name: string; data?: AppsData; error: string; access?: AppAccess; /** A hire: whether the teammate is on the team (its page opens); unknown while the roster loads. */ here?: boolean; onSignIn: () => void } & ThreadProps) {
+export function Studio({ kind = "app", name, data, error, access, here, ...thread }: { kind?: StudioKind; name: string; data?: AppsData; error: string; access?: AppAccess; /** A hire: whether the teammate is on the team (its page opens); unknown while the roster loads. */ here?: boolean } & ThreadProps) {
   const build = data?.builds.find((b) => b.name === name);
   const app = data?.apps.find((a) => a.name === name);
   const K = KIND[kind];
@@ -111,7 +111,7 @@ export function Studio({ kind = "app", name, data, error, access, here, onSignIn
       </header>
       <div className="studio-split">
         <section className="studio-thread" aria-label="Conversation">
-          <Thread kind={kind} name={name} title={title} task={build?.task} onSignIn={onSignIn} {...thread} />
+          <Thread kind={kind} name={name} title={title} task={build?.task} {...thread} />
         </section>
         <section className="studio-pane" aria-label={STAGE_WORD[view]}>
           {view === "plan" && build && <PlanPane build={build} kind={kind} />}
@@ -364,8 +364,8 @@ function useRequestTask(ref?: string): { id?: string; error?: string } {
 }
 
 /** The left pane: the build's request task; for an app with no build, a message to the App builder about it starts one. */
-function Thread({ kind, name, title, task, onSignIn, mobile, mates, go, toast }: { kind: StudioKind; name: string; title: string; task?: string; onSignIn: () => void } & ThreadProps) {
-  const { data: builders } = useQuery(APP_QUERIES.builders, onSignIn);
+function Thread({ kind, name, title, task, mobile, mates, go, toast }: { kind: StudioKind; name: string; title: string; task?: string } & ThreadProps) {
+  const { data: builders } = useQuery(APP_QUERIES.builders);
   // A chat about an app with no build record is kept for the app in this browser, so coming back continues it.
   const kept = `studio:chat:${name}`;
   const [started, setStarted] = useState<string | undefined>(() => localStorage.getItem(kept) ?? undefined);
@@ -377,7 +377,7 @@ function Thread({ kind, name, title, task, onSignIn, mobile, mates, go, toast }:
     if (!request.id) return <div className="apps-skeleton" aria-busy="true" />;
     const id = request.id;
     // The thread is the request's own task: a follow-up is a comment on it, never a message to the builder's standing chat.
-    return <Conversation key={id} agent={builder ?? { key: BUILDER_KEYS[kind], name: KIND[kind].builder }} task={id} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact intercept={async (text, files) => {
+    return <Conversation key={id} agent={builder ?? { key: BUILDER_KEYS[kind], name: KIND[kind].builder }} task={id} mobile={mobile} mates={mates} go={go} toast={toast} compact intercept={async (text, files) => {
       // The attachments go to the request's task first, then the words, as the conversation itself would.
       for (const f of files) await chatApi.attach(id, f);
       if (text.trim()) await tasksApi.comment(id, text);

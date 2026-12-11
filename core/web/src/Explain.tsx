@@ -2,7 +2,6 @@
 // asked and the exact request, read on demand (GET /api/writes/:id). The reviewer's note, the task's words and the request
 // are other people's text: plain text in fenced blocks, never markdown.
 import { useEffect, useState } from "react";
-import { SignInRequired } from "./kernel";
 import { opsApi, type Explanation } from "./kernel-ops";
 import { SkeletonLines } from "./Skeleton";
 import { Tag, type TagTone } from "./ui";
@@ -17,7 +16,7 @@ const WHO: Record<Explanation["decider"]["kind"], { label: string; tone: TagTone
 };
 
 /** `version`: what the row has reached (its state); a new one reads the explanation again, so an open one never keeps a stale path. */
-export function Explain({ id, version, onSignIn }: { id: string; version?: string; onSignIn?: () => void }) {
+export function Explain({ id, version }: { id: string; version?: string }) {
   const [x, setX] = useState<Explanation | null>(null);
   const [error, setError] = useState("");
   const [full, setFull] = useState(false);
@@ -25,10 +24,10 @@ export function Explain({ id, version, onSignIn }: { id: string; version?: strin
     let live = true;
     opsApi.explain(id, full).then(
       (r) => live && setX(r),
-      (e) => (e instanceof SignInRequired ? onSignIn?.() : live && setError(e instanceof Error ? e.message : String(e))),
+      (e) => live && setError(e instanceof Error ? e.message : String(e)),
     );
     return () => void (live = false);
-  }, [id, full, version, onSignIn]);
+  }, [id, full, version]);
   if (error) return <div className="xp"><p className="xp-note">Couldn't explain this: {error}</p></div>;
   if (!x) return <div className="xp" aria-busy="true"><SkeletonLines lines={4} /></div>;
   const who = WHO[x.decider.kind];

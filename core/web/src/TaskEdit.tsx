@@ -3,7 +3,6 @@
 // was when editing began, so a change made elsewhere meanwhile is never undone by an untouched field. Cancel keeps the task as it was.
 import { useEffect, useState } from "react";
 import type { IssueView, TaskEdit as Edit } from "./kernel-tasks";
-import { SignInRequired } from "./kernel";
 import { providerName } from "./kernel-provider";
 import { settingsApi } from "./kernel-settings";
 import { Button, Field, Input, ModelPicker, Select } from "./ui";
@@ -13,12 +12,13 @@ const EFFORT_OPTIONS: (readonly [string, string])[] = [["", "Agent's effort"], [
 const PROVIDERS = ["openrouter", "chatgpt", "claude"] as const;
 const NO_PROJECT = "";
 
-export function TaskEdit({ issue, projects, busy, save, cancel, onSignIn }: { issue: IssueView; projects: { id: string; name: string }[]; busy: boolean; save: (e: Edit) => Promise<boolean>; cancel: () => void; onSignIn: () => void }) {
+export function TaskEdit({ issue, projects, busy, save, cancel }: { issue: IssueView; projects: { id: string; name: string }[]; busy: boolean; save: (e: Edit) => Promise<boolean>; cancel: () => void }) {
   const [provider, setProvider] = useState<string | null>(null);
   const agent = issue.assignee !== "me" && issue.assignee !== null;
   useEffect(() => {
-    if (agent) void settingsApi.read("core").then((r) => setProvider(String(r.rows.find((x) => x.key === "setting:model_provider")?.value ?? "openrouter")), (e) => e instanceof SignInRequired && onSignIn());
-  }, [agent, onSignIn]);
+    // ignore: an unread provider keeps the default's catalog
+    if (agent) void settingsApi.read("core").then((r) => setProvider(String(r.rows.find((x) => x.key === "setting:model_provider")?.value ?? "openrouter")), () => {});
+  }, [agent]);
   const [catalog, refreshCatalog] = useModelCatalog(provider);
   // The task as it was when editing began: the form's fields start from it and are compared with it.
   const [orig] = useState(() => ({ title: issue.title, description: issue.description, project: projects.find((p) => p.id === issue.projectId)?.name ?? NO_PROJECT, model: issue.executor?.model ?? "", effort: issue.executor?.effort ?? "", provider: issue.executor?.provider ?? null }));

@@ -2,17 +2,17 @@
 // makes the chat (with Aiden, one per task); after that it is a chat like any other, kept with the task and listed on it.
 import { useRef, useState } from "react";
 import { Composer, Conversation, PendingBubble, UnconfirmedSend, carryDraft, dropDraft, useMates, type Pending } from "./ChatPane";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { HttpStatusError } from "./kernel";
 import { chatApi } from "./kernel-chat";
 import type { IssueView } from "./kernel-tasks";
 
 const FRONT = "chief-of-staff";
 
-type Props = { issue: IssueView; mobile: boolean; go: (h: string) => void; onSignIn: () => void; toast: (t: string) => void; onChanged: () => void };
+type Props = { issue: IssueView; mobile: boolean; go: (h: string) => void; toast: (t: string) => void; onChanged: () => void };
 
-export function SideChat({ issue, mobile, go, onSignIn, toast, onChanged }: Props) {
+export function SideChat({ issue, mobile, go, toast, onChanged }: Props) {
   const [open, setOpen] = useState(!!issue.aside);
-  const mates = useMates(onSignIn);
+  const mates = useMates();
   const aiden = { key: FRONT, name: mates.find((m) => m.key === FRONT)?.name ?? "Aiden" };
   const who = issue.assigneeName ?? "its agent";
   // The question on its way: a refusal keeps it as "Not sent" with Retry; an unanswered request leaves it to the composer.
@@ -43,10 +43,9 @@ export function SideChat({ issue, mobile, go, onSignIn, toast, onChanged }: Prop
       setNotice("Your question was sent.");
       onChanged();
     } catch (e) {
-      if (e instanceof SignInRequired) (setPending(null), onSignIn());
       // A refusal did not post the question, so Retry is safe; with no answer it may have landed, so the words go back to the
       // composer to be checked rather than posted twice.
-      else if (e instanceof HttpStatusError && e.status < 500) setPending((now) => (now?.id === p.id ? { ...now, state: "failed", error: e.message } : now));
+      if (e instanceof HttpStatusError && e.status < 500) setPending((now) => (now?.id === p.id ? { ...now, state: "failed", error: e.message } : now));
       else {
         // An unconfirmed Retry has no composer copy to fall back on: keep its question beside the newer draft instead.
         setPending((now) => (retried && now?.id === p.id ? { ...now, state: "unconfirmed" } : null));
@@ -70,7 +69,7 @@ export function SideChat({ issue, mobile, go, onSignIn, toast, onChanged }: Prop
       ) : (
         <div className="side-chat-box">
           {issue.aside ? (
-            <Conversation key={issue.aside.id} task={issue.aside.id} agent={aiden} mobile={mobile} mates={mates} go={go} onSignIn={onSignIn} toast={toast} compact empty="Ask what is going on, or why it stopped." />
+            <Conversation key={issue.aside.id} task={issue.aside.id} agent={aiden} mobile={mobile} mates={mates} go={go} toast={toast} compact empty="Ask what is going on, or why it stopped." />
           ) : (
             <div className="chatpane">
               <section className="ws-main conv">

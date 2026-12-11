@@ -1,4 +1,4 @@
-// The device cache on TanStack Query (web/src/cache.ts): a 401 reaches the view's onSignIn without a request loop, a clear cancels
+// The device cache on TanStack Query (web/src/cache.ts): a 401 shows no error and asks once (App signs out), a clear cancels
 // queued disk writes, an account change drops the old account's data, a refresh waits for a first read still running, and a failed
 // refresh keeps the last good copy on the device.
 import { beforeEach, describe, expect, it } from "bun:test";
@@ -19,20 +19,15 @@ beforeEach(() => {
   clearCache();
 });
 describe("device cache", () => {
-  it("hands a 401 to the view's onSignIn and stops asking", async () => {
+  it("asks once on a 401 and shows no error: App has signed out", async () => {
     let calls = 0;
-    let signIns = 0;
-    await mount(
-      "home",
-      async () => {
-        calls++;
-        throw new Error("sign in");
-      },
-      { onSignIn: () => void signIns++ },
-    );
+    const seen = await mount("home", async () => {
+      calls++;
+      throw new Error("sign in");
+    });
     await tick(100);
-    expect(signIns).toBe(1);
     expect(calls).toBe(1);
+    expect(seen.at(-1)?.error).toBe("");
   });
 
   it("keeps chat drafts when a session expires, drops them on sign-out or another account", () => {

@@ -18,18 +18,18 @@ import "./apps.css";
 
 const IDEAS: [string, number][] = [["Team velocity from GitHub", 0], ["Customer asks from Slack", 3], ["Hiring pipeline from email", 1], ["On-call load from incidents", 5]];
 
-export function AppsView({ app, onSignIn, ...thread }: { app?: string; onSignIn: () => void } & ThreadProps) {
-  const { data, error, reload } = useQuery(APP_QUERIES.apps, onSignIn);
-  const { data: acc } = useQuery(APP_QUERIES.access, onSignIn);
+export function AppsView({ app, ...thread }: { app?: string } & ThreadProps) {
+  const { data, error, reload } = useQuery(APP_QUERIES.apps);
+  const { data: acc } = useQuery(APP_QUERIES.access);
   // A deploy, an outage or a recovery is an event: the page reads its apps again then, never on a timer.
   useEvents(["apps"], reload);
   const access = (name: string) => acc?.find((x) => x.app === name);
-  if (app) return <Studio name={app} data={data} error={error} access={access(app)} onSignIn={onSignIn} {...thread} />;
-  return <Launcher data={data} error={error} access={access} reload={reload} onSignIn={onSignIn} go={thread.go} />;
+  if (app) return <Studio name={app} data={data} error={error} access={access(app)} {...thread} />;
+  return <Launcher data={data} error={error} access={access} reload={reload} go={thread.go} />;
 }
 
-function Launcher({ data, error, access, reload, onSignIn, go }: { data?: AppsData; error: string; access: (name: string) => AppAccess | undefined; reload: () => Promise<unknown>; onSignIn: () => void; go: (h: string) => void }) {
-  const { data: builders } = useQuery(APP_QUERIES.builders, onSignIn);
+function Launcher({ data, error, access, reload, go }: { data?: AppsData; error: string; access: (name: string) => AppAccess | undefined; reload: () => Promise<unknown>; go: (h: string) => void }) {
+  const { data: builders } = useQuery(APP_QUERIES.builders);
   const claude = useBuildInClaude("app");
   const [q, setQ] = useState("");
   const [filing, setFiling] = useState<"" | "busy" | string>("");

@@ -1,7 +1,6 @@
 // Agents › Decisions (#/agents/decisions): every write an agent asked for, who decided it and how it ended. What waits for the
 // owner is on Home (Needs you), never here. Each row opens its explanation.
 import { useCallback, useEffect, useState } from "react";
-import { SignInRequired } from "./kernel";
 import { opsApi, type DecisionRow } from "./kernel-ops";
 import { useEvents } from "./events";
 import { Explain } from "./Explain";
@@ -35,14 +34,14 @@ function outcome(r: DecisionRow): { tone: StatusTone; text: string } {
   return { tone: "done", text: r.decision ? "Approved" : r.decidedBy === "reviewer" ? "Passed AI review" : "Ran at once" };
 }
 
-export function DecisionsView({ onSignIn }: { onSignIn: () => void }) {
+export function DecisionsView() {
   const [rows, setRows] = useState<DecisionRow[] | null>(null);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState<Filter | null>(null);
   const [showQuick, setShowQuick] = useState(false);
   const load = useCallback(
-    () => opsApi.decisions(DECISIONS_LIMIT).then((r) => (setRows(r.rows), setError("")), (e) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)))),
-    [onSignIn],
+    () => opsApi.decisions(DECISIONS_LIMIT).then((r) => (setRows(r.rows), setError("")), (e) => setError(e instanceof Error ? e.message : String(e))),
+    [],
   );
   useEffect(() => void load(), [load]);
   useEvents(["approvals"], load);
@@ -86,7 +85,7 @@ export function DecisionsView({ onSignIn }: { onSignIn: () => void }) {
           </header>
           {all.length >= DECISIONS_LIMIT && <p className="small muted">Showing the newest {DECISIONS_LIMIT} writes. Older ones aren't listed here.</p>}
           {visible.length ? (
-            <ul className="history">{visible.map((g) => <Row key={g[0]!.id} group={g} onSignIn={onSignIn} />)}</ul>
+            <ul className="history">{visible.map((g) => <Row key={g[0]!.id} group={g} />)}</ul>
           ) : (
             <p className="empty-state">{f === "reviewing" ? "Nothing waits on the AI reviewer." : f === "failed" ? "Nothing failed." : "When an agent asks to write something, it lands here."}</p>
           )}
@@ -118,7 +117,7 @@ export function groupTries(rows: DecisionRow[]): DecisionRow[][] {
   return groups;
 }
 
-function Row({ group, onSignIn }: { group: DecisionRow[]; onSignIn: () => void }) {
+function Row({ group }: { group: DecisionRow[] }) {
   const [open, setOpen] = useState(false);
   const r = group[0]!;
   const o = outcome(r);
@@ -136,7 +135,7 @@ function Row({ group, onSignIn }: { group: DecisionRow[]; onSignIn: () => void }
       {open && (
         <div className="history-cards">
           {r.task && <p className="small"><a href={`#/t/${r.task.id}`}>Open the task</a></p>}
-          {group.map((x) => <Explain key={x.id} id={x.id} version={`${x.state}:${x.decision?.state ?? ""}:${x.decidedBy ?? ""}`} onSignIn={onSignIn} />)}
+          {group.map((x) => <Explain key={x.id} id={x.id} version={`${x.state}:${x.decision?.state ?? ""}:${x.decidedBy ?? ""}`} />)}
         </div>
       )}
     </li>

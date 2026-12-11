@@ -2,17 +2,16 @@
 // Retry (the kernel runs the failed routines again) or Go on without it.
 import { useCallback, useEffect, useState } from "react";
 import { useEvents } from "./events";
-import { SignInRequired } from "./kernel";
 import { agentsApi, type TeammateRow } from "./kernel-agents";
 import { Bone } from "./Skeleton";
 import { Button } from "./ui";
 
-export function FirstLook({ row, onSignIn }: { row: TeammateRow; onSignIn: () => void }) {
+export function FirstLook({ row }: { row: TeammateRow }) {
   const [trial, setTrial] = useState<Awaited<ReturnType<typeof agentsApi.trial>> | null>(null);
   const [error, setError] = useState("");
   const [without, setWithout] = useState(false);
   const [busy, setBusy] = useState(false);
-  const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e))), [onSignIn]);
+  const fail = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
   const look = useCallback(() => agentsApi.trial(row.ref).then(setTrial, fail), [row.ref, fail]);
   useEffect(() => void look(), [look]);
   // A run's progress is a task event: the look is read again when one lands, not on a timer.

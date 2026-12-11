@@ -6,7 +6,6 @@ import { AgentActivity } from "./AgentActivity";
 import { AgentHandbook } from "./AgentHandbook";
 import { AgentSettings } from "./AgentSettings";
 import { useLive } from "./events";
-import { SignInRequired } from "./kernel";
 import { usdFine as usd } from "./format";
 import { agentChange, agentRev, agentsApi, takesChat, teammateOf, type AgentPage as AgentView, type BehindRow, type Scorecard } from "./kernel-agents";
 import type { NeedRow } from "./kernel-home";
@@ -24,19 +23,19 @@ import "./agent-work.css";
 export type AgentTab = "overview" | "activity" | "handbook" | "settings";
 const TABS: [AgentTab, string][] = [["overview", "Overview"], ["activity", "Activity"], ["handbook", "Handbook"], ["settings", "Settings"]];
 
-export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: AgentTab; go?: (hash: string) => void; onSignIn: () => void }) {
+export function AgentPage({ agentKey, tab }: { agentKey: string; tab: AgentTab; go?: (hash: string) => void }) {
   const [page, setPage] = useState<AgentView | null>(null);
   const [error, setError] = useState("");
   const load = useCallback(
-    () => agentsApi.page(agentKey).then((p) => (setPage(p), setError("")), (e) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)))),
-    [agentKey, onSignIn],
+    () => agentsApi.page(agentKey).then((p) => (setPage(p), setError("")), (e) => setError(e instanceof Error ? e.message : String(e))),
+    [agentKey],
   );
   const [note, setNote] = useState("");
-  const roster = useQuery(QUERIES.roster, onSignIn);
+  const roster = useQuery(QUERIES.roster);
   // One reload for what this page and the roster behind the sidebar show, after a save or an event.
   const reload = useCallback(() => Promise.all([load(), roster.reload()]), [load, roster.reload]);
   useLive(["fleet", "tasks", "settings"], load);
-  const live = useLiveSave(reload, onSignIn);
+  const live = useLiveSave(reload);
   if (!page)
     return (
       <main className="page wide agp" aria-busy={!error}>
@@ -92,7 +91,7 @@ export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: 
       {tab === "overview" && (
         <div className="agp-grid">
         <div className="agp-main">
-          {page.behind.length > 0 && <Behind rows={page.behind} onDone={reload} onSignIn={onSignIn} />}
+          {page.behind.length > 0 && <Behind rows={page.behind} onDone={reload} />}
           {needs.length > 0 && <Section title="Needs you" count={needTotal}><NeedRows rows={needs} /></Section>}
           {open.length > 0 && <Section title="Open tasks" count={open.length}><Rows rows={open} /></Section>}
           {waiting.length > 0 && <Section title="Waiting" count={waiting.length}><Rows rows={waiting} /></Section>}
@@ -100,12 +99,12 @@ export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: 
             {finished.length ? <Rows rows={finished} /> : <EmptyState>{needTotal + open.length + waiting.length ? "No finished tasks yet." : `No tasks yet. Give ${p.name} something to do and it shows up here.`}</EmptyState>}
           </Section>
         </div>
-        <Week agentKey={agentKey} onSignIn={onSignIn} />
+        <Week agentKey={agentKey} />
         </div>
       )}
-      {tab === "activity" && <AgentActivity page={page} onSignIn={onSignIn} />}
-      {tab === "handbook" && <AgentHandbook page={page} live={live} onSignIn={onSignIn} />}
-      {tab === "settings" && <AgentSettings page={page} live={live} reload={reload} onSignIn={onSignIn} />}
+      {tab === "activity" && <AgentActivity page={page} />}
+      {tab === "handbook" && <AgentHandbook page={page} live={live} />}
+      {tab === "settings" && <AgentSettings page={page} live={live} reload={reload} />}
     </main>
   );
 }
@@ -128,7 +127,7 @@ const NeedRows = ({ rows }: { rows: NeedRow[] }) => (
 );
 
 /** Subscriptions of this agent that fell behind the log's retention: Resync starts each again from now. */
-function Behind({ rows, onDone, onSignIn }: { rows: BehindRow[]; onDone: () => unknown; onSignIn: () => void }) {
+function Behind({ rows, onDone }: { rows: BehindRow[]; onDone: () => unknown }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const resync = async (b: BehindRow) => {
@@ -138,8 +137,7 @@ function Behind({ rows, onDone, onSignIn }: { rows: BehindRow[]; onDone: () => u
       await agentsApi.resync(b.id);
       await onDone();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(e instanceof Error ? e.message : String(e));
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
     }
@@ -159,10 +157,10 @@ function Behind({ rows, onDone, onSignIn }: { rows: BehindRow[]; onDone: () => u
 }
 
 /** The week at a glance: tasks done and cost per day, and the counts worth a look. Diagnostics, not a ranking. */
-function Week({ agentKey, onSignIn }: { agentKey: string; onSignIn: () => void }) {
+function Week({ agentKey }: { agentKey: string }) {
   const [s, setS] = useState<Scorecard | null>(null);
   const [error, setError] = useState("");
-  const load = useCallback(() => agentsApi.scorecard(agentKey).then(setS, (e) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)))), [agentKey, onSignIn]);
+  const load = useCallback(() => agentsApi.scorecard(agentKey).then(setS, (e) => setError(e instanceof Error ? e.message : String(e))), [agentKey]);
   useEffect(() => void load(), [load]);
   useLive(["tasks", "fleet"], load);
   const info = "Diagnostics, not a ranking: agents have different jobs.";

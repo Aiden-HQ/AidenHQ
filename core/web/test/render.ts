@@ -7,6 +7,7 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { clearCache } from "../src/cache";
 import { resetEventsForTest } from "../src/events";
+import { resetSignedOutForTest } from "../src/kernel";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -108,6 +109,7 @@ function reset() {
   location.hash = "";
   unstubAllGlobals();
   resetEventsForTest();
+  resetSignedOutForTest();
   clearCache();
   localStorage.clear();
 }

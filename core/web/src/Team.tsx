@@ -93,12 +93,12 @@ export function AgentMenu({ agent, roster, live }: { agent: RosterAgent; roster:
   );
 }
 
-export function TeamView({ onSignIn }: { go?: (h: string) => void; onSignIn: () => void }) {
-  const rosterQ = useQuery(QUERIES.roster, onSignIn);
-  const home = useHome(onSignIn).data;
+export function TeamView() {
+  const rosterQ = useQuery(QUERIES.roster);
+  const home = useHome().data;
   useLive(["fleet"], rosterQ.reload);
-  const live = useLiveSave(rosterQ.reload, onSignIn);
-  const hires = useQuery(APP_QUERIES.teammateBuilds, onSignIn);
+  const live = useLiveSave(rosterQ.reload);
+  const hires = useQuery(APP_QUERIES.teammateBuilds);
   usePoll(hires.reload, 10_000);
   const roster = rosterQ.data?.roster;
   const header = <PageHeader title="Your team" sub="Each teammate owns one part of your work. Talk to them by name; the agents behind them do the rest." actions={<LinkButton variant="primary" href="#/agents/hire">Hire a teammate</LinkButton>} />;

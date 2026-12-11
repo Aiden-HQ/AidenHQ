@@ -2,7 +2,6 @@
 // its apps, so they never make their own. Choosing one fills those connections' client IDs; each then connects as usual. Shown
 // on Settings > Connections and as onboarding's first screen; nothing when the catalog lists none.
 import { useEffect, useState } from "react";
-import { SignInRequired } from "./kernel";
 import { connectionsApi } from "./kernel-connections";
 import { displayName } from "./connection-groups";
 import { Banner, Button } from "./ui";
@@ -79,7 +78,7 @@ export function OrganisationPicker({ choices, chosen: savedChoice, suggested, on
         onContinue?.();
       }
     } catch (e) {
-      setProblem(e instanceof SignInRequired ? "Your session ended. Sign in again to continue." : /only the owner/.test((e as Error).message) ? "Only the owner can choose the organisation." : (e as Error).message);
+      setProblem(/only the owner/.test((e as Error).message) ? "Only the owner can choose the organisation." : (e as Error).message);
     } finally {
       setBusy(false);
     }

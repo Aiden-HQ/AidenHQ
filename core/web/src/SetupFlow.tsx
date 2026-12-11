@@ -2,7 +2,7 @@
 // (`GET/POST /api/connections/setup/:module`). A step is a value to paste (saved as the module's secret), a choice, an action,
 // or a wait for the sign-in to land: the `connections` event for this module's connection finishes it.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { HttpStatusError } from "./kernel";
 import { connectionsApi, type SetupFlows } from "./kernel-connections";
 import { uuid } from "./kernel-chat";
 import { subscribe } from "./events";
@@ -31,12 +31,12 @@ const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e i
  * `inline`: inside a host page (onboarding, hiring) that shows its own title: no overlay and no page header.
  * `onDone`: where Done returns.
  */
-export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
+export function SetupFlow({ module, inline, onDone }: { module: string; inline?: boolean; onDone: () => void }) {
   const [flows, setFlows] = useState<Flow[] | null | undefined>(undefined);
   const [error, setError] = useState("");
   // A press may save a later step's secret (Slack's Create saves the client id): each finished press reads the steps again.
   const [pressed, setPressed] = useState(0);
-  const tiles = useQuery(QUERIES.connections, onSignIn);
+  const tiles = useQuery(QUERIES.connections);
   const tile = tiles.data;
   const mine = [...(tile?.tiles ?? []), ...(tile?.added ?? [])].find((t) => t.module === module);
   // The module's one sign-in: a step that waits for it offers its Connect right there, so the setup page stays open meanwhile
@@ -48,17 +48,17 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
     const load = () =>
       connectionsApi.flows(module).then(
         (r) => live && setFlows(r.flows),
-        (e) => live && (e instanceof SignInRequired ? onSignIn() : e instanceof HttpStatusError && e.code === "unknown_module" ? setFlows(null) : setError(message(e))),
+        (e) => live && (e instanceof HttpStatusError && e.code === "unknown_module" ? setFlows(null) : setError(message(e))),
       );
     void load();
     // A sign-in may save a step's secret too (Slack's Allow saves the bot token): read the steps again when a connection changes.
     const off = subscribe(["connections"], () => void load());
     return () => ((live = false), off());
-  }, [module, onSignIn, pressed]);
+  }, [module, pressed]);
   const body = !flows || !tile ? (
     <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "This module has no setup." : "Loading…"}</p>
   ) : (
-    <Ways module={module} flows={flows} connect={signin ? { id: signin.name, label: signin.title, signin: signin.signin } : undefined} onPressed={() => setPressed((n) => n + 1)} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} pairings={[...tile.tiles, ...tile.added].flatMap((t) => (t.module === module && t.pairing ? [t.pairing] : []))} inline={inline} />
+    <Ways module={module} flows={flows} connect={signin ? { id: signin.name, label: signin.title, signin: signin.signin } : undefined} onPressed={() => setPressed((n) => n + 1)} onDone={onDone} done={mine?.setup?.done === true} pairings={[...tile.tiles, ...tile.added].flatMap((t) => (t.module === module && t.pairing ? [t.pairing] : []))} inline={inline} />
   );
   if (inline) return body;
   return (
@@ -72,7 +72,7 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   );
 }
 
-function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDone, onSignIn }: { module: string; flows: Flow[]; connect?: Connectable; onPressed: () => void; done: boolean; pairings: { paired: boolean; connection: string }[]; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
+function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDone }: { module: string; flows: Flow[]; connect?: Connectable; onPressed: () => void; done: boolean; pairings: { paired: boolean; connection: string }[]; inline?: boolean; onDone: () => void }) {
   // `?pair=<connection>` ("Pair again", "Finish pairing") names the pairing to open; the module's only unpaired one stands in for it.
   const asked = new URLSearchParams(location.hash.split("?")[1] ?? "").get("pair");
   const pairing = pairings.find((p) => p.connection === asked) ?? (asked === null ? pairings.find((p) => !p.paired) : undefined) ?? pairings[0];
@@ -139,8 +139,7 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
       await connectionsApi.skipSetup(module);
       onDone();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setSkipError(message(e));
+      setSkipError(message(e));
     } finally {
       setSkipping(false);
     }
@@ -154,7 +153,7 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
       {vendorError && <Banner tone="danger">{vendorError}</Banner>}
       {flows.length > 1 && <Segmented label="Way to set up" options={flows.map((f) => [f.id, f.label] as const)} value={way} onChange={setWay} />}
       {flow.steps.map((s, i) => (
-        <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} connect={connect} onPressed={onPressed} onUnsaved={warn} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onSignIn={onSignIn} onDone={() => pass(s.id, i)} />
+        <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} connect={connect} onPressed={onPressed} onUnsaved={warn} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onDone={() => pass(s.id, i)} />
       ))}
       {complete && !inline && (
         <footer className="setup-foot">
@@ -187,7 +186,7 @@ function Step({ n, title, state, children }: { n: number; title: string; state: 
   );
 }
 
-function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state, onDone, onSignIn }: { module: string; flow: string; step: StepDecl; connect?: Connectable; onPressed: () => void; onUnsaved: (unsaved: { secret: string; why: string }[]) => void; n: number; state: "open" | "done" | "wait"; onDone: () => void; onSignIn: () => void }) {
+function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state, onDone }: { module: string; flow: string; step: StepDecl; connect?: Connectable; onPressed: () => void; onUnsaved: (unsaved: { secret: string; why: string }[]) => void; n: number; state: "open" | "done" | "wait"; onDone: () => void }) {
   const [value, setValue] = useState("");
   const [asked, setAsked] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -215,13 +214,12 @@ function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state,
       } catch (e) {
         // A refusal is a definite answer, so the next press is a new one; a lost, proxied, failed-server or unknown answer keeps the id, and a retry runs once.
         if (e instanceof HttpStatusError && e.status >= 400 && e.status < 500 && e.code !== "unknown" && e.code !== "in_flight" && e.code !== "http_error") press.current = undefined;
-        if (e instanceof SignInRequired) onSignIn();
         else setError(message(e));
       } finally {
         setBusy(false);
       }
     },
-    [module, flow, step, onDone, onPressed, onUnsaved, onSignIn],
+    [module, flow, step, onDone, onPressed, onUnsaved],
   );
   // The wait is over once this module's own sign-in reads connected after a `connections` event naming that connection
   // (a burst keeps only its last one; a problem, a pasted key or another connection's change must not end it).

@@ -4,7 +4,6 @@
 import { useEffect, useState, type CSSProperties, type MouseEvent } from "react";
 import { useLive } from "./events";
 import { agentChange, agentsApi, enabledRev, takesChat, type BehindRow, type RosterAgent, type Scorecard, type TaskRef } from "./kernel-agents";
-import { SignInRequired } from "./kernel";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { QUERIES, useQuery, useHome } from "./queries";
 import { FleetSkeleton, Updating } from "./Skeleton";
@@ -67,14 +66,14 @@ const fromRow = (e: MouseEvent, f: () => void) => {
   if (!(e.target as HTMLElement).closest("a, button")) f();
 };
 
-export function CrewView({ onSignIn }: { onSignIn: () => void }) {
-  const q = useQuery(QUERIES.roster, onSignIn);
+export function CrewView() {
+  const q = useQuery(QUERIES.roster);
   useLive(["fleet", "tasks", "settings"], q.reload);
-  const live = useLiveSave(q.reload, onSignIn);
+  const live = useLiveSave(q.reload);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [ask, setAsk] = useState(false);
   const [busy, setBusy] = useState(false);
-  const home = useHome(onSignIn).data;
+  const home = useHome().data;
   const claude = useBuildInClaude("teammate");
   const roster = q.data?.roster;
   const header = (sub: string) => (
@@ -107,8 +106,7 @@ export function CrewView({ onSignIn }: { onSignIn: () => void }) {
     try {
       await live.save(roster.filter((a) => a.state !== "paused").map((a) => agentChange(a.id, "enabled", false, enabledRev(a))));
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else live.fail(e);
+      live.fail(e);
     } finally {
       setBusy(false);
       setAsk(false);
@@ -139,7 +137,7 @@ export function CrewView({ onSignIn }: { onSignIn: () => void }) {
     <main className="page wide">
       {header(`${roster.length} agents, ${working ? `${working} working now` : "none working now"}${needing ? `, ${needing} need${needing === 1 ? "s" : ""} you` : ""}`)}
       {claude.panel}
-      <FleetAttention attention={q.data!.attention} onChange={q.reload} onSignIn={onSignIn} />
+      <FleetAttention attention={q.data!.attention} onChange={q.reload} />
       {platform.length > 0 && table("Platform agents", platform)}
       {mine.length > 0 ? (
         table("Your agents", mine)
@@ -167,7 +165,7 @@ export function CrewView({ onSignIn }: { onSignIn: () => void }) {
 }
 
 /** Failed work, work with nothing to wake it, and subscriptions behind the log's retention (Resync starts one again). */
-function FleetAttention({ attention, onChange, onSignIn }: { attention: { failed: { task: { id: string; identifier: string; title: string }; agent: { name: string }; since: string; why: { text: string } | null }[]; idle: { task: { id: string; identifier: string; title: string }; agent: { name: string }; since: string }[]; behind: BehindRow[] }; onChange: () => unknown; onSignIn: () => void }) {
+function FleetAttention({ attention, onChange }: { attention: { failed: { task: { id: string; identifier: string; title: string }; agent: { name: string }; since: string; why: { text: string } | null }[]; idle: { task: { id: string; identifier: string; title: string }; agent: { name: string }; since: string }[]; behind: BehindRow[] }; onChange: () => unknown }) {
   const { failed, idle, behind } = attention;
   const [syncing, setSyncing] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -179,8 +177,7 @@ function FleetAttention({ attention, onChange, onSignIn }: { attention: { failed
       await agentsApi.resync(b.id);
       await onChange();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(e instanceof Error ? e.message : String(e));
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setSyncing(null);
     }

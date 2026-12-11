@@ -41,7 +41,7 @@ async function mountView(route: (path: string, method: string, body: any) => unk
     if (p === "/api/pages/m-test/secret-maps") return { maps: [] };
     return route(p, m, b);
   });
-  const el = await mount(createElement(ModuleView, { page, onSignIn: () => {}, ...props }));
+  const el = await mount(createElement(ModuleView, { page, ...props }));
   const frame = el.querySelector("iframe") as HTMLIFrameElement;
   const fake = fakeFrame();
   Object.defineProperty(frame, "contentWindow", { configurable: true, get: () => fake.win });
@@ -144,7 +144,7 @@ describe("Agents › Modules", () => {
       void b;
       return undefined;
     });
-    const el = await mount(createElement(ModulesView, { onSignIn: () => {} }));
+    const el = await mount(createElement(ModulesView, {}));
     await settle();
     expect(el.textContent).toContain("GITHUB");
     // Turning on files at once, on the revision the row carried.
@@ -172,7 +172,7 @@ describe("Library readiness", () => {
     const listing = { name: "recipe", marketplace: "acme", title: "Recipe", description: "d", sha, from: { url: "https://github.com/acme/m", path: "recipe" }, consent: { lines: [], needs: ["mine"], settings: [], sample: "", recipe: true } };
     const tile = { name: "mine", module: "local", title: "Mine", view: { state: "connected" } };
     stubKernel((p) => (p === "/api/modules" ? { modules: [], library: [listing], problems: [] } : p === "/api/marketplaces" ? { marketplaces: [] } : p === "/api/connections" ? { tiles: [], added: [tile], groups: [] } : undefined));
-    const el = await mount(createElement(LibraryView, { onSignIn: () => {} }));
+    const el = await mount(createElement(LibraryView, {}));
     await settle();
     const need = () => [...el.querySelectorAll(".lib-needs *")].map((n) => n.textContent);
     // The listing shows its need, and the added connection settles it: not "not connected".
@@ -197,7 +197,7 @@ describe("Library sources", () => {
 
   it("lists the saved sources with what runs from them, and adds one on the revision the kernel names for it", async () => {
     const sent = stubKernel(route([market]));
-    const el = await mount(createElement(LibraryView, { onSignIn: () => {} }));
+    const el = await mount(createElement(LibraryView, {}));
     await settle();
     expect(el.textContent).toContain("github.com/acme/mods");
     expect(el.textContent).toContain("aaaaaaaaaa");
@@ -228,7 +228,7 @@ describe("module page Contents", () => {
       if (p === "/api/settings" && m === "POST") return { revision: "rev-r", rev: {} };
       return undefined;
     });
-    const el = await mount(createElement(ModulePage, { name: "github", tab: "contents", onSignIn: () => {} }));
+    const el = await mount(createElement(ModulePage, { name: "github", tab: "contents" }));
     expect(el.textContent).toContain("Needs connecting");
     expect(el.textContent).toContain("Watches your repos.");
     await act(async () => button(el, "Pause").click());
@@ -248,7 +248,7 @@ describe("module page update", () => {
       if (p === "/api/modules/gadget/update" && m === "POST") return calls++ === 0 ? answer({ code: "moved", why: "gadget changed while you were reading: its marketplace now lists another version. Read the update again." }, 409) : { revision: "rev-u", rev: {} };
       return undefined;
     });
-    const el = await mount(createElement(ModulePage, { name: "gadget", tab: "overview", onSignIn: () => {} }));
+    const el = await mount(createElement(ModulePage, { name: "gadget", tab: "overview" }));
     expect(el.textContent).toContain(`at commit ${"b".repeat(10)}`);
     await act(async () => button(el, "Update").click());
     await settle();
@@ -271,7 +271,7 @@ describe("module settings", () => {
 
   it("checks a number's bounds before Save, saves on the shown revision, and offers Undo", async () => {
     const sent = stubKernel((p, m) => (p.startsWith("/api/settings?") ? rows() : p === "/api/settings" && m === "POST" ? { revision: "rev-4", rev: {} } : undefined));
-    const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));
+    const el = await mount(createElement(ModuleSettings, { scope: "acme" }));
     await settle();
     await type(el, "99");
     expect(el.textContent).toContain("1 to 30");

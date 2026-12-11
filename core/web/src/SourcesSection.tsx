@@ -25,8 +25,8 @@ function standingOf(s: SourceRow): Standing {
 }
 
 /** The sources the warehouse reads from; nothing when no module brings one in. */
-export function SourcesSection({ onSignIn }: { onSignIn: () => void }) {
-  const q = useQuery(QUERIES.sources, onSignIn);
+export function SourcesSection() {
+  const q = useQuery(QUERIES.sources);
   useEvents(["connections"], q.reload);
   // A pass that succeeds or fails leaves no event of its own: the panel reads again each minute while it is open.
   useEffect(() => {

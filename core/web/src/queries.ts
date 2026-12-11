@@ -46,7 +46,7 @@ export function paintedOf(d: Home | HomePainted): HomePainted {
 }
 
 export const QUERIES = {
-  // Who is signed in: a 401 (SignInRequired) shows sign-in. Memory only.
+  // Who is signed in: a 401 shows sign-in (kernel.ts onSignedOut). Memory only.
   session: q("session", frameApi.session, false),
   // The one Home entry: Home, the top bar's badge and the notifications read it (one event, one server build). The device keeps only what
   // paints a reload (`paintedOf`); Home shows it as such until the live read lands.
@@ -84,15 +84,15 @@ export const chatsQuery = (agent: string) => q(`chat.${agent}`, () => chatApi.ch
 export const threadQuery = (task: string) => q(`chat.thread.${task}`, () => chatApi.thread(task), false, 5 * 60_000);
 
 /** Home as a page reads it: `data` is only ever a live read (a device's painted copy is `painted`, until the live one lands); `count` is the needs badge either way. */
-export function useHome(onSignIn?: () => void) {
-  const q = useQuery(QUERIES.home, onSignIn);
+export function useHome() {
+  const q = useQuery(QUERIES.home);
   const live = q.data && !("painted" in q.data) ? q.data : undefined;
   // A copy kept before midnight shows no events of a day that has ended.
   const painted = q.data && "painted" in q.data ? paintedOf(q.data) : undefined;
   return { ...q, data: live, painted, count: q.data?.greeting.needs ?? 0 };
 }
 
-export const useQuery = <T,>(query: Query<T>, onSignIn?: () => void) => useCached(query.key, query.fetch, { persist: query.persist, onSignIn, ...(query.gcTime === undefined ? {} : { gcTime: query.gcTime }) });
+export const useQuery = <T,>(query: Query<T>) => useCached(query.key, query.fetch, { persist: query.persist, ...(query.gcTime === undefined ? {} : { gcTime: query.gcTime }) });
 
 /** What each tab reads first, warmed when the tab is hovered or focused. */
 const VIEW_QUERIES: Record<string, Query<unknown>[]> = {

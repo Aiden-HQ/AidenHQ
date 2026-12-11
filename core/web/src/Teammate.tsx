@@ -5,7 +5,6 @@ import { useCallback, useEffect, useState } from "react";
 import { useEvents, useLive } from "./events";
 import { AgentChat, Conversation, NewChat, useMates } from "./ChatPane";
 import { ChatList } from "./ChatList";
-import { SignInRequired } from "./kernel";
 import { agentsApi, takesChat, teammateOf, type AgentPage, type RosterAgent } from "./kernel-agents";
 import { QUERIES, chatsQuery, useQuery, useHome } from "./queries";
 import { SkeletonLines } from "./Skeleton";
@@ -22,8 +21,8 @@ import "./team.css";
 
 type Toast = (text: string, action?: { label: string; run: () => void }) => void;
 
-export function TeammateView({ agentKey, chat, text, go, onSignIn, toast, mobile }: { agentKey: string; chat?: string; text?: string; go: (h: string) => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
-  const rosterQ = useQuery(QUERIES.roster, onSignIn);
+export function TeammateView({ agentKey, chat, text, go, toast, mobile }: { agentKey: string; chat?: string; text?: string; go: (h: string) => void; toast: Toast; mobile: boolean }) {
+  const rosterQ = useQuery(QUERIES.roster);
   useLive(["fleet"], rosterQ.reload);
   const roster = rosterQ.data?.roster;
   const a = roster?.find((r) => r.key === agentKey);
@@ -34,17 +33,17 @@ export function TeammateView({ agentKey, chat, text, go, onSignIn, toast, mobile
   if (!roster) return <Page label="Teammate">{rosterQ.error ? <EmptyState>Couldn't load your team: {rosterQ.error}</EmptyState> : <SkeletonLines lines={6} />}</Page>;
   if (!a) return <Page label="Teammate"><EmptyState action={<a className="btn" href="#/agents">Your team</a>}>No teammate called {agentKey}.</EmptyState></Page>;
   if (!takesChat(a)) return null;
-  return <Mate key={a.key} a={a} roster={roster} chat={chat} text={text} go={go} onSignIn={onSignIn} toast={toast} mobile={mobile} />;
+  return <Mate key={a.key} a={a} roster={roster} chat={chat} text={text} go={go} toast={toast} mobile={mobile} />;
 }
 
-function Mate({ a, roster, chat, text, go, onSignIn, toast, mobile }: { a: RosterAgent; roster: RosterAgent[]; chat?: string; text?: string; go: (h: string) => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
-  const home = useHome(onSignIn).data;
-  const rosterQ = useQuery(QUERIES.roster, onSignIn);
-  const live = useLiveSave(rosterQ.reload, onSignIn);
+function Mate({ a, roster, chat, text, go, toast, mobile }: { a: RosterAgent; roster: RosterAgent[]; chat?: string; text?: string; go: (h: string) => void; toast: Toast; mobile: boolean }) {
+  const home = useHome().data;
+  const rosterQ = useQuery(QUERIES.roster);
+  const live = useLiveSave(rosterQ.reload);
   const needs = home?.needs.rows.filter((n) => n.agent?.key === a.key).length ?? 0;
   const [page, setPage] = useState<AgentPage | null>(null);
   const [pageError, setPageError] = useState("");
-  const load = useCallback(() => agentsApi.page(a.key).then((p) => (setPage(p), setPageError("")), (e) => (e instanceof SignInRequired ? onSignIn() : setPageError(e instanceof Error ? e.message : String(e)))), [a.key, onSignIn]);
+  const load = useCallback(() => agentsApi.page(a.key).then((p) => (setPage(p), setPageError("")), (e) => setPageError(e instanceof Error ? e.message : String(e))), [a.key]);
   useLive(["fleet", "tasks"], load);
   const state = faceStateOf(a, needs > 0);
   const tone = a.state === "paused" ? "idle" : state === "needs" ? "needs" : state === "working" ? "working" : a.state === "failing" ? "failed" : "idle";
@@ -68,7 +67,7 @@ function Mate({ a, roster, chat, text, go, onSignIn, toast, mobile }: { a: Roste
         <SavedReceipt live={live} />
       </Card>
       <div className="mate-grid">
-        <ChatCard key={text ?? ""} a={a} chat={chat} text={text} go={go} onSignIn={onSignIn} toast={toast} mobile={mobile} />
+        <ChatCard key={text ?? ""} a={a} chat={chat} text={text} go={go} toast={toast} mobile={mobile} />
         <aside className="mate-side" aria-label={`About ${a.name}`}>
           <ChatsCard a={a} current={chat} />
           {card?.sample && (
@@ -95,11 +94,11 @@ function Mate({ a, roster, chat, text, go, onSignIn, toast, mobile }: { a: Roste
 }
 
 /** The chat: the agent's channel chat, another of its chats (`/c/<chat>`), or a new one (`/c/new`). */
-function ChatCard({ a, chat, text, go, onSignIn, toast, mobile }: { a: RosterAgent; chat?: string; text?: string; go: (h: string) => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
+function ChatCard({ a, chat, text, go, toast, mobile }: { a: RosterAgent; chat?: string; text?: string; go: (h: string) => void; toast: Toast; mobile: boolean }) {
   const agent = { key: a.key, name: a.name };
-  const mates = useMates(onSignIn);
-  const chats = useQuery(chatsQuery(a.key), onSignIn);
-  const props = { agent, mobile, mates, go, onSignIn, toast };
+  const mates = useMates();
+  const chats = useQuery(chatsQuery(a.key));
+  const props = { agent, mobile, mates, go, toast };
   // A `?text=` prefill fills the box once: consumed when it lands, so the composer the first send mounts doesn't add it again.
   const [prefill, setPrefill] = useState(text ?? "");
   const seeded = () => (setPrefill(""), history.replaceState(null, "", location.hash.split("?")[0]));
@@ -107,7 +106,7 @@ function ChatCard({ a, chat, text, go, onSignIn, toast, mobile }: { a: RosterAge
     <SectionCard title="Chat" action={chat ? <a href={`#/agents/t/${a.key}`}>Back to the main chat</a> : undefined} flush>
       <div className="mate-chat">
         {chat === "new" ? (
-          <NewChat key="new" agent={agent} mobile={mobile} mates={mates} onSignIn={onSignIn} started={(task) => go(`#/agents/t/${a.key}/c/${task}`)} />
+          <NewChat key="new" agent={agent} mobile={mobile} mates={mates} started={(task) => go(`#/agents/t/${a.key}/c/${task}`)} />
         ) : chat ? (
           <Conversation key={chat} task={chat} {...props} draftFrom={chats.data?.current === chat ? `draft:first:${a.key}` : undefined} />
         ) : (

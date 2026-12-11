@@ -11,12 +11,12 @@ import { QueryPage } from "./QueryPage";
 import { Banner, EmptyState, PageHeader, Section, Tile, TileGrid } from "./ui";
 import "./modules.css";
 
-export function ModulesView({ onSignIn }: { onSignIn: () => void }) {
-  const q = useQuery(QUERIES.modules, onSignIn);
+export function ModulesView() {
+  const q = useQuery(QUERIES.modules);
   useEvents(["settings", "fleet"], q.reload);
-  const sw = useModuleSwitch(q.reload, onSignIn);
+  const sw = useModuleSwitch(q.reload);
   // What a module's connections ask of the owner (Set up, Connect, Reconnect, finish pairing), read from the Connections door's tiles.
-  const conns = useQuery(QUERIES.connections, onSignIn);
+  const conns = useQuery(QUERIES.connections);
   useEvents(["connections"], conns.reload);
   const askOf = (name: string) => {
     const tiles = [...(conns.data?.tiles ?? []), ...(conns.data?.added ?? [])].filter((t) => t.module === name);

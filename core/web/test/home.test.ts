@@ -52,7 +52,7 @@ async function mount(route: (path: string, method: string, body: unknown) => unk
   stubGlobal("IntersectionObserver", class { constructor(private cb: (e: { isIntersecting: boolean }[]) => void) {} observe() { this.cb([{ isIntersecting: true }]); } disconnect() {} });
   const toasts: string[] = [];
   const toastActions: { label: string; run: () => void }[] = [];
-  const el = await mountNode(createElement(HomeView, { name: "Alex", onSignIn: () => {}, toast: (t, a) => (toasts.push(t), a && toastActions.push(a)), mobile: false, timezone: "UTC", front: true, ...extra }));
+  const el = await mountNode(createElement(HomeView, { name: "Alex", toast: (t, a) => (toasts.push(t), a && toastActions.push(a)), mobile: false, timezone: "UTC", front: true, ...extra }));
   await settle();
   return { el, sent, toasts, toastActions };
 }

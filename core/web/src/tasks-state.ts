@@ -27,8 +27,8 @@ function applyLocal(b: Board, l: Local): Board {
   return { ...b, buckets, work: b.work.filter((c) => !l.gone.has(c.id)) };
 }
 
-export function useTasks(toast: Toast, onSignIn: () => void) {
-  const q = useQuery(QUERIES.board, onSignIn);
+export function useTasks(toast: Toast) {
+  const q = useQuery(QUERIES.board);
   const [local, setLocal] = useState<Local>(NONE);
   // Writes in flight: the board's reads keep the local change until the last one has been read back.
   const flying = useRef(0);

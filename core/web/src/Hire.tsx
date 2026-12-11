@@ -5,7 +5,6 @@
 // hire opens in its Studio (#/agents/m/apps/hire/<request>). `?setup=<ref>` marks that teammate's card.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useEvents } from "./events";
-import { SignInRequired } from "./kernel";
 import { agentsApi, type TeammateRow } from "./kernel-agents";
 import { FirstLook } from "./FirstLook";
 import { chatApi, sendRequests } from "./kernel-chat";
@@ -29,13 +28,13 @@ import "./hire.css";
 /** The teammate a deep link (`?install=<module>` or a `<module>:<key>` ref) names: the one its module declares, first not-yet-added. */
 const teammateFor = (rows: TeammateRow[], ref: string) => rows.find((r) => r.ref === ref) ?? rows.find((r) => r.module === ref && !r.onTeam) ?? rows.find((r) => r.module === ref);
 
-export function Hire({ setup, install, onSignIn }: { setup?: string; install?: string; onSignIn: () => void }) {
-  const q = useQuery(QUERIES.modules, onSignIn);
-  const roster = useQuery(QUERIES.roster, onSignIn);
-  const session = useQuery(QUERIES.session, onSignIn).data;
-  const connQ = useQuery(QUERIES.connections, onSignIn);
+export function Hire({ setup, install }: { setup?: string; install?: string }) {
+  const q = useQuery(QUERIES.modules);
+  const roster = useQuery(QUERIES.roster);
+  const session = useQuery(QUERIES.session).data;
+  const connQ = useQuery(QUERIES.connections);
   const conns = connQ.data;
-  const hires = useQuery(APP_QUERIES.teammateBuilds, onSignIn);
+  const hires = useQuery(APP_QUERIES.teammateBuilds);
   usePoll(hires.reload, 10_000);
   const [market, setMarket] = useState("all");
   // The pane open on one teammate (by ref) or one module (by name); `named` is the hire whose name step is up.
@@ -43,10 +42,10 @@ export function Hire({ setup, install, onSignIn }: { setup?: string; install?: s
   const [named, setNamed] = useState<string | null>(null);
   const [awaiting, setAwaiting] = useState<{ module: string; had: string[] } | null>(null);
   const [mates, setMates] = useState<TeammateRow[] | null>(null);
-  const loadMates = useCallback(() => agentsApi.teammates().then((t) => setMates(t.rows), (e) => (e instanceof SignInRequired ? onSignIn() : setMates([]))), [onSignIn]);
+  const loadMates = useCallback(() => agentsApi.teammates().then((t) => setMates(t.rows), () => setMates([])), []);
   useEffect(() => void loadMates(), [loadMates]);
   useEvents(["settings", "fleet", "connections"], () => (void q.reload(), void loadMates(), void roster.reload(), void connQ.reload()));
-  const sw = useModuleSwitch(() => Promise.all([q.reload(), loadMates()]), onSignIn);
+  const sw = useModuleSwitch(() => Promise.all([q.reload(), loadMates()]));
   // The hire's name step: once the teammate just added shows on the team and the roster, the owner may name it before the first chat.
   useEffect(() => {
     const row = awaiting ? mates?.find((r) => r.module === awaiting.module && r.onTeam && !awaiting.had.includes(r.ref)) : undefined;
@@ -96,7 +95,7 @@ export function Hire({ setup, install, onSignIn }: { setup?: string; install?: s
   return (
     <Page className="hire" label="Hire a teammate">
       {header}
-      <HireBar onSignIn={onSignIn} />
+      <HireBar />
       {building.length > 0 && (
         <Section title="Hires under way" count={building.length}>
           <div className="apps-cards">{building.map((b) => <BuildCard key={b.name} b={b} href={`#/agents/m/apps/hire/${b.name}`} />)}</div>
@@ -113,7 +112,7 @@ export function Hire({ setup, install, onSignIn }: { setup?: string; install?: s
       {people.length > 0 && (
         <Section title="Teammates" count={people.length}>
           <div className="hire-grid">
-            {people.map((r, i) => <TeammateCard key={r.ref} row={r} i={i} marked={r.ref === setup} mod={mods.find((m) => m.name === r.module)} onAdd={(m) => void add(m)} onOpen={() => setPane({ mate: r.ref })} onSignIn={onSignIn} />)}
+            {people.map((r, i) => <TeammateCard key={r.ref} row={r} i={i} marked={r.ref === setup} mod={mods.find((m) => m.name === r.module)} onAdd={(m) => void add(m)} onOpen={() => setPane({ mate: r.ref })} />)}
           </div>
         </Section>
       )}
@@ -166,10 +165,10 @@ export function Hire({ setup, install, onSignIn }: { setup?: string; install?: s
  * designs one. "New teammate: <text>" goes to its chat; the owner lands in the hire's Studio, which holds the request open by its
  * identifier until the Architect's record exists. Without the agent builder on the roster the bar says where to turn it on.
  */
-function HireBar({ onSignIn }: { onSignIn: () => void }) {
+function HireBar() {
   const [builder, setBuilder] = useState<boolean | null>(null);
   // Read again when a module or an agent changes, so turning the agent builder on from this page enables the bar.
-  const readBuilder = useCallback(() => agentsApi.read().then((r) => setBuilder(r.roster.some((a) => a.key === BUILDER_KEYS.teammate && a.state !== "paused")), (e) => (e instanceof SignInRequired ? onSignIn() : setBuilder(false))), [onSignIn]);
+  const readBuilder = useCallback(() => agentsApi.read().then((r) => setBuilder(r.roster.some((a) => a.key === BUILDER_KEYS.teammate && a.state !== "paused")), () => setBuilder(false)), []);
   useEffect(() => void readBuilder(), [readBuilder]);
   useEvents(["settings", "fleet"], () => void readBuilder());
   const [text, setText] = useState("");
@@ -188,8 +187,7 @@ function HireBar({ onSignIn }: { onSignIn: () => void }) {
       // The owner may have moved on while it was filed: only the page that asked is taken to the Studio.
       if (location.hash.startsWith("#/agents/hire")) location.hash = `#/agents/m/apps/hire/${identifier.toLowerCase()}`;
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(`Couldn't ask the Agent Architect: ${e instanceof Error ? e.message : String(e)}`);
+      setError(`Couldn't ask the Agent Architect: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -218,7 +216,7 @@ function HireBar({ onSignIn }: { onSignIn: () => void }) {
  * One teammate as the owner meets it. Not on the team: Add turns its module on (Undo on the receipt). On the team: Connect while
  * its module still needs a connection, else Open, and Start resumes its paused routines (and its staff's) as one save.
  */
-function TeammateCard({ row, i, marked, mod, onAdd, onOpen, onSignIn }: { row: TeammateRow; i: number; marked: boolean; mod?: ModuleRow; onAdd: (m: ModuleRow) => void; onOpen: () => void; onSignIn: () => void }) {
+function TeammateCard({ row, i, marked, mod, onAdd, onOpen }: { row: TeammateRow; i: number; marked: boolean; mod?: ModuleRow; onAdd: (m: ModuleRow) => void; onOpen: () => void }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [started, setStarted] = useState(false);
@@ -229,8 +227,7 @@ function TeammateCard({ row, i, marked, mod, onAdd, onOpen, onSignIn }: { row: T
       setStarted(true);
       setNote(r.resumed ? `${row.name} is set up: ${r.resumed === 1 ? "one routine" : `${r.resumed} routines`} resumed.` : `${row.name} is set up.`);
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setNote(e instanceof Error ? e.message : String(e));
+      setNote(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -247,7 +244,7 @@ function TeammateCard({ row, i, marked, mod, onAdd, onOpen, onSignIn }: { row: T
       </div>
       {row.sample && <p className="hire-card-desc">{row.sample}</p>}
       {note && <p className="hire-card-note" role="status">{note}</p>}
-      {started && <FirstLook row={row} onSignIn={onSignIn} />}
+      {started && <FirstLook row={row} />}
       <Disclosure summary="Advanced">
         <dl className="hire-facts">
           <dt>Module</dt>

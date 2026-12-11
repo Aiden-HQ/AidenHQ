@@ -1,7 +1,6 @@
 // Settings' building blocks, shared by every page: the page header, grouped rows, and the
 // read of one scope's rows with its history (`useSettingsRead`). A change is saved by SettingsCard (draft, receipt, Undo).
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { SignInRequired } from "./kernel";
 import { useEvents } from "./events";
 import { settingsApi, type SettingsRead } from "./kernel-settings";
 import { PageHeader } from "./ui";
@@ -46,7 +45,7 @@ export type SettingsHook = ReturnType<typeof useSettingsRead>;
  * One scope's rows (`core`, or a module) and its recent revisions. It follows the `settings` event, and every 4 s while a
  * host-applied row is still applying. A refetch only replaces `data`: a card's draft and the bases it was made on stay.
  */
-export function useSettingsRead(scope: string, onSignIn: () => void) {
+export function useSettingsRead(scope: string) {
   const [data, setData] = useState<SettingsRead | null>(null);
   const [error, setError] = useState("");
   const live = useRef(true);
@@ -60,10 +59,9 @@ export function useSettingsRead(scope: string, onSignIn: () => void) {
       const r = await settingsApi.read(scope);
       if (live.current) (setData(r), setError(""));
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else if (live.current) setError((e as Error).message);
+      if (live.current) setError((e as Error).message);
     }
-  }, [scope, onSignIn]);
+  }, [scope]);
   useEffect(() => void reload(), [reload]);
   useEvents(["settings"], reload);
   // Polled until the host settles: a host apply emits no settings event when it lands.

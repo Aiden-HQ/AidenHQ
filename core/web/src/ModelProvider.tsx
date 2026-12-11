@@ -4,7 +4,7 @@
 // once, on this page, not on a Connections tile. Each provider keeps its own picks.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEvents } from "./events";
-import { HttpStatusError, SignInRequired, type C, type Of } from "./kernel";
+import { HttpStatusError, type C, type Of } from "./kernel";
 import { providerApi, providerName, type ProviderTile, type Started } from "./kernel-provider";
 import { SettingsCard, History, pick } from "./SettingsForm";
 import { Group, Page, type SettingsHook } from "./settings-ui";
@@ -28,12 +28,12 @@ const ROLES = [
 /** What the sign-in of one provider is doing right now, beside its row. */
 type Flow = { id: string } & ({ kind: "paste"; url: string } | { kind: "device"; code: string; verifyUrl: string; expiresAt?: number } | { kind: "key" });
 
-function ProviderChoice({ value, set, tiles, owner, refresh, onSignIn }: { value: string; set: (v: unknown) => void; tiles: ProviderTile[]; owner: boolean; refresh: () => unknown; onSignIn: () => void }) {
+function ProviderChoice({ value, set, tiles, owner, refresh }: { value: string; set: (v: unknown) => void; tiles: ProviderTile[]; owner: boolean; refresh: () => unknown }) {
   const [flow, setFlow] = useState<Flow | null>(null);
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  const fail = (e: unknown) => (e instanceof SignInRequired ? onSignIn() : setNote(e instanceof Error ? e.message : String(e)));
+  const fail = (e: unknown) => (setNote(e instanceof Error ? e.message : String(e)));
   const run = async (f: () => Promise<unknown>) => {
     setBusy(true);
     setNote("");
@@ -180,7 +180,7 @@ function PicksControl({ value, set, provider, suggestions }: { value: unknown; s
   );
 }
 
-export function ModelProviderPage({ owner, models, settings: { data, error, reload }, onSignIn }: { owner: boolean; /** Model ids worth offering (the agents' own). */ models: string[]; settings: SettingsHook; onSignIn: () => void }) {
+export function ModelProviderPage({ owner, models, settings: { data, error, reload } }: { owner: boolean; /** Model ids worth offering (the agents' own). */ models: string[]; settings: SettingsHook }) {
   const [conns, setConns] = useState<Connections | null>(null);
   const [cerr, setCerr] = useState("");
   const readConns = useCallback(async () => {
@@ -188,10 +188,9 @@ export function ModelProviderPage({ owner, models, settings: { data, error, relo
       setConns(await providerApi.read());
       setCerr("");
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setCerr(e instanceof Error ? e.message : String(e));
+      setCerr(e instanceof Error ? e.message : String(e));
     }
-  }, [onSignIn]);
+  }, []);
   useEffect(() => void readConns(), [readConns]);
   useEvents(["connections"], readConns);
 
@@ -208,8 +207,8 @@ export function ModelProviderPage({ owner, models, settings: { data, error, relo
           <SettingsCard
             rows={provider}
             reload={() => Promise.all([reload(), readConns()])}
-            onSignIn={onSignIn}
-            opts={{ model_provider: { wide: true, sub: "Only a connected provider can run the agents.", control: (v, set) => <ProviderChoice value={String(v ?? active)} set={set} tiles={tiles} owner={owner} refresh={() => Promise.all([reload(), readConns()])} onSignIn={onSignIn} /> } }}
+           
+            opts={{ model_provider: { wide: true, sub: "Only a connected provider can run the agents.", control: (v, set) => <ProviderChoice value={String(v ?? active)} set={set} tiles={tiles} owner={owner} refresh={() => Promise.all([reload(), readConns()])} /> } }}
           />
         ) : <p className="muted">Loading…</p>}
       </Group>
@@ -219,12 +218,12 @@ export function ModelProviderPage({ owner, models, settings: { data, error, relo
           <SettingsCard
             rows={picks}
             reload={reload}
-            onSignIn={onSignIn}
+           
             opts={{ model_picks: { wide: true, sub: "Each provider keeps its own picks.", control: (v, set) => <PicksControl value={v} set={set} provider={active} suggestions={models} /> } }}
           />
         ) : <p className="muted">Loading…</p>}
       </Group>}
-      {data && <History rows={[...provider, ...picks]} revisions={data.revisions} reload={reload} onSignIn={onSignIn} />}
+      {data && <History rows={[...provider, ...picks]} revisions={data.revisions} reload={reload} />}
     </Page>
   );
 }

@@ -1,6 +1,5 @@
 // Settings' Phone app card: install AidenHQ on a phone or desktop, turn on its notifications, and see which devices get them.
 import { useCallback, useEffect, useState } from "react";
-import { SignInRequired } from "./kernel";
 import { pushApi, type PushDevice } from "./kernel-push";
 import { hereId, platformOf, preparePush, pushSupported, removeDevice, standalone, subscribeHere, type Prepared } from "./phone";
 import { agoLabel } from "./util";
@@ -12,7 +11,7 @@ const INSTALL = {
   desktop: "In Chrome or Edge, click the install icon in the address bar. Safari: File, Add to Dock.",
 } as const;
 
-export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => void }) {
+export function PhoneApp({ owner }: { owner: boolean }) {
   const platform = platformOf();
   const app = standalone();
   const [prepared, setPrepared] = useState<Prepared | null>(null);
@@ -24,9 +23,9 @@ export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => 
   // iOS subscribes only from an installed app.
   const needsInstall = platform === "ios" && !app;
 
-  const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setNote((e as Error).message)), [onSignIn]);
+  const fail = useCallback((e: unknown) => setNote((e as Error).message), []);
   // The worker and the key load now, so the tap below can subscribe at once (iOS needs the subscribe call to come from the tap).
-  const refused = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setOff((e as Error).message)), [onSignIn]);
+  const refused = useCallback((e: unknown) => setOff((e as Error).message), []);
   useEffect(() => {
     if (!owner) return;
     // Any browser lists the enrolled devices; only one that can subscribe loads the worker for the tap.

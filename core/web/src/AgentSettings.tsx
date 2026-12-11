@@ -4,7 +4,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { AgentGrants } from "./AgentGrants";
 import { useLive } from "./events";
-import { SignInRequired } from "./kernel";
 import type { AgentPage } from "./kernel-agents";
 import { opsApi, type ScheduledRow } from "./kernel-ops";
 import { providerName } from "./kernel-provider";
@@ -21,25 +20,26 @@ const EFFORTS = ["low", "medium", "high", "max"] as const;
 type Models = Record<string, { model: string; effort: string } | undefined>;
 const field = (page: AgentPage, name: string): SettingRow | undefined => page.settings.find((r) => r.subject.kind === "agent" && r.subject.field === name);
 
-export function AgentSettings({ page, live, reload, onSignIn }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; reload: () => unknown; onSignIn: () => void }) {
+export function AgentSettings({ page, live, reload }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; reload: () => unknown }) {
   return (
     <div className="agp-settings">
-      <Model page={page} live={live} onSignIn={onSignIn} />
+      <Model page={page} live={live} />
       <Parallel page={page} live={live} />
       <Described page={page} live={live} />
-      <Routines page={page} live={live} reload={reload} onSignIn={onSignIn} />
+      <Routines page={page} live={live} reload={reload} />
       <AgentGrants page={page} live={live} />
-      <Details page={page} onSignIn={onSignIn} />
+      <Details page={page} />
       <Recent page={page} live={live} />
     </div>
   );
 }
 
 /** The provider in use: the model pick is per provider, so switching provider keeps each one's pick. */
-function Model({ page, live, onSignIn }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; onSignIn: () => void }) {
+function Model({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiveSave> }) {
   const [provider, setProvider] = useState<string | null>(null);
   // Read again on every settings change: a provider switched in another tab must move the pick this Save edits.
-  useLive(["settings"], () => settingsApi.read("core").then((r) => setProvider(String(r.rows.find((x) => x.key === "setting:model_provider")?.value ?? "openrouter")), (e) => e instanceof SignInRequired && onSignIn()));
+  // ignore: an unread provider keeps the default's catalog
+  useLive(["settings"], () => settingsApi.read("core").then((r) => setProvider(String(r.rows.find((x) => x.key === "setting:model_provider")?.value ?? "openrouter")), () => {}));
   const row = field(page, "models");
   const [catalog, refreshCatalog] = useModelCatalog(provider);
   const picks = (row?.value ?? {}) as Models;
@@ -141,9 +141,9 @@ function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof us
 }
 
 /** Its routines: each pauses or resumes at once, on the revision the Scheduled page reads. */
-function Routines({ page, live, reload, onSignIn }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; reload: () => unknown; onSignIn: () => void }) {
+function Routines({ page, live, reload }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; reload: () => unknown }) {
   const [rows, setRows] = useState<ScheduledRow[] | null>(null);
-  const load = useCallback(() => opsApi.schedules().then((r) => setRows(r.rows), (e) => (e instanceof SignInRequired ? onSignIn() : setRows([]))), [onSignIn]);
+  const load = useCallback(() => opsApi.schedules().then((r) => setRows(r.rows), () => setRows([])), []);
   useEffect(() => void load(), [load, page.profile.schedules]);
   const mine = (rows ?? []).filter((s) => s.agent.key === page.profile.key);
   if (!mine.length) return null;
@@ -165,8 +165,8 @@ function Routines({ page, live, reload, onSignIn }: { page: AgentPage; live: Ret
 }
 
 /** Where the agent comes from and whom it reports to. */
-function Details({ page, onSignIn }: { page: AgentPage; onSignIn: () => void }) {
-  const roster = useQuery(QUERIES.roster, onSignIn).data?.roster;
+function Details({ page }: { page: AgentPage }) {
+  const roster = useQuery(QUERIES.roster).data?.roster;
   const p = page.profile;
   const boss = roster?.find((a) => a.id === p.reportsTo);
   return (

@@ -22,7 +22,7 @@ import { ago, dayDate, fileSize, when } from "./util";
 
 const MAX_FILE = 25 * 1024 * 1024;
 
-export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId: string; t: TasksState; onClose: () => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
+export function TaskPage({ refId, t, onClose, toast, mobile }: { refId: string; t: TasksState; onClose: () => void; toast: Toast; mobile: boolean }) {
   const [issue, setIssue] = useState<IssueView | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -104,7 +104,7 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
           {issue && (
             <div className="tk-d">
               {editing ? (
-                <TaskEdit key={issue.id} issue={issue} projects={board?.projects ?? []} busy={busy} save={(e) => run("save", () => tasksApi.edit(issue.id, e), "Saved")} cancel={() => setEditing(false)} onSignIn={onSignIn} />
+                <TaskEdit key={issue.id} issue={issue} projects={board?.projects ?? []} busy={busy} save={(e) => run("save", () => tasksApi.edit(issue.id, e), "Saved")} cancel={() => setEditing(false)} />
               ) : (
                 <h2 className="tk-title">{issue.title}</h2>
               )}
@@ -142,7 +142,7 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
                   </ul>
                 </section>
               )}
-              {!issue.asideOf && <SideChat key={issue.id} issue={issue} mobile={mobile} go={(h) => (location.hash = h)} onSignIn={onSignIn} toast={toast} onChanged={() => void load()} />}
+              {!issue.asideOf && <SideChat key={issue.id} issue={issue} mobile={mobile} go={(h) => (location.hash = h)} toast={toast} onChanged={() => void load()} />}
               <TaskBody issue={issue} prefix={prefixOf(board)} toast={toast} onChanged={() => void load().then(() => t.reload())} />
             </div>
           )}

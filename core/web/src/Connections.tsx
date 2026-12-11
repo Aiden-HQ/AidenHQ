@@ -67,8 +67,8 @@ function SignInFailed({ why, t, onDismiss }: { why: string; t?: ConnectionTile; 
   );
 }
 
-export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: () => void }) {
-  const q = useQuery(QUERIES.connections, onSignIn);
+export function ConnectionsView({ add }: { add?: boolean }) {
+  const q = useQuery(QUERIES.connections);
   useEvents(["connections", "settings"], q.reload);
   // A connect/authorize link (a source's `needs_authorization` state, Aiden's connect tool) opens that connection's dialog,
   // including when the owner follows a second one while this page is already open (the route's `connect` changes).
@@ -153,7 +153,7 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
       <PageHeader title="Connections" sub="The outside systems your team reads and writes: sign in once, and the agents you allow can use it." actions={add ? undefined : <><Button variant="quiet" onClick={() => void q.reload()}>Check again</Button><a className={`btn${d && !modelOff && !fixFirst ? " primary" : ""}`} href="#/connections/add">Add connection</a></>} />
       {failed && failed.connection !== sel?.name && <SignInFailed why={failed.why} onDismiss={dismissFailed} />}
       {add ? (
-        <AddConnection prefill={new URLSearchParams(location.hash.split("?")[1] ?? "")} onDone={(name, signIn) => void q.reload().then(() => (location.hash = "#/connections", setOpen(name), setSaved(signIn ? null : name)))} onCancel={() => (location.hash = "#/connections")} onSignIn={onSignIn} />
+        <AddConnection prefill={new URLSearchParams(location.hash.split("?")[1] ?? "")} onDone={(name, signIn) => void q.reload().then(() => (location.hash = "#/connections", setOpen(name), setSaved(signIn ? null : name)))} onCancel={() => (location.hash = "#/connections")} />
       ) : !d ? (
         q.error ? (
           <EmptyState action={<Button onClick={() => void q.reload()}>Try again</Button>}><strong>Couldn't load your connections.</strong> {q.error}</EmptyState>
@@ -175,7 +175,7 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
               <TileGrid>{g.connected.map((t) => tileOf(t))}</TileGrid>
             </Section>
           )}
-          <Suggestions onSignIn={onSignIn} />
+          <Suggestions />
           {g.notConnected.length > 0 && (
             <Section title="Not connected yet" count={g.notConnected.length}>
               {compact(g.notConnected)}
@@ -186,7 +186,7 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
               {compact(g.extras)}
             </Disclosure>
           )}
-          <SourcesSection onSignIn={onSignIn} />
+          <SourcesSection />
           {all.length === 0 && <EmptyState><strong>No connections yet.</strong> Modules that talk to an outside system list it here.</EmptyState>}
           {g.builtIn.length > 0 && (
             <Disclosure summary={`Built in (${g.builtIn.length})`}>
@@ -205,12 +205,12 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
           <OrganisationPicker choices={d.organisations} chosen={d.organisation.chosen} suggested={d.organisation.suggested} onApplied={() => { setOrg(false); void q.reload(); }} compact />
         </Dialog>
       )}
-      {sel && <Detail t={sel} failure={failed && failed.connection === sel.name ? <SignInFailed why={failed.why} t={sel} onDismiss={dismissFailed} /> : undefined} addedTile={d?.added.find((x) => x.name === sel.name)} onClose={() => setOpen(null)} reload={q.reload} onSignIn={onSignIn} />}
+      {sel && <Detail t={sel} failure={failed && failed.connection === sel.name ? <SignInFailed why={failed.why} t={sel} onDismiss={dismissFailed} /> : undefined} addedTile={d?.added.find((x) => x.name === sel.name)} onClose={() => setOpen(null)} reload={q.reload} />}
     </main>
   );
 }
 
-function Detail({ t, failure, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile; failure?: React.ReactNode; addedTile: AddedTile | undefined; onClose: () => void; reload: () => Promise<void>; onSignIn: () => void }) {
+function Detail({ t, failure, addedTile, onClose, reload }: { t: ConnectionTile; failure?: React.ReactNode; addedTile: AddedTile | undefined; onClose: () => void; reload: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
@@ -315,7 +315,7 @@ function Detail({ t, failure, addedTile, onClose, reload, onSignIn }: { t: Conne
           <Switch on={t.bulkIngest} label="Ingest everything" onChange={(on) => void act(() => connectionsApi.ingest(t.name, on))} disabled={busy} />
         </FieldRow>
         {!addedTile && t.tools.read + t.tools.write > 0 && <ConnectionTools connection={t.name} title={t.title} />}
-        {addedTile && <ListedPanel tile={addedTile} primary={t.view.state === "connected"} reload={reload} onRemoved={onClose} onSignIn={onSignIn} />}
+        {addedTile && <ListedPanel tile={addedTile} primary={t.view.state === "connected"} reload={reload} onRemoved={onClose} />}
         <Facts items={[["Connected", t.connectedAt ? when(t.connectedAt) : null], ["Last worked", t.lastOkAt ? when(t.lastOkAt) : null], ["Account", t.account]]} />
         {ways.length > 0 && (
           <p className="setup-hint">

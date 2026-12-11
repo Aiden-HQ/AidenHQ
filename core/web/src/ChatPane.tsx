@@ -28,8 +28,8 @@ function dayLabel(iso: string): string {
 }
 
 /** Whom "@" offers: the teammates (hidden staff never). */
-export function useMates(onSignIn: () => void): Mate[] {
-  const roster = useQuery(QUERIES.chatAgents, onSignIn).data?.roster ?? [];
+export function useMates(): Mate[] {
+  const roster = useQuery(QUERIES.chatAgents).data?.roster ?? [];
   return useMemo(() => roster.filter(isTeammate).map((a) => ({ key: a.key, name: a.name, job: a.teammate!.job })), [roster]);
 }
 
@@ -38,7 +38,7 @@ const Speaker = ({ name, size, mates }: { name: string; size: number; mates: Mat
 
 // ------------------------------------------------------------------ the conversation
 
-type Chat = { agent: { key: string; name: string }; mobile: boolean; mates: Mate[]; go: (h: string) => void; onSignIn: () => void; toast: Toast; /** Ask Aiden: the header drops the agent's face. */ compact?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode; /** A draft key whose words seed this chat's composer when its own key is empty (a channel chat keeps its first-message draft). */ draftFrom?: string };
+type Chat = { agent: { key: string; name: string }; mobile: boolean; mates: Mate[]; go: (h: string) => void; toast: Toast; /** Ask Aiden: the header drops the agent's face. */ compact?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode; /** A draft key whose words seed this chat's composer when its own key is empty (a channel chat keeps its first-message draft). */ draftFrom?: string };
 
 /** A send whose outcome the page can't know (a network failure may still have landed): the words stay a draft and the note says to check. */
 export class UnconfirmedSend extends Error {}
@@ -75,8 +75,8 @@ export function PendingBubble({ text, files, state, error, failedLabel = "Not se
 }
 
 /** One chat's thread, with its composer, live reply text and the Settle / Bring back button. */
-export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, toast, compact, intercept, seed, onSeeded, starters, empty, draftFrom }: Chat & { task: string }) {
-  const query = useQuery(threadQuery(task), onSignIn);
+export function Conversation({ agent: asked, task, mobile, mates, go, toast, compact, intercept, seed, onSeeded, starters, empty, draftFrom }: Chat & { task: string }) {
+  const query = useQuery(threadQuery(task));
   const thread = query.data ?? null;
   // Whom the chat is with: what the kernel says once the thread is read, else who the caller opened it for.
   const agent = thread?.chat?.agent ?? asked;
@@ -133,9 +133,6 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
       if (text.trim()) await chatApi.say(task, text, requests.current.idFor(text));
       requests.current.landed();
       await Promise.resolve(load());
-    } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      throw e;
     } finally {
       setSending((p) => p.filter((x) => x.id !== id));
     }
@@ -155,8 +152,7 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
       await chatApi.settle(task, settled);
       await Promise.resolve(load());
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else toast(`Couldn't ${settled ? (compact ? "archive" : "settle") : "bring back"} this chat: ${(e as Error).message}`);
+      toast(`Couldn't ${settled ? (compact ? "archive" : "settle") : "bring back"} this chat: ${(e as Error).message}`);
     } finally {
       setSettling(false);
     }
@@ -170,7 +166,6 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
       await Promise.resolve(load());
       return r.stopped ? "" : "Nothing was running.";
     } catch (e) {
-      if (e instanceof SignInRequired) return onSignIn(), "";
       return e instanceof HttpStatusError ? e.message : `Couldn't stop: ${(e as Error).message}`;
     }
   };
@@ -179,11 +174,10 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
       chatApi.notRight(task, text, reply).then(
         () => void load(),
         (e: Error) => {
-          if (e instanceof SignInRequired) onSignIn();
           throw e;
         },
       ),
-    [task, load, onSignIn],
+    [task, load],
   );
 
   const lines = useMemo(() => foldNotes((thread?.comments ?? []).map(lineOf)), [thread?.comments]);
@@ -336,7 +330,7 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
 
 /** The agent's current chat: its chat task, found through the agent. `compact` (Ask Aiden) drops the header's face. */
 export function AgentChat({ agent, ...rest }: Chat) {
-  const chats = useQuery(chatsQuery(agent.key), rest.onSignIn);
+  const chats = useQuery(chatsQuery(agent.key));
   useEvents(["chat"], chats.reload);
   // The chat task is made by the first message (the kernel's POST /api/agents/:key/chat): until then `current` is null.
   const [made, setMade] = useState<string | null>(null);
@@ -364,7 +358,7 @@ export function AgentChat({ agent, ...rest }: Chat) {
 const filesOnly = (n: number) => (n === 1 ? "Attached a file" : `Attached ${n} files`);
 
 /** A chat that doesn't exist yet: the composer alone. Its first message makes the chat, then the pane shows the thread. */
-function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeeded, starters, empty, started, onOpening }: Chat & { started: (task: string) => void; /** True while the first message's files are still landing. */ onOpening: (opening: boolean) => void }) {
+function FirstMessage({ agent, mobile, mates, intercept, seed, onSeeded, starters, empty, started, onOpening }: Chat & { started: (task: string) => void; /** True while the first message's files are still landing. */ onOpening: (opening: boolean) => void }) {
   const requests = useRef(sendRequests());
   // The words the kernel has taken: the composer drops them from its own state at once, not only from storage.
   const [accepted, setAccepted] = useState<{ text: string; n: number } | undefined>(undefined);
@@ -426,7 +420,6 @@ function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeede
         throw new UnconfirmedSend("Couldn't confirm a file reached Aiden; check the chat before sending again.");
       }
       setPending((now) => (now?.id === p.id ? { ...now, state: "failed", error: (e as Error).message } : now));
-      if (e instanceof SignInRequired) onSignIn();
       // The words went through, so the chat exists: keep its composer for the failed file, but let the owner into it. A
       // send that failed outright may still have made a chat, so stop holding the pane on the composer in that case.
       if (task) setUnattached(task);
@@ -460,7 +453,7 @@ function FirstMessage({ agent, mobile, mates, onSignIn, intercept, seed, onSeede
 }
 
 /** A chat with no messages yet (`#/agents/<key>/c/new`): the composer alone. Its first message makes the chat, beside the agent's others. */
-export function NewChat({ agent, mobile, mates, onSignIn, started }: Pick<Chat, "agent" | "mobile" | "mates" | "onSignIn"> & { started: (task: string) => void }) {
+export function NewChat({ agent, mobile, mates, started }: Pick<Chat, "agent" | "mobile" | "mates"> & { started: (task: string) => void }) {
   // The chat is opened only if this view is still the one showing: the owner may have moved on while the first message was in flight.
   const here = useRef(true);
   const requests = useRef(sendRequests());
@@ -517,7 +510,6 @@ export function NewChat({ agent, mobile, mates, onSignIn, started }: Pick<Chat, 
         throw new UnconfirmedSend("Couldn't confirm a file reached Aiden; check the chat before sending again.");
       }
       setPending((now) => (now?.id === p.id ? { ...now, state: "failed", error: (e as Error).message } : now));
-      if (e instanceof SignInRequired) onSignIn();
       if (made) setUnattached(made);
       throw e;
     } finally {

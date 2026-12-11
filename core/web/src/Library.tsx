@@ -3,7 +3,7 @@
 // `?entry=<name>` opens that listing's dialog (Aiden's suggestions link there).
 import { useEffect, useState } from "react";
 import { useEvents } from "./events";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { HttpStatusError } from "./kernel";
 import { modulesApi, type Listing, type MarketplaceRow } from "./kernel-modules";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { QUERIES, useQuery } from "./queries";
@@ -26,17 +26,17 @@ function sourceLink(l: Listing): string | undefined {
 const pinOf = (l: Listing) => ({ url: l.from.url, path: l.from.path, sha: l.sha });
 const pinKey = (l: Listing) => `${l.marketplace}/${l.name}@${l.from.url}#${l.from.path}@${l.sha}`;
 
-export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?: string }) {
-  const q = useQuery(QUERIES.modules, onSignIn);
-  const sources = useQuery(QUERIES.marketplaces, onSignIn);
+export function LibraryView({ entry }: { entry?: string }) {
+  const q = useQuery(QUERIES.modules);
+  const sources = useQuery(QUERIES.marketplaces);
   const reload = () => Promise.all([q.reload(), sources.reload()]);
   useEvents(["settings"], reload);
   // The install, and a source's add, move or removal, are settings revisions: the receipt's Undo takes them back.
-  const live = useLiveSave(reload, onSignIn);
+  const live = useLiveSave(reload);
   const [search, setSearch] = useState("");
   const [kind, setKind] = useState<"all" | "recipes" | "modules">("all");
   const [gone, setGone] = useState<string | null>(null);
-  const conn = useQuery(QUERIES.connections, onSignIn).data;
+  const conn = useQuery(QUERIES.connections).data;
   // Custom connections the owner added are listed apart from the module tiles: both count as connected.
   const tiles = conn && [...conn.tiles, ...conn.added];
   const [open, setOpen] = useState<string | null>(entry ?? null);
@@ -57,9 +57,8 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
       setOpen(null);
       await q.reload();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
       // 409 `moved`: the marketplace pinned another commit while the owner read; the dialog reads the new one.
-      else if (e instanceof HttpStatusError && e.code === "moved") (setMoved(true), setUnderstood(""), await q.reload());
+      if (e instanceof HttpStatusError && e.code === "moved") (setMoved(true), setUnderstood(""), await q.reload());
       else setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
     } finally {
       setInstalling(false);
@@ -101,7 +100,7 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
             ) : (
               <EmptyState action={needle || kind !== "all" ? <Button onClick={() => (setSearch(""), setKind("all"))}>Clear filters</Button> : <a className="btn" href="#/agents/modules">Back to Modules</a>}>{needle ? <><strong>Nothing matches "{search.trim()}".</strong></> : <><strong>Everything listed is installed.</strong> New listings show here when a marketplace adds one.</>}</EmptyState>
             )}
-            <Sources rows={sources.data?.marketplaces} error={sources.error} live={live} onSignIn={onSignIn} />
+            <Sources rows={sources.data?.marketplaces} error={sources.error} live={live} />
             <Dialog
               open={target !== undefined}
               onClose={() => (setOpen(null), setProblem(""), location.hash.includes("entry=") && location.replace("#/agents/library"))}
@@ -168,7 +167,7 @@ type Draft = { name: string; url: string; ref: string };
  * its branch or tag names when you add it (the board looks that up: nobody pastes a hash) and moves only when you move it. Each add, move and removal is a saved revision (Undo on the receipt above); a
  * source an enabled module runs from stays until that module is turned off.
  */
-function Sources({ rows, error, live, onSignIn }: { rows: MarketplaceRow[] | undefined; error: string; live: Live; onSignIn: () => void }) {
+function Sources({ rows, error, live }: { rows: MarketplaceRow[] | undefined; error: string; live: Live }) {
   // `adding` is the new source's form; `moving` the name of the source whose commit is being changed.
   const [adding, setAdding] = useState<Draft | null>(null);
   const [moving, setMoving] = useState<{ name: string; ref: string } | null>(null);
@@ -183,8 +182,7 @@ function Sources({ rows, error, live, onSignIn }: { rows: MarketplaceRow[] | und
       const { sha, rev } = await modulesApi.resolveMarketplace(url, ref.trim() || undefined, name);
       return await then(sha, rev);
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
+      setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
       return false;
     } finally {
       setLooking(false);
