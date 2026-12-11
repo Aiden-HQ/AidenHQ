@@ -536,8 +536,11 @@ test("the settling migration opens a delivery wait with a notice and arms the pr
     w.tx((x) => createTask(x, { title, assignee: { agent: row.agent_id }, parent: task, by: { kind: "agent", agent: row.agent_id, attempt: AttemptId.parse(row.attempt_id) }, authority: "external", effect: { key: title, item: "legacy" }, ...(waiting ? { waiting: waiting as never } : {}) }));
   const detached = await mk("Waits on a delivery", { kind: "delivery", wait: `write:${row.id}:delivery`, write: row.id });
   const run = await mk("A run waits", { kind: "delivery", run: "r1", wait: "o:delivery:w", write: row.id });
-  const confirm = await mk("Confirm whether chat.send was delivered");
+  const confirm = await mk("Confirm whether chat.send was delivered", { kind: "delivery", wait: `write:${row.id}:delivery`, write: row.id });
   await w.q("update core.writes set wait_task = $2 where id = $1", [row.id, confirm]);
+  // Input it was handed and never read: its pending row is retired in place, never deleted.
+  await w.q("insert into core.pending (workspace_id, agent_id, task_id, revision, acked) values ($1, $2, $3, 1, 0)", [w.ws, row.agent_id, confirm]);
+  await w.q("insert into core.inputs (workspace_id, agent_id, task_id, revision, sender, authority, body) values ($1, $2, $3, 1, '{\"kind\":\"system\"}', 'external', '{\"kind\":\"assigned\"}')", [w.ws, row.agent_id, confirm]);
   const item = crypto.randomUUID();
   await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'done')", [w.ws, item, row.agent_id, task]);
   await w.q("insert into core.write_ops (workspace_id, item, epoch, digest, ordinal, step_key, prepared, write_id, legacy) values ($1, $2, 'pre-upgrade', 'd', 1, 'k', 'd', $3, true)", [w.ws, item, row.id]);
@@ -555,6 +558,9 @@ test("the settling migration opens a delivery wait with a notice and arms the pr
   // A run parked on a delivery keeps its wait: ending it takes the engine.
   expect((await w.q("select status, waiting_on->>'kind' as kind from core.tasks where id = $1", [run]))[0]).toEqual({ status: "waiting_owner", kind: "delivery" });
   expect((await w.q("select status from core.tasks where id = $1", [confirm]))[0].status).toBe("cancelled");
+  // Its pending row stays with its input, retired: nothing is owed, so nothing runs.
+  expect(await w.q("select 1 from core.pending where task_id = $1 and revision = acked and live_run is null", [confirm])).toHaveLength(1);
+  expect(await w.q("select 1 from core.fact_waits where task_id = $1", [confirm])).toEqual([]);
   expect((await writes(task))[0].wait_task).toBeNull();
   expect(await w.q("select 1 from core.write_ops where item = $1", [item])).toEqual([]);
   expect(await w.q("select 1 from core.write_ops where item = $1", [live])).toHaveLength(1);
