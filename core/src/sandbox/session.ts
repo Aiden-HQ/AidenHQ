@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ComputerYaml, declaredEvidence, SessionResult, CodeSessionSpec } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
 import { effectKey } from "../engine/index.ts";
-import { CODE, SandboxId, inputSchema, refuse, type Actor, type AttemptRef, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { CODE, errText, SandboxId, inputSchema, refuse, type Actor, type AttemptRef, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels, CLAUDE_PICKS, OPENROUTER_PICKS } from "../models/index.ts";
 import { authorize, closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -342,7 +342,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       if (!parsed.success) return refuse("bad_computer_yaml", `${args.repo}'s .aidenhq/computer.yaml on ${defaultBranch}: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 500)}`);
       computer = parsed.data;
     } catch (e) {
-      return refuse("repo_unavailable", `${args.repo} could not be read: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
+      return refuse("repo_unavailable", `${args.repo} could not be read: ${errText(e).slice(0, 300)}`);
     }
     if (args.base && !(await d.git.has(args.repo, args.base))) return refuse("bad_base", `${args.base} is not a commit of ${args.repo}`);
     const foreign = args.base !== undefined && !(await d.git.reachable(args.repo, args.base));

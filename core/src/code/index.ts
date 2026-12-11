@@ -88,4 +88,5 @@ export { boxAppSessions, type BoxAppSessions } from "./app-sessions.ts";
 export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
 export { moduleFacts, reviewModelsFrom, reviewTargetsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 export { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, type SandboxOpts } from "./computers.ts";
+export { githubCodeHost } from "../sandbox/index.ts";
 export { appNeed, appState, bindAppSetup, scopeNeed } from "./github-app.ts";

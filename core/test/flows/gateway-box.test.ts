@@ -19,7 +19,7 @@ import { cleanup, closeAll, LAUNCHER_KEY, makeRepo, MODEL, world, type World } f
 afterEach(closeAll);
 
 // A code host whose App reaches every repo, served from the bare repos under `dir`.
-const appHost = (dir: string): CodeHost => ({ reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] });
+const appHost = (dir: string): CodeHost => ({ reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] });
 
 // The launcher's box listener in front of the kernel, as the computer reaches it; returns its address.
 async function boxListener(w: World) {
@@ -82,7 +82,7 @@ test("bundles serve only the session's repos", async () => {
   const shas = await makeRepo(join(dir, "acme", "app.git"), 3);
   await makeRepo(join(dir, "acme", "lib.git"), 1);
   await makeRepo(join(dir, "acme", "secret.git"), 1);
-  const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
+  const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
   const w = await world({ spec: { base: shas[0] ?? "", also: ["acme/lib"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }) });
   const get = (path: string) => fetch(`${w.http.url}/sandbox/git/${path}`, { headers: w.headers() });
   expect((await get("acme/secret/bundle")).status).toBe(403);
@@ -177,7 +177,7 @@ test("scope and provenance hold at use", async () => {
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const shas = await makeRepo(join(dir, "acme", "app.git"), 1);
   await makeRepo(join(dir, "other", "lib.git"), 1);
-  const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
+  const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
   const codeHost = codeHostFor({ local: localCodeHost(dir), github: fake });
   const listed = (repo: string) => repo.startsWith("acme/");
   // The App covers it, but it is outside the legacy scope.
@@ -205,7 +205,7 @@ test("scope and provenance hold at use", async () => {
 test("a box's git token is a read token on one reachable repo, for a trusted session", async () => {
   const asked: [string, string][] = [];
   const fake: CodeHost = {
-    reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }),
+    reachable: async () => true, as: async () => ({ token: "", as: "app" }),
     defaultBranch: async () => "main",
     token: async (repo, access) => (asked.push([repo, access]), repo === "acme/broken" ? Promise.reject(new Error("the GitHub App is not installed")) : { token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") }),
     remote: (r) => r,
@@ -243,7 +243,7 @@ test("a box's gh without the App it needs says what the owner does, and the owne
   // Signed in to GitHub with no App (or one not installed there): the session reaches the repos, but a box's `gh` gets only the App's token.
   const gaps: Record<string, AppGapKind> = { "acme/app": "not_set_up", "acme/other": "not_installed", "acme/narrow": "lacks" };
   const fake: CodeHost = {
-    reach: async () => false, reachable: async (repo) => (repo === "acme/keyless" ? Promise.reject(new AppGap("broken", "GitHub refused the App's key")) : repo !== "acme/hidden"), as: async () => ({ token: "owner", as: "owner" }),
+    reachable: async (repo) => (repo === "acme/keyless" ? Promise.reject(new AppGap("broken", "GitHub refused the App's key")) : repo !== "acme/hidden"), as: async () => ({ token: "owner", as: "owner" }),
     defaultBranch: async () => "main",
     token: async (repo) => {
       const gap = gaps[repo];
@@ -279,7 +279,7 @@ test("a box's token ask for a repository outside the list is a line on the githu
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   let scope = ["acme/app"];
   const fake: CodeHost = {
-    reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main",
+    reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main",
     token: async (repo) => ({ token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") }),
     remote: (r) => r,
     openPulls: async () => [],
@@ -329,7 +329,7 @@ test("a repo that leaves the scope while its token is minting releases no creden
   let scope = ["acme/app", "acme/other"];
   let minted = 0;
   const fake: CodeHost = {
-    reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }),
+    reachable: async () => true, as: async () => ({ token: "", as: "app" }),
     defaultBranch: async () => "main",
     token: async (repo) => {
       minted++;
@@ -348,7 +348,7 @@ test("a repo that leaves the scope while its token is minting releases no creden
 });
 
 test("a run's GitHub token is refused as legacy refused it: autonomy off, a third-party module's agent, a recipe-scoped run", async () => {
-  const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async (repo) => ({ token: `ghs_${repo}`, expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => r, openPulls: async () => [] };
+  const fake: CodeHost = { reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async (repo) => ({ token: `ghs_${repo}`, expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => r, openPulls: async () => [] };
   const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: () => true });
   const ask = async () => (await w.post("/git-token", { repo: "acme/app" }, w.headers())).status;
   expect(await ask()).toBe(200);
@@ -451,13 +451,16 @@ test("the App's token is narrowed to one repo and cached", async () => {
     return Response.json({}, { status: 500 });
   };
   const gh = githubCodeHost((n) => (n === "github-app/app_id" ? "123" : n === "github-app/key.pem" ? pem : undefined), { fetchImpl: Object.assign(fetchImpl, { preconnect: () => {} }), api: "https://api.test" });
-  expect(await gh.reach("acme/app")).toBe(true);
-  expect(await gh.reach("acme/none")).toBe(false);
+  expect(await gh.reachable("acme/app")).toBe(true);
+  expect(await gh.reachable("acme/none")).toBe(false);
   const t1 = await gh.token("acme/app", "read");
   const t2 = await gh.token("acme/app", "read");
   expect(t2.token).toBe(t1.token);
+  // The connections' `install` account is the same client: it reads the same caches, so no second lookup or mint.
+  expect((await gh.app.token("acme/app", { contents: "read" }))?.token).toBe(t1.token);
   const minted = calls.filter((c) => c.path.endsWith("/access_tokens"));
   expect(minted).toHaveLength(1);
+  expect(calls.filter((c) => c.path.endsWith("/installation") && c.path.includes("acme/app"))).toHaveLength(1);
   expect(minted[0]?.body).toEqual({ repositories: ["app"], permissions: { contents: "read" } });
   // The JWT is the App's, signed RS256 with its key.
   const [h, p, s] = (minted[0]?.auth.slice("Bearer ".length) ?? "").split(".");

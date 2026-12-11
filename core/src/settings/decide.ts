@@ -2,7 +2,7 @@ import { z } from "zod";
 import { numberProblem, SettingDecl, type SecretShape } from "../../sdk/src/manifest.ts";
 import { urlProblem } from "../../sdk/src/setting-checks.ts";
 import { repoValue } from "../../sdk/src/repo-name.ts";
-import { AgentId, DECISIONS_HEAD, DECISIONS_HEADING, isMap, ownerDecisions, MarketplacePin, PIN_URL, type Refusal, refuse, validZone } from "../kinds/index.ts";
+import { AgentId, DECISIONS_HEAD, DECISIONS_HEADING, isMap, ownerDecisions, MarketplacePin, PIN_URL, type Refusal, refuse, Repo, validZone } from "../kinds/index.ts";
 
 // The pure half of settings: value rules, subjects, the authority table, the autonomy gate and undo planning. Setting
 // declarations are the SDK's `SettingDecl`, so a third-party manifest validates with no core import.
@@ -185,7 +185,7 @@ export function subjectKey(s: Subject): string {
 }
 
 const LocalPin = z.strictObject({
-  repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+  repo: Repo,
   path: z.string().regex(/^modules\/[a-z0-9][a-z0-9_-]{0,62}$/),
   sha: z.string().regex(/^[0-9a-f]{40}$/),
   digest: z.string().regex(/^sha256:[0-9a-f]{64}$/),

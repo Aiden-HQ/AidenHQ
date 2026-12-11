@@ -6,7 +6,7 @@ import { z } from "zod";
 import { writeDigest } from "@aidenhq/core-sdk";
 import { AttemptId, type TaskId } from "../../src/kinds/index.ts";
 
-import { computersOpts } from "../../src/code/index.ts";
+import { computersOpts, githubCodeHost } from "../../src/code/index.ts";
 import { codeHostFor, codePush, gitCache, launcherClient, localCodeHost, openPrFacts, publishParts, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { comment, createTask, grant, type AttemptCtx } from "../../src/work/index.ts";
@@ -77,7 +77,7 @@ async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost
   const wired = o.kernelWiring
     ? computersOpts(
         { AIDENHQ_COMPUTER_IMAGE: "img", AIDENHQ_LAUNCHER_URL: `http://127.0.0.1:${server.port}`, AIDENHQ_LAUNCHER_BOX_URL: "http://10.231.10.1:8200", AIDENHQ_LAUNCHER_KEY_FILE: keyFile },
-        { vault: fileVault(join(dir, "vault")), models: { catalog: () => "cold" } as never, dataDir: dir, agentsOrgs: () => [], instanceRepo: () => "local/instance", productRepo: () => undefined },
+        { vault: fileVault(join(dir, "vault")), github: githubCodeHost(() => undefined), models: { catalog: () => "cold" } as never, dataDir: dir, agentsOrgs: () => [], instanceRepo: () => "local/instance", productRepo: () => undefined },
       )
     : undefined;
   const x = await world({
