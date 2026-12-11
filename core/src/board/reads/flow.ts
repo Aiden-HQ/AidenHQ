@@ -3,7 +3,7 @@ import type { Manifest } from "@aidenhq/core-sdk";
 import type { WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { Churn, Flow, Lifecycle } from "../contract.ts";
-import { identifier, iso, Num } from "./common.ts";
+import { Day, iso, Num, taskRef } from "./common.ts";
 
 const Row = z.object({
   id: z.string(),
@@ -195,7 +195,6 @@ export async function lifecycles(tx: Tx, ws: WorkspaceId, decls: JourneyDecl[], 
 const stat = (xs: number[]) => ({ n: xs.length, medianMs: median(xs) });
 
 const ChurnRow = z.object({ kind: z.enum(["added", "rewritten"]), pr: z.string(), by_pr: z.string().nullable(), lines: z.number(), days: z.number().nullable(), merged_at: z.date() });
-const DAY = 86_400_000;
 
 /** Code churn from the churn pass's rows: the mature cohort is the PRs merged more than 30 days ago, so a share is never read off code too young to have been rewritten. */
 export async function churn(tx: Tx, ws: WorkspaceId, now: Date): Promise<Churn | null> {
@@ -204,7 +203,7 @@ export async function churn(tx: Tx, ws: WorkspaceId, now: Date): Promise<Churn |
   if (!all.length) return null;
   const added = all.filter((r) => r.kind === "added");
   const rewritten = all.filter((r) => r.kind === "rewritten");
-  const cohort = new Map(added.filter((a) => a.merged_at.getTime() <= now.getTime() - 30 * DAY).map((a) => [a.pr, a.lines]));
+  const cohort = new Map(added.filter((a) => a.merged_at.getTime() <= now.getTime() - 30 * Day).map((a) => [a.pr, a.lines]));
   const base = [...cohort.values()].reduce((n, v) => n + v, 0);
   const re = rewritten.filter((w) => cohort.has(w.pr) && (w.days ?? 0) <= 30).reduce((n, w) => n + w.lines, 0);
   const byPr = new Map<string, { by: Set<string>; lines: number }>();
@@ -248,7 +247,7 @@ export async function flow(tx: Tx, ws: WorkspaceId, o: { since: Date; limit: num
     journeys: rows.map((x) => {
       const r = Row.parse(x);
       return {
-        task: { id: r.id, identifier: identifier(r.number), title: r.title },
+        task: taskRef(r),
         status: r.status,
         agent: r.key && r.name ? { key: r.key, name: r.name } : null,
         startedAt: iso(r.first),

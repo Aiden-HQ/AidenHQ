@@ -96,8 +96,8 @@ Accounts use Better Auth inside the kernel, stored in Postgres (ADR 0011; `core/
 - **Invites and resets.** An invite is a one-time link (72 hours; a new link for the same email kills older ones). A reset link
   is the same, for an existing account.
 - **Credential changes end what the account holds.** A password reset, an authenticator reset (the owner's for a member, or
-  `aidenhq reset <email>` for the owner) and an ordinary password change each end that account's other sessions, paired devices,
-  unused pairing codes and MCP grants: every device pairs again and every MCP client signs in and consents again. A password
+  `aidenhq reset <email>` for the owner) and an ordinary password change each end that account's other sessions, paired devices
+  and MCP grants: every device pairs again and every MCP client signs in and consents again. A password
   change keeps the browser that made it signed in. Other accounts keep theirs.
 
 ### OIDC sign-in

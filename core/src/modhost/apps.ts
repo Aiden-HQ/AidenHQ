@@ -2,7 +2,7 @@ import type { Manifest } from "@aidenhq/core-sdk";
 import { createHash, randomBytes } from "node:crypto";
 import pg from "pg";
 import { z } from "zod";
-import type { Http } from "../http/index.ts";
+import { readJson, type Http } from "../http/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { grantSourceReads } from "../sources/index.ts";
 import { lockCatalog, type Store, type Tx } from "../store/index.ts";
@@ -361,9 +361,9 @@ export function mountAppCalls(http: Http, d: AppCalls): void {
     const who = await d.apps.caller(undefined, token);
     if (!who) return unauthorized();
     const connection = params.connection ?? "";
-    const rpc = Rpc.safeParse(await req.json().catch(() => undefined));
-    if (!rpc.success) return rpcError(null, "not a JSON-RPC request", {}, -32600);
-    const { id, method, params: p } = rpc.data;
+    const rpc = await readJson(req, Rpc);
+    if (!rpc) return rpcError(null, "not a JSON-RPC request", {}, -32600);
+    const { id, method, params: p } = rpc;
     if (method !== "tools/call" || !p) return rpcError(id, "an app may only call tools/call", {}, -32601);
     const call = { connection, tool: p.name, args: p.arguments };
     // Re-read wherever the grant is checked: a credential revoked, an app disabled or a tool dropped refuses at once.

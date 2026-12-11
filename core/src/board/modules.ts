@@ -55,6 +55,17 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
   const save = (ws: WorkspaceId, user: UserId, module: string, value: unknown, base: number, via: "board" | "mcp") =>
     d.settings.ownerSave(ws, user, [{ subject: subject(module), value, base }], via);
 
+  // The listing the page showed, fetched at its pin: a listing that moved since (another repository, folder or commit) is read again, never fetched unseen.
+  const fetchShownPin = async (ws: WorkspaceId, mkts: Marketplace[], marketplace: string, name: string, shown: { url: string; path: string; sha: string }, again: "update" | "install") => {
+    const market = mkts.find((m) => m.name === marketplace);
+    if (!market) return refuse("fetch_refused", `there is no saved marketplace ${marketplace}`);
+    const now = await listedAt(d.fetch, market, name);
+    if ("refused" in now) return refuse("fetch_refused", now.refused);
+    if (now.url !== shown.url || now.path !== shown.path || now.sha !== shown.sha) return refuse("moved", `${name} changed while you were reading: its marketplace now lists another version. Read the ${again} again.`);
+    const got = await fetchListed(d.store, ws, { root: d.root, fetch: d.fetch, marketplaces: mkts }, marketplace, name);
+    return "refused" in got ? refuse("fetch_refused", got.refused) : got;
+  };
+
   return [
     route({
       method: "GET",
@@ -157,14 +168,8 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         if (!held.success) return refuse("not_updatable", `${name} is not installed from a marketplace: it has no pin to move`);
         const mkts = await marketplaces(ctx.ws);
         if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
-        const market = mkts.find((m) => m.name === held.data.source.marketplace);
-        if (!market) return refuse("fetch_refused", `there is no saved marketplace ${held.data.source.marketplace}`);
-        const now = await listedAt(d.fetch, market, name);
-        if ("refused" in now) return refuse("fetch_refused", now.refused);
-        const shown = ctx.input.pin;
-        if (now.url !== shown.url || now.path !== shown.path || now.sha !== shown.sha) return refuse("moved", `${name} changed while you were reading: its marketplace now lists another version. Read the update again.`);
-        const got = await fetchListed(d.store, ctx.ws, { root: d.root, fetch: d.fetch, marketplaces: mkts }, held.data.source.marketplace, name);
-        if ("refused" in got) return refuse("fetch_refused", got.refused);
+        const got = await fetchShownPin(ctx.ws, mkts, held.data.source.marketplace, name, ctx.input.pin, "update");
+        if ("code" in got) return got;
         if (got.sha === held.data.source.sha && got.url === held.data.source.url && got.path === held.data.source.path) return refuse("up_to_date", `${name} is already at its marketplace's pin`);
         return save(ctx.ws, ctx.user, name, { on: held.data.on, source: got }, cur.rev, ctx.via);
       },
@@ -179,15 +184,8 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         if (!ctx.user) return noOwner;
         const mkts = await marketplaces(ctx.ws);
         if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
-        // The dialog showed one repository, folder and commit: a listing that moved since is read again, never installed unseen. Checked before the fetch records anything.
-        const pin = ctx.input.pin;
-        const market = mkts.find((m) => m.name === ctx.input.marketplace);
-        if (!market) return refuse("fetch_refused", `there is no saved marketplace ${ctx.input.marketplace}`);
-        const now = await listedAt(d.fetch, market, ctx.input.name);
-        if ("refused" in now) return refuse("fetch_refused", now.refused);
-        if (now.url !== pin.url || now.path !== pin.path || now.sha !== pin.sha) return refuse("moved", `${ctx.input.name} changed while you were reading: its marketplace now lists another version. Read the install again.`);
-        const got = await fetchListed(d.store, ctx.ws, { root: d.root, fetch: d.fetch, marketplaces: mkts }, ctx.input.marketplace, ctx.input.name);
-        if ("refused" in got) return refuse("fetch_refused", got.refused);
+        const got = await fetchShownPin(ctx.ws, mkts, ctx.input.marketplace, ctx.input.name, ctx.input.pin, "install");
+        if ("code" in got) return got;
         const cur = await current(ctx.ws, ctx.input.name);
         if (!cur) return refuse("unknown_module", `there is no module ${ctx.input.name}`);
         return save(ctx.ws, ctx.user, ctx.input.name, { on: true, source: got }, cur.rev, ctx.via);

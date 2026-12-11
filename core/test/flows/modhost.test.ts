@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { capTokens } from "../../src/identity/index.ts";
+import { createIdentity } from "../../src/identity/index.ts";
 import { bwrapSandbox, detectSandbox } from "../../src/modhost/index.ts";
 import { fixtures, hostWorld, probe, KEY_FILL, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -135,8 +135,8 @@ test("capabilities are bound to a live call", async () => {
   const forged = await h.host.workers.dispatch("official", { cap: token, call: CallId.parse("forged-call"), fn: "db.query", args: { sql: "select 1" } });
   expect(forged).toEqual({ error: { code: 1, message: "no live call with that id on this worker" } });
   // A token for another worker, or for an older generation of this one, is refused before the call is looked at.
-  const other = capTokens(KEY_FILL);
-  for (const cap of [other.mint("tp:probe", 0), other.mint("official", 7)]) {
+  const other = createIdentity(h.db.store, () => KEY_FILL);
+  for (const cap of [other.mintCapToken("tp:probe", 0), other.mintCapToken("official", 7)]) {
     const r = await h.host.workers.dispatch("official", { cap, call: CallId.parse("any"), fn: "db.query", args: { sql: "select 1" } });
     expect(r).toEqual({ error: { code: 1, message: "the capability token is not this worker's current one" } });
   }

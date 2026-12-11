@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { until } from "../until.ts";
 import { boardHttp } from "../board-world.ts";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
@@ -44,6 +45,8 @@ function fakeHost(pages: PageDecl[]) {
     calls,
     // The loaded module's build digest, by module.
     digests: {} as Record<string, string>,
+    // The deadline each call was given.
+    deadlines: [] as number[],
     ops,
     serve: async (_module: string, op: string, _input: unknown): Promise<InvokeResult> => {
       const id = op.startsWith("page:") ? op.slice(5) : undefined;
@@ -54,7 +57,7 @@ function fakeHost(pages: PageDecl[]) {
   const port: PagesPort = {
     pages: () => host.pages,
     digestOf: (module) => host.digests[module],
-    invoke: (module, op, input) => (calls.push({ module, op, input }), host.serve(module, op, input)),
+    invoke: (module, op, input, ms) => (calls.push({ module, op, input }), host.deadlines.push(ms), host.serve(module, op, input)),
     // The host's read path, scripted by the same `serve` (a test page's module and connection share a name).
     async read(connection, tool, input) {
       calls.push({ module: connection, op: `read:${connection}.${tool}`, input });
@@ -276,17 +279,19 @@ test("proposal outside the page's keys refused at save", async () => {
   expect(await b.x.value("kit_mode")).toBe("b");
 });
 
-test("a hung module page times out and Board routes still answer", async () => {
+// The host holds every call to the deadline the route gives it (modhost.test.ts), so a page that missed it arrives as a timeout.
+test("a module page waiting on its host leaves Board routes answering, and its timeout is a 504", async () => {
   const b = await setup({ frameMs: 400 });
-  b.host.serve = () => new Promise<InvokeResult>(() => {});
-  const started = Date.now();
+  let late: (r: InvokeResult) => void = () => {};
+  b.host.serve = () => new Promise<InvokeResult>((r) => (late = r));
   const frame = b.get("/api/pages/kit/frame");
-  const session = await b.get("/api/session");
-  expect(session.status).toBe(200);
+  await until("the frame call reaches the host", async () => b.host.deadlines.length > 0, 5_000);
+  expect((await b.get("/api/session")).status).toBe(200);
+  late({ error: "timeout", why: "no answer before the call's deadline" });
   const r = await frame;
+  expect(b.host.deadlines).toEqual([400]);
   expect(r.status).toBe(504);
   expect((await r.json()).code).toBe("page_timeout");
-  expect(Date.now() - started).toBeLessThan(3_000);
 });
 
 test("a cleared secret key goes to validate and fails closed", async () => {

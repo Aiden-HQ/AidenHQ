@@ -55,7 +55,7 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits
     granted: (Boolean(grant.rowCount) || (Boolean(tool?.signs) && bound !== undefined && (await bound(tx, ref, call)))) && tool !== undefined && inScope,
     tool: toolInput(tool),
     authority,
-    spend: await spent(tx, ref.ws, limits),
+    spend: await spent(tx, limits),
   });
   if (v.kind === "refused") return v;
   if (tool?.drift) return disabledTool(tool.drift);
@@ -80,7 +80,7 @@ export async function authorizeAgent(tx: Tx, ws: WorkspaceId, by: { module: stri
     granted: Boolean(grant.rowCount) && tool !== undefined,
     tool: toolInput(tool),
     authority,
-    spend: await spent(tx, ws, limits),
+    spend: await spent(tx, limits),
   });
   if (v.kind === "refused") return v;
   if (tool?.drift) return disabledTool(tool.drift);
