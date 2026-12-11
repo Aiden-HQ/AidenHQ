@@ -727,7 +727,7 @@ test("a third-party module's app deploys a digest-pinned image, untrusted, and n
   try {
     // The real image source over a git cache and a launcher that nothing may touch.
     const touched: string[] = [];
-    const never = <T extends object>(what: string) => new Proxy({} as T, { get: (_t, k) => (touched.push(`${what}.${String(k)}`), () => Promise.reject(new Error("touched"))) });
+    const never = <T extends object>(what: string) => new Proxy({} as T, { get: (_t, k) => (touched.push(`${what}.${String(k)}`), k === "pull" ? async (ref: string) => ref : () => Promise.reject(new Error("touched"))) });
     a.use.images = appImages({ ws: a.ws, git: never<GitCache>("git"), builds: never<Parameters<typeof appImages>[0]["builds"]>("builds"), buildable: () => true });
     // The reconcile pass gives it no first deploy.
     expect(await (await healthTicks(a))()).toEqual([]);
@@ -735,10 +735,27 @@ test("a third-party module's app deploys a digest-pinned image, untrusted, and n
     const pinned = `example.test/tp@sha256:${"7".repeat(64)}`;
     expect(await a.write("app_deploy", { name: "tp-app", image: pinned })).toMatchObject({ ok: true, app: "tp-app", gen: 1, image: pinned });
     expect(a.fake.starts.at(-1)?.spec).toMatchObject({ image: pinned, untrusted: true });
-    // Only the image cleanup after a deploy reaches the launcher; nothing reads git or builds.
-    expect(touched.filter((t) => t !== "builds.prune")).toEqual([]);
+    // Only the image's pull before its start and the cleanup after a deploy reach the launcher; nothing reads git or builds.
+    expect(touched.filter((t) => t !== "builds.prune" && t !== "builds.pull")).toEqual([]);
   } finally {
     await a.close();
     rmSync(root, { recursive: true, force: true });
   }
 }, 120_000);
+
+test("every image of a generation is on the host before its start: a given digest before the claim, a rollback's and its services' before the start", async () => {
+  const pulled: { ref: string; at: number }[] = [];
+  const images = runImages(async (_app, sha) => ({ image: digest(1), sha: sha ?? branch.head, run: { env: {}, service: "web", services: [{ name: "cache", image: "example.test/cache@sha256:" + "c".repeat(64), env: {} }] } }), {
+    pull: async (ref) => (pulled.push({ ref, at: Date.now() }), ref),
+  });
+  const a = await runWorld({ images });
+  expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: true, gen: 1 });
+  expect(await a.write("app_deploy", { name: "dash", image: digest(2) })).toMatchObject({ ok: true, gen: 2 });
+  expect(await a.write("app_rollback", { name: "dash" })).toMatchObject({ ok: true, gen: 3, image: digest(1) });
+  const refs = pulled.map((p) => p.ref);
+  // The digest given to app_deploy, before its claim and again at its start; the built generation's image and its sidecar at each of its starts.
+  expect(refs.filter((r) => r === digest(2))).toHaveLength(2);
+  expect(refs.filter((r) => r === digest(1))).toHaveLength(2);
+  expect(refs.filter((r) => r.startsWith("example.test/cache@"))).toHaveLength(2);
+  for (const s of a.fake.starts.filter((x) => x.name === "dash")) expect(refs).toContain(s.spec.image);
+}, 60_000);

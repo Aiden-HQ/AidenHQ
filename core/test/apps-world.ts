@@ -23,7 +23,7 @@ export function appsOfficial(from = join(fixtures, "apps-run", "official")): str
 
 /** The build a world's tests deploy with: nothing is built or kept, a commit is the sha asked or `head()`, and `image` says what a build makes; `over` changes the rest. */
 export function appsImages(image: AppImages["image"], over: Partial<AppImages> = {}, head: () => string = () => "a".repeat(40)): AppImages {
-  return { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? head(), image, ...over };
+  return { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? head(), pull: async (ref) => ref, image, ...over };
 }
 
 // The deploy port: records each start; an image in `bad` never answers healthy, one in `refused` is refused at start
@@ -150,6 +150,7 @@ export async function makeRunWorld(o: { launcher?: boolean; thirdParty?: string[
     keep: (...a) => use.images.keep(...a),
     commit: (...a) => use.images.commit(...a),
     image: (...a) => use.images.image(...a),
+    pull: (...a) => use.images.pull(...a),
     get change() {
       return use.images.change?.bind(use.images);
     },

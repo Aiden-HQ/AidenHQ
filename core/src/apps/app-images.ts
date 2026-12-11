@@ -36,6 +36,9 @@ export type AppImages = {
   state(app: AppSource, sha: string): Promise<BuildState>;
   // Removes the app's built images but `keep` (Docker keeps one a container still uses).
   keep(name: string, keep: string[]): Promise<void>;
+  // `ref` pinned by its registry digest and on the launcher's host, waited for up to `waitMs` (default: to the end); still
+  // downloading then, undefined (it carries on, and a later call joins it).
+  pull(ref: string, o?: { waitMs?: number }): Promise<string | undefined>;
 };
 
 const POLL_MS = 2_000;
@@ -268,6 +271,13 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       const states = await Promise.all(plan.builds.map(async ({ id }) => (uploads.has(id) ? "building" : (await d.builds.status(app.name, id)).state)));
       if ([plan.main, ...plan.others].some((x) => x.part.image !== undefined && pulls.has(x.part.image))) states.push("building");
       return { state: (["building", "failed", "missing"] as const).find((x) => states.includes(x)) ?? "ready" };
+    },
+    async pull(ref, o = {}) {
+      const p = pull(ref);
+      if (o.waitMs === undefined) return p;
+      const got = await Promise.race([p, Bun.sleep(o.waitMs).then(() => undefined)]);
+      if (got === undefined) p.catch((e: unknown) => console.error(`apps: pulling ${ref} failed`, e));
+      return got;
     },
     async keep(name, keep) {
       // The tag grammar checks the name before the launcher sees it.
