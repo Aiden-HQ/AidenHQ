@@ -5,9 +5,9 @@ import type { Store, Tx } from "../store/index.ts";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/core-sdk/fence";
 import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
-import { ownerSet, rate, validateSettings } from "./authority.ts";
+import { lastRevision, ownerSet, rate, validateSettings } from "./authority.ts";
 import { Subject, SubjectIn, subjectKey, withDecision } from "./decide.ts";
-import type { SettingsPorts } from "./kinds.ts";
+import type { KindCtx, SettingsPorts } from "./kinds.ts";
 import { ctxOf, read, save, type SaveRefusal } from "./revisions.ts";
 
 // The `core` connection: settings changes an agent makes through the write record, so they share its review, its
@@ -163,7 +163,7 @@ const namesIn = (quote: string, ns: string[]) => ns.some((n) => wording(n).lengt
  * self-task under its own task, contain `quote`: a standing decision rests on what the owner said in that run's input. The
  * decision tool never inherits: the words it records must be this run's. The answer is the newest matching input's time, so a
  * change can refuse words older than the owner's latest setting of that subject. Their operator's post counts: it comes in as
- * the owner's own account, labelled in code from how it came in (owner, 2026-12-07). Text carrying an `aidenhq-` marker (a
+ * the owner's own account, labelled in code from how it came in. Text carrying an `aidenhq-` marker (a
  * passed-on or relayed comment, or a typed-in label) and a forwarded message are never theirs, and text they quote or fence (a
  * blockquote, a code block, fenced data) is not their prose.
  */
@@ -349,16 +349,19 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     // that would apply comes first): the answer names each such subject's current revision and value, and the same locks `save`
     // compares under decide it again when the change applies.
     if (c.tool === "change_settings" || c.tool === "change_authority") {
-      const stale = await store.tx(async (tx) => {
-        const now = new Map((await read(tx, ref.ws, changes.map((x) => x.subject), ctx)).map((r) => [r.key, r]));
-        return changes.flatMap((x) => {
-          const r = now.get(subjectKey(x.subject));
-          return r && r.rev !== x.base ? [staleWords(r.key, x.base, r, x.value)] : [];
-        });
-      });
+      const stale = await store.tx((tx) => staleOf(tx, ref.ws, changes, ctx));
       if (stale.length) return refuse("stale_base", stale.join("; "));
     }
     return out;
+  }
+
+  // What each change's base no longer matches: the subject's current revision and value, in words.
+  async function staleOf(tx: Tx, ws: WorkspaceId, changes: Changes["changes"], ctx: KindCtx): Promise<string[]> {
+    const now = new Map((await read(tx, ws, changes.map((x) => x.subject), ctx)).map((r) => [r.key, r]));
+    return changes.flatMap((x) => {
+      const r = now.get(subjectKey(x.subject));
+      return r && r.rev !== x.base ? [staleWords(r.key, x.base, r, x.value)] : [];
+    });
   }
 
   // The rating rules per tool: change_settings only for plain changes; record_decision only for the owner profile.
@@ -408,11 +411,7 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     for (const e of effective) {
       const paused = /^schedule:[^:]+:paused$/.test(e.key) ? e.before === true && e.after === false : /^agent:[^:]+:enabled$/.test(e.key) ? e.before === false && e.after === true : false;
       if (!paused) continue;
-      const { rows } = await tx.query(
-        "select r.by, c.after from core.revision_changes c join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 order by c.rev desc limit 1",
-        [ws, e.key],
-      );
-      const last = z.object({ by: Actor, after: z.unknown() }).safeParse(rows[0]);
+      const last = await lastRevision(tx, ws, e.key);
       if (!last.success || last.data.by.kind !== "agent" || last.data.by.agent !== agent || last.data.after !== e.before)
         return refuse("not_your_pause", `${e.key} was not paused by you: you resume only your own pauses; resuming another's is the owner's`);
     }
@@ -456,10 +455,7 @@ const Claimant = z.object({ agent_id: AgentId, task_id: z.uuid().brand<"TaskId">
           if ("kind" in now$) return { outcome: "failed" as const, error: `${now$.code}: ${now$.why}` };
           if (now$.rating !== args.bound.rating || canonicalJson(now$.effective) !== canonicalJson(args.bound.effective)) {
             // A subject that moved on since the caller read it is the likelier cause: say so, with what to send.
-            const moved = (await read(tx, ws, args.changes.map((x) => x.subject), ctxOf(ws, ports, now()))).flatMap((r) => {
-              const x = args.changes.find((c) => subjectKey(c.subject) === r.key);
-              return x && r.rev !== x.base ? [staleWords(r.key, x.base, r, x.value)] : [];
-            });
+            const moved = await staleOf(tx, ws, args.changes, ctxOf(ws, ports, now()));
             if (moved.length) return { outcome: "failed" as const, error: `stale_base: ${moved.join("; ")}` };
             return { outcome: "failed" as const, error: `rating_changed: ${args.changes.map((ch) => JSON.stringify(ch.subject)).join(", ")} changed since it was reviewed (now ${now$.rating}): file the change again` };
           }

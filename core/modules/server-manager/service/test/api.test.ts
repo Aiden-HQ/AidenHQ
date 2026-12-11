@@ -63,7 +63,7 @@ test("reading a host: a check names what each mode would install and the pending
     assert.equal(r.status, 200);
     assert.equal(r.body.ok, true);
     assert.deepEqual([r.body.row.state, r.body.row.pending, r.body.row.security, r.body.row.reboot_needed], ["ok", 3, 3, true]);
-    assert.deepEqual(r.body.row.disk, { root_free_gb: 17.58, boot_free_gb: 0.41 });
+    assert.deepEqual(r.body.row, { name: "vm-one", distro: "Ubuntu 24.04.3", state: "ok", pending: 3, security: 3, security_known: true, reboot_needed: true, disk: { root_free_gb: 17.58, boot_free_gb: 0.41 }, updated_at: r.body.row.updated_at }, "the row is counts, disk and the time: no address, user, key or package");
     assert.deepEqual(r.body.readout.services, ["cron.service", "nginx.service", "ssh.service", "systemd-journald.service"]);
     // The run reports the fingerprint it pinned (and that it was the first pin), so the owner can compare it.
     assert.equal(r.body.fingerprint, PIN);
@@ -141,6 +141,10 @@ test("a patch run installs exactly the named set after the simulation, notes a r
     const inst = calls.findIndex((c) => c.startsWith(`${INSTALL} --only-upgrade`));
     assert.ok(sim >= 0 && inst > sim, "the exact -s simulation runs before the install");
     assert.equal(calls[inst], `${INSTALL} --only-upgrade -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold libc6=2.39-0ubuntu8.5 openssl=3.0.13-0ubuntu3.4 tzdata=2024b-1ubuntu1.1`);
+    const LIST = "libc6=2.39-0ubuntu8.5 openssl=3.0.13-0ubuntu3.4 tzdata=2024b-1ubuntu1.1";
+    // The refresh waits out the dpkg lock and fails when any one source fails; the space estimate is the same call as the install with --print-uris, on the same list, taking no lock.
+    assert.ok(calls.includes("sudo -n flock -w 600 -x /var/lib/dpkg/lock-frontend apt-get update -o DPkg::Lock::Timeout=600 -o APT::Update::Error-Mode=any"), "the refresh holds the lock and fails on any source");
+    assert.ok(calls.includes(`sudo -n env LC_ALL=C LANG=C LANGUAGE=C DEBIAN_FRONTEND=noninteractive apt-get --print-uris install --only-upgrade -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold ${LIST}`), "the estimate is for the exact list");
     assert.ok(!calls.some((c) => /dist-upgrade|do-release-upgrade|\bupgrade$/.test(c) && !c.startsWith("apt-get -s")), "never a bare upgrade");
     const firstStart = calls.findIndex((c) => c.startsWith("systemctl show --timestamp=utc -p ActiveEnterTimestamp"));
     assert.ok(firstStart >= 0 && firstStart < inst, "every unit's start time is read before the install, so a maintainer script's restart is named");

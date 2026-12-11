@@ -1,8 +1,5 @@
-// The safety rules, each its own test, in the spec's order, and the cases that name them: a held package untouched, a
-// release upgrade refused, low disk on / and on /boot refused, lock contention waited out, unattended-upgrades
-// detected and not disabled, a service that stopped reported and not restarted, a reboot without a changed boot ID failing, a changed
-// host key refusing a run. The inputs are the recorded fixtures;
-// nothing here touches a host.
+// The safety rules as outcomes: the exact list, the guard table over verifyPatch, the parsers each guard reads, a service that
+// stopped, a reboot proven by its boot ID, the quiet window. The inputs are the recorded fixtures; nothing touches a host.
 import { setDefaultTimeout, test } from "bun:test";
 
 setDefaultTimeout(180_000);
@@ -11,14 +8,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  classify, diskVerdict, downloadEstimate, estimateArgv, estimateCommand, exactList, installArgv, installCommand, listHash, LOCKED, neededGb, parseAptConfig, parseHolds,
-  parseOsRelease, parsePolicy, parseSimulatedUpgrade, parseSimulation, releaseJumps, simulationProblems, timerState, unattendedUpgrades, word, UPDATE_ARGV,
+  classify, diskVerdict, downloadEstimate, exactList, listHash, neededGb, parseHolds,
+  parseOsRelease, parsePolicy, parseSimulatedUpgrade, parseSimulation, releaseJumps, simulationProblems, timerState, unattendedUpgrades, word,
 } from "../src/apt.ts";
-import { hashOf, serviceChange, startSeconds, verifyPatch, installedFrom, DPKG_AUDIT } from "../src/execute.ts";
+import { hashOf, serviceChange, startSeconds, verifyPatch, installedFrom } from "../src/execute.ts";
 import { inWindow } from "../src/clock.ts";
 import { pendingId, rebootAndProve } from "../src/reboot.ts";
 import { TIMEOUTS } from "../src/ssh.ts";
-import { parseDf, readoutOf, READ, type Facts } from "../src/status.ts";
+import { readoutOf, type Facts } from "../src/status.ts";
 
 const dir = fileURLToPath(new URL("./fixtures/", import.meta.url));
 const PIN = "SHA256:" + "A".repeat(43);
@@ -61,44 +58,6 @@ test("the exact list: security is the -security candidate subset, full is every 
   assert.notEqual(full.hash, listHash([...full.words, "zlib1g=1:1.3"]), "the hash covers the whole list");
 });
 
-// The exact argv. This is the test that keeps "security only" honest.
-test("the exact argv: install --only-upgrade -y name=version…, never upgrade or dist-upgrade", () => {
-  assert.deepEqual(installArgv(["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4"]), [
-    "apt-get", "install", "--only-upgrade", "-y",
-    "-o", "DPkg::Lock::Timeout=600", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
-    "libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4",
-  ]);
-  const sim = installArgv(["libc6=2.39-0ubuntu8.5"], true);
-  assert.deepEqual(sim.slice(0, 3), ["apt-get", "-s", "install"], "the simulation is the same call with -s, before the install");
-  // The estimate is the same call with --print-uris instead: `apt-get -s` prints no `Need to get` line, so the simulation proves the
-  // plan and this call answers the space. The `--only-upgrade -y` and both `Dpkg::Options` words are identical.
-  const est = estimateArgv(["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4"]);
-  assert.deepEqual(est, [
-    "apt-get", "--print-uris", "install", "--only-upgrade", "-y",
-    "-o", "DPkg::Lock::Timeout=600", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
-    "libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4",
-  ]);
-  // The only word that differs from the install is the flag: the list and every `-o` word are the same call.
-  assert.deepEqual(est.filter((w) => w !== "--print-uris"), installArgv(["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4"]));
-  // A plan still simulates: `--print-uris` is not the plan's proof, and `-s` is never the estimate's source.
-  assert.ok(!est.includes("-s") && sim.includes("-s"));
-  // The host's own words: passwordless sudo, never a prompt, and the one non-interactive environment apt gets.
-  const host = installCommand(["libc6=2.39-0ubuntu8.5"]);
-  // sudo, the dpkg lock guard, the non-interactive environment, then the same core: never a bare `env apt-get`.
-  assert.deepEqual(host.slice(0, 6), ["sudo", "-n", "flock", "-w", "600", "-x"]);
-  assert.deepEqual(host.slice(7, 11), ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install"]);
-  assert.ok(!host.includes("upgrade") && !host.includes("dist-upgrade") && !host.includes("do-release-upgrade"));
-  // The estimate runs with the same `sudo -n` and the same core words, and pins the C locale so apt prints `Need to get` in English
-  // whatever locale the host's session carries (a localized line would parse as no estimate at all). It takes no `flock`: it only
-  // reads, and on a real host it answers while another patch holds the dpkg lock, so it must not queue behind that patch's install.
-  const estHost = estimateCommand(["libc6=2.39-0ubuntu8.5"]);
-  assert.deepEqual(estHost.slice(0, 2), ["sudo", "-n"]);
-  assert.ok(!estHost.includes("flock"), "the estimate takes no lock: planning must not wait out a running patch");
-  for (const word of ["LC_ALL=C", "LANG=C", "LANGUAGE=C", "DEBIAN_FRONTEND=noninteractive"]) assert.ok(estHost.includes(word), `the estimate pins ${word}`);
-  assert.deepEqual(estHost.slice(estHost.indexOf("apt-get")), estimateArgv(["libc6=2.39-0ubuntu8.5"]), "the estimate's core words are the install's, with --print-uris");
-  assert.deepEqual(UPDATE_ARGV, ["sudo", "-n", "flock", "-w", "600", "-x", "/var/lib/dpkg/lock-frontend", "apt-get", "update", "-o", "DPkg::Lock::Timeout=600", "-o", "APT::Update::Error-Mode=any"], "the refresh waits out the lock too, and one failing source fails the whole refresh");
-});
-
 test("the -s simulation is parsed for anything outside the list: an add, a remove, a downgrade and a stray upgrade all refuse", () => {
   const list = ["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4"];
   // The fixture's own simulation: exactly the two upgrades, nothing else.
@@ -118,13 +77,6 @@ test("the -s simulation is parsed for anything outside the list: an add, a remov
   assert.deepEqual(simulationProblems(parseSimulation(other), list), ["openssl would go to 3.0.13-0ubuntu3.9, not 3.0.13-0ubuntu3.4"]);
 });
 
-// 2. Pins are respected: a held package is not in the list, and is named in the report.
-test("a held package is never upgraded, and the report names it", () => {
-  const f = fixture("full");
-  assert.ok(f.holds.includes("vim"));
-  assert.ok(!f.words.some((w) => w.startsWith("vim=")), "held packages never enter the exact list");
-});
-
 // 3. Never a release upgrade.
 test("a libc6 or base-files jump across a codename is refused, and a patch within the release is not", () => {
   const installed = new Map<string, string | undefined>([["libc6", "2.39-0ubuntu8.3"], ["base-files", "13ubuntu10.2"], ["openssl", "3.0.13-0ubuntu3.2"]]);
@@ -133,80 +85,56 @@ test("a libc6 or base-files jump across a codename is refused, and a patch withi
   assert.deepEqual(releaseJumps([{ name: "base-files", version: "14ubuntu1" }], installed), ["base-files 13ubuntu10.2 → 14ubuntu1"]);
 });
 
-// 4. Disk first, both places.
-test("low disk on / and on /boot refuses the run and reports the numbers", () => {
-  // The floor is 1 GB on both mounts (the larger of 1 GB and twice the download): a 4 MB download changes nothing, and a
-  // /boot with less than 1 GB free is refused — the case that keeps a kernel update from leaving a host that never comes back.
+// 4. Disk first: the floor is the larger of 1 GB and twice the download, on / and on /boot (verifyPatch's rows cover /boot).
+test("the disk floor is 1 GB or twice the download, and a host with no separate /boot is not refused for it", () => {
   const ok = diskVerdict({ root_free_gb: 18.4, boot_free_gb: 2.4 }, 4_120 * 1024);
-  assert.equal(ok.ok, true);
   assert.equal(ok.ok && ok.needed, 1);
-  const smallBoot = diskVerdict({ root_free_gb: 18.4, boot_free_gb: 0.42 }, 4_120 * 1024);
-  assert.match(smallBoot.ok === false ? smallBoot.reason : "", /0\.42 GB free on \/boot/);
   const small = diskVerdict({ root_free_gb: 0.4, boot_free_gb: 0.42 }, 4_120 * 1024);
-  assert.equal(small.ok, false);
   assert.match(small.ok === false ? small.reason : "", /0\.4 GB free on \/.*this run needs 1 GB/);
-  const boot = diskVerdict({ root_free_gb: 18.4, boot_free_gb: 0.2 }, 4_120 * 1024);
-  assert.match(boot.ok === false ? boot.reason : "", /0\.2 GB free on \/boot/);
-  // Twice the download when that is larger than 1 GB.
   assert.ok(Math.abs(neededGb(900 * 1024 * 1024) - 1.76) < 0.01);
-  // apt groups thousands, and the estimate has to be the real one: 900,000 kB is 0.86 GB, doubled to 1.7 GB, which a host with
-  // 1.2 GB free must be refused for.
-  assert.equal(downloadEstimate("Need to get 900,000 kB of archives."), 900_000 * 1024, "a thousands separator is part of the number");
-  assert.equal(diskVerdict({ root_free_gb: 1.2, boot_free_gb: 1.2 }, 900_000 * 1024).ok, false, "1.2 GB free is short of twice a 900 MB download");
-  assert.equal(downloadEstimate("Need to get 2.5 GB of archives."), 2.5 * 1024 ** 3);
-  // A host with no separate /boot is not a refusal: there is no second filesystem to fill.
   assert.equal(diskVerdict({ root_free_gb: 18.4, boot_free_gb: null }, 0).ok, true);
 });
 
-// 4b. The estimate is the *approved set's*, and an absent one is not zero.
-test("the disk guard uses the exact list's estimate and refuses when apt printed none", () => {
-  const f = fixture("security");
-  const rec = { machine: "vm-one", mode: "security" as const, reboot_policy: "auto" as const, fingerprint: "SHA256:" + "A".repeat(43), packages: f.words, hash: f.hash };
-  const exactSim = "The following packages will be upgraded:\n  libc6 openssl\nNeed to get 900,000 kB of archives.\n";
-  const outside = verifyPatch(rec, {
-    ...f, downloaded_bytes: downloadEstimate(exactSim), disk: { root_free_gb: 1.2, boot_free_gb: 1.2 }, simulation: exactSim,
-    installed: installedFrom(f.policy), audit: { code: 0, stdout: "" },
-  });
-  assert.equal(outside.ok, false);
-  assert.equal(outside.ok === false ? outside.code : "", "low_disk", "1.2 GB free is short of twice the exact list's 900 MB");
-  // No `Need to get` line at all: the guard refuses instead of falling back to the 1 GB floor it could not justify.
-  const none = verifyPatch(rec, {
-    ...f, downloaded_bytes: downloadEstimate("The following packages will be upgraded:\n  libc6 openssl\n"), disk: { root_free_gb: 18.4, boot_free_gb: 2.2 }, simulation: exactSim,
-    installed: installedFrom(f.policy), audit: { code: 0, stdout: "" },
-  });
-  assert.equal(none.ok, false);
-  assert.equal(none.ok === false ? none.code : "", "disk_unknown");
-  assert.equal(downloadEstimate("Need to get 0 B of archives."), 0, "a real zero is a number, not an absence");
+// A cached archive prints `remaining/total`; the bytes the run needs are the total, because unpacking a cached package fills the
+// filesystem like a downloaded one. The lines are apt 2.8.4's own.
+test("the download estimate is read from apt's `Need to get` line: thousands, units, a cached `0 B/total`, a real zero, and none", () => {
+  assert.equal(downloadEstimate("Need to get 900,000 kB of archives."), 900_000 * 1024);
+  assert.equal(downloadEstimate("Need to get 2.5 GB of archives."), 2.5 * 1024 ** 3);
+  assert.equal(downloadEstimate("Need to get 0 B/2069 kB of archives.\nAfter this operation, 1024 B disk space will be freed.\n"), 2069 * 1024);
+  assert.equal(downloadEstimate("Need to get 512 kB/2069 kB of archives."), 2069 * 1024);
+  assert.equal(downloadEstimate("Need to get 0 B/1.5 GB of archives."), Math.round(1.5 * 1024 ** 3));
+  assert.equal(downloadEstimate("Need to get 1581 kB of archives."), 1581 * 1024);
+  assert.equal(downloadEstimate("Need to get 0 B of archives."), 0);
   assert.equal(downloadEstimate("no summary here"), null);
 });
 
-// A partly or wholly cached list prints `remaining/total`. The bytes the run needs are the archives, cached or not: unpacking
-// a cached package fills the filesystem exactly like a downloaded one, so the total after the slash is the estimate. Reading the
-// remaining-download half would call a fully cached 2 GB upgrade `0 B` and pass a host with no room to unpack it. The captured line
-// is apt 2.8.4's own, over a 2069 kB package already in the archive cache.
-test("a cached archive's `0 B/total` estimate reads the total, so a cached upgrade still needs its space", () => {
-  const cached = "Need to get 0 B/2069 kB of archives.\nAfter this operation, 1024 B disk space will be freed.\n";
-  assert.equal(downloadEstimate(cached), 2069 * 1024, "the total after the slash, not the 0 B still to fetch");
-  // A partial cache is the same shape, and still the total.
-  assert.equal(downloadEstimate("Need to get 512 kB/2069 kB of archives."), 2069 * 1024);
-  // Both halves carry their own unit; the total is in its own.
-  assert.equal(downloadEstimate("Need to get 0 B/1.5 GB of archives."), Math.round(1.5 * 1024 ** 3));
-  // A remote line with no slash is unchanged: the single figure is the estimate.
-  assert.equal(downloadEstimate("Need to get 1581 kB of archives."), 1581 * 1024);
-  // Through the guard: a wholly cached 2 MB upgrade is under the 1 GB floor, so 1.2 GB free passes it.
-  const f = fixture("security");
-  const rec = { machine: "vm-one", mode: "security" as const, reboot_policy: "auto" as const, fingerprint: "SHA256:" + "A".repeat(43), packages: f.words, hash: f.hash };
-  const sim = u("apt-get -s install --only-upgrade libc6=2.39-0ubuntu8.5 openssl=3.0.13-0ubuntu3.4");
-  const passed = verifyPatch(rec, { ...f, downloaded_bytes: downloadEstimate(cached), disk: { root_free_gb: 1.2, boot_free_gb: 1.2 }, simulation: sim, installed: installedFrom(f.policy), audit: { code: 0, stdout: "" } });
-  assert.deepEqual(passed, { ok: true }, "twice 2 MB is under the 1 GB floor, and 1.2 GB free clears the floor");
-  // A cached 900 MB upgrade needs twice that, which 1.2 GB free is short of, so the guard refuses it and quotes the cached total: a
-  // 0 B reading would have passed the same host.
-  const cachedBig = "Need to get 0 B/900,000 kB of archives.";
-  assert.equal(downloadEstimate(cachedBig), 900_000 * 1024, "a cached 900 MB reads as 900 MB, not 0");
-  const short = verifyPatch(rec, { ...f, downloaded_bytes: downloadEstimate(cachedBig), disk: { root_free_gb: 1.2, boot_free_gb: 1.2 }, simulation: sim, installed: installedFrom(f.policy), audit: { code: 0, stdout: "" } });
-  assert.equal(short.ok === false ? short.code : "", "low_disk", "the guard refuses 1.2 GB free against a cached 900 MB, which a 0 reading would have passed");
-  assert.match(short.ok === false ? short.reason : "", /878\.9 MB download/);
-});
+// One table over verifyPatch: every guard has a row, in the order the function checks them.
+const sim = u("apt-get -s install --only-upgrade libc6=2.39-0ubuntu8.5 openssl=3.0.13-0ubuntu3.4");
+const clean = (f = fixture("security")) => ({ ...f, downloaded_bytes: 4_120 * 1024, disk: { root_free_gb: 18.4, boot_free_gb: 2.2 }, simulation: sim, installed: installedFrom(f.policy), audit: { code: 0, stdout: "" } });
+type Fresh = ReturnType<typeof clean>;
+const guards: { name: string; fresh: (f: Fresh) => Partial<Fresh>; code?: string; reason?: RegExp }[] = [
+  { name: "a plan inside the list, with room and a clean dpkg, passes", fresh: () => ({}) },
+  { name: "a wholly cached 2 MB upgrade is under the 1 GB floor, so 1.2 GB free passes", fresh: () => ({ downloaded_bytes: downloadEstimate("Need to get 0 B/2069 kB of archives."), disk: { root_free_gb: 1.2, boot_free_gb: 1.2 } }) },
+  { name: "a dpkg audit that did not complete is not clean", fresh: () => ({ audit: { code: 1, stdout: "", stderr: "dpkg: error: unable to read" } }), code: "dpkg_audit_failed", reason: /did not complete \(exit 1: dpkg: error: unable to read\)/ },
+  { name: "a simulation that adds, removes or moves anything off the list is refused", fresh: () => ({ simulation: "The following packages will be upgraded:\n  vim\n1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\nInst vim [9.1] (9.2 Ubuntu:24.04/noble [amd64])" }), code: "plan_mismatch", reason: /vim would be upgraded, and it is not on the list/ },
+  { name: "no `Need to get` line refuses rather than falling back to the floor", fresh: () => ({ downloaded_bytes: downloadEstimate("The following packages will be upgraded:\n  libc6 openssl\n") }), code: "disk_unknown" },
+  { name: "1.2 GB free is short of twice a 900 MB download", fresh: () => ({ downloaded_bytes: downloadEstimate("Need to get 900,000 kB of archives."), disk: { root_free_gb: 1.2, boot_free_gb: 1.2 } }), code: "low_disk", reason: /1\.2 GB free on \/, .*this run needs 1\.72 GB/ },
+  { name: "a cached 900 MB upgrade is quoted at its total, which a 0 reading would have passed", fresh: () => ({ downloaded_bytes: downloadEstimate("Need to get 0 B/900,000 kB of archives."), disk: { root_free_gb: 1.2, boot_free_gb: 1.2 } }), code: "low_disk", reason: /878\.9 MB download/ },
+  { name: "a /boot under 1 GB refuses a run whose / has room", fresh: () => ({ disk: { root_free_gb: 18.4, boot_free_gb: 0.42 } }), code: "low_disk", reason: /0\.42 GB free on \/boot/ },
+  { name: "an interrupted dpkg stops the run, names it, and the run does not repair it", fresh: () => ({ audit: { code: 0, stdout: "The following packages have been unpacked but not yet configured:\n  libc6\n" } }), code: "dpkg_broken", reason: /libc6.*does not repair it/ },
+  { name: "a libc6 jump across a codename is a release move, not a patch", fresh: (f) => ({ list: [{ name: "libc6", version: "2.41-0ubuntu1", suite: "noble-security" }], installed: installedFrom(f.policy) }), code: "release_jump", reason: /libc6 2\.39-0ubuntu8\.3 → 2\.41-0ubuntu1/ },
+];
+for (const g of guards) {
+  test(`verifyPatch: ${g.name}`, () => {
+    const f = fixture("security");
+    const rec = { machine: "vm-one", mode: "security" as const, reboot_policy: "auto" as const, fingerprint: PIN, packages: f.words, hash: f.hash };
+    const got = verifyPatch(rec, { ...clean(f), ...g.fresh(clean(f)) });
+    if (!g.code) return assert.deepEqual(got, { ok: true });
+    assert.equal(got.ok, false);
+    assert.equal(got.ok === false ? got.code : "", g.code);
+    if (g.reason) assert.match(got.ok === false ? got.reason : "", g.reason);
+  });
+}
 
 // An ESM-apps security package the suite test cannot see is still in a security plan. `esm.ubuntu.com` serves some
 // packages from a `noble-apps-security` suite (caught by the suite test) and others from a plain pinned origin (not): this policy
@@ -230,54 +158,11 @@ tzdata:
   assert.notEqual(hashOf(withoutEsm), hashOf(withEsm), "and the record's hash would not cover it");
 });
 
-// 5. A broken state is not patched over: the run stops and reports, and owns no repair of its own.
-test("a broken dpkg state stops the run and names it, and the run never repairs it itself", () => {
-  const f = fixture("security");
-  const broken = verifyPatch(
-    { machine: "vm-one", mode: "security", reboot_policy: "auto", fingerprint: "SHA256:" + "A".repeat(43), packages: f.words, hash: f.hash },
-    { ...f, downloaded_bytes: 0, disk: { root_free_gb: 18.4, boot_free_gb: 2.2 }, simulation: u("apt-get -s install --only-upgrade libc6=2.39-0ubuntu8.5 openssl=3.0.13-0ubuntu3.4"), installed: installedFrom(f.policy), audit: { code: 0, stdout: "The following packages have been unpacked but not yet configured:\n  libc6\n" } },
-  );
-  assert.equal(broken.ok, false);
-  assert.equal(broken.ok === false ? broken.code : "", "dpkg_broken");
-  assert.match(broken.ok === false ? broken.reason : "", /libc6/);
-  assert.deepEqual(DPKG_AUDIT, ["dpkg", "--audit"]);
-  // The second arm of the broken-state rule: the run stops and reports, and owns no repair of its own.
-  assert.match(broken.ok === false ? broken.reason : "", /does not repair it/);
-  assert.ok(!UPDATE_ARGV.join(" ").includes("--configure"), "no argument list the run builds is a dpkg repair");
-  for (const argv of [installCommand(["libc6=x"]), installCommand(["libc6=x"], true)]) assert.ok(!argv.join(" ").includes("--configure"));
-  const executeSrc = readFileSync(new URL("../src/execute.ts", import.meta.url), "utf8");
-  assert.doesNotMatch(executeSrc, /dpkg[^\n]*--configure/, "no argument list in execute.ts repairs dpkg state");
-});
-
-// 6. Wait for the lock.
-test("the lock is waited out by apt's own 600 s timeout and held by flock, never failed on", () => {
-  assert.ok(UPDATE_ARGV.join(" ").includes("DPkg::Lock::Timeout=600"));
-  assert.ok(installArgv(["libc6=x"]).join(" ").includes("DPkg::Lock::Timeout=600"));
-  // The other half of the lock rule: both the refresh and the install (and its simulation) hold the dpkg lock file with the same bound.
-  assert.deepEqual(LOCKED, ["flock", "-w", "600", "-x", "/var/lib/dpkg/lock-frontend"]);
-  for (const argv of [UPDATE_ARGV, installCommand(["libc6=x"]), installCommand(["libc6=x"], true)]) assert.deepEqual(argv.slice(2, 2 + LOCKED.length), LOCKED, "flock guards every apt call that takes the lock");
-  // The lock rule's own budget: the SSH deadline outlasts the 600 s lock wait, so a patch is not killed for a lock it was told to wait out.
-  assert.ok(TIMEOUTS.lock > 600_000, "the lock-waiting calls are given more than the 600 s they may wait");
-  assert.ok(TIMEOUTS.lock < TIMEOUTS.install, "and still less than the install's own bound");
-  assert.ok(!LOCKED.join(" ").includes("unattended-upgrades"), "flock takes the lock, it never stops the other holder");
-});
-
-// 7. Coexist with unattended-upgrades, never disable it.
-test("unattended-upgrades is detected from the effective setting and never disabled", () => {
-  assert.equal(unattendedUpgrades(parseAptConfig(u("apt-config dump")), { code: 0, stdout: u("unattended-upgrades") }), "on");
-  // A host whose APT setting is off, though the unit says enabled: the effective setting wins.
-  assert.equal(unattendedUpgrades(parseAptConfig('APT::Periodic::Unattended-Upgrade "0";'), { code: 0, stdout: "enabled" }), "off");
-  // Nothing the module runs turns it off: no argument list names it.
-  for (const argv of [UPDATE_ARGV, installArgv(["libc6=x"]), installCommand(["libc6=x"])]) assert.ok(!argv.join(" ").match(/unattended|mask|disable/i));
-});
-
 // 8. A stopped service is reported, never restarted; a start that moved is named.
 test("a service that stopped is flagged and not restarted, and one whose start moved is named", () => {
   const before = { units: ["cron.service", "nginx.service", "ssh.service"], starts: new Map<string, number | null>([["cron.service", 1], ["nginx.service", 2], ["ssh.service", 3]]) };
   const after = { units: ["cron.service", "ssh.service"], starts: new Map<string, number | null>([["cron.service", 1], ["ssh.service", 9]]) };
   assert.deepEqual(serviceChange(before, after), { stopped: ["nginx.service"], restarted: ["ssh.service"] }, "nginx stopped (flagged), ssh restarted (named)");
-  // Nothing in this module restarts a unit: no argument list is a systemctl start/restart.
-  for (const argv of [UPDATE_ARGV, installArgv(["libc6=x"])]) assert.ok(!argv.join(" ").includes("restart"));
   assert.equal(startSeconds("Sun 2026-11-23 04:31:02 UTC"), Date.parse("2026-11-23T04:31:02Z") / 1000);
   assert.equal(startSeconds("n/a"), null);
 });

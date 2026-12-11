@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { z } from "zod";
-import { requestKey, type Tape } from "../../src/sources/index.ts";
+import { requestKey, type Tape } from "./tape.ts";
 
 // The per-source mapping gate (phase 4 Task 7): the legacy ingest and the ported source run on identical vendor input,
 // each into its own schema, and their outputs must be equal as complete sets. Pure over two outputs, so CI compares a

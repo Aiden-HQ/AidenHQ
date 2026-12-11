@@ -8,7 +8,7 @@ import { ctxOf, HOST_KEYS, hostSubject, lockSubjects, save } from "./revisions.t
 import { Subject } from "./decide.ts";
 
 export { HostConfig, HostResult };
-/** Phase 7's updater client: the kernel pushes; the updater never calls the kernel. */
+/** The updater client: the kernel pushes; the updater never calls the kernel. */
 export type UpdaterClient = { config(body: HostConfig): Promise<HostResult>; status(): Promise<{ config?: HostResult }> };
 
 const Pending = z.object({ workspace_id: WorkspaceId, id: z.string(), seq: z.coerce.number(), by: Actor, authority: Authority, via: z.string(), undoes: z.string().nullable() });
@@ -198,17 +198,22 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     }
   }
 
-  // Once per start with nothing pending: the current host state goes to the updater as it stands, so an adapter enabled by default (or
-  // by an import that changed no setting) is placed after a cutover or an updater reinstall. The updater changes nothing that is the same.
-  async function startup(): Promise<void> {
-    if (started || !updater || o.startup === false) return;
+  // With nothing pending, the current host state goes to the updater as it stands; it changes nothing that is the same.
+  // The first push after a start (the startup push) is unconditional: it places an adapter enabled by default, or by an import that
+  // changed no setting, after a cutover or an updater reinstall. Later pushes follow what is not a settings revision: an app shared
+  // at another hostname (a change of the tunnel's routes) or a connection coming or going (which services run), sent only when it differs.
+  async function pushHostState(): Promise<void> {
+    const startup = !started;
+    if (!updater || (startup ? o.startup === false : lastSent === null)) return;
     const row = (await store.pool.query("select w.id as workspace_id, coalesce((select max(seq) from core.revisions v where v.workspace_id = w.id), 0) as seq from core.workspaces w order by w.created_at limit 1")).rows[0];
     if (!row) return;
-    const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: "startup", seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
+    const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: startup ? "startup" : `hosts:${Date.now()}`, seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
+    if (!startup && signature(b) === lastSent) return;
     const res = HostResult.safeParse(await updater.config(b));
-    started = res.success && res.data.state === "applied";
-    if (started) lastSent = signature(b);
-    if (!started) console.error("settings: the updater did not take the startup state; it is pushed again at the next pass");
+    if (res.success && res.data.state === "applied") {
+      started = true;
+      lastSent = signature(b);
+    } else console.error(`settings: the updater did not take the ${startup ? "startup" : "host"} state${startup || !res.success ? "" : ` (${res.data.detail ?? "failed"})`}; it is pushed again at the next pass`);
   }
 
   async function drain(): Promise<void> {
@@ -224,7 +229,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     for (;;) {
       if (closed) return;
       const [r] = await pendingRows();
-      if (!r) return startup().then(syncHosts);
+      if (!r) return pushHostState();
       const superseded = await store.tx(async (tx) => {
         const mine = await changesOf(tx, r.workspace_id, r.id);
         // Nothing the updater applies (its module is no longer foreign): settle it rather than block the queue.
@@ -250,20 +255,6 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       await settle(r, res.data);
       if (res.data.state === "applied") lastSent = signature(b);
     }
-  }
-
-  // With nothing pending: an app shared at another hostname (a Board change that is no settings revision) is a change of the
-  // tunnel's routes, and a connection coming or going changes which services run; both are pushed as the current state; the updater
-  // changes nothing that is the same.
-  async function syncHosts(): Promise<void> {
-    if (!updater || !started || lastSent === null) return;
-    const row = (await store.pool.query("select w.id as workspace_id, coalesce((select max(seq) from core.revisions v where v.workspace_id = w.id), 0) as seq from core.workspaces w order by w.created_at limit 1")).rows[0];
-    if (!row) return;
-    const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: `hosts:${Date.now()}`, seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
-    if (signature(b) === lastSent) return;
-    const res = HostResult.safeParse(await updater.config(b));
-    if (res.success && res.data.state === "applied") lastSent = signature(b);
-    else console.error(`settings: the updater did not take the host state (${res.success ? (res.data.detail ?? "failed") : "malformed"}); it is pushed again at the next pass`);
   }
 
   // One pass at a time; an unreachable updater leaves revisions pending for the next pass.

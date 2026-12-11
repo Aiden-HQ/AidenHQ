@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openTape, withToolTape } from "../../src/sources/index.ts";
+import { openTape, withToolTape } from "../fixtures/tape.ts";
 
 // An MCP-backed source reads its vendor through its own connection's tools, not the kernel's HTTP request: the tool
 // read is taped beside it, in the same format and with the same masking.

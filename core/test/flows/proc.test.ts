@@ -22,7 +22,7 @@ const alive = (pid: number) => {
   }
 };
 
-test("blocked child is killed and restarted", async () => {
+test("a blocked child is killed and restarted, and stop never restarts", async () => {
   const seen: string[] = [];
   sup = start({ BLOCK_MS: "10000" });
   sup.on("down", () => seen.push("down"));
@@ -33,9 +33,17 @@ test("blocked child is killed and restarted", async () => {
   await until("a new child", async () => sup?.pid() !== undefined && sup.pid() !== first, 5_000);
   expect(Date.now() - at).toBeLessThan(3_500);
   expect(seen.slice(-2)).toEqual(["down", "up"]);
-}, 10_000);
+  await sup.stop();
+  let ups = 0;
+  sup = start({});
+  sup.on("up", () => ups++);
+  await until("the child", async () => ups === 1);
+  await sup.stop();
+  await Bun.sleep(500); // sleep: nothing observable happens when a stopped child is correctly not restarted
+  expect([ups, sup.pid()]).toEqual([1, undefined]);
+}, 20_000);
 
-test("grandchildren die with the group", async () => {
+test("grandchildren die with the group, and a killed parent takes its child and grandchild with it", async () => {
   const file = join(mkdtempSync(join(tmpdir(), "proc-")), "pid");
   sup = start({ BLOCK_MS: "10000", GRANDCHILD_PID_FILE: file });
   await until("the grandchild", async () => { try { return Number(readFileSync(file, "utf8")) > 0; } catch { return false; } });
@@ -44,9 +52,8 @@ test("grandchildren die with the group", async () => {
   const first = sup.pid();
   await until("the kill", async () => sup?.pid() !== first, 5_000);
   await until("the grandchild to die", async () => !alive(grandchild), 2_000);
-}, 10_000);
+  await sup.stop();
 
-test("a killed parent takes its child and grandchild with it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "proc-"));
   const grandchildFile = join(dir, "grandchild");
   const parentFile = join(dir, "parent");
@@ -56,41 +63,29 @@ test("a killed parent takes its child and grandchild with it", async () => {
   });
   await until("the grandchild", async () => { try { return Number(readFileSync(grandchildFile, "utf8")) > 0; } catch { return false; } });
   await until("the parent's pid", async () => { try { return Number(readFileSync(parentFile, "utf8")) > 0; } catch { return false; } });
-  const grandchild = Number(readFileSync(grandchildFile, "utf8"));
+  const orphan = Number(readFileSync(grandchildFile, "utf8"));
   const parentPid = Number(readFileSync(parentFile, "utf8"));
-  expect(alive(grandchild)).toBe(true);
+  expect(alive(orphan)).toBe(true);
   process.kill(parentPid, "SIGTERM");
   await until("the parent to die", async () => !alive(parentPid), 5_000);
-  await until("the grandchild to die", async () => !alive(grandchild), 2_000);
+  await until("the grandchild to die", async () => !alive(orphan), 2_000);
   await parent.exited;
-}, 15_000);
+}, 30_000);
 
-test("stop never restarts", async () => {
-  let ups = 0;
-  sup = start({});
-  sup.on("up", () => ups++);
-  await until("the child", async () => ups === 1);
-  await sup.stop();
-  await Bun.sleep(500);
-  expect([ups, sup.pid()]).toEqual([1, undefined]);
-}, 10_000);
-
-test("a child that cannot start is retried and stops cleanly", async () => {
+test("a child that cannot start, or a launch that throws, is retried and stops cleanly; concurrent stops all return", async () => {
   const downs: string[] = [];
   sup = supervise({ name: "t", argv: ["/nonexistent/binary"], env: {}, cwd: process.cwd(), livenessMs: 1000, backoff: { firstMs: 50, maxMs: 100 }, ipc: "socket" });
   sup.on("down", (why) => downs.push(why));
   await until("two failed starts", async () => downs.length >= 2, 3_000);
   await sup.stop();
-}, 10_000);
 
-test("a launch that throws is retried, and concurrent stops all return", async () => {
   let tries = 0;
-  const downs: string[] = [];
+  const thrown: string[] = [];
   sup = supervise({ name: "t", argv: () => { tries++; throw new Error("no token yet"); }, env: {}, cwd: process.cwd(), livenessMs: 1000, backoff: { firstMs: 50, maxMs: 100 }, ipc: "socket" });
-  sup.on("down", (why) => downs.push(why));
+  sup.on("down", (why) => thrown.push(why));
   await until("a retry", async () => tries >= 2, 3_000);
-  expect(downs[0]).toBe("could not start: no token yet");
+  expect(thrown[0]).toBe("could not start: no token yet");
   const live = start({});
   await until("the child", async () => live.pid() !== undefined);
   await Promise.all([live.stop(), live.stop()]);
-}, 10_000);
+}, 20_000);

@@ -84,46 +84,55 @@ test("a scan files one fix task per new finding", async () => {
   expect(await op(h, "subscriber:security.on_security", { events: [gone, cleared] })).toEqual([]);
 });
 
-test("one source package version files one fix task, whatever its vulnerabilities, packages and targets", async () => {
-  h = await fresh();
-  // A kernel's modules and bpftool (purls naming `upstream=linux`, one at its own version) on the host, plus a second CVE.
-  const kernel = (id: string, pkg: string, version: string, purl: string, vuln: string) => finding({ finding_id: id, target: "host", package: pkg, version, purl, vuln_id: vuln });
-  const batch = [
-    kernel("k1", "linux-modules-7.0.0-48-generic", "7.0.0-48.48", "pkg:deb/ubuntu/linux-modules-7.0.0-48-generic@7.0.0-48.48?arch=amd64&upstream=linux", "CVE-2026-0201"),
-    kernel("k2", "bpftool", "7.7.0+7.0.0-48.48", "pkg:deb/ubuntu/bpftool@7.7.0%2B7.0.0-48.48?arch=amd64&upstream=linux%407.0.0-48.48", "CVE-2026-0201"),
-    kernel("k3", "linux-modules-7.0.0-48-generic", "7.0.0-48.48", "pkg:deb/ubuntu/linux-modules-7.0.0-48-generic@7.0.0-48.48?arch=amd64&upstream=linux", "CVE-2026-0202"),
-    // Another kernel version is another upgrade, and a package with no upstream is its own source.
-    kernel("k4", "linux-modules-7.0.0-44-generic", "7.0.0-44.44", "pkg:deb/ubuntu/linux-modules-7.0.0-44-generic@7.0.0-44.44?upstream=linux", "CVE-2026-0201"),
-    finding({ finding_id: "n1", package: "stdlib", version: "go1.25.0", vuln_id: "GO-2026-0001" }),
-    // The same name and version in another ecosystem, and an undecodable qualifier, are their own upgrades.
-    finding({ finding_id: "n2", package: "stdlib", version: "go1.25.0", vuln_id: "GO-2026-0001", pkg_type: "binary" }),
-    finding({ finding_id: "n3", package: "zlib", version: "1.3", vuln_id: "CVE-2026-0300", purl: "pkg:deb/x/zlib@1.3?upstream=%E0%A4%A" }),
-    // A finding with no version (an App Auditor row) names no upgrade: each vulnerability is its own task.
-    finding({ finding_id: "a1", target: "app:notes", package: "(app)", version: "", vuln_id: "AUD-1" }),
-    finding({ finding_id: "a2", target: "app:notes", package: "(app)", version: "", vuln_id: "AUD-2" }),
-  ].map((f) => announced({ ...f, present: true }));
-  const effects = (await op(h, "subscriber:security.on_security", { events: batch })) as Record<string, unknown>[];
-  expect(effects.map((e) => (e.markers as string[])[1])).toEqual(["finding:k1", "finding:k4", "finding:n1", "finding:n2", "finding:n3", "finding:a1", "finding:a2"]);
-  // A later CVE in the opening source version finds this task by its source marker.
-  expect(effects[0]?.markers).toContain("security:source::linux@7.0.0-48.48");
-  expect(effects[0]).toMatchObject({ title: expect.stringContaining("linux 7.0.0-48.48") });
-  const body = String(effects[0]?.body);
-  expect(body).toContain("package linux version 7.0.0-48.48");
-  expect(body).toContain("upstream=linux or upstream=linux%407.0.0-48.48");
-});
-
-test("a source package named only by another package's purl is in the task's query scope", async () => {
-  h = await fresh();
-  // libcurl4 names its source `upstream=curl`; the curl package itself carries no qualifier but shares the group.
-  const libcurl = announced({ ...finding({ finding_id: "u1", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0401", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
-  const curl = announced({ ...finding({ finding_id: "u2", package: "curl", version: "7.88.1-10", vuln_id: "CVE-2026-0402" }), present: true });
-  const effects = (await op(h, "subscriber:security.on_security", { events: [libcurl, curl] })) as Record<string, unknown>[];
-  expect(effects).toHaveLength(1);
-  expect(effects[0]?.markers).toContain("security:source::curl@7.88.1-10");
-  const body = String(effects[0]?.body);
-  expect(body).toContain("package curl version 7.88.1-10");
-  expect(body).toContain("upstream=curl or upstream=curl%407.88.1-10");
-});
+// What `onSecurity` files for a batch of present findings: one task per source package version, found again by its source marker.
+const kernel = (id: string, pkg: string, version: string, purl: string, vuln: string) => finding({ finding_id: id, target: "host", package: pkg, version, purl, vuln_id: vuln });
+const FILING: { name: string; findings: Record<string, unknown>[]; filed: string[]; source: string; title: string; body: string[] }[] = [
+  {
+    name: "one source package version files one fix task, whatever its vulnerabilities, packages and targets",
+    findings: [
+      // A kernel's modules and bpftool (purls naming `upstream=linux`, one at its own version) on the host, plus a second CVE.
+      kernel("k1", "linux-modules-7.0.0-48-generic", "7.0.0-48.48", "pkg:deb/ubuntu/linux-modules-7.0.0-48-generic@7.0.0-48.48?arch=amd64&upstream=linux", "CVE-2026-0201"),
+      kernel("k2", "bpftool", "7.7.0+7.0.0-48.48", "pkg:deb/ubuntu/bpftool@7.7.0%2B7.0.0-48.48?arch=amd64&upstream=linux%407.0.0-48.48", "CVE-2026-0201"),
+      kernel("k3", "linux-modules-7.0.0-48-generic", "7.0.0-48.48", "pkg:deb/ubuntu/linux-modules-7.0.0-48-generic@7.0.0-48.48?arch=amd64&upstream=linux", "CVE-2026-0202"),
+      // Another kernel version is another upgrade, and a package with no upstream is its own source.
+      kernel("k4", "linux-modules-7.0.0-44-generic", "7.0.0-44.44", "pkg:deb/ubuntu/linux-modules-7.0.0-44-generic@7.0.0-44.44?upstream=linux", "CVE-2026-0201"),
+      finding({ finding_id: "n1", package: "stdlib", version: "go1.25.0", vuln_id: "GO-2026-0001" }),
+      // The same name and version in another ecosystem, and an undecodable qualifier, are their own upgrades.
+      finding({ finding_id: "n2", package: "stdlib", version: "go1.25.0", vuln_id: "GO-2026-0001", pkg_type: "binary" }),
+      finding({ finding_id: "n3", package: "zlib", version: "1.3", vuln_id: "CVE-2026-0300", purl: "pkg:deb/x/zlib@1.3?upstream=%E0%A4%A" }),
+      // A finding with no version (an App Auditor row) names no upgrade: each vulnerability is its own task.
+      finding({ finding_id: "a1", target: "app:notes", package: "(app)", version: "", vuln_id: "AUD-1" }),
+      finding({ finding_id: "a2", target: "app:notes", package: "(app)", version: "", vuln_id: "AUD-2" }),
+    ],
+    filed: ["finding:k1", "finding:k4", "finding:n1", "finding:n2", "finding:n3", "finding:a1", "finding:a2"],
+    source: "security:source::linux@7.0.0-48.48",
+    title: "linux 7.0.0-48.48",
+    body: ["package linux version 7.0.0-48.48", "upstream=linux or upstream=linux%407.0.0-48.48"],
+  },
+  {
+    // libcurl4 names its source `upstream=curl`; the curl package itself carries no qualifier but shares the group.
+    name: "a source package named only by another package's purl is in the task's query scope",
+    findings: [
+      finding({ finding_id: "u1", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0401", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }),
+      finding({ finding_id: "u2", package: "curl", version: "7.88.1-10", vuln_id: "CVE-2026-0402" }),
+    ],
+    filed: ["finding:u1"],
+    source: "security:source::curl@7.88.1-10",
+    title: "curl 7.88.1-10",
+    body: ["package curl version 7.88.1-10", "upstream=curl or upstream=curl%407.88.1-10"],
+  },
+];
+for (const c of FILING) {
+  test(c.name, async () => {
+    h = await fresh();
+    const effects = (await op(h, "subscriber:security.on_security", { events: c.findings.map((f) => announced({ ...f, present: true })) })) as Record<string, unknown>[];
+    expect(effects.map((e) => (e.markers as string[])[1])).toEqual(c.filed);
+    // A later CVE in the opening source version finds this task by its source marker.
+    expect(effects[0]?.markers).toContain(c.source);
+    expect(effects[0]).toMatchObject({ title: expect.stringContaining(c.title) });
+    for (const part of c.body) expect(String(effects[0]?.body)).toContain(part);
+  });
+}
 
 test("a per-vulnerability claim from before the source key no longer blocks its source-version task", async () => {
   h = await fresh();
@@ -182,8 +191,6 @@ test("a finding that clears is resolved, one that comes back is present again, a
   expect(await rows(h, "select present, resolved_reason, out_of_scope_reason from mod_security.findings")).toEqual([{ present: false, resolved_reason: null, out_of_scope_reason: null }]);
   await scanned(h, result([finding()]));
   expect(await rows(h, "select present, resolved_at from mod_security.findings")).toEqual([{ present: true, resolved_at: null }]);
-  expect(await tool(h, "finding_verdict", { finding_id: "nope", verdict: "confirmed", reason: "x" }, "security-watch")).toEqual({ error: expect.stringContaining("no finding nope") });
-  expect(await tool(h, "finding_verdict", { finding_id: "f1", verdict: "maybe", reason: "x" }, "security-watch")).toEqual({ error: expect.stringContaining("confirmed or not-affected") });
 });
 
 test("finding_verdict records one verdict over a verified group, each row keeping its own snapshot, and refuses a loose or empty scope without writing", async () => {
@@ -209,22 +216,34 @@ test("finding_verdict records one verdict over a verified group, each row keepin
     { finding_id: "g2", verdict: "confirmed", at_severity: "high" },
     { finding_id: "g3", verdict: "confirmed", at_severity: "low" },
   ]);
-  const refused = (a: Record<string, unknown>, why: string) => verdict(a).then((r) => expect(r).toEqual({ error: expect.stringContaining(why) }));
-  await refused({ package: "ffmpeg", version: "7.1", vuln_id: "CVE-0" }, "no finding matches ffmpeg 7.1 CVE-0");
-  await refused({ package: "ffmpeg", version: "7.1" }, "needs package, version and vuln_id together");
-  await refused({ finding_ids: ["g1"], package: "ffmpeg" }, "not both");
-  await refused({ targets: ["host"] }, "targets narrows");
-  await refused({}, "give finding_id");
-  // Both evidence versions are required at the boundary, and a group names each finding's own briefing version.
-  const after = await read(["g1", "g2"]);
-  await refused({ finding_ids: ["g1"] }, "seq is required");
-  await refused({ finding_ids: ["g1"], seq: { g1: after.g1 } }, "zerowire_seq is required");
-  await refused({ finding_ids: ["g1", "g2"], seq: after, zerowire_seq: "0" }, "zerowire_seq is a map");
-  // One unknown id refuses the whole set: the known row is not written either.
-  await scanned(h, result([finding({ finding_id: "g9", package: "zlib" })]));
-  await refused({ finding_ids: ["g9", "nope"], verdict: "confirmed" }, "no finding nope");
-  expect(await rows(h, "select verdict from mod_security.findings where finding_id = 'g9'")).toEqual([{ verdict: null }]);
-  await refused({ finding_ids: Array.from({ length: 201 }, (_, i) => `x${i}`) }, "1 to 200");
+});
+
+// Every refusal writes nothing: the table runs against two findings that have no verdict, then checks that they still have none.
+test("finding_verdict refuses a loose, empty, unknown, unevidenced or oversize request, and writes nothing", async () => {
+  h = await fresh();
+  const two = (id: string, target: string) => finding({ finding_id: id, target, package: "ffmpeg", version: "7.1", vuln_id: "CVE-2026-0100" });
+  await scanned(h, { finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:a:1", findings: [two("g1", "image:a:1")] }, { target: "image:b:2", findings: [two("g2", "image:b:2")] }], zerowire: [] });
+  const seqs = Object.fromEntries((await rows(h, "select finding_id, seq::text as seq from mod_security.findings")).map((r) => [String(r.finding_id), String(r.seq)]));
+  const refusals: [Record<string, unknown>, string][] = [
+    [{ package: "ffmpeg", version: "7.1", vuln_id: "CVE-0" }, "no finding matches ffmpeg 7.1 CVE-0"],
+    [{ package: "ffmpeg", version: "7.1" }, "needs package, version and vuln_id together"],
+    [{ finding_ids: ["g1"], package: "ffmpeg" }, "not both"],
+    [{ targets: ["host"] }, "targets narrows"],
+    [{}, "give finding_id"],
+    // Both evidence versions are required at the boundary, and a group names each finding's own briefing version.
+    [{ finding_ids: ["g1"] }, "seq is required"],
+    [{ finding_ids: ["g1"], seq: { g1: seqs.g1 } }, "zerowire_seq is required"],
+    [{ finding_ids: ["g1", "g2"], seq: seqs, zerowire_seq: "0" }, "zerowire_seq is a map"],
+    // One unknown id refuses the whole set, the known row included.
+    [{ finding_ids: ["g1", "nope"] }, "no finding nope"],
+    [{ finding_id: "nope" }, "no finding nope"],
+    [{ finding_id: "g1", verdict: "maybe" }, "confirmed or not-affected"],
+    [{ finding_ids: Array.from({ length: 201 }, (_, i) => `x${i}`) }, "1 to 200"],
+  ];
+  for (const [args, why] of refusals) {
+    expect(await tool(h, "finding_verdict", { verdict: "not-affected", reason: "the build never links it", ...args }, "security-watch")).toEqual({ error: expect.stringContaining(why) });
+  }
+  expect(await rows(h, "select finding_id, verdict from mod_security.findings order by finding_id")).toEqual([{ finding_id: "g1", verdict: null }, { finding_id: "g2", verdict: null }]);
 });
 
 test("finding_verdict refuses stale evidence, skips an identical resubmission, and records a new KEV listing", async () => {

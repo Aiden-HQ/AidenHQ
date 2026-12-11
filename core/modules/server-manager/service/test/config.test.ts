@@ -19,29 +19,26 @@ test("a minimal entry takes every default, and an entry's own values win over th
   assert.equal(withDefaults({ ...entry, port: 2200 }).port, 2200);
 });
 
-test("each field's shape is checked, and the error names the entry and the field", () => {
-  const problems = entryProblems({ ...entry, name: "VM One", port: 0, address: "user@vm/one", user: "1x", key: "k k", security_minutes: 5, weekly_day: "funday", reboot_policy: "maybe", quiet_start: "3am", expected_fingerprint: "md5" }, "servers_machines[2]");
-  const fields = problems.map((p) => p.field);
-  for (const f of ["name", "port", "address", "user", "key", "security_minutes", "weekly_day", "reboot_policy", "quiet_start", "expected_fingerprint"]) assert.ok(fields.includes(`servers_machines[2].${f}`), `expected a problem on ${f}, got ${fields.join(", ")}`);
-});
+// What the page, the validate hook and a run each read from one list, by the field a problem names.
+const BAD_FIELDS = { name: "VM One", port: 0, address: "user@vm/one", user: "1x", key: "k k", security_minutes: 5, weekly_day: "funday", reboot_policy: "maybe", quiet_start: "3am", expected_fingerprint: "md5" };
+const cases: { name: string; problems: () => { field: string; message: string }[]; fields: string[]; message?: RegExp }[] = [
+  { name: "every field's shape is checked, and the error names the entry and the field", problems: () => entryProblems({ ...entry, ...BAD_FIELDS }, "servers_machines[2]"), fields: Object.keys(BAD_FIELDS).map((f) => `servers_machines[2].${f}`) },
+  { name: "an unknown field is refused", problems: () => entryProblems({ ...entry, nope: 1 }, "x"), fields: ["x.nope"] },
+  { name: "a missing required field is refused", problems: () => entryProblems({ name: "vm-one", address: "vm-one", user: "user" }, "x"), fields: ["x.key"] },
+  { name: "a name listed twice is refused", problems: () => listProblems([entry, { ...entry, address: "vm-one-b" }]), fields: ["servers_machines[1].name"], message: /twice/ },
+  { name: "a list that isn't JSON reads as no machines, with the reason", problems: () => readMachines("{not json").problems, fields: ["servers_machines"] },
+  { name: "a bad entry is named by its field and left out of the machines", problems: () => readMachines(JSON.stringify([entry, { ...entry, name: "vm-two", port: 70000 }])).problems, fields: ["servers_machines[1].port"] },
+];
+for (const c of cases) {
+  test(c.name, () => {
+    const got = c.problems();
+    assert.deepEqual(got.map((p) => p.field).sort(), [...c.fields].sort());
+    if (c.message) assert.match(got[0]!.message, c.message);
+  });
+}
 
-test("an unknown field, a missing required field and a name listed twice are each refused", () => {
-  assert.ok(entryProblems({ ...entry, nope: 1 }, "x").some((p) => p.field === "x.nope"));
-  assert.ok(entryProblems({ name: "vm-one", address: "vm-one", user: "user" }, "x").some((p) => p.field === "x.key"));
-  const problems = listProblems([entry, { ...entry, address: "vm-one-b" }]);
-  assert.ok(problems.some((p) => p.field === "servers_machines[1].name" && /twice/.test(p.message)));
-});
-
-test("a list that isn't JSON reads as no machines, with the reason", () => {
+test("a bad entry or a bad list yields no machines: a run never acts on a machine the list got wrong", () => {
+  assert.deepEqual(readMachines("{not json").machines, []);
   assert.deepEqual(readMachines("[]").machines, []);
-  const bad = readMachines("{not json");
-  assert.deepEqual(bad.machines, []);
-  assert.deepEqual(bad.problems.map((p) => p.field), ["servers_machines"]);
+  assert.deepEqual(readMachines(JSON.stringify([entry, { ...entry, name: "vm-two", port: 70000 }])).machines.map((m) => m.name), ["vm-one"]);
 });
-
-test("a bad entry is left out whole: a run never acts on a machine the list got wrong", () => {
-  const { machines, problems } = readMachines(JSON.stringify([entry, { ...entry, name: "vm-two", port: 70000 }]));
-  assert.deepEqual(machines.map((m) => m.name), ["vm-one"]);
-  assert.ok(problems.some((p) => p.field === "servers_machines[1].port"));
-});
-
