@@ -827,11 +827,21 @@ test("a member's password reset ends their devices, pairing codes and MCP grants
   const theirGrant = await memberGrant(b, m.id);
   const mine = await holdings(b, b.user, "owner");
   const grant = await mcpGrant(b, m.owned);
+  await b.w.db.owner.tx((tx) => tx.query("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth, label) values ($1, gen_random_uuid(), 'https://push.example/1', 'k', 'a', 'Phone')", [b.w.ws]));
   const link = ((await (await b.post(`/api/people/${m.id}/link`, m.owned)).json()) as { link: string }).link.split("/#/reset/")[1] ?? "";
   const reset = await b.at("/api/password/reset", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: link, password: "a brand new password" }) });
   expect(reset.status).toBe(200);
   expect([await theirs.paired(), await theirGrant(), await theirs.pairs()]).toEqual([false, 0, false]);
   expect([await mine.paired(), (await callMcp(b, grant.access)).status, await grant.refreshes(), await mine.pairs()]).toEqual([true, 200, true, true]);
+  expect((await b.w.db.owner.pool.query("select 1 from core.push_subscriptions")).rowCount).toBe(1);
+});
+
+test("new backup codes take the password through the guess limit", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  for (let i = 0; i < 10; i++) expect((await b.post("/api/backup-codes", cookie, { password: `wrong password ${i}` })).status).toBe(422);
+  // Locked: the right password is refused in the same words.
+  expect(await (await b.post("/api/backup-codes", cookie, { password: owner.password })).json()).toMatchObject({ code: "invalid_credentials" });
 });
 
 test("the owner's reset of a member's authenticator ends the member's devices and MCP grants, and leaves the owner's", async () => {
@@ -852,6 +862,8 @@ test("`aidenhq reset` ends the owner's devices, pairing codes and MCP grants, an
   const grant = await mcpGrant(b, m.owned);
   const theirs = await holdings(b, m.id, "member");
   const theirGrant = await memberGrant(b, m.id);
+  // A phone the legacy kernel carried over, with no device of its own: the owner's.
+  await b.w.db.owner.tx((tx) => tx.query("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth, label) values ($1, gen_random_uuid(), 'https://push.example/1', 'k', 'a', 'Phone')", [b.w.ws]));
   // The install's vault, as the CLI opens it from its environment.
   const dir = mkdtempSync(join(tmpdir(), "ahq-files-"));
   const keyFile = join(mkdtempSync(join(tmpdir(), "ahq-key-")), "master.key");
@@ -864,6 +876,7 @@ test("`aidenhq reset` ends the owner's devices, pairing codes and MCP grants, an
   expect((await callMcp(b, grant.access)).status).toBe(401);
   expect(await grant.refreshes()).toBe(false);
   expect([await mine.paired(), await mine.pairs()]).toEqual([false, false]);
+  expect((await b.w.db.owner.pool.query(`select 1 from auth.oauth_consent where "userId" = $1 union all select 1 from core.push_subscriptions`, [b.user])).rowCount).toBe(0);
   expect([await theirs.paired(), await theirGrant(), await theirs.pairs()]).toEqual([true, 3, true]);
   rmSync(dir, { recursive: true });
   rmSync(keyFile);

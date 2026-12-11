@@ -221,8 +221,12 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
     return out;
   };
   // What a credential reset ends besides sessions: the account's paired devices, unused pairing codes and every MCP grant
-  // (tokens, consents and unredeemed authorization codes), so each device pairs and each MCP client consents again.
+  // (tokens, consents and unredeemed authorization codes), so each device pairs and each MCP client consents again. The
+  // account's row is taken first, as a device's issue takes it (holdSession), so a device issued by a session this ends is
+  // either revoked here or refused there. An owner's push subscriptions carried from the legacy kernel have no device and go too.
   const endGrants = async (tx: Tx, ws: WorkspaceId, user: UserId) => {
+    const { rows } = await tx.query("select role from core.users where workspace_id = $1 and id = $2 for update", [ws, user]);
+    if (rows[0]?.role === "owner") await tx.query("delete from core.push_subscriptions where workspace_id = $1 and device_id is null", [ws]);
     await tx.query(`delete from auth.oauth_access_token where "userId" = $1`, [user]);
     await tx.query(`delete from auth.oauth_refresh_token where "userId" = $1`, [user]);
     await tx.query(`delete from auth.oauth_consent where "userId" = $1`, [user]);
@@ -446,9 +450,15 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
 
     // New backup codes replace the old ones; the password is asked again, as Better Auth's endpoint requires.
     async backupCodes(cookie: string, password: string): Promise<{ codes: string[] } | Refusal> {
-      const r = await auth.api.generateBackupCodes({ body: { password }, headers: new Headers({ cookie }) }).catch(refused);
-      if (!r) return refuse("invalid_credentials", "the password is wrong");
-      return { codes: z.object({ backupCodes: z.array(z.string()) }).parse(r).backupCodes };
+      const wrong = refuse("invalid_credentials", "the password is wrong");
+      const s = await auth.api.getSession({ headers: new Headers({ cookie }) }).catch(refused);
+      if (!s) return wrong;
+      return passwordGate(s.user.email, password, wrong, async (key) => {
+        const r = await auth.api.generateBackupCodes({ body: { password }, headers: new Headers({ cookie }) }).catch(refused);
+        if (!r) return wrong;
+        fails.delete(key);
+        return { codes: z.object({ backupCodes: z.array(z.string()) }).parse(r).backupCodes };
+      });
     },
 
     // A new password needs the current one (wrong tries count toward the account's limit, as sign-in's do). It ends every
@@ -588,7 +598,16 @@ export function createIdentity(store: Store, secret: (name: string) => string, h
       return paired ? { deviceKey: paired } : refuse("invalid_code", "the pairing code is wrong, used or expired");
     },
 
-    /** A paired device for the owner's own session (a phone turning on notifications), in the caller's transaction. */
+    /** Holds the account against a credential revocation for the rest of the caller's transaction, and says whether the
+     * request's own session still stands. A device is issued only after it, so none outlives a revocation of its session. */
+    async holdSession(tx: Tx, user: UserId, cookie: string): Promise<boolean> {
+      const s = await auth.api.getSession({ headers: new Headers({ cookie }) }).catch(refused);
+      if (s?.user.id !== user) return false;
+      await tx.query("select 1 from core.users where id = $1 for share", [user]);
+      return (await tx.query(`select 1 from auth.session where id = $1 and "expiresAt" > now()`, [s.session.id])).rowCount === 1;
+    },
+
+    /** A paired device for the owner's own session (a phone turning on notifications), in the caller's transaction, after holdSession. */
     issueDevice: (tx: Tx, ws: WorkspaceId, user: UserId, name: string): Promise<{ device: string; deviceKey: string }> => mintDevice(tx, ws, user, name),
 
     async device(key: string): Promise<{ device: string; user: UserId; workspace: WorkspaceId } | undefined> {

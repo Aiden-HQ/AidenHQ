@@ -14,7 +14,7 @@ import { NoInput, route, type AnyRoute } from "./route.ts";
 
 export type PushDeps = {
   store: Store;
-  devices: Pick<Identity, "issueDevice">;
+  devices: Pick<Identity, "holdSession" | "issueDevice">;
   // The vault's `vapid.json`; absent where no module host runs.
   vault?: { get(name: string): string | undefined; put(name: string, value: string): void };
   // One test message through one channel alone (the notice queue's `test`).
@@ -64,11 +64,12 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       auth: "session",
       input: PushAdd,
       output: PushAdded,
-      async handle({ ws, user, input }) {
+      async handle({ ws, user, input, req }) {
         if (!user) return refuse("not_owner", "sign in as the owner");
         if (!d.vault) return off();
         // One row per browser subscription: enrolling again keeps its id and takes the new name, keys and device key.
         return d.store.tx(async (tx) => {
+          if (!(await d.devices.holdSession(tx, user, req.headers.get("cookie") ?? ""))) return refuse("not_owner", "sign in as the owner");
           // A new key for a device still listed, on its own endpoint: a device removed meanwhile stays removed.
           if (input.rekey !== undefined) {
             const held = await tx.query("select 1 from core.push_subscriptions where workspace_id = $1 and id = $2 and endpoint = $3 for update", [ws, input.rekey, input.subscription.endpoint]);
