@@ -1,6 +1,6 @@
 // aidenhq-updater: the host program outside the kernel that verifies releases and runs each upgrade as a locked, resumable
 // state machine (plan p7 Tasks 2-6). It imports only zod and core/src/kinds (`updater-standalone`).
-export { CoreManifest, DEV_NAME, isDev, untrustedImage, FORMAT, NIGHT_RETRIES, NIGHT_WINDOW, Phase, RETRY_BACKOFF_MS, Retries, UpdaterState, chooseRelease, compareCore, dumpDue, inNightWindow, next, nightFiling, restoreCommands, restoreRefusal, restoreSteps, runningOf, phaseSeconds, preflight, pullOnlyFailure, resumeAction, retryDue, settled, type Retry, type Sizes, type StepResult } from "./decide.ts";
+export { CoreManifest, DEV_NAME, isDev, untrustedImage, FORMAT, NIGHT_RETRIES, NIGHT_WINDOW, Phase, RETRY_BACKOFF_MS, Retries, UpdaterState, chooseRelease, compareCore, dumpDue, inNightWindow, next, nightFiling, restoreRefusal, restoreSteps, runningOf, phaseSeconds, preflight, pullOnlyFailure, resumeAction, retryDue, settled, type Retry, type Sizes, type StepResult } from "./decide.ts";
 export { Channel, RateLimited, Refused, fetchPublished, github, readChannel, releaseChoice, verifyManifest, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
 export { EXIT_RESTART, Restart, Uncertain, archKey, repair, replaceBinary, resume, runUpgrade, unfinished, withSettled, type Host, type RunOpts } from "./run.ts";
 export { Alert, Busy, STATE_DIR, cutoverStore, fileStore, withLock, withLockWait, type Fs, type Incident, type StateStore } from "./state.ts";

@@ -138,15 +138,12 @@ export function restoreSteps(from: CoreManifest): { install: string; build: stri
 
 const shellArg = (a: string): string => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replaceAll("'", `'\\''`)}'`);
 
-/** The owner's commands for `restoreSteps` on a clean server, in order, ending with the restore of `folder`. */
-export const restoreCommands = (from: CoreManifest, folder: string): string[] => {
-  const s = restoreSteps(from);
-  return [`aidenhq-updater install --release ${s.install}`, ...(s.build ? [`aidenhq-updater update --build ${s.build}`] : []), `aidenhq-updater restore ${shellArg(folder)}`];
-};
-
-/** Why `restore` refuses a dump of `from` on a server that runs another release (`running`), with the way to restore it. */
+/** Why `restore` refuses a dump of `from` on a server that runs another release (`running`), with the steps that restore it on a
+ *  clean server. The install leaves that release's own updater, older than the one reading the dump: the newest goes in after it. */
 export function restoreRefusal(running: string | null, from: CoreManifest, folder: string): string {
-  return `the dump is ${from.release}'s database, and this server runs ${running ?? "no release"}: restore it onto a clean server with ${restoreCommands(from, folder).map((c) => `\`${c}\``).join(", then ")}`;
+  const s = restoreSteps(from);
+  const steps = [`\`aidenhq-updater install --release ${s.install}\``, "the newest updater (docs/operations/restore.md, step 3)", ...(s.build ? [`\`aidenhq-updater update --build ${s.build}\``] : []), `\`aidenhq-updater restore ${shellArg(folder)}\``];
+  return `the dump is ${from.release}'s database, and this server runs ${running ?? "no release"}: restore it onto a clean server with ${steps.join(", then ")}`;
 }
 
 /** How many nights a release refused only at the image pull is tried again before it waits for Update now. */

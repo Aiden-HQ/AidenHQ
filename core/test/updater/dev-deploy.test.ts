@@ -6,7 +6,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DumpRecord, buildDev, createApi, isDev, releaseChoice, restoreCommands, restoreRefusal, restoreSteps, runningOf, skippedStop, fileStore, forward, Refused, resume, runUpgrade, updateRequest, updateWorker, type CoreManifest, type DevDeps, type Exec, type UpdaterState, type WorkerDeps } from "../../src/updater/index.ts";
+import { DumpRecord, buildDev, createApi, isDev, releaseChoice, restoreRefusal, restoreSteps, runningOf, skippedStop, fileStore, forward, Refused, resume, runUpgrade, updateRequest, updateWorker, type CoreManifest, type DevDeps, type Exec, type UpdaterState, type WorkerDeps } from "../../src/updater/index.ts";
 import { fakeHost, h, manifest, PREVIOUS, source, state } from "./world.ts";
 
 const roots: string[] = [];
@@ -214,9 +214,9 @@ test("a backup taken on a dev build restores via its base release and a rebuild 
   expect(dumped).toMatchObject({ release: `dev-${DEV_A.slice(0, 12)}`, kernel: DEV_A, base: PREVIOUS.release });
   expect(restoreSteps(dumped)).toEqual({ install: PREVIOUS.release, build: DEV_A });
   // `restore` on a server that does not run the dump's release refuses with the steps, the folder quoted for the shell.
-  expect(restoreRefusal(PREVIOUS.release, dumped, "/root/my backup")).toBe(`the dump is ${dumped.release}'s database, and this server runs ${PREVIOUS.release}: restore it onto a clean server with \`aidenhq-updater install --release ${PREVIOUS.release}\`, then \`aidenhq-updater update --build ${DEV_A}\`, then \`aidenhq-updater restore '/root/my backup'\``);
+  expect(restoreRefusal(PREVIOUS.release, dumped, "/root/my backup")).toBe(`the dump is ${dumped.release}'s database, and this server runs ${PREVIOUS.release}: restore it onto a clean server with \`aidenhq-updater install --release ${PREVIOUS.release}\`, then the newest updater (docs/operations/restore.md, step 3), then \`aidenhq-updater update --build ${DEV_A}\`, then \`aidenhq-updater restore '/root/my backup'\``);
   // A release's dump needs only that release.
-  expect(restoreCommands(PREVIOUS, "/root/backup")).toEqual([`aidenhq-updater install --release ${PREVIOUS.release}`, "aidenhq-updater restore /root/backup"]);
+  expect(restoreRefusal(null, PREVIOUS, "/root/backup")).toBe(`the dump is ${PREVIOUS.release}'s database, and this server runs no release: restore it onto a clean server with \`aidenhq-updater install --release ${PREVIOUS.release}\`, then the newest updater (docs/operations/restore.md, step 3), then \`aidenhq-updater restore /root/backup\``);
 
   // The clean server, after `install --release <base>`, once the release line has a required stop cut after the dev commit (the
   // rebuild does not jump it): the rebuild leaves it running the dump's own release and commit.
