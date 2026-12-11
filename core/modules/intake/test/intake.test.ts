@@ -244,6 +244,13 @@ test("someone else's message is read with its conversation's previous messages: 
     { from: "Dana", at: "2026-12-03T09:28:20.000Z", text: `${"x".repeat(300)}…` },
     { from: "Owner", owner: true, at: "2026-12-03T09:30:00.000Z", text: "I'll review it tonight" },
   ]);
+  // An edit since reads as its newest text, and a deleted message is left out.
+  await batch(h, [line("D7", "1796290000.000100", { revision: "1796290900.000100", text: "Can you review the deck by Friday?" }), logged("slack", "message", { resource: "D7", id: "D7:1796290100.000100:deleted", object: "D7:1796290100.000100", deleted: true })]);
+  const third = (await tool(h, "intake_items", {}, run({ attempt: "run-3" }))).ok as { items: { item: string; earlier?: unknown }[] };
+  expect(third.items.find((i) => i.item === "slack:D7:1796290300.000100")?.earlier).toEqual([
+    { from: "Dana", at: "2026-12-03T09:26:40.000Z", text: "Can you review the deck by Friday?" },
+    { from: "Owner", owner: true, at: "2026-12-03T09:30:00.000Z", text: "I'll review it tonight" },
+  ]);
 }, 60_000);
 
 test("an open task of another thread in the channel, for the same people in the last 72 hours, is offered as related", async () => {

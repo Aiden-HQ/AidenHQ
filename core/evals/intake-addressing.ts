@@ -660,19 +660,13 @@ async function main() {
     const samples = Number(values.samples ?? 3);
     if (!Number.isSafeInteger(samples) || samples < 1) throw new Error("--samples is a whole number of 1 or more");
     // Bump the version when the arms' decision logic changes: its cached decisions are then decided afresh.
-    const armsFile = join(dir, `arms-decide-${sha(JSON.stringify(["v2", model, pa, pb, samples]))}.json`);
+    const armsFile = join(dir, `arms-decide-${sha(JSON.stringify(["v3", model, pa, pb, samples]))}.json`);
     const prior = readJson(armsFile, Decided);
     // Each item's decisions are kept by what both arms read: changed evidence is decided afresh.
     const armKey = (i: Item) => `${i.id}:${sha(JSON.stringify(itemRow(i, true)))}`;
     // `--only dev`: the arms decide the dev half alone (to compare changes there before the held-out half is read).
     const judged = values.only === "dev" ? picked.filter((i) => !i.heldOut) : picked;
-    const none = { owner: false, waiting: false, todo: false, refused: 0 };
     await pool(judged, conc, async (i) => {
-      // A message Intake never receives files nothing in either arm.
-      if (!i.held) {
-        decided[i.id] = { main: none, context: none };
-        return;
-      }
       const had = prior[armKey(i)];
       if (had) {
         decided[i.id] = had;

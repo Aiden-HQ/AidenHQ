@@ -298,8 +298,9 @@ export function earlierScope(ev: Ev, ctx: Pick<Ctx, "sources">): { conv: string 
 export const messageKey = (e: Ev) => `${e.connection}:${e.object ?? e.id}`;
 
 /**
- * The last `EARLIER_MAX` messages of an item's scope strictly before it, oldest first, out of what Intake has seen (`seen`, its
- * deleted messages already left out). Each reads as it stands now: its first row (who, where, when) with its latest text.
+ * The last `EARLIER_MAX` messages of an item's scope strictly before it, oldest first, out of what Intake has seen (`seen`, in the
+ * order it logged them, its deleted messages already left out). Each reads as it stands now: its first row (who, where, when)
+ * with the text of its last logged revision (a Slack edit keeps its message's time, so only the log order says which is newest).
  */
 export function earlierOf(ev: Ev, ctx: Pick<Ctx, "sources">, seen: readonly Ev[]): Earlier[] {
   const scope = earlierScope(ev, ctx);
@@ -308,9 +309,8 @@ export function earlierOf(ev: Ev, ctx: Pick<Ctx, "sources">, seen: readonly Ev[]
   const rows = new Map<string, Ev[]>();
   for (const e of seen) if (e.kind === "message" && !e.deleted && messageKey(e) !== messageKey(ev)) rows.set(messageKey(e), [...(rows.get(messageKey(e)) ?? []), e]);
   const current = [...rows.values()].flatMap((l) => {
-    const byTime = [...l].sort((a, b) => messageAt(a) - messageAt(b));
-    const first = l.find((e) => !e.revision) ?? byTime[0];
-    const text = byTime.at(-1)?.text ?? first?.text;
+    const first = l.find((e) => !e.revision) ?? [...l].sort((a, b) => messageAt(a) - messageAt(b))[0];
+    const text = l.at(-1)?.text ?? first?.text;
     return first && text ? [{ ...first, text }] : [];
   });
   const inScope = (e: Ev) => ("conv" in scope ? conv(e, ctx) === scope.conv : `${e.connection}|${e.resource}` === scope.chat && !threadOf(e) && messageAt(e) >= scope.since);
