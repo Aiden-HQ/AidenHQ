@@ -2,7 +2,8 @@
 // takes the distro's security upgrade at build time, behind the one cache hook a rebuild changes (ARG SECURITY_REFRESH: a new value misses the upgrade layer), and carries no
 // per-package version pin or floor. The three long-running service images (gate, Telegram, WhatsApp) carry no revision label
 // (it changed their digest on every release, so every update recreated them). The fake images of core/test are test fixtures:
-// never shipped, so exempt.
+// never shipped, so exempt. The one bounded exception is core/Dockerfile's curl pin from trixie-backports: trixie marks
+// those rows no-DSA, so its security pocket never ships the fix; BOUNDED_PINS names its exact source and packages.
 import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { check as test, assert, root } from "./lib.ts";
@@ -19,6 +20,22 @@ const text = (f: string) => readFileSync(core + f, "utf8").replace(/\\\n/g, " ")
 const code = (f: string) => text(f).split("\n").filter((l) => !l.trimStart().startsWith("#")).join("\n");
 const UPGRADE = /\b(?:apt-get\s+(?:-\S+\s+)*upgrade|apk\s+upgrade)\b/;
 const INSTALL = /\b(?:apt-get\s+(?:-\S+\s+)*install|apk\s+add)\b/;
+
+// Bounded exceptions to the no-pins policy: a package whose fix the distro marks no-DSA, so its security pocket never
+// ships it. Each names the exact file (relative to core/), the one apt-source declaration and the exact package=version
+// pins it allows; any other pin, source line or version floor still fails. Remove an entry once the distro ships the fix.
+const BOUNDED_PINS: Record<string, { source: string; packages: string[] }> = {
+  "Dockerfile": {
+    source: "# apt-source: debian trixie-backports",
+    packages: [
+      "libcurl3t64-gnutls=8.23.0-2~bpo13+1",
+      "libcurl4-gnutls=8.23.0-2~bpo13+1",
+      "libnghttp3-9=1.15.0-1~bpo13+1",
+      "libngtcp2-16=1.22.1-1~bpo13+1",
+      "libngtcp2-crypto-gnutls8=1.22.1-1~bpo13+1",
+    ],
+  },
+};
 
 test("the scan finds the images", () => assert.ok(dockerfiles.includes("Dockerfile") && dockerfiles.length >= 14, dockerfiles.join(", ")));
 
@@ -43,9 +60,14 @@ test("every shipped image's final stage takes the upgrade, except the two with n
   }
 });
 
-test("no Dockerfile pins an OS package or checks a version floor", () => {
+test("no Dockerfile pins an OS package or checks a version floor, except the bounded no-DSA exception", () => {
   for (const f of dockerfiles) {
-    const t = text(f);
+    const bounded = BOUNDED_PINS[f];
+    let t = text(f);
+    if (bounded) {
+      t = t.split(bounded.source).join("");
+      for (const p of bounded.packages) t = t.split(p).join("");
+    }
     assert.ok(!/dpkg\s+--compare-versions|dpkg-query\s+-W|^\s*#\s*apt-source:/m.test(t), `${f}: a version floor or an apt-source line (the security upgrade replaces them)`);
     for (const l of t.split("\n").filter((l) => !l.trimStart().startsWith("#")))
       assert.ok(!/\b(?:apt-get\s+(?:-\S+\s+)*install|apk\s+add)\b[^&|;]*\s'?[A-Za-z0-9][A-Za-z0-9.+-]*(?:=|>=)[^\s]/.test(l), `${f}: pins an OS package: ${l.trim().slice(0, 120)}`);

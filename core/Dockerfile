@@ -1,7 +1,8 @@
 # The release image (plan p7 Task 1): the kernel, the bundled module worker's code, the Board web and the sandbox launcher entry, in one
 # image run by compose beside Postgres, Caddy and (cloudflare mode) cloudflared. Built from the repository root by release-core.yml
 # (`docker buildx build --file core/Dockerfile .`) for linux/amd64 and linux/arm64; ENTRYPOINT is `aidenhq` (core/bin/aidenhq.ts).
-# Pins: the base by its multi-arch index digest (Bun 1.4.5 on Debian 13). Debian packages take the distro's security upgrade at build time.
+# Pins: the base by its multi-arch index digest (Bun 1.4.5 on Debian 13). Debian packages take the distro's security upgrade at build time,
+# except the bounded no-DSA curl exception in the final stage.
 FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS base
 
 # The Board web, built once.
@@ -27,12 +28,19 @@ FROM base
 # Packages take the distro's upgrade at build time (every installed package, its security fixes included; no per-package
 # pins or floors); SECURITY_REFRESH is the one value a rebuild changes to re-run it.
 ARG SECURITY_REFRESH=unset
-# Curl's trixie fixes are no-DSA (trixie-security never ships them, CVE-2026-92391 and -86414): the image keeps trixie's
-# libcurl until Debian does. A trixie-backports install would need an exact pin and an `# apt-source:` line (the pin gate:
-# a repository added at build time is not covered by the base digest), which the no-pins policy here excludes.
 RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && apt-get install -y --no-install-recommends bubblewrap git poppler-utils \
  && rm -rf /var/lib/apt/lists/* \
  && bwrap --version && git --version && test -x /usr/bin/prlimit && test -x /usr/bin/pdftotext
+# The one bounded no-pins exception ([R:safety.supply-chain]): trixie marks CVE-2026-92391 and the other curl rows no-DSA,
+# so trixie-security never ships them and only trixie-backports 8.23.0 carries the fix. libcurl3t64-gnutls is transitional
+# there and pulls libcurl4-gnutls, which needs the newer nghttp3/ngtcp2 runtime builds; all six are pinned.
+# apt-source: debian trixie-backports
+RUN printf 'deb http://deb.debian.org/debian trixie-backports main\n' > /etc/apt/sources.list.d/trixie-backports.list \
+ && apt-get update --error-on=any && apt-get install -y --no-install-recommends \
+      libcurl3t64-gnutls=8.23.0-2~bpo13+1 libcurl4-gnutls=8.23.0-2~bpo13+1 \
+      libnghttp3-9=1.15.0-1~bpo13+1 libngtcp2-16=1.22.1-1~bpo13+1 libngtcp2-crypto-gnutls8=1.22.1-1~bpo13+1 \
+ && rm -f /etc/apt/sources.list.d/trixie-backports.list \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/aidenhq/core
 # The launcher runs `docker` against the mounted socket: the client only, pinned by digest (Docker 29.10).
 COPY --from=docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 /usr/local/bin/docker /usr/local/bin/docker
