@@ -9,7 +9,7 @@ import { appsPart } from "../../../src/apps/index.ts";
 import { codePart } from "../../../src/code/index.ts";
 
 // No app runs here: the apps platform's port answers that nothing is running.
-const idlePort: AppPort = { start: async () => { throw new Error("no apps in this world"); }, stop: async () => {}, status: async () => null, logs: async () => "", restore: async () => Promise.reject(new Error("nothing kept")), release: async () => undefined, request: async () => ({ status: 401, headers: {}, body: "" }) };
+const idlePort: AppPort = { start: async () => { throw new Error("no apps in this world"); }, stop: async () => {}, status: async () => null, pull: async (ref) => ref, logs: async () => "", restore: async () => Promise.reject(new Error("nothing kept")), release: async () => undefined, request: async () => ({ status: 401, headers: {}, body: "" }) };
 
 export const STUBS: Record<string, Stub> = {
   "chief-of-staff": CHIEF_OF_STAFF,

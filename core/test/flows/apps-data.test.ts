@@ -53,6 +53,7 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
   const port: AppPort = {
     start: async (_n: string, gen: number, _s: AppSpec) => ({ ...status, gen }),
     stop: async () => undefined,
+    pull: async (ref) => ref,
     status: async () => status,
     logs: async () => "",
     // The launcher sends to the address it inspects; the routed address stands in for it here.

@@ -1,4 +1,5 @@
-import { HOUR_MS, type SourceDecl, type Table } from "@aidenhq/core-sdk";
+import { type SourceDecl, type Table } from "@aidenhq/core-sdk";
+import { OVERLAP_MS } from "./api.ts";
 import { VIEWS } from "./views.ts";
 
 // src_github's tables, as the legacy DDL declares them (modules/github/connections/github-mcp/src/{sources,velocity}.ts at
@@ -81,7 +82,7 @@ export const DECL: SourceDecl = {
   tables: TABLES,
   views: VIEWS,
   cursor: "time",
-  overlapMs: 2 * HOUR_MS,
+  overlapMs: OVERLAP_MS,
   historyDays: 30,
   everyMs: 15 * 60_000,
   reads: {

@@ -75,7 +75,7 @@ test("retention: a PR closed 90 days ago is gone with its rows; an open one, a h
   expect((await pool.query("select (select count(*)::int from mod_ship.adoptions where closed_at is not null) + (select count(*)::int from mod_ship.fixes where number = 12 and closed_at is not null) as n")).rows).toEqual([{ n: 1 }]);
   await feed(h, event("pull_request.closed", { number: 12 }));
   // A fix that ended long ago on a PR still open stays: a reopen of its task finds it.
-  await pool.query("update mod_ship.fixes set ended = true, ended_at = now() - interval '200 days' where number = 11");
+  await pool.query("update mod_ship.fixes set run = 'ended', ended_at = now() - interval '200 days' where number = 11");
   const later = new Date(Date.now() + 91 * 86_400_000);
   await moduleRetention(h.host, new Date(Date.now() + 60 * 86_400_000));
   expect((await pool.query("select distinct number from mod_ship.adoptions order by number")).rows.map((r) => r.number)).toEqual([9, 10, 11, 12]);

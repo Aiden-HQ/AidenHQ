@@ -25,6 +25,9 @@ export function launcherApps(o: { url: string; key: string }): AppPort {
       await call(`/runs/${appRunId(name)}?gen=${gen}${remove ? "&purge=1" : ""}`, { method: "DELETE" });
     },
     status,
+    async pull(ref) {
+      return z.object({ image: z.string() }).parse(await call("/app-pulls", { method: "POST", body: JSON.stringify({ ref }) })).image;
+    },
     async run(name, gen, script, timeoutMs) {
       const r = await call(`/runs/${appRunId(name)}/exec`, { method: "POST", body: JSON.stringify({ gen, script, timeoutMs }) });
       if (r === undefined) throw new Error(`app ${name} has no run to exec in`);

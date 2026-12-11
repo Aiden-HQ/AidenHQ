@@ -1,12 +1,11 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
-import { Refused, type GitHub } from "./client.ts";
+import { MEMBERS, Refused, type GitHub } from "./client.ts";
 import { RateLimitedRead } from "./rate.ts";
 
 // The one gate every needs-decision escalation passes (the label tool and the decision verdict), so the owner is asked only
 // for what is theirs: authority that is real (money, a credential, a security trade-off), or a change that reverses a decision
 // they recorded. Everything else is the fleet's call, or the repo's own maintainers'.
 
-const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const NAME = "[A-Za-z0-9_.-]{1,100}";
 const ISSUE_URL = new RegExp(`^https://github\\.com/(${NAME})/(${NAME})/(?:issues|pull)/(\\d{1,10})(?:[#?/].*)?$`);
 const ISSUE_REF = new RegExp(`^(${NAME})/(${NAME})#(\\d{1,10})$`);
