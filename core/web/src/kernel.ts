@@ -52,11 +52,9 @@ export class HttpStatusError extends Error {
 const isBody = (v: unknown): v is RefusalBody =>
   typeof v === "object" && v !== null && "code" in v && typeof v.code === "string" && "why" in v && typeof v.why === "string";
 
-/** Reads that hit a restart (a dropped connection, or a 502, 503 or 504 that is not one of the kernel's own refusals) are asked again this often, for this long. */
+/** Reads that hit a restart (a dropped connection, or a 502, 503 or 504 that is not one of the kernel's own refusals) are asked again this often, for this long per path (another path's reads landing does not extend it). */
 export const reconnect = { everyMs: 2_000, forMs: 90_000 };
 let waiting = 0;
-/** When the current outage began (the first read that failed like a restart); every read shares its window, so polling reads cannot extend it. Cleared by any read that lands. */
-let outageStart: number | null = null;
 const listeners = new Set<() => void>();
 const setWaiting = (by: number) => ((waiting += by), listeners.forEach((l) => l()));
 /** How many reads are waiting for the board to come back: the shell shows one "Reconnecting" line while it is above 0. */
@@ -69,21 +67,26 @@ const GATEWAY = new Set([502, 503, 504]);
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const UNCONFIRMED = "Couldn't confirm. Check before sending again.";
 
+// When each path's outage began (its first read that failed like a restart). Reads of one path share that window, so a page polling it
+// cannot extend it, and once it is spent a later poll fails at once; a read of the path that lands ends it. Another path's reads do not touch it.
+const outages = new Map<string, number>();
+
 async function call<T>(method: string, path: string, body?: unknown, timeoutMs?: number): Promise<T> {
   if (method !== "GET") return once<T>(method, path, body, timeoutMs);
   let counted = false;
   try {
     for (;;) {
       try {
+        const start = outages.get(path);
         // A retry that connects but stalls ends with the window too.
-        const out = await once<T>(method, path, body, timeoutMs ?? (!counted || outageStart === null ? undefined : Math.max(outageStart + reconnect.forMs - Date.now(), 1)));
-        outageStart = null;
+        const out = await once<T>(method, path, body, timeoutMs ?? (!counted || start === undefined ? undefined : Math.max(start + reconnect.forMs - Date.now(), 1)));
+        outages.delete(path);
         return out;
       } catch (e) {
         // Anything but a restart-like failure means the board answered (or this read timed out on its own): the outage is over.
-        if (!(e instanceof Restarting)) throw ((outageStart = null), e);
-        outageStart ??= Date.now();
-        if (Date.now() + reconnect.everyMs > outageStart + reconnect.forMs) throw e.error;
+        if (!(e instanceof Restarting)) throw (outages.delete(path), e);
+        const start = outages.get(path) ?? (outages.set(path, Date.now()), Date.now());
+        if (Date.now() + reconnect.everyMs > start + reconnect.forMs) throw e.error;
         if (!counted) (counted = true), setWaiting(1);
         await sleep(reconnect.everyMs);
       }
