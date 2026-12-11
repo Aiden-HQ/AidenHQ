@@ -96,7 +96,8 @@ workspace column.
 | `user_id` | the owner, with `on delete cascade` (a first-run owner that `issueSetupLink` removes takes its wraps along) |
 | `kind` | `password` or `recovery` |
 | `state` | `current`; or `pending`, for a recovery code shown but not yet confirmed |
-| `wrap` | the Wrap JSON |
+| `wrap` | the Wrap JSON; null on a `pending` row, which never holds a working wrap |
+| `pending_digest` | on a `pending` row only: sha256 of the shown code (160 random bits, so a digest is safe to keep) |
 | `bound_to` | for a password wrap: sha256 of the `auth.account` credential hash it was made for; null for recovery |
 | `made_at` | when the row was written |
 
@@ -118,7 +119,7 @@ changes, so a re-wrap never needs the old password.
 | path | what commits together |
 | --- | --- |
 | first run (`signUp`, owner role) | the user, the credential hash and the password wrap, in `signUp`'s one transaction |
-| owner password sign-in (`signInOnce`, after admission) | if the wrap is not valid: the legacy argon2id rehash (when there is one) and the new wrap in one transaction; otherwise nothing |
+| owner password sign-in (`signInOnce`, after admission) the legacy argon2id rehash, when the hash is still argon2id, and a new wrap bound to the new hash, in one transaction; otherwise a new wrap only if the current one is not valid; otherwise nothing |
 | setup-link completion (`firstrun.ts` `finish`, which includes the completion after `aidenhq reset`) | always a fresh wrap against the hash `signIn` verified, in the transaction that consumes the token |
 | `changePassword` (owner) | the new hash, K5's revocation and the new wrap, in one transaction (below) |
 | `backup` on an owner with no valid wrap | the wrap against the hash just verified (see Backup) |
@@ -127,10 +128,15 @@ changes, so a re-wrap never needs the old password.
   as `signUp` and `acceptReset` already do: Better Auth's own hasher, through `(await auth.$context).password`.
   1. The current password is checked with Better Auth's verifier. A wrong one changes and derives nothing.
   2. The new wrap is derived before the transaction opens.
-  3. One transaction then does K5's revocation (the other sessions, devices, pairing codes and MCP tokens), writes the new
-     hash and replaces the password wrap.
+  3. One transaction then locks the owner's user and credential rows and rechecks that the credential hash is still the
+     one verified and the calling session still exists. If either changed (a reset committed in between), it writes
+     nothing and refuses. Otherwise it does K5's revocation (every session of the owner, devices, pairing codes and MCP
+     tokens), writes the new hash and replaces the password wrap.
   4. After the commit, the caller's replacement session is issued, as `oidcSession` issues one
-     (`auth.api.oidcSession`), and returned with its cookie. That keeps K5's contract.
+     (`auth.api.oidcSession`). Better Auth makes that session on its own connection, so a second transaction then locks
+     the user and credential rows again. If the hash is no longer the one step 3 wrote, or the account is no longer live (a
+     reset committed in between), it deletes the new session and the caller signs in again. Otherwise the cookie is
+     returned, which keeps K5's contract. No session outlives a reset that committed after the change.
 
   A kill before the commit keeps the old password, old wrap and everything unrevoked. A kill after it leaves the new
   password and new wrap with everything revoked, and the owner signs in again.
@@ -143,21 +149,24 @@ changes, so a re-wrap never needs the old password.
 
 - **Who is one.** The owner of an install whose committed `login` setting has `oidc` on, which refuses password sign-in.
 - **An owner who cannot sign in.** If `login` is accounts and the owner has no `credential` account row, the owner can sign
-  in neither way. `backup` refuses and names the repair (`aidenhq reset` and its setup link). It is not treated as an
-  identity-provider owner.
+  in neither way. `backup` refuses and says so: the repair is the install's sign-in setting (turn `oidc` back on), not
+  `aidenhq reset`, whose setup link asks for the existing password. It is not treated as an identity-provider owner.
 - **Making a code.** A new code is made in three places:
   - At the first admitted OIDC session of an owner with no current recovery wrap. This covers installs that start with
     `oidc` on, hosted ones included, and existing owners who never change the setting.
   - When the owner turns `oidc` on in Settings.
   - From Settings, "New recovery code". It needs an owner session, as every Settings write does.
 - **Confirming a code.** Each of the three runs the same flow:
-  1. The board shows the code once and writes its wrap as `pending`.
+  1. The board shows the code once and writes a `pending` row holding only the code's digest, no wrap.
   2. The owner types the code back.
-  3. In one transaction, the pending row becomes current and the old current row is deleted.
+  3. The submitted code is derived into a wrap. One transaction then locks the recovery rows and checks that the
+     submitted code's digest equals the pending row's. If it does, it writes the new current wrap, deletes the old
+     current row and the pending row. If it does not (a wrong code, or another tab's candidate), it changes nothing.
 
-  Until the owner confirms, the old code still works. A lost or closed page loses nothing: the next session offers a new
-  candidate, which replaces the pending row.
-- **The code itself is never stored.** Only its wrap is kept.
+  Until the owner confirms, the old code still works and no working wrap exists for the new one, so neither a dump nor a
+  backup ever carries an unconfirmed code. A lost or closed page loses nothing: the next session offers a new candidate,
+  which replaces the pending row.
+- **The code itself is never stored.** Only its digest while pending, and its wrap once confirmed.
 - **Old backups keep their code.** A new code changes what future backups carry. An older backup still opens with the code
   that was current when it was made.
 - **When the policy flips back to passwords.** The recovery wrap stays and still opens the key. The password wrap is
@@ -172,9 +181,11 @@ rest of the record:
 pre-upgrade.dump.release = { from, sha256, roles, key, wraps?: Wrap[] }
 ```
 
-An update's automatic pre-upgrade dump writes its record without `wraps`. It is meant for a rollback on the same host, which
-opens with the host's own key, as today. A record with `wraps` was therefore written by `backup` for the dump beside it, and
-is never left over from an older one.
+`backup` writes its own folder, `dumps/backup-<UTC time>/`, holding the three files under today's names. It builds it as
+`backup-<UTC time>.partial/` and renames the folder into place only once all three files are written and verified; a
+folder rename is atomic. Older `backup-*` folders are deleted only after that rename. A failure, a cancel or a crash
+therefore leaves the previous backup whole, and the update's own pre-upgrade dump (`dumps/pre-upgrade.*`, the rollback
+set, which never carries `wraps`) is never touched by `backup`. `restore` takes any such folder, as today.
 
 `backup` runs in this order:
 
@@ -190,13 +201,15 @@ is never left over from an older one.
      owner's credential hash with Better Auth's verifier. It writes the wrap under the one rule above and exports. One
      attempt per run: a wrong password writes nothing, and `backup` stops with no dump made. A one-shot process cannot
      reach the running board's lockout counter, and the verb is root-only, so one attempt per run is the limit.
-   - **An identity-provider owner with no recovery wrap.** Same terminal rule. The entry mints a code and writes its wrap
-     as current, because whoever runs the command is root and is reading it now. It returns the code in the private file,
-     and the updater prints it once on the terminal. Root can already read `master.key`, so this exposes nothing new.
-3. **Dump.** `host.dump` is given the wraps and writes the record with them in its one whole write (`wire.ts`).
-
-The wraps are taken just before the dump. The data key never changes, so a wrap from any moment opens the dump. The backup
-opens with the password, or code, that was current when it was made.
+   - **An identity-provider owner with no recovery wrap.** `backup` stops before dumping and tells the owner to sign in
+     to the board, which offers the recovery code through the confirmation flow above. The CLI never mints a code, so no
+     code becomes current that the owner has not typed back.
+3. **Dump.** The dump and roles are written into the partial folder.
+4. **Export again.** The entry runs once more. If its wraps differ from step 2's (a password change or a code
+   confirmation landed while the dump ran), the partial folder is deleted and `backup` fails, saying to run it again.
+   Nothing is published. So the wraps in the record are those of the dumped database: the backup opens with the
+   credential the restored install also signs in with.
+5. **Record and publish.** The record is written with the wraps in one whole write, then the folder is renamed into place.
 
 `master.key` is never copied into the dumps folder, and its value is never printed, logged or returned. The message names
 the three files and says the backup opens with the owner's password, or with the recovery code. `backup` refuses while no
@@ -287,10 +300,14 @@ These are the plan's N19c pins, with this design's names:
 6. Crash cases:
    - a kill before `changePassword`'s commit keeps the old password and old wrap;
    - a kill after it leaves the new password and the new wrap, and a backup made then restores with the new password;
-   - a password change, or a recovery-code confirmation, during `backup` still yields a backup that opens with the
-     credential that was current at export.
+   - a password change, or a recovery-code confirmation, during `backup` makes it fail with nothing published and the
+     previous backup folder intact;
+   - a kill during `backup` leaves the previous backup folder intact;
+   - a reset that commits while `changePassword` runs leaves no session of the owner alive.
 7. Enrolment cases:
    - an unenrolled owner's first `backup` asks for the password, enrols, and restores on a clean host;
+   - an identity-provider owner with no recovery wrap: `backup` stops and points to the board;
+   - an unconfirmed recovery code opens nothing, and the old code keeps working until confirmation;
    - a wrong password there leaves the previous dump untouched;
    - an existing install enrols at the owner's next sign-in;
    - the setup-link completion after `aidenhq reset` re-wraps;
