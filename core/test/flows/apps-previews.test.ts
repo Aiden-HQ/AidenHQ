@@ -1,14 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
-import { keptPort } from "../fakes/app-port.ts";
 import { appSchema, gateTable, identityKeys, myAppsFor, whoIs, type GateDeps } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
 import type { AppImages } from "../../src/apps/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { z } from "zod";
-import { appsOfficial } from "../apps-world.ts";
+import { appsOfficial, appsPort } from "../apps-world.ts";
 
 // Pull request previews (legacy apps-mcp previews.ts): the real apps platform says which PRs of a shared app preview, from the
 // change feed's events; the kernel builds and runs each at its head in the background, as `<app>-pr-<n>` with its parent's
@@ -20,41 +18,6 @@ const Emit = z.object({ position: z.string(), kind: z.literal("emit"), event: z.
 const Effects = z.array(z.object({ position: z.string(), tool: z.string(), args: z.object({ repo: z.string(), number: z.number(), marker: z.string(), body: z.string(), comment: z.number().optional() }), ref: z.string().optional() }));
 const digest = (s: string) => `example.test/dash@sha256:${s.slice(0, 1).repeat(64)}`;
 
-// The deploy port: every start answers healthy at once, unless its image is in `bad`; `held` keeps a build waiting. `door`: what the
-// app's identity middleware answers a request without a valid identity (a throw: no answer), each recorded in `doors`.
-function fakePort() {
-  const doors: { name: string; gen: number }[] = [];
-  const gate = { door: (_name: string, _gen: number, _path: string, _forged: boolean): number => 401 };
-  const starts: { name: string; gen: number; spec: AppSpec }[] = [];
-  const stops: { name: string; gen: number; remove: boolean }[] = [];
-  const bad = new Set<string>();
-  const now = new Map<string, AppStatus>();
-  const port: AppPort = keptPort({
-    async start(name, gen, spec) {
-      starts.push({ name, gen, spec });
-      const s: AppStatus = { gen, state: "running", healthy: !bad.has(spec.image), restarts: 0, exitCode: null, oom: false, address: `10.232.0.${starts.length + 1}:${spec.port}`, startedAt: new Date().toISOString() };
-      now.set(name, s);
-      return s;
-    },
-    async stop(name, gen, o) {
-      stops.push({ name, gen, remove: o?.remove === true });
-      if (o?.remove) now.delete(name);
-    },
-    async status(name) {
-      return now.get(name) ?? null;
-    },
-    async logs() {
-      return "";
-    },
-  }, now, {
-    answer: (name, gen, path, forged) => {
-      doors.push({ name, gen });
-      return gate.door(name, gen, path, forged);
-    },
-  });
-  return { port, starts, stops, bad, doors, gate };
-}
-
 let h: HostWorld | undefined;
 afterEach(async () => {
   await h?.close();
@@ -63,7 +26,7 @@ afterEach(async () => {
 
 async function previewWorld() {
   const official = appsOfficial();
-  const fake = fakePort();
+  const fake = appsPort();
   const built: { name: string; sha: string | undefined; repo: string | undefined; branch: string | undefined }[] = [];
   const held = new Map<string, () => void>();
   const images: AppImages = {

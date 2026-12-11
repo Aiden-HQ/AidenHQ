@@ -1,15 +1,13 @@
 import { expect, test } from "bun:test";
 import { createPrivateKey, createPublicKey, type KeyObject, verify } from "node:crypto";
 import { join } from "node:path";
-import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
-import { keptPort } from "../fakes/app-port.ts";
+import type { AppPort } from "../../launcher/protocol.ts";
 import { appsPart, identityProbes } from "../../src/apps/index.ts";
-import type { AppImages } from "../../src/apps/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
-import { appsOfficial } from "../apps-world.ts";
+import { appsImages, appsOfficial, appsPort } from "../apps-world.ts";
 
 // Phase 3b Task 9, the page tools: app_view, web_view and app_check through the real apps-platform module and the
 // kernel's `apps.render`, on a fake launcher (its `job` kind recorded, its answers scripted). The kernel picks the network
@@ -37,63 +35,19 @@ const signedByPlatform = (token: string) => {
     return !!key && verify(null, Buffer.from(`${head}.${body}`), key, Buffer.from(sig, "base64url"));
   });
 };
-// What the launcher was asked, in order, and the image each generation runs; an image in `flaky` answers healthy to the first read after
-// its start (the route's) and not to the next (the check's).
-const ops: string[] = [];
-const flaky = new Set<string>();
-function fakePort() {
-  const now = new Map<string, AppStatus>();
-  const images = new Map<number, string>();
-  const reads = new Map<number, number>();
-  const port: AppPort = keptPort({
-    async request(name, gen, r) {
-      const identity = r.headers["x-aidenhq-identity"];
-      if (!identity || !signedByPlatform(identity)) {
-        const d = { gen, method: r.method, path: r.path, forged: !!identity };
-        doors.push(`${gen} ${d.method} ${d.path} ${d.forged ? "forged" : "none"}`);
-        return { status: await door(d), headers: {}, body: "" };
-      }
-      const a = { name, gen, method: r.method, path: r.path, headers: r.headers };
-      asked.push(a);
-      return { headers: { "content-type": "application/json" }, ...reply(a) };
-    },
-    async start(name, gen, spec) {
-      ops.push(`start ${gen}`);
-      images.set(gen, spec.image);
-      const s: AppStatus = { gen, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
-      now.set(name, s);
-      return s;
-    },
-    async stop(_name, gen) {
-      ops.push(`stop ${gen}`);
-    },
-    async status(name) {
-      const s = now.get(name);
-      if (!s || !flaky.has(images.get(s.gen) ?? "")) return s ?? null;
-      reads.set(s.gen, (reads.get(s.gen) ?? 0) + 1);
-      return { ...s, healthy: (reads.get(s.gen) ?? 0) < 2 };
-    },
-    async logs() {
-      return "";
-    },
-  }, now);
-  // Back to what the launcher held when the world was set up.
-  const kept = { now: new Map<string, AppStatus>(), images: new Map<number, string>() };
-  return {
-    port,
-    keep: () => {
-      for (const [k, v] of now) kept.now.set(k, v);
-      for (const [k, v] of images) kept.images.set(k, v);
-    },
-    reset: () => {
-      now.clear();
-      images.clear();
-      reads.clear();
-      for (const [k, v] of kept.now) now.set(k, v);
-      for (const [k, v] of kept.images) images.set(k, v);
-    },
-  };
-}
+// The launcher's request route: a request without a valid platform identity meets the app's identity middleware, anything else
+// is answered by `reply` and recorded in `asked`.
+const launcherRequest: NonNullable<AppPort["request"]> = async (name, gen, r) => {
+  const identity = r.headers["x-aidenhq-identity"];
+  if (!identity || !signedByPlatform(identity)) {
+    const d = { gen, method: r.method, path: r.path, forged: !!identity };
+    doors.push(`${gen} ${d.method} ${d.path} ${d.forged ? "forged" : "none"}`);
+    return { status: await door(d), headers: {}, body: "" };
+  }
+  const a = { name, gen, method: r.method, path: r.path, headers: r.headers };
+  asked.push(a);
+  return { headers: { "content-type": "application/json" }, ...reply(a) };
+};
 
 // The launcher's job kind: each run recorded; `answer` writes the job's result file from what the run was given.
 function fakeJobs() {
@@ -121,13 +75,11 @@ async function makeWorld(o: { image?: boolean } = {}) {
   asked.length = 0;
   doors.length = 0;
   door = () => 401;
-  ops.length = 0;
-  flaky.clear();
   reply = () => ({ status: 200, body: '{"tools":[]}' });
   const official = appsOfficial();
   const fake = fakeJobs();
-  const launcher = fakePort();
-  const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }) };
+  const launcher = appsPort({ request: launcherRequest });
+  const images = appsImages(async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }));
   const w = await hostWorld({
     livenessMs: 30_000,
     dirs: { official, local: join(RENDER, "local") },
@@ -150,9 +102,7 @@ async function makeWorld(o: { image?: boolean } = {}) {
     asked.length = 0;
     doors.length = 0;
     door = () => 401;
-    ops.length = 0;
-    flaky.clear();
-      reply = () => ({ status: 200, body: '{"tools":[]}' });
+    reply = () => ({ status: 200, body: '{"tools":[]}' });
     fake.reset();
     launcher.reset();
   };
@@ -173,7 +123,7 @@ async function makeWorld(o: { image?: boolean } = {}) {
     if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
     return r.result;
   };
-  const self = { ...w, fake, read, ok, write, events, reset };
+  const self = { ...w, fake, launcher, read, ok, write, events, reset };
   return self;
 }
 const world = sharedWorld(() => makeWorld(), (w) => w.reset());
@@ -206,7 +156,7 @@ test("app_view renders the app on its own network as a read-only member, and the
   expect(r).toMatchObject({ app: "site", status: 200, title: "hello ***", untrusted_page_snapshot: '- text "***"', screenshot_png_base64: "iVBORw0KGgo=" });
 }, 60_000);
 
-test("a page's answer is capped, and a bad path, width or stopped renderer is refused before any render", async () => {
+test("a page's answer is capped, a screenshot rides along only when the answer fits, and a bad path, width or stopped renderer is refused before any render", async () => {
   const w = await world();
   w.fake.answer(() => ({ status: 200, url: "http://x/", title: "t".repeat(5000), timed_out: false, snapshot: "s".repeat(50_000), truncated: false, png: "A".repeat(800 * 1024) }));
   const r = await w.ok("app_view", { name: "site" });
@@ -215,21 +165,18 @@ test("a page's answer is capped, and a bad path, width or stopped renderer is re
   expect(o.untrusted_page_snapshot).toHaveLength(20_000);
   expect(o.title).toHaveLength(300);
   expect(JSON.stringify(r)).not.toContain("screenshot_png_base64");
+  // A screenshot rides in the text answer only when the whole answer fits what the model keeps of a tool result.
+  w.fake.answer(() => ({ status: 200, url: "http://x/", title: "T", timed_out: false, snapshot: "- heading", truncated: false, png: "A".repeat(30_000) }));
+  const small = await w.ok("app_view", { name: "site", screenshot: true });
+  expect(JSON.stringify(small).length).toBeLessThan(16_000);
+  expect(small).toMatchObject({ screenshot_left_out: expect.any(String) });
+  expect(JSON.stringify(small)).not.toContain("screenshot_png_base64");
   const before = w.fake.runs.length;
   for (const path of ["/a/../admin", "//evil.example/", "http://evil/", "/a#x", "/%2e%2e/x", "a"]) expect(await w.read("app_view", { name: "site", path }), path).toMatchObject({ kind: "failed" });
   expect(await w.read("app_view", { name: "site", width: 100 })).toMatchObject({ kind: "failed" });
   expect(await w.read("app_view", { name: "nope" })).toMatchObject({ kind: "failed" });
   expect(w.fake.runs).toHaveLength(before);
 }, 60_000);
-
-test("a screenshot rides in the text answer only when the whole answer fits what the model keeps of a tool result", async () => {
-  const w = await world();
-  w.fake.answer(() => ({ status: 200, url: "http://x/", title: "T", timed_out: false, snapshot: "- heading", truncated: false, png: "A".repeat(30_000) }));
-  const r = await w.ok("app_view", { name: "site", screenshot: true });
-  expect(JSON.stringify(r).length).toBeLessThan(16_000);
-  expect(r).toMatchObject({ screenshot_left_out: expect.any(String) });
-  expect(JSON.stringify(r)).not.toContain("screenshot_png_base64");
-});
 
 test("app_check probes every declared agent API prefix", () => {
   const probes = identityProbes({ expose: true, api_paths: ["/api/one", "/api/two"], health_path: "/health" });
@@ -414,13 +361,13 @@ test("a candidate that serves without sign-in is probed at its own generation, n
     return r.gen === 4 && r.path === "/" && r.forged ? 200 : 401;
   };
   doors.length = 0;
-  ops.length = 0;
+  w.launcher.starts.length = 0;
   const open = await w.write("app_deploy", { name: "site", image: IMG("2") });
   expect(open).toMatchObject({ ok: false, gen: 4, restored: true, detail: expect.stringContaining("answers without the platform's sign-in") });
   expect(doors.every((d) => d.startsWith("4 "))).toBe(true);
   expect(new Set(routes)).toEqual(new Set([3]));
   // Nothing new started in its place: the kept generation came back.
-  expect(ops).toEqual(["start 4"]);
+  expect(w.launcher.starts.map((x) => x.gen)).toEqual([4]);
   expect(await w.q("select address, gen from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ address: ADDRESS, gen: 3 }]);
   // Outside an agent's run nobody reads the answer: the app's agent hears of it.
   expect(await w.events("app.incident")).toHaveLength(1);
@@ -451,7 +398,7 @@ test("a rollback is judged by health and the identity gate, never its pages; an 
 test("a target that stops answering healthy between its health and its route is not routed, and the serving generation comes back", async () => {
   const w = await world();
   await w.write("app_deploy", { name: "site", image: IMG("2") });
-  flaky.add(IMG("1"));
+  w.launcher.flaky.add(IMG("1"));
   const failed = await w.write("app_rollback", { name: "site" });
   expect(failed).toMatchObject({ ok: false, restored: true, detail: expect.stringContaining("stopped answering healthy") });
   expect(await statuses(w)).toContain("3 rollback failed 1");
