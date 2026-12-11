@@ -4,8 +4,8 @@ import { z } from "zod";
 import { claimEffect, claimOnce, recordEffect, type Engine } from "../engine/index.ts";
 import { conversationKey } from "../conversation/index.ts";
 import { append, lockHead, NOTICE_EVENT, recordNotice } from "../events/index.ts";
-import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
-import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
+import { Actor as ActorSchema, AgentId, Authority, refuse, stripHidden, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
+import { authorityOf, isOwnerPrincipal, lowest, scopeOf } from "../policy/index.ts";
 import { maskSecrets, taskTitle } from "../text/index.ts";
 import type { Tx } from "../store/index.ts";
 import { cancelForRun, type TaskWaits } from "../writes/index.ts";
@@ -52,10 +52,10 @@ const PendingRow = z.object({
   target_gone: z.boolean(),
 });
 export const RequesterRow = z.discriminatedUnion("kind", [z.object({ kind: z.literal("agent"), agent: AgentId, task: TaskId }), z.object({ kind: z.literal("owner") })]);
-const WaitOnRow = z.discriminatedUnion("kind", [
+export const WaitOnRow = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("reply"), run: z.string().optional(), wait: z.string(), requester: RequesterRow }),
   z.object({ kind: z.literal("decision"), run: z.string().optional(), wait: z.string(), decision: z.string(), write: WriteId.optional() }),
-  z.object({ kind: z.literal("delivery"), run: z.string().optional(), wait: z.string(), write: WriteId }),
+  z.object({ kind: z.literal("delivery"), run: z.string(), wait: z.string(), write: WriteId }),
 ]);
 const TaskRow = z.object({
   status: z.enum(["open", "waiting_owner", "done", "cancelled"]),
@@ -1036,8 +1036,6 @@ export async function saidOn(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<{ b
   );
   return rows.map((r) => z.object({ body: z.string(), authority: Authority, author: ActorSchema }).parse(r)).map((r) => ({ body: r.body, authority: r.authority, by: r.author })).reverse();
 }
-const rank = (a: Authority) => (a === "owner" ? 1 : 0);
-const lowestOf = (xs: Authority[]): Authority => (xs.some((x) => rank(x) === 0) ? "external" : "owner");
 
 /**
  * Closes a task and supersedes its live run (A7). With `effect`, a rerun of the same step changes nothing.
@@ -1126,7 +1124,7 @@ async function deliverClose(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
   const edge = freed.find((f) => f.task === r.task);
   // Held while the requester waits on any other open task, whether or not this child was one of its blockers.
   const blocked = edge?.still || (await w.tx.query("select 1 from core.task_blockers where workspace_id = $1 and task_id = $2 limit 1", [w.ws, r.task])).rowCount;
-  const authority = lowestOf([await authorityFor(w, by), t.created_authority, ...words.earlier.map((e) => e.authority), ...(edge ? [edge.authority] : [])]);
+  const authority = lowest([await authorityFor(w, by), t.created_authority, ...words.earlier.map((e) => e.authority), ...(edge ? [edge.authority] : [])]);
   const scopes = (await Promise.all([by, ...words.earlier.map((e) => e.by)].map((a) => scopeOfActor(w, a)))).filter((x): x is string[] => x !== null);
   const tools = scopes.length ? scopes.reduce((a, b) => a.filter((x) => b.includes(x))) : undefined;
   const closedAt = z.date().parse((await w.tx.query("select closed_at from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.closed_at);
@@ -1166,8 +1164,6 @@ export async function startsWork(w: Pick<W, "tx" | "ws">, task: TaskId, agent: A
 const redirectNote = (number: number, asker: string | null) =>
   `Not read as a request: only ${asker ? `${asker} (who asked for it)` : "the owner"} or a fleet overseer start work on #${number}. Ask ${asker ? "them" : "the owner"} to pass it on if it should change the work.`;
 
-const HIDDEN = /<!--[\s\S]*?-->/g;
-
 /**
  * A task whose agent was handed it by an entry point with no request (no description, and nothing said on it since: the first word anyone
  * writes there is the request) starts nothing: the owner's task gets one "what would you like me to do" note, and an agent's
@@ -1181,7 +1177,7 @@ async function greetEmpty(w: W, task: TaskId): Promise<boolean> {
     [w.ws, task],
   );
   const t = z.object({ number: z.coerce.number(), title: z.string(), body: z.string(), created_by: ActorSchema }).optional().parse(rows[0]);
-  if (!t || t.body.replace(HIDDEN, "").trim()) return false;
+  if (!t || stripHidden(t.body).trim()) return false;
   const key = `greet:${task}`;
   if (!(await claimEffect(w, key, key, "greeting")).fresh) return true;
   const text = `**#${t.number} has no request:** "${t.title}" reached its agent with an empty description, so nothing has started. Write what to do as a comment on #${t.number}, or cancel it.`;
@@ -1194,43 +1190,6 @@ async function greetEmpty(w: W, task: TaskId): Promise<boolean> {
   await recordEffect(w, key, task);
   return true;
 }
-
-// The write record's view of the task lifecycle: a decision or delivery wait is A2 on the run and a task wait; its end is A3.
-export function taskWaits(deps: WorkDeps): Omit<TaskWaits, "arm" | "end" | "retire"> {
-  const at = (tx: Tx, ws: WorkspaceId): W => ({ ...deps, tx, ws });
-  return {
-    async wait(tx, ws, task, on) {
-      await tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2 and state = 'running'", [ws, on.run, JSON.stringify({ kind: on.kind, name: on.wait })]);
-      await waitOn(at(tx, ws), task, on);
-    },
-    async resumed(tx, ws, task, wait, payload, by) {
-      const { rows } = await tx.query("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [ws, task]);
-      const on = WaitOnRow.nullable().parse(rows[0]?.waiting_on ?? null);
-      if (!on || on.wait !== wait || on.kind === "reply") return;
-      const w = at(tx, ws);
-      if (on.run !== undefined) await tx.query("update core.attempts set waiting = null where workspace_id = $1 and id = $2 and state = 'running'", [ws, on.run]);
-      // A detached wait's end is new input for the self-task's agent: the owner's word on the write it holds.
-      const ended = Ended.parse(payload);
-      const body = on.kind === "delivery" ? { kind: "delivery.resolved", write: on.write, outcome: ended.outcome } : { kind: "decision.made", write: on.write, decision: ended.decision };
-      const detached = on.run === undefined && by ? { sender: by, authority: await authorityFor(w, by), body } : undefined;
-      await applyTask(w, task, { kind: on.kind === "decision" ? "decided" : "delivery_resolved", payload, ...(detached ? { detached } : {}) }, by);
-    },
-    async hold(tx, ws, task, wait) {
-      await waitOn(at(tx, ws), task, wait);
-    },
-    // A self-task under `parent`, already waiting on the owner for a write made elsewhere; once per effect key.
-    async detach(tx, ws, o) {
-      const w = at(tx, ws);
-      const id = await createTask(w, { title: o.title, ...(o.body === undefined ? {} : { body: o.body }), assignee: { agent: o.agent }, parent: o.parent, by: o.by, authority: o.authority, effect: { key: o.effectKey, item: o.item }, waiting: o.wait });
-      const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]);
-      return { task: id, number: z.coerce.number().parse(rows[0]?.number) };
-    },
-    async report(tx, ws, task, o) {
-      await notice(at(tx, ws), task, { body: o.body, by: o.by, effectKey: o.key, item: o.key });
-    },
-  };
-}
-const Ended = z.object({ outcome: z.enum(["delivered", "failed"]).optional(), decision: z.enum(["approve", "reject", "expired"]).optional() });
 
 // P5: the owner, or the requester's attempt, asks a failed item to run again after its backoff.
 export const retry = (w: W, agent: AgentId, task: TaskId, by: Actor) => applyPending(w, { agent, task }, { kind: "retry", now: w.now() }, { actor: by });

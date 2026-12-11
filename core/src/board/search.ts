@@ -6,7 +6,7 @@ import { read } from "../events/index.ts";
 import type { SearchFilter } from "./contract.ts";
 import { taskIdentifier, TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
 import type { KeyedStatus } from "../policy/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { workspaces, type Store, type Tx } from "../store/index.ts";
 import { stripHidden } from "../loop/index.ts";
 import { serialPass } from "../work/index.ts";
 import { EMBEDDING_USD_PER_M, modelCall, ModelError, Turn, type ModelPick, type Models, type Receipt, type TurnRequest } from "../models/index.ts";
@@ -455,7 +455,7 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
     }
   };
   const pass = async () => {
-    const wss = (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));
+    const wss = await workspaces(store);
     for (const ws of wss) {
       await indexWorkspace(ws);
     }
@@ -465,7 +465,7 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
   let summaryCool = 0;
   // Embedding waits on a vendor, so it runs beside the event reader: a slow provider never holds up keyword indexing.
   const embed = async () => {
-    const wss = (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));
+    const wss = await workspaces(store);
     for (const ws of wss) if (Date.now() >= coolUntil && (await embedPass(store, p, ws, swept)) === "refused") coolUntil = Date.now() + REFUSED_COOLDOWN_MS;
   };
   // Summaries are their own worker: a chat model that is slow or down never delays an embedding. A summarised row is
@@ -473,7 +473,7 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
   const summarizeAll = async () => {
     const s = p.summaries;
     if (!s) return;
-    const wss = (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));
+    const wss = await workspaces(store);
     for (const ws of wss) {
       if (Date.now() < summaryCool) continue;
       try {

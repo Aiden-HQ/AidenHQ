@@ -228,7 +228,7 @@ test("an app_api call forwards a budget past 30 s and records the answer deliver
   const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'tracker-bot'", [a.ws]))[0]?.id);
   const results: unknown[] = [];
   a.bodies.set(agent, async (at) => {
-    results.push(await at.tool("score", { connection: "apps", tool: "app_api", args: { name: "tracker", method: "POST", path: "/api/agent/items", body: { t: 1 } }, detachDelivery: true }));
+    results.push(await at.tool("score", { connection: "apps", tool: "app_api", args: { name: "tracker", method: "POST", path: "/api/agent/items", body: { t: 1 } }, detachDecision: true }));
     return {};
   });
   const task = await a.task(agent as never);

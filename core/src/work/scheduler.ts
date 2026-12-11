@@ -4,7 +4,7 @@ import { engineUpkeep } from "../engine/index.ts";
 import { append, LOG_DAYS, prune, pruneKeys } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { workspaces, type Store, type Tx } from "../store/index.ts";
 import { lastSlot, nextSlot } from "../schedule/index.ts";
 import { end, parkUnclaimed } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
@@ -476,8 +476,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   // Model outputs go OUTPUT_DAYS after their work item ends (the rest of its record keeps RECORD_DAYS). Batches keep each delete short;
   // a pass takes at most OUTPUT_BATCHES of them and the next hour's continues.
   const prunedOutputs = async (before: Date) => {
-    const wss = await store.pool.query("select id from core.workspaces");
-    for (const ws of wss.rows.map((r) => WorkspaceId.parse(r.id))) {
+    for (const ws of await workspaces(store)) {
       for (let i = 0; i < OUTPUT_BATCHES; i++) {
         const done = await store.pool.query(
           `delete from core.model_outputs where ctid = any(array(
@@ -496,8 +495,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     const now = deps.now().getTime();
     const events = new Date(now - LOG_DAYS * DAY);
     const record = new Date(now - RECORD_DAYS * DAY);
-    const wss = await store.pool.query("select id from core.workspaces");
-    for (const ws of wss.rows.map((r) => WorkspaceId.parse(r.id))) {
+    for (const ws of await workspaces(store)) {
       await prune(store, ws, events);
       // Receipts outlive the log: an announcement re-read within 30 days is still known.
       await pruneKeys(store, ws, new Date(now - 30 * DAY));

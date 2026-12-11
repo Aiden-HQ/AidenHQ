@@ -36,7 +36,7 @@ const autonomy = async (x: SettingsWorld, v: string) => {
 };
 async function write(x: SettingsWorld, agent: AgentId, tool: "send" | "drop", detach = false) {
   const results: ToolResult[] = [];
-  x.bodies.set(agent, async (ctx) => (results.push(await ctx.tool("w", { connection: "chat", tool, args: { text: "hi" }, detachDelivery: detach })), { reply: "done" }));
+  x.bodies.set(agent, async (ctx) => (results.push(await ctx.tool("w", { connection: "chat", tool, args: { text: "hi" }, detachDecision: detach })), { reply: "done" }));
   const task = await x.task(agent);
   return { task, results };
 }

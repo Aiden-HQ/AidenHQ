@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AgentId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { workspaces, type Store, type Tx } from "../store/index.ts";
 import { episodeKey, unarmedSql } from "./unarmed-sql.ts";
 import { tellFiler, UNARMED_EVENT, unarmedFiler, type UnarmedWhy } from "./unarmed-event.ts";
 import { lockNumbering, saidOn, tellRequester, type W, type WorkDeps } from "./tasks.ts";
@@ -112,6 +112,6 @@ export async function drainUnarmed(store: Store, deps: WorkDeps): Promise<void> 
 /** The safety net: the tasks the predicate finds with no report, whatever the request path missed (normally none: it reports nothing). */
 export async function sweepUnarmed(store: Store, deps: WorkDeps): Promise<number> {
   let n = 0;
-  for (const r of (await store.pool.query("select id from core.workspaces")).rows) n += await checkUnarmed(store, deps, WorkspaceId.parse(r.id), null);
+  for (const ws of await workspaces(store)) n += await checkUnarmed(store, deps, ws, null);
   return n;
 }

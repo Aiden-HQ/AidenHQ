@@ -828,7 +828,7 @@ test("an unknown delivery is resolved from the Board", async () => {
   const write = (await until("an unknown write", async () => (await x.q("select id from core.writes where task_id = $1 and state = 'unknown'", [task]))[0])).id;
   // A self-task holds the delivery for the owner (as a detached send does): Home hands it back as a delivery row.
   const holder = await x.agent("holder");
-  await x.tx((c) => createTask(c, { title: "Delivery unknown", assignee: { agent: holder }, by: x.owner, authority: "owner", waiting: { kind: "delivery", wait: `write:${write}:delivery`, write: WriteId.parse(write) } }));
+  await x.tx((c) => createTask(c, { title: "Delivery unknown", assignee: { agent: holder }, by: x.owner, authority: "owner", waiting: { kind: "delivery", run: "r1", wait: `write:${write}:delivery`, write: WriteId.parse(write) } }));
   expect((await x.call("GET", "/api/home")).body).toMatchObject({ needs: { rows: expect.arrayContaining([expect.objectContaining({ kind: "delivery", write })]) } });
   expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: write }, input: { outcome: "delivered" } })).body).toMatchObject({ id: write });
   expect((await x.q("select state from core.writes where id = $1", [write]))[0].state).toBe("delivered");
@@ -1081,7 +1081,7 @@ test("a detached card is found on the self-task that waits for it, and Home link
   await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'destructive')", [x.ws]);
   await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [x.ws, agent]);
   x.bodies.set(agent, async (a: AttemptCtx) => {
-    await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello" }, detachDelivery: true });
+    await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello" }, detachDecision: true });
     return {};
   });
   const task = await x.task(agent, { title: "Send the note" });

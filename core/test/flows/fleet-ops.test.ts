@@ -1051,7 +1051,7 @@ test("the settler hands an owner-held task to an agent with its comment; to and 
   const waiting = await l.tx((t) => createTask(t, { title: "decide the vendor", assignee: { user: owner }, by: l?.owner ?? external, authority: "owner" }));
   const closed = await l.tx((t) => createTask(t, { title: "an old errand", assignee: { user: owner }, by: l?.owner ?? external, authority: "owner" }));
   await l.tx((t) => close(t, closed, "done", l?.owner ?? external));
-  await l.q("update core.tasks set status = 'waiting_owner', waiting_on = jsonb_build_object('kind', 'delivery', 'wait', 'w:delivery', 'write', $2::text) where id = $1", [waiting, randomUUID()]);
+  await l.q("update core.tasks set status = 'waiting_owner', waiting_on = jsonb_build_object('kind', 'delivery', 'wait', 'w:delivery', 'write', $2::text, 'run', 'r') where id = $1", [waiting, randomUUID()]);
   await l.q("update core.tasks set updated_at = now() - interval '3 days' where id = any($1)", [[handed, own]]);
   const [nh, no, nw, nc] = [await numberOf(l, handed), await numberOf(l, own), await numberOf(l, waiting), await numberOf(l, closed)];
   l.replyAs(

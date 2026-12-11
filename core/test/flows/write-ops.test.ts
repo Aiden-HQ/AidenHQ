@@ -17,7 +17,7 @@ async function rig(name: string, calls: { step: string; epoch: string; text: str
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a) => {
-    for (const c of calls) results.push(await a.tool(c.step, { connection: "chat", tool: "send", args: { text: c.text }, detachDelivery: true, epoch: c.epoch }));
+    for (const c of calls) results.push(await a.tool(c.step, { connection: "chat", tool: "send", args: { text: c.text }, detachDecision: true, epoch: c.epoch }));
     return {};
   });
   const task = await w.task(agent);
@@ -83,10 +83,10 @@ test("a recovered execution of the item (its execution generation advanced) re-i
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a) => {
-    results.push(await a.tool("mcp:box:1:r1", { connection: "chat", tool: "send", args: { text: "hello" }, detachDelivery: true, epoch: "box:1" }));
+    results.push(await a.tool("mcp:box:1:r1", { connection: "chat", tool: "send", args: { text: "hello" }, detachDecision: true, epoch: "box:1" }));
     await w.q("update core.work_items set exec_gen = exec_gen + 1 where workspace_id = $1 and id = $2", [w.ws, a.item]);
     // The same box label after the recovery: only the item's execution generation tells the two apart.
-    results.push(await a.tool("mcp:box:1:r2", { connection: "chat", tool: "send", args: { text: "hello" }, detachDelivery: true, epoch: "box:1" }));
+    results.push(await a.tool("mcp:box:1:r2", { connection: "chat", tool: "send", args: { text: "hello" }, detachDecision: true, epoch: "box:1" }));
     return {};
   });
   const task = await w.task(agent);
@@ -105,7 +105,7 @@ test("a live write recorded before the operation table is carried across the upg
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a) => {
-    results.push(await a.tool("mcp:box:1:r1", { connection: "chat", tool: "send", args: { text: "hello" }, detachDelivery: true, epoch: "box:1" }));
+    results.push(await a.tool("mcp:box:1:r1", { connection: "chat", tool: "send", args: { text: "hello" }, detachDecision: true, epoch: "box:1" }));
     const [write] = await w.q("select id, effect_key, digest from core.writes where workspace_id = $1 and task_id = $2", [w.ws, a.task]);
     // As the migration carries a write made before it existed: raw-call digest unknown, prepared digest preserved.
     await w.q("delete from core.write_ops where workspace_id = $1 and write_id = $2", [w.ws, write.id]);
@@ -114,7 +114,7 @@ test("a live write recorded before the operation table is carried across the upg
        values ($1, $2, 'pre-upgrade', $3, 1, $4, $3, $5, true)`,
       [w.ws, a.item, write.digest, write.effect_key, write.id],
     );
-    results.push(await a.tool("mcp:box:2:r1", { connection: "chat", tool: "send", args: { text: "hello" }, detachDelivery: true, epoch: "box:2" }));
+    results.push(await a.tool("mcp:box:2:r1", { connection: "chat", tool: "send", args: { text: "hello" }, detachDecision: true, epoch: "box:2" }));
     return {};
   });
   const task = await w.task(agent);

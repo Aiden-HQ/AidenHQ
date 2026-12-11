@@ -1,6 +1,7 @@
+import { clip } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { setBySql, sourceEmpty, type Tx } from "../store/index.ts";
-import { detectorLists, type DetectorLists } from "./fleet-detector.ts";
+import { cut, detectorLists, HOUR, LIMIT, TITLE, type DetectorLists, type List } from "./fleet-detector.ts";
 import type { ModuleGate } from "./subscribe.ts";
 import { unarmedSql } from "./unarmed-sql.ts";
 
@@ -9,7 +10,6 @@ import { unarmedSql } from "./unarmed-sql.ts";
 // Every list holds at most LIMIT rows, oldest first, and says when it was cut (`more`), so a missing row means recovered only
 // on a list that was not cut.
 
-const HOUR = 3_600_000;
 /** Work owed to an agent that the scheduler could start but has not, this long after it came due. */
 const QUEUED_MS = HOUR;
 /** A child waiting on its requesting agent's answer this long. */
@@ -32,8 +32,6 @@ const EMPTY_MS = 2 * HOUR;
 const OWNER_STALE_MS = 48 * HOUR;
 /** The last this many ended runs all failed: an agent or a routine that keeps failing. */
 const FAILS = 3;
-const LIMIT = 20;
-const TITLE = 120;
 
 const Task = z.object({ number: z.coerce.number(), title: z.string(), agent: z.string(), since: z.date() });
 const Unarmed = Task.extend({ to: z.string().nullable(), since: z.date().nullable() });
@@ -110,7 +108,6 @@ const Ungranted = z.object({ connection: z.string(), module: z.string(), status:
 // agent holds a tool of it: the fleet's to repair. `since`: when it last worked. `problem` is the connection's own words (fenced by the tool).
 const Lost = z.object({ connection: z.string(), module: z.string(), status: z.string(), since: z.date(), problem: z.string().nullable(), agents: z.array(z.string()) });
 
-type List<T> = { items: T[]; more: boolean };
 type FleetStatus = {
   // Open agent tasks left with nothing to move them (nothing armed, or a failed item parked), each already told once to whoever asked (`to`: agent, owner, module or parked).
   unarmed: List<z.infer<typeof Unarmed>>;
@@ -131,19 +128,28 @@ type FleetStatus = {
   lost_connections: List<z.infer<typeof Lost>>;
 } & DetectorLists;
 
+/** Lists the Steward does not settle: the unarmed list is told to whoever asked already, and the owner's stale tasks have their own recheck. */
+export const STEWARD_SKIPS = new Set<string>(["unarmed", "owner_stale"]);
+
 // A finished pass with no error: the ingest log's rows that are passes (a gap marker, a running start or a retirement is not).
 const pass = (a: string) => `${a}.status is null and ${a}.error is null and ${a}.finished is true`;
 
 async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknown[]): Promise<List<T>> {
   const { rows } = await tx.query(`${sql} limit ${LIMIT + 1}`, params);
-  return { items: rows.slice(0, LIMIT).map((r) => schema.parse(r)), more: rows.length > LIMIT };
+  const { items, more } = cut(rows);
+  return { items: items.map((r) => schema.parse(r)), more };
 }
+
+// The ingest log exists once any source has loaded.
+const hasIngestLog = async (tx: Tx): Promise<boolean> => Boolean((await tx.query("select to_regclass('src_meta.ingest_run') is not null as present")).rows[0]?.present);
+
+// A schedule's revision subject: `field` is a SQL expression for the field's name.
+const scheduleSubject = (id: string, field: string) => `'schedule:' || lower(${id}::text) || ':' || ${field}`;
 
 // Sources whose tables hold no rows while a recent finished pass reported rows. The probe reads the source's own tables
 // (the views are granted only to readers); a source with no applied schema is not a candidate.
 async function emptySources(tx: Tx, ws: string, now: Date): Promise<List<z.infer<typeof Empty>>> {
-  const present = (await tx.query("select to_regclass('src_meta.ingest_run') is not null as present")).rows[0]?.present;
-  if (!present) return { items: [], more: false };
+  if (!(await hasIngestLog(tx))) return { items: [], more: false };
   const { rows } = await tx.query(
     `select distinct on (i.source) i.source, i.rows, i.finished_at
      from src_meta.ingest_run i join core.source_schemas s on s.workspace_id = i.workspace_id and s.source = i.source and s.applied_at is not null
@@ -163,12 +169,12 @@ async function emptySources(tx: Tx, ws: string, now: Date): Promise<List<z.infer
     });
     if (items.length > LIMIT) break;
   }
-  return { items: items.slice(0, LIMIT), more: items.length > LIMIT };
+  return cut(items);
 }
 
 const ROUTINE_COLS = `s.key as routine, a.key as agent, s.id::text as schedule,
-  coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':paused'), 0) as paused_rev,
-  ${setBySql("s.workspace_id", "'schedule:' || lower(s.id::text) || ':paused'")} as paused_by`;
+  coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = ${scheduleSubject("s.id", "'paused'")}), 0) as paused_rev,
+  ${setBySql("s.workspace_id", scheduleSubject("s.id", "'paused'"))} as paused_by`;
 
 export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0, o: { gate?: ModuleGate } = {}): Promise<FleetStatus> {
   const before = (ms: number) => new Date(now.getTime() - ms);
@@ -336,7 +342,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0,
     // which makes it a note, not an incident; a kernel that ticked straight through, or one that went silent on an awake
     // host, leaves `expected` false. `applied_at` is the latest apply the kernel opened inside the gap
     // (`core_meta.reopened`), evidence only.
-    all_sources_silent: (await tx.query("select to_regclass('src_meta.ingest_run') is not null as present")).rows[0]?.present
+    all_sources_silent: (await hasIngestLog(tx))
       ? await list(
       tx,
       Silent,
@@ -562,7 +568,6 @@ const KEEP_RUNS = 8;
 const KEEP_TRACES = 2;
 const APPS_SHOWN = 10;
 const OwnedApp = z.object({ name: z.string(), enabled: z.boolean(), own_repo: z.string().nullable(), repo: z.string().nullable(), sources: z.array(z.string()).nullable() });
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 /** How many of an agent's newest ended runs come with a trace, and what a trace carries of each. */
 const TRACES = 4;
 const TRACE_TEXT = 300;
@@ -642,8 +647,8 @@ export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as 
 export async function fleetCatalog(tx: Tx, ws: string) {
   const agents = await tx.query(
     `select a.id, a.key, a.name, a.description, a.module, r.key as reports_to, a.enabled, ${setBySql("a.workspace_id", "'agent:' || a.id::text || ':enabled'")} as enabled_by,
-            coalesce((select json_agg(json_build_object('routine', s.key, 'title', s.task_template->>'title', 'schedule', s.id, 'cron', s.cron, 'tz', s.tz, 'paused', s.paused, 'paused_by', ${setBySql("s.workspace_id", "'schedule:' || lower(s.id::text) || ':paused'")},
-              'revs', (select coalesce(json_object_agg(f, coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':' || f), 0)), '{}')
+            coalesce((select json_agg(json_build_object('routine', s.key, 'title', s.task_template->>'title', 'schedule', s.id, 'cron', s.cron, 'tz', s.tz, 'paused', s.paused, 'paused_by', ${setBySql("s.workspace_id", scheduleSubject("s.id", "'paused'"))},
+              'revs', (select coalesce(json_object_agg(f, coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = ${scheduleSubject("s.id", "f")}), 0)), '{}')
                        from unnest(array['cron', 'tz', 'paused']) f)) order by s.key)
               from core.schedules s where s.workspace_id = a.workspace_id and s.agent_id = a.id and s.key is not null), '[]') as routines
      from core.agents a left join core.agents r on r.workspace_id = a.workspace_id and r.id = a.reports_to where a.workspace_id = $1 order by a.key`,

@@ -521,7 +521,7 @@ test("a detached call's unknown delivery keeps the write, makes no confirm task 
   const { agent, calls, world: x } = await writer({ access: "write", answer: { outcome: "unknown", why: "socket hang up" } });
   const results: ToolResult[] = [];
   x.bodies.set(agent, async (ctx) => {
-    results.push(await ctx.tool("send", { connection: "chat", tool: "send", args: { text: "hi" }, detachDelivery: true }));
+    results.push(await ctx.tool("send", { connection: "chat", tool: "send", args: { text: "hi" }, detachDecision: true }));
     return { reply: "told the owner" };
   });
   const task = await x.task(agent);
@@ -576,7 +576,7 @@ test("gate escalates before sending", async () => {
   x.bodies.set(agent, async (ctx) => {
     const title = (await x.q("select title from core.tasks where id = $1", [ctx.task]))[0].title;
     const call = title === "unreviewed" ? { tool: "send", args: { text: "a" } } : title === "detached" ? { tool: "send", args: { text: "b" } } : title === "owner" ? { tool: "drop", args: { owner: true } } : { tool: "drop", args: {} };
-    results.set(title, await ctx.tool("w", { connection: "chat", ...call, detachDelivery: title === "detached" }));
+    results.set(title, await ctx.tool("w", { connection: "chat", ...call, detachDecision: title === "detached" }));
     return {};
   });
   const pendingDecision = (task: TaskId) => until("a pending decision", async () => (await x.q("select * from core.decisions where state = 'pending' and write_id in (select id from core.writes where task_id = $1)", [task]))[0]);
@@ -773,7 +773,7 @@ test("a held decision: its self-task sends after approval, it outlives the paren
       return {};
     }
     const title = (await x.q("select title from core.tasks where id = $1", [ctx.task]))[0].title;
-    results.set(title, await ctx.tool("w", { connection: "chat", tool: "send", args: { text: title }, detachDelivery: true }));
+    results.set(title, await ctx.tool("w", { connection: "chat", tool: "send", args: { text: title }, detachDecision: true }));
     return {};
   });
   const other = await x.agent("other");
@@ -806,7 +806,7 @@ test("a held decision: its self-task sends after approval, it outlives the paren
 test("a destructive chat write the reviewer escalates is held, never parks the chat", async () => {
   const { agent, calls, world: x } = await writer({ access: "write", review: async () => ({ decision: "escalate", reason: "deletes data" }) });
   const results: ToolResult[] = [];
-  x.bodies.set(agent, async (ctx) => (results.push(await ctx.tool("drop", { connection: "chat", tool: "drop", args: {}, detachDelivery: true })), {}));
+  x.bodies.set(agent, async (ctx) => (results.push(await ctx.tool("drop", { connection: "chat", tool: "drop", args: {}, detachDecision: true })), {}));
   const task = await x.task(agent);
   await x.settled(task);
   expect((await x.attempts(task))[0]?.state).toBe("done");
@@ -828,7 +828,7 @@ test("resume holds a held write to the rules it was recorded under and to the se
       return d.success ? [d.data.write] : [];
     })[0];
     if (made) resumed.push(await ctx.tool("resume", { resume: z.uuid().brand<"WriteId">().parse(made) }));
-    else await ctx.tool("w", { connection: "chat", tool: "send", args: { text: "x" }, detachDelivery: true });
+    else await ctx.tool("w", { connection: "chat", tool: "send", args: { text: "x" }, detachDecision: true });
     return {};
   });
   const approve = async (task: TaskId) => {
@@ -863,7 +863,7 @@ test("a self-task's resume while the owner has not decided sends nothing and say
   x.bodies.set(agent, async (ctx) => {
     const [held] = await x.q("select id from core.writes where wait_task = $1", [ctx.task]);
     if (held) resumed.push(await ctx.tool("resume", { resume: z.uuid().brand<"WriteId">().parse(held.id) }));
-    else await ctx.tool("w", { connection: "chat", tool: "send", args: { text: "x" }, detachDelivery: true });
+    else await ctx.tool("w", { connection: "chat", tool: "send", args: { text: "x" }, detachDecision: true });
     return {};
   });
   const task = await x.task(agent, { title: "chat" });
