@@ -339,8 +339,8 @@ const updateInput = z.object({
   base: branchArg.optional(),
   if_title: z.string().max(1024).optional().describe("The title the change was decided on: nothing is sent once the PR's title differs"),
 });
-/** The label that holds a PR from merging, where the caller's repo names its own (Ship's `stop_label`); `ship:stop` when absent. */
-const stopLabelArg = z.string().min(1).max(50).optional().describe("The label that holds the PR (default `ship:stop`)");
+/** A calling module's own stop label (Ship's per-repo `stop_label`): it holds the PR besides `ship:stop`, never instead of it. */
+const stopLabelArg = z.string().min(1).max(50).optional().describe("The calling module's own stop label: it holds the PR too, besides `ship:stop`");
 const mergeInput = z.object({
   repo: repoArg,
   number,
@@ -365,7 +365,6 @@ const closeInput = z.object({
 const holdInput = z.object({
   repo: repoArg,
   number,
-  stop_label: stopLabelArg,
   hold: z.boolean().optional().describe("true (the default) holds the PR; false lifts a hold this tool put on it"),
   label: z.enum(["add", "keep", "remove"]).optional().describe("Set by the code host"),
   pr_id: z.string().min(1).max(100).optional().describe("Set by the code host when the PR is in the merge queue and leaves it"),
@@ -599,7 +598,7 @@ export const codehostReads: Record<string, Read> = {
   ),
   pr_state: read(
     "A pull request you know by number, read first (before any search): as the merge rule sees it: open, merged or closed, title, author (and `author_bot`: whether an App or bot opened it), head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each; ask again with `checks_from: next_checks_from` for the rest), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
-    z.object({ repo: repoArg, number, stop_label: stopLabelArg, comments: commentsArg.optional(), checks_from: z.string().min(1).optional().describe("The `next_checks_from` of the previous page: the last check's key, so a page boundary stays put when an earlier check drops out") }),
+    z.object({ repo: repoArg, number, comments: commentsArg.optional(), checks_from: z.string().min(1).optional().describe("The `next_checks_from` of the previous page: the last check's key, so a page boundary stays put when an earlier check drops out") }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       const state = await mergeStateOf(gh, { owner, name, number: a.number });
@@ -612,7 +611,7 @@ export const codehostReads: Record<string, Read> = {
       // The review threads still open (a repo may require them resolved to merge): each with the comment github_pr_thread_resolve names.
       const open_threads = open ? await openThreads(gh, owner, name, a.number, pr) : [];
       const app = await appApprovals(ctx, `${owner}/${name}`, a.number, pr.headRefOid);
-      const verdict = decide(state, pr.headRefOid, seen.review, path, a.stop_label);
+      const verdict = decide(state, pr.headRefOid, seen.review, path);
       // An App approval left on an earlier commit may still count for GitHub's rules: nothing merges until it is dismissed.
       // The App's approval on this head counts only while GitHub still holds that review as an approval (a maintainer may have dismissed it).
       const appHere = app.here && verdict.do === "wait" && verdict.approval === true ? await stillApproved(gh, owner, name, a.number, pr.headRefOid, ctx) : app.here;
@@ -819,8 +818,8 @@ export const codehostWrites: Record<string, Write> = {
       const base = `/repos/${owner}/${name}/issues/${a.number}/labels`;
       // The label first, so Ship cannot queue the PR again between the two; a dequeue that failed is asked again (the label is already on, and the record below says it is ours).
       const requests = [
-        ...(a.label === "add" ? [request("POST", base, { labels: [a.stop_label ?? HOLD_LABEL] })] : []),
-        ...(a.label === "remove" ? [request("DELETE", `${base}/${encodeURIComponent(a.stop_label ?? HOLD_LABEL)}`)] : []),
+        ...(a.label === "add" ? [request("POST", base, { labels: [HOLD_LABEL] })] : []),
+        ...(a.label === "remove" ? [request("DELETE", `${base}/${encodeURIComponent(HOLD_LABEL)}`)] : []),
         ...(a.pr_id ? [request("POST", "/graphql", { query: DEQUEUE, variables: { id: a.pr_id } })] : []),
       ];
       if (!requests.length) throw new Refused("the hold was not checked: ask for it again");
@@ -843,13 +842,12 @@ export const codehostWrites: Record<string, Write> = {
       if (!pr) throw new Refused(`${repo}#${a.number} not found`);
       if (pr.state !== "OPEN") throw new Refused(`${repo}#${a.number} is ${pr.state.toLowerCase()}: nothing to hold`);
       if (pr.labels?.pageInfo?.hasNextPage) throw new Refused(`${repo}#${a.number} has more than 100 labels, so its hold can't be read`);
-      const stop = a.stop_label ?? HOLD_LABEL;
-      const present = (pr.labels?.nodes ?? []).some((l) => isHold(l.name, stop));
+      const present = (pr.labels?.nodes ?? []).some((l) => isHold(l.name));
       // The label is ours only while this tool's own record says so; one already on, with no record, is a person's.
       const ours = (await ctx.db.query("select 1 from pr_holds where repo = $1 and number = $2", [key, a.number])).rows.length > 0;
-      const { label: _label, pr_id: _id, stop_label: _stop, ...rest } = a;
+      const { label: _label, pr_id: _id, ...rest } = a;
       if (a.hold === false) {
-        if (!ours) throw new Refused(`${repo}#${a.number} carries no hold of this tool's${present ? `: its \`${stop}\` label is a person's, so it stays` : ""}`);
+        if (!ours) throw new Refused(`${repo}#${a.number} carries no hold of this tool's${present ? `: its \`${HOLD_LABEL}\` label is a person's, so it stays` : ""}`);
         if (!present) {
           await ctx.db.query("delete from pr_holds where repo = $1 and number = $2", [key, a.number]);
           throw new Refused(`${repo}#${a.number}'s hold was already lifted`);
@@ -859,7 +857,7 @@ export const codehostWrites: Record<string, Write> = {
       // A PR in the merge queue leaves it, whoever put the label on.
       const queued = pr.isInMergeQueue === true;
       if (queued && !pr.id) throw new Refused(`${repo}#${a.number}'s id could not be read: nothing was dequeued`);
-      if (present && !queued) throw new Refused(`${repo}#${a.number} is already held (\`${stop}\`)`);
+      if (present && !queued) throw new Refused(`${repo}#${a.number} is already held (\`${HOLD_LABEL}\`)`);
       // The label this call puts on is ours from here: recorded before it is sent, so a dequeue that fails after it leaves the label lifted by `hold: false`
       // (a label that never went on is cleared by the lift's own check).
       const task = ctx.call.ref?.task;

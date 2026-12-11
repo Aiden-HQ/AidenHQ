@@ -555,17 +555,17 @@ test("merge waits and fails by the merge rule and code review's verdict, then me
   expect(json(puts[0])).toEqual({ sha: HEAD, merge_method: "squash", commit_message: expect.stringMatching(/^AidenHQ-Merge: [0-9a-f-]{36}$/) });
 }, 90_000);
 
-test("a caller's own stop label holds the merge, and the default one does not", async () => {
+test("a caller's own stop label holds the merge besides ship:stop, and the default label still holds", async () => {
   g = await world("main", MAIN);
   const w = g;
   let state = mergeState({ labels: ["halt"] });
   w.vendor.state.answer = (r) => filesAnswer(r) ?? (path(r) === "/graphql" ? { status: 200, body: state } : { status: 200, body: { merged: true, sha: "c".repeat(40) } });
   const merge = () => w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD, stop_label: "halt" });
   expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("it carries the `halt` label") });
-  expect(await w.call("pr_state", { repo: "acme/api", number: 7, stop_label: "halt" })).toMatchObject({ result: { merge: { do: "wait", why: expect.stringContaining("`halt`") } } });
+  // Without the argument the label is just a label; the tool's own hold holds either way.
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok", result: { merged: true } });
   state = mergeState({ labels: ["ship:stop"] });
-  expect(await merge()).toMatchObject({ kind: "ok", result: { merged: true } });
-  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("`ship:stop`") });
+  expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("`ship:stop`") });
 }, 60_000);
 
 test("a cancelled check from a superseded run is no verdict: the raw-named aggregate and a skip over an older cancel don't hold a green head", async () => {

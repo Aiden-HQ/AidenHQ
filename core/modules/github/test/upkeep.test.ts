@@ -546,9 +546,14 @@ test("a red run's refused re-run stops the plan before a queued run is cancelled
 test("a call raced against its deadline leaves no timer behind, answered or not", async () => {
   const live = new Set<ReturnType<typeof setTimeout>>();
   const [set, clear] = [globalThis.setTimeout, globalThis.clearTimeout];
+  // Only this test's own deadlines (odd lengths), not the world's background timers.
+  const mine = (ms?: number) => ms === 61_234 || ms === 7;
   globalThis.setTimeout = ((f: () => void, ms?: number) => {
-    const t = set(f, ms);
-    live.add(t);
+    const t = set(() => {
+      live.delete(t);
+      f();
+    }, ms);
+    if (mine(ms)) live.add(t);
     return t;
   }) as typeof setTimeout;
   globalThis.clearTimeout = ((t?: ReturnType<typeof setTimeout>) => {
@@ -556,9 +561,9 @@ test("a call raced against its deadline leaves no timer behind, answered or not"
     clear(t);
   }) as typeof clearTimeout;
   try {
-    expect(await within(Promise.resolve(7), 60_000)).toBe(7);
-    await expect(within(Promise.reject(new Error("no")), 60_000)).rejects.toThrow("no");
-    await expect(within(new Promise(() => {}), 5)).rejects.toThrow("no answer in 0.005 s");
+    expect(await within(Promise.resolve(7), 61_234)).toBe(7);
+    await expect(within(Promise.reject(new Error("no")), 61_234)).rejects.toThrow("no");
+    await expect(within(new Promise(() => {}), 7)).rejects.toThrow("no answer in 0.007 s");
     expect(live.size).toBe(0);
   } finally {
     globalThis.setTimeout = set;
