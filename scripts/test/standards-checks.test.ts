@@ -121,9 +121,12 @@ test("the image policy: a final stage with no upgrade, a stray pin and an expire
   assert.ok(ok.ok, ok.out);
   fails(policy("FROM debian:13\nCOPY a b\n"), /needs the distro's security upgrade/);
   fails(policy("FROM debian:13\n# no-package-manager: planted\nRUN apt-get install -y curl\n"), /runs a package manager step/);
-  fails(policy(`${upgraded}=1.0\n`), /pins an OS package/);
-  fails(policy(`${upgraded}=1.0\n# apt-source: debian trixie-backports expires 2020-01-01\n`), /expires/);
-  const marked = policy(`${upgraded}=1.0\n# apt-source: debian trixie-backports expires 2999-01-01\n`);
+  const pinned = (marker: string) => `FROM debian:13\nARG SECURITY_REFRESH=unset\n${marker}RUN apt-get update && apt-get upgrade -y && apt-get install -y curl=1.0\n`;
+  fails(policy(pinned("")), /pins an OS package/);
+  fails(policy(pinned("# apt-source: debian trixie-backports expires 2020-01-01\n")), /expires/);
+  // The marker covers the install right below it, not another one.
+  fails(policy(`${pinned("# apt-source: debian trixie-backports expires 2999-01-01\n")}RUN apt-get install -y wget=2.0\n`), /pins an OS package/);
+  const marked = policy(pinned("# apt-source: debian trixie-backports expires 2999-01-01\n"));
   assert.ok(marked.ok, marked.out);
   reset();
 });

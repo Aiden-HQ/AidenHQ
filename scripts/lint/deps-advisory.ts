@@ -35,8 +35,10 @@ async function main() {
     const pkgs = [...new Set(lockPackages(read(lock)))].map((id) => ({ id, at: id.lastIndexOf("@") }));
     for (let i = 0; i < pkgs.length; i += 500) {
       const batch = pkgs.slice(i, i + 500);
-      const res = await (await fetchRetry("https://api.osv.dev/v1/querybatch", { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ queries: batch.map((p) => ({ package: { name: p.id.slice(0, p.at), ecosystem: "npm" }, version: p.id.slice(p.at + 1) })) }) })).json() as { results: { vulns?: { id: string }[] }[] }; // as: OSV's documented querybatch response
+      const res = await fetchRetry("https://api.osv.dev/v1/querybatch", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ queries: batch.map((p) => ({ package: { name: p.id.slice(0, p.at), ecosystem: "npm" }, version: p.id.slice(p.at + 1) })) }) })
+        .then((r) => r.json() as Promise<{ results: { vulns?: { id: string }[] }[] }>) // as: OSV's documented querybatch response
+        .catch((e: unknown) => { console.log(`  ${lock}: ${batch.length} packages not checked (${e instanceof Error ? e.message : e})`); return { results: [] }; });
       res.results.forEach((r, j) => r.vulns?.length && console.log(`  ${lock}: ${batch[j]!.id}: ${r.vulns.map((v) => v.id).join(", ")}`));
     }
   }
@@ -45,7 +47,7 @@ async function main() {
   for (const f of tracked.filter((f) => wanted(f))) {
     for (const p of scanFile(f, read(f)).pins.filter((p) => ["docker", "pypi", "npm", "github-release"].includes(p.kind) && p.version)) {
       try {
-        const name = p.kind === "docker" ? `${p.package}:${p.version}` : p.package;
+        const name = p.kind === "docker" ? `${p.package}:${p.version!.replace(/\d+(\.\d+)*/, "*")}` : p.package; // the tag family: 24.23.0-trixie-slim is `*-trixie-slim`
         const best = await bestVersion(p.kind, name, { now, exceptions });
         if (best.version !== p.version && cmpVersion(best.version, p.version!) > 0) console.log(`  ${p.at}: ${p.package} ${p.version} -> ${best.version}`);
       } catch (e) { console.log(`  ${p.at}: ${p.package} ${p.version}: not checked (${e instanceof Error ? e.message : e})`); }

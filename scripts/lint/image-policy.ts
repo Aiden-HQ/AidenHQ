@@ -44,16 +44,22 @@ test("every shipped image's final stage takes the upgrade, unless it is FROM scr
   }
 });
 
-test("no Dockerfile pins an OS package or checks a version floor, except under an unexpired `# apt-source: <source> expires <date>`", () => {
+test("no Dockerfile pins an OS package or checks a version floor, except the one install under an unexpired `# apt-source: <source> expires <date>`", () => {
   const today = new Date().toISOString().slice(0, 10);
   for (const f of dockerfiles) {
     const t = text(f);
-    const markers = [...t.matchAll(/^\s*#\s*apt-source:.*$/gm)].map((m) => m[0]);
     assert.ok(!/dpkg\s+--compare-versions|dpkg-query\s+-W/.test(t), `${f}: a version floor (the security upgrade replaces it)`);
-    const expiry = markers.map((m) => /\bexpires (\d{4}-\d{2}-\d{2})\s*$/.exec(m)?.[1]);
-    assert.ok(expiry.every((d) => d !== undefined && d >= today), `${f}: an apt-source marker needs \`expires <YYYY-MM-DD>\` in the future: the pin it allows is deleted once the distro ships the fix`);
-    if (markers.length) continue;
-    for (const l of t.split("\n").filter((l) => !l.trimStart().startsWith("#")))
-      assert.ok(!/\b(?:apt-get\s+(?:-\S+\s+)*install|apk\s+add)\b[^&|;]*\s'?[A-Za-z0-9][A-Za-z0-9.+-]*(?:=|>=)[^\s]/.test(l), `${f}: pins an OS package: ${l.trim().slice(0, 120)}`);
+    let covered = false; // the marker covers the next instruction only
+    for (const l of t.split("\n")) {
+      const marker = /^\s*#\s*apt-source:/.test(l);
+      if (marker) {
+        const expires = /\bexpires (\d{4}-\d{2}-\d{2})\s*$/.exec(l)?.[1];
+        assert.ok(expires !== undefined && expires >= today, `${f}: an apt-source marker needs \`expires <YYYY-MM-DD>\` in the future: the pin it allows is deleted once the distro ships the fix`);
+        covered = true;
+      } else if (!l.trimStart().startsWith("#") && l.trim()) {
+        assert.ok(covered || !/\b(?:apt-get\s+(?:-\S+\s+)*install|apk\s+add)\b[^&|;]*\s'?[A-Za-z0-9][A-Za-z0-9.+-]*(?:=|>=)[^\s]/.test(l), `${f}: pins an OS package outside an unexpired apt-source marker: ${l.trim().slice(0, 120)}`);
+        covered = false;
+      }
+    }
   }
 });
