@@ -3,7 +3,7 @@ import { refuse } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Route, SendGate } from "../writes/index.ts";
 import { checkSecret, moduleSave, ownerSave, validateSettings } from "./authority.ts";
-import { catalogOf } from "./catalog.ts";
+import { catalogOf, type ModuleFacts } from "./catalog.ts";
 import { gateOf } from "./decide.ts";
 import { coreTools } from "./executor.ts";
 import type { SettingsPorts } from "./kinds.ts";
@@ -22,7 +22,8 @@ export { validZone } from "../schedule/index.ts";
 export { HOST_KEYS, seedDefault, type Change, type SaveRefusal, type Via } from "./revisions.ts";
 
 /** No modules loaded and no ceilings: the core alone, until the registry is bound. */
-export const NO_MODULES: SettingsPorts = { modules: () => [], ceilingOf: async (_tx, _ws, _agent, tools) => tools };
+const NONE: ModuleFacts[] = [];
+export const NO_MODULES: SettingsPorts = { modules: () => NONE, ceilingOf: async (_tx, _ws, _agent, tools) => tools };
 
 /**
  * Settings bound to a store and the module registry: the owner's saves (which apply at once), undo, reads, the module
@@ -32,6 +33,8 @@ export const NO_MODULES: SettingsPorts = { modules: () => [], ceilingOf: async (
 export function createSettings(store: Store, ports: SettingsPorts, now: () => Date = () => new Date()) {
   const ctx = (ws: WorkspaceId) => ctxOf(ws, ports, now());
   const catalog = (ws: WorkspaceId) => catalogOf(ports.modules(ws)).catalog;
+  // A module's declarations the catalog left out, and why: never a refusal, a problem (lifecycle/problems.ts).
+  const catalogErrors = (ws: WorkspaceId) => catalogOf(ports.modules(ws)).errors;
   const core = coreTools(store, ports, now);
   // The claim's recheck for a write the owner did not approve: it runs only while today's autonomy lets it.
   // A save of autonomy takes this lock exclusively as its last step (revisions.ts); a claim reading autonomy shares it,
@@ -49,6 +52,7 @@ export function createSettings(store: Store, ports: SettingsPorts, now: () => Da
   const route = async (tx: Tx, ws: WorkspaceId, access: "write" | "destructive"): Promise<Route> => gateOf(access, await autonomy(tx, ws));
   return {
     catalog,
+    catalogErrors,
     async ownerSave(ws: WorkspaceId, user: UserId, changes: Change[], via: "board" | "mcp" | "page", allowedKeys?: string[]) {
       const bad = await validateSettings(ws, changes, ctx(ws));
       return bad ?? store.tx((tx) => ownerSave(tx, ws, user, changes, via, ctx(ws), allowedKeys));
