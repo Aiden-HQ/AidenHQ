@@ -27,10 +27,17 @@ const JOB_RUNS = 10;
 const JOB_PAGE = 100;
 const NEXT: Record<string, string | undefined> = { p: "c", c: "r", r: "d", d: "w", w: "j" };
 const DOCUMENT: Record<string, string> = { c: "commits", r: "releases", d: "deployments" };
-// The head of each list a live phase reads, at a fixed address. A phase whose last live read found nothing in its window asks
-// it first, conditional on the head it saw then: GitHub answers 304 (free of the rate limit) while nothing was added or
-// changed, and the window is still empty. Most repos are quiet, so a live pass of one costs no GraphQL points.
-const HEAD: Record<string, string> = { p: "pulls?state=all&sort=updated&direction=desc&per_page=1", c: "commits?per_page=1", r: "releases?per_page=1", d: "deployments?per_page=1", w: "actions/runs?per_page=1" };
+// The head of each list a live phase reads, at a fixed address, and the time of its newest item. A phase whose last live read
+// found nothing in its window, with a head older than the window, asks it first, conditional on that head: GitHub answers 304
+// (free of the rate limit) while nothing was added or changed, and the window is still empty. Most repos are quiet, so a live
+// pass of one costs no GraphQL points.
+const HEAD: Record<string, { path: string; at: (body: unknown) => unknown }> = {
+  p: { path: "pulls?state=all&sort=updated&direction=desc&per_page=1", at: (b) => dig(list(b)[0], "updated_at") },
+  c: { path: "commits?per_page=1", at: (b) => dig(list(b)[0], "commit", "committer", "date") },
+  r: { path: "releases?per_page=1", at: (b) => dig(list(b)[0], "created_at") },
+  d: { path: "deployments?per_page=1", at: (b) => dig(list(b)[0], "created_at") },
+  w: { path: "actions/runs?per_page=1", at: (b) => dig(list(dig(b, "workflow_runs"))[0], "created_at") },
+};
 
 const when = (v: unknown, orElse: string) => (typeof v === "string" && v ? v : orElse);
 
@@ -71,15 +78,19 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
   // first probe). Kept across walks; a phase that finds anything leaves it.
   const quiet: Record<string, string> = mode === "live" && isRec(state["quiet"]) ? Object.fromEntries(Object.entries(state["quiet"]).map(([k, v]) => [k, str(v)])) : {};
   let quietSet = false;
-  // A phase's first live page: whether its window is still empty (skip it), and the head's ETag to keep if it reads empty.
-  const probe = async (phase: string): Promise<{ skip: boolean; tag: string }> => {
-    if (!(phase in quiet)) return { skip: false, tag: "" };
-    const head = await gh.read(`/repos/${repo}/${HEAD[phase]}`, quiet[phase] || undefined);
-    if (head.status === 304) return { skip: true, tag: quiet[phase] ?? "" };
+  // A phase's first live page: whether its window, from `start`, is still empty (skip it), and the head's ETag to keep if it
+  // reads empty. A head inside the window (an item the read may not list yet: search lags, or it came after the read's end)
+  // is not kept, so the next walk reads the window again.
+  const probe = async (phase: string, start: string): Promise<{ skip: boolean; tag: string }> => {
+    const head = HEAD[phase];
+    if (!(phase in quiet) || !head) return { skip: false, tag: "" };
+    const got = await gh.read(`/repos/${repo}/${head.path}`, quiet[phase] || undefined);
+    if (got.status === 304) return { skip: true, tag: quiet[phase] ?? "" };
     // The GraphQL read that follows is no longer the page's first request, which is where the floor is checked.
     const wait = phase === "w" ? undefined : gh.held("/graphql", true);
     if (wait !== undefined) throw new Yield(now + wait);
-    return { skip: false, tag: head.status < 300 ? head.etag : "" };
+    const at = head.at(got.body);
+    return { skip: false, tag: got.status < 300 && !(typeof at === "string" && at >= start) ? got.etag : "" };
   };
   const settle = (phase: string, empty: boolean, tag: string) => {
     if (mode !== "live" || (empty ? quiet[phase] === tag : !(phase in quiet))) return;
@@ -178,7 +189,7 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
     // The window's runs as the first page of the scan lists them: none, and the scan ends with the sequence (the jobs phase
     // lists a part of the same range).
     const first = mode === "live" && phase === "w" && from.page === "w|";
-    const head = first ? await probe("w") : { skip: false, tag: "" };
+    const head = first ? await probe("w", lo) : { skip: false, tag: "" };
     if (head.skip) return out(items, cursor(undefined, top), true, { phase, hist: committed }, { ended: phase, upper, ...kept() });
     let found = 0;
     // A repo whose Actions the sign-in can't read has no runs here; a window past the job range has no jobs.
@@ -230,9 +241,9 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
     if (!doc) throw new Error(`velocity scope: no page ${from.page ?? phase}`);
     const after = from.page ? a : "";
     const opening = mode === "live" && !after;
-    const head = opening ? await probe(phase) : { skip: false, tag: "" };
-    if (head.skip) return out([], cursor(`${NEXT[phase]}|`), false, { phase: NEXT[phase] ?? phase, hist: committed }, { ended: phase });
     const lower = phase === "d" ? isoZ(Date.parse(since) - DAY_MS) : since;
+    const head = opening ? await probe(phase, lower) : { skip: false, tag: "" };
+    if (head.skip) return out([], cursor(`${NEXT[phase]}|`), false, { phase: NEXT[phase] ?? phase, hist: committed }, { ended: phase });
     const vars: Record<string, unknown> = { owner, name, first, after: after || null, ...(phase === "c" ? { since, until: windowEnd ?? null } : {}) };
     const r = await gh.graphql(doc, vars);
     const conn = phase === "c" ? dig(r.data, "repository", "defaultBranchRef", "target", "history") : dig(r.data, "repository", phase === "r" ? "releases" : "deployments");
@@ -262,7 +273,7 @@ export async function velocityFetch(scope: string, read: Read, tuning: Tuning = 
   const start = (from.page ? a : "") || committed || since;
   const n = Number(b) || 1;
   const first = mode === "live" && !from.page;
-  const head = first ? await probe("p") : { skip: false, tag: "" };
+  const head = first ? await probe("p", start) : { skip: false, tag: "" };
   if (head.skip) {
     top = isoZ(now);
     return out([], cursor("c|"), false, { phase: "c", hist: start }, { ended: "p" });
