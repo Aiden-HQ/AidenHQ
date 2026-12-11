@@ -44,6 +44,7 @@ export default { tools: { github: {
   github_pr_files: async (a, ctx) => {
     await ctx.db.query("insert into reads (tool) values ('github_pr_files')");
     const answer = await ans(ctx);
+    if (answer.files_fail) throw new Error("GitHub is down");
     // A journey may hold a classification between its row read and its write: the file read waits on a named advisory lock.
     if (answer.hold) await ctx.db.query("select pg_advisory_xact_lock($1)", [Number(answer.hold)]);
     const FILES = answer.files;
@@ -60,7 +61,7 @@ export default { tools: { github: {
     if (live === "fail") throw new Error("GitHub is down");
     if (live) return { state: "OPEN", base: "e".repeat(40), base_ref: "main", draft: false, fork: false, author: "dev", merged: false, merge_parent: null, ...live };
     const x = f.pr ?? {}; const pull = x.pull_request ?? {};
-    return { state: x.state === "open" ? "OPEN" : "CLOSED", head: pull.head_sha, base_ref: pull.base, merged: pull.merged === true, merge_parent: pull.merge_parent ?? null };
+    return { state: x.state === "open" ? "OPEN" : "CLOSED", head: pull.head_sha, base_ref: pull.base, merged: pull.merged === true, merge_parent: pull.merge_parent ?? null, ...(pull.changed_files === undefined ? {} : { changed_files: pull.changed_files }) };
   },
   github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), github_pr_thread_resolve: () => ({}),
   // A journey may have GitHub refuse the setup PR (\`refuse_setup\`), so its word never says delivered.
@@ -210,6 +211,11 @@ export async function settle(h: HostWorld): Promise<unknown[]> {
 /** Sets what the github stand-in's `pr_facts` answers for each PR named (`{ <number>: facts | "fail" }`), GitHub's state now. */
 export async function setLive(h: HostWorld, live: Record<number, Record<string, unknown> | "fail">): Promise<void> {
   await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{live}', $1::jsonb)", [JSON.stringify(live)]);
+}
+
+/** Makes the github stand-in's `github_pr_files` fail (or answer again). */
+export async function setFilesFail(h: HostWorld, fail: boolean): Promise<void> {
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{files_fail}', $1::jsonb)", [JSON.stringify(fail)]);
 }
 
 /** A batch of `github.pr_state` snapshots on the state subscription, then the work passes it asks for: the effects of all. */

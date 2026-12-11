@@ -474,12 +474,12 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_facts: read(
-    "A pull request by number, over a REST read the App can serve: its state, head commit, base branch and commit, whether it is a draft or from a fork, its author's login, whether it merged and, for a merged PR, the first parent of its merge commit (the base it merged onto).",
+    "A pull request by number, over a REST read the App can serve: its state, head commit, base branch and commit, whether it is a draft or from a fork, its author's login, whether it merged, how many files it changes (`changed_files`) and, for a merged PR, the first parent of its merge commit (the base it merged onto).",
     z.object({ repo: repoArg, number }),
     async (a, { gh }) => {
       const { owner, name } = splitRepo(a.repo);
       const pr = z.looseObject({
-        state: z.string(), merged: z.boolean().optional(), commits: z.number().optional(), merge_commit_sha: z.string().nullable().optional(), draft: z.boolean().optional(),
+        state: z.string(), merged: z.boolean().optional(), commits: z.number().optional(), merge_commit_sha: z.string().nullable().optional(), draft: z.boolean().optional(), changed_files: z.number().optional(),
         user: z.looseObject({ login: z.string() }).nullable().optional(),
         head: z.looseObject({ sha: z.string(), repo: z.looseObject({ full_name: z.string() }).nullable().optional() }), base: z.looseObject({ ref: z.string(), sha: z.string().optional() }),
       }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`));
@@ -492,6 +492,7 @@ export const codehostReads: Record<string, Read> = {
       return {
         state: pr.state.toUpperCase(), head: pr.head.sha, base_ref: pr.base.ref, base: pr.base.sha && SHA.test(pr.base.sha) ? pr.base.sha : null, draft: pr.draft === true,
         fork: (pr.head.repo?.full_name ?? "").toLowerCase() !== `${owner}/${name}`.toLowerCase(), author: pr.user?.login || "ghost", merged: pr.merged === true, merge_parent: parent && SHA.test(parent) ? parent : null,
+        ...(pr.changed_files === undefined ? {} : { changed_files: pr.changed_files }),
       };
     },
   ),
