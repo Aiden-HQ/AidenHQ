@@ -308,9 +308,14 @@ async function duePrs(ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Pro
     } catch (err) {
       // A read or round the pass could not finish is no failure: the PR stays due and the next pass takes it, with a backoff once repeated.
       if (isPassCut(err)) {
+        // The first cut asks for one more pass at once (an ordinary wait may be hours away), and each repeat backs off. A PR not adopted
+        // yet has no row to hold that: its intent itself backs off, so its work cannot stay immediately due and ask for a pass forever.
         await ctx.db.query(`update adoptions set deferrals = deferrals + 1,
-            next_at = case when deferrals = 0 then coalesce(next_at, now()) else now() + least(power(2, deferrals), 60) * interval '1 second' end
+            next_at = case when deferrals = 0 then now() else now() + least(power(2, deferrals), 60) * interval '1 second' end
           where repo = $1 and number = $2`, [pr.repo, pr.number]);
+        await ctx.db.query(`update pending set tries = tries + 1,
+            ready_at = now() + least(power(2, tries), 60) * interval '1 second'
+          where repo = $1 and number = $2 and not exists (select 1 from adoptions a where a.repo = $1 and a.number = $2)`, [pr.repo, pr.number]);
         pass.more = true;
         halt.stopped = true;
         break;

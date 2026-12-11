@@ -396,6 +396,42 @@ test("a repair check launched in a pass that is then cut keeps its row, so the n
   expect((await h.db.owner.pool.query("select wait_code from mod_ship.adoptions where number = 850")).rows).toEqual([{ wait_code: "repair" }]);
 });
 
+test("a cut before a PR is adopted backs off its intent, so it does not ask for a pass again at once", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ checks: { state: "pending", failing: 0 }, readDelayMs: 5_000 });
+  const opening = { position: "88000", source: "github", kind: "pull_request.labeled", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data: { number: 860, label: "ship", actor: "maya" } } };
+  await h.db.owner.pool.query("insert into mod_ship.pending (position, repo, number, kind, body) values ('88000', $1, 860, 'event', $2)", [REPO, JSON.stringify(opening)]);
+  const first = await due(h, 88_000, 6_000);
+  if (!("ok" in first)) throw new Error(first.why);
+  expect(emits(first.value)).toBe(1);
+  // The hand-off rolled back, so there is no row to hold the deferral: the intent itself waits out a backoff.
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.adoptions where number = 860")).rows[0]?.n).toBe(0);
+  expect((await h.db.owner.pool.query("select tries, ready_at > now() as later from mod_ship.pending where number = 860")).rows).toEqual([{ tries: 1, later: true }]);
+  // The pass the first one asked for finds nothing due, instead of starting the same slow hand-off again.
+  const next = await due(h, 88_001, 6_000);
+  if (!("ok" in next)) throw new Error(next.why);
+  expect(emits(next.value)).toBe(0);
+});
+
+test("a first cut moves an old future next_at to now, so a new intent is retried by the next pass", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ checks: { state: "pending", failing: 0 }, readDelayMs: 5_000 });
+  // The PR is waiting an hour for its round, but an intent recorded since is due now and must not wait out that hour after a cut.
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, handed_by, next_at) values ($1, 870, 'active', 'label', 'h1', 'maya', now() + interval '1 hour')", [REPO]);
+  const event = { position: "88100", kind: "check_run.completed", body: { resource: REPO, data: { prs: [870], head: "h1" } } };
+  await h.db.owner.pool.query("insert into mod_ship.pending (position, repo, number, kind, body) values ('88100', $1, 870, 'event', $2)", [REPO, JSON.stringify(event)]);
+  const first = await due(h, 88_100, 6_000);
+  if (!("ok" in first)) throw new Error(first.why);
+  expect((await h.db.owner.pool.query("select deferrals, next_at <= now() as due from mod_ship.adoptions where number = 870")).rows).toEqual([{ deferrals: 1, due: true }]);
+  // The next pass takes the intent again (and is cut again), rather than skipping the PR for the whole ordinary wait.
+  const next = await due(h, 88_101, 6_000);
+  if (!("ok" in next)) throw new Error(next.why);
+  expect(emits(next.value)).toBe(1);
+  expect((await h.db.owner.pool.query("select deferrals, next_at > now() as later from mod_ship.adoptions where number = 870")).rows).toEqual([{ deferrals: 2, later: true }]);
+});
+
 test("repeated deferral of a PR waits out next_at instead of asking for an immediate pass forever", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
