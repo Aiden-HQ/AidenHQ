@@ -404,3 +404,22 @@ test("a spend limit a box's tool call is refused at pages the owner too", async 
   expect(told.length).toBe(1);
   expect(told[0]?.task_id).toBe(task);
 }, 60_000);
+
+test("an unknown tool's error names the real one: the same tool on another connection, a grant gap, or the nearest names", async () => {
+  w = await loopWorld({ manualBoxes: true });
+  const l = w;
+  const { ac, caller, onBox } = await waiting(l, async (a) => {
+    await l.tool(a, "apps", "warehouse_query");
+    await l.tool(a, "widgets", "get_widget");
+    await l.tool(a, "grading", "grading__grading_record");
+  });
+  // Exists in the catalog, granted to no one.
+  await l.q("insert into core.tools (workspace_id, connection, tool, access, description, input_schema, fenced) values ($1, 'code_review', 'code_review_gate', 'read', 'gate', '{\"type\":\"object\"}', true)", [l.ws]);
+  await onBox();
+  const say = async (connection: string, tool: string) => (await ac.call(caller(), "core__tool_call", { connection, tool })).text;
+  expect(await say("core", "warehouse_query")).toContain("`warehouse_query` is on apps warehouse_query.");
+  expect(await say("core", "code_review_gate")).toMatch(/code_review_gate` exists on code_review but your grants do not include it: a grant gap/);
+  expect(await say("widgets", "widget_get")).toContain("Closest of yours: widgets get_widget");
+  expect(await say("grading", "grading_record")).toContain("Closest of yours: grading grading__grading_record");
+  expect((await ac.call(caller(), "widgets__widget_get", {})).text).toContain("is on widgets get_widget");
+}, 30_000);

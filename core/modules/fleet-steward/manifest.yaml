@@ -56,12 +56,15 @@ agents:
       # Where the product-bug issues the Maintainer filed stand; the prefilled link when no Maintainer can file one.
       # github_issue_label: the label a gate waits on (e.g. `legacy` on a pull request), which it decides itself.
       # github_search_issues: the weekly review's Dependabot stragglers (the product repo's open Dependabot pull requests).
-      github?: [github_product_issue_status, github_issue_list, github_issue_read, github_search_issues, github_wait, github_issue_label]
+      github?: [github_product_issue_status, github_issue_list, github_issue_read, github_search_issues, github_wait, github_issue_label, pr_state, github_pr_files]
       # Upstream state for a monitor's "could not verify" (release tags, changelogs): repository files and releases, read-only.
       github_official?: [get_file_contents, list_releases, get_latest_release, get_release_by_tag, list_tags]
       github_report_link?: [github_issue_link]
       ship?: [ship_status]
       security?: [scan_status]
+      # Reads only: why a review gate or a machine's upkeep is stuck.
+      code_review?: [code_review_runs, code_review_run_detail, code_review_gate]
+      server_manager?: [server_manager_status, server_manager_due, server_manager_check]
       # The notes: its one correction tool, meeting notes.
       meetings?: [meeting_notes_search, meeting_note_read, meeting_note_correct]
       # The owner-task recheck (skill owner-triage) reads each task's source: reads only, each when installed.
