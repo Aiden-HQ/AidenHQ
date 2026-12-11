@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
 import { loadConfig } from "../../src/config/index.ts";
-import { cleanupLag, engineUpkeep, handler, startEngine, waitName, type Handler } from "../../src/engine/index.ts";
+import { cleanupLag, engineUpkeep, handler, isEngineControl, startEngine, waitName, type Handler } from "../../src/engine/index.ts";
 import { migrate, openStore, type Store } from "../../src/store/index.ts";
 import { emptyDb, migrationsDir, withDb } from "../harness.ts";
 import { until } from "../until.ts";
@@ -187,7 +187,16 @@ test("work that outlives its handler never re-arms the lease watchdog, and a lon
         contract: 1,
         input: z.object({}),
         async run(_i, ctx) {
-          orphan = ctx.step("late", () => released.then(() => "late")).catch((err: unknown) => err);
+          let started!: () => void;
+          const running = new Promise<void>((resolve) => (started = resolve));
+          orphan = ctx
+            .step("late", async () => {
+              started();
+              await released;
+              return "late";
+            })
+            .catch((err: unknown) => err);
+          await running;
           return "returned first";
         },
       }),
@@ -195,8 +204,8 @@ test("work that outlives its handler never re-arms the lease watchdog, and a lon
         contract: 1,
         input: z.object({}),
         async run(_i, ctx) {
-          for (let i = 0; i < 6; i++) {
-            await Bun.sleep(500);
+          for (let i = 0; i < 12; i++) {
+            await Bun.sleep(250);
             await ctx.heartbeat();
           }
           return "done";
@@ -210,7 +219,7 @@ test("work that outlives its handler never re-arms the lease watchdog, and a lon
   await until("both complete", async () => (await taskState(d.store, a)) === "completed" && (await taskState(d.store, b)) === "completed", 6_000);
   // The orphan's step finishes only after its run completed, as a pass abandoned at its deadline does.
   release();
-  expect(await orphan).toBeInstanceOf(Error);
+  expect(isEngineControl(await orphan)).toBe(true);
   // Past twice the lease from the orphan's late step, a re-armed watchdog would have fired by now.
   await Bun.sleep(2_500);
   expect(exits).toEqual([]);
