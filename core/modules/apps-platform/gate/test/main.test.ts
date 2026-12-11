@@ -47,7 +47,8 @@ test("an app's call already at the kernel is answered before the gate exits", as
   kernel = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    async fetch() {
+    async fetch(req) {
+      if (new URL(req.url).pathname !== "/apps/v1/tools/write") return Response.json({});
       reached.resolve();
       await release.promise;
       return Response.json({ id: "rec_1" });
