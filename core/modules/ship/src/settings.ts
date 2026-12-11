@@ -10,6 +10,8 @@ export const FIX = ["conflicts", "ci", "review"] as const;
 const HANDOFF = ["none", "label", "all"] as const;
 const REBASE = ["conflict", "behind"] as const;
 const MERGE = ["off", "ready"] as const;
+/** The repo's stop label, or `ship:stop` (the hold `pr_hold` puts on): GitHub treats label names as one whatever their case, as the code host's merge rule does. */
+export const isStopLabel = (name: string, s: { stop_label: string }): boolean => ["ship:stop", s.stop_label].some((l) => name.toLowerCase() === l.toLowerCase());
 export const APPROVE = ["off", "observe", "on"] as const;
 const DEPENDABOT = ["off", "failing", "all"] as const;
 const WORKFLOW = /^[\w.-]{1,100}\.ya?ml$/;

@@ -1,6 +1,7 @@
 import { RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo } from "./client.ts";
 import { publishable, reviewOf } from "./codehost.ts";
+import { holdLabel } from "./merge-rule.ts";
 import { write, type Write } from "./tool.ts";
 
 // The GitHub App's approving review (legacy `github.approve`), on the App-only connection `github_approve`: no sign-in is ever used
@@ -11,8 +12,6 @@ const SHA = /^[0-9a-f]{40}$/;
 const DISMISS = "Ship: this approval was made on another commit; the current head is approved afresh once it is ready";
 const Pull = z.looseObject({ state: z.string(), user: z.looseObject({ type: z.string().optional() }).nullish(), labels: z.array(z.looseObject({ name: z.string() })).optional(), head: z.looseObject({ sha: z.string() }) });
 const Review = z.looseObject({ state: z.string() });
-/** The label that holds a PR from every automatic step. */
-const STOP = "ship:stop";
 
 export const approveWrites: Record<string, Write> = {
   pr_approve: write(
@@ -23,6 +22,7 @@ export const approveWrites: Record<string, Write> = {
       head: z.string().regex(SHA).describe("The head commit it is for (40 hex): nothing is sent once the PR has moved past it"),
       ask: z.string().min(1).max(200).optional().describe("A module's own filing names its ask (its event position)"),
       dismiss_only: z.boolean().optional().describe("Dismiss the App's earlier approvals and approve nothing"),
+      stop_label: z.string().min(1).max(50).optional().describe("The calling module's own stop label: it holds the PR from approval too, besides `ship:stop`"),
       dismiss: z.array(z.number().int().positive()).max(20).optional().describe("Set by the code host"),
     }),
     async (a) => {
@@ -47,7 +47,8 @@ export const approveWrites: Record<string, Write> = {
         // A PR the App opened (through pr_open, or the kernel's own for the owner's app code) can't be approved by it: GitHub refuses a self-approval.
         const own = pr.user?.type === "Bot" && (await ctx.db.query("select 1 from pr_tasks where repo = $1 and number = $2 union all select 1 from pr_publications where repo = $1 and number = $2 limit 1", [repo.toLowerCase(), a.number])).rows.length > 0;
         if (own) throw new Refused(`${repo}#${a.number}: approval needs a person (the GitHub App opened it)`);
-        if ((pr.labels ?? []).some((l) => l.name.toLowerCase() === STOP)) throw new Refused(`${repo}#${a.number} carries the \`${STOP}\` label: not approved`);
+        const hold = (pr.labels ?? []).map((l) => holdLabel(l.name, a.stop_label)).find((l) => l !== undefined);
+        if (hold) throw new Refused(`${repo}#${a.number} carries the \`${hold}\` label: not approved`);
         // The approval stands only on a head code review passes, asked again right before sending.
         const seen = await reviewOf(ctx, repo, a.number, a.head);
         if (seen.review === "unchecked" || seen.review.verdict !== "pass") throw new Refused(`${repo}#${a.number}: code review hasn't passed this head, so it is not approved`);
