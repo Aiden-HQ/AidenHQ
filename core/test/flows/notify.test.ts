@@ -5,7 +5,7 @@ import { createECDH, randomBytes } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import webpush from "web-push";
+import { generateVAPIDKeys } from "web-push";
 import { z } from "zod";
 import { append, recordNotice, type OwnerNotice } from "../../src/events/index.ts";
 import type { TaskId } from "../../src/kinds/index.ts";
@@ -301,7 +301,7 @@ test("slack and push deliver notices", async () => {
 
   // Push: the plan names every device; the kernel encrypts each and signs VAPID, so the worker never holds a key.
   await setChannels(x, ["channel-push"]);
-  const vapid = webpush.generateVAPIDKeys();
+  const vapid = generateVAPIDKeys();
   x.vault.put("vapid.json", JSON.stringify({ ...vapid, subject: "mailto:owner@example.test" }));
   for (const id of ["phone", "laptop"]) {
     const ua = createECDH("prime256v1");

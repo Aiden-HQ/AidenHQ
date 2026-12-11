@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import PostalMime from "postal-mime";
-import webpush from "web-push";
+import { generateVAPIDKeys } from "web-push";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
@@ -367,7 +367,7 @@ test("web push matches the wire format", async () => {
   const ua = createECDH("prime256v1");
   ua.generateKeys();
   const auth = randomBytes(16);
-  const vapid = webpush.generateVAPIDKeys();
+  const vapid = generateVAPIDKeys();
   w.vault.put("vapid.json", JSON.stringify({ ...vapid, subject: VAPID_SUBJECT }));
   await w.q("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth) values ($1, 'phone', $2, $3, $4)", [w.ws, `${v.url}/push/abc`, ua.getPublicKey().toString("base64url"), auth.toString("base64url")]);
   const { result } = await call(w, agent, { connection: "expush", tool: "push_notice", args: { device: "phone", text: "build finished" } });
