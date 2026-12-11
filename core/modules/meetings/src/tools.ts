@@ -586,8 +586,11 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     // The extractor read `known_actions` at `known_rev`: a publication since then may have minted keys it never saw.
     if (a.known_rev !== undefined && a.extraction && a.known_rev !== (m.pub_rev ?? 0)) return { refused: "the meeting was published again since you read its known_actions: read the source again and resubmit", known_rev: m.pub_rev ?? 0, ...(await knownActions(q, m.id)) };
     let x: Extraction;
-    if (a.extraction) x = a.extraction;
-    // A meeting already published keeps its extraction: an empty companion document never replaces it with a stub.
+    // A document with no usable text never supplies an extraction on its own: a model's reading of boilerplate is not content.
+    // The owner's words for an off-calendar meeting can (its user_note is trusted for who and what). A kept draft or the
+    // meeting's stored extraction still stands (an empty companion document never replaces a published note); otherwise the stub.
+    if (!hasUsableText(s.content) && !s.user_note) x = s.draft ?? m.extraction ?? stubExtraction();
+    else if (a.extraction) x = a.extraction;
     // The draft a legacy import kept for this very revision: it is newer than the meeting's stored extraction (which stays the baseline for keys).
     else if (s.draft) x = s.draft;
     else if (m.extraction) x = m.extraction;

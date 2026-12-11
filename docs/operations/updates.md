@@ -19,6 +19,9 @@ follows its log and exits with its result (`--detach` returns at once). A second
 of each run prints its phase timings. `draining` (up to 20 s) lets the kernel finish its work in flight while the board still
 serves; `board dark` runs from `stopped` to the first `/ready`.
 
+On an update that takes the pre-upgrade dump, Caddy, cloudflared and the front door stay up while every database writer
+stops, so a browser sees the reconnecting page, not a refused connection. A restore's quiesce stops them as well.
+
 A dev build ([design](../design/dev-deploy.md)) needs Docker's containerd image store and a host on a release with this
 command. Only an update forward along product main is taken. While a dev build runs, nothing automatic updates the server:
 the next `update <release>` (a manual release: `install --release <release>`), for a release cut at or after that commit,

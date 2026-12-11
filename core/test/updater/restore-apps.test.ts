@@ -227,3 +227,24 @@ test("a stop loads the AppArmor profile into the running kernel before any servi
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("an update's quiesce leaves the front services running; a rollback's quiesce stops them", async () => {
+  const data = mkdtempSync(join(tmpdir(), "aidenhq-quiesce-front-"));
+  const calls: string[][] = [];
+  const exec: Exec = async (argv) => {
+    calls.push(argv);
+    if (argv[1] === "compose" && argv.includes("config")) return { code: 0, out: "postgres\nkernel\nlauncher\ncaddy\ncloudflared\nfront\nprimer\n", err: "" };
+    return { code: 0, out: "", err: "" };
+  };
+  try {
+    const h = host(exec, data);
+    const stops = () => calls.filter((c) => c[1] === "compose" && c.includes("stop")).map((c) => c.slice(c.indexOf("stop") + 1));
+    await h.quiesce();
+    expect(stops()).toEqual([["kernel"], ["launcher", "primer"]]);
+    calls.length = 0;
+    await h.quiesce({ all: true });
+    expect(stops()).toEqual([["kernel"], ["launcher", "caddy", "cloudflared", "front", "primer"]]);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
