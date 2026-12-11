@@ -71,8 +71,6 @@ type StepOut = {
   // admission, within the account's bound.
   account?: boolean;
   measured?: { total?: number; fetched?: number };
-  // When the live page sequence this step continues began (coverage moves to it once the sequence is done).
-  seqFrom?: string;
   // The step replaced a dead live cursor: a second refusal in the same pass is the vendor refusing a fresh one.
   relived?: Walk;
   // A live step: the doorbell count read before its fetch.
@@ -295,7 +293,6 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
   const pass = async (): Promise<void> => {
     let liveDone = false;
     let last: Walk | undefined;
-    let seqFrom: string | undefined;
     const relived: Walk[] = [];
     let delayMs: number | undefined;
     let measured: StepOut["measured"];
@@ -306,11 +303,10 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
     const heldWalks = (): Walk[] => (["live", "history"] as const).filter((w) => (holds[w] ?? 0) > deps.now().getTime());
     for (let k = 0; ; k++) {
       if (overrun()) return void (await recordOverrun());
-      const out = await pageStep(deps, ctx, input.ws, src, key, { liveDone, last, seqFrom, relived, held: heldWalks() }, began, k === 0);
+      const out = await pageStep(deps, ctx, input.ws, src, key, { liveDone, last, relived, held: heldWalks() }, began, k === 0);
       rows += out.rows;
       last = out.walk;
       if (out.relived) relived.push(out.relived);
-      seqFrom = out.walk === "live" && !out.done ? out.seqFrom : out.walk === "live" ? undefined : seqFrom;
       if (out.stop) return;
       if (out.walk === "live" && out.done) liveDone = true;
       if (out.walk === "live" && out.wakes !== undefined) seen = out.wakes;
@@ -376,7 +372,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
 // A live scope that owes and walks nothing: its next step claims the debt into a recovery walk.
 const claimable = (s: Pick<ScopeState, "state" | "owedFrom" | "resync">) => s.state === "live" && s.owedFrom !== null && s.resync === null;
 
-async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, turn: { liveDone: boolean; last: Walk | undefined; seqFrom: string | undefined; relived: readonly Walk[]; held: readonly Walk[] }, began: Date, first: boolean): Promise<StepOut> {
+async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, turn: { liveDone: boolean; last: Walk | undefined; relived: readonly Walk[]; held: readonly Walk[] }, began: Date, first: boolean): Promise<StepOut> {
   const stop = { done: false, stop: true, rows: 0 };
   const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false, state: true }));
   if (!s || s.liveRun !== ctx.runId) return stop;
@@ -454,7 +450,9 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     const readCursor = walk === "live" ? s.live : s.history;
     const fetchedAt = deps.now();
     // A live sequence begins at a cursor with no page: coverage, once it is done, moves to when its first fetch began.
-    const seqFrom = walk === "live" ? (readCursor?.page === undefined ? fetchedAt.toISOString() : turn.seqFrom) : undefined;
+    // A page of one already under way continues it from the start the scope committed with its cursor, so a pass that resumes
+    // the sequence after a crash still moves coverage when it finishes.
+    const seqFrom = walk === "live" ? (readCursor?.page === undefined ? fetchedAt : (s.seqFrom ?? undefined)) : undefined;
     // A recovery walk's failure backs off only the walk; live intake goes on in this pass.
     const walkFail = async (error: string, retryAfterMs?: number): Promise<StepOut> => {
       await apply({ kind: "walkFailed", run: ctx.runId, error, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
@@ -502,7 +500,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
         const guardCursor = walk === "live" ? (cur?.live ?? null) : (cur?.history ?? null);
         // Only the first chunk is bound to the cursor this step read; later chunks follow the ones just committed.
         const c: Cursor | null = i === 0 ? readCursor : guardCursor;
-        return commitPage(tx, ws, key, last ? { ...page, items: chunk } : { items: chunk, done: false }, { kind: "pass", run: ctx.runId, walk, readCursor: c }, { decl: src.decl, attests: deps.attests(src.connection), writes, now: deps.now(), startedAt: began, fetchedAt, ...(last && seqFrom ? { seqFrom: new Date(seqFrom) } : {}) });
+        return commitPage(tx, ws, key, last ? { ...page, items: chunk } : { items: chunk, done: false }, { kind: "pass", run: ctx.runId, walk, readCursor: c }, { decl: src.decl, attests: deps.attests(src.connection), writes, now: deps.now(), startedAt: began, fetchedAt, ...(last && seqFrom ? { seqFrom } : {}) });
       });
       if ("kind" in out) {
         if (out.code === "too_large") {
@@ -522,7 +520,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     const measured = page.measured ? { ...(page.measured.total === undefined ? {} : { total: page.measured.total }), ...(page.measured.fetched === undefined ? {} : { fetched: page.measured.fetched }) } : undefined;
     // A recovery walk that yields waits on its own clock, never in the pass, so live reads go on.
     if (owedWalk && page.yieldMs !== undefined && !page.retryAfterMs) return walkFail("the source held its walk back", page.yieldMs);
-    return { walk, done: page.done, stop: false, rows, ...(walk === "live" ? { wakes: s.wakes ?? 0 } : {}), ...(delay === undefined ? {} : { delayMs: delay }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}), ...(seqFrom ? { seqFrom } : {}) };
+    return { walk, done: page.done, stop: false, rows, ...(walk === "live" ? { wakes: s.wakes ?? 0 } : {}), ...(delay === undefined ? {} : { delayMs: delay }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}) };
   } catch (err) {
     if (err instanceof StartNeedsAuthorization) return needsAuth(err.need, "live");
     return fail(errText(err).slice(0, 500));

@@ -183,6 +183,27 @@ test("dead time cursor re-reads with overlap", () =>
     expect(Number((await s.w.q("select count(*) as n from src_meta.ingest_run where status = 'gap'"))[0].n)).toBe(1);
   }), 30_000);
 
+test("a live page run cut off mid-way still moves coverage to where it began once a later pass finishes it", () =>
+  run({ pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const before = new Date((await s.scope()).covered_to).getTime();
+    s.w.clock.offsetMs += 2 * MIN;
+    const began = s.now().getTime();
+    for (const id of ["a", "b", "c"]) v.add("c1", id, began + 1000);
+    // The first page commits; the pass dies on the second, and the next pass resumes the run from its committed page.
+    v.script.push(() => undefined, () => "throw" as const);
+    await s.api.due();
+    await until("the pass died mid-run", async () => (await s.scope()).fails === 1 && (await s.scope()).live_run === null);
+    expect((await s.scope()).live.page).toBeDefined();
+    await s.nextPass();
+    const sc = await s.scope();
+    expect(sc.live.page).toBeUndefined();
+    expect(new Date(sc.covered_to).getTime()).toBeGreaterThan(before);
+    // Where the run began (its first page's read), not where the pass that finished it began.
+    expect(new Date(sc.covered_to).getTime()).toBeLessThan(began + MIN);
+  }), 30_000);
+
 test("a dead token cursor restarts from now and owes the gap since its coverage", () =>
   run({ cursor: "token", overlapMs: 10 * MIN, pageSize: 1 }, async (s, v) => {
     await s.connect();

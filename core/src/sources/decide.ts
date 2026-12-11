@@ -122,6 +122,8 @@ export type ScopeState = {
   highCommitted: Date | null;
   // Verified coverage (C1): where a complete, read live page sequence began, the last time one committed.
   coveredTo: Date | null;
+  // Where the live page sequence under way began, committed with its paged cursor.
+  seqFrom: Date | null;
   // Owed (C1): the earliest unproven point not yet claimed by a walk; one merged range to now.
   owedFrom: Date | null;
   historyDays: number;
@@ -262,7 +264,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     const back = s && s.owedFrom !== null;
     return {
       state: {
-        state: "starting", retire: e.retire, liveSince: back ? s.liveSince : null, live: null, history: null, highCommitted: null, coveredTo: back ? s.coveredTo : null,
+        state: "starting", retire: e.retire, liveSince: back ? s.liveSince : null, live: null, history: null, highCommitted: null, coveredTo: back ? s.coveredTo : null, seqFrom: null,
         owedFrom: minDate(back ? s.owedFrom : null, e.owe), historyDays: e.historyDays, baselineFrom: back ? s.baselineFrom : (e.owe ?? null), baselineCursor: back ? s.baselineCursor : null, everyMs: e.everyMs, resync: null, nextAt: now, liveRun: null, fails: 0,
         lastError: null, auth: null, retiredAt: null,
       },
@@ -282,7 +284,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       const resume = hasHistory(s.historyDays) && s.baselineFrom?.getTime() === historyStart(s.historyDays, start).getTime() ? s.baselineCursor : null;
       const history = resume ?? (hasHistory(s.historyDays) && s.liveSince === null && s.owedFrom === null ? e.history : null);
       // `liveSince` is the instant before the live cursor was taken, so anything the cursor reads forward is news.
-      return { state: { ...s, state: history ? "history" : "live", live: e.live, history, baselineCursor: null, baselineFrom: resume ? s.baselineFrom : history ? historyStart(s.historyDays, s.liveSince ?? e.liveSince) : s.baselineFrom, liveSince: s.liveSince ?? e.liveSince, fails: 0, lastError: null, auth: null }, effects: [] };
+      return { state: { ...s, state: history ? "history" : "live", live: e.live, seqFrom: null, history, baselineCursor: null, baselineFrom: resume ? s.baselineFrom : history ? historyStart(s.historyDays, s.liveSince ?? e.liveSince) : s.baselineFrom, liveSince: s.liveSince ?? e.liveSince, fails: 0, lastError: null, auth: null }, effects: [] };
     }
     case "committed": {
       if (!mine || !running(s)) return { refused: "superseded" };
@@ -298,7 +300,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
         const cursor = e.next ?? (s.live && e.done ? dropPage(s.live) : s.live);
         // Coverage moves only when a read sequence finished, to where it began.
         const covered = e.done && !e.unread && e.seqFrom ? maxDate(s.coveredTo, e.seqFrom) : s.coveredTo;
-        next = { ...next, live: cursor, highCommitted: maxDate(s.highCommitted, e.high), coveredTo: covered };
+        next = { ...next, live: cursor, highCommitted: maxDate(s.highCommitted, e.high), coveredTo: covered, seqFrom: e.done ? null : (e.seqFrom ?? s.seqFrom) };
       } else if (e.done) {
         if (s.resync) {
           const except = [...(s.resync.lost ?? []), ...lost];
@@ -331,7 +333,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!mine || !running(s)) return { refused: "superseded" };
       // The replacement reads forward from now; what the dead cursor had not proven is owed and read back by a walk.
       return {
-        state: { ...s, live: e.live, owedFrom: minDate(s.owedFrom, e.gap), lastError: RELIVED },
+        state: { ...s, live: e.live, seqFrom: null, owedFrom: minDate(s.owedFrom, e.gap), lastError: RELIVED },
         effects: [
           { kind: "disposition", d: { outcome: "repaired", why: "the live cursor was refused and replaced; its gap is owed", detail: { walk: "live" } } },
           { kind: "ingest_run", status: "gap", detail: "live cursor refused; reading on from now and recovering the gap" },
@@ -416,7 +418,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // A retired scope or one whose source tables hold no rows: keep its live position (a fresh one from now when it has
       // none) and walk history when the source keeps one. A source with no history (a feed) just reads forward from it.
       // A kept cursor keeps its checkpoints.
-      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, history: e.history, baselineCursor: null, baselineFrom: e.history ? new Date(e.from) : s.baselineFrom, resync: e.history ? { from: e.from, to: e.to } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, coveredTo: e.kept ? s.coveredTo : null, owedFrom: e.kept ? s.owedFrom : null, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
+      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, seqFrom: e.kept ? s.seqFrom : null, history: e.history, baselineCursor: null, baselineFrom: e.history ? new Date(e.from) : s.baselineFrom, resync: e.history ? { from: e.from, to: e.to } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, coveredTo: e.kept ? s.coveredTo : null, owedFrom: e.kept ? s.owedFrom : null, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
     }
     case "retired": {
       if (s.state === "retired") return { refused: "already retired" };
