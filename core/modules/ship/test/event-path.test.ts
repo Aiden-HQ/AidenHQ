@@ -46,6 +46,13 @@ test("a burst of feed events across many PRs costs milliseconds each, and the wo
 
 const due = (h: ShipWorld, position: number) => h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, 30_000, {});
 const emits = (v: unknown) => (Array.isArray(v) ? v : []).filter((e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "emit").length;
+/** The repos a pass swept, from its `branch_delete` calls. */
+const swept = (v: unknown) =>
+  (Array.isArray(v) ? v : []).flatMap((e) => {
+    if (typeof e !== "object" || e === null || !("kind" in e) || e.kind !== "call" || !("tool" in e) || e.tool !== "branch_delete" || !("args" in e)) return [];
+    const args = z.record(z.string(), z.unknown()).safeParse(e.args);
+    return args.success && typeof args.data["repo"] === "string" ? [args.data["repo"]] : [];
+  });
 /** The PRs a pass nudged, from its `pr_note` calls. */
 const nudged = (v: unknown) =>
   (Array.isArray(v) ? v : []).flatMap((e) => {
@@ -95,6 +102,41 @@ test("a pass with more quiet work than its call allows returns what it reached, 
   if (!("ok" in short)) throw new Error(short.why);
   expect(nudged(short.value)).toHaveLength(0);
   expect(emits(short.value)).toBe(1);
+});
+
+test("a branch sweep a short call cuts short resumes at the repository it did not reach", async () => {
+  h = await fresh();
+  const repos = Array.from({ length: 12 }, (_, k) => `acme/r${String(k).padStart(2, "0")}`);
+  await h.setting("ship", { defaults: "cautious", repos: Object.fromEntries(repos.map((r) => [r, "cautious"])) });
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  const tick = (position: number) =>
+    h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, 14_000, {});
+  const first = await tick(75_000);
+  if (!("ok" in first)) throw new Error(first.why);
+  const firstSwept = swept(first.value);
+  expect(firstSwept.length).toBeGreaterThan(0);
+  expect(firstSwept.length).toBeLessThan(repos.length);
+  // The next pass resumes at the first repository this one did not reach, not at the first sorted one again.
+  expect((await h.db.owner.pool.query("select repo from mod_ship.sweep_cursor")).rows).toEqual([{ repo: repos[firstSwept.length] }]);
+  const second = await tick(75_001);
+  if (!("ok" in second)) throw new Error(second.why);
+  const nextSwept = swept(second.value);
+  expect(nextSwept.length).toBeGreaterThan(0);
+  expect(nextSwept.filter((r) => firstSwept.includes(r))).toEqual([]);
+  expect(new Set([...firstSwept, ...nextSwept]).size).toBe(repos.length);
+  expect((await h.db.owner.pool.query("select 1 from mod_ship.sweep_cursor")).rows).toHaveLength(0);
+});
+
+test("a pass that stops its quiet scan partway still runs the branch sweep", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 }, "acme/one": "cautious", "acme/two": "cautious" } });
+  await h.facts({ checks: { state: "red", failing: 1 } });
+  const numbers = Array.from({ length: 10 }, (_, k) => 900 + k);
+  await h.db.owner.pool.query("insert into mod_ship.watched (repo, number, author, draft, activity) select $1, n, 'zed', false, now() - interval '8 days' from unnest($2::int[]) as n", [REPO, numbers]);
+  const first = await h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: "75500", source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, 14_000, {});
+  if (!("ok" in first)) throw new Error(first.why);
+  expect(nudged(first.value).length).toBeGreaterThan(0);
+  expect(swept(first.value).length).toBeGreaterThan(0);
 });
 
 test("an opening that waits while Ship is paused is adopted once Ship resumes", async () => {
