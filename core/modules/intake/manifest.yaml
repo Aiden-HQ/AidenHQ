@@ -90,6 +90,20 @@ routines:
       Today is {{date}}. Your user's email address is ${settings.owner_email}. Each input names its work: `intake.judgment`
       (follow your skill triage) or `intake.owner_replied` (the owner wrote on a task Intake filed). Finish with a count line.
     event: { connection: intake, resource: "*", kind: [work] }
+    # Its runs are held to these: Intake files every task its judgment decides (intake_decide, through its gate), so the run
+    # itself never files one (no task_create, task_assign or notify), and reads what it judges.
+    uses:
+      intake: [intake_items, intake_rules, intake_decisions_recent, intake_decide]
+      core: [task_get, task_comment, task_close, task_search, task_list, task_attachment, task_files, task_file_read, team, ask, report, run_log, remind_at, memory_note, memory_forget, memory_read, memory_rewrite, skill_read, advisor_ask, fanout_map, owner_profile]
+      apps?: [app_view, source_new, source_export, source_ack, warehouse_query]
+      slack?: read
+      slack_live?: [slack_owner]
+      telegram_account?: read
+      whatsapp_account?: read
+      notion?: [notion-get-comments]
+      linear?: [get_issue, list_comments]
+      google_workspace?: [gmail_search, gmail_read_thread]
+      microsoft_365?: [outlook_search, outlook_read_thread]
   primer-digest:
     title: Primer digest
     agent: inbox-agent

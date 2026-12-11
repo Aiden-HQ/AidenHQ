@@ -157,6 +157,10 @@ function servePrs(s: S, nodes: () => Record<string, unknown>[], dead?: (v: Recor
   s.gh.gql("deployments", (v) => ({ data: { repository: { deployments: connection(newestFirst(parts.deployments, "createdAt"), v) } } }));
   // No workflow runs unless a test serves some.
   s.gh.serve("/repos/o/r/actions/runs", () => ({ workflow_runs: [] }));
+  // The heads a quiet live phase asks first.
+  s.gh.serve("/repos/o/r/pulls", () => newestFirst(nodes(), "updatedAt").slice(0, 1));
+  s.gh.serve("/repos/o/r/commits", () => newestFirst(parts.commits, "committedDate").slice(0, 1));
+  for (const l of ["releases", "deployments"] as const) s.gh.serve(`/repos/o/r/${l}`, () => newestFirst(parts[l], "createdAt").slice(0, 1));
   // The tape's renamed file has no old path in the golden: REST names none.
   s.gh.serve("/repos/o/r/pulls/5/files", () => []);
   s.gh.gql("pr_window", (v) => {
@@ -356,8 +360,9 @@ test("velocity dead page cursor resumes from the committed window, never restart
     expect(history.slice(failed + 1).every((q) => startOf(q.vars) >= killed)).toBe(true);
     expect((await s.dump(["pr_stat"]))["pr_stat"]?.map((r) => r["pr_number"]).sort()).toEqual([11, 12, 13, 14, 15]);
     expect((await s.w.q("select outcome from core.dispositions where outcome = 'repaired'")).length).toBe(1);
-    // The walk's state is cleared once it ends.
-    expect((await s.scope("velocity:o/r")).module_state).toEqual({});
+    // The walk's state is cleared once it ends; what stays is the live walk's note of its quiet phases.
+    const { quiet: _quiet, ...left } = (await s.scope("velocity:o/r")).module_state as Record<string, unknown>;
+    expect(left).toEqual({});
   }));
 
 test("a file that disappears after a push is removed; a refresh that read a list partly removes nothing", () =>

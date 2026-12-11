@@ -81,6 +81,10 @@ const READS = {
   user_name: "SELECT COALESCE(NULLIF(display_name, ''), handle) AS name FROM src_slack.users WHERE workspace_id = $1 AND team_id = $2 AND user_id = $3",
   channel_name: "SELECT name FROM src_slack.channel WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3",
   message_text: "SELECT text FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND ts = $4 AND NOT deleted",
+  // The owner's own earlier message in a thread ($4 the root, $5 the owner, $6 the message), and in the conversation in the
+  // 24 hours before a message ($4 the owner, $5 the message): the addressing facts a message's reader is given.
+  owner_in_thread: "SELECT 1 AS hit FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND COALESCE(thread_ts, ts) = $4 AND user_id = $5 AND bot_id IS NULL AND NOT deleted AND ts < $6 LIMIT 1",
+  owner_recent: "SELECT 1 AS hit FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND user_id = $4 AND bot_id IS NULL AND NOT deleted AND ts < $5 AND source_ts >= to_timestamp($5::double precision) - interval '24 hours' LIMIT 1",
   orphans: "SELECT DISTINCT channel_id FROM src_slack.message m WHERE workspace_id = $1 AND team_id = $2 AND NOT EXISTS (SELECT 1 FROM src_slack.channel c WHERE c.workspace_id = m.workspace_id AND c.team_id = m.team_id AND c.channel_id = m.channel_id)",
 };
 
@@ -444,7 +448,9 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   const readFrom = first ? tsAt(now) : (held("readFrom")[0] ?? tsAt(now));
   const context = memoized(env.read);
   const known = lazy(() => knownThreads(env, team.team, channel, owner, paired));
-  const add = async (m: Obj, inThread: boolean) => {
+  // `ownerBefore`: the thread's own read shows the owner wrote in it before this message (that reply may still be in this
+  // uncommitted page, so the warehouse would not know it yet).
+  const add = async (m: Obj, inThread: boolean, ownerBefore = false) => {
     const w = messageWrite(team, channel, m, type, direct);
     const ts = String(m.ts);
     seen.add(ts);
@@ -453,7 +459,9 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     // A pairing code in the instance's own DM is never an event.
     const keep = !w.tombstone && !(direct && carriesCode(m));
     if (keep) await route.observe?.(str(m.text) ?? "");
-    const mapped = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, known: inThread }), channel, ts) : null;
+    const read = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, team, known: inThread }), channel, ts, owner) : null;
+    const facts = read?.event.addressing;
+    const mapped = read && facts && ownerBefore && facts.owner_in_thread === false ? { ...read, event: { ...read.event, addressing: { ...facts, owner_in_thread: true } } } : read;
     // An edited message is news at its edit's time, not at the original post's (a poll past `live_since` must announce the edit).
     const edited = isObj(m.edited) ? tsDate(m.edited.ts) : null;
     const needed = mapped?.needed ?? (type === "im" || type === "mpim" || (owner !== undefined && m.user === owner));
@@ -474,7 +482,8 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       for await (const m of pages(call, "conversations.replies", { channel, ts, ...(week ? {} : { oldest: fromTs }), ...(latest ? { latest } : {}) }, "messages")) all.push(m);
       const mine = week ? false : await participates(all.find((m) => m.ts === ts), all, ts);
       // The parent comes back with every page.
-      for (const m of all) if (m.ts !== ts) await add(m, mine);
+      const ownerFirst = Math.min(...all.filter((x) => owner !== undefined && x.user === owner && !x.bot_id).map((x) => Number(x.ts)));
+      for (const m of all) if (m.ts !== ts) await add(m, mine, Number(m.ts) > ownerFirst);
       threads.add(ts);
     } catch (err) {
       if (!(err instanceof SlackError && GONE_THREAD.test(err.code))) throw err;
@@ -745,16 +754,27 @@ const memoized = (read: Env["read"]): Env["read"] => {
 };
 
 // A message's reader needs who wrote it, where, and what the thread it answers began with: the names the warehouse already
-// holds, so no reader looks them up one call at a time. What the directory does not hold yet is left out.
-async function withContext(read: Env["read"], team: string, m: Mapped | null, channel: string | undefined, ts: string | undefined): Promise<Mapped | null> {
+// holds, so no reader looks them up one call at a time. What the directory does not hold yet is left out. The addressing
+// facts the mapping could not decide alone (the owner earlier in the thread, the owner active in the conversation) are read here.
+async function withContext(read: Env["read"], team: string, m: Mapped | null, channel: string | undefined, ts: string | undefined, owner: string | undefined): Promise<Mapped | null> {
   const e = m?.event;
   if (!m || !e || !e.author || e.kind.startsWith("reaction_") || !e.text || !channel) return m;
   const first = async (name: string, params: unknown[], column: string): Promise<string | undefined> => str((await read(name, [team, ...params]))[0]?.[column]) || undefined;
+  const hit = async (name: string, params: unknown[]): Promise<boolean> => (await read(name, [team, ...params])).length > 0;
   const author = e.author_name ?? (await first("user_name", [e.author], "name"));
   const place = await first("channel_name", [channel], "name");
   const root = e.thread && e.thread !== ts ? await first("message_text", [channel, e.thread], "text") : undefined;
   const data: Record<string, Json> = { ...e.data, ...(place ? { resource_name: `#${place.slice(0, 80)}` } : {}), ...(root ? { thread_root: root.slice(0, ROOT_CHARS) } : {}) };
-  return { ...m, event: { ...e, ...(author ? { author_name: author.slice(0, 200) } : {}), ...(Object.keys(data).length ? { data } : {}) } };
+  const a = e.addressing;
+  const facts = a && owner && ts && e.author !== owner
+    ? {
+        ...a,
+        // Only a thread whose first message the warehouse holds is known from its start: elsewhere a miss stays unknown.
+        ...(a.owner_in_thread === null && e.thread && e.thread !== ts && root !== undefined ? { owner_in_thread: await hit("owner_in_thread", [channel, e.thread, owner, ts]) } : {}),
+        owner_active_recent: await hit("owner_recent", [channel, owner, ts]),
+      }
+    : a;
+  return { ...m, event: { ...e, ...(author ? { author_name: author.slice(0, 200) } : {}), ...(Object.keys(data).length ? { data } : {}), ...(facts ? { addressing: facts } : {}) } };
 }
 
 export async function webhook(push: Push, envelope: { type: string; payload: unknown }): Promise<WebhookResult> {
@@ -790,7 +810,7 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
     }
     const route = routeFor(push.read, team, paired, dm);
     await route.observe?.(str(ev.text) ?? "");
-    let mapped = await withContext(push.read, team, eventOf(p, owner, route), str(ev.channel), str(ev.ts));
+    let mapped = await withContext(push.read, team, eventOf(p, owner, route), str(ev.channel), str(ev.ts), owner);
     // A reply in a thread the warehouse knows the owner is in is needed too, whoever it names.
     const thread = str(ev.thread_ts);
     if (mapped && !mapped.needed && thread && thread !== str(ev.ts) && channel !== "-") {

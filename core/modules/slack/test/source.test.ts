@@ -130,7 +130,7 @@ test("same input, same rows and events as legacy", async () => {
   expect([...events.keys()].sort()).toEqual([...legacyEvents.keys()].sort());
   for (const [id, want] of legacyEvents) {
     const got = events.get(id);
-    const { object: _o, ns, revision: _r, parties: _p, id: _i, url: _u, ...rest } = got ?? {};
+    const { object: _o, ns, revision: _r, parties: _p, addressing: _a, id: _i, url: _u, ...rest } = got ?? {};
     const { id: _w, url: _wu, ...legacy } = want;
     // The `catch_up` flag only told an extra workspace's filter which messages to keep: the tag per item says it now.
     const { data: _d, ...legacyRest } = legacy;
@@ -163,14 +163,17 @@ test("a live message carries its author's name, its channel's and the text its t
   if (!("items" in live)) throw new Error("the live copy was refused");
   const e = live.items.flatMap((i) => i.events ?? [])[0];
   expect(e).toMatchObject({ author: "UOTHER", author_name: "Remi", data: { resource_name: "#platform", thread_root: "x".repeat(500) } });
-  expect(asked.filter((a) => !a.startsWith("bots") && !a.startsWith("thread_known"))).toEqual(["user_name:T1,UOTHER", "channel_name:T1,C7", "message_text:T1,C7,1701000900.000100"]);
+  expect(asked.filter((a) => !a.startsWith("bots") && !a.startsWith("thread_known"))).toEqual(["user_name:T1,UOTHER", "channel_name:T1,C7", "message_text:T1,C7,1701000900.000100", "owner_in_thread:T1,C7,1701000900.000100,UOWNER,1701000900.000200", "owner_recent:T1,C7,UOWNER,1701000900.000200"]);
+  // Who it is addressed to: a channel reply that names nobody, in a thread the owner never wrote in; whose message it answers
+  // Slack did not say (no parent_user_id), so that fact is unknown, not false.
+  expect(e?.addressing).toEqual({ conversation: "channel", conversation_size: null, mentions_owner: false, mentions_others: false, group_mention: false, reply_to_owner: null, owner_in_thread: false, owner_active_recent: false, external: null });
   // A thread's own first message has no root to read, and a name the directory does not hold yet is left out.
   asked.length = 0;
   const top = { ...reply, event: { ...reply.event, thread_ts: reply.event.ts } };
   const bare = await webhook(pushOf({ read: async (name) => (asked.push(name), []) }), { type: "events_api", payload: top });
   if (!("items" in bare)) throw new Error("refused");
   expect(bare.items.flatMap((i) => i.events ?? [])[0]).not.toHaveProperty("author_name");
-  expect(asked.filter((a) => a !== "bots" && a !== "thread_known")).toEqual(["user_name", "channel_name"]);
+  expect(asked.filter((a) => a !== "bots" && a !== "thread_known")).toEqual(["user_name", "channel_name", "owner_recent"]);
 });
 
 test("a gap-synced message carries the same names, each warehouse read asked once for the page", async () => {

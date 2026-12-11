@@ -2,7 +2,7 @@
 // subscriber are returned as upsert effects; the tools write directly inside their own call.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { BUILTIN, type Ctx, type Ev, type Marker, type Match, type Origin, type Rule, type SourceDecl } from "./rules.ts";
-import { isMap } from "@aidenhq/core-sdk";
+import { Addressing, isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
 export type Row = Record<string, unknown>;
@@ -53,6 +53,8 @@ export function asEv(v: unknown): Ev | undefined {
   const revision = s(v.revision);
   if (revision !== undefined) ev.revision = revision;
   if (isMap(v.data)) ev.data = v.data;
+  const addressing = Addressing.safeParse(v.addressing);
+  if (addressing.success) ev.addressing = addressing.data;
   return ev;
 }
 

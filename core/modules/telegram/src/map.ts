@@ -1,6 +1,6 @@
 // The adapter's normalized updates (adapter/src/updates.ts) as the source reads them, and the rows and events each one becomes. Which chats are
 // stored, and which messages wake triage, is decided here from the `telegram_muted` setting; the adapter decided only what needs TDLib.
-import { capText, z, clipTruncated, type Item, type Row } from "@aidenhq/core-sdk";
+import { capText, z, clipTruncated, type Addressing, type Item, type Row } from "@aidenhq/core-sdk";
 
 const Chat = z.object({ id: z.string(), type: z.enum(["dm", "group", "channel"]), title: z.string(), muted: z.boolean(), folders: z.array(z.string()), archived: z.boolean() });
 const Media = z.object({ kind: z.string(), size: z.number().optional(), file_name: z.string().optional() }).nullable();
@@ -32,6 +32,23 @@ const chatRow = (c: ChatFacts): Row => ({ chat_id: c.id, type: c.type, title: c.
 /** Whom a message concerns, as Telegram names them: the other person of a private chat; in a group, who it replies to and who it tags by name. */
 const parties = (u: Extract<Update, { kind: "message" }>): string[] => [...new Set(u.chat.type === "dm" ? [u.chat.id] : [...(u.reply_to_sender ? [u.reply_to_sender] : []), ...u.mentioned])].slice(0, 200);
 
+const KIND = { dm: "direct", group: "group", channel: "channel" } as const;
+/**
+ * Who a message is addressed to, as Telegram says it: TDLib's own `mentions_me` and `replies_to_me`, and the users it tags.
+ * Telegram gives no thread participation, group size or group handle here, so those are unknown (null), never guessed.
+ */
+export const addressingOf = (u: Extract<Update, { kind: "message" }>): Addressing => ({
+  conversation: KIND[u.chat.type],
+  conversation_size: u.chat.type === "dm" ? 2 : null,
+  mentions_owner: u.mentions_me,
+  mentions_others: u.mentioned.length > 0,
+  group_mention: null,
+  reply_to_owner: u.replies_to_me,
+  owner_in_thread: null,
+  owner_active_recent: null,
+  external: null,
+});
+
 /** What one update becomes. `at` is the time of an update that carries none: the pass's own. */
 export function items(u: Update, o: { muted: Muted; at: string }): Item[] {
   // A gap marker is the source's to act on (it tells core); it is no row and no event.
@@ -58,7 +75,7 @@ export function items(u: Update, o: { muted: Muted; at: string }): Item[] {
       return [chat, {
         at: u.at, table: "message", row,
         ...(event ? { events: [{
-          resource: c.id, id: `${c.id}:${u.message_id}`, kind: "message", parties: parties(u), author: u.sender_id, ...clipTruncated(shown, 2000), bot: u.bot, from_owner: u.from_owner, labels,
+          resource: c.id, id: `${c.id}:${u.message_id}`, kind: "message", parties: parties(u), author: u.sender_id, ...clipTruncated(shown, 2000), bot: u.bot, from_owner: u.from_owner, labels, addressing: addressingOf(u),
           data: { chat_type: c.type, ...(u.attribution ? { attribution: u.attribution } : {}), ...(c.title ? { resource_name: c.title.slice(0, 120) } : {}), mentions_me: u.mentions_me, replies_to_me: u.replies_to_me, outgoing: u.outgoing, ...(thread ? { thread } : {}) },
         }] } : {}),
       }];

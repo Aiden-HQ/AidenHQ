@@ -155,7 +155,7 @@ const setRoute = (tx: Tx, ws: WorkspaceId, position: bigint, r: "held" | "pendin
 // Whether an owner's line in a conversation that came in without an entry point addresses this agent: by its name, or by the
 // source's own mention (`to_agent` on an attested connection). A bot mention in an MPIM has no entry point but still names its agent.
 const addressesAgent = (agent: string, text: string, reach: string | undefined, roster: readonly Teammate[]): boolean =>
-  roster.some((t) => t.id === agent && t.key === reach) || matchSummons(text, roster.filter((t) => t.id === agent)).length > 0;
+  roster.some((t) => t.id === agent && t.key === reach) || matchSummons(text, roster.filter((t) => t.id === agent), { vocative: true }).length > 0;
 
 // What a held or attached line says on its task: the owner's words as theirs; anyone else's labelled and fenced as data.
 function lineOf(f: Fields, owner: boolean): string {

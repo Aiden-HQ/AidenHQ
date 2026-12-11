@@ -82,6 +82,7 @@ export const MergeState = z.looseObject({
           reviewThreads: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ id: z.string(), isResolved: z.boolean(), viewerCanResolve: z.boolean().optional(), path: z.string().nullish(), comments: z.looseObject({ nodes: z.array(z.looseObject({ fullDatabaseId: z.string().nullish(), author: z.looseObject({ login: z.string() }).nullish() })) }).optional() })) }).nullish(),
           labels: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ name: z.string() })) }).nullish(),
           latestOpinionatedReviews: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }).optional(), nodes: z.array(z.looseObject({ state: z.string(), author: z.looseObject({ login: z.string() }).nullish() })) }).nullish(),
+          changedFiles: z.number().nullish(),
           files: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }), nodes: z.array(z.looseObject({ path: z.string(), changeType: z.string().nullish() })) }).nullish(),
           commits: z.looseObject({ nodes: z.array(z.looseObject({ commit: z.looseObject({ oid: z.string().nullish(), statusCheckRollup: Rollup }) })) }).nullish(),
           baseRef: z.looseObject({ target: z.looseObject({ oid: z.string().nullish(), statusCheckRollup: Rollup.optional() }).nullish() }).nullish(),
@@ -160,11 +161,17 @@ function judgedCheck(checks: Check[], name: string): Check | undefined {
 }
 
 const IMAGE_FILE = /(^|\/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$/i;
-/** `image-scan` skipped on a PR that changes an image definition, or whose file list was cut: nothing was scanned. */
-function skippedImageScan(pr: Pr): boolean {
+/** Whether the rule reads the PR's whole file list: only when its `image-scan` was skipped. Paging a huge PR's files (up to
+ *  GitHub's 3,000, 30 reads) for any other PR would only spend the reader's time. */
+export function readsFiles(pr: Pr): boolean {
   const reports = contextChecks(rollupOf(pr)).filter((c) => c.name === "image-scan");
   const real = reports.filter((c) => c.status === "SUCCESS");
-  if (!latestChecks(real.length ? real : reports).some((c) => c.skipped)) return false;
+  return latestChecks(real.length ? real : reports).some((c) => c.skipped);
+}
+
+/** `image-scan` skipped on a PR that changes an image definition, or whose file list was cut: nothing was scanned. */
+function skippedImageScan(pr: Pr): boolean {
+  if (!readsFiles(pr)) return false;
   if (!pr.files || pr.files.pageInfo.hasNextPage) return true;
   return pr.files.nodes.some((f) => IMAGE_FILE.test(f.path) && f.changeType !== "DELETED");
 }
@@ -191,7 +198,7 @@ function mergeMethod(s: MergeState): "squash" | "merge" | "rebase" | undefined {
 export type Path = { queue: boolean; parent?: { kind: "open" | "merged"; number: number } | { kind: "none" } };
 export type Decision =
   | { do: "merge"; method: "squash" | "merge" | "rebase"; via: "direct" | "queue" }
-  | { do: "wait"; why: string; retarget?: string; approval?: true; settling?: true }
+  | { do: "wait"; why: string; retarget?: string; approval?: true; appApprove?: false; settling?: true }
   | { do: "done" | "fail"; why: string };
 
 /** The one readiness rule for a merge at `head`. */
@@ -250,9 +257,17 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
     // App's approval (Ship's `pr_approve`, where the repo's settings allow it) or a person's. On a merge-queue branch a direct merge
     // always reads BLOCKED: entering the queue is the path, and GitHub's refusal of it is its own answer.
     default:
-      // A code-owner request alone is not a branch requirement: GitHub's BLOCKED state with no review decision says one is required, outside the queue path.
-      const codeOwnerReview = !path.queue && pr.mergeStateStatus === "BLOCKED" && pr.reviewDecision === null && (pr.reviewRequests?.nodes ?? []).some((r) => r?.asCodeOwner === true);
-      if ((pr.reviewDecision === "REVIEW_REQUIRED" || codeOwnerReview) && review !== "unchecked") return { do: "wait", why: codeOwnerReview && pr.reviewDecision !== "REVIEW_REQUIRED" ? "its branch rules need a code owner's approving review on its head" : "its branch rules need an approving review on its head", approval: true };
+      // Outside the queue path, a code-owner request with no review decision says one is required, whether GitHub reads BLOCKED or has not worked its state out (UNKNOWN).
+      const codeOwnerReview = !path.queue && (pr.mergeStateStatus === "BLOCKED" || pr.mergeStateStatus === "UNKNOWN") && pr.reviewDecision === null && (pr.reviewRequests?.nodes ?? []).some((r) => r?.asCodeOwner === true);
+      if ((pr.reviewDecision === "REVIEW_REQUIRED" || codeOwnerReview) && review !== "unchecked") {
+        // An UNKNOWN read has not confirmed the code-owner request is the branch rule, so it waits on a person but must not authorize
+        // the App's approval (`appApprove: false`): a review posted on a head GitHub later calls DIRTY would still stand on it.
+        if (codeOwnerReview && pr.mergeStateStatus === "UNKNOWN") {
+          return { do: "wait", why: "a code owner's approving review is requested on its head, and GitHub has not worked out its merge state yet", approval: true, appApprove: false };
+        }
+        const codeOwnerOnly = codeOwnerReview && pr.reviewDecision !== "REVIEW_REQUIRED";
+        return { do: "wait", why: codeOwnerOnly ? "its branch rules need a code owner's approving review on its head" : "its branch rules need an approving review on its head", approval: true };
+      }
       if (path.queue) return merge;
       // Otherwise GitHub computes its merge state lazily and reads it stale for a while after the base moved: a wait that clears by
       // itself (`settling`, read again on a short backoff), never a failure. Not a merge either: a merge sent as an identity that

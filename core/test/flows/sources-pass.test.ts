@@ -697,6 +697,28 @@ test("a module holding its own scope back (yieldMs) delays that scope only, neve
     expect(new Date((await s.scope("c2")).next_at).getTime() - s.now().getTime()).toBeLessThan(HOUR);
   }), 30_000);
 
+test("a baseline walk that yields waits on its own clock while the scope's live walk reads on in the same pass", () =>
+  run({ historyDays: HISTORY_ALL_DAYS, pageSize: 2 }, async (s, v) => {
+    const t0 = s.now().getTime();
+    for (let i = 0; i < 5; i++) v.add("c1", `m${i}`, t0 - 1000 * (i + 1));
+    // Every history read yields (a rate floor); live reads are the vendor's own.
+    const hold = (from: { page?: string }, mode: "live" | "history") => {
+      v.script.unshift(hold);
+      return mode === "history" ? { page: { items: [], done: false, next: { kind: "time" as const, high: new Date(t0).toISOString(), ...(from.page ? { page: from.page } : {}) }, yieldMs: 3 * HOUR, unread: true as const } } : undefined;
+    };
+    v.script.push(hold);
+    await s.connect();
+    await until("the pass ended with the baseline held back", async () => {
+      const sc = await s.scope();
+      return sc.live_run === null && sc.state === "history" && new Date(sc.next_at).getTime() - s.now().getTime() > 2 * HOUR && sc;
+    });
+    const modes = v.log.filter((l) => l.startsWith("fetch:")).map((l) => l.split(":")[2]);
+    expect(modes.filter((m) => m === "history")).toHaveLength(1);
+    // Live read every page after the baseline yielded, in the same pass.
+    expect(modes.lastIndexOf("live")).toBeGreaterThan(modes.indexOf("history"));
+    expect(Number((await s.w.q("select count(*) as n from src_test.message"))[0].n)).toBe(5);
+  }), 30_000);
+
 test("a pause asked on a good page holds the account's other scopes too, and a sibling's pass does not end it early", () =>
   run({ scopes: ["c1", "c2"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s, v) => {
     await s.connect();

@@ -1,10 +1,10 @@
-import { str } from "@aidenhq/core-sdk";
+import { str, type Addressing } from "@aidenhq/core-sdk";
 // How Intake settles one item in code, in this order (a port of the legacy service's rules.ts):
 //   0. Intake's own events are left alone.
 //   1. Owner rules.
 //   2. Signals: the `Aiden` label added routes to the owner and removed closes its task; the owner's task emoji on a Slack
-//      message routes to the owner; an item in a conversation with an open task is noted on it, and also judged when it may
-//      answer the task (the owner writing in it, or the task's asker writing again).
+//      message routes to the owner; an item in a conversation with an open task is judged with that task named (it may
+//      answer it, add to it, or be an ask of its own).
 //   3. Module rules (other modules' `intake.rules` contributions), 
 //   4. Builtin rules: automated mail and bots are dropped. A Slack message naming another bot and not the owner
 //      (`data.other_bot`) is that bot's ask: left after the owner's rules and an open task's note.
@@ -38,6 +38,8 @@ export type Ev = {
   // The vendor's revision of `object` (an edit), and a deletion of it: both are that message's, never a new object.
   revision?: string;
   deleted?: true;
+  // Who the message is addressed to, as its connection knows it (null where it cannot say).
+  addressing?: Addressing;
 };
 type SelectorValue = string | number | boolean | null;
 export type Match = {
@@ -58,7 +60,7 @@ export type Rule = { id?: number; origin: Origin; match: Match; action: string; 
 // `task` is the core task's id (`number` what people read); `keys` are Intake's own filing keys on it, which it may close.
 export type Marker = { conv: string; task: string; number: number; key: string | null; author: string | null; open: boolean; keys: string[] };
 // `missed`: a rule matched but could not route to its teammate (why), so the item went to judgment instead.
-export type Settled = { action: "drop" | "leave" | "note" | "route" | "close" | "judge"; target?: string; task?: string; keys?: string[]; closedTask?: number; judge?: boolean; rule?: string; why: string; source?: string; labels?: string[]; missed?: { target: string; reason: string } };
+export type Settled = { action: "drop" | "leave" | "route" | "close" | "judge"; target?: string; task?: string; keys?: string[]; closedTask?: number; rule?: string; why: string; source?: string; labels?: string[]; missed?: { target: string; reason: string } };
 // `refuse(agent, connection)`: why that teammate can't take an item from the connection now (removed, disabled, no read
 // access), or undefined when it can.
 export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined; refuse: (agent: string, connection: string) => string | undefined; sources: SourceDecl[] };
@@ -166,10 +168,8 @@ export const fromOwner = (ev: Ev) => ev.from_owner === true || ev.data?.from_own
 function act(r: Rule, ev: Ev, ctx: Ctx, c: string): Settled | undefined {
   const why = `${r.origin} rule`;
   if (r.action === "drop" || r.action === "leave") return { action: r.action, rule: r.source, why };
-  if (r.action === "note") {
-    const m = ctx.marker(c);
-    return m?.open ? { action: "note", task: m.task, rule: r.source, why } : { action: "leave", rule: r.source, why: `${why} (no open task to note on)` };
-  }
+  // A note rule's item, in a conversation whose task is open, is judged with that task named (its note is the agent's words).
+  if (r.action === "note") return ctx.marker(c)?.open ? { action: "judge", rule: r.source, why: `${why} (its conversation's task is open)` } : { action: "leave", rule: r.source, why: `${why} (no open task to note on)` };
   if (r.action === "route:owner") return { action: "route", target: "owner", rule: r.source, why, source: c };
   if (r.action.startsWith("route:")) {
     const agent = r.action.slice(6);
@@ -181,20 +181,15 @@ function act(r: Rule, ev: Ev, ctx: Ctx, c: string): Settled | undefined {
   return undefined;
 }
 
-/**
- * Whether a message in a conversation with an open task is judged as well as noted: the owner's own (it may answer the task),
- * and anyone's who is named (the asker again, or another participant whose ask is its own), so an independent ask surfaces.
- */
-const answers = (ev: Ev) => fromOwner(ev) || Boolean(ev.author);
-
 export function settle(ev: Ev, ctx: Ctx): Settled {
   if (ev.connection === "intake") return { action: "leave", why: "Intake's own events" };
   const s = decide(ev, ctx);
   // A conversation whose task was closed gets no second task from code: reopening it, or a new task, is a judgment.
   const m = s.action === "route" ? ctx.marker(conv(ev, ctx)) : undefined;
   if (m?.open === false) return { action: "judge", why: `${s.why} Its earlier task is closed.`, closedTask: m.number };
-  // One task per conversation: a rule hit in a conversation whose task is open (the owner may have handed it on) is noted there.
-  if (m?.open) return { action: "note", task: m.task, ...(s.rule ? { rule: s.rule } : {}), judge: answers(ev), why: `${s.why} Its task is open.` };
+  // One task per conversation: a rule hit in a conversation whose task is open (the owner may have handed it on) is judged
+  // with that task named, as any message there is.
+  if (m?.open) return { action: "judge", ...(s.rule ? { rule: s.rule } : {}), why: `${s.why} Its task is open.` };
   return s;
 }
 
@@ -226,8 +221,8 @@ function decide(ev: Ev, ctx: Ctx): Settled {
     return { action: "route", target: "owner", why: "Reacted with your task emoji in Slack.", source: c, labels: ["todo"] };
   }
   const m = ctx.marker(c);
-  if (ev.connection === "slack" && ev.kind === "reaction_removed") return m?.open ? { action: "note", task: m.task, judge: true, why: "Reaction removed in Slack." } : { action: "drop", why: "a reaction removed" };
-  if (m?.open) return { action: "note", task: m.task, judge: answers(ev), why: "In a conversation with an open task." };
+  if (ev.connection === "slack" && ev.kind === "reaction_removed") return m?.open ? { action: "judge", why: "Reaction removed in Slack." } : { action: "drop", why: "a reaction removed" };
+  if (m?.open) return { action: "judge", why: "In a conversation with an open task." };
   if (ev.data?.other_bot === true) return { action: "leave", why: "a message addressed to another bot" };
   for (const o of ["module", "builtin"] as const) {
     for (const r of byOrigin(o)) {
@@ -274,4 +269,22 @@ export function messageAt(ev: Ev): number {
   const sent = typeof ev.data?.sent_at === "string" ? Date.parse(ev.data.sent_at) : NaN;
   if (Number.isFinite(sent)) return sent;
   return ev.at ? Date.parse(ev.at) : NaN;
+}
+
+/** A group conversation this size or larger is read like a channel by the needs-response gate (see `unaddressed`). */
+export const GROUP_GATE = 6;
+
+/**
+ * Why a `needs-response` task for the owner is refused for this item, or undefined when one may be filed: a message in a
+ * channel, or in a group conversation of `GROUP_GATE` or more members, that neither names the owner, nor answers the owner's
+ * own message, nor sits in a thread the owner started or wrote in, is nobody's ask of the owner. Only facts its connection
+ * stated count: an unknown (null) fact never refuses. The owner's own messages are never refused here.
+ */
+export function unaddressed(ev: Ev): string | undefined {
+  const a = ev.addressing;
+  if (!a || fromOwner(ev)) return undefined;
+  const wide = a.conversation === "channel" || (a.conversation === "group" && a.conversation_size !== null && a.conversation_size >= GROUP_GATE);
+  if (!wide || a.mentions_owner !== false || a.reply_to_owner !== false || a.owner_in_thread !== false) return undefined;
+  const where = a.conversation === "channel" ? "a channel" : `a group of ${String(a.conversation_size)}`;
+  return `not an ask of the owner: a message in ${where} that neither mentions the owner, nor answers the owner's message, nor sits in a thread the owner is in. Decide nothing, a note on its open task, waiting, or an alert`;
 }

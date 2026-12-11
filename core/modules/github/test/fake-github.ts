@@ -34,9 +34,8 @@ export function fakeGithub() {
     const key = keyOf(url);
     log.push(`GET ${key}`);
     const live = dynamic.get(url.pathname);
-    if (live) return { status: 200, headers: {}, body: JSON.stringify(live(url)) };
-    if (!routes.has(key)) throw new Error(`no route ${key}`);
-    const body = JSON.stringify(routes.get(key));
+    if (!live && !routes.has(key)) throw new Error(`no route ${key}`);
+    const body = JSON.stringify(live ? live(url) : routes.get(key));
     const etag = `W/"${createHash("sha1").update(body).digest("hex").slice(0, 10)}"`;
     const sent = Object.entries(req.headers ?? {}).find(([k]) => k.toLowerCase() === "if-none-match")?.[1];
     if (sent) conditional.push(key);
