@@ -3,6 +3,7 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { createIdentity } from "../../src/identity/index.ts";
 import { AttemptId, SandboxId, WorkspaceId } from "../../src/kinds/index.ts";
+import { inviteTokens } from "../../src/identity/tokens.ts";
 import { verifySandboxToken } from "../../src/sandbox/index.ts";
 import { withDb } from "../harness.ts";
 
@@ -168,6 +169,46 @@ test("agent token dies with its attempt", async () => {
     expect(await verify(next)).toMatchObject({ attempt });
     await db.owner.tx((tx) => tx.query("update core.attempts set state = 'done'"));
     expect(await verify(next)).toBeUndefined();
+  } finally {
+    await db.drop();
+  }
+});
+
+// Token bytes are a stored contract: these were minted by the code before the shared frame, and must still mint and open.
+test("a token minted before the change opens after it, in every family", async () => {
+  const { db, ws, id } = await setup();
+  try {
+    const attempt = AttemptId.parse("run-1");
+    await db.owner.tx(async (tx) => {
+      const agent = (await tx.query("insert into core.agents (workspace_id, key, name, model) values ($1, 'a', 'A', 'm') returning id", [ws])).rows[0].id;
+      const task = (await tx.query(`insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, 1, 't', $2, '{"kind":"system"}', 'owner') returning id`, [ws, agent])).rows[0].id;
+      await tx.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'w1', $2, $3, 0, 1, 'o')", [ws, agent, task]);
+      await tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, 's', 'w1', 'owner', 1)", [ws, attempt, agent, task]);
+    });
+    const agentToken = "ahqa_cnVuLTEuMQ.HIGSfs88aQI8OBIAN5wJP9US9TePxEqDzKrSx9x3c5I";
+    expect(id.mintAgentToken(attempt, 1)).toBe(agentToken);
+    expect(await db.store.tx((tx) => id.verifyAgentToken(tx, agentToken))).toMatchObject({ workspace: ws, attempt });
+
+    const capToken = "ahqm_eyJ3b3JrZXIiOiJtb2Qtd29ya2VyIiwiZ2VuIjozfQ.USO453Jalolw1ikLu9yT8tClohd6Sr6rW1JDhXaVAMs";
+    expect(id.mintCapToken("mod-worker", 3)).toBe(capToken);
+    expect(id.verifyCapToken(capToken)).toEqual({ worker: "mod-worker", gen: 3 });
+
+    const sbx = SandboxId.parse("sbx_0123456789abcdef01234567");
+    const boxToken = "ahqs_c2J4XzAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Ny4x.u5hJODl6cHwKhYhFIBBkoEiOxjQIHrupqH_VIIFXpfk";
+    expect(id.mintSandboxToken(sbx, 1)).toBe(boxToken);
+    expect(id.readSandboxToken(boxToken)).toEqual({ id: sbx, gen: 1 });
+
+    const invites = inviteTokens(vault("agent_token_key"));
+    const claim = { workspace: WorkspaceId.parse("00000000-0000-4000-8000-000000000001"), email: "a@example.com", until: 2000000000000, issued: 1700000000000, reset: true as const };
+    const invite =
+      "ahqi_eyJ3b3Jrc3BhY2UiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJlbWFpbCI6ImFAZXhhbXBsZS5jb20iLCJ1bnRpbCI6MjAwMDAwMDAwMDAwMCwiaXNzdWVkIjoxNzAwMDAwMDAwMDAwLCJyZXNldCI6dHJ1ZX0.tVddGr0Tf7Tubkhfnlp0y-Ckz2McmRQLxEoay22sLoM";
+    expect(invites.mint(claim)).toBe(invite);
+    expect(invites.read(invite)).toEqual(claim);
+
+    // A body re-framed under another family's prefix never opens: each family's MAC covers its own domain.
+    expect(id.verifyCapToken(`ahqm_${boxToken.slice(5)}`)).toBeUndefined();
+    expect(id.readSandboxToken(`ahqs_${capToken.slice(5)}`)).toBeUndefined();
+    expect(invites.read(`ahqi_${capToken.slice(5)}`)).toBeUndefined();
   } finally {
     await db.drop();
   }
