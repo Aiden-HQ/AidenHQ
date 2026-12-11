@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { proposalRefusal } from "../../src/sandbox/index.ts";
-import { MASK, maskSecrets, secretIn } from "../../src/sources/index.ts";
+import { MASK, maskLog, maskOwnerText, secretIn } from "../../src/kinds/index.ts";
+import { VENDOR_TOKEN_SAMPLES } from "../vendor-tokens.ts";
 
 // Its own file so it stays in the PR tier: code-push.test.ts as a whole is too slow for it, and a module file it never
 // scanned merged with a credential-shaped name.
@@ -34,9 +35,49 @@ test("the proposal credential check: literals refused, references and the module
   expect(performance.now() - started).toBeLessThan(2_000);
 });
 
-test("the tape scrubber masks an assignment after a long hyphenated run in linear time", () => {
+// One corpus through every strength: owner text (high-signal, placeholders kept), a run log, and the tape scrubber (its frozen
+// token list keys the recordings: a Slack token's `_` tail is not one of its shapes).
+const V = "x1y2z3".repeat(4);
+const JWT = `eyJ${"hbGci".repeat(3)}.eyJ${"zdWIi".repeat(3)}.${"sIgN_".repeat(3)}`;
+const AHQ = VENDOR_TOKEN_SAMPLES.find((t) => t.startsWith("ahq")) ?? "";
+const M = MASK;
+test("one corpus through every masking strength: owner text, a run log, the tape", () => {
+  const rows: [input: string, owner: string, log: string, tape: string][] = [
+    [`use ghp_${"a1B2c3D4e5".repeat(4)} now`, `use ${M} now`, `use ${M} now`, `use ${M} now`],
+    [`xoxb-${"1234567890ab_".repeat(3)}`, M, M, `${M}_${"1234567890ab_".repeat(2)}`],
+    [`password=${V}`, `password=${M}`, `password=${M}`, `password=${M}`],
+    ["password=hunter2", "password=hunter2", "password=hunter2", "password=hunter2"],
+    [`"api_key": "${V}" and AWS_SECRET_ACCESS_KEY=${V}`, `"api_key": "${M}" and AWS_SECRET_ACCESS_KEY=${M}`, `"api_key": "${M}" and AWS_SECRET_ACCESS_KEY=${M}`, `"api_key": "${M}" and AWS_SECRET_ACCESS_KEY=${M}`],
+    [`{"password":"hunter2","user":"a"}`, `{"password":"hunter2","user":"a"}`, `{"password":"${M}","user":"a"}`, `{"password":"${M}","user":"a"}`],
+    [`{\\"token\\":\\"${V}\\"}`, `{\\"token\\":\\"${V}\\"}`, `{\\"token\\":\\"${M}\\"}`, `{\\"token\\":\\"${M}\\"}`],
+    [`Authorization: Bearer ${"q".repeat(24)}`, `Authorization: Bearer ${"q".repeat(24)}`, `Authorization: Bearer ${M}`, `Authorization: Bearer ${M}`],
+    ["https://x.io/f?sig=abc123&id=7", "https://x.io/f?sig=abc123&id=7", `https://x.io/f?sig=${M}&id=7`, `https://x.io/f?sig=${M}&id=7`],
+    ["token: ${process.env.GITHUB_TOKEN}", "token: ${process.env.GITHUB_TOKEN}", `token: ${M}`, `token: ${M}`],
+    ["password: <your-password-here>", "password: <your-password-here>", `password: ${M}`, `password: ${M}`],
+    ["api_key: config.apiKey", "api_key: config.apiKey", "api_key: config.apiKey", "api_key: config.apiKey"],
+    // Only a placeholder is kept in owner text: a property read or a quoted name is masked like any value.
+    ["token = page.nextPageTokenValue", `token = ${M}`, `token = ${M}`, `token = ${M}`],
+    [`password: "process.env.PASSWORD_X"`, `password: "${M}"`, `password: "${M}"`, `password: "${M}"`],
+    [`password: "!@#%^&*()!@#%^&*()"`, `password: "${M}"`, `password: "${M}"`, `password: "${M}"`],
+    // An escaped quote never ends a quoted value early (the tape is frozen).
+    [String.raw`{"password":"abcdefghijklmnop\"qrstuv"}`, `{"password":"${M}"}`, `{"password":"${M}"}`, `{"password":"${M}"qrstuv"}`],
+    [`password: "abcd Bearer ${"q".repeat(20)}"`, `password: "${M}"`, `password: "${M}"`, `password: "${M}"`],
+    ["https://u:pw1@db.io/x?sig=ab@evil.io&k=1", "https://u:pw1@db.io/x?sig=ab@evil.io&k=1", `https://u:${M}@db.io/x?sig=${M}&k=1`, `https://u:pw1@db.io/x?sig=${M}&k=1`],
+    // A quoted password holding a token is masked whole (the tape keeps legacy's partial mask).
+    [`password: "pre-${AHQ}-post"`, `password: "${M}"`, `password: "${M}"`, `password: "pre-${M}"`],
+    [JWT, M, M, M],
+    [`x-${JWT}`, `x-${M}`, `x-${M}`, `x-${M}`],
+  ];
+  expect(rows.map(([input]) => [input, maskOwnerText(input), maskLog(input), maskLog(input, { tape: true })])).toEqual(rows);
+});
+
+test("every strength masks long hyphenated and JWT-shaped runs in linear time", () => {
   const value = "x1y2z3".repeat(4);
-  const t = Date.now();
-  expect(maskSecrets(`${"token-".repeat(11_000)} api_key="${value}"`)).toBe(`${"token-".repeat(11_000)} api_key="${MASK}"`);
-  expect(Date.now() - t).toBeLessThan(2000);
+  const started = performance.now();
+  expect(maskLog(`${"token-".repeat(11_000)} api_key="${value}"`, { tape: true })).toBe(`${"token-".repeat(11_000)} api_key="${MASK}"`);
+  maskOwnerText("token-secret-".repeat(1000));
+  // A JWT pattern retried at each `eyJ` of a run is quadratic: 400 KB took 3 s.
+  const runs = "eyJaaaaaaaa-".repeat(34_000);
+  for (const mask of [maskOwnerText, (t: string) => maskLog(t), (t: string) => maskLog(t, { tape: true })]) expect(mask(`${runs} ${JWT}`)).toBe(`${runs} ${MASK}`);
+  expect(performance.now() - started).toBeLessThan(2_000);
 });

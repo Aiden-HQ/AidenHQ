@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { refuse, type Refusal } from "../kinds/index.ts";
-import { secretIn } from "../sources/index.ts";
+import { refuse, secretIn, type Refusal } from "../kinds/index.ts";
 import { SECRET_FILE, type AppFiles } from "./app-code.ts";
 import type { Access, CodeHost } from "./codehost.ts";
 import { repoParts } from "./codehost.ts";

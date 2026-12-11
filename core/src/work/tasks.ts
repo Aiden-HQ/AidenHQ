@@ -3,9 +3,9 @@ import { NEVER_RUNS, nextSlot } from "../schedule/index.ts";
 import { z } from "zod";
 import { claimEffect, claimOnce, recordEffect, type Engine } from "../engine/index.ts";
 import { append, lockHead, NOTICE_EVENT, recordNotice } from "../events/index.ts";
-import { Actor as ActorSchema, AgentId, Authority, refuse, stripHidden, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
+import { Actor as ActorSchema, AgentId, Authority, maskOwnerText, refuse, stripHidden, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, lowest, scopeOf } from "../policy/index.ts";
-import { maskSecrets, taskTitle } from "../text/index.ts";
+import { taskTitle } from "../text/index.ts";
 import type { Tx } from "../store/index.ts";
 import { cancelForRun, type TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
@@ -498,7 +498,7 @@ const agentOf = (a: Assignee): AgentId | undefined => ("agent" in a ? a.agent : 
 
 /** "Not right": the owner's word on the task (which wakes its agent, or reopens it) and a correction the evals read, tied to the reply it corrects. */
 export async function correct(w: W, task: TaskId, b0: { text: string; reply?: string; user: UserId }): Promise<string | Refusal> {
-  const b = { ...b0, text: maskSecrets(b0.text) };
+  const b = { ...b0, text: maskOwnerText(b0.text) };
   if (b.reply) {
     const r = await w.tx.query("select 1 from core.comments where workspace_id = $1 and id = $2 and task_id = $3 and author->>'kind' = 'agent'", [w.ws, b.reply, task]);
     if (!r.rowCount) return refuse("not_found", "no such agent reply on this task");
@@ -664,7 +664,7 @@ export async function createTask(
   const tools = b.tools ?? (await scopeOfActor(w, b.by));
   // The owner's own typed words are masked; an agent's or a schedule's task text is not the owner's.
   const owned = b.authority === "owner" && (b.by.kind === "user" || b.by.kind === "connector");
-  if (owned) b = { ...b, title: maskSecrets(b.title), ...(b.body === undefined ? {} : { body: maskSecrets(b.body) }) };
+  if (owned) b = { ...b, title: maskOwnerText(b.title), ...(b.body === undefined ? {} : { body: maskOwnerText(b.body) }) };
   const t = taskTitle(b.title, b.body);
   b = { ...b, title: t.title, ...(t.body === undefined ? {} : { body: t.body }) };
   const routed = b.route && "agent" in b.assignee && !(b.by.kind === "agent" && b.by.agent === b.assignee.agent) ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
@@ -819,7 +819,7 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
     await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
   }
   // A key the owner types or pastes never becomes task or model content.
-  const body = ownerPrincipal ? maskSecrets(b.body) : b.body;
+  const body = ownerPrincipal ? maskOwnerText(b.body) : b.body;
   // Only a person's comment is relayed by their operator.
   const operator = b.operator === true && b.by.kind === "user";
   const { rows } = await w.tx.query(
