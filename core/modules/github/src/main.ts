@@ -18,9 +18,8 @@ import { statusWrites } from "./status.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
 import { reconcileRerunQueue, recordRerunQueued, rerunTick, upkeepReads, upkeepWrites } from "./upkeep.ts";
-import { onDeploy } from "./deploys.ts";
 import { DUE, onProblems, problemCalls, problemsOwed } from "./upgrade.ts";
-import { armedFor, onWait, waitReads } from "./waits.ts";
+import { armedFor, onDeploy, onWait, waitReads } from "./waits.ts";
 import { linkedState } from "./linked.ts";
 import { appSetup } from "./app-setup.ts";
 import { writes as coreWrites } from "./writes.ts";
@@ -81,7 +80,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       linked: async (rest, input, ctx) => (rest === "state" ? linkedState(input, ctxOf(ctx).gh, ctx) : Promise.reject(new Error(`github has no op linked:${rest}`))),
       // The github source (source-op.ts): decl, scopes, start, fetch.
       source: sourceOp,
-      // `subscriber:github.on_wait`: the feed's closes and default-branch pushes end the waits `github_wait` armed (waits.ts); `on_deploy`: a settled deploy wakes the deployed waits (deploys.ts) and an upgrade problem is filed (upgrade.ts).
+      // `subscriber:github.on_wait`: the feed's closes and default-branch pushes end the waits `github_wait` armed (waits.ts); `on_deploy`: a settled deploy wakes the deployed waits (waits.ts) and an upgrade problem is filed (upgrade.ts).
       subscriber: async (rest, input, ctx) => {
         // `on_deploy` hears the kernel's own events: a settled deploy, and a problem its check after an update found (upgrade.ts).
         if (rest === "github.on_deploy") return [...(await onDeploy(input, ctx)), ...(await onProblems(input, ctx))];
@@ -108,7 +107,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
     },
     hooks: {
       validate: async (input) => validateRepos(input),
-      // Whether a task holds a wait `github_wait` armed (waits.ts, deploys.ts): the kernel's follow-up check asks.
+      // Whether a task holds a wait `github_wait` armed (waits.ts): the kernel's follow-up check asks.
       waits: async (input, ctx) => ({ armed: await armedFor(z.object({ task: z.string() }).parse(input).task, ctx) }),
       tools: () => ({
         [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describe(t)])),
