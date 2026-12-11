@@ -877,8 +877,10 @@ export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; n
      on conflict (workspace_id, key) do nothing`,
     [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note, tools],
   );
+  // A concurrent wake with the same key can land between the check above and this insert: only the one that armed it says so.
   // A wake's life is in the log (set, fired, dropped), so an audit sees whether one was armed and what became of it.
-  if (ins.rowCount) await emit(w, "wake.set", { actor: o.sender, task: o.task, body: { key: o.key, agent: o.agent, due: o.due.toISOString(), kind: "reminder" } });
+  if (!ins.rowCount) return false;
+  await emit(w, "wake.set", { actor: o.sender, task: o.task, body: { key: o.key, agent: o.agent, due: o.due.toISOString(), kind: "reminder" } });
   return true;
 }
 

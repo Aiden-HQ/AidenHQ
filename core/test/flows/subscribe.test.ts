@@ -1842,6 +1842,20 @@ test("an agent's input stays owed while it is off, and its wake is delivered whe
     await until("the owed input to run", async () => (await s.w.attempts(task)).length > runs || (await s.w.core.pass(), false));
   }));
 
+test("two concurrent wakes with one key: exactly one reports armed", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("sleeper");
+    // Two tasks, so the task-scoped lookup cannot see the other wake: only the key's unique constraint decides.
+    const [one, two] = [await s.w.task(agent), await s.w.task(agent)];
+    await s.w.settled(one);
+    await s.w.settled(two);
+    const due = new Date(Date.now() + 3_600_000);
+    const set = (task: typeof one) => s.w.tx((x) => wake(x, { agent, task, due, note: "n", key: "same", sender: { kind: "system" }, authority: "external" }));
+    const armed = await Promise.all([set(one), set(two)]);
+    expect(armed.filter(Boolean)).toHaveLength(1);
+    expect((await s.w.q("select 1 from core.wakes where key = 'same'")).length).toBe(1);
+  }));
+
 test("a refused module's subscriptions resume where they stood, within the replay window", () =>
   run(async (s) => {
     const sub = await s.sub();

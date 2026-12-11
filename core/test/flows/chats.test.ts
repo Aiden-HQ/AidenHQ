@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { comment, conversationChat, createTask, resumeWait, settleChat, sideChat, startChat, type Conversation } from "../../src/work/index.ts";
+import { TITLE_MAX } from "../../src/text/index.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -179,4 +180,13 @@ test("a side chat is linked to its task, shows the task as data, and never wakes
   // Nothing was posted on the task and its agent did not run again.
   expect((await w.comments(task)).length).toBe(thread);
   expect(await w.q("select count(*)::int as n from core.attempts where task_id = $1", [task])).toEqual(before);
+});
+
+test("a chat's title cut at an emoji leaves no lone surrogate", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("aiden");
+  const chat = await chatWith(w, agent, `${"a".repeat(TITLE_MAX - 4)}😀😀😀 tail`);
+  const title = String((await w.q("select title from core.tasks where id = $1", [chat]))[0]?.title);
+  expect(title).toBe(`${"a".repeat(TITLE_MAX - 4)}😀...`);
+  expect(() => encodeURIComponent(title)).not.toThrow();
 });
