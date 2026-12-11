@@ -6,15 +6,40 @@ version: 2
 updates:
   - package-ecosystem: bun
     directories:
-      - /scripts
-      - /kernel/sdk
+      - /
+      - /.deepsec
+      - /core
+      - /core/web
+      - /core/image/runtime
+      - /core/image/ui-review
       - /core/modules/apps-platform/starter
+      - /kernel/sdk
+      - /scripts
+      # Left out on purpose: core/image/deepsec-deps and core/image/deepsec-zod. Their versions are asserted by literal in
+      # core/image/Dockerfile (the deepsec RUN step), so a bump moves the lockfile and those literals together, by hand.
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
     open-pull-requests-limit: 5
     commit-message: { prefix: build, include: scope } # "build(deps): bump …", a Conventional Commit title (title.yml)
     groups:
       bun: { patterns: ["*"] }
+    # Stable TypeScript only (7.0.x): a grouped bump once moved the starter to a 7.1.0-dev nightly.
+    ignore:
+      - dependency-name: typescript
+        versions: [">= 7.1.0-0, < 7.1.0"]
+  - package-ecosystem: gomod
+    directories:
+      - /core/image/gitleaks
+      - /core/modules/whatsapp/adapter/wa
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: build, include: scope } # "build(deps): bump …", a Conventional Commit title (title.yml)
+    groups:
+      gomod: { patterns: ["*"] }
+    # The gitleaks binary's version is stamped and asserted by literal in core/image/Dockerfile: bumped by hand with it.
+    ignore:
+      - dependency-name: github.com/zricethezav/gitleaks/v8
   - package-ecosystem: docker
     directories: ["/**/*"]
     schedule: { interval: weekly }
