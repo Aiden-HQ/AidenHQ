@@ -76,6 +76,29 @@ test("a pass that rounds a full page asks for the next at once, and the last pag
   expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.adoptions where next_at <= now()")).rows[0]?.n).toBe(0);
 });
 
+test("a PR whose round outlives the pass backs off, and the PRs after it are rounded inside the call", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  // The oldest due PR's reads outlast the whole call; it would sort first on every pass.
+  await h.facts({ checks: { state: "pending", failing: 0 }, slowFor: 600, slowMs: 40_000 });
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, handed_by, next_at) values ($1, 600, 'active', 'label', 'h1', 'maya', now() - interval '1 hour')", [REPO]);
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, handed_by, next_at) select $1, n, 'active', 'label', 'h1', 'maya', now() from unnest($2::int[]) as n", [REPO, [601, 602]]);
+  const deadlineMs = 20_000;
+  const started = Date.now();
+  const first = await h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: "71000", source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, deadlineMs, {});
+  if (!("ok" in first)) throw new Error(first.why);
+  // The pass returned inside its call, leaving the slow round behind and asking for the next pass.
+  expect(Date.now() - started).toBeLessThan(deadlineMs);
+  expect(emits(first.value)).toBe(1);
+  expect((await h.db.owner.pool.query("select number, until > now() as held from mod_ship.round_claims")).rows).toEqual([{ number: 600, held: true }]);
+  // The next pass skips the backing-off PR and rounds the ones behind it.
+  const second = await due(h, 71_001);
+  if (!("ok" in second)) throw new Error(second.why);
+  const rounded = (await h.db.owner.pool.query("select number from mod_ship.adoptions where next_at <= now() order by number")).rows.map((r) => Number(r.number));
+  expect(rounded).toEqual([600]);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.round_claims")).rows[0]?.n).toBe(1);
+}, 90_000);
+
 test("a pass with more quiet work than its call allows returns what it reached, asks for the next and stops inside the deadline", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 } } });
@@ -110,7 +133,7 @@ test("a branch sweep a short call cuts short resumes at the repository it did no
   await h.setting("ship", { defaults: "cautious", repos: Object.fromEntries(repos.map((r) => [r, "cautious"])) });
   await h.facts({ checks: { state: "pending", failing: 0 } });
   const tick = (position: number) =>
-    h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, 14_000, {});
+    h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.tick", actor: { kind: "system" }, body: {} }] }, 17_000, {});
   const first = await tick(75_000);
   if (!("ok" in first)) throw new Error(first.why);
   const firstSwept = swept(first.value);

@@ -1,6 +1,6 @@
 // Slack's payloads as rows and events. The mapping is the legacy slack-live's (`map.ts`, `sources.ts`): the same ids,
 // the same text rules, the same classification; only the types differ (nothing here touches a store or a socket).
-import { capText, type Json, type Row, type SourceEvent } from "@aidenhq/core-sdk";
+import { capText, type Addressing, type Json, type Row, type SourceEvent } from "@aidenhq/core-sdk";
 
 export type Obj = Record<string, unknown>;
 export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -124,6 +124,36 @@ export function addressedTo(text: string, type: string | undefined, channel: str
   return undefined;
 }
 
+const GROUP_MENTION = /<!(?:here|channel|everyone)(?:\|[^>]*)?>|<!subteam\^/;
+const KIND_OF = new Map<string, Addressing["conversation"]>([["im", "direct"], ["mpim", "group"], ["channel", "channel"], ["group", "channel"], ["public", "channel"], ["private", "channel"]]);
+
+/**
+ * Who a message is addressed to, from its own fields and what the warehouse says of its thread and conversation (`earlier`:
+ * the owner wrote in its thread before it; `recent`: the owner wrote in the conversation in the 24 hours before it; each
+ * undefined when not read). The conversation's kind is Slack's `channel_type`, never the id (a group DM's id can start with C).
+ * Facts about the owner are null while the owner is not verified; a member count only when Slack listed the members.
+ */
+export function addressingOf(m: { type: string | undefined; text: string; owner: string | undefined; reply: boolean; parentUser: string | undefined; members: number | undefined; earlier?: boolean | undefined; recent?: boolean | undefined; userTeam?: string | undefined; team?: string | undefined }): Addressing {
+  const conversation = m.type ? (KIND_OF.get(m.type) ?? null) : null;
+  const named = mentionedUsers(m.text);
+  const owner = m.owner;
+  const others = owner ? named.some((u) => u !== owner) : named.length ? null : false;
+  // A top-level message has no earlier thread to be in, and answers nobody's message.
+  const replyToOwner = !owner ? null : !m.reply ? false : m.parentUser ? m.parentUser === owner : null;
+  const inThread = !owner ? null : !m.reply ? false : m.parentUser === owner ? true : (m.earlier ?? null);
+  return {
+    conversation,
+    conversation_size: conversation === "direct" ? 2 : conversation === "group" && m.members ? m.members : null,
+    mentions_owner: owner ? named.includes(owner) : null,
+    mentions_others: others,
+    group_mention: GROUP_MENTION.test(m.text),
+    reply_to_owner: replyToOwner,
+    owner_in_thread: inThread,
+    owner_active_recent: owner ? (m.recent ?? null) : null,
+    external: m.userTeam && m.team ? m.userTeam !== m.team : null,
+  };
+}
+
 // What a pin is announced as: one event per observed transition, keyed by the message and the transition's own time. It has no `object` of its
 // own to share with the message it is on (each transition is its own work for Intake); `data.target` names the message.
 export type Pin = { channel: string; ts: string };
@@ -199,12 +229,13 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
   const parties = [...new Set([...named, ...(dm ? (route?.members ?? []) : [])])].filter((u) => u !== author);
   const needed = dm || target !== undefined || namedOwner || ours || fromOwner || ownerThread || known;
   const revision = edit;
+  const addressing = addressingOf({ type, text, owner, reply: root !== undefined && root !== ts, parentUser: str(ev.parent_user_id), members: type === "mpim" ? route?.members?.length : undefined, userTeam: str(ev.user_team), team });
   return {
     needed,
     event: {
       connection: "slack", ns: team, resource: channel, id: eventId(channel, ts), ...(revision ? { revision } : {}), object: eventId(channel, ts), kind: target ? "message" : kind, ...(author ? { author } : {}), text: text.slice(0, 2000), bot,
       url: permalink(channel, ts), ...(thread ? { thread } : {}), from_owner: fromOwner, ...(parties.length ? { parties } : {}),
-      ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true } : {}), ...(otherBot ? { data: { other_bot: true } } : {}),
+      ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true } : {}), ...(otherBot ? { data: { other_bot: true } } : {}), addressing,
     },
   };
 }

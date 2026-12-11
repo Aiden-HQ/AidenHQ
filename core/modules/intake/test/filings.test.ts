@@ -2,6 +2,7 @@
 // filing keys the core alone answers for; a filing is settled only when the core shows it; and an upgrade carries every
 // association Intake kept on its own into the core.
 import { afterEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { append } from "../../../src/events/index.ts";
 import { close, comment, createTask } from "../../../src/work/index.ts";
@@ -61,16 +62,24 @@ test("a note the core refuses on a task closed meanwhile sends the item to judgm
   h = await intakeWorld();
   const x = h;
   const id = await x.tx((w) => createTask(w, { title: "Email from Dana", assignee: { user: x.ownerId }, by: { kind: "system" }, authority: "external", markers: ["source:gmail:t3"], file: { key: "intake:conv:t3", filer: "intake" } }));
-  await post(x, "google_workspace", "message", { resource: "owner@example.com", id: "owner@example.com:m3", thread: "t3", text: "fyi" });
-  await settledOn(x, "the note lands", async () => (await x.q("select 1 from core.comments where task_id = $1 and body like '%wrote%'", [id])).length === 1);
-  // The race: the task closes between Intake's lookup and the note's apply. The core refuses the note on the closed task and
-  // tells Intake, which judges the item.
+  await post(x, "google_workspace", "message", { resource: "owner@example.com", id: "owner@example.com:m3", thread: "t3", author: "dana@acme.com", text: "the date moved to Friday" });
+  // No bare "someone wrote" lands: the message is judged with the open task named, and the agent's own note is what lands.
+  await settledOn(x, "the dispatcher asks for judgment", async () => (await rows(x, "select 1 from intake.items where id = 'google_workspace:owner@example.com:m3' and claim is not null")).length === 1);
+  expect(await x.q("select 1 from core.comments where task_id = $1", [id])).toEqual([]);
+  const [t] = await x.q("select number from core.tasks where id = $1", [id]);
+  const ref = { ws: x.ws, agent: randomUUID(), task: randomUUID(), attempt: `run-${randomUUID()}`, fence: 1, authority: "external" } as never;
+  const call = (tool: string, args: unknown) => x.host.workers.invoke("intake", `tool:intake.${tool}`, args, 20_000, { bound: { connection: "intake", account: "default" }, ref });
+  expect(await call("intake_items", {})).toMatchObject({ ok: true, value: { items: [expect.objectContaining({ item: "google_workspace:owner@example.com:m3", open_task: String(t?.number) })] } });
+  expect(await call("intake_decide", { decisions: [{ item: "google_workspace:owner@example.com:m3", outcome: "note", task: Number(t?.number), text: "The date moved to Friday." }] })).toMatchObject({ ok: true, value: { decided: 1 } });
+  await settledOn(x, "the note is sent", async () => (await rows(x, "select 1 from intake.items where id = 'google_workspace:owner@example.com:m3' and hint ? 'noted'")).length === 1);
+  // The race: the task closes between the note's lookup and its apply. The core refuses the note on the closed task and tells
+  // Intake, which judges the item again.
   await x.tx((w) => close(w, id, "done", { kind: "system" }));
-  const [d] = await rows(x, "select position from intake.items where id = 'google_workspace:owner@example.com:m3'");
-  await x.tx((w) => append(w.tx, w.ws, { source: "intake", sourceId: "sub:test:comment:refused", kind: "comment.outcome", actor: { kind: "system" }, body: { position: d?.position, task: id, outcome: "refused", why: "the task is done" } }));
+  const [d] = await rows(x, "select hint->>'noted' as noted from intake.items where id = 'google_workspace:owner@example.com:m3'");
+  const position = String(d?.noted).slice(0, String(d?.noted).lastIndexOf(":"));
+  await x.tx((w) => append(w.tx, w.ws, { source: "intake", sourceId: "sub:test:comment:refused", kind: "comment.outcome", actor: { kind: "system" }, body: { position, task: id, outcome: "refused", why: "the task is done" } }));
   await settledOn(x, "the item is judged", async () => (await rows(x, "select state from intake.items where id = 'google_workspace:owner@example.com:m3'"))[0]?.state === "queued");
   // The agent is told which task closed, by its number.
-  const [t] = await x.q("select number from core.tasks where id = $1", [id]);
   expect(await rows(x, "select (hint->>'closed_task')::int as closed from intake.items where id = 'google_workspace:owner@example.com:m3'")).toEqual([{ closed: Number(t?.number) }]);
 }, 120_000);
 

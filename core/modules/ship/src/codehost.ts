@@ -104,7 +104,7 @@ const State = z.object({
   stale_app_approval: z.boolean().default(false),
   app_approved_here: z.boolean().default(false),
   open_threads: z.array(z.object({ id: z.string(), comment: z.number().int(), path: z.string().default(""), author: z.string().default(""), can_resolve: z.boolean().default(true) })).default([]),
-  merge: z.object({ do: z.enum(["merge", "wait", "fail", "done"]), why: z.string().optional(), retarget: z.string().optional(), via: z.string().optional(), approval: z.boolean().optional(), settling: z.boolean().optional() }).loose(),
+  merge: z.object({ do: z.enum(["merge", "wait", "fail", "done"]), why: z.string().optional(), retarget: z.string().optional(), via: z.string().optional(), approval: z.boolean().optional(), appApprove: z.boolean().optional(), settling: z.boolean().optional() }).loose(),
   base_ref: z.string().nullish().transform((v) => v ?? ""),
 });
 
@@ -137,6 +137,8 @@ export type Facts = {
   base: string;
   /** Everything else passes, and the branch rules need an approving review on the head. */
   needsApproval: boolean;
+  /** The App's approval may be sent for that review: GitHub has confirmed it is the rule (a code-owner request on an UNKNOWN read has not). */
+  appMayApprove: boolean;
   /** The App made an approval on an earlier commit that may still stand: it is dismissed before anything merges. */
   staleApproval: boolean;
   /** The App's approval stands on this head, so a rule still asking for a review asks for another reviewer's. */
@@ -193,6 +195,7 @@ function factsOf(s: z.infer<typeof State>): Facts {
     staleApproval: s.stale_app_approval,
     appApproved: s.app_approved_here,
     needsApproval: s.merge.do === "wait" && s.merge.approval === true,
+    appMayApprove: s.merge.do === "wait" && s.merge.approval === true && s.merge.appApprove !== false,
     settling: s.merge.do === "wait" && s.merge.settling === true,
     base: s.base_ref,
     viaQueue: s.merge.do === "merge" && s.merge.via === "queue",

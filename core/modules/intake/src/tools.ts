@@ -2,7 +2,7 @@
 // and intake_rule_undo, from Intake's page or an owner-authority run (Aiden asked by the owner); any other attempt is refused.
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { alertScope, fromOwner, matchOf, messageAt, type Ev } from "./rules.ts";
+import { alertScope, fromOwner, matchOf, messageAt, unaddressed, type Ev } from "./rules.ts";
 import { asEv, base, teammateGap, find, isOpen, markers, storedRules, type Row } from "./store.ts";
 import { chatTask, DECIDED, evidenceOf, findingMarkers, itemKey, obKey, owe, type Op } from "./subscriber.ts";
 import { isMap } from "@aidenhq/core-sdk";
@@ -10,6 +10,9 @@ import { isMap } from "@aidenhq/core-sdk";
 type Query = HostApi["db"]["query"];
 export const OUTCOMES = ["nothing", "owner", "agent", "alert", "note", "waiting", "closed"] as const;
 type Outcome = (typeof OUTCOMES)[number];
+// What a filed task is, stored as its label: an ask of the owner, or the owner's own promise.
+export const KINDS = ["needs-response", "todo"] as const;
+type Kind = (typeof KINDS)[number];
 export const BATCH_ITEMS = 20;
 const PAGE_CHARS = 6000;
 // One alert per conversation in this window (the legacy notify's alert window); a later message that changes the ask alerts again.
@@ -29,14 +32,14 @@ const ownerOnly = (ctx: HostApi, name: string) => {
   if (ctx.call.ref && ctx.call.ref.authority !== "owner") fail(`Refused: ${name} is the owner's, from Intake's page.`);
 };
 
-/** When the owner, or a bot, wrote in the conversation after this item: the answer that makes an ask stale. */
-async function answeredAfter(q: Query, c: string, self: Ev, o: { bots: boolean } = { bots: true }): Promise<string | undefined> {
+/** When the owner wrote in the conversation after this item: their reply makes an ask stale (a bot's or another person's does not). */
+async function answeredAfter(q: Query, c: string, self: Ev): Promise<string | undefined> {
   const at = messageAt(self);
   if (!Number.isFinite(at)) return undefined;
-  const { rows } = await q("select ev from items where conv = $1 union all select ev from replies where conv = $1", [c]);
+  const { rows } = await q("select ev from items where conv = $1", [c]);
   const later = rows
     .map((r) => asEv(r.ev))
-    .filter((e): e is Ev => e !== undefined && (fromOwner(e) || (o.bots && e.bot === true)))
+    .filter((e): e is Ev => e !== undefined && fromOwner(e))
     .map(messageAt)
     .filter((t) => Number.isFinite(t) && t > at);
   return later.length ? new Date(Math.max(...later)).toISOString() : undefined;
@@ -110,7 +113,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
 
 // One thing an item says the owner is waiting on: an ask the owner made of `party`, or a promise `party` made to them.
 type Waiting = { party: string; title: string; text: string; same?: string };
-type Decision = { item: string; outcome: Outcome; agent?: string; task?: string; text?: string; changed?: true; title?: string; body?: string; labels?: string[]; waiting?: Waiting[] };
+type Decision = { item: string; outcome: Outcome; agent?: string; task?: string; text?: string; changed?: true; title?: string; body?: string; kind?: Kind; waiting?: Waiting[] };
 const WAITING_MAX = 5;
 const TITLE_MAX = 200;
 const BODY_MAX = 20_000;
@@ -133,7 +136,7 @@ function decisionsOf(a: Record<string, unknown>): Decision[] {
   if (ds.length > BATCH_ITEMS) fail(`decisions holds at most ${BATCH_ITEMS} entries; got ${ds.length}`);
   return ds.map((d) => {
     const outcome = OUTCOMES.find((o) => isMap(d) && d.outcome === o);
-    if (!isMap(d) || typeof d.item !== "string" || !outcome) return fail("each decision is { item, outcome: nothing|owner|agent|alert|note|waiting|closed, agent?, title?, body?, labels?, task?, text?, changed?, waiting? }");
+    if (!isMap(d) || typeof d.item !== "string" || !outcome) return fail("each decision is { item, outcome: nothing|owner|agent|alert|note|waiting|closed, agent?, title?, body?, kind?, task?, text?, changed?, waiting? }");
     const agent = typeof d.agent === "string" ? d.agent : undefined;
     // A task by its number, as the core's task tools name it.
     const task = typeof d.task === "number" || (typeof d.task === "string" && /^\d+$/.test(d.task)) ? String(d.task) : undefined;
@@ -144,14 +147,17 @@ function decisionsOf(a: Record<string, unknown>): Decision[] {
     const title = typeof d.title === "string" ? d.title.trim().slice(0, TITLE_MAX) : "";
     const body = typeof d.body === "string" ? d.body.trim().slice(0, BODY_MAX) : "";
     if ((outcome === "owner" || outcome === "agent") && (!title || !body)) fail(`${d.item}: ${outcome} gives the task's title and body; Intake files it`);
+    // The task's kind is typed and becomes its label in code: an owner task names it, an agent's task may.
+    const kind = KINDS.find((k) => d.kind === k);
+    if (d.kind !== undefined && !kind) fail(`${d.item}: kind is ${KINDS.join(" or ")}`);
+    if (outcome === "owner" && !kind) fail(`${d.item}: an owner task gives its kind: needs-response (an ask of the owner) or todo (the owner's own promise)`);
     const words = typeof d.text === "string" ? d.text.trim() : "";
     if (outcome === "note" && !words) fail(`${d.item}: a note gives its text (the new information, in your words)`);
     // The alert's one line (what, who, what is needed): code adds the item's link and sends it.
     if (outcome === "alert" && !words) fail(`${d.item}: an alert gives its one-line text (what, who, what is needed)`);
     const text = outcome === "alert" ? words.slice(0, ALERT_TEXT_MAX) : outcome === "note" ? words.slice(0, BODY_MAX) : "";
-    const labels = Array.isArray(d.labels) ? d.labels.filter((l): l is string => typeof l === "string" && l.trim().length > 0).map((l) => l.trim().slice(0, 60)).slice(0, 10) : [];
     const waiting = outcome === "waiting" ? waitingOf(d.item, d.waiting) : [];
-    return { item: d.item, outcome, ...(agent ? { agent } : {}), ...(task ? { task } : {}), ...(text ? { text } : {}), ...(outcome === "alert" && d.changed === true ? { changed: true as const } : {}), ...(title ? { title } : {}), ...(body ? { body } : {}), ...(labels.length ? { labels } : {}), ...(waiting.length ? { waiting } : {}) };
+    return { item: d.item, outcome, ...(agent ? { agent } : {}), ...(task ? { task } : {}), ...(text ? { text } : {}), ...(outcome === "alert" && d.changed === true ? { changed: true as const } : {}), ...(title ? { title } : {}), ...(body ? { body } : {}), ...((outcome === "owner" || outcome === "agent") && kind ? { kind } : {}), ...(waiting.length ? { waiting } : {}) };
   });
 }
 
@@ -182,10 +188,16 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
         (out.refused ??= []).push({ item: d.item, why: `${missing}: decide the item again (owner, or another teammate)` });
         continue;
       }
-      // An ask the owner already answered in the thread files nothing.
-      // A bot's later message answers an ask, never an alert: only the owner's own word settles one.
-      const stale = (d.outcome === "owner" || d.outcome === "alert") && (await answeredAfter(q, cv, ev, { bots: d.outcome === "owner" })) !== undefined;
+      // An ask the owner already answered in the thread files nothing: only the owner's own word settles it.
+      const stale = (d.outcome === "owner" || d.outcome === "alert") && (await answeredAfter(q, cv, ev)) !== undefined;
       const kept: Outcome = stale ? "nothing" : d.outcome;
+      // What the item's connection says of who it is addressed to decides where an owner task cannot be: an ask of the owner
+      // in a channel or a large group that does not reach them, and a promise that is not the owner's own.
+      const refusal = kept !== "owner" ? undefined : d.kind === "needs-response" ? unaddressed(ev) : d.kind === "todo" && !fromOwner(ev) ? "a todo is the owner's own promise, and this item is not the owner's message: needs-response for an ask of the owner, waiting for a promise made to them" : undefined;
+      if (refusal) {
+        (out.refused ??= []).push({ item: d.item, why: refusal });
+        continue;
+      }
       const outcome = kept === "agent" && d.agent ? `agent:${d.agent}` : kept;
       // The alert goes first: one the owner's notice limit refuses leaves its item waiting, and the others stand.
       if (!stale && d.outcome === "alert" && d.text) {
@@ -201,7 +213,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       const position = typeof row.position === "string" ? row.position : "";
       if ((kept === "owner" || kept === "agent") && d.title && d.body) {
         const convs = isMap(row.hint) && Array.isArray(row.hint.convs) ? row.hint.convs.map(String) : [cv];
-        ops.push({ op: "create", key: itemKey(d.item), position, ...(kept === "owner" ? { owner: true as const } : { agent: d.agent ?? "" }), title: d.title, body: d.body, ...(d.labels ? { labels: d.labels } : {}), markers: findingMarkers(ev, convs), evidence: evidenceOf(ev, c, cv) });
+        ops.push({ op: "create", key: itemKey(d.item), position, ...(kept === "owner" ? { owner: true as const } : { agent: d.agent ?? "" }), title: d.title, body: d.body, ...(d.kind ? { labels: [d.kind] } : {}), markers: findingMarkers(ev, convs), evidence: evidenceOf(ev, c, cv) });
       }
       if (kept === "note" && d.task && d.text) {
         const target = (await find(ctx.host, { markers: findingMarkers(ev, [cv]) })).find((t) => String(t.number) === d.task && isOpen(t));

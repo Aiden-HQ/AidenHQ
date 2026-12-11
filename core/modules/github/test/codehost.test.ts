@@ -612,6 +612,38 @@ test("a PR over 100 files whose image scan was skipped merges unless a page of i
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok", result: { merged: true } });
 }, 90_000);
 
+test("a PR over 100 files reads none of its file pages unless its image scan was skipped and the list can be whole", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  let pages = 0;
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/graphql") return { status: 200, body: mergeState({ filesCut: true, checks: [{ name: "ci", conclusion: "SUCCESS" }, { name: "image-scan", conclusion: "SUCCESS" }] }) };
+    if (p === "/repos/acme/api/pulls/7/files") {
+      pages++;
+      return { status: 200, body: [] };
+    }
+    return { status: 404 };
+  };
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge" } } });
+  expect(pages).toBe(0);
+  // Past GitHub's 3,000 files the list stays cut however many pages are read: a skipped scan refuses with no page read.
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/graphql") {
+      const body = mergeState({ filesCut: true, checks: [{ name: "ci", conclusion: "SUCCESS" }, { name: "image-scan", conclusion: "SKIPPED" }] });
+      return { status: 200, body: { data: { repository: { ...body.data.repository, pullRequest: { ...body.data.repository.pullRequest, changedFiles: 3_162 } } } } };
+    }
+    if (p === "/repos/acme/api/pulls/7/files") {
+      pages++;
+      return { status: 200, body: [] };
+    }
+    return { status: 404 };
+  };
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "fail" } } });
+  expect(pages).toBe(0);
+}, 60_000);
+
 test("a merge whose PR changed while it waited is rechecked before sending, and nothing is sent", async () => {
   let state = mergeState();
   g = await world("main", MAIN);
@@ -751,13 +783,18 @@ test("a merge-queue branch with a code-owner review request still enters the que
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", via: "queue" } } });
 }, 60_000);
 
-test("a code-owner request on a state GitHub has not worked out settles, since an optional request is no branch requirement", async () => {
+test("a code-owner request on a state GitHub has not worked out waits for an approval, never settling", async () => {
   g = await world("main", MAIN);
   const w = g;
+  // A stale UNKNOWN read still names the pending code-owner review: a person's approval or review dismissal ends the wait, not a machine bound.
   const stale = mergeState({ merge: "UNKNOWN" });
   Object.assign(stale.data.repository.pullRequest, { reviewRequests: { totalCount: 1, nodes: [{ asCodeOwner: true }] } });
   w.vendor.state.answer = () => ({ status: 200, body: stale });
-  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", settling: true } } });
+  // The request is not yet a confirmed branch rule, so this wait is a person's: it never authorizes the App's approval on an unworked state.
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", approval: true, appApprove: false, why: expect.stringContaining("code owner's approving review") } } });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).not.toMatchObject({ result: { merge: { settling: true } } });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused" });
+  expect(sent(w)).toHaveLength(0);
 }, 60_000);
 
 test("GitHub's BLOCKED or UNKNOWN on a head every gate passes is a wait that clears by itself, never a failure, and nothing is sent", async () => {

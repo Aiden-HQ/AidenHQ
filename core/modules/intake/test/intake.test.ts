@@ -75,7 +75,7 @@ test("a batch settles in code: rows written once, effects bound to positions and
   expect(await sql(h, "select object, action from intake.processed order by object")).toEqual([
     { object: "google_workspace:a:t9:label:5", action: "route" },
     { object: "google_workspace:owner@example.com:m1", action: "judge" },
-    { object: "google_workspace:owner@example.com:m2", action: "note+judge" },
+    { object: "google_workspace:owner@example.com:m2", action: "judge" },
     { object: "google_workspace:owner@example.com:m3", action: "drop" },
     { object: "slack:C1:1765000000.000100", action: "judge" },
   ]);
@@ -83,8 +83,7 @@ test("a batch settles in code: rows written once, effects bound to positions and
   const due = { kind: "emit", event: "intake.due", body: {} };
   expect(first).toEqual([
     { position: m1, ...due },
-    // The note names who wrote and where, never the words, and lands only while the task is open.
-    { position: m2, kind: "comment", task: t2.id, body: "In a conversation with an open task. Dana wrote: https://mail.test/t2.", open_only: true },
+    // A message in a conversation with an open task posts no bare "someone wrote" on it: it is judged with that task named.
     { position: m2, ...due },
     { position: lab, ...due },
     { position: sl, ...due },
@@ -285,10 +284,10 @@ test("a sender rule routes to a teammate through the keyed task writer; a target
     { object: "slack:C6:1765000000.000100", action: "judge", missed: { target: "ghost", reason: "it is not on the team" } },
     { object: "slack:C7:1765000000.000100", action: "judge", missed: { target: "retired-bot", reason: "it is disabled" } },
   ]);
-  // Once filed, a second message in the same conversation is noted on that task and judged, never filed for the teammate again.
+  // Once filed, a second message in the same conversation is judged with that task named, never filed for the teammate again.
   await coreTask(h, { markers: ["source:slack:C5:1765000000.000100"], key: String(filed?.key) });
   await batch(h, [logged("slack", "message", { resource: "C5", id: "C5:1765000001.000100", thread: "1765000000.000100", author: "U3", text: "still broken" })]);
-  expect(await sql(h, "select action from intake.processed where object = 'slack:C5:1765000001.000100'")).toEqual([{ action: "note+judge" }]);
+  expect(await sql(h, "select action from intake.processed where object = 'slack:C5:1765000001.000100'")).toEqual([{ action: "judge" }]);
   const [missedItem] = await sql(h, "select hint from intake.items where id = 'slack:C6:1765000000.000100'");
   expect(missedItem?.hint).toEqual({ action: "judge", rule: "page:slack|resource|C6", missed: { target: "ghost", reason: "it is not on the team" } });
 }, 60_000);
@@ -326,7 +325,7 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   expect(items.ok).toMatchObject({ items: [expect.objectContaining({ item: "google_workspace:i1", conversation: "gmail:t1" })], done: true });
   // An owner task is the agent's words; Intake files it, once, under the item's own key with what it came from.
   expect(await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "owner" }] })).toEqual({ error: expect.stringContaining("gives the task's title and body") });
-  expect(await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "owner", title: "Reply to Dana: sign-off", body: "Dana asks you to sign off." }] })).toEqual({ ok: { decided: 1, already: [], unknown: [] } });
+  expect(await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "owner", kind: "needs-response", title: "Reply to Dana: sign-off", body: "Dana asks you to sign off." }] })).toEqual({ ok: { decided: 1, already: [], unknown: [] } });
   expect(await ops(h, "google_workspace:i1")).toEqual([expect.objectContaining({ op: "create", owner: true, title: "Reply to Dana: sign-off", markers: ["source:gmail:t1"], evidence: { origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", thread: "t1", message: "i1", at: T0 }, conv: "gmail:t1", key: "google_workspace|author|dana@acme.com", author: "dana@acme.com", account: "owner@example.com" } })]);
   expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "nothing" }, { item: "nope", outcome: "nothing" }] })).ok).toMatchObject({ decided: 0, already: ["google_workspace:i1"], unknown: ["nope"] });
   // The owner wrote in the thread after the ask: an `owner` outcome is kept as nothing.
@@ -334,7 +333,7 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   await seedItem(h, "google_workspace:i3", ev("i3", { thread: "t3", at: "2026-12-06T09:30:00Z", data: { from_owner: true } }), "gmail:t3");
   expect((await tool(h, "intake_items", {})).ok).toMatchObject({ items: [expect.objectContaining({ item: "google_workspace:i2", answered: true, answered_at: "2026-12-06T09:30:00.000Z" }), expect.anything()] });
   // Nothing is filed for it.
-  expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i2", outcome: "owner", title: "Reply to Dana", body: "Dana asks." }] })).ok).toMatchObject({ decided: 1 });
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i2", outcome: "owner", kind: "needs-response", title: "Reply to Dana", body: "Dana asks." }] })).ok).toMatchObject({ decided: 1 });
   expect(await sql(h, "select outcome, filings from intake.items where id = 'google_workspace:i2'")).toEqual([{ outcome: "nothing", filings: [] }]);
   // Intake learns nothing: twenty agreeing `nothing`s from one sender and one channel make no rule and no proposal.
   for (let i = 0; i < 20; i++) await seedItem(h, `slack:s${i}`, { connection: "slack", resource: "C9", id: `C9:${i}`, kind: "message", author: "U_BOT", at: T0 }, `slack:C9:${i}`);
@@ -412,13 +411,53 @@ test("a repeat alert from an unthreaded chat counts over the chat, though each m
   expect(r).toEqual({ ok: { decided: 1, already: [], unknown: [], quiet: ["slack:y"] } });
 }, 60_000);
 
+test("addressing facts decide where an ask of the owner can be filed: a big group or channel message that reaches nobody cannot", async () => {
+  h = await fresh();
+  const A = { conversation: "group", conversation_size: 7, mentions_owner: false, mentions_others: false, group_mention: false, reply_to_owner: false, owner_in_thread: false, owner_active_recent: false, external: false };
+  const slack = (id: string, addressing: Record<string, unknown>, over: Record<string, unknown> = {}) => ({ connection: "slack", resource: "C0BIGGROUP", id, kind: "message", author: "U_LUCCA", author_name: "Lucca", text: "A long technical update.", at: T0, addressing, ...over });
+  const ask = { kind: "needs-response", title: "Reply to Lucca: the release", body: "Lucca asks about the release." };
+  // A seven-person group DM (its id starts with C, as Slack's newer group DMs do): nobody is addressed, the owner never wrote.
+  await seedItem(h, "slack:big", slack("C0BIGGROUP:1796675801.083869", A), "slack:C0BIGGROUP:1796675801.083869");
+  // The same group, the owner mentioned by id; a channel message that names the owner; a DM; a group whose size is unknown.
+  await seedItem(h, "slack:named", slack("C0BIGGROUP:1796675802.000100", { ...A, mentions_owner: true }), "slack:C0BIGGROUP:1796675802.000100");
+  await seedItem(h, "slack:chan", slack("C0CHAN:1796675803.000100", { ...A, conversation: "channel", conversation_size: null, mentions_owner: true }, { resource: "C0CHAN" }), "slack:C0CHAN:1796675803.000100");
+  await seedItem(h, "slack:dm", slack("D0DM:1796675804.000100", { ...A, conversation: "direct", conversation_size: 2 }, { resource: "D0DM" }), "slack:D0DM:1796675804.000100");
+  await seedItem(h, "slack:unsized", slack("C0SOME:1796675805.000100", { ...A, conversation_size: null }, { resource: "C0SOME" }), "slack:C0SOME:1796675805.000100");
+  // The facts reach the agent with each item.
+  expect((await tool(h, "intake_items", {})).ok).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ item: "slack:big", addressing: A })]) });
+  const r = (await tool(h, "intake_decide", { decisions: ["big", "named", "chan", "dm", "unsized"].map((i) => ({ item: `slack:${i}`, outcome: "owner", ...ask })) })).ok;
+  expect(r).toMatchObject({ decided: 4, refused: [{ item: "slack:big", why: expect.stringContaining("not an ask of the owner: a message in a group of 7") }] });
+  // Refused, it stays this run's to decide again: nothing is allowed.
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:big", outcome: "nothing" }] })).ok).toMatchObject({ decided: 1 });
+  expect(await sql(h, "select outcome from intake.items where id = 'slack:big'")).toEqual([{ outcome: "nothing" }]);
+  // The kind is typed and stored as the task's label.
+  for (const i of ["named", "chan", "dm", "unsized"]) expect(await ops(h, `slack:${i}`)).toEqual([expect.objectContaining({ op: "create", owner: true, labels: ["needs-response"] })]);
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:x", outcome: "owner", kind: "urgent", title: "t", body: "b" }] })).error).toContain("kind is needs-response or todo");
+  // A todo is the owner's own promise: someone else's message is refused as one, the owner's own is filed.
+  await seedItem(h, "slack:promise", slack("C0SOME:1796675806.000100", { ...A, conversation: "direct" }, { resource: "C0SOME" }), "slack:C0SOME:1796675806.000100");
+  await seedItem(h, "slack:mine", slack("C0SOME:1796675807.000100", { ...A, conversation: "channel" }, { resource: "C0SOME", from_owner: true, author: "U_OWNER" }), "slack:C0SOME:1796675807.000100");
+  const todo = { kind: "todo", title: "Send the deck", body: "You promised the deck." };
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:promise", outcome: "owner", ...todo }, { item: "slack:mine", outcome: "owner", ...todo }] })).ok).toMatchObject({ decided: 1, refused: [{ item: "slack:promise", why: expect.stringContaining("the owner's own promise") }] });
+  expect(await ops(h, "slack:mine")).toEqual([expect.objectContaining({ labels: ["todo"] })]);
+}, 60_000);
+
+test("only the owner's own later reply answers an ask: a bot's post in the thread does not", async () => {
+  h = await fresh();
+  const ev = (id: string, at: string, over: Record<string, unknown> = {}) => ({ connection: "slack", resource: "C7", id, kind: "message", thread: "1796000000.000100", author: "U_DANA", at, ...over });
+  await seedItem(h, "slack:ask", ev("C7:1796000001.000100", "2026-12-06T09:00:00Z"), "slack:C7:1796000000.000100");
+  await seedItem(h, "slack:bot", ev("C7:1796000002.000100", "2026-12-06T09:10:00Z", { author: "B_BOT", bot: true }), "slack:C7:1796000000.000100");
+  expect((await tool(h, "intake_items", {})).ok).toMatchObject({ items: expect.arrayContaining([expect.not.objectContaining({ answered: true })]) });
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:ask", outcome: "owner", kind: "needs-response", title: "Reply to Dana", body: "Dana asks." }, { item: "slack:bot", outcome: "nothing" }] })).ok).toMatchObject({ decided: 2 });
+  expect(await sql(h, "select outcome from intake.items where id = 'slack:ask'")).toEqual([{ outcome: "owner" }]);
+}, 60_000);
+
 test("intake_decisions_recent lists what the agent decided and what the rules settled, newest first, whatever the order they arrived in", async () => {
   h = await fresh();
   const ev = (id: string, at: string, over: Record<string, unknown> = {}) => ({ connection: "google_workspace", resource: "owner@example.com", id, kind: "message", thread: id, author: "dana@acme.com", author_name: "Dana", text: `Words of ${id}`, at, ...over });
   // The first item arrived first and is decided last: the newest decision is the one decided last, not the one that arrived last.
   await seedItem(h, "google_workspace:old", ev("old", "2026-12-06T02:47:00.000Z"), "gmail:old");
   await seedItem(h, "google_workspace:new", ev("new", "2026-12-06T06:14:00.000Z"), "gmail:new");
-  await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:new", outcome: "owner", title: "Reply to Dana", body: "Dana asks." }] });
+  await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:new", outcome: "owner", kind: "needs-response", title: "Reply to Dana", body: "Dana asks." }] });
   await new Promise((r) => setTimeout(r, 20));
   await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:old", outcome: "nothing" }] });
   await sql(h, "insert into intake.processed (object, action, rule, at) values ('slack:C1:9', 'drop', 'builtin:bots', now() - interval '1 hour')");
