@@ -162,6 +162,12 @@ jobs:
           BASE: ${{ steps.scope.outputs.base }}
         run: |
           (cd core && bun install --frozen-lockfile --ignore-scripts --silent)
+          # select.ts core runs `bun test --changed`, which loads every flow file; a flow file boots its world at
+          # import, so the listing needs Postgres (the Test step already waits for it). Without this, a leg whose
+          # install beats the compose pull lists every file (the fail-closed fallback) while a leg whose pg is up
+          # lists only the affected subset, and ci-required fails "the legs dealt from different file lists".
+          until [ -f "$RUNNER_TEMP/pg.done" ]; do sleep 0.5; done
+          [ "$(cat "$RUNNER_TEMP/pg.done")" = 0 ] || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
           node .github/ci/select.ts core > "$RUNNER_TEMP/files"
           [ -s "$RUNNER_TEMP/files" ] || { echo "No flow test to run."; exit 0; }
           echo "run=1" >> "$GITHUB_OUTPUT"
