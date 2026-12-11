@@ -5,14 +5,14 @@ import { join } from "node:path";
 import type { SourceKey } from "../../../src/kinds/index.ts";
 import { applyEffects, commitPage, loadScope } from "../../../src/sources/index.ts";
 import { sourcesDb } from "../../../test/fixtures/source-world.ts";
+import { checkExpected } from "../../../test/fixtures/source-suite.ts";
+import { slack } from "../../../test/fixtures/expected-slack.ts";
 import { eventOf, isObj, tsAt, type Obj } from "../src/map.ts";
 import { APP_EVENTS, decl, fetchScope, forgetDms, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
 
 const tapes = (name: string): unknown => JSON.parse(readFileSync(join(import.meta.dir, "tapes", name), "utf8"));
 const GAP = z0(tapes("gap.json"));
-const LEGACY = z0(tapes("gap.legacy.json"));
 const ENVELOPES = z0(tapes("envelopes.json"));
-const RELATIONS = z0(tapes("legacy-relations.json"));
 
 // The synthetic tapes are checked-in JSON; this narrows them without assertions.
 function z0(v: unknown): Obj {
@@ -104,39 +104,35 @@ const rowsOf = (items: Item[], table: string) => items.filter((i) => i.table ===
 const news = (items: Item[]) => items.filter((i) => Date.parse(i.at) >= LIVE_SINCE.getTime());
 const keyOf = (r: Obj, cols: string[]) => cols.map((c) => String(r[c])).join("/");
 
-test("same input, same rows and events as legacy", async () => {
+// What the gap sync of the tape leaves, as the hand-written `expected-slack.ts` says: the rows, the events (an edit its own revision),
+// and what each event says of its message.
+test("a gap sync of the tape leaves the expected rows and events", async () => {
   const env = homeEnv(tapeEnv());
   const all: Item[] = [];
   for (const s of ["T1", "D1", "C1"]) all.push(...(await walk(env, s)).items);
 
-  // The legacy gap pass at df9722227 on the same tape, its writes and the events it forwarded.
-  const writes = arr(LEGACY.writes);
-  for (const table of ["users", "channel", "message"]) {
-    const keys = table === "users" ? ["team_id", "user_id"] : table === "channel" ? ["team_id", "channel_id"] : ["team_id", "channel_id", "ts"];
-    const legacy = new Map(writes.filter((w) => w.table === table).map((w) => [keyOf(isObj(w.row) ? w.row : {}, keys), isObj(w.row) ? w.row : {}]));
-    const ported = new Map(rowsOf(all, table).map((r) => [keyOf(r, keys), r]));
-    expect([...ported.keys()].sort()).toEqual([...legacy.keys()].sort());
-    for (const [k, want] of legacy) {
-      expect<unknown>(ported.get(k)).toEqual(want);
-    }
-  }
-  // An event is identified by its channel and ts inside the team (`ns`); an edited message is its own revision. The legacy events map onto
-  // those and nothing else differs but the identity fields and the routing facts the kernel now reads (`object`, `parties`).
+  // A message read twice (history, then its thread) is one row and one event.
+  const rows = (table: string) => [...new Map(rowsOf(all, table).map((r) => [keyOf(r, decl.tables.find((t) => t.name === table)?.key ?? []), r])).values()];
   const events = new Map<string, SourceEvent>();
-  for (const i of news(all)) for (const e of i.events ?? []) events.set(`${e.id}${e.revision ? `/${e.revision}` : ""}`, e);
-  const EDITED: Record<string, string> = { "D1:1701000100.000100": "/1701000120.000000" };
-  const canonical = (id: string) => `${id}${EDITED[id] ?? ""}`;
-  const legacyEvents = new Map(arr(LEGACY.events).map((e) => [canonical(String(e.id)), e]));
-  expect([...events.keys()].sort()).toEqual([...legacyEvents.keys()].sort());
-  for (const [id, want] of legacyEvents) {
-    const got = events.get(id);
-    const { object: _o, ns, revision: _r, parties: _p, addressing: _a, id: _i, url: _u, ...rest } = got ?? {};
-    const { id: _w, url: _wu, ...legacy } = want;
-    // The `catch_up` flag only told an extra workspace's filter which messages to keep: the tag per item says it now.
-    const { data: _d, ...legacyRest } = legacy;
-    expect(ns).toBe("T1");
-    expect<unknown>(rest).toEqual(legacyRest);
-  }
+  for (const i of news(all)) for (const e of i.events ?? []) events.set(`${e.id}${e.revision ? `:${e.revision}` : ""}`, e);
+  await checkExpected(
+    {
+      connection: "slack",
+      impl: { decl },
+      rows: async (table) => rows(table),
+      events: async () => [...events.keys()].map((source_id) => ({ source_id, kind: "message" })),
+    },
+    slack,
+  );
+
+  const said = (id: string) => {
+    const e = events.get(id);
+    return { author: e?.author, from_owner: e?.from_owner, ns: e?.ns, text: e?.text, thread: e?.thread };
+  };
+  expect(said("D1:1701000200.000100")).toEqual({ author: "UOWNER", from_owner: true, ns: "T1", text: "my answer", thread: undefined });
+  expect(said("D1:1701000300.000100")).toEqual({ author: "U2", from_owner: false, ns: "T1", text: "hello owner", thread: undefined });
+  expect(said("D1:1701000350.000100")).toEqual({ author: "UOWNER", from_owner: true, ns: "T1", text: "thread answer", thread: "1701000300.000100" });
+  expect(said("C1:1701000400.000100")).toEqual({ author: "U3", from_owner: false, ns: "T1", text: "<@UOWNER> can you look at this?", thread: "1701000400.000100" });
 });
 
 test("live copy and gap copy of one message are one event", async () => {
@@ -408,14 +404,26 @@ async function setup() {
   return { w, parsed, pass, rows, events, q };
 }
 
-test("relations match legacy", () =>
+// The relations a user's queries and the board's views read, written by hand: every column, its type, tables and views alike.
+const RELATIONS: Record<string, string> = {
+  changes: "seq bigint, entity text, entity_id text, team_id text, channel_id text, field text, old_value text, new_value text, url text, observed_at timestamp with time zone, baseline boolean",
+  channel: "team_id text, channel_id text, name text, channel_type text, baseline boolean, first_seen_at timestamp with time zone, ingested_at timestamp with time zone, seq bigint",
+  message:
+    "team_id text, channel_id text, ts text, channel_type text, user_id text, bot_id text, subtype text, text text, text_truncated boolean, thread_ts text, source_ts timestamp with time zone, edited_at timestamp with time zone, deleted boolean, permalink text, tsv tsvector, baseline boolean, first_seen_at timestamp with time zone, ingested_at timestamp with time zone, seq bigint",
+  messages:
+    "team_id text, channel_id text, channel_name text, channel_type text, ts text, thread_ts text, user_id text, bot_id text, subtype text, text text, text_truncated boolean, deleted boolean, edited_at timestamp with time zone, source_ts timestamp with time zone, permalink text, baseline boolean, first_seen_at timestamp with time zone, ingested_at timestamp with time zone, seq bigint, tsv tsvector",
+  threads: "team_id text, channel_id text, channel_name text, channel_type text, thread_ts text, first_ts text, last_ts text, reply_count bigint, participants ARRAY, last_text text, last_at timestamp with time zone, baseline boolean, ingested_at timestamp with time zone, seq bigint, permalink text",
+  users: "team_id text, user_id text, handle text, display_name text, email text, is_bot boolean, tz text, tz_offset integer, title text, deleted boolean, baseline boolean, first_seen_at timestamp with time zone, ingested_at timestamp with time zone, seq bigint",
+};
+
+test("the warehouse relations keep every column a query reads", () =>
   committed(async (s) => {
     const have = await s.q(
       `select c.table_name as rel, c.column_name as col, c.data_type as type from information_schema.columns c where c.table_schema = 'src_slack' and c.column_name <> 'workspace_id' and c.table_name not in ('scope', 'change')`,
     );
     const view = (r: Obj) => `${r.rel}.${r.col}:${r.type}`;
-    const want = arr(RELATIONS.list).map(view).sort();
-    expect(have.map(view).sort()).toEqual(want);
+    const want = Object.entries(RELATIONS).flatMap(([rel, cols]) => cols.split(", ").map((c) => `${rel}.${c.slice(0, c.indexOf(" "))}:${c.slice(c.indexOf(" ") + 1)}`));
+    expect(have.map(view).sort()).toEqual(want.sort());
   }));
 
 test("second replay changes nothing", () =>
@@ -763,7 +771,7 @@ test("a live reply in a thread the warehouse knows the owner is in is needed; an
 
 const MENTIONS = { type: "events_api", payload: { team_id: "T1", authorizations: [{ is_bot: false }], event: { type: "message", channel: "C1", channel_type: "channel", user: "UOTHER", text: "<@UBOT2> please file this", ts: "1701000900.000100" } } };
 
-test("a message to the instance's bot, or naming another bot, is classified as legacy did", async () => {
+test("a message to the instance's bot, or naming another bot, is addressed to the bot or flagged for Intake", async () => {
   // A person's DM to our bot is addressed to its receiver.
   forgetDms();
   const dm = { type: "events_api", payload: { team_id: "T1", authorizations: [{ is_bot: true, user_id: "UBOT" }], event: { type: "message", channel: "D5", channel_type: "im", user: "UOTHER", text: "hello bot", ts: "1701000800.000100" } } };
