@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hostSetup, type Exec, type Paths } from "../../src/updater/index.ts";
+import { aptUpdate, hostSetup, type Exec, type Paths } from "../../src/updater/index.ts";
 
 function world() {
   const tmp = mkdtempSync(join(tmpdir(), "setup-updates-"));
@@ -55,4 +55,31 @@ test("the carried script refreshes, upgrades only the installed, unheld linux* p
     "-o DPkg::Lock::Timeout=600 -o Dir::Etc::preferences=/etc/apt/aidenhq-kernel-updates.preferences -o Dir::Etc::preferencesparts= -y --no-remove --mark-auto -o Dpkg::Options::=--force-confold install --only-upgrade linux-image-test",
     "-o DPkg::Lock::Timeout=600 -y autoremove --purge",
   ]);
+});
+
+test("a failed update logs its exit code, timedOut flag and stderr without throwing; a zero exit runs normally", async () => {
+  const stub = (result: { code: number; out: string; err: string; timedOut?: true }) => {
+    const calls: string[] = [];
+    const run: Exec = async (argv, o) => {
+      calls.push(`${argv.join(" ")} (timeout ${o?.timeoutMs ?? "none"})`);
+      return result;
+    };
+    return { calls, run };
+  };
+  const logs: string[] = [];
+
+  const failed = stub({ code: 100, out: "", err: "E: The repository 'https://packages.microsoft.com/ubuntu/24.04/prod noble InRelease' is no longer signed." });
+  const r = await aptUpdate(failed.run, (line) => logs.push(line));
+  expect(r.code).toBe(100);
+  expect(failed.calls).toEqual(["env DEBIAN_FRONTEND=noninteractive apt-get -y update (timeout 900000)"]);
+  expect(logs).toHaveLength(1);
+  expect(logs[0]).toContain("exit 100");
+  expect(logs[0]).toContain("timedOut=false");
+  expect(logs[0]).toContain("no longer signed");
+
+  const good = stub({ code: 0, out: "", err: "" });
+  const done = await aptUpdate(good.run, (line) => logs.push(line));
+  expect(done.code).toBe(0);
+  expect(good.calls).toEqual(["env DEBIAN_FRONTEND=noninteractive apt-get -y update (timeout 900000)"]);
+  expect(logs).toHaveLength(1);
 });

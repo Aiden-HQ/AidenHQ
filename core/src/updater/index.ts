@@ -30,7 +30,7 @@ export { SelfUpdated, wire } from "./wire.ts";
 export { seedFiles } from "./seed.ts";
 export { moduleVolume, volumeOwners } from "./module-services.ts";
 export { carryServices, serviceLine, servicePlans, type ServicePlan } from "./services-carry.ts";
-export { hostSetup } from "./setup.ts";
+export { aptUpdate, hostSetup } from "./setup.ts";
 export { TRUSTED_WEB, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 export { checkPhases, routeWatch } from "./overdue.ts";
 export { APPS_NODE_UNIT, appsNodeUnit, appsServeConfig, legacyAppsNode, loopbackProblem, startAppsNode, type LegacyAppsNode } from "./apps-node.ts";

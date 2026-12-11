@@ -5,7 +5,7 @@ import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, rmSync, writ
 import { dirname, join } from "node:path";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeCaps } from "./daemon.ts";
 import { Paths, UID } from "./compose.ts";
-import { failure, type Exec } from "./host.ts";
+import { failure, reason, type Exec, type Result } from "./host.ts";
 import pins from "./host-pins.json" with { type: "json" };
 import kernelUpdatesScript from "./kernel-updates.sh" with { type: "text" };
 import { APPS_NODE_UNIT } from "./apps-node.ts";
@@ -66,16 +66,26 @@ const kernelPins = (distro: string, codename: string) =>
 const releases: Record<string, { distro: string; apt: Record<string, string>; base?: Record<string, string> }> = pins.releases;
 export type Setup = ReturnType<typeof hostSetup>;
 
+const APT = (...args: string[]) => ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", ...args];
+const APT_TIMEOUT_MS = 15 * 60_000;
+
+/** A failed refresh is a warning, not fatal: a stale third-party source the host already had (an unrelated vendor repo) makes apt-get update exit 100, and the install fails only when a package AidenHQ needs cannot be installed. */
+export async function aptUpdate(run: Exec, log: (line: string) => void): Promise<Result> {
+  const r = await run(APT("update"), { timeoutMs: APT_TIMEOUT_MS });
+  if (r.code !== 0) log(`apt-get update failed (exit ${r.code}, timedOut=${r.timedOut === true}): ${reason(r)}`);
+  return r;
+}
+
 export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void; tailscale?: boolean; roots?: Roots }) {
   const paths = o.paths ?? Paths;
   const roots = o.roots ?? ROOTS;
   const unitDir = join(roots.etc, "systemd", "system");
   const ok = async (argv: string[], what: string, x: { stdinFile?: string } = {}) => {
-    const r = await o.run(argv, { timeoutMs: 15 * 60_000, ...x });
+    const r = await o.run(argv, { timeoutMs: APT_TIMEOUT_MS, ...x });
     if (r.code !== 0) throw failure(what, r);
     return r;
   };
-  const apt = (...args: string[]) => ok(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", ...args], `apt-get ${args[0] ?? ""}`);
+  const apt = (...args: string[]) => ok(APT(...args), `apt-get ${args[0] ?? ""}`);
   // needrestart restarts services after a library upgrade (an unattended one included): a user's systemd manager is never restarted.
   const noRestarts = () => {
     mkdirSync(join(roots.etc, "needrestart", "conf.d"), { recursive: true });
@@ -129,7 +139,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       const repo = (k: keyof typeof pins.repos) => pins.repos[k].replace("{distro}", rel.distro).replace("{codename}", cn);
       mkdirSync(paths.opt, { recursive: true });
       noRestarts();
-      await apt("update");
+      await aptUpdate(o.run, (line) => o.log(line));
       // The base tools at the exact versions the archive offered when they were pinned (host-pins.json), like Docker and runsc below.
       if (!rel.base) throw new Error(`no base package pins for ${cn}`);
       await apt("install", "--allow-downgrades", ...Object.entries(rel.base).map(([k, v]) => `${k}=${v}`));
@@ -141,7 +151,7 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
         await vendorKey("tailscale", `https://pkgs.tailscale.com/stable/${rel.distro}/${cn}.noarmor.gpg`, "/usr/share/keyrings/tailscale-archive-keyring.gpg", false);
         writeFileSync("/etc/apt/sources.list.d/tailscale.list", `deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] ${repo("tailscale")}\n`);
       }
-      await apt("update");
+      await aptUpdate(o.run, (line) => o.log(line));
       // live-restore before the install that may restart dockerd, so a converged host keeps its containers.
       await this.dockerCaps();
       const exact = [...Object.entries(rel.apt).map(([k, v]) => `${k}=${v}`), `runsc=${pins.apt.runsc}`, ...(o.tailscale !== false ? [`tailscale=${pins.apt.tailscale}`] : [])];
