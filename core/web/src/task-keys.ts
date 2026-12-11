@@ -3,6 +3,7 @@
 // Shift+J or Shift+K ranks the task one place down or up its column; a number key moves the task to that column of the view,
 // counted left to right (a view whose columns are the kernel's lanes, Delegated, has none to move to). Each view supplies its rows and actions.
 import { useEffect, useRef } from "react";
+import { isTyping } from "./util";
 
 export type TaskAction = "down" | "up" | "open" | "done" | "dismiss" | "assign" | "later" | "page" | "merge" | "rankDown" | "rankUp" | "left" | "right" | "showDone";
 
@@ -52,7 +53,7 @@ export function useTaskKeys(view: TaskKeysView, on = true) {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       const el = e.target as HTMLElement;
-      if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable) return;
+      if (isTyping(el)) return;
       if (document.querySelector(LAYERS) || el.closest("#ask-aiden")) return;
       const k = keyOf(e.key, e.shiftKey);
       if (!k) return;

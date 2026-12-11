@@ -9,8 +9,8 @@ import { SettingsCard, History, pick } from "./SettingsForm";
 import { Page, type SettingsHook } from "./settings-ui";
 import { Banner, Button, Meter } from "./ui";
 import type { C, Of } from "./kernel";
+import { usdTotal as usd } from "./format";
 
-const usd = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })}`;
 
 export function AutonomyPage({ settings: { data, error, reload }, onSignIn }: { settings: SettingsHook; onSignIn: () => void }) {
   const rows = pick(data?.rows ?? [], ["autonomy"]);

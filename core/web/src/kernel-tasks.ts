@@ -11,6 +11,7 @@ export type Assignee = Of<typeof C.Assignee>;
 export type IssueView = Of<typeof C.IssueView>;
 export type CommentView = Of<typeof C.CommentView>;
 export type SearchResult = Of<typeof C.SearchResult>;
+export type SearchFilter = NonNullable<Of<typeof C.SearchFilter>>;
 export type Planned = Of<typeof C.Planned>;
 export type TaskPlan = In<typeof C.TaskPlan>;
 export type TaskCreate = In<typeof C.TaskCreate>;
@@ -78,7 +79,7 @@ export const tasksApi = {
   recurring: (id: string, cron: string, tz: string, agent?: string) => kernel.post<Of<typeof C.RecurringSet>>(path`/api/tasks/${id}/recurring`, { cron, tz, ...(agent ? { agent } : {}) }),
   /** Ends the schedule a task made for itself. */
   stopRecurring: (id: string) => kernel.post<Of<typeof C.RecurringStopped>>(path`/api/tasks/${id}/recurring/stop`),
-  search: (q: string, limit = 30, offset = 0) => kernel.get<SearchResult>("/api/search", { q, limit, offset }),
+  search: (q: string, limit = 30, offset = 0, filter?: SearchFilter) => kernel.get<SearchResult>("/api/search", { q, limit, offset, filter: filter && JSON.stringify(filter) }),
 };
 
 /** The task prefix the identifiers carry (WOR in WOR-12), for linking task references in text. */

@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { AgentPage } from "../src/AgentPage";
 import { clearCache } from "../src/cache";
 import { CostsView } from "../src/Costs";
+import { setTimeFormat } from "../src/time-format";
 import { FlowView } from "../src/Flow";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
@@ -92,13 +93,12 @@ describe("agent page", () => {
     expect(el.querySelector("a[href^='#/approvals/']")).toBeNull();
   });
 
-  it("keeps a task waiting on another agent in Waiting, not as a need", async () => {
+  it("shows a task waiting on the owner as Needs you, the word Home uses, and not as an approval", async () => {
     const now = new Date().toISOString();
     const tasks = [{ task: { id: "t-wait", identifier: "WOR-8", title: "Reply from Sam" }, status: "waiting_owner", updatedAt: now }];
     kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ tasks }) : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
-    expect(el.textContent).not.toContain("Needs you");
-    expect(el.textContent).toContain("Waiting");
+    expect(el.querySelector("a[href='#/t/t-wait']")?.closest("li, [role=listitem], .ui-row, a")?.parentElement?.textContent).toContain("Needs you");
     expect(el.querySelector<HTMLAnchorElement>("a[href='#/t/t-wait']")?.textContent).toContain("Reply from Sam");
   });
 
@@ -318,6 +318,22 @@ describe("Costs", () => {
     await act(async () => ([...el.querySelectorAll("[role=radio], button")].find((b) => b.textContent === "30 days") as HTMLButtonElement).click());
     await settle();
     expect(sent.at(-1)!.path).toBe("/api/costs?days=30");
+  });
+
+  it("Costs times follow the owner's 24-hour setting", async () => {
+    const top = { total: metrics(12), split: [], tasks: [], runs: [{ run: "run-1", agent: "Iris", first: "2026-12-05T20:00:00Z", usd: 4, calls: 9 }], noTask: 0 };
+    location.hash = "#/agents/costs";
+    kernel((p) => (p.startsWith("/api/costs/top") ? top : p.startsWith("/api/costs") ? ledger : undefined));
+    setTimeFormat("24h");
+    try {
+      const el = await mount(createElement(CostsView, { onSignIn: () => {} }));
+      await act(async () => (el.querySelector("[role=row][aria-label^='Iris']") as HTMLButtonElement).click());
+      await settle();
+      expect(el.querySelector("a[href='#/r/run-1']")?.textContent).toMatch(/\d{2}:\d{2}$/);
+      expect(el.querySelector("a[href='#/r/run-1']")?.textContent).not.toMatch(/AM|PM/);
+    } finally {
+      setTimeFormat("12h");
+    }
   });
 
   it("an agent or a model picked shows where its money went: by model or agent, top tasks and runs", async () => {

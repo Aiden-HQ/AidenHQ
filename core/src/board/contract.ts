@@ -56,10 +56,16 @@ export const InviteAccept = z.object({ code: z.string().min(1).max(1000), name: 
 
 export const Bucket = z.enum(["triage", "today", "tomorrow", "later", "backlog"]);
 export const Priority = z.enum(["none", "low", "medium", "high", "urgent"]);
-export const SearchHit = z.object({ id: z.string(), identifier: z.string(), title: z.string(), status: z.string() });
+const SearchHit = z.object({ id: z.string(), identifier: z.string(), title: z.string(), status: z.string() });
 /** `more`: matches rank past this page (ask again with `offset` = the rows held). */
 export const SearchResult = z.object({ rows: z.array(SearchHit), semantic: z.boolean(), more: z.boolean() });
-export const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().min(0).max(500).default(0) });
+/** The Tasks page's project, label and agent chips, applied before the page is cut: the same values and meanings as the board's chips (`none` = no project or no one, `me` = the owner's own). */
+export const SearchFilter = z.object({ project: z.array(z.string()).optional(), label: z.array(z.string()).optional(), agent: z.array(z.string()).optional() });
+export type SearchFilter = z.infer<typeof SearchFilter>;
+export const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), filter: z.string().max(4000).optional().transform((s, ctx) => {
+  if (s === undefined) return undefined;
+  try { return SearchFilter.parse(JSON.parse(s)); } catch { ctx.addIssue({ code: "custom", message: "filter is not valid" }); return z.NEVER; }
+}), limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().min(0).max(500).default(0) });
 // Each field present is changed; `null` clears the bucket, the planned day or the rank.
 export const TaskPlan = z.object({
   bucket: Bucket.nullable().optional(),

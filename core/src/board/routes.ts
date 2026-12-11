@@ -892,8 +892,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       async handle(ctx) {
         if (!ctx.user) return noOwner;
         const p = ports?.search;
-        const { q, limit, offset } = ctx.input;
-        return p ? searchTasks(store, p, ctx.ws, q, { limit, offset, requestId: randomUUID() }) : store.tx((tx) => search(tx, ctx.ws, q, { limit, offset, vector: null, model: "" }));
+        const { q, limit, offset, filter } = ctx.input;
+        return p ? searchTasks(store, p, ctx.ws, q, { limit, offset, filter, requestId: randomUUID() }) : store.tx((tx) => search(tx, ctx.ws, q, { limit, offset, filter, vector: null, model: "" }));
       },
     }),
     // Graduation's release proof: the owner's session only, for the release that runs (a candidate is proved where it runs).

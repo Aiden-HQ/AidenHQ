@@ -8,7 +8,7 @@ import { clearCache } from "./cache";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { accountApi, type SignInOptions } from "./kernel-account";
 import "./sign-in.css";
-import { QrCode } from "./Connect";
+import { QrCode } from "./qr";
 import { Button, Input } from "./ui";
 
 function Screen({ title, sub, children }: { title: string; sub?: ReactNode; children: ReactNode }) {

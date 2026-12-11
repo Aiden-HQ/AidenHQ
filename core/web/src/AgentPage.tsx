@@ -14,7 +14,8 @@ import { SavedReceipt, useLiveSave } from "./live-save";
 import { needHref, needText } from "./needs";
 import { QUERIES, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
-import { ago, stampOpts } from "./util";
+import { ago, stamp, stampOpts } from "./util";
+import { TASK_TONE, TASK_WORD } from "./own-tasks";
 import { Button, EmptyState, Face, ListRow, ListRows, Menu, PageHeader, Section, StatBlock, StatusDot, Tabs, hueClass, faceProps, faceStateOf } from "./ui";
 import "./settings.css";
 import "./agent-page.css";
@@ -22,8 +23,6 @@ import "./agent-work.css";
 
 export type AgentTab = "overview" | "activity" | "handbook" | "settings";
 const TABS: [AgentTab, string][] = [["overview", "Overview"], ["activity", "Activity"], ["handbook", "Handbook"], ["settings", "Settings"]];
-const TASK_WORD: Record<string, string> = { open: "Open", waiting_owner: "Waiting", done: "Done", cancelled: "Stopped" };
-const TASK_TONE = { open: "working", waiting_owner: "needs", done: "done", cancelled: "idle" } as const;
 
 export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: AgentTab; go?: (hash: string) => void; onSignIn: () => void }) {
   const [page, setPage] = useState<AgentView | null>(null);
@@ -113,7 +112,7 @@ export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: 
 
 const Rows = ({ rows }: { rows: AgentView["tasks"] }) => (
   <ListRows>
-    {rows.map((r) => <ListRow key={r.task.id} href={`#/t/${r.task.id}`} status={<StatusDot tone={TASK_TONE[r.status]}>{TASK_WORD[r.status]}</StatusDot>} title={r.task.title} tip={`${r.task.identifier} · ${r.task.title}`} time={ago(r.updatedAt)} timeTitle={new Date(r.updatedAt).toLocaleString(undefined, stampOpts())} />)}
+    {rows.map((r) => <ListRow key={r.task.id} href={`#/t/${r.task.id}`} status={<StatusDot tone={TASK_TONE[r.status]}>{TASK_WORD[r.status]}</StatusDot>} title={r.task.title} tip={`${r.task.identifier} · ${r.task.title}`} time={ago(r.updatedAt)} timeTitle={stamp(r.updatedAt)} />)}
   </ListRows>
 );
 
