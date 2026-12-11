@@ -43,9 +43,10 @@ const cutter = (secrets: readonly string[]): Cut => {
 };
 
 /** Every secret replaced, with each secret's patterns built once for all the texts of one answer: in a text as sent,
- *  URL-encoded, and in any JSON-escaped spelling; in a decoded value's strings and keys, and a number holding a secret
- *  (so it stays valid JSON); in a body, as a value when it is JSON, else as text. */
-export function redactor(secrets: readonly string[]): { text(t: string): string; value(v: unknown): unknown; body(t: string): string } {
+ *  URL-encoded, and in any JSON-escaped spelling (so a JSON body is redacted as text, never parsed and rewritten: its
+ *  numbers keep their digits, and one holding a secret leaves the body unparseable rather than carrying it); in a decoded
+ *  value's strings and keys, and a number holding a secret (so it stays valid JSON). */
+export function redactor(secrets: readonly string[]): { text(t: string): string; value(v: unknown): unknown } {
   const live = secrets.filter((s) => s !== "");
   const cut = cutter(live);
   const walk = (x: unknown): unknown => {
@@ -55,22 +56,7 @@ export function redactor(secrets: readonly string[]): { text(t: string): string;
     if (typeof x === "object" && x !== null) return Object.fromEntries(Object.entries(x).map(([k, y]) => [cut(k), walk(y)]));
     return x;
   };
-  const value = (v: unknown) => (live.length ? walk(v) : v);
-  return {
-    text: cut,
-    value,
-    body(t) {
-      if (!live.length) return t;
-      let v: unknown;
-      try {
-        v = JSON.parse(t);
-      } catch {
-        return cut(t);
-      }
-      const out = JSON.stringify(value(v));
-      return out === JSON.stringify(v) ? cut(t) : out;
-    },
-  };
+  return { text: cut, value: (v) => (live.length ? walk(v) : v) };
 }
 
 export const redactText = (t: string, secrets: readonly string[]): string => redactor(secrets).text(t);

@@ -366,8 +366,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
         // A vendor's answer, or a failure, may echo the path, and with it a path token.
         const token = r.token;
         const cut = [token, ...(r.redact ?? [])].filter((v): v is string => v !== undefined && v !== "");
-        const scrub = redactor(cut);
-        const clean = scrub.text;
+        const clean = redactor(cut).text;
         const bytes = a.answer === "base64";
         const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal }).catch((err: unknown) => {
           throw new Error(clean(errText(err)));
@@ -378,7 +377,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
         const headers = cut.length ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers;
         if (bytes && res.status >= 200 && res.status < 300) return { status: res.status, headers, body: "", body_base64: res.body.toString("base64"), ...(r.app ? { app: r.app.id } : {}) };
         const text = res.body.toString("utf8");
-        return { status: res.status, headers, body: scrub.body(text), ...(r.app ? { app: r.app.id } : {}) };
+        return { status: res.status, headers, body: clean(text), ...(r.app ? { app: r.app.id } : {}) };
       };
       let r = await prepared(d, call, a);
       let answer = await send(r);

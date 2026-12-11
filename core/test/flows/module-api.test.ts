@@ -632,7 +632,9 @@ describe("a vendor's echo", () => {
         const answers = z.object({ ok: z.literal(true), value: z.array(z.object({ ok: z.object({ status: z.number(), body: z.string(), headers: z.record(z.string(), z.string()) }) })) }).parse(out).value;
         expect(answers.map((a) => a.ok.status)).toEqual(SPELLINGS.flatMap(() => [200, 500]));
         for (const { ok } of answers) {
-          const read = [ok.body, decodeURIComponent(ok.body.replace(/%(?![0-9A-Fa-f]{2})/g, "%25")), ...(ok.status === 200 ? texts(JSON.parse(ok.body)) : [])];
+          // A body whose number held the key is no longer JSON: that one is read as text.
+          const parsed = ok.status === 200 && c.account !== "n" ? texts(JSON.parse(ok.body)) : [];
+          const read = [ok.body, decodeURIComponent(ok.body.replace(/%(?![0-9A-Fa-f]{2})/g, "%25")), ...parsed];
           for (const t of read) expect(t).not.toContain(c.needle);
           expect(ok.body).toContain("<redacted>");
           // The header carried the key alone, in the same spelling: all of it is cut.
