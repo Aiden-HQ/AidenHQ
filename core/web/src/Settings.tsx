@@ -6,7 +6,8 @@ import { PoweredBy } from "./components";
 import { ModelProviderPage } from "./ModelProvider";
 import { pushApi } from "./kernel-push";
 import { PhoneApp } from "./PhoneApp";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES, channelsQuery, updateQuery } from "./queries";
+import { peek, useQuery } from "./cache";
 import { AutonomyPage, SkillsPage, SpendPage } from "./SettingsAgents";
 import { settingsApi } from "./kernel-settings";
 import { SettingsCard, History, pick, type RowOpts } from "./SettingsForm";
@@ -15,7 +16,6 @@ import { Page, useSettingsRead, type SettingsHook } from "./settings-ui";
 import "./settings.css";
 import { Banner, Button, Disclosure, FieldRow, Segmented, Select, StatusDot, safeHref } from "./ui";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
-import { useEvents } from "./events";
 import { clockTime, useMobile } from "./util";
 import { go } from "./route";
 
@@ -247,13 +247,8 @@ function OrderControl({ value, set, candidates, ready, owner }: { value: string[
 function NotificationsPage({ core, owner }: { core: SettingsHook; owner: boolean }) {
   const rows = core.data ? pick(core.data.rows, PAGE_SETTINGS.notifications) : [];
   // Which installed channels can send now: the dot beside each; unknown (no dot) until the kernel answers.
-  const [up, setUp] = useState<Record<string, boolean> | undefined>(undefined);
-  const readChannels = () => {
-    // ignore: unread channels show as not set up
-    if (owner) pushApi.channels().then((r) => setUp(Object.fromEntries(r.channels.map((c) => [c.module, c.up]))), () => {});
-  };
-  useEffect(readChannels, [owner]);
-  useEvents(["connections"], readChannels);
+  const channels = useQuery(channelsQuery).data;
+  const up = owner && channels ? Object.fromEntries(channels.channels.map((c) => [c.module, c.up])) : undefined;
   const ready = (id: string) => (up ? (up[id] ?? false) : undefined);
   const transports = rows.find((r) => r.key === "setting:channels");
   const candidates = [...new Set([...([transports?.default] as unknown[]).flat(), ...([transports?.value] as unknown[]).flat()].filter((x): x is string => typeof x === "string"))];
@@ -282,29 +277,23 @@ function NotificationsPage({ core, owner }: { core: SettingsHook; owner: boolean
 
 /** The running version, whether a newer one is available, and Update now (the owner's own request: whatever the hour, even with automatic updates off). */
 function VersionRow() {
-  const [status, setStatus] = useState<Awaited<ReturnType<typeof settingsApi.updateStatus>> | undefined>(undefined);
+  const q = useQuery(updateQuery);
+  const status = q.data;
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [failed, setError] = useState<string | null>(null);
+  const error = failed ?? (q.error || null);
   // After Update now is accepted the row reads the updater again until that run settles (finishes or fails): the outcome is the
   // status, not the acknowledgment. `seen`: the run has been seen under way; one never seen within 30 s had already settled.
   const run = useRef<{ seen: boolean; at: number } | undefined>(undefined);
   const read = () =>
-    settingsApi.updateStatus().then(
-      (r) => {
-        setStatus(r);
-        setError(null);
-        const watching = run.current;
-        if (!watching) return;
-        if (r && !r.settled) watching.seen = true;
-        else if (watching.seen || Date.now() - watching.at > 30_000) (run.current = undefined, setSaid(null));
-      },
-      (e) => setError((e as Error).message),
-    );
-  useEffect(() => void read(), []);
-  // Saving or undoing the automatic-updates setting changes what the banner promises.
-  // The release that settled, the updater's alert or a problem an update found change the row too.
-  useEvents(["settings", "updates"], () => void read());
+    q.reload().then(() => {
+      const watching = run.current;
+      const r = peek<typeof status>(updateQuery.key)?.data;
+      if (!watching || r === undefined) return;
+      if (r && !r.settled) watching.seen = true;
+      else if (watching.seen || Date.now() - watching.at > 30_000) (run.current = undefined, setSaid(null));
+    });
   useEffect(() => {
     if (!said?.startsWith("updating")) return;
     const timer = setInterval(() => void read(), 4_000);

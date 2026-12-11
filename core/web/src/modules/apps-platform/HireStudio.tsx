@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { chatApi } from "../../kernel-chat";
 import { agentsApi } from "../../kernel-agents";
-import { useQuery } from "../../queries";
+import { useQuery } from "../../cache";
 import { APP_QUERIES, usePoll } from "./hooks";
 import { Studio, type ThreadProps } from "./Studio";
 import type { BuildRow } from "./data";

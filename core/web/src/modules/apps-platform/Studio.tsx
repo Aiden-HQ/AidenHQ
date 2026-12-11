@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { chatApi } from "../../kernel-chat";
 import { tasksApi } from "../../kernel-tasks";
 import { Composer, Conversation, type Mate } from "../../ChatPane";
-import { useQuery } from "../../queries";
+import { useQuery } from "../../cache";
 import { appsApi } from "./apps-api";
 import { APP_QUERIES } from "./hooks";
 import { STAGES, STAGE_WORD, appStatus, buildWords, doorWords, shownStages, titleOf, type Stage } from "./apps-model";

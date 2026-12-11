@@ -1,9 +1,8 @@
 import { useRef, useState } from "react";
 import { useBuildInClaude } from "./build-in-claude";
-import { useQuery } from "../../queries";
+import { useQuery } from "../../cache";
 import { appsApi } from "./apps-api";
 import { APP_QUERIES } from "./hooks";
-import { useEvents } from "../../events";
 import { LaunchBar, type LaunchSection } from "./LaunchBar";
 import { appStatus, lately, matching, needsYou, openBuilds, titleOf } from "./apps-model";
 import { whoOpens, type AppAccess, type AppRow, type AppsData } from "./data";
@@ -22,8 +21,6 @@ const IDEAS: [string, number][] = [["Team velocity from GitHub", 0], ["Customer 
 export function AppsView({ app, ...thread }: { app?: string } & ThreadProps) {
   const { data, error, reload } = useQuery(APP_QUERIES.apps);
   const { data: acc } = useQuery(APP_QUERIES.access);
-  // A deploy, an outage or a recovery is an event: the page reads its apps again then, never on a timer.
-  useEvents(["apps"], reload);
   const access = (name: string) => acc?.find((x) => x.app === name);
   if (app) return <Studio name={app} data={data} error={error} access={access(app)} {...thread} />;
   return <Launcher data={data} error={error} access={access} reload={reload} />;

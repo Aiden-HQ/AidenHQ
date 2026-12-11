@@ -2,22 +2,20 @@
 // What else can be added is the Library's (Library.tsx); connecting what a module needs is the Connections door.
 import { useState } from "react";
 import { actionOf } from "./Connections";
-import { useEvents } from "./events";
 import type { ModuleRow } from "./kernel-modules";
 import { AdvisoryBanner, ModuleStatus, moduleState, publisher, useModuleSwitch } from "./ModuleParts";
 import { SavedReceipt } from "./live-save";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES } from "./queries";
+import { useQuery } from "./cache";
 import { QueryPage } from "./QueryPage";
 import { Banner, EmptyState, PageHeader, Section, Tile, TileGrid } from "./ui";
 import "./modules.css";
 
 export function ModulesView() {
   const q = useQuery(QUERIES.modules);
-  useEvents(["settings", "fleet"], q.reload);
   const sw = useModuleSwitch(q.reload);
   // What a module's connections ask of the owner (Set up, Connect, Reconnect, finish pairing), read from the Connections door's tiles.
   const conns = useQuery(QUERIES.connections);
-  useEvents(["connections"], conns.reload);
   const askOf = (name: string) => {
     const tiles = [...(conns.data?.tiles ?? []), ...(conns.data?.added ?? [])].filter((t) => t.module === name);
     const t = tiles.find((x) => x.view.state !== "connected" && x.view.action && x.view.state !== "disabled");

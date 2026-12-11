@@ -1,8 +1,9 @@
 // Agents › Decisions (#/agents/decisions): every write an agent asked for, who decided it and how it ended. What waits for the
 // owner is on Home (Needs you), never here. Each row opens its explanation.
-import { useCallback, useEffect, useState } from "react";
-import { opsApi, type DecisionRow } from "./kernel-ops";
-import { useEvents } from "./events";
+import { useState } from "react";
+import { type DecisionRow } from "./kernel-ops";
+import { useQuery } from "./cache";
+import { decisionsQuery } from "./queries";
 import { Explain } from "./Explain";
 import { CardListSkeleton } from "./Skeleton";
 import { StatusDot, type StatusTone } from "./ui/StatusDot";
@@ -35,16 +36,12 @@ function outcome(r: DecisionRow): { tone: StatusTone; text: string } {
 }
 
 export function DecisionsView() {
-  const [rows, setRows] = useState<DecisionRow[] | null>(null);
-  const [error, setError] = useState("");
+  const q = useQuery(decisionsQuery(DECISIONS_LIMIT));
+  const rows = q.data?.rows ?? null;
+  const error = q.error;
+  const load = q.reload;
   const [filter, setFilter] = useState<Filter | null>(null);
   const [showQuick, setShowQuick] = useState(false);
-  const load = useCallback(
-    () => opsApi.decisions(DECISIONS_LIMIT).then((r) => (setRows(r.rows), setError("")), (e) => setError(e instanceof Error ? e.message : String(e))),
-    [],
-  );
-  useEffect(() => void load(), [load]);
-  useEvents(["approvals"], load);
   const all = rows ?? [];
   const f: Filter = filter ?? (all.some(reviewing) ? "reviewing" : "all");
   const quickCount = all.filter(quick).length;

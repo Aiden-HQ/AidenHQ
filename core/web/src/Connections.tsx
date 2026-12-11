@@ -7,12 +7,12 @@ import { ConnectButton } from "./Connect";
 import { HttpStatusError } from "./kernel";
 import { connectionsApi, type ConnectionTile } from "./kernel-connections";
 import { displayName, groupTiles, tileLine, tonesFor, canSignIn } from "./connection-groups";
-import { useEvents } from "./events";
 import type { AddedTile } from "./kernel-added";
 import { ConnectionTools } from "./ConnectionTools";
 import { ListedPanel } from "./ListedConnections";
 import { OrganisationPicker } from "./Organisation";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES } from "./queries";
+import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { SourcesSection } from "./SourcesSection";
 import { Suggestions } from "./Suggestions";
@@ -69,7 +69,6 @@ function SignInFailed({ why, t, onDismiss }: { why: string; t?: ConnectionTile; 
 
 export function ConnectionsView({ add }: { add?: boolean }) {
   const q = useQuery(QUERIES.connections);
-  useEvents(["connections", "settings"], q.reload);
   // A connect/authorize link (a source's `needs_authorization` state, Aiden's connect tool) opens that connection's dialog,
   // including when the owner follows a second one while this page is already open (the route's `connect` changes).
   const wanted = new URLSearchParams(location.hash.split("?")[1] ?? "").get("connect");

@@ -3,8 +3,7 @@
 // then what can be added (a module that is off turns on at once; one a marketplace lists installs from the Library).
 // The bar at the top describes one that isn't listed: the Agent Architect looks for an existing teammate first, then builds one, and the
 // hire opens in its Studio (#/agents/m/apps/hire/<request>). `?setup=<ref>` marks that teammate's card.
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { useEvents } from "./events";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { agentsApi, type TeammateRow } from "./kernel-agents";
 import { FirstLook } from "./FirstLook";
 import { chatApi, sendRequests } from "./kernel-chat";
@@ -13,7 +12,8 @@ import type { Listing, ModuleRow } from "./kernel-modules";
 import { ModuleStatus, moduleState, publisher, useModuleSwitch } from "./ModuleParts";
 import { SavedReceipt } from "./live-save";
 import { BUILDER_KEYS } from "./modules/apps-platform/data";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES, teammatesQuery } from "./queries";
+import { useQuery } from "./cache";
 import { titleOf } from "./shared/library-title";
 import { SkeletonLines } from "./Skeleton";
 import { actionOf } from "./Connections";
@@ -32,8 +32,7 @@ export function Hire({ setup, install }: { setup?: string; install?: string }) {
   const q = useQuery(QUERIES.modules);
   const roster = useQuery(QUERIES.roster);
   const session = useQuery(QUERIES.session).data;
-  const connQ = useQuery(QUERIES.connections);
-  const conns = connQ.data;
+  const conns = useQuery(QUERIES.connections).data;
   const hires = useQuery(APP_QUERIES.teammateBuilds);
   usePoll(hires.reload, 10_000);
   const [market, setMarket] = useState("all");
@@ -41,10 +40,9 @@ export function Hire({ setup, install }: { setup?: string; install?: string }) {
   const [pane, setPane] = useState<{ mate: string } | { module: string } | null>(null);
   const [named, setNamed] = useState<string | null>(null);
   const [awaiting, setAwaiting] = useState<{ module: string; had: string[] } | null>(null);
-  const [mates, setMates] = useState<TeammateRow[] | null>(null);
-  const loadMates = useCallback(() => agentsApi.teammates().then((t) => setMates(t.rows), () => setMates([])), []);
-  useEffect(() => void loadMates(), [loadMates]);
-  useEvents(["settings", "fleet", "connections"], () => (void q.reload(), void loadMates(), void roster.reload(), void connQ.reload()));
+  const matesQ = useQuery(teammatesQuery);
+  const mates = matesQ.data?.rows ?? (matesQ.error ? [] : null);
+  const loadMates = matesQ.reload;
   const sw = useModuleSwitch(() => Promise.all([q.reload(), loadMates()]));
   // The hire's name step: once the teammate just added shows on the team and the roster, the owner may name it before the first chat.
   useEffect(() => {
@@ -166,11 +164,9 @@ export function Hire({ setup, install }: { setup?: string; install?: string }) {
  * identifier until the Architect's record exists. Without the agent builder on the roster the bar says where to turn it on.
  */
 function HireBar() {
-  const [builder, setBuilder] = useState<boolean | null>(null);
-  // Read again when a module or an agent changes, so turning the agent builder on from this page enables the bar.
-  const readBuilder = useCallback(() => agentsApi.read().then((r) => setBuilder(r.roster.some((a) => a.key === BUILDER_KEYS.teammate && a.state !== "paused")), () => setBuilder(false)), []);
-  useEffect(() => void readBuilder(), [readBuilder]);
-  useEvents(["settings", "fleet"], () => void readBuilder());
+  // The roster follows module and agent changes, so turning the agent builder on from this page enables the bar.
+  const roster = useQuery(QUERIES.roster);
+  const builder = roster.data ? roster.data.roster.some((a) => a.key === BUILDER_KEYS.teammate && a.state !== "paused") : roster.error ? false : null;
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

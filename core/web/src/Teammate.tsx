@@ -1,12 +1,13 @@
 // A teammate's page (#/agents/t/<key>[/c/<chat>|/c/new]): who it is and what it is doing, its chat beside a side column: what it does,
 // its model, its chats (active and settled, with New chat), recent work and the agents behind it. The page opens on the channel
 // chat; any other chat is at /c/<chat>, and /c/new starts one. Rename, Pause and the model are on the agent's own page.
-import { useCallback, useEffect, useState } from "react";
-import { useEvents, useLive } from "./events";
+import { useEffect, useState } from "react";
+
 import { AgentChat, Conversation, NewChat, useMates } from "./ChatPane";
 import { ChatList } from "./ChatList";
-import { agentsApi, takesChat, teammateOf, type AgentPage, type RosterAgent } from "./kernel-agents";
-import { QUERIES, chatsQuery, useQuery, useHome } from "./queries";
+import { takesChat, teammateOf, type AgentPage, type RosterAgent } from "./kernel-agents";
+import { QUERIES, agentPageQuery, chatsQuery, useHome } from "./queries";
+import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { TeammateReach } from "./TeammateReach";
 import { AgentMenu, statusLine } from "./Team";
@@ -23,7 +24,6 @@ import { go } from "./route";
 
 export function TeammateView({ agentKey, chat, text }: { agentKey: string; chat?: string; text?: string }) {
   const rosterQ = useQuery(QUERIES.roster);
-  useLive(["fleet"], rosterQ.reload);
   const roster = rosterQ.data?.roster;
   const a = roster?.find((r) => r.key === agentKey);
   // An agent that isn't a teammate has no chat: its own page is under All agents.
@@ -41,10 +41,9 @@ function Mate({ a, roster, chat, text }: { a: RosterAgent; roster: RosterAgent[]
   const rosterQ = useQuery(QUERIES.roster);
   const live = useLiveSave(rosterQ.reload);
   const needs = home?.needs.rows.filter((n) => n.agent?.key === a.key).length ?? 0;
-  const [page, setPage] = useState<AgentPage | null>(null);
-  const [pageError, setPageError] = useState("");
-  const load = useCallback(() => agentsApi.page(a.key).then((p) => (setPage(p), setPageError("")), (e) => setPageError(e instanceof Error ? e.message : String(e))), [a.key]);
-  useLive(["fleet", "tasks"], load);
+  const pageQ = useQuery(agentPageQuery(a.key));
+  const page = pageQ.data ?? null;
+  const pageError = pageQ.error;
   const state = faceStateOf(a, needs > 0);
   const tone = a.state === "paused" ? "idle" : state === "needs" ? "needs" : state === "working" ? "working" : a.state === "failing" ? "failed" : "idle";
   const staff = roster.filter((r) => r.reportsTo === a.id);
@@ -147,7 +146,6 @@ function RecentWork({ page, error, name }: { page: AgentPage | null; error: stri
 /** The agent's chats, active and settled, and the New chat button. */
 function ChatsCard({ a, current }: { a: RosterAgent; current?: string }) {
   const chats = useQuery(chatsQuery(a.key));
-  useEvents(["chat"], chats.reload);
   return (
     <SectionCard title="Chats" action={<a className="btn" href={`#/agents/t/${a.key}/c/new`}>New chat</a>}>
       {chats.data ? <ChatList agent={a.key} chats={chats.data} href={(task) => `#/agents/t/${a.key}/c/${task}`} selected={current ?? chats.data.current ?? undefined} /> : chats.error ? <p className="muted">Couldn't load the chats: {chats.error}</p> : <SkeletonLines lines={3} />}

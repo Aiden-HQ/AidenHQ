@@ -2,10 +2,10 @@
 // last result; a row opens in place to the rest. Above it, what needs attention: failed work, work with nothing to wake it and
 // subscriptions that fell behind (Resync). "Pause every agent" is one save with Undo.
 import { useEffect, useState, type CSSProperties, type MouseEvent } from "react";
-import { useLive } from "./events";
 import { agentChange, agentsApi, enabledRev, takesChat, type BehindRow, type RosterAgent, type Scorecard, type TaskRef } from "./kernel-agents";
 import { SavedReceipt, useLiveSave } from "./live-save";
-import { QUERIES, useQuery, useHome } from "./queries";
+import { QUERIES, useHome } from "./queries";
+import { useQuery } from "./cache";
 import { FleetSkeleton, Updating } from "./Skeleton";
 import { useBuildInClaude } from "./modules/apps-platform/build-in-claude";
 import { usdShort } from "./format";
@@ -68,7 +68,6 @@ const fromRow = (e: MouseEvent, f: () => void) => {
 
 export function CrewView() {
   const q = useQuery(QUERIES.roster);
-  useLive(["fleet", "tasks", "settings"], q.reload);
   const live = useLiveSave(q.reload);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [ask, setAsk] = useState(false);

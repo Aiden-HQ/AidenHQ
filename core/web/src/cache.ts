@@ -1,12 +1,14 @@
-// Stale-while-revalidate for the board's pages, on TanStack Query: a view shows the last good response at once (from memory, or from
-// localStorage after a reload), marks it as updating, then swaps in the fresh one. Keyed per route (with its params).
+// Stale-while-revalidate for the board's pages, on TanStack Query: a view reads a `Query` (queries.ts names them) with `useQuery`, shows
+// the last good response at once (from memory, or from localStorage after a reload), marks it as updating, then swaps in the fresh one.
+// A query names the live events that change it (`on`); events.ts reads the active ones again when one arrives.
 // Persisted entries belong to the signed-in account (`setAccount`: the persister's buster carries it); signing out clears them (App, on
 // the kernel's `onSignedOut`). Only display data is persisted: callers pass `persist: false` for anything a decision is made on (approvals) or private chat
 // text, or a function giving the part that may be kept (the chat list without any message text).
-import { QueryClient, hydrate, notifyManager, useQuery, type Query as RQuery } from "@tanstack/react-query";
+import { QueryClient, hydrate, notifyManager, useQuery as useTanstackQuery, type Query as RQuery } from "@tanstack/react-query";
 import { persistQueryClientSubscribe } from "@tanstack/react-query-persist-client";
 import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister";
 import { useCallback, useRef, useSyncExternalStore } from "react";
+import type { EventName } from "./events";
 
 // A 401 from kernel.ts (its SignInRequired, message "sign in"); matched by message so this module needs no app imports.
 const signedOut = (e: unknown) => e instanceof Error && e.message === "sign in";
@@ -27,6 +29,23 @@ const STALE_RETRY_MS = 2_000;
 /** Kept on the device (true), memory only (false), or only what the function returns kept. */
 export type Persist = boolean | ((data: any) => unknown);
 
+/** One read a view makes: its cache key and fetch, and how it stays fresh. */
+export interface Query<T> {
+  key: string;
+  fetch: () => Promise<T>;
+  /** Kept in localStorage across reloads (display data only); false keeps it in memory for this page load; a function keeps only what it returns. */
+  persist: Persist;
+  /** How long it stays in memory once no view reads it (the cache keeps entries for the page load by default). */
+  gcTime?: number;
+  /** The live events that change it: one of them reads it again while a view shows it. */
+  on?: EventName[];
+  /** The tasks it shows: an event naming another task leaves it alone (an event naming none still reads it). */
+  scoped?: (data: T) => string[];
+  /** The quiet that settles a burst of events into one read (default 250 ms); a burst still reads at least every 6 s. */
+  settleMs?: number;
+}
+type Meta = Pick<Query<unknown>, "persist" | "on" | "settleMs"> & { scoped?: (data: any) => string[] };
+
 // Views hear a landed load in the same tick (the default waits a timer), as the pages and their tests expect.
 notifyManager.setScheduler(queueMicrotask);
 
@@ -41,7 +60,7 @@ const storage = (): Storage | null => {
     return null;
   }
 };
-const persistOf = (q: { meta?: Record<string, unknown> }) => (q.meta?.persist ?? true) as Persist;
+const persistOf = (q: { meta?: Record<string, unknown> }) => ((q.meta as Meta | undefined)?.persist ?? true);
 
 let account: string | null = null;
 let stopSaving = () => {};
@@ -194,26 +213,27 @@ export function prefetch(key: string, fetcher: () => Promise<unknown>, persist: 
 
 const followUps = new Map<string, Promise<unknown>>();
 /**
- * Read `key` again so the answer sees a change just made: a read already running began before it, so wait for that one, then fetch
- * once more. At most one follow-up per key: an event and a reset arriving together share it instead of cancelling each other.
+ * Reads `key` again so the answer sees a change just made: a read already running began before it, so this waits for that one, then
+ * fetches once more. At most one follow-up per key: an event and a reset arriving together share it, and a burst never cancels a slow
+ * read over and over.
  */
-function refresh(key: string, fetch: () => Promise<unknown>): Promise<unknown> {
+export function readAgain(key: string): Promise<void> {
+  const fetch = () => queryClient.refetchQueries({ queryKey: [key], type: "active" });
   const running = queryClient.getQueryCache().find({ queryKey: [key] })?.promise;
   if (!running) return fetch();
   if (!followUps.has(key)) followUps.set(key, running.then(noop, noop).then(() => (followUps.delete(key), fetch())));
-  return followUps.get(key)!;
+  return followUps.get(key)!.then(noop);
 }
 
-/** Every mounted view's refetch, so a live-stream `reset` (events.ts) can refetch them all. */
-export const reloadMounted = () =>
-  void Promise.all(queryClient.getQueryCache().findAll({ type: "active" }).map((q) => String(q.queryKey[0])).map((key) => refresh(key, () => queryClient.refetchQueries({ queryKey: [key], type: "active" }))));
+/** The reads a mounted view shows now, with the events each listens to. */
+export const activeQueries = () => queryClient.getQueryCache().findAll({ type: "active" }).map((q) => ({ key: String(q.queryKey[0]), meta: q.meta as Meta | undefined, data: q.state.data }));
 
 export interface Cached<T> {
   data: T | undefined;
   /** What's shown came from an earlier load (memory or storage) and a fresh one hasn't landed yet. */
   stale: boolean;
   error: string;
-  /** Refetch now (events, Refresh). */
+  /** Refetch now (Refresh, or after a change the page made). */
   reload: () => Promise<void>;
 }
 
@@ -228,15 +248,15 @@ const retryIn = (q: RQuery<any, any, any, any>) => {
 };
 
 /**
- * The response for `key`, cached: renders what's cached immediately, fetches on mount (and when `key` changes), and
- * re-renders when any loader of the same key lands. A 401 shows no error: App has signed out.
+ * The query's response, cached: renders what's cached immediately, fetches on mount (and when the key changes), and re-renders when
+ * any reader of the same key lands. A 401 shows no error: App has signed out.
  */
-export function useCached<T>(key: string, fetcher: () => Promise<T>, opts: { persist?: Persist; gcTime?: number } = {}): Cached<T> {
-  const q = useQuery({ queryKey: [key], queryFn: fetcher, meta: { persist: opts.persist ?? true }, refetchInterval: retryIn, ...(opts.gcTime === undefined ? {} : { gcTime: opts.gcTime }) }, queryClient);
+export function useQuery<T>(query: Query<T>): Cached<T> {
+  const { key, fetch, persist, gcTime, on, scoped, settleMs } = query;
+  const meta: Meta = { persist, ...(on ? { on } : {}), ...(scoped ? { scoped } : {}), ...(settleMs === undefined ? {} : { settleMs }) };
+  const q = useTanstackQuery({ queryKey: [key], queryFn: fetch, meta, refetchInterval: retryIn, ...(gcTime === undefined ? {} : { gcTime }) }, queryClient);
+  const reload = useCallback(() => readAgain(key), [key]);
   // Stale: loaded before this view opened (an earlier visit, or storage), until a load that lands after.
-  // The observer's own refetch: after the account changed (the cache cleared) it fills the emptied query again.
-  const refetch = q.refetch;
-  const reload = useCallback(() => refresh(key, refetch).then(noop), [key, refetch]);
   const opened = useRef({ key, at: Date.now() });
   if (opened.current.key !== key) opened.current = { key, at: Date.now() };
   return {

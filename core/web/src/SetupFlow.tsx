@@ -9,7 +9,8 @@ import { subscribe } from "./events";
 import { ConnectButton, type Connectable } from "./Connect";
 import { QrCode } from "./qr";
 import { Markdown } from "./markdown";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES } from "./queries";
+import { useQuery } from "./cache";
 import { Banner, Button, Field, Input, PageHeader, Segmented } from "./ui";
 import "./settings.css";
 import "./setup-flow.css";
@@ -222,16 +223,19 @@ function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state,
     [module, flow, step, onDone, onPressed, onUnsaved],
   );
   // The wait is over once this module's own sign-in reads connected after a `connections` event naming that connection
-  // (a burst keeps only its last one; a problem, a pasted key or another connection's change must not end it).
+  // (a burst keeps only its last one; a problem, a pasted key or another connection's change must not end it). The parent makes
+  // a new `onDone` each render: the subscription must not start over for it, or a re-render drops the event it was settling.
+  const finish = useRef(onDone);
+  finish.current = onDone;
   useEffect(() => {
     // A pairing step ends when its own pairing lands: a connection event (the token just saved) must not end it.
     if (step.kind !== "wait" || step.pairs || step.confirm || state !== "open") return;
     const connection = connect?.id;
     return subscribe(["connections"], (_task, info) => {
       if (connection !== undefined && info?.connection !== connection) return;
-      void connectionsApi.list().then((c) => c.tiles.some((t) => (connection !== undefined ? t.name === connection : t.module === module && t.signin) && t.view.state === "connected") && onDone(), () => {});
+      void connectionsApi.list().then((c) => c.tiles.some((t) => (connection !== undefined ? t.name === connection : t.module === module && t.signin) && t.view.state === "connected") && finish.current(), () => {});
     });
-  }, [step.kind, step.pairs, step.confirm, state, module, connect?.id, onDone]);
+  }, [step.kind, step.pairs, step.confirm, state, module, connect?.id]);
   return (
     <Step n={n} title={step.title ?? words(step.id)} state={state}>
       {step.text && (state === "open" || names(step, requestedStep())) && <Steps text={step.text} />}

@@ -5,9 +5,9 @@ import { useState } from "react";
 import { HttpStatusError } from "./kernel";
 import { uuid } from "./kernel-chat";
 import { opsApi, type ScheduledRow } from "./kernel-ops";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES } from "./queries";
+import { useQuery } from "./cache";
 import { QueryPage } from "./QueryPage";
-import { useEvents } from "./events";
 import { SkeletonLines } from "./Skeleton";
 import { cronText } from "./settings-format";
 import { agoLabel, runTime } from "./util";
@@ -32,7 +32,6 @@ const message = (e: unknown) =>
 
 export function ScheduledView() {
   const q = useQuery(QUERIES.board);
-  useEvents(["tasks", "settings"], q.reload);
   const header = <PageHeader title="Scheduled" sub="Everything that runs on its own. Times are in each schedule's time zone." actions={<a className="btn" href="#/agents/library">Browse the library</a>} />;
   const loading = <div className="sched-rows">{[0, 1, 2].map((i) => <div key={i} className="sched-row"><SkeletonLines lines={2} /></div>)}</div>;
   return (

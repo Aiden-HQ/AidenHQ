@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery } from "../../queries";
+import { useQuery } from "../../cache";
 import { appsApi } from "./apps-api";
 import { APP_QUERIES } from "./hooks";
 import { Banner, Button, Card, Facts, Field, Input, Select, Tag, Tags } from "../../ui";

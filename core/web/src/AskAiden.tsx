@@ -3,11 +3,11 @@
 // and the panel shows it. Its chats are a list (active, settled folded away) with New chat; a chat opens in the panel. Open
 // state lives in memory only.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useEvents } from "./events";
 import { AgentChat, Conversation, jobOf, NewChat, useMates } from "./ChatPane";
 import { ChatList } from "./ChatList";
 import { chatApi, sendRequests } from "./kernel-chat";
-import { QUERIES, chatsQuery, useQuery } from "./queries";
+import { QUERIES, chatsQuery } from "./queries";
+import { useQuery } from "./cache";
 import { askKey } from "./Shell";
 import { Button, Face, Kbd, SidePanel } from "./ui";
 
@@ -71,7 +71,6 @@ function AskPanel() {
   const roster = useQuery(QUERIES.chatAgents).data?.roster ?? [];
   const agent = roster.find((r) => r.key === store.agent) ?? { key: store.agent, name: store.agent === FRONT ? "Aiden" : store.agent };
   const chats = useQuery(chatsQuery(agent.key));
-  useEvents(["chat"], chats.reload);
   const close = useCallback(() => {
     store.open = false;
     emit();

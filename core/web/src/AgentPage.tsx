@@ -1,17 +1,17 @@
 // An agent's page (#/agents/all/<key>/<tab>): who it is and what it is doing, what waits on you, its tasks, what happened
 // (Activity), its handbook and its settings. Every edit here is a setting saved at once, with "Saved · Undo". A teammate's chat
 // is on its own page.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { AgentActivity } from "./AgentActivity";
 import { AgentHandbook } from "./AgentHandbook";
 import { AgentSettings } from "./AgentSettings";
-import { useLive } from "./events";
 import { usdFine as usd } from "./format";
 import { agentChange, agentRev, agentsApi, takesChat, teammateOf, type AgentPage as AgentView, type BehindRow, type Scorecard } from "./kernel-agents";
 import type { NeedRow } from "./kernel-home";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { needHref, needText } from "./needs";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES, agentPageQuery, scorecardQuery } from "./queries";
+import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { ago, stamp, stampOpts } from "./util";
 import { TASK_TONE, TASK_WORD } from "./own-tasks";
@@ -24,17 +24,14 @@ export type AgentTab = "overview" | "activity" | "handbook" | "settings";
 const TABS: [AgentTab, string][] = [["overview", "Overview"], ["activity", "Activity"], ["handbook", "Handbook"], ["settings", "Settings"]];
 
 export function AgentPage({ agentKey, tab }: { agentKey: string; tab: AgentTab }) {
-  const [page, setPage] = useState<AgentView | null>(null);
-  const [error, setError] = useState("");
-  const load = useCallback(
-    () => agentsApi.page(agentKey).then((p) => (setPage(p), setError("")), (e) => setError(e instanceof Error ? e.message : String(e))),
-    [agentKey],
-  );
+  const q = useQuery(agentPageQuery(agentKey));
+  const page = q.data ?? null;
+  const error = q.error;
+  const load = q.reload;
   const [note, setNote] = useState("");
   const roster = useQuery(QUERIES.roster);
   // One reload for what this page and the roster behind the sidebar show, after a save or an event.
   const reload = useCallback(() => Promise.all([load(), roster.reload()]), [load, roster.reload]);
-  useLive(["fleet", "tasks", "settings"], load);
   const live = useLiveSave(reload);
   if (!page)
     return (
@@ -158,11 +155,7 @@ function Behind({ rows, onDone }: { rows: BehindRow[]; onDone: () => unknown }) 
 
 /** The week at a glance: tasks done and cost per day, and the counts worth a look. Diagnostics, not a ranking. */
 function Week({ agentKey }: { agentKey: string }) {
-  const [s, setS] = useState<Scorecard | null>(null);
-  const [error, setError] = useState("");
-  const load = useCallback(() => agentsApi.scorecard(agentKey).then(setS, (e) => setError(e instanceof Error ? e.message : String(e))), [agentKey]);
-  useEffect(() => void load(), [load]);
-  useLive(["tasks", "fleet"], load);
+  const { data: s, error } = useQuery(scorecardQuery(agentKey));
   const info = "Diagnostics, not a ranking: agents have different jobs.";
   if (!s) return <Section title="This week" info={info} className="agp-rail">{error ? <EmptyState>Couldn't load this week's numbers.</EmptyState> : <SkeletonLines lines={5} />}</Section>;
   const day = (d: string) => new Date(`${d}T12:00:00`);

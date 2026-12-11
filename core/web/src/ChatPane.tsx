@@ -7,13 +7,13 @@ import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";
 import { CloseIcon } from "./components";
 import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, ranFor, shortTitle, type Line, type Stream } from "./conversation";
-import { useEvents } from "./events";
 import { isTeammate } from "./kernel-agents";
 import { StaleAnswer } from "./kernel-tasks";
 import { chatApi, sendRequests, streamPath, type Thread } from "./kernel-chat";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { Markdown } from "./markdown";
-import { QUERIES, chatsQuery, threadQuery, useQuery } from "./queries";
+import { QUERIES, chatsQuery, threadQuery } from "./queries";
+import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { Face, Tag } from "./ui";
 import { MAX_FILE, clockTime as clock, elapsed, fileSize, stamp, useMobile } from "./util";
@@ -84,9 +84,6 @@ export function Conversation({ agent: asked, task, mates, compact, intercept, se
   const load = query.reload;
   // Cards shown from an earlier load can't be decided until the fresh copy lands.
   const hold = query.stale;
-  // Changes arrive at once (events.ts): a message from either side, the run starting or ending, a card filed or decided.
-  useEvents(["chat", "tasks"], load, task);
-  useEvents(["approvals"], load);
   const [sheet, setSheet] = useState(false);
   const [sending, setSending] = useState<{ id: number; text: string; files: string[] }[]>([]);
   const replies = thread ? agentReplies(thread) : 0;
@@ -332,7 +329,6 @@ export function Conversation({ agent: asked, task, mates, compact, intercept, se
 /** The agent's current chat: its chat task, found through the agent. `compact` (Ask Aiden) drops the header's face. */
 export function AgentChat({ agent, ...rest }: Chat) {
   const chats = useQuery(chatsQuery(agent.key));
-  useEvents(["chat"], chats.reload);
   // The chat task is made by the first message (the kernel's POST /api/agents/:key/chat): until then `current` is null.
   const [made, setMade] = useState<string | null>(null);
   // The first message's chat can appear while its files are still landing: replacing the composer would lose them, and the

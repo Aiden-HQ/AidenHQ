@@ -1,8 +1,8 @@
 // Settings' building blocks, shared by every page: the page header, grouped rows, and the
 // read of one scope's rows with its history (`useSettingsRead`). A change is saved by SettingsCard (draft, receipt, Undo).
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useEvents } from "./events";
-import { settingsApi, type SettingsRead } from "./kernel-settings";
+import { useEffect, type ReactNode } from "react";
+import { useQuery } from "./cache";
+import { settingsQuery } from "./queries";
 import { PageHeader } from "./ui";
 
 export function Page({ title, sub, children, tools }: { title: string; sub?: ReactNode; children: ReactNode; tools?: ReactNode }) {
@@ -46,24 +46,7 @@ export type SettingsHook = ReturnType<typeof useSettingsRead>;
  * host-applied row is still applying. A refetch only replaces `data`: a card's draft and the bases it was made on stay.
  */
 export function useSettingsRead(scope: string) {
-  const [data, setData] = useState<SettingsRead | null>(null);
-  const [error, setError] = useState("");
-  const live = useRef(true);
-  // Set again on mount: StrictMode (the dev loop) unmounts and remounts once, and the first cleanup cleared it.
-  useEffect(() => {
-    live.current = true;
-    return () => void (live.current = false);
-  }, []);
-  const reload = useCallback(async () => {
-    try {
-      const r = await settingsApi.read(scope);
-      if (live.current) (setData(r), setError(""));
-    } catch (e) {
-      if (live.current) setError((e as Error).message);
-    }
-  }, [scope]);
-  useEffect(() => void reload(), [reload]);
-  useEvents(["settings"], reload);
+  const { data = null, error, reload } = useQuery(settingsQuery(scope));
   // Polled until the host settles: a host apply emits no settings event when it lands.
   const applying = data?.rows.some((r) => r.host === "pending" || r.host === "waiting_updater") ?? false;
   usePoll(() => applying && void reload(), 4_000);

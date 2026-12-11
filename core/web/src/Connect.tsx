@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { HttpStatusError } from "./kernel";
 import { connectionsApi, type ConnectionTile, type ConnectStarted, type PairStep } from "./kernel-connections";
-import { useEvents } from "./events";
+import { subscribe } from "./events";
 import { QrCode } from "./qr";
 import { Banner, Button, Dialog, Field, Input, OptionCard, type ButtonVariant } from "./ui";
 import "./setup-flow.css";
@@ -179,7 +179,7 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
     }
   };
 
-  useEvents(["connections"], () => void check());
+  useEffect(() => subscribe(["connections"], () => void check()), []);
   // A device sign-in has no address that returns here: ask the kernel while it is open.
   const waiting = started && "device" in started;
   useEffect(() => {

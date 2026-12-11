@@ -2,11 +2,11 @@
 // the marketplace pins, turned on, as a settings revision (Undo on the receipt); what it needs is connected on the Connections door.
 // `?entry=<name>` opens that listing's dialog (Aiden's suggestions link there).
 import { useEffect, useState } from "react";
-import { useEvents } from "./events";
 import { HttpStatusError } from "./kernel";
 import { modulesApi, type Listing, type MarketplaceRow } from "./kernel-modules";
 import { SavedReceipt, useLiveSave } from "./live-save";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES } from "./queries";
+import { useQuery } from "./cache";
 import { QueryPage } from "./QueryPage";
 import { titleOf } from "./shared/library-title";
 import { Banner, Button, Dialog, EmptyState, Input, PageHeader, safeHref, Section, Segmented, Tag, Tile, TileGrid } from "./ui";
@@ -30,7 +30,6 @@ export function LibraryView({ entry }: { entry?: string }) {
   const q = useQuery(QUERIES.modules);
   const sources = useQuery(QUERIES.marketplaces);
   const reload = () => Promise.all([q.reload(), sources.reload()]);
-  useEvents(["settings"], reload);
   // The install, and a source's add, move or removal, are settings revisions: the receipt's Undo takes them back.
   const live = useLiveSave(reload);
   const [search, setSearch] = useState("");

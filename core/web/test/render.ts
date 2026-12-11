@@ -6,7 +6,7 @@ import { afterEach, vi } from "bun:test";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { clearCache } from "../src/cache";
-import { resetEventsForTest } from "../src/events";
+import { listen, resetEventsForTest } from "../src/events";
 import { resetSignedOutForTest } from "../src/kernel";
 import { dismissToast, toastsNow } from "../src/toast";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
@@ -103,9 +103,10 @@ class FakeEventSource {
   }
   close() {}
 }
-/** Replaces EventSource; `emit` pushes a named event down the stream the view opened last. */
+/** Replaces EventSource and opens the stream (App's frame opens it on the board); `emit` pushes a named event down it. */
 export function fakeEvents() {
   stubGlobal("EventSource", FakeEventSource);
+  listen();
   return { emit: (name: string, data: unknown = {}) => act(async () => FakeEventSource.last!.emit(name, JSON.stringify(data))) };
 }
 

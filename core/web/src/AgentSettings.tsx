@@ -1,14 +1,14 @@
 // An agent's Settings tab: its model (the pick for the provider in use), how many jobs it runs at once, its routines and what it may
 // touch. Each control is an `agent`, `schedule` or `grant` subject saved at once; the receipt under the page's title offers Undo,
 // and a save that lost to another change shows the current value.
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { AgentGrants } from "./AgentGrants";
-import { useLive } from "./events";
 import type { AgentPage } from "./kernel-agents";
-import { opsApi, type ScheduledRow } from "./kernel-ops";
+import { type ScheduledRow } from "./kernel-ops";
 import { providerName } from "./kernel-provider";
 import { settingsApi, type RevisionRow, type SettingRow } from "./kernel-settings";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES, settingsQuery } from "./queries";
+import { useQuery } from "./cache";
 import { titleOf } from "./shared/library-title";
 import type { useLiveSave } from "./live-save";
 import { ScheduleField } from "./ScheduleField";
@@ -36,10 +36,9 @@ export function AgentSettings({ page, live, reload }: { page: AgentPage; live: R
 
 /** The provider in use: the model pick is per provider, so switching provider keeps each one's pick. */
 function Model({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiveSave> }) {
-  const [provider, setProvider] = useState<string | null>(null);
   // Read again on every settings change: a provider switched in another tab must move the pick this Save edits.
-  // ignore: an unread provider keeps the default's catalog
-  useLive(["settings"], () => settingsApi.read("core").then((r) => setProvider(String(r.rows.find((x) => x.key === "setting:model_provider")?.value ?? "openrouter")), () => {}));
+  const core = useQuery(settingsQuery("core")).data;
+  const provider = core ? String(core.rows.find((x) => x.key === "setting:model_provider")?.value ?? "openrouter") : null;
   const row = field(page, "models");
   const [catalog, refreshCatalog] = useModelCatalog(provider);
   const picks = (row?.value ?? {}) as Models;
@@ -142,10 +141,10 @@ function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof us
 
 /** Its routines: each pauses or resumes at once, on the revision the Scheduled page reads. */
 function Routines({ page, live, reload }: { page: AgentPage; live: ReturnType<typeof useLiveSave>; reload: () => unknown }) {
-  const [rows, setRows] = useState<ScheduledRow[] | null>(null);
-  const load = useCallback(() => opsApi.schedules().then((r) => setRows(r.rows), () => setRows([])), []);
-  useEffect(() => void load(), [load, page.profile.schedules]);
-  const mine = (rows ?? []).filter((s) => s.agent.key === page.profile.key);
+  // The board carries every schedule (the Scheduled page's read).
+  const board = useQuery(QUERIES.board);
+  const load = board.reload;
+  const mine = (board.data?.schedules ?? []).filter((s) => s.agent.key === page.profile.key);
   if (!mine.length) return null;
   return (
     <Section title="Routines" hint="Each runs on its schedule while it is on.">

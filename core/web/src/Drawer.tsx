@@ -1,11 +1,12 @@
 // The task page (#/t/<id or identifier>): a task's actions, facts, description, sub-tasks, the cards waiting on it, files, its
 // repeat, attempts and the thread with a comment box. Over the page it was opened from; Escape or the close button goes back.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApprovalCard } from "./ApprovalCard";
 import { AssignPicker } from "./AssignPicker";
 import { AssignTrigger } from "./AssignTrigger";
 import { CloseIcon } from "./components";
-import { useEvents } from "./events";
+import { useQuery } from "./cache";
+import { taskQuery } from "./queries";
 import { BUCKETS, numberOf, prefixOf, tasksApi, type Board, type IssueView, type TaskPlan } from "./kernel-tasks";
 import { assignable, personOf, shortName } from "./own-tasks";
 import { Repeats } from "./TaskRepeats";
@@ -24,8 +25,6 @@ import { toast } from "./toast";
 const MAX_FILE = 25 * 1024 * 1024;
 
 export function TaskPage({ refId, t, onClose }: { refId: string; t: TasksState; onClose: () => void }) {
-  const [issue, setIssue] = useState<IssueView | null>(null);
-  const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [assign, setAssign] = useState<HTMLElement | null>(null);
   const [editing, setEditing] = useState(false);
@@ -34,10 +33,10 @@ export function TaskPage({ refId, t, onClose }: { refId: string; t: TasksState; 
   const prefix = prefixOf(t.board);
   const n = numberOf(refId);
   const known = t.board ? [...BUCKETS.flatMap((b) => t.board!.buckets[b]), ...t.board.work, ...t.board.done].find((c) => c.id === refId || c.identifier === refId || (n !== undefined && numberOf(c.identifier) === n))?.id : undefined;
-  const load = useCallback(() => (known ? tasksApi.task(known) : tasksApi.find(refId, prefix)).then((v) => (setIssue(v), setError("")), (e: Error) => setError(e.message)), [refId, known, prefix]);
-  useEffect(() => void load(), [load]);
-  // The task's own events, and its sub-tasks': a child's change names the child, and the list here is the parent's.
-  useEvents(["tasks", "approvals"], load, issue ? [issue.id, ...issue.children.map((c) => c.id), ...(issue.lineage?.rows.map((r) => r.task.id) ?? [])] : undefined);
+  const q = useQuery(known ? taskQuery(known) : taskQuery(refId, prefix));
+  const issue = q.data ?? null;
+  const error = q.error;
+  const load = q.reload;
   // Opening a task reads it: its unread mark goes.
   const id = issue?.id;
   useEffect(() => void (id && tasksApi.read(id).catch(() => {})), [id]);

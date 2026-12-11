@@ -6,14 +6,14 @@ import { Invite } from "./Invite";
 import { PasswordReset } from "./PasswordReset";
 import { Consent, SignIn } from "./SignIn";
 import { isCategory, type Category } from "./settings-layout";
-import { clearCache, clearSession, setAccount } from "./cache";
-import { useEvents } from "./events";
+import { clearCache, clearSession, setAccount, useQuery } from "./cache";
+import { listen } from "./events";
 import { FreshnessStrip } from "./FreshnessStrip";
 import { isSignedOut, onSignedOut, type C, type Of } from "./kernel";
 import type { AgentTab } from "./AgentPage";
 import type { ModuleTab } from "./ModulePage";
 import { NATIVE_PAGES } from "./modules/apps-platform/data";
-import { QUERIES, VIEW_CHUNKS, hashPath, useQuery, useHome } from "./queries";
+import { QUERIES, VIEW_CHUNKS, hashPath, useHome } from "./queries";
 import { HomeView } from "./Home";
 import { BriefDrawer } from "./Brief";
 import { bootedBuild, recheckBuild } from "./build-check";
@@ -287,21 +287,6 @@ function viewOf(r: Route): View | null {
   }
 }
 
-/** `f`, run once a burst of calls has been quiet for `ms`, and at least every `most` while a burst goes on. */
-function useSettled(f: () => unknown, ms = 2_000, most = 6_000) {
-  const ref = useRef(f);
-  ref.current = f;
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const first = useRef(0);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  return useCallback(() => {
-    clearTimeout(timer.current);
-    first.current ||= Date.now();
-    const run = () => ((first.current = 0), void ref.current());
-    timer.current = setTimeout(run, Math.max(0, Math.min(ms, first.current + most - Date.now())));
-  }, [ms, most]);
-}
-
 type SessionView = Of<typeof C.SessionView>;
 
 /** A signed-in member on the owner's Board: Sign out is the one way on (the session ends once the kernel confirmed it). */
@@ -382,6 +367,8 @@ export function App() {
 /** The signed-in board: every read the frame makes lives here, so signing out (App) unmounts them all. */
 function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; page: Route; closeOverlay: () => void }) {
   const sessionQ = useQuery(QUERIES.session);
+  // Live updates for every read the frame's views show.
+  useEffect(listen, []);
   // Held in state: adopting the account (setAccount below) can clear the cache entry it came from.
   const [session, setSession] = useState<SessionView | null>(null);
   // The account whose device cache is in use (set once the session has been checked against it): nothing cached shows before that.
@@ -389,8 +376,6 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
   useEffect(() => void (sessionQ.data && setSession(sessionQ.data)), [sessionQ.data]);
   // Home's badge: the one Home entry Home itself reads (one event, one server build), refetched on Home's events.
   const homeQ = useHome();
-  // Events come in bursts (an agent's every step): one read after they settle.
-  useEvents(["home", "approvals", "tasks"], useSettled(homeQ.reload));
   const needsCount = homeQ.count;
   // A deploy landed while this tab was open: the session read names the server's build.
   const [booted] = useState(bootedBuild);
@@ -398,7 +383,6 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
   useEffect(() => recheckBuild(reloadSession), [reloadSession]);
   const newBuild = !!booted && !!sessionQ.data?.build && sessionQ.data.build !== booted;
   const reconnectQ = useQuery(QUERIES.reconnect);
-  useEvents(["connections"], reconnectQ.reload);
   const toasts = useToasts();
   // The palette's New task: Tasks opens its dialog and clears this.
   const [creating, setCreating] = useState(false);
@@ -459,8 +443,6 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
   const pagesQ = useQuery(QUERIES.pages);
   const rosterQ = useQuery(QUERIES.roster);
   const pages = pagesQ.data?.pages ?? [];
-  // Turning a module on or off adds or removes its page: the Agents door's Features follow the settings and fleet streams.
-  useEvents(["settings", "fleet"], pagesQ.reload);
 
   // A member's session is real but the Board is the owner's: the kernel answers its reads 403 not_owner, so say so (never a connectivity splash).
   if (session?.role === "member") return <NotOwner name={session.name} />;

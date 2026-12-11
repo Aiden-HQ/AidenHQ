@@ -2,9 +2,10 @@
 // terms, its sign-in state and its Connect), and the model each role runs on for that provider. Choosing the provider and the
 // picks are settings: the card keeps a draft, saves once and can Undo. Signing in, reconnecting and the OpenRouter key act at
 // once, on this page, not on a Connections tile. Each provider keeps its own picks.
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useEvents } from "./events";
-import { HttpStatusError, type C, type Of } from "./kernel";
+import { useEffect, useRef, useState } from "react";
+import { useQuery } from "./cache";
+import { QUERIES } from "./queries";
+import { HttpStatusError } from "./kernel";
 import { providerApi, providerName, type ProviderTile, type Started } from "./kernel-provider";
 import { SettingsCard, History, pick } from "./SettingsForm";
 import { Group, Page, type SettingsHook } from "./settings-ui";
@@ -12,7 +13,6 @@ import { Banner, Button, Input, ModelPicker, StatusDot, Tag, type StatusTone } f
 import { useModelCatalog } from "./useModelCatalog";
 import "./model-provider.css";
 
-type Connections = Of<typeof C.Connections>;
 type Pick = { model?: string };
 type Picks = Record<string, Partial<Record<string, Pick>>>;
 
@@ -181,18 +181,11 @@ function PicksControl({ value, set, provider, suggestions }: { value: unknown; s
 }
 
 export function ModelProviderPage({ owner, models, settings: { data, error, reload } }: { owner: boolean; /** Model ids worth offering (the agents' own). */ models: string[]; settings: SettingsHook }) {
-  const [conns, setConns] = useState<Connections | null>(null);
-  const [cerr, setCerr] = useState("");
-  const readConns = useCallback(async () => {
-    try {
-      setConns(await providerApi.read());
-      setCerr("");
-    } catch (e) {
-      setCerr(e instanceof Error ? e.message : String(e));
-    }
-  }, []);
-  useEffect(() => void readConns(), [readConns]);
-  useEvents(["connections"], readConns);
+  // The Connections door's read: the providers' tiles and which one is active.
+  const connsQ = useQuery(QUERIES.connections);
+  const conns = connsQ.data ?? null;
+  const cerr = connsQ.error;
+  const readConns = connsQ.reload;
 
   const rows = data?.rows ?? [];
   const provider = pick(rows, ["model_provider"]);
