@@ -47,6 +47,9 @@ agents:
       # Pausing a looping routine narrows authority (change_settings); resuming it widens it, so the AI reviewer reads it.
       # fleet_operate (stop a run, restart a module's service) is the settler's alone; the AI reviewer reads each one.
       core?: [change_settings, change_authority, fleet_catalog, fleet_operate, source_replay]
+      # A local module whose folder on the instance's main moved past its running pin (the core's drift incident): pinned at main,
+      # landing nothing; the AI reviewer reads the whole change from the running pin.
+      code?: [pin_module]
       monitoring?: [alerts, prometheus_query]
       grafana?: read
       # The host's own Grafana (the monitoring module's mcp-grafana), where Grafana isn't Grafana Cloud.
@@ -56,12 +59,15 @@ agents:
       # Where the product-bug issues the Maintainer filed stand; the prefilled link when no Maintainer can file one.
       # github_issue_label: the label a gate waits on (e.g. `legacy` on a pull request), which it decides itself.
       # github_search_issues: the weekly review's Dependabot stragglers (the product repo's open Dependabot pull requests).
-      github?: [github_product_issue_status, github_issue_list, github_issue_read, github_search_issues, github_wait, github_issue_label]
+      github?: [github_product_issue_status, github_issue_list, github_issue_read, github_search_issues, github_wait, github_issue_label, pr_state, github_pr_files]
       # Upstream state for a monitor's "could not verify" (release tags, changelogs): repository files and releases, read-only.
       github_official?: [get_file_contents, list_releases, get_latest_release, get_release_by_tag, list_tags]
       github_report_link?: [github_issue_link]
       ship?: [ship_status]
       security?: [scan_status]
+      # Reads only: why a review gate or a machine's upkeep is stuck.
+      code_review?: [code_review_runs, code_review_run_detail, code_review_gate]
+      server_manager?: [server_manager_status, server_manager_check]
       # The notes: its one correction tool, meeting notes.
       meetings?: [meeting_notes_search, meeting_note_read, meeting_note_correct]
       # The owner-task recheck (skill owner-triage) reads each task's source: reads only, each when installed.

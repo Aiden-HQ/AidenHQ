@@ -87,5 +87,7 @@ export const DECL: SourceDecl = {
   reads: {
     // The `emails` scope's next batch (emails.ts).
     no_email: `SELECT user_id, handle FROM src_github.users WHERE workspace_id = $1 AND email IS NULL AND NOT coalesce(is_bot, false) AND handle IS NOT NULL AND user_id ~ '^[0-9]+$' AND user_id::bigint > $2::bigint ORDER BY user_id::bigint LIMIT ${EMAILS_BATCH}`,
+    // The attempt whose jobs are stored, of each listed run (velocity.ts reads a completed attempt's jobs once).
+    jobs_read: "SELECT run_id, jobs_attempt FROM src_github.wf_run WHERE workspace_id = $1 AND repo = $2 AND run_id = ANY($3::text[]) AND jobs_attempt IS NOT NULL",
   },
 };

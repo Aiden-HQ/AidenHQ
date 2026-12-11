@@ -37,6 +37,31 @@ export const legacyHint = (tool: string): string => {
   const to = Object.hasOwn(LEGACY_TOOLS, tool.toLowerCase()) ? LEGACY_TOOLS[tool.toLowerCase()] : undefined;
   return to ? ` \`${tool}\` is now ${to.map((t) => `core ${t}`).join(" or ")}.` : "";
 };
+/** A tool name as sorted word tokens, a connection prefix (`grading__`) dropped: `task_get` and `get_task` read alike. */
+const tokensOf = (tool: string) => [...new Set(tool.toLowerCase().replace(/^.*__/, "").split(/[^a-z0-9]+/).filter(Boolean))].sort();
+
+/**
+ * Where an unknown tool's name points: the same tool on another connection the run holds; else one it holds no grant for (a grant
+ * gap, named so the Steward can act); else its nearest tools by shared name words, at most 3. Empty when nothing is close.
+ */
+export async function didYouMean(pool: { query: (sql: string, args: unknown[]) => Promise<{ rows: unknown[] }> }, ws: string, agent: string, offered: readonly ToolView[], tool: string, untrusted: boolean): Promise<string> {
+  const want = tokensOf(tool);
+  if (!want.length) return "";
+  const same = (t: { tool: string }) => tokensOf(t.tool).join(" ") === want.join(" ");
+  const mine = offered.filter((t) => !isTail(t));
+  const held = mine.filter(same);
+  const said = tool.slice(0, 80);
+  if (held.length) return ` \`${said}\` is on ${held.slice(0, 3).map((t) => `${t.connection} ${t.tool}`).join(" or ")}.`;
+  // A grant gap names a connection: an untrusted session sees only the core's tools, never another connection's name (ADR 0022).
+  const gap = untrusted ? [] : z.array(z.object({ connection: z.string(), tool: z.string() })).parse((await pool.query("select t.connection, t.tool from core.tools t where t.workspace_id = $1 and not exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = $2 and g.connection = t.connection and g.tool = t.tool)", [ws, agent])).rows).filter((t) => same(t) && !isTail(t));
+  if (gap.length) return ` \`${gap[0]?.tool}\` exists on ${gap.slice(0, 3).map((t) => t.connection).join(" or ")} but your grants do not include it: a grant gap for the Steward, not a tool you can reach.`;
+  const near = mine
+    .map((t) => { const has = new Set(tokensOf(t.tool)); const n = want.filter((w) => has.has(w)).length; return { t, score: n / (want.length + has.size - n) }; })
+    .filter((h) => h.score >= 0.3)
+    .sort((a, b) => b.score - a.score || (key(a.t) < key(b.t) ? -1 : 1))
+    .slice(0, 3);
+  return near.length ? ` Closest of yours: ${near.map((h) => `${h.t.connection} ${h.t.tool}`).join(", ")}.` : "";
+}
 const isTail = (t: Pick<ToolView, "connection" | "tool">) => t.connection === "core" && TAIL_NAMES.has(t.tool);
 
 /** A day as `YYYY-MM-DD` (UTC). */

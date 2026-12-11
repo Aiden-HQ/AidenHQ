@@ -149,7 +149,7 @@ const uncertainBody = (rows: z.infer<typeof Remaining>[]): string => {
   return [BEGIN,
     `${rows.length} write${rows.length === 1 ? "" : "s"} made before the move to the new core may or may not have reached ${rows.length === 1 ? "its vendor" : "their vendors"}. None of them was sent again, and none will be.`,
     "",
-    "Each is recorded as unknown. Open its card to see the exact stored request (whatever its place in Agents › Decisions) and record whether it arrived. Nothing is re-sent automatically: if one did not arrive, ask for it again on its task. This item closes when every write has an outcome; closed before then, it returns while any is still unknown.",
+    "Each is recorded as unknown. Open its card to see the exact stored request (whatever its place in Agents › Decisions) and record whether it arrived. Nothing is re-sent automatically: if one did not arrive, ask for it again on its task. This item closes when every write has an outcome; closed before then, it stays closed, and a later proof still settles the write.",
     "",
     ...lines,
     END,
@@ -201,15 +201,16 @@ async function syncUncertain(d: { store: Store; work: WorkDeps }, tx: Tx, ws: Wo
   const owner = UserId.optional().parse((await tx.query("select id from core.users where workspace_id = $1 and role = 'owner' order by created_at limit 1", [ws])).rows[0]?.id);
   // Without an owner there is no one to file the item with: the import report still lists every record.
   if (!owner) return void (await listed(tx, ws, "tail", { kind: "uncertain-writes", ref: "no-owner", why: `${rows.length} uncertain writes listed in the import report: no owner to file one item with` }));
-  // The generation's key is its oldest unproven write, so an item closed after an earlier set never swallows a later one.
+  // An item the owner closed while a write it lists was still unknown is dismissed, whatever has been proven since: it is not filed again.
+  // One closed after its writes were proven (the system closes it) lists none of the remaining ones.
+  const dismissed = await tx.query(
+    `select 1 from cutover.obligations o join core.tasks t on t.workspace_id = o.workspace_id and t.id = o.task_id
+     where o.workspace_id = $1 and o.key like $2 and t.status in ('done', 'cancelled') and exists (select 1 from unnest($3::text[]) w where position(w in t.body) > 0) limit 1`,
+    [ws, `${UNCERTAIN_TASK}%`, rows.map((r) => r.id)],
+  );
+  if (dismissed.rows.length) return;
   const oldest = rows[0];
   if (!oldest) return;
-  // A generation the owner closed while a doubt remained is not reused: the next one files under a new key.
-  const filed = await tx.query(
-    "select count(*)::int as n from cutover.obligations where workspace_id = $1 and key like $2",
-    [ws, `${UNCERTAIN_TASK}%`],
-  );
-  const generation = z.coerce.number().int().parse(filed.rows[0]?.n) + 1;
   const task = await createTask({ ...d.work, tx, ws }, {
     title: UNCERTAIN_TITLE,
     body,
@@ -217,12 +218,12 @@ async function syncUncertain(d: { store: Store; work: WorkDeps }, tx: Tx, ws: Wo
     markers: [UNCERTAIN_MARKER],
     by: SYSTEM,
     authority: "owner",
-    effect: { key: `${UNCERTAIN_MARKER}:${oldest.id}:${generation}`, item: UNCERTAIN_MARKER },
+    effect: { key: `${UNCERTAIN_MARKER}:${oldest.id}`, item: UNCERTAIN_MARKER },
   });
   await tx.query("update core.tasks set labels = array_append(labels, 'needs-response') where workspace_id = $1 and id = $2 and not ('needs-response' = any(labels))", [ws, task]);
   await tx.query(
     "insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, task_id, payload) values ($1, $2, $3, $4, 'imported', $5, $6) on conflict do nothing",
-    [ws, `${UNCERTAIN_TASK}:${oldest.id}:${generation}`, KERNEL, "records.uncertain", task, "{}"],
+    [ws, `${UNCERTAIN_TASK}:${oldest.id}`, KERNEL, "records.uncertain", task, "{}"],
   );
 }
 

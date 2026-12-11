@@ -102,7 +102,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     const [kind = "", ...rest] = scope.split(":");
     const name = rest.join(":");
     if (kind === "org") return orgFetch(name, r, tuning);
-    if (kind === "velocity") return velocityFetch(name, r, tuning);
+    if (kind === "velocity") return velocityFetch(name, r, tuning, deps.config.jobsRead);
     if (kind === "branch") return branchFetch(name, r);
     if (kind === "emails" && r.mode === "history") return unserved(r.from);
     if (kind === "emails") return deps.config.noEmail ? emailsFetch(name, r, deps.config.noEmail) : { page: { items: [], done: true } };

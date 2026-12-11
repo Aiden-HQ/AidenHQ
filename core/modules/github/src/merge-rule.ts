@@ -62,7 +62,8 @@ export const MergeState = z.looseObject({
           number: z.number(),
           state: z.string(),
           title: z.string().optional(),
-          author: z.looseObject({ login: z.string() }).nullish(),
+          // Who opened it: the login and its kind (`Bot` for an App or a bot account; GraphQL logins carry no `[bot]` suffix).
+          author: z.looseObject({ login: z.string(), __typename: z.string().optional() }).nullish(),
           maintainerCanModify: z.boolean().optional(),
           headRepository: z.looseObject({ nameWithOwner: z.string() }).nullish(),
           isDraft: z.boolean().optional(),

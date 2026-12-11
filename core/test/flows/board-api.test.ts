@@ -109,6 +109,8 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
   const scout = await x.agent("scout");
   // The owner's other agent-asks: one waits on the owner, one on another agent (never the owner's).
   const ask = await x.tx((t) => createTask(t, { title: "Which vendor?", assignee: { agent: scout }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r1", wait: "o:reply:q", requester: { kind: "owner" } } }));
+  const said = (await x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'external', 'Which vendor?') returning id", [x.ws, ask, JSON.stringify({ kind: "agent", agent: scout })]))[0].id;
+  await x.q("insert into core.effects (workspace_id, effect_key, work_item, kind, ref_id) values ($1, 'ask:test', $2, 'ask', $3)", [x.ws, `task:${ask}`, String(said)]);
   await x.tx((t) => createTask(t, { title: "Child waits on parent", assignee: { agent: scout }, parent: ask, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r2", wait: "o:reply:p", requester: { kind: "agent", agent: scout, task: ask } } }));
   const people = await x.call("POST", "/api/tasks", { input: { title: "Reply to Dana", assignee: "me", labels: ["needs-response"] } });
   const waitingOn = await x.call("POST", "/api/tasks", { input: { title: "Legal review", assignee: "me", labels: ["waiting-on"] } });
@@ -137,6 +139,22 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
   for (const ref of [`task:${ask}`, `task:${waitingId}`]) await x.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '1 hour')", [x.ws, x.ownerId, ref]);
   const after = await x.call("GET", "/api/home");
   expect(after.body).toMatchObject({ needs: { total: 3 }, waiting: { total: 0, rows: [] } });
+});
+
+test("needs you keeps a waiting question after effect retention prunes its ask", async () => {
+  const x = await open();
+  const scout = await x.agent("scout");
+  const other = await x.agent("other");
+  const ask = await x.tx((t) => createTask(t, { title: "Which vendor?", assignee: { agent: scout }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r1", wait: "o:reply:q", requester: { kind: "owner" } } }));
+  const said = (await x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'external', 'Which vendor?') returning id", [x.ws, ask, JSON.stringify({ kind: "agent", agent: scout })]))[0].id;
+  await x.q("insert into core.effects (workspace_id, effect_key, work_item, kind, ref_id) values ($1, 'ask:durable', $2, 'ask', $3)", [x.ws, `task:${ask}`, String(said)]);
+  // Another agent's later note is not the question.
+  await x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'external', 'unrelated note')", [x.ws, ask, JSON.stringify({ kind: "agent", agent: other })]);
+  // The retention job deletes the run's ask effect 62 days after it ended; the task and its question comment remain.
+  await x.q("delete from core.effects where workspace_id = $1 and effect_key = 'ask:durable'", [x.ws]);
+  const home = z.object({ needs: z.object({ total: z.number(), rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable(), question: z.object({ text: z.string() }).optional() })) }) }).parse((await x.call("GET", "/api/home")).body);
+  expect(home.needs.total).toBe(1);
+  expect(home.needs.rows.find((r) => r.task?.id === ask)?.question?.text).toBe("Which vendor?");
 });
 
 test("an agent's page lists the needs the board attributes to it, including a card on a chat task its task list leaves out", async () => {
@@ -282,8 +300,11 @@ test("Home asks the open question, an FYI says its notice, and module labels rea
   // Another agent speaks on the task after the ask: the question is still the ask's.
   await x.tx((t) => comment(t, task, { body: "unrelated note", by: { kind: "agent", agent: other, attempt: AttemptId.parse(randomUUID()) } }));
   await x.tx((t) => recordNotice(t.tx, t.ws, { source: "core", key: "n1", actor: { kind: "agent", agent: other, attempt: AttemptId.parse(randomUUID()) }, task, notice: { kind: "info", text: "Disk is nearly full" } }));
-  const home = z.object({ needs: z.object({ rows: z.array(z.object({ kind: z.string(), question: z.object({ text: z.string() }).optional() })) }), since: z.object({ items: z.array(z.object({ kind: z.string(), text: z.object({ text: z.string(), untrusted: z.boolean() }) })) }) }).parse((await x.call("GET", "/api/home")).body);
-  expect(home.needs.rows.find((r) => r.kind === "answer")?.question?.text).toBe("Which vendor?");
+  // A reply wait that never carried a question (an imported chat's placeholder) is no ask: it neither shows nor counts.
+  await x.tx((t) => createTask(t, { title: "Chat", assignee: { agent: other }, by: x.owner, authority: "owner", waiting: { kind: "reply", wait: "import:chat", requester: { kind: "owner" } } }));
+  const home = z.object({ needs: z.object({ total: z.number(), rows: z.array(z.object({ kind: z.string(), question: z.object({ text: z.string() }).optional() })) }), since: z.object({ items: z.array(z.object({ kind: z.string(), text: z.object({ text: z.string(), untrusted: z.boolean() }) })) }) }).parse((await x.call("GET", "/api/home")).body);
+  expect(home.needs.rows.filter((r) => r.kind === "answer").map((r) => r.question?.text)).toEqual(["Which vendor?"]);
+  expect(home.needs.total).toBe(home.needs.rows.length);
   expect(home.since.items.find((r) => r.kind === "fyi")?.text).toEqual({ text: "Disk is nearly full", untrusted: true });
 
   await x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'probe', 'official', 'd', 'loaded') on conflict do nothing", [x.ws]);

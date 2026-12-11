@@ -56,9 +56,10 @@ export function handler<I>(o: {
 
 class Retired extends Error {}
 
-// Suspension, cancellation and fencing unwind through the handler; a catch must rethrow them untouched.
+// Suspension, cancellation and fencing (a lost lease, or a run whose handler already returned) unwind through the handler;
+// a catch must rethrow them untouched.
 export const isEngineControl = (err: unknown): boolean =>
-  err instanceof SuspendTask || err instanceof CancelledTask || err instanceof FailedTask;
+  err instanceof SuspendTask || err instanceof CancelledTask || err instanceof FailedTask || err instanceof RunEnded;
 
 type EngineOpts = {
   leaseSeconds: number;
@@ -114,7 +115,12 @@ export async function startEngine(store: Store, handlersFor: (engine: Engine) =>
           });
         return { incompatible: true, from: spec.contract, successor };
       }
-      return h.run(spec.input, stepCtx(tctx, claim, origKey), spec);
+      const fence = runFence();
+      try {
+        return await h.run(spec.input, stepCtx(tctx, claim, origKey, fence), spec);
+      } finally {
+        await fence.close();
+      }
     });
   }
   let wake: Awaited<ReturnType<typeof wakeLoop>> | undefined;
@@ -144,29 +150,82 @@ export async function startEngine(store: Store, handlersFor: (engine: Engine) =>
   };
 }
 
-function stepCtx(t: TaskContext, claim: ClaimedTask, origKey: string): StepCtx {
+/** Thrown into work a handler left running (a deadline race it won) when that work next touches its finished run. */
+class RunEnded extends Error {
+  constructor() {
+    super("engine: the run already ended; work it left running stops here");
+  }
+}
+
+type Fence = ReturnType<typeof runFence>;
+
+// Absurd re-arms its lease watchdog (which exits the process at twice the lease) on every checkpoint and heartbeat, and
+// accepts a checkpoint even after the run completed. So a run's context lives exactly as long as its handler: every SDK call
+// checks the fence first, and once the handler settles, the calls that re-arm the watchdog or move the run (checkpoints,
+// heartbeats, waits) finish before the SDK clears its timers. Lookups are only rechecked: they change nothing.
+function runFence() {
+  let closed = false;
+  const inflight = new Set<Promise<unknown>>();
+  const open = () => {
+    if (closed) throw new RunEnded();
+  };
+  return {
+    open,
+    async lookup<T>(fn: () => Promise<T>): Promise<T> {
+      open();
+      const v = await fn();
+      open();
+      return v;
+    },
+    call<T>(fn: () => Promise<T>): Promise<T> {
+      if (closed) return Promise.reject(new RunEnded());
+      const p = fn();
+      inflight.add(p);
+      void p.then(
+        () => inflight.delete(p),
+        () => inflight.delete(p),
+      );
+      return p;
+    },
+    async close() {
+      closed = true;
+      await Promise.allSettled([...inflight]);
+    },
+  };
+}
+
+function stepCtx(t: TaskContext, claim: ClaimedTask, origKey: string, fence: Fence): StepCtx {
   return {
     runId: t.taskID,
     attempt: claim.attempt,
     final: claim.max_attempts !== null && claim.attempt >= claim.max_attempts,
     origKey,
-    step: (name, fn) => t.step(name, fn),
-    async waitFor(name, o) {
-      const stepName = `${o.kind}:${name}`;
-      // Absurd stores no checkpoint for a timeout, so a replay would wait again; this marker makes expiry final.
-      const expired = await t.beginStep<boolean>(`${stepName}:expired`);
-      if (expired.done) return "expired";
-      const timeout = o.expiresAt === undefined ? undefined : Math.max(0, Math.ceil((o.expiresAt.getTime() - Date.now()) / 1000));
-      try {
-        const payload = await t.awaitEvent(waitName(origKey, o.kind, name), timeout === undefined ? { stepName } : { stepName, timeout });
-        return o.schema.parse(payload);
-      } catch (err) {
-        if (!(err instanceof TimeoutError)) throw err;
-        await t.completeStep(expired, true);
-        return "expired";
-      }
+    async step(name, fn) {
+      const handle = await fence.lookup(() => t.beginStep<Awaited<ReturnType<typeof fn>>>(name));
+      if (handle.done) return handle.state;
+      // The step's own work is not drained: a stuck vendor call must not hold the run open after its handler returned.
+      fence.open();
+      const value = await fn();
+      return fence.call(() => t.completeStep(handle, value));
     },
-    sleepUntil: (name, at) => t.sleepUntil(`timer:${name}`, at),
-    heartbeat: () => t.heartbeat(),
+    waitFor: (name, o) => waitFor(t, fence, origKey, name, o),
+    sleepUntil: (name, at) => fence.call(() => t.sleepUntil(`timer:${name}`, at)),
+    heartbeat: () => fence.call(() => t.heartbeat()),
   };
+}
+
+async function waitFor<T>(t: TaskContext, fence: Fence, origKey: string, name: string, o: { kind: WaitKind; expiresAt?: Date; schema: z.ZodType<T> }): Promise<T | "expired"> {
+  const stepName = `${o.kind}:${name}`;
+  // Absurd stores no checkpoint for a timeout, so a replay would wait again; this marker makes expiry final.
+  const expired = await fence.lookup(() => t.beginStep<boolean>(`${stepName}:expired`));
+  if (expired.done) return "expired";
+  const timeout = o.expiresAt === undefined ? undefined : Math.max(0, Math.ceil((o.expiresAt.getTime() - Date.now()) / 1000));
+  try {
+    const payload = await fence.call(() => t.awaitEvent(waitName(origKey, o.kind, name), timeout === undefined ? { stepName } : { stepName, timeout }));
+    return o.schema.parse(payload);
+  } catch (err) {
+    if (!(err instanceof TimeoutError)) throw err;
+    await fence.call(() => t.completeStep(expired, true));
+    return "expired";
+  }
 }

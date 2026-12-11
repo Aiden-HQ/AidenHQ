@@ -85,7 +85,7 @@ export function parseChanges(changes: Change[], ctx: KindCtx): { changes: Change
     }
     if (!(schema instanceof z.ZodType)) return { ...refuse("invalid", `${key} has no schema`), subject: key };
     const v = schema.safeParse(c.value);
-    if (!v.success) return { ...refuse("invalid", v.error.issues.map((i) => i.message).join("; ")), subject: key };
+    if (!v.success) return { ...refuse("invalid", `${key}: ${v.error.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ${i.message}` : i.message)).join("; ")}`), subject: key };
     out.push({ ...c, value: v.data });
   }
   if (!out.length) return refuse("invalid", "a save changes at least one subject");

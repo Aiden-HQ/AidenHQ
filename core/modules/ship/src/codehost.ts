@@ -77,6 +77,7 @@ const State = z.object({
   head_ref: z.string().nullish().transform((v) => v ?? ""),
   title: z.string().nullish().transform((v) => v ?? ""),
   author: z.string().nullish().transform((v) => v ?? ""),
+  author_bot: z.boolean().default(false),
   draft: z.boolean().default(false),
   fork: z.boolean().default(false),
   head_repo: z.string().nullish().transform((v) => v ?? null),
@@ -114,6 +115,8 @@ export type Facts = {
   headRef: string;
   title: string;
   author: string;
+  /** The code host says an App or bot account opened it (the kind, not the login: a GraphQL bot login carries no `[bot]` suffix). */
+  authorBot: boolean;
   draft: boolean;
   /** The head lives in another repository; `canModify`: its author lets maintainers push there. */
   fork: boolean;
@@ -177,6 +180,7 @@ function factsOf(s: z.infer<typeof State>): Facts {
     headRef: s.head_ref,
     title: s.title,
     author: s.author,
+    authorBot: s.author_bot,
     draft: s.draft,
     fork: s.fork,
     headRepo: s.head_repo,

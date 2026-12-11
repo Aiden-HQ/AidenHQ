@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { writeDigest } from "@aidenhq/core-sdk";
 import { AttemptId, type TaskId } from "../../src/kinds/index.ts";
 
 import { computersOpts } from "../../src/code/index.ts";
@@ -618,9 +619,21 @@ test("a routine change to a routine the agent's own module declares lands in tha
   await git(seed, "add", "-A");
   await git(seed, "commit", "-qm", "seed design module");
   await git(seed, "push", "-q", "origin", "main");
+  // The module runs that commit, and a note committed straight to main since does not run yet: the routine edit carries it, and
+  // the reviewer reads it as part of the pin's whole change from the running pin.
+  await r.x.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state, source) values ($1, 'design', 'local', 'd', 'loaded', $2)", [r.x.ws, JSON.stringify({ repo: "local/instance", path: "modules/design", sha: await main(), digest: "d" })]);
+  const pinned = await main();
+  await Bun.write(join(seed, "modules/design/NOTES.md"), "Straight to main.\n");
+  await git(seed, "add", "-A");
+  await git(seed, "commit", "-qm", "direct note");
+  await git(seed, "push", "-q", "origin", "main");
   const base = await main();
   await p.push({ name: "local", tool: "library_change", args: { changes: [{ kind: "routine_def", key: "improve_note", routine: { title: "Improve Eng", description: "Read the taste skill.", schedules: [{ schedule: "0 20 * * 1" }] } }], why: "the seeded routine's schedule moved" } });
   expect(code(p.got.get("local"))).toBe("ok");
+  const [write] = await r.x.q("select args from core.writes where connection = 'code' and tool = 'library_change'");
+  expect(write.args.from).toBe(pinned);
+  expect(write.args.change).toContain("+Straight to main.");
+  expect(write.args.change).toContain("Read the taste skill.");
   const landed = await main();
   expect(await git(r.dir, "--git-dir", inst, "rev-parse", `${landed}^`)).toBe(base);
   // The commit is the declaring module's folder only; the library is untouched.
@@ -669,6 +682,14 @@ test("a module proposal writes only its module path at its base", async () => {
   expect(await main()).not.toBe(landed);
   const exec = codePush({ store: r.x.core.store, git: gitCache(r.dir, r.codeHost), codeHost: r.codeHost, launcher: launcherClient({ url: r.launcherUrl, key: () => "k" }), facts: openPrFacts(r.codeHost), scope: { ...r.scope, ...r.publish } }).executor;
   expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toMatchObject({ state: "delivered" });
+  // A write stored by an older kernel, before it bound the pin change, still decodes: its landed commit still proves delivered.
+  // The digest is over the stored args, so an old-shaped row carries its own (recomputed here as that kernel stored it).
+  const [legacy] = (await r.x.db.owner.pool.query("select connection, tool, account, args, rendered from core.writes where workspace_id = $1 and connection = 'code' and tool = 'propose_module' and state = 'delivered'", [r.x.ws])).rows;
+  const old = structuredClone(legacy.args);
+  delete old.from;
+  delete old.change;
+  await r.x.db.owner.pool.query("update core.writes set args = $2::jsonb, digest = $3 where workspace_id = $1 and connection = 'code' and tool = 'propose_module' and state = 'delivered'", [r.x.ws, JSON.stringify(old), writeDigest({ connection: legacy.connection, tool: legacy.tool, account: legacy.account, args: old, rendered: legacy.rendered })]);
+  expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toMatchObject({ state: "delivered" });
   // A proposal on the old base now is refused, and a plain push to the instance repo stays refused.
   const moved = await main();
   // The same proposal again (a retry after a lost answer) is delivered by the commit already in history: nothing new lands.
@@ -683,6 +704,27 @@ test("a module proposal writes only its module path at its base", async () => {
   await p.push({ name: "untrusted", tool: "propose_module", args: proposal({ base: moved, plan: "Untrusted." }) });
   expect(code(p.got.get("untrusted"))).toBe("untrusted_session");
   expect(await main()).toBe(moved);
+}, 60_000);
+
+test("a new module's own files are not counted again against its pin change's size", async () => {
+  const r = await setup();
+  const p = await pusher(r);
+  const base = (await git(r.dir, "--git-dir", join(r.remotes, "instance.git"), "rev-parse", "main")).trim();
+  // The files are the proposal itself, within its own bounds; only the folder diff (which the review already reads as `files`)
+  // must not tip the pin change over its size.
+  const body = "x".repeat(40_000);
+  const files = {
+    "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: big\ntitle: Big\ndescription: Big.\n",
+    "skills/a/SKILL.md": body,
+    "skills/b/SKILL.md": body,
+    "skills/c/SKILL.md": body,
+    "skills/d/SKILL.md": body,
+  };
+  await p.push({ name: "big", tool: "propose_module", args: { name: "big", base, files, plan: "Add big." } });
+  expect(code(p.got.get("big"))).toBe("ok");
+  const [write] = await r.x.q("select args from core.writes where connection = 'code' and tool = 'propose_module' and state = 'delivered'");
+  expect(write.args.from).toBeNull();
+  expect(write.args.change).toBe("");
 }, 60_000);
 
 test("the owner's own proposal, from their session, lands the same commit and is retried as one", async () => {
