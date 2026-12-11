@@ -680,6 +680,8 @@ export async function replayCase(d: ReplayDeps, c: EvalCase): Promise<Replay> {
  */
 export async function replayWindow(d: ReplayDeps, cases: readonly EvalCase[]): Promise<Window> {
   for (let i = 1; i < cases.length; i++) if ((cases[i]?.at ?? 0) < (cases[i - 1]?.at ?? 0)) throw new Error("replay: a window's cases run in their recorded order");
+  // No whole case (every one captured before its module kept its rows): nothing to replay, and the report says so.
+  if (!cases.length) return { runs: [], start: [], before: {}, after: {}, end: [], alerts: {}, own: {} };
   const w = await openReplay(d, cases);
   try {
     return await runWindow(w, cases);

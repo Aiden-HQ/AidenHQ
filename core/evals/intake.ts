@@ -23,7 +23,7 @@ const AGENT = "inbox-agent";
 export const LABELS = ["nothing", "owner", "agent", "alert", "note"] as const;
 export type Label = (typeof LABELS)[number];
 const isLabel = (s: string): s is Label => LABELS.some((l) => l === s);
-// An agent outcome is stored with its teammate (`agent:<key>`).
+// An agent outcome is stored with its teammate (`agent:<key>`): its label is `agent`, and outcomes compare with the teammate.
 const labelOf = (outcome: string): string => (outcome.startsWith("agent:") ? "agent" : outcome);
 
 // What Intake keeps beside a run: each item the run read, with the outcome this run decided (null: it left the item undecided,
@@ -100,7 +100,7 @@ async function capture(q: Q, ws: string, run: Parameters<ModuleEval["capture"]>[
     ? (
         await q(
           `select t.number, t.created_at, t.closed_at,
-                  array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.filer is null order by m.marker) as markers,
+                  array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers,
                   (select e.actor from events.log e where e.workspace_id = t.workspace_id and e.task_id = t.id and e.kind = 'task.cancelled' order by e.position desc limit 1) as actor
            from core.tasks t
            where t.workspace_id = $1 and t.status = 'cancelled' and t.created_at >= $2
@@ -163,14 +163,15 @@ async function observe(q: Q, c: EvalCase): Promise<Record<string, string | null>
   return Object.fromEntries(rows.map((r) => [String(r.id), r.state === "decided" && typeof r.outcome === "string" ? r.outcome : null]));
 }
 
-type ItemRef = { key: string; item: string; conv: string; ev: Ev; day: string; run: string; today: Label; reference: Label; corrected: boolean };
+// `today` and `reference`: the outcome, a teammate's with its key (`agent:<key>`).
+type ItemRef = { key: string; item: string; conv: string; ev: Ev; day: string; run: string; today: string; reference: string; corrected: boolean };
 
 // An owner rule's action as the outcome it asks for (Intake's rules.ts): `leave` and `drop` file nothing.
-function ruleLabel(action: string): Label | undefined {
+function ruleLabel(action: string): string | undefined {
   if (action === "drop" || action === "leave") return "nothing";
   if (action === "note") return "note";
   if (action === "route:owner") return "owner";
-  if (action.startsWith("route:")) return "agent";
+  if (action.startsWith("route:")) return `agent:${action.slice("route:".length)}`;
   return undefined;
 }
 
@@ -188,13 +189,13 @@ function intakeReferences(cases: readonly EvalCase[]): { items: ItemRef[]; skipp
     const own = ownOf(c);
     for (const it of own?.items ?? []) {
       if (it.outcome === null) continue;
-      const today = labelOf(it.outcome);
+      const today = it.outcome;
       const ev = asEv(it.ev);
-      if (!isLabel(today) || !ev) {
+      if (!isLabel(labelOf(today)) || !ev) {
         skipped++;
         continue;
       }
-      let reference: Label = today;
+      let reference = today;
       for (const r of own?.rules ?? []) {
         if (r.at <= c.at || !hit(matchOf(r.key), ev)) continue;
         const to = ruleLabel(r.action);
@@ -205,7 +206,8 @@ function intakeReferences(cases: readonly EvalCase[]): { items: ItemRef[]; skipp
       let unsure = false;
       if (today === "owner") {
         for (const x of own?.cancels ?? []) {
-          if (!x.markers.includes(`source:${it.conv}`) || x.filed < c.at) continue;
+          // The task Intake filed for this item (under the item's own key), never another ask of its conversation.
+          if (!x.markers.includes(itemKey(it.id)) || x.filed < c.at) continue;
           if (x.by === "unknown") unsure = true;
           else if (x.by === "owner" && x.closed !== null && x.closed - x.filed <= CANCEL_MS) {
             reference = "nothing";
@@ -275,7 +277,8 @@ function effectHolds(outcome: string, d: Detail, w: Window, on: { item: string; 
     case "alert":
       return (w.alerts[run] ?? 0) >= alertsClaimed;
     case "nothing":
-      return !now.some((t) => carries(t, conv) && t.run === run);
+      // Nothing filed for this item: no task under its own key, no obligation (another item of the conversation may file).
+      return !now.some((t) => t.run === run && t.markers.some((m) => m === itemKey(item) || m.startsWith(obPrefix(item))));
     case "waiting":
       return now.some((t) => t.markers.some((m) => m.startsWith(obPrefix(item))));
     case "closed":
@@ -300,7 +303,7 @@ export function outcomes(items: readonly ItemRef[], w: Window): Map<string, stri
     if (!details.has(it.run)) details.set(it.run, detailsOf(runs.get(it.run)));
     const d = details.get(it.run)?.get(it.item)?.get(got) ?? {};
     const alerts = Object.values(decided).filter((x) => x === "alert").length;
-    out.set(it.key, effectHolds(got, d, w, { item: it.item, conv: it.conv, run: it.run, alertsClaimed: alerts }) ? labelOf(got) : "unbacked");
+    out.set(it.key, effectHolds(got, d, w, { item: it.item, conv: it.conv, run: it.run, alertsClaimed: alerts }) ? got : "unbacked");
   }
   return out;
 }
@@ -353,9 +356,9 @@ function scoreIntake(o: {
   const judgedEqual = o.items.filter((i) => !i.corrected && o.run1.get(i.key) !== i.reference && o.judged.get(i.key) === true).length;
   const noise = n ? o.items.filter((i) => o.run1.get(i.key) !== o.run2.get(i.key)).length / n : 0;
   const convs = new Set(o.items.map((i) => i.conv).filter(Boolean));
-  // A conversation with more than one task: one the replay filed beside one it was seeded open, or two it filed. A waiting
+  // A conversation with more than one open task at the end: a closed one and the new ask after it are not two. A waiting
   // obligation is its own filing (one item may owe several), never a duplicate triage task.
-  const counted = o.state.end.filter((t) => t.seeded !== "closed" && !t.markers.some((m) => m.startsWith("intake:ob:")));
+  const counted = o.state.end.filter((t) => (t.status === "open" || t.status === "waiting_owner") && !t.markers.some((m) => m.startsWith("intake:ob:")));
   const duplicates = [...convs].filter((c) => counted.filter((t) => carries(t, c)).length > 1).length;
   // An owner task Intake filed for an owner decision (under the item's own key) that is not the owner's, whether or not the
   // decision counted as backed.
