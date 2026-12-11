@@ -109,6 +109,22 @@ export function checked(e: Exposure): Exposure {
   return e;
 }
 
+// What a browser navigation gets while Caddy cannot reach the kernel (restarting, or just down): the page checks /ready every 3 s and reloads
+// when the Board answers, and after 90 s stops and offers a Reload button. It claims no update: the kernel might only be down. It mirrors the
+// held kernel's page (core/src/http/index.ts). Colours meet WCAG AA in light and dark.
+const DOWN_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reconnecting to AidenHQ</title>
+<style>:root{color-scheme:light dark;--bg:#fff;--fg:#1a1a1a;--muted:#4d4d4d;--btn:#1f4fd8}@media(prefers-color-scheme:dark){:root{--bg:#121212;--fg:#f2f2f2;--muted:#b8b8b8;--btn:#8fb0ff}}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;padding:24px;box-sizing:border-box}
+main{max-width:28rem}h1{font-size:1.25rem;margin:0 0 8px}p{margin:0 0 16px;color:var(--muted)}
+button{font:inherit;padding:8px 16px;border-radius:6px;border:2px solid var(--btn);background:var(--btn);color:var(--bg);cursor:pointer}[hidden]{display:none}</style></head>
+<body><main role="status"><h1>Reconnecting to AidenHQ</h1><p id="wait">This page reloads by itself when the Board is back.</p>
+<p id="gone" hidden>This is taking longer than usual.</p><button id="reload" hidden onclick="location.reload()">Reload</button></main>
+<script>var t=Date.now(),h=setInterval(function(){if(Date.now()-t>90000){clearInterval(h);wait.hidden=true;gone.hidden=false;reload.hidden=false;return}
+fetch("/ready",{cache:"no-store"}).then(function(r){if(r.ok)location.reload()},function(){})},3000)</script></body></html>`;
+const DOWN_JSON = JSON.stringify({ code: "unavailable", why: "AidenHQ is reconnecting" });
+// Caddy reads `{name}` as a placeholder in a response body: a backslash keeps each brace literal.
+const literal = (s: string) => s.replaceAll("{", "\\{");
+
 const GLOBAL = `{
 	admin off
 	persist_config off
@@ -195,6 +211,33 @@ const GLOBAL = `{
 	header_up Cookie ";\\s*$" ""
 	header_up X-Forwarded-Proto {scheme}
 }
+# Caddy's own answer when the kernel does not respond (502, 503 or 504): a page for a browser navigation, JSON for a caller that asks for it.
+(down) {
+	handle_errors 502 503 504 {
+		header Retry-After 3
+		header Cache-Control no-store
+		@json header Accept *application/json*
+		handle @json {
+			header Content-Type application/json
+			respond <<JSON
+${literal(DOWN_JSON)}
+JSON {err.status_code}
+		}
+		@page {
+			method GET HEAD
+			header Accept *text/html*
+		}
+		handle @page {
+			header Content-Type "text/html; charset=utf-8"
+			respond <<HTML
+${literal(DOWN_PAGE)}
+HTML {err.status_code}
+		}
+		handle {
+			respond "aidenhq-down" {err.status_code}
+		}
+	}
+}
 (response) {
 	header {
 		Strict-Transport-Security "max-age=86400"
@@ -209,6 +252,7 @@ const GLOBAL = `{
 // The loopback sites every mode keeps: 3121 is the board and the sign-in callbacks (the kernel), 3130 the apps (the gate).
 const LOOPBACK = `http://:3121 {
 	import upstream
+	import down
 }
 http://:3130 {
 	import gate_loop
@@ -277,10 +321,12 @@ ${acme}	}
       // An app's door is one label under the sslip name; its certificate is ordered at the first handshake, only if the kernel says an app lives there.
       return `${HEAD}${global}${LOOPBACK}https://${e.ip} {
 ${tls()}	import outside
+	import down
 	import response
 }
 https://${signinHost(e.ip)} {
 ${tls(" force_automate")}	import outside
+	import down
 	import response
 	header Cache-Control no-store
 }
@@ -305,6 +351,7 @@ ${tls()}	import gate_outside
       // Caddy takes a `*.ts.net` certificate from the mounted tailscaled socket by itself.
       return `${HEAD}${GLOBAL}${LOOPBACK}${APPS_OUTSIDE}${originOf(e)} {
 	import outside
+	import down
 	import response
 }
 ${door ? `# The module door: a module's own web app for AidenHQ admins, on the board's own name.
@@ -330,6 +377,7 @@ ${(e.apps === undefined ? [] : web.filter((t) => !appOwns(t, e.domain, e.apps)))
 `).join("")}	handle {
 		import gate_outside
 	}
+	import down
 	import response
 }
 `;

@@ -57,3 +57,21 @@ it("shows one quiet Reconnecting line while a read waits out a restart", async (
     Object.assign(reconnect, saved);
   }
 });
+
+it("the boot frame says Reconnecting while the session check waits out a restart, then signs in", async () => {
+  const { reconnect } = await import("../src/kernel");
+  const { answer: reply, mountApp, settle } = await import("./app-fixture");
+  const saved = { ...reconnect };
+  Object.assign(reconnect, { everyMs: 20, forMs: 5_000 });
+  let up = false;
+  try {
+    await mountApp("#/", (path) => (path === "/api/session" && !up ? reply("Bad Gateway", 502) : undefined));
+    for (let i = 0; i < 20 && !document.querySelector(".splash"); i++) await settle(1);
+    expect(document.querySelector(".splash")?.textContent).toBe("Reconnecting…");
+    up = true;
+    for (let i = 0; i < 40 && document.querySelector(".splash"); i++) await settle(1);
+    expect(document.querySelector(".splash")).toBeNull();
+  } finally {
+    Object.assign(reconnect, saved);
+  }
+});
