@@ -2,7 +2,7 @@ import { opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { ceilingOf, HostRefused, pasteableSecrets, serviceSettings, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import type { ModuleFacts, Settings, SettingsPorts } from "../settings/index.ts";
+import { manifestFacts, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
 
 // The settings service bound to the module registry: its catalog reads each loaded manifest (`registrySettingsPorts`),
 // and a module reaches its own settings through `settings.read` (its own keys, plus the core settings it may phrase its
@@ -19,14 +19,10 @@ const Save = z.strictObject({ changes: z.array(z.strictObject({ key: z.string().
 
 
 function factsOf(m: LoadedModule): ModuleFacts {
-  const connections = Object.entries(m.manifest.connections ?? {});
   return {
     name: m.name,
     tier: m.tier,
-    requires: m.manifest.requires ?? [],
-    settings: m.manifest.settings ?? {},
-    writeTools: connections.flatMap(([c, d]) => [...d.tools.write, ...(d.tools.destructive ?? [])].map((t) => `${c}.${t}`)),
-    safeguard: m.manifest.provides !== undefined,
+    ...manifestFacts(m.manifest),
     // An adapter's connection runs in the release's own container for the module (`foreign` in the release manifest), as a service of its own does.
     foreign: m.manifest.services !== undefined || Object.values(m.manifest.connections ?? {}).some((c) => c.transport.kind === "adapter"),
     serviceSettings: serviceSettings(m.manifest.services),

@@ -11,7 +11,7 @@ import { autonomyIn, limitsIn, loginIn } from "./live.ts";
 import { ctxOf, hostStates, read, revisions, save, undo, type Change, type SaveInput, type Via } from "./revisions.ts";
 
 export { reviewWrapper } from "./authority.ts";
-export { catalogOf, type Catalog, type ModuleFacts } from "./catalog.ts";
+export { catalogOf, manifestFacts, type Catalog, type ModuleFacts } from "./catalog.ts";
 export { CORE_SETTINGS } from "./core-settings.ts";
 export { classify, gateOf, mergeProfile, numberProblem, SettingDecl, Subject, typeOf, subjectKey, urlProblem, whenActive, type Autonomy, type Rating } from "./decide.ts";
 export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
