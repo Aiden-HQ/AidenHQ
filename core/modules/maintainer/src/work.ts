@@ -159,8 +159,6 @@ async function handle(q: Query, ctx: HostApi, r: Repo, it: Item, position: strin
       return sweepIssue(q, ctx, r, it, position);
     case "quiet":
       return quiet(ctx, r, it, position);
-    case "decision_recheck":
-      return decisionRecheck(q, ctx, r, it, position);
     case "recheck_repo":
       return recheckRepo(q, ctx, r, it);
     case "recheck_issue":
@@ -181,14 +179,12 @@ async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string, page
   const rk = r.repo.toLowerCase();
   const seen = new Map((await q("select number, updated_at, no_reply_at, quiet_at from seen where repo = $1", [rk])).rows.map((x) => [Number(x.number), { updated: String(x.updated_at), no_reply: x.no_reply_at === null ? null : String(x.no_reply_at), quiet: x.quiet_at === null ? null : String(x.quiet_at) }]));
   const decides = r.fixes || r.features;
-  const checked = new Set((await q("select number from decisions where repo = $1 and checked", [rk])).rows.map((x) => Number(x.number)));
   for (const i of inv.issues) {
     const has = (l: string) => i.labels.some((x) => labelIs(x, l));
     const fix = r.fixes && has(r.fix_label);
     const build = decides && i.labels.includes(BUILD_LABEL);
     const decision = decides && i.labels.includes(DECISION_LABEL);
     if (decision) await q("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [rk, i.number]);
-    if (decision && !checked.has(i.number)) await q("insert into pending (position, kind, repo, number) values ($1, 'decision_recheck', $2, $3) on conflict do nothing", [position, r.repo, i.number]);
     const s = seen.get(i.number);
     const changed = !s || i.updated_at > s.updated;
     const unlabelled = r.triage !== "off" && !has(r.fix_label) && !i.labels.includes(BUILD_LABEL) && !i.labels.includes(DECISION_LABEL);
@@ -204,26 +200,6 @@ async function sweepRepo(q: Query, ctx: HostApi, r: Repo, position: string, page
     if (verdict) await q("insert into pending (position, kind, repo, number, data) values ($1, 'quiet', $2, $3, $4) on conflict do nothing", [position, r.repo, i.number, JSON.stringify({ verdict, updated: i.updated_at })]);
   }
   return [];
-}
-
-/**
- * An issue already waiting on the owner when the escalation gate began, once: if the fleet placed needs-decision (the owner's own
- * label is theirs), its judgment task asks the Maintainer to settle it again under the gate, so the owner holds only what is theirs.
- */
-async function decisionRecheck(q: Query, ctx: HostApi, r: Repo, it: Item, position: string): Promise<Effect[]> {
-  const ref = `${r.repo}#${it.number}`;
-  const rk = r.repo.toLowerCase();
-  const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, label: DECISION_LABEL }));
-  const placed = events.events.filter((e) => e.label === DECISION_LABEL && e.action === "labeled").at(-1);
-  // `trusted` on a bot is the fleet's own App only: another App's label is nobody's to re-judge.
-  const gate = Date.parse(String((await q("select at from gate limit 1")).rows[0]?.at));
-  const byFleet = placed !== undefined && Date.parse(placed.created_at) < gate && placed.trusted && (placed.app_id != null || (placed.actor ?? "").toLowerCase().endsWith("[bot]"));
-  const held = byFleet && (await openTask(ctx, [`maintainer-decision-recheck:${ref}`]));
-  // Marked only once the task lookup has succeeded: a failed lookup retries the item, still unchecked.
-  if (!(await q("update decisions set checked = true where repo = $1 and number = $2 and not checked returning 1", [rk, it.number])).rowCount) return [];
-  if (!byFleet || held) return [];
-  const body = `${ref} waits on the owner (needs-decision), placed before the escalation gate. Settle it again once: it stays with the owner only for money, a credential, a security trade-off, or a change in one of the install's own repos that reverses a recorded owner decision you can cite. Otherwise take needs-decision off and give the verdict real with the builder's call (the better option under the design floors, said on the issue), or, on a repo that is not the install's own, give the verdict ask to that repo's maintainers on the issue itself. Where it stays with the owner, finish with no change.`;
-  return [issueTask(position, "maintainer-decision-recheck", ref, `Maintainer: recheck the decision on ${ref}`, body, [it.position])];
 }
 
 /**
