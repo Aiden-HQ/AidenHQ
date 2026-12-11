@@ -383,7 +383,7 @@ const BASIC_HANDLERS = {
     const subject = subjectOf(p.owner);
     const r = await a.ask(name, `${p.question}${formMarker(p.questions)}`, { ownerCall: route.ownerCall, ...(route.ownerDecision ? { ownerDecision: true } : {}), ...(subject ? { subject } : {}) });
     return ok(r === "expired" ? "No answer came before the question expired." : `The answer${r.operator ? ", posted for the owner by their operator" : ""}:
-fence(r.reply, "answer")}`);
+${fence(r.reply, "answer")}`);
   },
   task_list: async ({ e, a, ws, read }, p) => {
     // Newest first by number, which never changes: a cursor is the last number served and how many of `limit` are left.
