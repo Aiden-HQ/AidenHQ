@@ -1144,6 +1144,19 @@ test("a PR's state shows what a merge would do now, and whether it comes from a 
   expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("no code review module is on") } } });
 }, 60_000);
 
+test("asking for a review reads its candidates from GraphQL and requests the one with write access", async () => {
+  g = await world("nocr", { publish: {} });
+  const candidates = { data: { repository: { pullRequest: { state: "OPEN", headRefOid: HEAD, author: { login: "bot-owner" }, reviewRequests: { totalCount: 0 }, commits: { nodes: [] }, suggestedReviewers: [{ reviewer: { login: "maya" } }] }, pullRequests: { nodes: [] } } } };
+  g.vendor.state.answer = (r) => {
+    if (path(r) === "/graphql") return { status: 200, body: candidates };
+    if (path(r) === "/repos/acme/api/collaborators/maya/permission") return { status: 200, body: { permission: "write" } };
+    if (path(r) === "/repos/acme/api/pulls/7") return { status: 200, body: { state: "open", head: { sha: HEAD }, requested_reviewers: [], requested_teams: [] } };
+    return { status: 200, body: {} };
+  };
+  expect(await g.call("pr_request_review", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
+  expect(sent(g).filter((r) => path(r).endsWith("/requested_reviewers")).map((r) => json(r))).toEqual([{ reviewers: ["maya"] }]);
+}, 60_000);
+
 test("the sweep lists only merged or closed same-repo branches at their PR's head, unused, where head branches are deleted on merge", async () => {
   g = await world("nocr", { publish: {} });
   const w = g;

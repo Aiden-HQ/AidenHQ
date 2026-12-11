@@ -58,8 +58,6 @@ const PATTERNS: RegExp[] = [
   /\b\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/g, // Telegram bot token
 ];
 
-// `password=…`, `secret: …`, `api_key = "…"`: the value (16+ chars) is masked, the name and the delimiters stay.
-const ASSIGNMENT = /\b([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key)[A-Za-z0-9_-]*["'`]?\s*[:=]\s*)("[^"\n]{16,}"|'[^'\n]{16,}'|`[^`\n]{16,}`|[^\s"'`,;]{16,})/gi;
 // A pre-authenticated link (a signed download URL) carries its credential in its query: the value is masked.
 const SIGNED = /((?:^|[?&])(?:sig|signature|tempauth|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|access_token|token|code)=)((?!\[secret masked\])[^&"'\s<>]+)/gi;
 const BEARER = /\b(Bearer|Basic)\s+((?!\[secret masked\])[A-Za-z0-9._~+/=-]{16,})/gi;
@@ -78,11 +76,15 @@ export function maskSecrets(text: string, found?: (original: string) => void): s
   for (const p of PATTERNS) out = out.replace(p, hide);
   // A link's signed parameters first, so the generic assignment rule never swallows the parameters after them.
   out = out.replace(SIGNED, (_m, name: string, value: string) => `${name}${hide(value)}`);
-  out = out.replace(ASSIGNMENT, (m, name: string, value: string) => {
-    if (value.includes(MASK)) return m;
+  let masked = "";
+  let from = 0;
+  for (const { at, value } of assignments(out)) {
+    if (value.includes(MASK)) continue;
     const q = /^["'`]/.test(value) ? value[0] : "";
-    return `${name}${q}${hide(q ? value.slice(1, -1) : value)}${q}`;
-  });
+    masked += `${out.slice(from, at)}${q}${hide(q ? value.slice(1, -1) : value)}${q}`;
+    from = at + value.length;
+  }
+  out = masked + out.slice(from);
   return out
     .replace(BEARER, (_m, scheme: string, value: string) => `${scheme} ${hide(value)}`)
     .replace(ESCAPED_JSON_SECRET, (_m, name: string, value: string, close: string) => `${name}${hide(value)}${close}`)
@@ -96,12 +98,13 @@ const PLACEHOLDER = /^(?:(?:\$\{[^{}]*\}|\\[nrt]|[^\w\s${}])+$|\$[A-Z_][A-Z0-9_]
 const PROPERTY = /^[A-Za-z_$][\w$]*(?:\([^()]*\))*(?:\??\.[A-Za-z_$][\w$]*(?:\([^()]*\))*)+(?:\(.*)?$/;
 const isReference = (value: string) => (/^["'`]/.test(value) ? PLACEHOLDER.test(value.slice(1, -1)) : PLACEHOLDER.test(value) || PROPERTY.test(value));
 
-// ASSIGNMENT's matches, found in linear time on agent-supplied text: one attempt per name run that holds a credential word
-// (ASSIGNMENT itself retries its leading class at every word boundary of a run, which is quadratic).
+// `password=…`, `secret: …`, `api_key = "…"`: an assignment to a name holding a credential word, whose value is 16+ chars. Found in
+// linear time on agent-supplied text: one attempt per name run that holds a credential word (a pattern retrying its leading name
+// class at every word boundary of a run is quadratic on long hyphenated text).
 const CREDENTIAL_WORD = /password|passwd|secret|token|api[_-]?key/gi;
 const ASSIGNED = /[A-Za-z0-9_-]*["'`]?\s*[:=]\s*("[^"\n]{16,}"|'[^'\n]{16,}'|`[^`\n]{16,}`|[^\s"'`,;]{16,})/y;
 const NAME_RUN = /[A-Za-z0-9_-]*/y;
-function* assignedValues(text: string): Generator<string> {
+function* assignments(text: string): Generator<{ at: number; value: string }> {
   const word = new RegExp(CREDENTIAL_WORD);
   const assigned = new RegExp(ASSIGNED);
   const run = new RegExp(NAME_RUN);
@@ -109,7 +112,8 @@ function* assignedValues(text: string): Generator<string> {
     assigned.lastIndex = word.lastIndex;
     const m = assigned.exec(text);
     if (m) {
-      yield m[1] ?? "";
+      const value = m[1] ?? "";
+      yield { at: assigned.lastIndex - value.length, value };
       word.lastIndex = assigned.lastIndex;
     } else {
       // Every later credential word in this run ends at the same place and fails the same way.
@@ -136,7 +140,7 @@ function jwtIn(text: string): boolean {
 }
 
 /** Whether `value`, parsed from under the key `name`, is a literal credential: a credential name, and 16 characters or more
- *  that are no placeholder or property read (ASSIGNMENT's rule, for a parsed document's fields). */
+ *  that are no placeholder or property read (the assignment rule, for a parsed document's fields). */
 export const literalCredential = (name: string, value: string) => new RegExp(CREDENTIAL_WORD.source, "i").test(name) && value.length >= 16 && !isReference(value);
 
 /** Whether text holds a literal credential (legacy's gate on proposed code): a known key shape, a bearer or basic value, or
@@ -147,6 +151,6 @@ export function secretIn(text: string, o: { declared?: ReadonlySet<string> } = {
   if (jwtIn(text) || PATTERNS.some((p) => p !== JWT && new RegExp(p.source, p.flags.replace("g", "")).test(text))) return true;
   for (const m of text.matchAll(BEARER)) if (!isReference(m[2] ?? "")) return true;
   const declared = (v: string) => o.declared?.has((/^["'`]/.test(v) ? v.slice(1, -1) : v).replace(/:$/, "")) === true;
-  for (const v of assignedValues(text)) if (!isReference(v) && !declared(v)) return true;
+  for (const { value: v } of assignments(text)) if (!isReference(v) && !declared(v)) return true;
   return false;
 }

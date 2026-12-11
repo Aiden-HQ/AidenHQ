@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { proposalRefusal } from "../../src/sandbox/index.ts";
-import { secretIn } from "../../src/sources/index.ts";
+import { MASK, maskSecrets, secretIn } from "../../src/sources/index.ts";
 
 // Its own file so it stays in the PR tier: code-push.test.ts as a whole is too slow for it, and a module file it never
 // scanned merged with a credential-shaped name.
@@ -32,4 +32,11 @@ test("the proposal credential check: literals refused, references and the module
   const started = performance.now();
   for (const text of [fill("x-"), fill("token-"), fill("a="), `token${" ".repeat(400_000)}`, fill("eyJaaaaaaaa-"), `Bearer${" ".repeat(400_000)}`]) secretIn(text);
   expect(performance.now() - started).toBeLessThan(2_000);
+});
+
+test("the tape scrubber masks an assignment after a long hyphenated run in linear time", () => {
+  const value = "x1y2z3".repeat(4);
+  const t = Date.now();
+  expect(maskSecrets(`${"token-".repeat(11_000)} api_key="${value}"`)).toBe(`${"token-".repeat(11_000)} api_key="${MASK}"`);
+  expect(Date.now() - t).toBeLessThan(2000);
 });

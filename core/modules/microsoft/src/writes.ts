@@ -1,12 +1,13 @@
+import { createHash } from "node:crypto";
 import { z, type PlanResult } from "@aidenhq/core-sdk";
 import { Refused, request, type Graph } from "./graph.ts";
 import { DESCRIPTION_MAX } from "./reads.ts";
+import { SEND_HEADER } from "./source.ts";
 
 // The microsoft_365 writes as plans: each decides here, at intent time, the Graph requests the kernel checks against the
 // signed arguments (the manifest's `verify`) and then sends itself. Ported from the legacy service's tools.ts.
 
-// Mail an agent sent carries this header, so the mail source knows the owner's Sent Items entry as the agent's words.
-const AGENT_HEADER = "X-AidenHQ-Agent";
+// Mail an agent sent carries the send header, so the mail source knows the owner's Sent Items entry as the agent's words.
 
 const emails = z.array(z.email().max(320)).max(100);
 const id = z.string().min(1).max(400);
@@ -34,7 +35,7 @@ const message = (a: Compose, header: boolean) => ({
   body: { contentType: "Text", content: a.body },
   toRecipients: recipients(a.to),
   ccRecipients: recipients(a.cc),
-  ...(header ? { internetMessageHeaders: [{ name: AGENT_HEADER, value: "1" }] } : {}),
+  ...(header ? { internetMessageHeaders: [{ name: SEND_HEADER, value: createHash("sha256").update(JSON.stringify([a.reply_to, a.to, a.cc, a.subject, a.body])).digest("hex").slice(0, 32) }] } : {}),
 });
 
 export type Write = { description: string; input: z.ZodType; plan(a: unknown, g: Graph): Promise<PlanResult> };

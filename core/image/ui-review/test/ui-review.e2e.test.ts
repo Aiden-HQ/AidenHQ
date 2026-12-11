@@ -72,6 +72,13 @@ async function waitForDone(out: string, n: number) {
 }
 const key = (c: Run["captures"][number]) => `${c.page}|${c.width}|${c.theme}|${c.state}`;
 
+test("test-write refuses a destructive path however it is percent-encoded, and one it cannot decode", () => {
+  assert.equal(guard.refuses("test-write", "POST", "https://acme.example.com/api/%64elete"), true);
+  assert.equal(guard.refuses("test-write", "POST", "https://acme.example.com/api/%zz"), true);
+  assert.equal(guard.refuses("test-write", "POST", "https://acme.example.com/api/notes"), false);
+  assert.equal(guard.refuses("test-write", "GET", "https://acme.example.com/api/%64elete"), false);
+});
+
 describe("capture", chrome, () => {
   let fixture: Fixture, fixtureUrl: string, liveAlias: string;
   before(async () => { fixture = await startFixture(); fixtureUrl = fixture.url; liveAlias = `http://live.localhost:${fixture.port}`; }); // *.localhost: loopback for Chrome, not a local build for the engine
