@@ -17,13 +17,13 @@
 //   [--second-labeler <role|id>] [--adjudicate]   (a second labeler reads the two heavy strata; `--adjudicate` prints the
 //   disagreements' context to the terminal, and the hand-made verdicts go in `<dir>/label-overrides.json`, id → {asked, promised_to_owner})
 //
-// The store's `raw.ndjson` holds Slack messages and, one line per task assigned to the owner that carries a `source:slack:` marker, the task's
+// The store's `raw.ndjson` holds Slack messages and, one line per task assigned to the owner (a pin's task needs no gate: the owner chose it) that carries a `source:slack:` marker, the task's
 // number, status, labels, `created` and `closed` (epoch seconds, `closed` null while open) and all its `source:` markers. The task
 // lines come from the warehouse (read-only):
 //   select json_build_object('number', t.number, 'status', t.status, 'labels', to_json(t.labels),
 //     'created', extract(epoch from t.created_at), 'closed', extract(epoch from t.closed_at),
 //     'markers', (select json_agg(m.marker order by m.marker) from core.task_markers m where m.task_id = t.id and m.marker like 'source:%'))
-//   from core.tasks t where t.assignee_user_id is not null and exists (select 1 from core.task_markers m where m.task_id = t.id and m.marker like 'source:slack:%')
+//   from core.tasks t where t.assignee_user_id = '<owner user id>' and exists (select 1 from core.task_markers m where m.task_id = t.id and m.marker like 'source:slack:%')
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -113,7 +113,7 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
       const last = [...l].reverse().find((m) => m.root === root && human(m) && m.t <= t.created);
       // The message the task was filed from: its author (a DM's task is offered to that sender's later messages) and its id
       // (a task the gate would have refused to file is no cover under the gate).
-      open.set(ch, [...(open.get(ch) ?? []), { root, from: t.created, to: t.closed ?? Infinity, author: last?.user ?? null, origin: last ? `${ch}:${last.ts}` : null }]);
+      open.set(ch, [...(open.get(ch) ?? []), { root, from: t.created, to: t.closed ?? Infinity, author: last?.user ?? null, origin: last && !pin ? `${ch}:${last.ts}` : null }]);
       if (pin || !last) continue;
       const k = `${ch}:${last.ts}`;
       if (!(filed.get(k) ?? []).some((x) => x.number === t.number)) filed.set(k, [...(filed.get(k) ?? []), t]);
@@ -527,10 +527,11 @@ async function main() {
   // The gate's group-size boundary swept over the dev half: what the filed tasks keep at each size.
   const sweep = values.sweep
     ? Object.fromEntries([4, 5, 6, 7, 8, 10].map((g) => {
-        const again = new Map(build(dir, owner, notHuman, g).map((i) => [i.id, i.gated]));
+        const again = new Map(build(dir, owner, notHuman, g).map((i) => [i.id, i]));
         const dev = rows.filter((r) => !r.heldOut).map((r) => {
           const t = r.arms["today"];
-          return { ...r, arms: { ...r.arms, today_gate: t && { ...t, owner: t.owner && !(again.get(r.id) ?? false), any_filing: t.any_filing && !(again.get(r.id) ?? false) } } };
+          const gated = again.get(r.id)?.gated ?? false;
+          return { ...r, arms: { ...r.arms, today_gate: t && { ...t, owner: t.owner && !gated, any_filing: t.any_filing && !gated, covered: again.get(r.id)?.coveredGate ?? false } } };
         });
         return [String(g), { dev: metrics(dev, "today_gate", "needs_task", false), dev_today: metrics(dev, "today", "needs_task", false) }];
       }))

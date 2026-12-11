@@ -49,6 +49,9 @@ beforeAll(() => {
       msg("D3", "im", at("2026-11-26", 5), OWNER, { thread: at("2026-11-26", -60) }),
       msg("D3", "im", at("2026-11-26", 120), "U4", { text: "ask four" }),
       msg("D3", "im", at("2026-11-26", 125), OWNER, { text: "on it" }),
+      // C6: wide too, with the owner's own pin on its first message: cover that no gate can take away.
+      ...["U5", "U6", "U7", "U8", "U9", "U10", "U11"].map((u, n) => msg("C6", "public", at("2026-11-27", n), u, { text: "quiet" })),
+      msg("C6", "public", at("2026-11-27", 90), "U6", { thread: at("2026-11-27"), text: "reply" }),
       // C5's wide channel: a task filed from its gated first message is no cover once the gate would have refused it.
       msg("C5", "public", at("2026-11-24", 90), "U6", { thread: at("2026-11-24"), text: "reply" }),
     ]
@@ -56,6 +59,7 @@ beforeAll(() => {
         task(1, { created: D + 60, closed: D + 7200, markers: [`source:slack:C2:${ts(D)}`] }),
         task(2, { labels: ["waiting-on"], created: at("2026-11-23", 5), closed: null, markers: [`source:slack:D1:${ts(at("2026-11-23"))}`, "source:gmail:thread-x"] }),
         task(3, { created: at("2026-11-25", 5), closed: null, markers: [`source:slack:D2:${ts(at("2026-11-25"))}`] }),
+        task(5, { created: at("2026-11-27", 30), closed: null, markers: [`source:slack:pin:C6:${ts(at("2026-11-27"))}`] }),
         task(4, { created: at("2026-11-24", 30), closed: null, markers: [`source:slack:C5:${ts(at("2026-11-24"))}`] }),
       ])
       .join("\n"),
@@ -103,6 +107,8 @@ test("a DM's open task covers a later message from the same sender only, and the
   const reply = all.get(`C5:${ts(at("2026-11-24", 90))}`);
   expect([reply?.covered, reply?.coveredGate, reply?.coveredGateUnsized]).toEqual([true, false, false]);
   expect(all.get(`C2:${ts(D + 3600)}`)?.coveredGate).toBe(true);
+  const pinned = all.get(`C6:${ts(at("2026-11-27", 90))}`);
+  expect([pinned?.gated, pinned?.covered, pinned?.coveredGate]).toEqual([true, true, true]);
 });
 
 test("an ask is answered fast only by the owner in its own conversation", () => {
