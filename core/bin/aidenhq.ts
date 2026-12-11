@@ -132,6 +132,8 @@ switch (cmd) {
   }
   case "key-wraps": {
     // The password and the wraps never reach argv, stdout or a log line: stdin in, a root-only file out.
+    // ignoreBOM: a password may begin with U+FEFF, as the board accepts it.
+    const secretIn = async () => new TextDecoder("utf-8", { ignoreBOM: true }).decode(await Bun.stdin.arrayBuffer());
     if (args.includes("--server")) {
       await runServerRewrap(process.env, await Bun.stdin.text());
       break;
@@ -141,8 +143,8 @@ switch (cmd) {
     const dump = flag("--dump");
     const wrapsPath = flag("--open");
     const answer = wrapsPath
-      ? { wrap: await runOpenWraps(process.env, { file: readFileSync(wrapsPath, "utf8"), dump: dump ?? "", secret: await Bun.stdin.text() }) }
-      : await runKeyWraps(process.env, { ...(dump ? { dump } : {}), ...(args.includes("--enrol") ? { enrol: () => Bun.stdin.text() } : {}) });
+      ? { wrap: await runOpenWraps(process.env, { file: readFileSync(wrapsPath, "utf8"), dump: dump ?? "", secret: await secretIn() }) }
+      : await runKeyWraps(process.env, { ...(dump ? { dump } : {}), ...(args.includes("--enrol") ? { enrol: secretIn } : {}) });
     const fd = openSync(out, constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW);
     try {
       writeSync(fd, JSON.stringify(answer));

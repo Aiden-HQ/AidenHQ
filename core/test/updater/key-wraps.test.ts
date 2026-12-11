@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keyWraps, type Exec } from "../../src/updater/index.ts";
+import { keyWraps, NoKeyWraps, type Exec } from "../../src/updater/index.ts";
 
 const COMPOSE = ["docker", "compose", "-p", "aidenhq", "-f", "/opt/aidenhq/compose.yaml"];
 
@@ -39,6 +39,9 @@ test("a backup's export and enrolment: the password goes on stdin only, and the 
   // An answer of another shape is refused, never read as wraps.
   const odd = world(() => ({ stamp: 1 }));
   await expect(odd.k.export({})).rejects.toThrow();
+  // A release's kernel from before key wraps answers the unknown entry with exit 2: said as such, so backup can do without them.
+  const old = keyWraps(async () => ({ code: 2, out: "", err: "usage: aidenhq …" }), COMPOSE, { run: mkdtempSync(join(tmpdir(), "ahq-kw-old-")) });
+  await expect(old.export({})).rejects.toBeInstanceOf(NoKeyWraps);
 });
 
 test("restore's unwrap: the backup's file is copied for the kernel to read, the secret goes on stdin, and only a wrap comes back", async () => {
@@ -67,6 +70,7 @@ test("--password-stdin reads stdin raw to EOF, keeps a newline inside the passwo
   };
   expect(await ask("line one\nline two\n")).toBe("line one\nline two\n");
   expect(await ask(" spaced ")).toBe(" spaced ");
+  expect(await ask("\ufeffwith a byte-order mark")).toBe("\ufeffwith a byte-order mark");
   expect(await ask("x".repeat(129))).toContain("longer than 128");
   expect(await ask("x".repeat(600))).toContain("longer than 128");
   expect(await ask(new Uint8Array([0xff, 0xfe]))).toContain("refused");

@@ -143,7 +143,11 @@ describe("Accounts and devices", () => {
     await act(async () => (el.querySelector(".recovery-form") as HTMLFormElement).requestSubmit());
     await settle();
     expect(el.textContent).toContain("doesn't match the code above");
-    kernel({ "POST /api/recovery-code/confirm": [200, { ok: true }] });
+    // Another tab may have replaced it: a new code is one click away.
+    const again = kernel({ "POST /api/recovery-code": [200, { code: "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567" }], "POST /api/recovery-code/confirm": [200, { ok: true }] });
+    await press(button(el, "Show a new code"));
+    expect(again.filter((x) => x.path === "/api/recovery-code")).toHaveLength(1);
+    expect((el.querySelector(".recovery-form input") as HTMLInputElement).value).toBe("");
     await typeInto(el.querySelector(".recovery-form input") as HTMLInputElement, "abcd efgh ijkl mnop qrst uvwx yz23 4567");
     await act(async () => (el.querySelector(".recovery-form") as HTMLFormElement).requestSubmit());
     await settle();

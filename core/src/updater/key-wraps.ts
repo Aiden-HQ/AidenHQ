@@ -9,6 +9,9 @@ import type { Exec } from "./host.ts";
 
 /** The backup's file beside the dump in its generation. */
 export const KEY_WRAPS_FILE = "key-wraps.json";
+/** The running release's kernel has no `aidenhq key-wraps` (`aidenhq` answers an unknown entry with exit 2): a release from before
+ *  password-opened backups, which the newest updater can run after a rollback. */
+export class NoKeyWraps extends Error {}
 // Better Auth's maxPasswordLength, which the board's password checks hold to (in UTF-16 units, as `length` counts).
 const MAX_PASSWORD = 128;
 
@@ -16,7 +19,7 @@ const Exported = z.union([
   z.strictObject({ need: z.enum(["first-run", "signin", "password", "wrong-password", "recovery"]) }),
   z.strictObject({ stamp: z.string(), wraps: z.array(z.unknown()), file: z.unknown().optional() }),
 ]);
-type Exported = z.infer<typeof Exported>;
+export type Exported = z.infer<typeof Exported>;
 
 type KeyWraps = {
   /** The owner's portable wraps and the stamp of the moment they were read; with `dump`, the backup's file for that dump. With
@@ -44,6 +47,7 @@ export function keyWraps(exec: Exec, compose: string[], paths: Pick<Paths, "run"
     const out = kernelFile("key-wraps");
     try {
       const r = await exec([...compose, "run", "--rm", "-T", "kernel", "key-wraps", ...args, "--out", out], { ...(stdin !== undefined ? { stdin } : {}), timeoutMs: 180_000 });
+      if (r.code === 2) throw new NoKeyWraps("this release's kernel predates password-opened backups");
       if (r.code !== 0) throw new Error(`aidenhq key-wraps failed (exit ${r.code}): ${r.err.trim().slice(-300)}`);
       return JSON.parse(readFileSync(out, "utf8"));
     } finally {
@@ -79,11 +83,13 @@ export async function askSecret(what: string, fromStdin: boolean): Promise<strin
       if (size > 4 * MAX_PASSWORD) throw new Error(`the ${what} on stdin is longer than ${MAX_PASSWORD} characters`);
       chunks.push(c);
     }
-    text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+    // ignoreBOM: a password may begin with U+FEFF, and the board accepts it as typed.
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
   } else {
     if (!process.stdin.isTTY) throw new Error(`no terminal to type the ${what} on: pipe it with --password-stdin`);
+    // Echo goes off before the prompt shows, so nothing typed or pasted at it lands in the terminal's transcript.
+    if (Bun.spawnSync(["stty", "-echo"], { stdin: "inherit" }).exitCode !== 0) throw new Error(`the terminal's echo could not be turned off: pipe the ${what} with --password-stdin`);
     process.stderr.write(`the owner's ${what}: `);
-    Bun.spawnSync(["stty", "-echo"], { stdin: "inherit" });
     try {
       for await (const line of console) {
         text = line;

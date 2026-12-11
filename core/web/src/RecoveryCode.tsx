@@ -15,12 +15,19 @@ export function RecoveryCodeForm({ onDone, onCancel }: { onDone(): void; onCance
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  // One code per form: a second request would replace the one on screen.
+  // One code per request: a second request replaces the one on screen (another tab's too), so a new one is asked for only on purpose.
+  const ask = () => {
+    setCode(null);
+    setTyped("");
+    setCopied(false);
+    setError("");
+    accountApi.recoveryCode().then((r) => setCode(r.code), (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  };
   const asked = useRef(false);
   useEffect(() => {
     if (asked.current) return;
     asked.current = true;
-    accountApi.recoveryCode().then((r) => setCode(r.code), (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+    ask();
   }, []);
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -31,7 +38,7 @@ export function RecoveryCodeForm({ onDone, onCancel }: { onDone(): void; onCance
       await accountApi.confirmRecoveryCode(typed);
       onDone();
     } catch (err) {
-      setError(err instanceof HttpStatusError && err.code === "wrong_code" ? "That doesn't match the code above. Check it and type it again." : err instanceof Error ? err.message : String(err));
+      setError(err instanceof HttpStatusError && err.code === "wrong_code" ? "That doesn't match the code above. Check it and type it again, or show a new code (one opened in another tab replaces this one)." : err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -49,6 +56,7 @@ export function RecoveryCodeForm({ onDone, onCancel }: { onDone(): void; onCance
       </label>
       {error && <p className="auth-error" role="alert">{error}</p>}
       <Button type="submit" variant="primary" disabled={busy || !code || !typed.trim()}>{busy ? "Saving…" : "I saved it"}</Button>
+      <button type="button" className="link-btn" disabled={busy} onClick={ask}>Show a new code</button>
       {onCancel && <button type="button" className="link-btn" onClick={onCancel}>Cancel</button>}
     </form>
   );

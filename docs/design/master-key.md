@@ -199,6 +199,9 @@ so a failure there publishes nothing and keeps the last good backup:
    into the generation.
 5. **Publish** (fast-D's pointer write).
 
+A release whose kernel has no `aidenhq key-wraps` (one from before N19, which the newest updater runs after a rollback) is
+backed up as before, without `key-wraps.json`; the message says to keep this server's `master.key` with it (restore route 1).
+
 `master.key` is never copied into the dumps folder, and its value is never printed, logged or returned. The message says the
 backup opens with the owner's password, or with the recovery code.
 

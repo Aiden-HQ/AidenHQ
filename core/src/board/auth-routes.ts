@@ -60,6 +60,7 @@ export type AuthDeps = {
 
 // Asked again as a session is issued: a switch to OIDC committed after the gate read the policy still closes the door.
 const OIDC_ONLY = refuse("oidc_only", "this install signs in with its OIDC provider only");
+const NO_RECOVERY = refuse("not_found", "a recovery code is for an owner who signs in through an identity provider");
 // The provider returns here, or to a shared relay that forwards `code` and `state` here (docs/design/access.md).
 const OIDC_CALLBACK = "/auth/oidc/callback";
 const Str = z.string().min(1);
@@ -178,7 +179,8 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
       auth: "session",
       input: NoInput,
       output: RecoveryCode,
-      handle: ({ ws, user }) => d.identity.offerRecovery(ws, user),
+      // A password owner's backups open with the password: the code is for an owner the identity provider signs in.
+      handle: async ({ ws, user }) => (oidcMode(ws) ? d.identity.offerRecovery(ws, user) : NO_RECOVERY),
     }),
     route({
       method: "POST",
@@ -187,6 +189,7 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
       input: RecoveryConfirm,
       output: Ok,
       handle: async ({ ws, user, input }) => {
+        if (!oidcMode(ws)) return NO_RECOVERY;
         const r = await d.identity.confirmRecovery(ws, user, input.code);
         if ("kind" in r) return r;
         await audit(ws, user, { kind: "account.recovery_code", target: "recovery code", detail: "New recovery code saved" });

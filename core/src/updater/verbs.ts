@@ -9,7 +9,7 @@ import { POINTER, adopt, backupDirOf, checkGeneration, generationIn, readRecord 
 import { holdsRelease, rebuildBase } from "./dev-build.ts";
 import { Refused, fetchPublished, github, readChannel } from "./manifest.ts";
 import { LOCAL_REPOS_FILE, addLocalRepos, localReposDir, pairedLocalRepos, restoreLocalRepos } from "./local-repos.ts";
-import { KEY_WRAPS_FILE, askSecret, keyWraps } from "./key-wraps.ts";
+import { KEY_WRAPS_FILE, NoKeyWraps, askSecret, keyWraps, type Exported } from "./key-wraps.ts";
 
 import { withLockWait as withLock } from "./state.ts";
 import { exec } from "./host.ts";
@@ -101,6 +101,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         // an update's dump never replaces it, and a backup that fails leaves the last good one. It opens on any server with the
         // owner's password or recovery code (docs/design/master-key.md); the master key stays here.
         const keys = keyWraps(exec, w.compose, w.paths);
+        let withWraps = false;
         await withLock(w.dir, async () => {
           const s = await w.store.read();
           if (!s || !settled(s) || !runningOf(s)) throw new Error("no release is running and settled: nothing to back up");
@@ -113,10 +114,17 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           await w.secrets.get("auth_secret");
           // The owner's wraps before the dump, enrolling an owner who has none from the password (one attempt): a backup is never made
           // that a clean server cannot open.
-          let wraps = await keys.export({});
-          if ("need" in wraps && wraps.need === "password") wraps = await keys.export({ password: await askSecret("password", args.includes("--password-stdin")) });
-          if ("need" in wraps) throw new Error(NEEDS[wraps.need]);
-          const first = wraps;
+          // A release from before password-opened backups (the newest updater runs it after a rollback) makes the backup as it did:
+          // it opens with this server's master key.
+          let first: Exported | undefined;
+          try {
+            first = await keys.export({});
+            if ("need" in first && first.need === "password") first = await keys.export({ password: await askSecret("password", args.includes("--password-stdin")) });
+          } catch (e) {
+            if (!(e instanceof NoKeyWraps)) throw e;
+          }
+          if (first && "need" in first) throw new Error(NEEDS[first.need]);
+          withWraps = first !== undefined;
           // The local code host's repositories, which may be the only copy of the instance repository, go into the same generation.
           const repos = localReposDir(w.paths.data);
           const image = runningOf(s)?.images.aidenhq;
@@ -126,15 +134,21 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             add: async (gen, sha256) => {
               // Read again once the dump is taken: a password change, a new recovery code or a sign-in switch meanwhile would leave
               // wraps that do not open the dumped database's owner, so nothing is published.
-              const again = await keys.export({ dump: sha256 });
-              if ("need" in again || again.stamp !== first.stamp || JSON.stringify(again.wraps) !== JSON.stringify(first.wraps) || again.file === undefined)
-                throw new Error("the owner's sign-in changed while the backup ran (a password change, a recovery code or the sign-in setting): nothing was published; run the backup again");
-              writeWhole(join(gen, KEY_WRAPS_FILE), JSON.stringify(again.file));
+              if (first) {
+                const again = await keys.export({ dump: sha256 });
+                if ("need" in again || "need" in first || again.stamp !== first.stamp || JSON.stringify(again.wraps) !== JSON.stringify(first.wraps) || again.file === undefined)
+                  throw new Error("the owner's sign-in changed while the backup ran (a password change, a recovery code or the sign-in setting): nothing was published; run the backup again");
+                writeWhole(join(gen, KEY_WRAPS_FILE), JSON.stringify(again.file));
+              }
               await addLocalRepos(exec, image, { repos, exists: existsSync(repos), gen, sha256 });
             },
           });
         });
-        console.log(`the backup is the folder ${backupDirOf(w.paths.dumps)} (\`${POINTER}\` and the dump folder it names, with ${KEY_WRAPS_FILE}, and ${LOCAL_REPOS_FILE} when this install keeps repositories locally): copy it whole. It restores on any server with the owner's password, or with the recovery code for an owner who signs in through an identity provider.`);
+        console.log(
+          withWraps
+            ? `the backup is the folder ${backupDirOf(w.paths.dumps)} (\`${POINTER}\` and the dump folder it names, with ${KEY_WRAPS_FILE}, and ${LOCAL_REPOS_FILE} when this install keeps repositories locally): copy it whole. It restores on any server with the owner's password, or with the recovery code for an owner who signs in through an identity provider.`
+            : `the backup is the folder ${backupDirOf(w.paths.dumps)}: copy it whole. This release predates password-opened backups, so keep this server's master key ${masterKeyFile(w.paths)} with it.`,
+        );
         return 0;
       }
       case "restore": {
@@ -151,16 +165,11 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           throw new Error("the dump or its roles file is not the one its record was written for");
         });
         if (!rec.key) throw new Error("this dump records no master key: it was made before the install had one");
-        // The key that opens the backup (docs/design/master-key.md), found before anything changes: the master key kept in the folder
-        // (an older backup, or the old server's key), else this server's own when the dump was made here, else the owner's password
-        // or recovery code over the backup's wraps (asked below, once this server runs the dump's release).
+        const recKey = rec.key;
         const kept = existsSync(join(from, KEY)) ? readFileSync(join(from, KEY), "utf8").trim() : undefined;
         if (kept !== undefined && (Buffer.from(kept, "base64").length !== 32 || Buffer.from(kept, "base64").toString("base64") !== kept)) throw new Error(`${KEY} is not a master key`);
-        if (kept !== undefined && keyFingerprint(kept) !== rec.key) throw new Error(`${KEY} is not the master key this dump was made with`);
-        const own = existsSync(masterKeyFile(w.paths)) && keyFingerprint(readFileSync(masterKeyFile(w.paths), "utf8")) === rec.key;
+        if (kept !== undefined && keyFingerprint(kept) !== recKey) throw new Error(`${KEY} is not the master key this dump was made with`);
         const wrapsFile = g.name ? join(dirname(g.record), KEY_WRAPS_FILE) : undefined;
-        if (kept === undefined && !own && !(wrapsFile && existsSync(wrapsFile)))
-          throw new Error(`${from} has no ${KEY_WRAPS_FILE} (a backup made before an owner's password could open it): copy the old server's ${KEY} into the folder`);
         const dumped = rec.from;
         // An archive from another dump would put repositories missing commits the restored database names.
         const repos = await pairedLocalRepos(from, g, rec);
@@ -177,11 +186,16 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
             const instead = build ? await (async () => rebuildBase(install, build, { published, stops: (await readChannel(github())).stops, holds: (sha, r) => holdsRelease(fetch, sha, r) }))().catch((e: unknown) => { if (e instanceof Refused) throw e; return install; }) : install;
             throw new Error(restoreRefusal(running?.release ?? null, dumped, from, instead));
           }
-          // The owner's password or code opens the data key in a one-shot of this release's kernel image, which answers it wrapped
-          // under this server's master key: a wrong one is refused here, before anything stops.
+          // The key that opens the backup (docs/design/master-key.md), found under the lock and before anything changes: the master key
+          // kept in the folder (an older backup, or the old server's key), else this server's own when the dump was made here, else the
+          // owner's password or recovery code over the backup's wraps, opened in a one-shot of this release's kernel image that answers
+          // only a wrap under this server's master key. A wrong one is refused here, before anything stops.
+          const own = existsSync(masterKeyFile(w.paths)) && keyFingerprint(readFileSync(masterKeyFile(w.paths), "utf8")) === recKey;
+          const asked = kept === undefined && !own;
+          if (asked && !(wrapsFile && existsSync(wrapsFile))) throw new Error(`${from} has no ${KEY_WRAPS_FILE} (a backup made before an owner's password could open it): copy the old server's ${KEY} into the folder`);
           const keys = keyWraps(exec, w.compose, w.paths);
-          const wrap = kept === undefined && !own && wrapsFile ? await keys.open(wrapsFile, rec.sha256, await askSecret("password or recovery code", args.includes("--password-stdin"))) : undefined;
-          if (kept === undefined && !own && wrap === undefined) throw new Error("that password or recovery code does not open this backup: nothing was changed");
+          const wrap = asked && wrapsFile ? await keys.open(wrapsFile, rec.sha256, await askSecret("password or recovery code", args.includes("--password-stdin"))) : undefined;
+          if (asked && wrap === undefined) throw new Error("that password or recovery code does not open this backup: nothing was changed");
           // Nothing holds this server's own secret files while they are replaced by the backup's; the app boxes come back once the
           // restored release is up.
           const notStarted = await w.host.withAppsStopped(async (restored) => {
