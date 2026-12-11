@@ -625,8 +625,10 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          n=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[] | select(.name | startswith("core-ran-")) | .name' | wc -l)
-          if [ "$n" -gt 0 ]; then gh run download "$RUN_ID" -R "$REPO" -p 'core-ran-*' -D "$RUNNER_TEMP/cov"; fi
+          # In parallel: `gh run download` fetches the 24 artifacts one after the other (10 s).
+          mkdir -p "$RUNNER_TEMP/cov"
+          gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[] | select(.name | startswith("core-ran-")) | .id' \
+            | xargs -P 24 -I{} sh -c 'gh api "repos/$REPO/actions/artifacts/{}/zip" > "$RUNNER_TEMP/cov/{}.zip" && unzip -q "$RUNNER_TEMP/cov/{}.zip" -d "$RUNNER_TEMP/cov/{}"'
       - env:
           RESULTS: ${{ toJSON(needs) }}
           COVERAGE_DIR: ${{ runner.temp }}/cov
