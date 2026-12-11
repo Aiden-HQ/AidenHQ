@@ -15,6 +15,7 @@ COPY core/image/runtime/package.json core/image/runtime/bun.lock core/image/runt
 RUN bun install --frozen-lockfile --ignore-scripts
 COPY core/launcher/protocol.ts launcher/protocol.ts
 COPY core/image/runner image/runner
+COPY core/image/codex-model-catalog.json codex-model-catalog.json
 COPY core/image/preamble.md image/preamble.md
 COPY core/image/gitconfig /etc/gitconfig
 COPY --chmod=755 core/image/hooks hooks
