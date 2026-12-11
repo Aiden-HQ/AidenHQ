@@ -940,3 +940,26 @@ test("a consent written after its session ended leaves no MCP grant", async () =
   }
   expect((await b.w.db.owner.pool.query(`select 1 from auth.oauth_consent where "userId" = $1`, [b.user])).rowCount).toBe(0);
 }, 60_000);
+
+test("a password change whose session is being signed out changes nothing", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const mine = await holdings(b, b.user, "owner");
+  // The sign-out's delete holds the session row; the change waits on it, then finds it gone.
+  const held = await b.w.db.owner.pool.connect();
+  try {
+    await held.query("begin");
+    await held.query(`delete from auth.session where "userId" = $1`, [b.user]);
+    const pid = (await held.query("select pg_backend_pid() as pid")).rows[0].pid;
+    const changing = b.w.core.identity.changePassword(cookie, UserId.parse(b.user), { current: owner.password, password: "a brand new password" });
+    await until("the change to wait on its session row", async () => (await b.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid)) and query like '%auth.session%for update%'", [pid])).rowCount === 1, 30_000);
+    await held.query("commit");
+    expect(await changing).toMatchObject({ code: "invalid_credentials" });
+  } finally {
+    await held.query("rollback").catch(() => undefined);
+    held.release();
+  }
+  expect(await b.w.core.identity.checkPassword(owner)).toEqual({ enrolled: true });
+  expect(await mine.paired()).toBe(true);
+  expect((await b.w.db.owner.pool.query(`select 1 from auth.session where "userId" = $1`, [b.user])).rowCount).toBe(0);
+}, 60_000);
