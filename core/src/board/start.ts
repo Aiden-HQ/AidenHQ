@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import { allowedKeysOf, declaredPages, mcpPagesPort, pageRoutes, type PageDecl, type PagesPort, type SecretsPort } from "./pages.ts";
+import { allowedKeysOf, declaredPages, mcpPagesPort, pageRoutes, type PageDecl, type PagesPort } from "./pages.ts";
 import { appAccessRoutes } from "./app-access.ts";
 import { auditRoutes } from "./audit.ts";
 import { appsOwnerTools } from "./apps-tools.ts";
@@ -15,7 +15,7 @@ import { pushRoutes } from "./push.ts";
 import { reachRoutes } from "./reach.ts";
 import { sseRoutes, startHub, type StreamBus } from "./sse.ts";
 import { startSearchIndexer, type SearchPorts } from "./search.ts";
-import type { BoxProofPort, ModelsPort, SourcesPort } from "./ports.ts";
+import type { BoxProofPort, ModelsPort, SecretsPort, SourcesPort } from "./ports.ts";
 import type { UpdateStatus, WhyHit } from "./contract.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";

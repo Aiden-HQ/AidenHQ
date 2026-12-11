@@ -11,8 +11,7 @@ import type { Settings } from "../settings/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
 import { SourceRow, SourceRows, AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, ConnectionDismiss, SetupSkip, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, PrimaryInput, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
-import type { StatusFacts, StatusPort } from "./ports.ts";
-import type { SecretsPort } from "./pages.ts";
+import type { SecretsPort, StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type RawRoute, type Route } from "./route.ts";
 
 const esc = (v: string) => v.replace(/[&"'<>]/g, (c) => `&#${c.charCodeAt(0)};`);

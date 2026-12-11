@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { errText, isMap, type Refusal } from "../kinds/index.ts";
 import { authOf, signingSecret } from "./connection.ts";
-import type { CredentialStore } from "./credentials.ts";
 import type { Vault } from "./moddb.ts";
 import { tooShort } from "./redact.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
@@ -83,9 +82,9 @@ export type ModuleSecrets = {
 export function moduleSecrets(d: {
   vault: Vault;
   registry: Pick<Registry, "modules">;
-  creds: Pick<CredentialStore, "put" | "accounts" | "remove">;
-  // Absent (a test's bare host), only the kernel's own checks run.
-  check?: SecretCheck;
+  // The credential store (credentials.ts), where a connection signing with a secret holds it.
+  creds: { put(connection: string, account: string, token: { access_token: string }): Promise<unknown>; accounts(connection: string): Promise<{ account: string }[]>; remove(connection: string, account: string): Promise<unknown> };
+  check: SecretCheck;
   // The connections read the changed secret again: a sign-in client's id may be what saved accounts were granted to.
   rebind(): Promise<void>;
   // A module setting changed: a connection signed by a map reads connected from its first entry on.
@@ -113,6 +112,24 @@ export function moduleSecrets(d: {
     await d.rebind();
     return { ok: true };
   };
+  // A whole value against its declared shape and the module's own hook. A secret whose shape has fields is a map
+  // (legacy's carried copy): each of its entries is checked as the page checks one.
+  const checked = async (module: string, name: string, value: string): Promise<Refusal | undefined> => {
+    if (!value) return d.check({ module, name, op: "clear" });
+    if (!d.registry.modules.get(module)?.manifest.secrets?.[name]?.shape?.fields) return d.check({ module, name, op: "set", value });
+    let map: unknown;
+    try {
+      map = JSON.parse(value);
+    } catch {
+      map = undefined;
+    }
+    if (!isMap(map)) return { kind: "refused", code: "invalid", why: `${name} is a map of entries, and this value is not one` };
+    for (const [key, entry] of Object.entries(map)) {
+      const bad = await d.check({ module, name, key, op: "set", value: entry });
+      if (bad) return bad;
+    }
+    return undefined;
+  };
   const readMap = (module: string, secret: string): Record<string, unknown> => {
     const raw = get(module, secret);
     if (raw === undefined || raw === "") return {};
@@ -126,11 +143,8 @@ export function moduleSecrets(d: {
     saved: (module, name) => (get(module, name) ?? "") !== "",
     keys: (module, secret) => Object.keys(readMap(module, secret)).filter((k) => MAP_KEY.test(k)),
     async ownerSave(module, name, value) {
-      const bad = undeclared(module, name) ?? (await d.check?.(value ? { module, name, op: "set", value } : { module, name, op: "clear" })) ?? shortCredential(module, name, value);
+      const bad = undeclared(module, name) ?? (await checked(module, name, value)) ?? shortCredential(module, name, value);
       if (bad) return bad;
-      // A value of the wrong shape (a rotating `xoxe.xoxb-` where a lasting bot token belongs) is refused, never saved.
-      const pattern = d.registry.modules.get(module)?.manifest.secrets?.[name]?.shape?.pattern;
-      if (pattern && value && !new RegExp(pattern).test(value)) return { kind: "refused", code: "invalid", why: `${name} doesn't have its declared shape` };
       await d.vault.remove(asideName(module, name));
       return write(module, name, value);
     },
@@ -139,7 +153,7 @@ export function moduleSecrets(d: {
       // A shape with fields describes one entry; a pattern describes the whole map's text, so the entry is checked as a map holding just this key.
       const fields = d.registry.modules.get(module)?.manifest.secrets?.[secret]?.shape?.fields;
       const value = entry && (fields ? entry : JSON.stringify({ [key]: entry }));
-      const bad = undeclared(module, secret) ?? (await d.check?.({ module, name: secret, key, op: entry ? "set" : "clear", ...(value ? { value } : {}) }));
+      const bad = undeclared(module, secret) ?? (await d.check({ module, name: secret, key, op: entry ? "set" : "clear", ...(value ? { value } : {}) }));
       if (bad) return bad;
       const map = readMap(module, secret);
       if (entry === null) delete map[key];

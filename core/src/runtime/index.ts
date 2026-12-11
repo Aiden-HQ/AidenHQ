@@ -58,8 +58,9 @@ type CoreDeps = {
   leaseSeconds?: number;
   retry?: { attempts: number; baseSeconds: number };
   replyExpiryMs?: number;
-  // The module host: loads modules, runs their workers and serves their tools; absent, `tools` (if any) serves them.
-  modules?: ModuleHostOpts;
+  // The module host: loads modules, runs their workers and serves their tools; absent, `tools` (if any) serves them. The
+  // runtime gives it the settings' secret check.
+  modules?: Omit<ModuleHostOpts, "checkSecret">;
   // The kernel's HTTP listener (sign-in routes and callbacks); absent, none is started.
   http?: { port: number; hostname?: string };
   // The reopen gate: a kernel on a release that has not reopened is held, so the claim loop, the scheduler, the subscription

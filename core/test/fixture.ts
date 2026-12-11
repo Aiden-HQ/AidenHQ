@@ -46,7 +46,7 @@ export type WorldOpts = {
   // The agent loop instead of scripted bodies.
   loop?: (x: { store: Store; billing: Billing; runs?: AgentRuns; host?: HostPorts }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook; agentCalls?: ReturnType<ReturnType<typeof createLoop>["build"]>["agentCalls"] };
   leaseSeconds?: number;
-  modules?: Omit<ModuleHostOpts, "ws">;
+  modules?: Omit<ModuleHostOpts, "ws" | "checkSecret">;
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
   sourceNeeds?: Parameters<typeof startCore>[1]["sourceNeeds"];
   http?: { port: number };

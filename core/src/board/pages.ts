@@ -6,6 +6,7 @@ import type { InvokeResult, LoadedModule } from "../modhost/index.ts";
 import { NATIVE_APPS_PAGE, PAGE_ID } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { isMap, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
+import type { SecretsPort } from "./ports.ts";
 import { CORE_CONNECTION, moduleScope, type Catalog, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ToolResult, Writes } from "../writes/index.ts";
@@ -58,15 +59,6 @@ export type PagesPort = {
   invoke(module: string, op: string, input: unknown, deadlineMs: number): Promise<InvokeResult>;
   read(connection: string, tool: string, args: unknown): Promise<ToolResult>;
   registerOpNamespace?(prefix: string, schema: z.ZodType): void;
-};
-/** A module's declared secrets in the module host's store: each save is checked there first (a clear may be refused: the
- *  secret is in use), and a stored value is never read back. */
-export type SecretsPort = {
-  // An empty value clears the secret.
-  save(ws: WorkspaceId, module: string, secret: string, value: string): Promise<{ ok: true } | Refusal>;
-  // A JSON-map secret's keys, one entry at a time; null clears the key.
-  keys(ws: WorkspaceId, module: string, secret: string): Promise<string[]>;
-  putEntry(ws: WorkspaceId, module: string, secret: string, key: string, entry: Record<string, string> | null): Promise<{ ok: true } | Refusal>;
 };
 
 export type PagesDeps = {

@@ -125,7 +125,7 @@ export type ModuleHostOpts = {
   // Marketplace heads for advisories (phase 5's pinned fetch binds it); absent, every marketplace reads as unread.
   marketplaces?: MarketplaceHeads;
   // The settings' check of a pasted or cleared module secret, run before every save of one.
-  checkSecret?: SecretCheck;
+  checkSecret: SecretCheck;
 };
 export type ModuleHost = {
   registry: Registry;
@@ -684,7 +684,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     await toolHost.refresh();
     await reconcileBindings();
   };
-  const secrets = moduleSecrets({ vault: o.vault, registry, creds, ...(o.checkSecret ? { check: o.checkSecret } : {}), rebind: reconcileBindings, changed: settingsChanged });
+  const secrets = moduleSecrets({ vault: o.vault, registry, creds, check: o.checkSecret, rebind: reconcileBindings, changed: settingsChanged });
   const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, ...(o.board ? { board: httpsBoard(o.board).origin } : {}), ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => secrets.ownerSave(module, name, value) });
   const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();

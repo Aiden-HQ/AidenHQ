@@ -408,7 +408,7 @@ test("the reach card shows an app's own problem from the module's status view, a
 test("a JSON-map secret lists its keys and writes one entry at a time", async () => {
   const vault = fileVault(mkdtempSync(join(tmpdir(), "maps-")));
   const registry = { modules: new Map([["kit", { name: "kit", manifest: { secrets: { kit_keys: {} } } } as unknown as LoadedModule]]) };
-  const maps = moduleSecrets({ vault, registry, creds: { put: async () => true, accounts: async () => [], remove: async () => undefined }, rebind: async () => {}, changed: async () => {} });
+  const maps = moduleSecrets({ vault, registry, creds: { put: async () => true, accounts: async () => [], remove: async () => undefined }, check: async () => undefined, rebind: async () => {}, changed: async () => {} });
   expect(maps.keys("kit", "kit_keys")).toEqual([]);
   await maps.ownerSaveEntry("kit", "kit_keys", "aria", { private_key: SENTINEL });
   await maps.ownerSaveEntry("kit", "kit_keys", "bob", { private_key: "b" });
