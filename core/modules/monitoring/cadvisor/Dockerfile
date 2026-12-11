@@ -1,7 +1,7 @@
 # cAdvisor's binary on Alpine 3.24: the upstream image's Alpine 3.23 base lags 3.24's patched packages.
 FROM ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4666b719455c9542b983489963916 AS upstream
 
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 ARG SECURITY_REFRESH=unset
 # Its own plain RUN step: image-scan's alpine exception matches the leading words of one step.
 RUN apk upgrade --no-cache

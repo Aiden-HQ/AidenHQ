@@ -3,7 +3,7 @@
 # token is ever baked in or mounted: the box's one credential is its sandbox token. Repos arrive as kernel bundles; `gh` reads with a per-call, repo-narrowed read token the kernel hands only its own child process (bin/gh).
 # Layer order: slow, stable layers first; the runner and configs last.
 # Pins: every FROM by digest; every download checksummed. Debian packages take the distro's security upgrade at build time.
-FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
+FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS node
 RUN npm install -g npm@12.2.3 && npm --version | grep -qx 12.2.3
 # syft and grype at the pins legacy's SBOM timer and scanner used: a check run's inventory (bin/aidenhq-sbom) and its CVE match.
 FROM anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a AS syft
