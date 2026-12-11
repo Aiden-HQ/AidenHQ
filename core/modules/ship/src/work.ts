@@ -616,7 +616,9 @@ function readsOf(ctx: HostApi, repo: string, n: number): Reads {
 export async function workPr(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg, aside?: Query): Promise<Effect[]> {
   const out: Effect[] = [];
   const rd = readsOf(ctx, pr.repo, pr.number);
-  // One pass at a time on a PR: a second one waits here, then finds the intents taken and the round not yet due again.
+  // One pass at a time on a PR: a second one waits here, then finds the intents taken and the round not yet due again. The adoption
+  // is locked before the schedule, the order every event handler takes them in (a close updates the adoption, then its due row).
+  await q("select 1 from adoptions where repo = $1 and number = $2 for update", [pr.repo, pr.number]);
   const held = await q("select next_at <= now() as due from due where repo = $1 and number = $2 for update", [pr.repo, pr.number]);
   const { rows } = await q("select position, body, to_json(at) #>> '{}' as at from pending where repo = $1 and number = $2 order by position::bigint for update", [pr.repo, pr.number]);
   if (!rows.length && held.rows[0]?.due !== true) return [];
