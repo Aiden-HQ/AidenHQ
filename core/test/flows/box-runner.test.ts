@@ -13,6 +13,7 @@ import { BundleUnavailable, kernelInbox, kernelStream, mcpReady, runAgent, type 
 import { CODEX_MODEL_CATALOG, codex, codexArgv } from "../../image/runner/harness-codex.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { loadSession, saveSession, type Harness, type HarnessOpts, type HarnessResult, type Inbox } from "../../image/runner/harness.ts";
+import { until } from "../until.ts";
 import { withArg } from "../../image/runner/steps.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "box-runner-"));
@@ -426,7 +427,7 @@ test("streamed text goes to the kernel's preview in order, gathered into few pos
   try {
     const s = kernelStream(`http://127.0.0.1:${kernel.port}`, "box-token");
     for (const t of ["Check", "ing ", "the ", "deploy"]) s.delta(t);
-    await new Promise((ok) => setTimeout(ok, 700));
+    await until("the first preview post", async () => posts.length > 0);
     // What the run streamed last goes before it ends, without waiting out the gathering pause.
     s.delta(".");
     await s.end();

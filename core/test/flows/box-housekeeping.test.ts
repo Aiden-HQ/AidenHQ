@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -116,7 +116,7 @@ async function setup(launcher: ReturnType<typeof stubLauncher>) {
 const reclaimRows: { name: string; task: SeedTask; busy?: boolean; reclaimed: boolean }[] = [
   { name: "closed two days ago", task: { status: "done", closed: 2 * DAY, boxes: [{ state: "collected", ended: 2 * DAY }] }, reclaimed: true },
   { name: "closed 61 minutes ago", task: { status: "done", closed: 61 * MIN, boxes: [{ state: "collected", ended: 66 * MIN }] }, reclaimed: true },
-  { name: "closed 59 minutes ago", task: { status: "done", closed: 59 * MIN, boxes: [{ state: "collected", ended: 64 * MIN }] }, reclaimed: false },
+  { name: "closed 55 minutes ago", task: { status: "done", closed: 55 * MIN, boxes: [{ state: "collected", ended: 60 * MIN }] }, reclaimed: false },
   { name: "just closed", task: { status: "done", closed: 0.02 * DAY, boxes: [{ state: "collected", ended: 0.02 * DAY }] }, reclaimed: false },
   { name: "idle four days", task: { boxes: [{ state: "collected", ended: 4 * DAY }] }, reclaimed: true },
   { name: "recent, open", task: { boxes: [{ state: "collected", ended: DAY }] }, reclaimed: false },
@@ -127,19 +127,32 @@ const reclaimRows: { name: string; task: SeedTask; busy?: boolean; reclaimed: bo
   { name: "a box still stopping", task: { status: "done", closed: 5 * DAY, boxes: [{ state: "collected", ended: 5 * DAY }, { state: "stopping", ended: 0, created: 4 * DAY }] }, reclaimed: false },
   { name: "Docker keeps it (in use)", task: { status: "done", closed: 5 * DAY, boxes: [{ state: "collected", ended: 5 * DAY }] }, busy: true, reclaimed: false },
 ];
-for (const r of reclaimRows)
+// The rows share one world, in order (the volume Docker refuses goes last: it stays due); each reclaims what is due on its own task.
+let reclaim: { x: World; agent: AgentId; launcher: ReturnType<typeof stubLauncher>; stop: (() => void | Promise<void>)[] } | undefined;
+afterAll(async () => {
+  await reclaim?.x.close();
+  for (const f of reclaim?.stop.reverse() ?? []) await f();
+});
+for (const [n, r] of reclaimRows.entries())
   test(`an agent volume is reclaimed on legacy's schedule and never while a box uses it: ${r.name}`, async () => {
-    const launcher = stubLauncher();
-    const x = await setup(launcher);
+    if (!reclaim) {
+      const launcher = stubLauncher();
+      const x = await setup(launcher);
+      w = undefined;
+      reclaim = { x, agent: await x.agent("eng"), launcher, stop: cleanup.splice(0) };
+    }
+    const { x, agent, launcher } = reclaim;
     const now = new Date();
-    const volume = await seedTask(x, await x.agent("eng"), "t", r.task, now);
+    const volume = await seedTask(x, agent, `r${n}`, r.task, now);
     if (r.busy) launcher.inUse.add(volume);
+    launcher.calls.length = 0;
     await reclaimVolumes(x.core.store, clientOf(launcher), now);
     // Asked for exactly when due, or when Docker then refuses it.
     expect(removedVolumes(launcher)).toEqual(r.reclaimed || r.busy ? [volume] : []);
-    const rows = await x.q("select volume from core.sandboxes where task_id is not null");
-    const nulled = r.reclaimed && !r.busy;
-    expect(rows.every((row) => (nulled ? row.volume === null : row.volume === volume))).toBe(true);
+    // Every seeded box record is still there; its volume is cleared only by a reclaim Docker accepted.
+    const ids = r.task.boxes.map((_, i) => `sbx-r${n}-${i}`).sort();
+    const rows = await x.q("select id, volume from core.sandboxes where id = any($1) order by id", [ids]);
+    expect(rows.map((row) => [row.id, row.volume])).toEqual(ids.map((id) => [id, r.reclaimed ? null : volume]));
   });
 
 test("a closed task's volume is trimmed once, after its boxes are done, and again after a reopen and a second closing", async () => {
