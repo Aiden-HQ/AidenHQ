@@ -55,8 +55,9 @@ async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
   const out: FileChange[] = [];
   const room = tickRoom(ctx);
   for (let offset = 0; offset <= TOO_MANY_FILES; ) {
-    // A list that outlasts the call is as good as too long: the head is classified (and reviewed) now, never failed past the deadline.
-    if (!room()) return null;
+    // A list that outlasts the call is a failed read, not a big PR: the pass fails before its deadline, the failure is counted and the
+    // next pass reads the list again (a PR past what GitHub lists never pages: the count above says so first).
+    if (!room()) throw new Error("the file list could not be read within the call");
     const page = await readTool(ctx, "github", "github_pr_files", { repo: p.repo, number: p.number, offset });
     const files = isMap(page) && Array.isArray(page.files) ? page.files : [];
     // A rename names its old path too, so a rule on either path sees the change.
