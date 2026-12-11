@@ -83,41 +83,43 @@ const resolve = (ctx: HostApi, r: { cause: string; episode: string; evidence: st
 
 /**
  * Each firing alert is one incident (cause its fingerprint, episode the moment this poll first saw it), for the fleet's settler; a
- * critical one also pages the owner. An open one resolves only when Prometheus vouches for its silence (and, read again after it
- * does, a whole list no longer holds the alert, firing or pending); while it cannot, nothing resolves and the pipeline is its own
- * incident until it can. `read` is the first look at the list; failing, it is why Prometheus cannot be vouched for.
+ * critical one also pages the owner. An open one resolves only when Prometheus vouches for its silence and a whole list, read
+ * after that check, no longer holds it (firing or pending); while it cannot, nothing resolves and the pipeline is its own incident
+ * until it can. Returns that list, which an unreadable one makes an error.
  */
-async function settle(ctx: HostApi, read: ParsedAlerts | Error): Promise<void> {
+async function settle(ctx: HostApi): Promise<ParsedAlerts | Error> {
   const now = Date.now();
   const open: Open[] = z.object({ open: z.array(z.object({ cause: z.string(), episode: z.string(), facts: z.record(z.string(), z.string()) })) }).parse(await ctx.host("incident.open", {})).open;
   const isOpen = new Set(open.map((o) => o.cause));
+  const failure = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));
+  const unvouchedBy = await unvouched(ctx, now).catch((e: unknown) => failure(e).message);
+  // After the health checks: a list read before Prometheus first evaluated its rules says nothing about what is firing.
+  const read = await active(ctx).catch(failure);
   for (const a of read instanceof Error ? [] : read.firing) {
     if (isOpen.has(cause(a.fingerprint))) continue;
     const t = taskFor(a);
     await raise(ctx, { cause: cause(a.fingerprint), episode: String(now), title: t.title, body: t.body, ...(a.severity === "critical" ? { severity: "critical" } : {}), facts: { alertname: a.alertname.slice(0, 500) } });
   }
-  const why = read instanceof Error ? read.message : await unvouched(ctx, now).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+  const why = unvouchedBy ?? (read instanceof Error ? read.message : undefined);
   const pipeline = open.find((o) => o.cause === PIPELINE);
   if (why) {
     if (!pipeline) await raise(ctx, { cause: PIPELINE, episode: String(now), title: "Monitoring cannot vouch for the host's alerts", body: `Prometheus cannot tell whether an alert that went away has cleared: ${why}. No alert is closed until it can. Find why (the monitoring services, their scrape targets, node-exporter's textfiles) and fix it.` });
-    return;
+    return read;
   }
   if (pipeline) await resolve(ctx, { cause: PIPELINE, episode: pipeline.episode, evidence: "every scrape target is up, every rule group evaluates, and the host textfiles are fresh" });
-  // After the health checks: a list read before Prometheus first evaluated its rules says nothing about what is firing.
-  const { held, skipped } = await active(ctx);
-  if (skipped > 0) return;
+  if (read instanceof Error || read.skipped > 0) return read;
   for (const o of open) {
-    if (!o.cause.startsWith("alert:") || held.has(o.cause.slice("alert:".length))) continue;
+    if (!o.cause.startsWith("alert:") || read.held.has(o.cause.slice("alert:".length))) continue;
     await resolve(ctx, { cause: o.cause, episode: o.episode, evidence: `Prometheus, scraping and evaluating every rule, no longer fires ${o.facts.alertname ?? "the alert"}` });
   }
+  return read;
 }
 
 // A complete list each pass: every alert still firing (a `replace` retires the rows of alerts that cleared), and the incidents settled on it.
 // A list that cannot be read files the pipeline incident and fails the poll, so no stored row is replaced.
 async function fetchAlerts(ctx: HostApi) {
   const now = new Date().toISOString();
-  const read = await active(ctx).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
-  await settle(ctx, read);
+  const read = await settle(ctx);
   if (read instanceof Error) throw read;
   const alerts = read.firing;
   const items: Record<string, unknown>[] = alerts.map((a) => ({ at: now, table: "alert", row: row(a) }));
