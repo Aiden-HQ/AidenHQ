@@ -300,6 +300,9 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
     const approve = f.tier ? s.by_tier[f.tier].approve : "off";
     // The App's own approval is on this head and the rules still ask for a review: another reviewer's, not a second one of ours.
     if (f.appApproved) return wait("approval", "the App approved this head, and the branch rules still need another approving review from a person");
+    // GitHub has not worked out its merge state (a code-owner request on an UNKNOWN read): wait on a person, never post the App's
+    // approval on a head it may still call DIRTY. The next read that confirms the rule (BLOCKED) lets the tier's approval go.
+    if (!f.appMayApprove) return wait("approval", "a code owner's approving review is requested, and GitHub has not worked out its merge state yet");
     if (approve === "off") return wait("approval", "waiting for a person's approving review");
     if (approve === "observe") return wait("approval", `tier \`${String(f.tier)}\`: the App would approve here (approve is observe), so a person's review is awaited`);
     // The App opened this PR (a fleet task's, or the kernel's for the owner's app code) and authored it: GitHub refuses a
