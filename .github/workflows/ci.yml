@@ -193,7 +193,7 @@ jobs:
           cd core
           # Every leg deals from the cached timings and measures its own share into a copy (--update-timings writes the first
           # --timings file: this shard's files only), for the `timings` job. No cache entry: bun starts the copy empty.
-          if [ -f ~/core-timings/timings.json ]; then cp ~/core-timings/timings.json "$RUNNER_TEMP/timings.json"; fi
+          if [ -f ~/core-timings/timings.json ]; then cp ~/core-timings/timings.json "$RUNNER_TEMP/timings.json"; echo "Dealing by $(jq '.files | length' "$RUNNER_TEMP/timings.json") cached timings"; else echo "No cached timings: dealing by file count"; fi
           bun test --parallel=4 --timeout 30000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/$LEGS" $(cat "$RUNNER_TEMP/files")
           mkdir -p "$RUNNER_TEMP/measured" && cp "$RUNNER_TEMP/timings.json" "$RUNNER_TEMP/measured/" # only a finished run's numbers
       - if: steps.files.outputs.run && github.event_name == 'push' && github.ref == 'refs/heads/main'

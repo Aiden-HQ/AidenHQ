@@ -8,6 +8,7 @@ import { block, close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import type { SetupGuidePort } from "../../src/loop/index.ts";
+import { PDFTOTEXT_ARGS } from "../../src/loop/pdf.ts";
 import { tinyPdf } from "../tiny-pdf.ts";
 import { until } from "../until.ts";
 
@@ -117,7 +118,7 @@ test("task_file_read reads a PDF through its extracted text, and says so when th
   // A stand-in for poppler's process (the image tier runs the real one): it "extracts" a fixed text from anything that starts like a PDF.
   const tools: string[] = [];
   const stub = ["/bin/sh", "-c", 'read -r first; case "$first" in %PDF*) echo "Quarterly numbers" ;; *) exit 1 ;; esac'];
-  w = await loopWorld({ isolated: (tool) => (tools.push(tool), { argv: stub, env: {} }) });
+  w = await loopWorld({ isolated: (tool, args) => (tools.push(tool), expect(args).toEqual(PDFTOTEXT_ARGS), { argv: stub, env: {} }) });
   const l = w;
   const eng = await l.agent("eng");
   const task = await agentTask(l, eng);

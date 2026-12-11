@@ -14,15 +14,15 @@ on:
 
 permissions: {}
 
-# One reconcile at a time, so two runs never both miss the marker and post twice or overwrite a newer checklist.
-concurrency:
-  group: community-triage
-  cancel-in-progress: false
-
 jobs:
   triage:
     # A `community` run that was skipped (no community PR to check) has nothing to reconcile.
     if: github.event.workflow_run.conclusion != 'skipped'
+    # One reconcile at a time, so two runs never both miss the marker and post twice or overwrite a newer checklist. On the job, not the
+    # workflow: a skipped run must not take the place of a reconcile waiting in the queue.
+    concurrency:
+      group: community-triage
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

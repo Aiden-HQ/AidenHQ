@@ -86,7 +86,7 @@ tests Bun's import graph links to it (`bun test --changed`) plus its modules' te
 (core/src/kinds and store, core/sdk, migrations, lockfiles, CI itself) run every flow test, as main does. The slow tiers (sandbox, release image, restart,
 bench: areas.json `tiers`) run when a PR or main push touches their paths, nightly and in the release cut (the sandbox and
 image tiers are `.github/workflows/tiers.yml`, which the distro's release-core runs on the sha it releases).
-core-pg's legs are balanced by the timings main cached before today (`.github/actions/timings`; main's `timings` job saves them; the sandbox tier reads them too). Paths
+core-pg's legs are balanced by the timings main cached before today (`.github/actions/timings`; main's `timings` job saves them; the sandbox tier deals by file count). Paths
 with a job of their own or no checks (the hosted chart, `ops/`: areas.json `elsewhere`) run no suite.
 
 The app starter (`core/modules/apps-platform/starter/`) is Vite + shadcn: `bun install --frozen-lockfile --ignore-scripts && bun run build` before serving it (apps-mcp's
