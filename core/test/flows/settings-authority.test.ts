@@ -852,6 +852,7 @@ test("a revision's renames are judged together: two to one name are refused, a s
   expect(await rename([["scout", "Owner"]])()).not.toMatchObject({ kind: "ok" });
   expect(await rename([["scout", "Beta"], ["writer", "Alpha"]])()).toMatchObject({ kind: "ok" });
   expect(await x.q("select key, name from core.agents where key in ('scout','writer') order by key")).toEqual([{ key: "scout", name: "Beta" }, { key: "writer", name: "Alpha" }]);
+});
 
 test("a safeguard is a module that provides a write check, not any provided role", () => {
   const safeguard = (name: string) => {
