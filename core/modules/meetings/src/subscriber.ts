@@ -107,10 +107,11 @@ export function taskFor(a: Action, m: { id: string; title: string; start_at: str
   // Publications made before `mine` existed file only the owner's own actions: others' commitments start from the switch.
   if (!mine && (legacy || !a.owner)) return undefined;
   const teammate = mine ? undefined : teammateOf(a.owner, roster);
-  const given = teammate !== undefined && (m.organized_by_owner === true || a.asked_by_owner === true);
+  // An explicit `asked_by_owner: false` stands, and a name that is also an attendee's is no verified teammate.
+  const given = teammate !== undefined && a.asked_by_owner !== false && (m.organized_by_owner === true || a.asked_by_owner === true) && !counterpartyOf(a.owner ?? "", m.attendees);
   const who = mine || given ? undefined : counterpartyOf(a.owner ?? "", m.attendees);
   // Another person's commitment needs a verified person, and a reason for the owner to follow it: they ran the meeting or are owed it.
-  if (!mine && !given && (!who || ownerMatches(a.owner, owner.name) || !(m.organized_by_owner === true || a.owed_to_owner === true))) return undefined;
+  if (!mine && !given && (!who || (a.mine === undefined && ownerMatches(a.owner, owner.name)) || !(m.organized_by_owner === true || a.owed_to_owner === true))) return undefined;
   const due = typeof a.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(a.due) ? a.due : undefined;
   const day = dateIn(Date.parse(m.start_at), owner.timezone);
   const body = [

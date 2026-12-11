@@ -1141,6 +1141,7 @@ test("an action the owner gives a teammate by name becomes that agent's task; th
   expect(taskFor(act("Aiden", { asked_by_owner: true }), { ...base, organized_by_owner: false }, owner, false, null, roster)).toMatchObject({ agent: "chief-of-staff" });
   expect(taskFor(act("Aiden"), { ...base, organized_by_owner: false }, owner, false, null, roster)).toBeUndefined();
   expect(taskFor(act("Aiden"), { ...base, organized_by_owner: true }, owner, false, null, [...roster, { key: "other", name: "aiden" }])).toBeUndefined();
+  expect(taskFor(act("Aiden", { asked_by_owner: false }), { ...base, organized_by_owner: true }, owner, false, null, roster)).toBeUndefined();
   expect(taskFor(act("Aiden"), { ...base, organized_by_owner: true, start_at: "2020-01-01T00:00:00Z" }, owner, false, null, roster)).toBeUndefined();
 });
 
