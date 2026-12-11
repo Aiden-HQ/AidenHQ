@@ -200,33 +200,27 @@ test("a build-stage exception holds only while every COPY out of the stage names
   assert.equal(holds("COPY --from=upstream /lib/apk/db/installed /lib/apk/db/installed"), false);
 });
 
-test("an accepted risk's 14-day cap is whole calendar days: 14 days out passes, 15 throws", () => {
+test("an accepted risk's 30-day cap is whole calendar days: 30 days out passes, 31 throws", () => {
   const d = "@sha256:" + "a".repeat(64);
   const entry = (date: string) => `- { id: CVE-2026-1234, image: postgres${d}, expires: ${date}, reason: "no release fixes it yet" }\n`;
-  // Renewed 2026-11-29 12:00 UTC: 2026-12-13 is exactly 14 calendar days out and passes (the +1 day of "in force through
-  // the end of its date" must not push it over); 2026-12-14 is 15 days out and throws.
+  // Renewed 2026-11-29 12:00 UTC: 2026-12-29 is exactly 30 calendar days out and passes (the +1 day of "in force through
+  // the end of its date" must not push it over); 2026-12-30 is 31 days out and throws.
   const renewed = Date.parse("2026-11-29T12:00:00Z");
-  assert.equal(readAccepted(entry("2026-12-13"), renewed).entries.length, 1);
-  assert.throws(() => readAccepted(entry("2026-12-14"), renewed), /expires at most 14 days ahead/);
-  // The boundary is the calendar date at UTC midnight, not the time of day: any instant on 2026-11-29 caps at 2026-12-13.
-  assert.equal(readAccepted(entry("2026-12-13"), Date.parse("2026-11-29T00:00:00Z")).entries.length, 1);
-  assert.equal(readAccepted(entry("2026-12-13"), Date.parse("2026-11-29T23:59:59Z")).entries.length, 1);
+  assert.equal(readAccepted(entry("2026-12-29"), renewed).entries.length, 1);
+  assert.throws(() => readAccepted(entry("2026-12-30"), renewed), /expires at most 30 days ahead/);
+  // The boundary is the calendar date at UTC midnight, not the time of day: any instant on 2026-11-29 caps at 2026-12-29.
+  assert.equal(readAccepted(entry("2026-12-29"), Date.parse("2026-11-29T00:00:00Z")).entries.length, 1);
+  assert.equal(readAccepted(entry("2026-12-29"), Date.parse("2026-11-29T23:59:59Z")).entries.length, 1);
   // An entry stays in force through the end of its expiry date, then expires.
   assert.equal(readAccepted(entry("2026-12-13"), Date.parse("2026-12-13T23:59:59Z")).entries.length, 1);
   assert.equal(readAccepted(entry("2026-12-13"), Date.parse("2026-12-14T00:00:00Z")).expired.length, 1);
 });
 
-test("an undated accepted risk or vulnerability exception holds until a PR removes it; a dated one still expires", () => {
+test("every waiver carries an expiry: an undated accepted risk is refused, and so is a vulnerability row in the exceptions file", () => {
   const d = "@sha256:" + "a".repeat(64);
-  const far = Date.parse("2030-01-01T00:00:00Z");
-  const undated = `- { id: CVE-2026-1234, image: postgres${d}, reason: "no release fixes it yet" }\n`;
-  assert.equal(readAccepted(undated, far).entries.length, 1);
-  assert.equal(readAccepted(undated, far).expired.length, 0);
-  assert.equal(readAccepted(`- { id: CVE-2026-1234, image: postgres${d}, expires: 2026-12-13, reason: "no release fixes it yet" }\n`, far).expired.length, 1);
-  const ex = readExceptions(`- { image: docker, vulnerability: GO-2026-6612, reason: "no fixed docker CLI yet" }\n`, far);
-  assert.deepEqual(ignored({ ref: "docker:29@sha256:" + "b".repeat(64), uses: [] }, ex, far).vulnerabilities, ["GO-2026-6612"]);
-  const dated = readExceptions(`- { image: docker, vulnerability: GO-2026-6612, expires: 2026-12-13, reason: "no fixed docker CLI yet" }\n`, Date.parse("2026-12-01T00:00:00Z"));
-  assert.deepEqual(ignored({ ref: "docker:29@sha256:" + "b".repeat(64), uses: [] }, dated, far).vulnerabilities, []);
+  assert.throws(() => readAccepted(`- { id: CVE-2026-1234, image: postgres${d}, reason: "no release fixes it yet" }\n`), /every entry needs an expiry date/);
+  assert.throws(() => readExceptions(`- { image: docker, vulnerability: GO-2026-6612, reason: "no fixed docker CLI yet" }\n`), /waived in image-scan-accepted.yaml/);
+  assert.throws(() => readExceptions(`- { image: docker, vulnerability: GO-2026-6612, expires: 2026-12-13, reason: "no fixed docker CLI yet" }\n`), /waived in image-scan-accepted.yaml/);
 });
 
 // image-scan's exit code as CI sees it. grype exit 2 is a completed scan with findings, any other non-zero (or a spawn
