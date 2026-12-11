@@ -1,7 +1,9 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { MarketplaceHeads, ModuleDirs, ModuleHost, ModuleHostOpts, NetPolicy, RepoTrees, Sandbox, SettingsView } from "../src/modhost/index.ts";
+import { startModuleHost, type MarketplaceHeads, type ModuleDirs, type ModuleHost, type ModuleHostOpts, type NetPolicy, type Registry, type RepoTrees, type Sandbox, type SettingsView } from "../src/modhost/index.ts";
+import { openStore } from "../src/store/index.ts";
+import { seedDefault } from "../src/settings/index.ts";
 
 import type { Executor, ReviewHook } from "../src/writes/index.ts";
 import { startCore } from "../src/runtime/index.ts";
@@ -80,6 +82,32 @@ export async function hostWorld(
   return { ...w, host, vault: v, runDir, restart };
 }
 export type HostWorld = Awaited<ReturnType<typeof hostWorld>>;
+
+/**
+ * One start's module load on a world's database and nothing after it: a module host started on `dirs` (no worker runs
+ * their code), stopped once it has admitted them. Answers its registry as the start left it.
+ */
+export async function loadOnce(w: { db: { url: string }; core: { store: Awaited<ReturnType<typeof startCore>>["store"]; identity: Awaited<ReturnType<typeof startCore>>["identity"] }; ws: Parameters<typeof startModuleHost>[1]["ws"] }, dirs: ModuleDirs): Promise<Registry> {
+  const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
+  const host = await startModuleHost(w.core.store, {
+    ws: w.ws,
+    dirs,
+    runDir,
+    bundleDir: join(runDir, "bundles"),
+    vault: testVault().vault,
+    sandbox: { unavailable: "these modules run no worker" },
+    databaseUrl: w.db.url,
+    admin: () => openStore(w.db.url, { role: "owner" }),
+    limits: () => ({ dayUsd: 1000, monthUsd: 5000 }),
+    mint: w.core.identity.mintCapToken,
+    verify: w.core.identity.verifyCapToken,
+    seed: seedDefault,
+    timezone: async () => "UTC",
+    checkSecret: async () => undefined,
+  });
+  await host.stop();
+  return host.registry;
+}
 
 // For a world whose modules declare a loaded source: the kernel queues each source connection's account sync at start, and a
 // pending run executes whenever the engine reaches it. A test that adds accounts of its own would see it disconnect them (the sync

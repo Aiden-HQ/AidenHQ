@@ -7,7 +7,7 @@ import type { z } from "zod";
 import type { AttemptRef } from "../kinds/index.ts";
 import { SILENT, supervise, type Supervised } from "../proc/index.ts";
 import { TIER } from "./module.ts";
-import type { LoadedModule, Registry } from "./registry.ts";
+import type { LoadedModule } from "./registry.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 import { errText } from "../kinds/index.ts";
 
@@ -73,14 +73,16 @@ export type Workers = {
   token(worker: string): string | undefined;
   workerOf(module: string): string | undefined;
   /**
-   * Readies a revision's code before it is published: a worker serving its bundle answers for it, while the previous
-   * revision keeps serving. `commit` routes calls to it; `abort` (its publish refused) leaves the previous one.
+   * Readies a pass of revisions' code before any of them publishes: each slot the pass touches gets one new worker serving
+   * the pass's code beside its other modules, and answers for each revision, while the running workers keep serving.
+   * `refused`: the revisions whose code did not start. `commit(admitted)` routes calls to the new workers with only the
+   * admitted revisions in them (the others keep the code they ran before); `abort` leaves every running worker as it was.
    */
-  stage(m: LoadedModule): Promise<{ commit(): void; abort(): Promise<void> } | { refused: string }>;
+  stage(mods: readonly LoadedModule[]): Promise<Staged>;
   stop(): Promise<void>;
 };
+export type Staged = { refused: ReadonlyMap<string, string>; commit(admitted: ReadonlySet<string>): Promise<void>; abort(): Promise<void> };
 type WorkersDeps = {
-  registry: Registry;
   runDir: string;
   lib: string;
   sandbox: Sandbox;
@@ -365,11 +367,6 @@ export function startWorkers(d: WorkersDeps): Workers {
     return undefined;
   };
 
-  const withCode = [...d.registry.modules.values()].filter((m) => m.bundle);
-  const shared = withCode.filter((m) => !TIER[m.tier].ownWorker);
-  if (shared.length) route(spawnWorker("official", shared));
-  for (const m of withCode.filter((x) => TIER[x.tier].ownWorker)) route(spawnWorker(slotOf(m), [m]));
-
   // Liveness: a ping from the kernel each half interval; an answer marks the worker alive, silence gets it killed.
   const pinger = setInterval(() => {
     for (const w of running) {
@@ -486,51 +483,74 @@ export function startWorkers(d: WorkersDeps): Workers {
       return w ? d.mint(tokenId(w), w.gen) : undefined;
     },
     workerOf: (module) => byModule.get(module)?.id,
-    async stage(m) {
-      const prev = byModule.get(m.name);
-      // The same bundle in the same slot: the worker already runs this code.
-      if (m.bundle && prev && prev.id === slotOf(m) && prev.modules.find((x) => x.name === m.name)?.bundle === m.bundle) {
-        return { commit: () => void (prev.modules = prev.modules.map((x) => (x.name === m.name ? m : x))), abort: async () => undefined };
+    async stage(mods) {
+      const pass = new Map(mods.map((m) => [m.name, m]));
+      // What a slot serves once the `admitted` revisions are in: its running modules, each admitted revision in its own slot
+      // and out of the one it leaves.
+      const serving = (slot: string, admitted: (m: LoadedModule) => boolean) => [
+        ...(workers.get(slot)?.modules ?? []).filter((x) => !(pass.has(x.name) && admitted(pass.get(x.name)!))),
+        ...[...pass.values()].filter((m) => admitted(m) && m.bundle && slotOf(m) === slot),
+      ];
+      const same = (a: LoadedModule[], b: LoadedModule[]) => a.length === b.length && a.every((x) => b.some((y) => y.name === x.name && y.bundle === x.bundle));
+      const slots = new Set<string>();
+      for (const m of pass.values()) {
+        const prev = byModule.get(m.name);
+        if (prev) slots.add(prev.id);
+        if (m.bundle) slots.add(slotOf(m));
       }
-      // The slot's worker replaced by one serving `modules` (none left: no worker), the old one drained.
-      // `check`: the module the replacement must answer for; a slot left to its peers needs only to answer a ping.
-      const replace = async (slot: string, modules: LoadedModule[], check: LoadedModule | undefined) => {
-        const old = workers.get(slot);
-        const next = modules.length ? spawnWorker(slot, modules) : undefined;
-        const bad = next ? await ready(next, check) : undefined;
-        if (bad) {
-          if (next) await retire(next);
-          return { refused: bad };
+      // A slot absent here already runs the code the whole pass would give it (only the revisions' manifests change);
+      // `undefined`: the slot is left with no module.
+      const staged = new Map<string, Worker | undefined>();
+      const refused = new Map<string, string>();
+      for (const slot of slots) {
+        const want = serving(slot, () => true);
+        if (same(want, workers.get(slot)?.modules ?? [])) continue;
+        const next = want.length ? spawnWorker(slot, want) : undefined;
+        staged.set(slot, next);
+        if (!next) continue;
+        const own = [...pass.values()].filter((m) => m.bundle && slotOf(m) === slot);
+        // A slot left to its peers needs only to answer a ping; the revisions leaving it can't go if it doesn't.
+        const leaving = [...pass.values()].filter((m) => byModule.get(m.name)?.id === slot && !own.includes(m));
+        const checks = own.length ? own.map((m) => ({ ms: [m], answer: ready(next, m) })) : [{ ms: leaving, answer: ready(next) }];
+        for (const c of checks) {
+          const bad = await c.answer;
+          if (bad) for (const m of c.ms) refused.set(m.name, `module ${m.name}'s code did not start: ${bad}`);
         }
-        return {
-          commit() {
-            if (next) route(next);
-            else if (old && workers.get(slot) === old) workers.delete(slot);
-            if (old) void drain(old);
-          },
-          abort: async () => void (next && (await retire(next))),
-        };
-      };
-      const steps = [];
-      // Leaving its old slot (no code now, or another tier): that slot runs on without it.
-      if (prev && (!m.bundle || prev.id !== slotOf(m))) {
-        const rest = prev.modules.filter((x) => x.name !== m.name);
-        steps.push(await replace(prev.id, rest, undefined));
-      }
-      if (m.bundle) steps.push(await replace(slotOf(m), [...(workers.get(slotOf(m))?.modules ?? []).filter((x) => x.name !== m.name), m], m));
-      const ok = steps.flatMap((s) => ("refused" in s ? [] : [s]));
-      const refused = steps.find((s) => "refused" in s);
-      if (refused && "refused" in refused) {
-        for (const s of ok) await s.abort();
-        return { refused: `module ${m.name}'s code did not start: ${refused.refused}` };
       }
       return {
-        commit() {
-          for (const s of ok) s.commit();
-          if (!m.bundle) byModule.delete(m.name);
+        refused,
+        async commit(admitted) {
+          const ok = (m: LoadedModule) => admitted.has(m.name) && !refused.has(m.name);
+          for (const slot of slots) {
+            const cur = workers.get(slot);
+            const want = serving(slot, ok);
+            let next = staged.get(slot);
+            if (next && !same(want, next.modules)) {
+              await retire(next);
+              next = undefined;
+              if (cur && same(want, cur.modules)) staged.delete(slot);
+              else if (want.length) {
+                // Some of the pass was not admitted: the slot starts once more without it (its peers answered already).
+                next = spawnWorker(slot, want);
+                const bad = await ready(next);
+                if (bad) {
+                  await retire(next);
+                  throw new Error(`modhost: the ${slot} worker did not start again without the refused revisions: ${bad}`);
+                }
+              }
+            }
+            if (!staged.has(slot)) {
+              if (cur) route(Object.assign(cur, { modules: want }));
+              continue;
+            }
+            if (next) route(next);
+            else if (cur && workers.get(slot) === cur) workers.delete(slot);
+            if (cur) void drain(cur);
+          }
+          for (const m of pass.values()) if (ok(m) && !m.bundle) byModule.delete(m.name);
         },
         abort: async () => {
-          for (const s of ok) await s.abort();
+          for (const w of staged.values()) if (w) await retire(w);
         },
       };
     },

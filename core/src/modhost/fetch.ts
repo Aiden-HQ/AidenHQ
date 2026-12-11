@@ -576,7 +576,7 @@ const PinRow = z.object({ name: z.string().regex(NAME), tier: z.enum(["official"
 
 /**
  * Where each enabled module with a pinned source runs from, fetched if missing: a local module at its approved digest
- * (recomputed, never trusted from the folder name), a third-party one at its sha. `loadModules` reads the result as
+ * (recomputed, never trusted from the folder name), a third-party one at its sha. `readModules` reads the result as
  * `pinned`; a source that can't be had is refused there, so the module stays off with the reason on its row.
  */
 export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; instance?: InstanceAt; marketplaces: Marketplace[] }): Promise<PinnedDir[]> {
