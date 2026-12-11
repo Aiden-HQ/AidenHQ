@@ -1,6 +1,7 @@
 import { z, isoZ, SourceEvent, type Json } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import type { Gh } from "./api.ts";
+import { MEMBERS } from "./client.ts";
 import { dig, list, str } from "./json.ts";
 import { signer } from "./signed.ts";
 
@@ -67,7 +68,6 @@ const SNAPSHOT_EVERY_MS = 15 * 60_000;
 const FAILED = new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure"]);
 const TEXT_MAX = 2000;
 const WRITERS = new Set(["admin", "maintain", "write"]);
-const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 // Text Postgres stores (jsonb holds no NUL and no lone surrogate, which a cut mid-emoji leaves), made so where it is read, so a
 // fresh read and the cached state compare equal and one unstorable string never drops the pass's single item.
 const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
@@ -404,49 +404,33 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   }
 
   // 4, 5. Comments: conversation and inline review comments (an edit emits nothing).
-  const conversation = `/repos/${repo}/issues/comments?sort=created&direction=desc`;
-  const inline = `/repos/${repo}/pulls/comments?sort=created&direction=desc`;
+  const numberIn = (url: unknown) => Number(str(url).split("/").pop());
+  const commentKinds = [
+    { what: "comments", path: `/repos/${repo}/issues/comments?sort=created&direction=desc`, id: "comment", kind: "issue_comment.created", data: (c: unknown) => ({ number: numberIn(dig(c, "issue_url")), pr: str(dig(c, "html_url")).includes("/pull/") }), tail: (c: unknown) => ({ created_at: str(dig(c, "created_at")) }) },
+    { what: "review comments", path: `/repos/${repo}/pulls/comments?sort=created&direction=desc`, id: "review_comment", kind: "pull_request_review_comment.created", data: (c: unknown) => ({ number: numberIn(dig(c, "pull_request_url")), in_reply_to: typeof dig(c, "in_reply_to_id") === "number" ? Number(dig(c, "in_reply_to_id")) : null }), tail: () => ({}) },
+  ];
   let held = false;
-  for (const c of await creations("comments", conversation)) {
-    const author = str(dig(c, "user", "login")) || "ghost";
-    const appBot = await appBotOf(author);
-    // GitHub won't say which login the App is: a bot's comment is read again next pass, never sent misjudged.
-    if (appBot === "unknown") {
-      const at = str(dig(c, "created_at"));
-      if (deferredAt === undefined || Date.parse(at) < deferredAt) {
-        deferredAt = Date.parse(at);
-        rs.deferred = at;
+  for (const k of commentKinds)
+    for (const c of await creations(k.what, k.path)) {
+      const author = str(dig(c, "user", "login")) || "ghost";
+      const appBot = await appBotOf(author);
+      // GitHub won't say which login the App is: a bot's comment is read again next pass, never sent misjudged.
+      if (appBot === "unknown") {
+        const at = str(dig(c, "created_at"));
+        if (deferredAt === undefined || Date.parse(at) < deferredAt) {
+          deferredAt = Date.parse(at);
+          rs.deferred = at;
+        }
+        held = true;
+        reread(k.path);
+        continue;
       }
-      held = true;
-      reread(conversation);
-      continue;
+      if (!fresh(`${k.id}:${str(dig(c, "id"))}`, dig(c, "created_at"))) continue;
+      emit({
+        id: `${k.id}:${str(dig(c, "id"))}`, kind: k.kind, author, bot: bot(author), url: str(dig(c, "html_url")), ...clip(str(dig(c, "body"))),
+        data: { ...k.data(c), author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")), ...(appBot ? { app_bot: true } : {}), ...k.tail(c) },
+      });
     }
-    if (!fresh(`comment:${str(dig(c, "id"))}`, dig(c, "created_at"))) continue;
-    const url = str(dig(c, "html_url"));
-    emit({
-      id: `comment:${str(dig(c, "id"))}`, kind: "issue_comment.created", author, bot: bot(author), url, ...clip(str(dig(c, "body"))),
-      data: { number: Number(str(dig(c, "issue_url")).split("/").pop()), pr: url.includes("/pull/"), author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")), ...(appBot ? { app_bot: true } : {}), created_at: str(dig(c, "created_at")) },
-    });
-  }
-  for (const c of await creations("review comments", inline)) {
-    const author = str(dig(c, "user", "login")) || "ghost";
-    const appBot = await appBotOf(author);
-    if (appBot === "unknown") {
-      const at = str(dig(c, "created_at"));
-      if (deferredAt === undefined || Date.parse(at) < deferredAt) {
-        deferredAt = Date.parse(at);
-        rs.deferred = at;
-      }
-      held = true;
-      reread(inline);
-      continue;
-    }
-    if (!fresh(`review_comment:${str(dig(c, "id"))}`, dig(c, "created_at"))) continue;
-    emit({
-      id: `review_comment:${str(dig(c, "id"))}`, kind: "pull_request_review_comment.created", author, bot: bot(author), url: str(dig(c, "html_url")), ...clip(str(dig(c, "body"))),
-      data: { number: Number(str(dig(c, "pull_request_url")).split("/").pop()), in_reply_to: typeof dig(c, "in_reply_to_id") === "number" ? Number(dig(c, "in_reply_to_id")) : null, author_kind: await kindOf(author, str(dig(c, "author_association")), dig(c, "body")), ...(appBot ? { app_bot: true } : {}) },
-    });
-  }
   if (!held) rs.deferred = undefined;
 
   // 6. The default branch: the repo itself (its default branch), conditional, every 5 minutes: a renamed or switched default is followed.

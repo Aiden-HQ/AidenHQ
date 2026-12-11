@@ -33,3 +33,6 @@ export function signer(templates: string[], at: "end" | "anywhere"): (text: stri
   const re = patterns.map((p) => new RegExp(at === "end" ? `${p}\\s*$` : `${p}[ \\t]*(\\n|$)`));
   return (text) => re.some((r) => r.test(lf(text)));
 }
+
+/** Whether text closes on a line that links aidenhq.ai, as the kernel's signature and legacy's footer both do. */
+export const endsLinkingUs = (text: string): boolean => /\(https:\/\/aidenhq\.ai\)[^\n]*\s*$/.test(text);
