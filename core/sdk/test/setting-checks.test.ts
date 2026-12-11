@@ -15,3 +15,7 @@ test("a teammate name collides with another agent's name, handle or key, never i
   expect(teammateNameProblem("Chief of Staff", "me", agents)).toBe("chief of staff is an agent's key");
   expect(teammateNameProblem("Mine", "me", agents)).toBeUndefined();
 });
+
+test("a teammate name is not a word tasks read as the owner or the caller", () => {
+  for (const n of ["Owner", "me", "SELF", "User"]) expect(teammateNameProblem(n, "k", {})).toContain("is a word tasks use");
+});

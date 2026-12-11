@@ -59,6 +59,8 @@ export function urlProblem(value: unknown, host?: string): string | null {
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 // One space between words: chat's @name parser takes a single separator.
 const SHAPE = /^[A-Za-z][A-Za-z0-9 -]{0,23}$/;
+// What a task's assignee text reads before it looks for an agent (loop/assignee.ts `resolveHolder`): a name spelled so would never reach its agent.
+const RESERVED = new Set(["owner", "user", "me", "self"]);
 const handle = (s: string) => s.replace(/\s+/g, "").toLowerCase();
 
 /** Why `name` can't be the name of the agent `key` given the other `agents` (by key), or undefined. With no agents it checks the shape alone. */
@@ -66,6 +68,7 @@ export function teammateNameProblem(name: unknown, key: string, agents: Record<s
   if (typeof name !== "string" || !SHAPE.test(name) || name.trim() !== name || name.includes("  ") || name.split(" ").length > 4) return "a name is 1 to 24 letters, digits, spaces or -, at most 4 words";
   const n = norm(name);
   const h = handle(name);
+  if (RESERVED.has(n)) return `${n} is a word tasks use for the owner or the agent itself`;
   for (const [k, a] of Object.entries(agents)) {
     if (k === key) continue;
     if (norm(String(a.name ?? "")) === n || handle(String(a.name ?? "")) === h) return `${name} is already an agent's name`;

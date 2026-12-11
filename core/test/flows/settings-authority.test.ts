@@ -831,3 +831,22 @@ test("change_settings refuses a teammate name another agent holds, or a key, or 
   expect(JSON.stringify(await rename("Intake Desk"))).toContain("already an agent");
   expect(await rename("Chief")).toMatchObject({ kind: "ok" });
 });
+
+test("a revision's renames are judged together: two to one name are refused, a swap is not; a name tasks read as the owner is refused", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  const a = await x.agent("scout");
+  const b = await x.agent("writer");
+  await x.q("update core.agents set name = 'Alpha' where id = $1", [a]);
+  await x.q("update core.agents set name = 'Beta' where id = $1", [b]);
+  const rename = (pairs: [string, string][]) => async () => {
+    const r = await call(x, agent, "change_settings", { changes: pairs.map(([k, v]) => ({ subject: { kind: "agent", agent: k, field: "name" }, value: v, base: 0 })) });
+    await x.settled(r.task);
+    return r.results[0];
+  };
+  expect(await rename([["scout", "Pair"], ["writer", "pair"]])()).not.toMatchObject({ kind: "ok" });
+  expect(await x.q("select key, name from core.agents where key in ('scout','writer') order by key")).toEqual([{ key: "scout", name: "Alpha" }, { key: "writer", name: "Beta" }]);
+  expect(await rename([["scout", "Owner"]])()).not.toMatchObject({ kind: "ok" });
+  expect(await rename([["scout", "Beta"], ["writer", "Alpha"]])()).toMatchObject({ kind: "ok" });
+  expect(await x.q("select key, name from core.agents where key in ('scout','writer') order by key")).toEqual([{ key: "scout", name: "Beta" }, { key: "writer", name: "Alpha" }]);
+});
