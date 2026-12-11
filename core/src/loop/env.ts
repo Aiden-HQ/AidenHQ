@@ -5,8 +5,8 @@ import type { Store } from "../store/index.ts";
 import { ProofSpec, type AttemptCtx } from "../work/index.ts";
 import { AgentModels, ModelError, type Models, type Role } from "../models/index.ts";
 import type { ContextDeps } from "./context.ts";
-import { pickPorts, type Ports } from "./core-kit.ts";
-import type { BilledCall, ToolEnv } from "./tools.ts";
+import { pickPorts, type BilledCall, type Ports, type ToolEnv } from "./core-kit.ts";
+
 
 // What a run's tools act with, read for its attempt: the loop's own run and a Codex box's calls (ADR 0024) build it alike.
 

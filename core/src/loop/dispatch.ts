@@ -3,11 +3,12 @@ import type { AttemptCtx } from "../work/index.ts";
 import { pageSpendLimit } from "../work/index.ts";
 import { suspends, type CodeSession } from "../sandbox/index.ts";
 import { holds } from "../policy/index.ts";
+import type { Store } from "../store/index.ts";
 import { fence } from "./fence.ts";
 import { fitText, resultText } from "../tool-text/index.ts";
 import type { ToolView } from "./render.ts";
-import { coreToolOf, runCore, type Status, type ToolEnv } from "./tools.ts";
-import { refOf } from "./core-kit.ts";
+import { coreToolOf, runCore } from "./tools/index.ts";
+import { refOf, type Status, type ToolEnv } from "./core-kit.ts";
 import { WEB } from "../tool-rows/index.ts";
 import { runWeb } from "./web.ts";
 import { TOOL_RESULT_MAX } from "../kinds/index.ts";
@@ -66,6 +67,18 @@ export function checkedNote(note: string, reads: readonly string[]): string {
   return `${note}\n\nChecked: ${shown.join(", ")}${seen.length > shown.length ? " and others" : ""}.`;
 }
 
+/** Pages the owner that the install's spend limit refused this attempt's call, while it still holds its task; a failed page
+ * is logged, and the call is answered without it. */
+export async function pageSpendLimitFor(store: Store, a: AttemptCtx): Promise<void> {
+  try {
+    await store.tx(async (tx) => {
+      if (await holds(tx, refOf(a))) await pageSpendLimit(tx, a.ws, a);
+    });
+  } catch (e) {
+    console.error("spend-limit page failed; the call is answered without it", String(e).slice(0, 200));
+  }
+}
+
 export type DispatchDeps = {
   // Keeps the run's lease while a long call runs.
   beating<T>(fn: () => Promise<T>): Promise<T>;
@@ -111,14 +124,6 @@ export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; 
   const r = await (tool.access === "read" ? use() : d.waiting(use));
   // An install limit refuses the call before it runs, and the answer alone never ends the attempt: page the owner here,
   // where the refusal surfaces, as an attempt ending at the limit would.
-  if ("kind" in r && r.kind === "refused" && r.code === "spend_limit") {
-    try {
-      await env.store.tx(async (tx) => {
-        if (await holds(tx, refOf(env.a))) await pageSpendLimit(tx, env.a.ws, env.a);
-      });
-    } catch (e) {
-      console.error("spend-limit page failed; the call is answered without it", String(e).slice(0, 200));
-    }
-  }
+  if ("kind" in r && r.kind === "refused" && r.code === "spend_limit") await pageSpendLimitFor(env.store, a);
   return { output: resultText(r, tool), moved: r.kind === "ok" || r.kind === "unknown", ...(r.kind === "ok" && armedBy(r.result) ? { armed: true as const } : {}) };
 }

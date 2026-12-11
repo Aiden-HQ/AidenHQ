@@ -1,0 +1,54 @@
+import { inputSchema } from "../../kinds/index.ts";
+import { toolView } from "../context.ts";
+import { error, type Args, type CoreCall, type CoreResult, type CoreToolView, type Handler, type Handlers, type ToolEnv } from "../core-kit.ts";
+import { CORE_DECLS, isCoreTool, type CoreDecl, type CoreToolName } from "../../tool-rows/index.ts";
+import { TASK_HANDLERS } from "./tasks.ts";
+import { TASK_READS } from "./task-reads.ts";
+import { TASK_FILES } from "./task-files.ts";
+import { TASK_OPS } from "./task-ops.ts";
+import { NOTIFY_HANDLERS } from "./notify.ts";
+import { MEMORY_HANDLERS } from "./memory.ts";
+import { SIDE_HANDLERS } from "./side.ts";
+import { FLEET_HANDLERS } from "./fleet.ts";
+
+// The core tools (connection `core`), one handler each for every declaration in tool-rows. Each is a local action keyed by
+// its step name, so a replay acts once; reads are steps too, so a replay sees the same answer.
+
+const HANDLERS: Handlers = { ...TASK_HANDLERS, ...TASK_READS, ...TASK_FILES, ...TASK_OPS, ...NOTIFY_HANDLERS, ...MEMORY_HANDLERS, ...SIDE_HANDLERS, ...FLEET_HANDLERS };
+
+/** The core tool `tool` names, if it is one. */
+export const coreToolOf = (tool: string): CoreDecl | undefined => (isCoreTool(tool) ? CORE_DECLS[tool] : undefined);
+
+/** Every local core tool's view; the context offers the granted ones only where granted (and the settler's to the settler). */
+export function coreTools(): CoreToolView[] {
+  const decls: Record<string, CoreDecl> = CORE_DECLS;
+  return Object.entries(decls).map(([n, t]) => ({
+    view: toolView("core", n, { description: t.text, parameters: inputSchema(t.schema), access: t.access, fenced: t.fenced }),
+    granted: t.granted === true,
+    settler: t.settler === true,
+    outcome: t.outcome === true,
+  }));
+}
+
+export async function runCore(e: ToolEnv, name: string, tool: string, raw: unknown): Promise<CoreResult> {
+  if (!isCoreTool(tool)) return error("unknown_tool", `no core tool ${tool}`);
+  const t: CoreDecl = CORE_DECLS[tool];
+  const { a, store } = e;
+  const ws = a.ws;
+  if (t.granted) {
+    const may = await store.tx((tx) =>
+      tx.query(
+        "select 1 from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'core' and tool = $3 union all select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled and $4",
+        [ws, a.agent, tool, t.settler === true],
+      ),
+    );
+    if (!may.rowCount) return error("not_granted", `${tool} is not one of your tools`);
+  }
+  return invoke(tool, { e, a, store, ws, name, tool, granted: t.granted === true, settler: t.settler === true, read: (fn) => a.step(name, () => store.tx(fn)) }, raw);
+}
+// Indexed through a mapped type, so a tool's schema and its handler stay paired for a generic key.
+const PARSERS: { [K in CoreToolName]: { schema: { parse(raw: unknown): Args<K> } } } = CORE_DECLS;
+function invoke<K extends CoreToolName>(k: K, c: CoreCall, raw: unknown): Promise<CoreResult> {
+  const h: Handler<K> = HANDLERS[k];
+  return h(c, PARSERS[k].schema.parse(raw));
+}
