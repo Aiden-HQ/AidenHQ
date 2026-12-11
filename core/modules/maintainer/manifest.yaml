@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^2.5.0
 name: maintainer
 title: Maintainer
 description: "Looks after the GitHub repositories you list: checks each issue labelled for a fix, hands it to an engineer and follows it to a merged pull request. Only what needs your authority waits for your answer."
@@ -141,12 +141,12 @@ subscribes:
         - issue_comment.created
         - github.resync
       resource: "*"
-  # The Engineer tasks the Maintainer filed for a fix: learned at creation, and their end re-reads the issue. A settled deploy
+  # The Engineer tasks the Maintainer filed for a fix: their end re-reads the issue. A settled deploy
   # (`deploy.settled`, once per release) rechecks the open issues this install's fleet filed.
   core:
     handler: on_core
     filter:
-      kind: [task.created, task.done, task.cancelled, deploy.settled]
+      kind: [task.done, task.cancelled, deploy.settled]
   # Its own events: a brief its tool queued, the work pass's ask, its clock, and how a verdict call it made went.
   maintainer:
     handler: on_own

@@ -150,11 +150,8 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
     async elapse(ms) {
       const by = [ms / 1000];
       const q = (sql: string) => h.db.owner.pool.query(sql, by);
-      await q(`update "mod_approval_carry".due set next_at = next_at - make_interval(secs => $1)`);
+      await q(`update "mod_approval_carry".work set next_at = next_at - make_interval(secs => $1)`);
       await q(`update "mod_approval_carry".needs_app set retry_at = retry_at - make_interval(secs => $1)`);
-      await q(`update "mod_approval_carry".pending_dismissals set retry_at = retry_at - make_interval(secs => $1)`);
-      await q(`update "mod_approval_carry".groups set recheck_at = recheck_at - make_interval(secs => $1)`);
-      await q(`update "mod_approval_carry".listings set next_at = next_at - make_interval(secs => $1)`);
     },
     async failStoring(number) {
       await h.db.owner.pool.query(`alter table "mod_approval_carry".verdicts add constraint fail_store check (number <> ${Number(number)}) not valid`);
