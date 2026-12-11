@@ -55,7 +55,7 @@ export async function upsertFinding(q: Query, f: Finding, o: { tool: string; cur
   if (cur.present !== true || before.some((v, i) => !same(v, material[i]))) {
     await q(
       `update findings set target_kind=$5, pkg_type=$6, purl=$7, locations=$8, severity=$9, cvss=$10, fixed_version=$11, fix_state=$12, aliases=$13, title=$14, description=$15, url=$16, kev=$17, kev_added=$18,
-         present=true, resolved_at=null, resolved_reason=null, out_of_scope_reason=null, seq=nextval('seq'), changed_at=now()
+         present=true, resolved_at=null, resolved_reason=null, out_of_scope_reason=null, evidence_only=false, seq=nextval('seq'), changed_at=now()
        where target=$1 and package=$2 and version=$3 and vuln_id=$4`,
       [f.target, f.package, f.version, f.vuln_id, f.target_kind, f.pkg_type, f.purl, f.locations, f.severity, f.cvss, f.fixed_version, f.fix_state, f.aliases, f.title, f.description, f.url, f.kev, f.kev_added],
     );
@@ -85,7 +85,7 @@ async function syncTarget(q: Query, t: { target: string; findings: Finding[]; fr
     }
     // A stale inventory settles only present rows: a row settled out of scope is revived only by a fresh clean scan.
     if (r.present !== true && (!t.fresh || r.out_of_scope_reason === null)) continue;
-    await q("update findings set present=false, resolved_at=$5, resolved_reason=null, out_of_scope_reason=null, seq=nextval('seq'), changed_at=now() where target=$1 and package=$2 and version=$3 and vuln_id=$4", [r.target, r.package, r.version, r.vuln_id, now]);
+    await q("update findings set present=false, resolved_at=$5, resolved_reason=null, out_of_scope_reason=null, evidence_only=false, seq=nextval('seq'), changed_at=now() where target=$1 and package=$2 and version=$3 and vuln_id=$4", [r.target, r.package, r.version, r.vuln_id, now]);
     written++;
   }
   for (const f of reported.values()) written += await upsertFinding(q, f, { tool: "grype", cur: undefined, now });
@@ -114,13 +114,18 @@ async function expireVerdicts(q: Query, now: Date): Promise<void> {
   );
 }
 
-/** Findings no longer present past RESOLVED_DAYS are deleted, each noted in `purged` so the mirror deletes it too. */
+/** Resolved findings past RESOLVED_DAYS are deleted (the mirror told by `purged`); an out-of-scope one is kept as evidence for its fix task, payload dropped. */
 async function purgeResolved(q: Query, now: Date): Promise<void> {
   await q(
     `with gone as (
-       delete from findings where ctid = any(array(select ctid from findings where not present and resolved_at < $1::timestamptz - make_interval(days => ${RESOLVED_DAYS}) order by resolved_at limit ${PURGE_BATCH}))
+       delete from findings where ctid = any(array(select ctid from findings where not present and out_of_scope_reason is null and resolved_at < $1::timestamptz - make_interval(days => ${RESOLVED_DAYS}) order by resolved_at limit ${PURGE_BATCH}))
        returning target, package, version, vuln_id)
      insert into purged (target, package, version, vuln_id) select target, package, version, vuln_id from gone`,
+    [now],
+  );
+  await q(
+    `update findings set description=null, locations='{}', aliases='{}', url=null, evidence_only=true, seq=nextval('seq'), changed_at=now()
+     where ctid = any(array(select ctid from findings where not present and out_of_scope_reason is not null and not evidence_only and resolved_at < $1::timestamptz - make_interval(days => ${RESOLVED_DAYS}) order by resolved_at limit ${PURGE_BATCH}))`,
     [now],
   );
 }
