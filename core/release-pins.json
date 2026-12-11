@@ -65,21 +65,6 @@
             "cpus": 1
           }
         },
-        "alertmanager": {
-          "image": "monitoring-alertmanager",
-          "command": [
-            "--config.file=/etc/alertmanager/alertmanager.yml",
-            "--storage.path=/alertmanager",
-            "--cluster.listen-address="
-          ],
-          "volumes": [
-            "alertmanager:/alertmanager"
-          ],
-          "limits": {
-            "memory": "128m",
-            "cpus": 0.5
-          }
-        },
         "grafana": {
           "image": "monitoring-grafana",
           "tmp": "64m",
