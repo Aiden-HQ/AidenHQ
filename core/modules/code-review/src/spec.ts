@@ -67,7 +67,7 @@ async function previousInput(tx: Tx, ctx: HostApi, r: RunRow): Promise<string> {
   const rows = (await tx.query(
     `select f.id, f.severity, f.path, f.line, f.title, f.why, f.evidence, f.anchor, f.outcome, f.outcome_reason,
        exists (select 1 from run_findings rf join runs x on x.id = rf.run where rf.id = f.id and x.repo = f.repo and x.number = f.number and rf.severity = 'important' and x.mandatory and x.posted = 'posted') as gating,
-       exists (select 1 from run_findings rf join runs x on x.id = rf.run where rf.id = f.id and x.repo = f.repo and x.number = f.number and x.posted is distinct from 'refused') as shown
+       exists (select 1 from run_findings rf join runs x on x.id = rf.run where rf.id = f.id and x.repo = f.repo and x.number = f.number and x.posted is distinct from 'refused' and x.status <> 'skipped') as shown
      from findings f where f.repo = $1 and f.number = $2 and (f.outcome is null or f.outcome_by is distinct from 'review') order by f.id`,
     [r.repo, r.number],
   )).rows;
