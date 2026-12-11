@@ -31,6 +31,15 @@ const scopes: ScopeDecl[] = [
   { scope: "drive", retire: "keep", historyDays: 0, everyMs: 60_000 },
 ];
 
+/** Graph's `Retry-After` (any header case): delay seconds or an HTTP date; undefined when it sends neither. */
+export function retryAfterMs(headers: Record<string, string>): number | undefined {
+  const sent = Object.entries(headers).find(([k]) => k.toLowerCase() === "retry-after")?.[1]?.trim();
+  if (!sent) return undefined;
+  if (/^\d+$/.test(sent)) return Number(sent) * 1000;
+  const at = Date.parse(sent);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now());
+}
+
 class GraphError extends Error {
   readonly status: number;
   readonly code: string | undefined;
@@ -101,8 +110,7 @@ function microsoftFns(http: Http, { now }: Deps) {
     } catch {
       // A body that is not JSON is reported as text below.
     }
-    const retry = Number(res.headers["retry-after"]);
-    throw new GraphError(res.status, `Microsoft Graph ${res.status}: ${String(body.error?.message ?? res.body).slice(0, 300)}`, body.error?.code, Number.isFinite(retry) ? retry * 1000 : undefined);
+    throw new GraphError(res.status, `Microsoft Graph ${res.status}: ${String(body.error?.message ?? res.body).slice(0, 300)}`, body.error?.code, retryAfterMs(res.headers));
   }
 
   // The mailbox's address names every event, as legacy did.
