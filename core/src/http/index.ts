@@ -31,7 +31,7 @@ export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
 // `maxBody`: the route's body limit in bytes. `stream`: the answer may stay silent for long stretches (a model's
 // reasoning), so the connection's idle timeout is off for it. `seconds`: the handler may take longer than the idle cut
 // (Bun allows up to 255). `json`: a body over the limit or a path that can't be decoded answers in the Board's JSON shape.
-export type RouteOpts = { maxBody?: number; stream?: boolean; seconds?: number; json?: boolean };
+type RouteOpts = { maxBody?: number; stream?: boolean; seconds?: number; json?: boolean };
 export type Http = {
   route(method: Method, pattern: string, h: Handler, o?: RouteOpts): void;
   readonly port: number;

@@ -18,7 +18,7 @@ const UPLOAD_MS = 2 * 60 * 60_000;
 const HELD_MS = 24 * 60 * 60_000;
 const HELD_PER_OWNER = 5;
 /** The archive bounds (the proposal holds each file to its own limits). */
-export const UPLOAD_LIMITS = { gz: 16 * 1024 * 1024, bytes: 24 * 1024 * 1024, files: 1_500 };
+const UPLOAD_LIMITS = { gz: 16 * 1024 * 1024, bytes: 24 * 1024 * 1024, files: 1_500 };
 
 /**
  * What a download never carries: built output, version control, and a file that may hold a secret (a module's folder is a

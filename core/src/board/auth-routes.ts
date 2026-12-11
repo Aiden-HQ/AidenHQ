@@ -112,7 +112,11 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
       auth: "none",
       input: NoInput,
       output: SignInOptions,
-      handle: async ({ ws }) => ({ login: oidcMode(ws) ? "oidc" : "password", issuer: oidcMode(ws) ? (oidcSettings()?.issuer ?? null) : null }),
+      // The committed policy, the one the doors read: the page offers the way in that is open.
+      handle: async ({ ws }) => {
+        const p = await d.store.tx((tx) => d.login(tx, ws));
+        return { login: p.oidc ? "oidc" : "password", issuer: p.oidc ? (p.issuer ?? null) : null };
+      },
     }),
     route({
       // Sign-in sets the session cookies, so a cross-site form (text/plain JSON) must not sign a browser in as someone else;
