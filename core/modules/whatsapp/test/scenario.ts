@@ -1,6 +1,5 @@
 // A synthetic WhatsApp account, as the adapter's normalized updates tell it: nothing here is real chat text. `pre` waits in the adapter's queue
-// before the connect (the link-time history sync), `live` arrives after. The legacy golden (tapes/scenario.legacy.json) was written by the legacy
-// ingest on the same scenario.
+// before the connect (the link-time history sync), `live` arrives after.
 export const T0 = new Date("2026-12-06T12:00:00Z");
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
