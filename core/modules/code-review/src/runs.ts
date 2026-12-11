@@ -14,6 +14,7 @@ import { cover, failRun, markDue, recordReview, type Tx } from "./state.ts";
 import { CATALOG } from "./catalog.ts";
 import { pendingFiles, setupCall } from "./setup.ts";
 import { absorbDeepsec, deepsecInput } from "./deepsec.ts";
+import { hasRoom } from "./room.ts";
 
 const CHECK = "code-review";
 // A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
@@ -144,10 +145,6 @@ export async function wake(ctx: HostApi, position: string | undefined): Promise<
 export async function askPass(ctx: HostApi, key: string): Promise<void> {
   await ctx.events.append({ kind: DUE, sourceId: `ask:${key}:${randomUUID()}`, body: {} });
 }
-/** The tick's room: it starts reviews while this much of its call is left. */
-export const tickRoom = (ctx: HostApi) => () => ctx.call.deadline() - Date.now() > TICK_RESERVE_MS;
-const TICK_RESERVE_MS = 15_000;
-
 /** Claims the oldest queued run (or one stranded mid-start); none when nothing waits. */
 async function claimOne(ctx: HostApi): Promise<RunRow | undefined> {
   return ctx.db.tx(async (tx) => (
@@ -173,10 +170,21 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
   // A review of a PR closed or merged since it was queued never starts (a one-off may name a merged PR, so it is left).
   await ctx.db.query("update runs set status = 'skipped', why = 'the PR was closed', ended_at = now() where check_id is null and status in ('queued', 'running') and kind <> 'oneoff' and exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open)");
   const heads: Head[] = [];
+  // A claim taken with no room to lay its check goes back to the queue, so the next pass starts it.
+  const unclaim = (r: RunRow) => ctx.db.query("update runs set status = 'queued', started_at = null where id = $1 and status = 'running' and check_id is null", [r.id]);
   for (let r = room() ? await claimOne(ctx) : undefined; r; r = room() ? await claimOne(ctx) : undefined) {
     let check: { id: string; hash: string };
+    if (!hasRoom(ctx)) {
+      await unclaim(r);
+      break;
+    }
     try {
       const spec = await ctx.db.tx((tx) => specOf(tx, ctx, r));
+      // The spec's own host reads may have used the room a start needs: the claim is released rather than left to strand.
+      if (!hasRoom(ctx)) {
+        await unclaim(r);
+        break;
+      }
       const started = await ctx.host("checks.run", { check: CHECK, repo: r.repo, sha: r.head, spec, key: `${r.id}:${r.created_at}` });
       if (!isMap(started) || typeof started.id !== "string" || typeof started.hash !== "string") throw new Error("the kernel did not start the check");
       check = { id: started.id, hash: started.hash };
@@ -201,10 +209,11 @@ export async function startQueued(ctx: HostApi, room: () => boolean): Promise<He
     }
     heads.push(r);
     // A check that ended before it was linked had its `check.finished` find no run: it is settled like any other.
+    if (!hasRoom(ctx)) break;
     const view = await ctx.host("checks.result", { id: check.id });
     if (isMap(view) && view.state === "exited") await ctx.db.query("insert into finished (check_id) values ($1) on conflict do nothing", [check.id]);
   }
-  await reportHealth(ctx);
+  if (hasRoom(ctx)) await reportHealth(ctx);
   return heads;
 }
 
@@ -216,31 +225,43 @@ export async function settleFinished(ctx: HostApi, room: () => boolean): Promise
     const r = (await ctx.db.query("select id, repo, number, head, check_hash, status from runs where check_id = $1", [id])).rows[0];
     // A check with no run yet (its start hasn't linked it) is recorded again by that start.
     // One check whose record can't be settled fails its own run (retried like any failure), never the pass for every PR.
-    if (r?.status === "running") await settle(ctx, { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check: id, hash: text(r.check_hash) }).catch((e: unknown) => ctx.db.tx(async (tx) => {
-      const why = `the review's result could not be recorded: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500);
-      console.warn(`code-review: ${text(r.id)}: ${why}`);
-      if ((await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [r.id, why, id])).rowCount) await markDue(tx, { repo: text(r.repo), number: Number(r.number) });
-    }));
+    if (r?.status === "running") {
+      const settled = await settle(ctx, { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check: id, hash: text(r.check_hash) }).catch((e: unknown) => ctx.db.tx(async (tx) => {
+        const why = `the review's result could not be recorded: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500);
+        console.warn(`code-review: ${text(r.id)}: ${why}`);
+        if ((await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [r.id, why, id])).rowCount) await markDue(tx, { repo: text(r.repo), number: Number(r.number) });
+      }).then(() => true));
+      // No room: the check stays in `finished` for the continuation pass to settle.
+      if (!settled) break;
+    }
     await ctx.db.query("delete from finished where check_id = $1", [id]);
   }
 }
 
 /** One finished check: the run's verified result is recorded (or the run fails with why); a deepsec audit's setup files are filed. */
-async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }): Promise<void> {
+async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }): Promise<boolean> {
+  if (!hasRoom(ctx)) return false;
   const view = await ctx.host("checks.result", { id: run.check });
   const receipt = isMap(view) ? view.receipt : undefined;
   const result = isMap(view) && isMap(view.result) && typeof view.result.result === "string" ? view.result.result : undefined;
   // Only a run still waiting on its check fails: one the other path settled stays.
-  const fail = (why: string) => ctx.db.tx(async (tx) => {
+  const fail = (why: string): Promise<boolean> => ctx.db.tx(async (tx) => {
     const r = await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [run.id, why, run.check]);
     if (r.rowCount) await markDue(tx, run);
-  });
+  }).then(() => true);
   if (!isMap(receipt)) return fail("the review check ended with no receipt");
   // deepsec's records are kept whatever the review came to (a failed or capped run still analysed files).
   const engine = (await ctx.db.query("select engine from runs where id = $1", [run.id])).rows[0]?.engine;
-  if (engine === "deepsec") await absorbDeepsec(ctx, run);
-  if (receipt.verdict !== "pass" || result === undefined) return fail(`the review check failed: ${failureText(result) ?? text(receipt.summary)}`);
+  if (engine === "deepsec") {
+    if (!hasRoom(ctx)) return false;
+    await absorbDeepsec(ctx, run);
+  }
+  if (receipt.verdict !== "pass" || result === undefined) {
+    await fail(`the review check failed: ${failureText(result) ?? text(receipt.summary)}`);
+    return true;
+  }
   const binding = { repo: run.repo, head: run.head, run: CHECK, hash: run.hash, result: createHash("sha256").update(result).digest("hex") };
+  if (!hasRoom(ctx)) return false;
   const v = await ctx.host("checks.verify", { receipt, binding, id: run.check });
   if (!isMap(v) || v.ok !== true) return fail(`the review's receipt is refused: ${isMap(v) ? text(v.why) : "no answer"}`);
   let review: unknown;
@@ -256,6 +277,7 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
     await recordReview(tx, run.id, review, { closes: current, check: run.check });
     await tx.query("update runs set receipt = $2 where id = $1 and check_id = $3", [run.id, JSON.stringify(receipt), run.check]);
   });
+  return true;
 }
 
 /** How long a sent post waits for its outcome before the marker on the PR decides it. */
@@ -304,6 +326,7 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
     };
     // deepsec's setup PR is an audit's only post.
     if (run.number === 0) {
+      if (!hasRoom(ctx)) break;
       out.push(...(await ctx.db.tx(async (tx) => {
         const claim = (await tx.query("update runs set posted = 'posted', post_position = $2 where id = $1 and posted = 'pending' returning review->'setup' as setup", [run.id, position])).rows[0];
         const calls = r.engine === "deepsec" && claim ? await setupCall(ctx, run.repo, claim.setup, position) : [];
@@ -317,7 +340,11 @@ export async function postOwed(ctx: HostApi, position: string, room: () => boole
     // A post sent before (its outcome lost, or refused while some of its line comments landed) is checked on the PR first.
     if (r.sent === true) {
       const key = `${run.repo}#${run.number}`;
-      if (!marks.has(key)) marks.set(key, await markers(ctx, run).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))));
+      if (!marks.has(key)) {
+        // The markers are a network read per item: its post stays owed, unclaimed, for the continuation pass.
+        if (!hasRoom(ctx)) break;
+        marks.set(key, await markers(ctx, run).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e)))));
+      }
       const got = marks.get(key);
       if (got instanceof Error) {
         // The post may have landed even though its markers cannot be read now: settle nothing, so a later read can still
@@ -396,7 +423,7 @@ export async function resolveThreads(ctx: HostApi, position: string, room: () =>
   const out: CallEffect[] = [];
   const prs = (await ctx.db.query("select distinct repo, number from thread_due where ready_at <= now() order by repo, number limit 20")).rows;
   for (const p of prs) {
-    if (!room()) break;
+    if (!room() || !hasRoom(ctx)) break;
     const at = { repo: text(p.repo), number: Number(p.number) };
     let roots: { finding: string; comment: number }[];
     try {

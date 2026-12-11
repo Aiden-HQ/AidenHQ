@@ -9,7 +9,8 @@ import { need, retryAfterMs } from "./coverage.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { announce, CONTEXT, headOf, isCall, pendingStatus, statusCall, type CallEffect } from "./status.ts";
-import { DUE, postOwed, resolveThreads, settleFinished, startQueued, statusFor, storeTail, tickRoom, wake, type Emit } from "./runs.ts";
+import { DUE, postOwed, resolveThreads, settleFinished, startQueued, statusFor, storeTail, wake, type Emit } from "./runs.ts";
+import { hasRoom, NoRoom, tickRoom } from "./room.ts";
 import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
@@ -50,6 +51,7 @@ const prFromRow = (repo: string, number: number, r: Record<string, unknown>): Pr
 async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
   const out: FileChange[] = [];
   for (let offset = 0; offset <= TOO_MANY_FILES; ) {
+    if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading the PR's files");
     const page = await readTool(ctx, "github", "github_pr_files", { repo: p.repo, number: p.number, offset });
     const files = isMap(page) && Array.isArray(page.files) ? page.files : [];
     // A rename names its old path too, so a rule on either path sees the change.
@@ -90,6 +92,7 @@ async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargete
 async function patchPrint(ctx: HostApi, p: Pr): Promise<string | null> {
   const parts: unknown[] = [];
   for (let offset = 0, page = 0; page < 10; page++) {
+    if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading the PR's patch");
     const got = await readTool(ctx, "github", "github_pr_files", { repo: p.repo, number: p.number, patches: true, offset });
     const files = isMap(got) && Array.isArray(got.files) ? got.files : [];
     for (const f of files) {
@@ -268,6 +271,7 @@ const PROBE_MS = 30 * 60_000;
 async function probe(ctx: HostApi, tx: Tx, run: string): Promise<void> {
   const r = (await tx.query("select check_id, started_at < now() - interval '30 minutes' as old from runs where id = $1", [run])).rows[0];
   if (typeof r?.check_id !== "string" || r.old !== true) return;
+  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room probing a review");
   const view = await ctx.host("checks.result", { id: r.check_id });
   if (isMap(view) && view.state === "exited") await tx.query("insert into finished (check_id) values ($1) on conflict do nothing", [r.check_id]);
 }
@@ -387,6 +391,7 @@ export async function reviewFork(input: unknown, ctx: HostApi): Promise<{ queued
 /** Whether a login has write access to the repo, as GitHub's collaborator record says (legacy's WRITERS read). */
 async function writer(ctx: HostApi, repo: string, login: string): Promise<boolean> {
   if (login.endsWith("[bot]")) return false;
+  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading a permission");
   // A read that fails throws: the comment stays in the inbox and is tried again, never taken as no access.
   const got = await readTool(ctx, "github", "repo_permission", { repo, login });
   return isMap(got) && got.member === true;
@@ -408,6 +413,7 @@ async function onReply(ctx: HostApi, tx: Tx, entry: Entry, r: { repo: string; nu
   if (!said || !pr) return undefined;
   let thread: Record<string, unknown> | undefined;
   for (let offset = 0, page = 0; !thread && page < 20; page++) {
+    if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading a PR's threads");
     const got = await readTool(ctx, "github", "github_pr_threads", { repo: r.repo, number: r.number, include_resolved: true, offset });
     const list = isMap(got) && Array.isArray(got.threads) ? got.threads.filter(isMap) : [];
     thread = list.find((t) => t.comment === r.root);
@@ -626,6 +632,7 @@ const rowKind = (r: Record<string, unknown>) => (r.own === true ? "agent" : r.as
  * feed's judgement: the snapshot's when it is newer than the row's (`authorAt`, its log position), else the row's.
  */
 async function driftEvent(ctx: HostApi, key: [string, number], row: Record<string, unknown> | undefined, d: Record<string, unknown>, position: string): Promise<{ event: Delivered; authorAt: string } | undefined> {
+  if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading the PR's facts");
   const live = Live.parse(await readTool(ctx, "github", "pr_facts", { repo: key[0], number: key[1] }));
   const open = live.state === "OPEN";
   const snapshot = typeof d.author_kind === "string" && d.author_pos !== null && d.author_pos !== undefined && (!row || row.author_pos === null || BigInt(String(row.author_pos)) < BigInt(String(d.author_pos)));
@@ -781,6 +788,7 @@ async function work(ctx: HostApi, position: string): Promise<WorkEffect[]> {
       }
       if (row?.open !== true) return finish([]);
       if (d.intent === true && row.wordless === true) {
+        if (!hasRoom(ctx)) throw new NoRoom("the work pass ran out of its call's room reading the PR's words");
         // A read that fails leaves the review without the PR's words rather than holding up its review.
         const said = await readTool(ctx, "github", "github_issue_read", { repo: key[0], number: key[1] }).catch(() => undefined);
         if (isMap(said) && typeof said.title === "string") await tx.query("update prs set intent = $3 where repo = $1 and number = $2", [...key, `${said.title}\n\n${text(said.body)}`.slice(0, 2000)]);
@@ -833,6 +841,8 @@ async function drain(ctx: HostApi, out: WorkEffect[], table: "due" | "inbox", cl
       out.push(...got);
     } catch (err) {
       if (!key) throw err;
+      // No room: the claim rolled back, so the row is owed again; the pass's wake asks for the continuation.
+      if (err instanceof NoRoom) break;
       console.warn(`code-review: ${table} ${key.join("#")} failed and waits a minute: ${err instanceof Error ? err.message : String(err)}`);
       const where = table === "due" ? "repo = $1 and number = $2" : "position = $1";
       // The claim rolled back, so the row is as it was (or an event marked it since): it waits a minute unless marked sooner.

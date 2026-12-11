@@ -44,6 +44,7 @@ export default { tools: { github: {
   github_pr_files: async (a, ctx) => {
     await ctx.db.query("insert into reads (tool) values ('github_pr_files')");
     const answer = await ans(ctx);
+    if (answer.slow) await new Promise((r) => setTimeout(r, Number(answer.slow)));
     // A journey may hold a classification between its row read and its write: the file read waits on a named advisory lock.
     if (answer.hold) await ctx.db.query("select pg_advisory_xact_lock($1)", [Number(answer.hold)]);
     const FILES = answer.files;
@@ -56,6 +57,7 @@ export default { tools: { github: {
   pr_facts: async (a, ctx) => {
     await ctx.db.query("insert into reads (tool) values ('pr_facts')");
     const f = await ans(ctx);
+    if (f.slow) await new Promise((r) => setTimeout(r, Number(f.slow)));
     const live = (f.live ?? {})[String(a.number)];
     if (live === "fail") throw new Error("GitHub is down");
     if (live) return { state: "OPEN", base: "e".repeat(40), base_ref: "main", draft: false, fork: false, author: "dev", merged: false, merge_parent: null, ...live };
@@ -259,6 +261,11 @@ export async function postOutcomeLogged(h: HostWorld, run: string, outcome: "del
   const body = { position: "0", ref: `${run}@${tries}`, connection: "github", tool: "github_pr_review", outcome, ...(why ? { why } : {}) };
   await h.tx((w) => append(w.tx, w.ws, { source: "code-review", sourceId: `sub:test:${run}:${outcomePosition++}:call.outcome`, kind: "call.outcome", actor: { kind: "system" }, body }));
   await drain(h);
+}
+
+/** Makes every github read the stand-in answers take `ms`, as a slow code host does. */
+export async function setSlow(h: HostWorld, ms: number): Promise<void> {
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{slow}', $1::jsonb)", [JSON.stringify(ms)]);
 }
 
 /** Sets what the github stand-in's `pr_review_runs` answers: the markers on the PR (or a failing read). */
