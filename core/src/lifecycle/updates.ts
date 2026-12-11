@@ -107,6 +107,7 @@ function loopDeps(d: Deps) {
     const out = await keyedTurn(d, d.ws, { key, component: "update-review", request, roomUsd: TASK_USD, timeoutMs: 120_000 });
     if ("kind" in out) throw new Error(out.why);
     if ("held" in out) throw new Error("this review call was already bought");
+    if ("failed" in out) throw out.failed;
     if (out.turn.kind !== "final") throw new Error("the reviewer's answer was not plain text");
     return out.turn.text;
   };

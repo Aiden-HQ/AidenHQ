@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Refusal, WorkspaceId } from "../kinds/index.ts";
 import { releaseUnstarted, stampGeneration, type KeyedBilling, type KeyedStatus } from "../policy/index.ts";
-import type { Store } from "../store/index.ts";
+import type { Store, Tx } from "../store/index.ts";
 import { MIN_OUTPUT, createPriceCache, type CatalogStore, type PriceCache } from "./prices.ts";
 import { deadlines, judged, ranNothing, retryAfterMs } from "./outcome.ts";
 import { buildRequest } from "./request.ts";
@@ -137,31 +137,35 @@ export const unfenced = (text: string): string => text.trim().replace(/^```(?:js
 
 /**
  * One model call outside an attempt, billed under its own key: reserved under the install's limits (`roomUsd` as
- * `estimateUsd` takes it), called with its row's stamp and release, and settled at its receipt. A key already held buys
- * nothing and answers with its row's status. A call proven never to have left settles at zero and throws; any other
- * failure throws and keeps its reservation for the reconciler.
+ * `estimateUsd` takes it), called with its row's stamp and release, and settled at its receipt, with `land` in the same
+ * transaction so what the call bought commits with its charge. A key already held buys nothing and answers with its row's
+ * status. A call that fails answers `failed`: proven never to have left, it settles at zero; otherwise its reservation is
+ * kept for the reconciler.
  */
 export async function keyedTurn(
   d: { store: Store; models: Models; billing: KeyedBilling },
   ws: WorkspaceId,
-  o: { key: string; component: string; request: TurnRequest; roomUsd: number; timeoutMs: number },
-): Promise<Refusal | { held: KeyedStatus } | { turn: Turn; receipt: Receipt }> {
+  o: { key: string; component: string; request: TurnRequest; roomUsd: number; timeoutMs: number; land?: (tx: Tx, r: { turn: Turn; receipt: Receipt }) => Promise<unknown> },
+): Promise<Refusal | { held: KeyedStatus } | { failed: unknown } | { turn: Turn; receipt: Receipt }> {
   const est = d.models.estimateUsd(o.request, o.roomUsd);
   const held = await d.store.tx((tx) => d.billing.reserveKeyed(tx, ws, { key: o.key, component: o.component, estimateUsd: est.usd }));
   if ("kind" in held) return held;
   if (!held.fresh) return { held: held.status };
   const row = { ws, id: held.id };
-  try {
-    const out = await modelCall(d.models, { ...o.request, maxOutput: est.maxOutput }, {
-      stamp: (id, gen) => d.store.tx((tx) => stampGeneration(tx, { ws, id }, gen)),
-      release: (id, call) => d.store.tx((tx) => releaseUnstarted(tx, { ws, id }, call)),
-    })(AbortSignal.timeout(o.timeoutMs), o.key, held.id);
-    await d.store.tx((tx) => d.billing.settle(tx, row, out.receipt));
-    return { turn: out.value, receipt: out.receipt };
-  } catch (e) {
+  const out = await modelCall(d.models, { ...o.request, maxOutput: est.maxOutput }, {
+    stamp: (id, gen) => d.store.tx((tx) => stampGeneration(tx, { ws, id }, gen)),
+    release: (id, call) => d.store.tx((tx) => releaseUnstarted(tx, { ws, id }, call)),
+  })(AbortSignal.timeout(o.timeoutMs), o.key, held.id).catch(async (e: unknown) => {
     if (e instanceof ModelError && e.unsent) await d.store.tx((tx) => d.billing.settle(tx, row, zeroReceipt(o.request.model)));
-    throw e;
-  }
+    return { failed: e };
+  });
+  if ("failed" in out) return out;
+  const r = { turn: out.value, receipt: out.receipt };
+  await d.store.tx(async (tx) => {
+    await d.billing.settle(tx, row, out.receipt);
+    await o.land?.(tx, r);
+  });
+  return r;
 }
 
 type ModelsOptions = {

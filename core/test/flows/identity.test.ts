@@ -143,7 +143,7 @@ test("a removed device decides nothing", async () => {
   }
 });
 
-test("agent token dies with its attempt", async () => {
+test("agent token dies with its attempt; every family's tokens keep their bytes", async () => {
   const { db, ws, id } = await setup();
   try {
     const attempt = AttemptId.parse("run-1");
@@ -153,40 +153,12 @@ test("agent token dies with its attempt", async () => {
       await tx.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'w1', $2, $3, 0, 1, 'o')", [ws, agent, task]);
       await tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, 's', 'w1', 'owner', 1)", [ws, attempt, agent, task]);
     });
-    const token = id.mintAgentToken(attempt, 1);
+    // Token bytes are a stored contract: each family's token here was minted before the families shared one frame, and
+    // still mints and opens.
+    const token = "ahqa_cnVuLTEuMQ.HIGSfs88aQI8OBIAN5wJP9US9TePxEqDzKrSx9x3c5I";
+    expect(id.mintAgentToken(attempt, 1)).toBe(token);
     const verify = (t: string) => db.store.tx((tx) => id.verifyAgentToken(tx, t));
     expect(await verify(token)).toMatchObject({ workspace: ws, attempt });
-
-    // Why a call is refused, typed: a token that doesn't verify names no box; a verified one whose session is over is told so.
-    const flipped = token.slice(0, -2) + (token.at(-2) === "A" ? "B" : "A") + token.slice(-1);
-    expect(await verify(flipped)).toBeUndefined();
-    expect(await verify(createIdentity(db.store, (n) => `other-${vault(n)}`).mintAgentToken(attempt, 1))).toBeUndefined();
-
-    await db.owner.tx((tx) => tx.query("update core.attempts set fence = 2"));
-    expect(await verify(token)).toBeUndefined();
-    const next = id.mintAgentToken(attempt, 2);
-    expect(await verify(next)).toMatchObject({ attempt });
-    await db.owner.tx((tx) => tx.query("update core.attempts set state = 'done'"));
-    expect(await verify(next)).toBeUndefined();
-  } finally {
-    await db.drop();
-  }
-});
-
-// Token bytes are a stored contract: these were minted by the code before the shared frame, and must still mint and open.
-test("a token minted before the change opens after it, in every family", async () => {
-  const { db, ws, id } = await setup();
-  try {
-    const attempt = AttemptId.parse("run-1");
-    await db.owner.tx(async (tx) => {
-      const agent = (await tx.query("insert into core.agents (workspace_id, key, name, model) values ($1, 'a', 'A', 'm') returning id", [ws])).rows[0].id;
-      const task = (await tx.query(`insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, 1, 't', $2, '{"kind":"system"}', 'owner') returning id`, [ws, agent])).rows[0].id;
-      await tx.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'w1', $2, $3, 0, 1, 'o')", [ws, agent, task]);
-      await tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, 's', 'w1', 'owner', 1)", [ws, attempt, agent, task]);
-    });
-    const agentToken = "ahqa_cnVuLTEuMQ.HIGSfs88aQI8OBIAN5wJP9US9TePxEqDzKrSx9x3c5I";
-    expect(id.mintAgentToken(attempt, 1)).toBe(agentToken);
-    expect(await db.store.tx((tx) => id.verifyAgentToken(tx, agentToken))).toMatchObject({ workspace: ws, attempt });
 
     const capToken = "ahqm_eyJ3b3JrZXIiOiJtb2Qtd29ya2VyIiwiZ2VuIjozfQ.USO453Jalolw1ikLu9yT8tClohd6Sr6rW1JDhXaVAMs";
     expect(id.mintCapToken("mod-worker", 3)).toBe(capToken);
@@ -210,6 +182,18 @@ test("a token minted before the change opens after it, in every family", async (
     expect(id.readSandboxToken(`ahqs_${capToken.slice(5)}`)).toBeUndefined();
     expect(await id.acceptInvite(invited, `ahqi_${invite.slice(5, invite.lastIndexOf("."))}${capToken.slice(capToken.lastIndexOf("."))}`, { name: "New", password: owner.password })).toMatchObject({ code: "invalid_invite" });
     expect(await id.acceptInvite(invited, invite, { name: "New", password: owner.password }, 1_800_000_000_000)).toEqual(expect.any(String));
+
+    // Why a call is refused, typed: a token that doesn't verify names no box; a verified one whose session is over is told so.
+    const flipped = token.slice(0, -2) + (token.at(-2) === "A" ? "B" : "A") + token.slice(-1);
+    expect(await verify(flipped)).toBeUndefined();
+    expect(await verify(createIdentity(db.store, (n) => `other-${vault(n)}`).mintAgentToken(attempt, 1))).toBeUndefined();
+
+    await db.owner.tx((tx) => tx.query("update core.attempts set fence = 2"));
+    expect(await verify(token)).toBeUndefined();
+    const next = id.mintAgentToken(attempt, 2);
+    expect(await verify(next)).toMatchObject({ attempt });
+    await db.owner.tx((tx) => tx.query("update core.attempts set state = 'done'"));
+    expect(await verify(next)).toBeUndefined();
   } finally {
     await db.drop();
   }

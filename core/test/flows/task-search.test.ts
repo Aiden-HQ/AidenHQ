@@ -420,6 +420,20 @@ test("a row indexed before summaries existed is summarised once they are on, and
   expect(Number((await w.q("select coalesce(sum(cost_usd), 0) as c from core.spend where component = 'search' and cost_usd >= 0.5"))[0].c)).toBeGreaterThanOrEqual(0.5);
 });
 
+// What a summary call bought commits with its charge: a summary that cannot be stored leaves the charge reserved for the
+// reconciler, never settled with nothing to show for it.
+test("a summary's charge settles in the transaction that stores it", async () => {
+  const state = { on: true, fail: false };
+  const m = summarizer(state);
+  const s = await setup({ embeddings: false, summaries: m.summaries });
+  const t = await s.task("Ledger close");
+  // Postgres refuses a NUL in text, so the summary's write fails after the answer came back.
+  m.summaries.models.turn = async () => ({ value: { kind: "final", text: JSON.stringify({ summary: "bad\u0000byte" }), output: [] }, receipt: { model: "cheap/model", tokens: { input: 1, cached: 0, output: 1 }, costUsd: 0.5 } });
+  await s.indexer.pass().catch(() => undefined);
+  expect((await w.q("select summary from core.task_search where task_id = $1", [t]))[0]).toEqual({ summary: null });
+  expect(await w.q("select status from core.spend where component = 'search' and effect_key like 'summary:%'")).toEqual([{ status: "reserved" }]);
+});
+
 test("a task no event named is indexed, and hidden text never reaches the index or a model", async () => {
   const state = { on: true, fail: false };
   const m = summarizer(state);

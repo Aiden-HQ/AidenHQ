@@ -116,20 +116,15 @@ async function generate(store: Store, ws: WorkspaceId, x: Explanation, d: Summar
     return neutral;
   }
   const key = `approval-summary:${x.id}:${randomUUID()}`;
-  try {
-    const out = await keyedTurn({ store, ...d }, ws, { key, component: "approval-summary", request: req, roomUsd: 0.05, timeoutMs: SUMMARY_TIMEOUT_MS });
-    const answer = "turn" in out && out.turn.kind === "final" ? answerOf(out.turn.text) : undefined;
-    if (!answer || !validSummary(answer, x)) {
-      await rememberFallback();
-      return neutral;
-    }
-    await write(store, ws, x.id, answer, state);
-    return answer;
-  } catch {
-    // ignore: the card shows neutral words; keyedTurn has settled or kept the call's reservation.
+  // A refusal, a key already held or a failed call shows neutral words; keyedTurn has settled the call or kept its reservation.
+  const out = await keyedTurn({ store, ...d }, ws, { key, component: "approval-summary", request: req, roomUsd: 0.05, timeoutMs: SUMMARY_TIMEOUT_MS });
+  const answer = "turn" in out && out.turn.kind === "final" ? answerOf(out.turn.text) : undefined;
+  if (!answer || !validSummary(answer, x)) {
     await rememberFallback();
     return neutral;
   }
+  await write(store, ws, x.id, answer, state);
+  return answer;
 }
 
 /** The write's cached summary, or one generated now and stored; two views of one write share one call. */

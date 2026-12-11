@@ -9,7 +9,7 @@ import type { KeyedBilling } from "../policy/index.ts";
 import { workspaces, type Store, type Tx } from "../store/index.ts";
 import { stripHidden } from "../loop/index.ts";
 import { serialPass } from "../work/index.ts";
-import { EMBEDDING_USD_PER_M, keyedTurn, ModelError, unfenced, zeroReceipt, type ModelPick, type Models, type Receipt, type TurnRequest } from "../models/index.ts";
+import { EMBEDDING_USD_PER_M, keyedTurn, ModelError, unfenced, zeroReceipt, type ModelPick, type Models, type Receipt, type Turn, type TurnRequest } from "../models/index.ts";
 import { SearchableResult, type Searchable } from "@aidenhq/core-sdk";
 import { fence } from "@aidenhq/core-sdk/fence";
 
@@ -280,33 +280,29 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
          where workspace_id = $1 and task_id = $2 and (base_hash = $3 or base_hash is null)`,
         [ws, task, hash, BACKOFF_MS, BACKOFF_CAP_MS],
       );
-    const got = await keyedTurn({ store, models: s.models, billing: p.billing }, ws, { key, component: "search", request: summaryRequest(s.models, text), roomUsd: 0.05, timeoutMs: SUMMARY_TIMEOUT_MS }).catch((e: unknown) => {
-      console.error("search: summary failed", String(e instanceof Error ? e.message : e).slice(0, 200));
-      return undefined;
-    });
-    if (got === undefined) {
-      await store.tx(later);
-      continue;
-    }
+    // The charge settles with the summary (one transaction), or with the backoff when the answer is no summary or no longer wanted.
+    const land = async (tx: Tx, got: { turn: Turn }) => {
+      let done: { summary: string; tags: string[] } | undefined;
+      try {
+        if (got.turn.kind === "incomplete") throw new Error(`cut off (${got.turn.reason})`);
+        done = summaryOf(got.turn.kind === "final" ? got.turn.text : "");
+      } catch (e) {
+        console.error("search: summary answer unusable", String(e instanceof Error ? e.message : e).slice(0, 200));
+      }
+      if (!done || !s.on()) return void (await later(tx));
+      await tx.query("update core.task_search set summary = $4, tags = $5, summary_of = $3, base_hash = $3, summary_tries = 0, summary_after = null where workspace_id = $1 and task_id = $2 and (base_hash = $3 or base_hash is null)", [ws, task, hash, done.summary, done.tags]);
+      await indexTask(tx, ws, task, p.model, true);
+    };
+    const got = await keyedTurn({ store, models: s.models, billing: p.billing }, ws, { key, component: "search", request: summaryRequest(s.models, text), roomUsd: 0.05, timeoutMs: SUMMARY_TIMEOUT_MS, land });
     if (refused(got)) return "refused";
     if ("held" in got) {
       if (got.held !== "reserved") await store.tx(later);
       continue;
     }
-    // The call is settled already; its summary lands now, or the row backs off when the answer is no summary or no longer wanted.
-    let done: { summary: string; tags: string[] } | undefined;
-    try {
-      if (got.turn.kind === "incomplete") throw new Error(`cut off (${got.turn.reason})`);
-      done = summaryOf(got.turn.kind === "final" ? got.turn.text : "");
-    } catch (e) {
-      console.error("search: summary answer unusable", String(e instanceof Error ? e.message : e).slice(0, 200));
+    if ("failed" in got) {
+      console.error("search: summary failed", String(got.failed instanceof Error ? got.failed.message : got.failed).slice(0, 200));
+      await store.tx(later);
     }
-    const publish = done !== undefined && s.on();
-    await store.tx(async (tx) => {
-      if (!done || !publish) return void (await later(tx));
-      await tx.query("update core.task_search set summary = $4, tags = $5, summary_of = $3, base_hash = $3, summary_tries = 0, summary_after = null where workspace_id = $1 and task_id = $2 and (base_hash = $3 or base_hash is null)", [ws, task, hash, done.summary, done.tags]);
-      await indexTask(tx, ws, task, p.model, true);
-    });
   }
 }
 
