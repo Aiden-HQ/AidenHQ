@@ -117,10 +117,13 @@ export function secretValues(raw: string): string[] {
 // A placeholder naming a credential is not one: `token: ${process.env.GITHUB_TOKEN}`, `password: <your-password>`,
 // `secret: "{{ .Values.secret }}"`. In proposed code, neither is an unquoted property read: `api_key: config.apiKey`,
 // `token = page.nextPageToken`, `Token: z.string().optional()` (masking text has no such exemption).
-const PLACEHOLDER = /^(?:(?:\$\{[^{}]*\}|\\[nrt]|[^\w\s${}])+$|\$[A-Z_][A-Z0-9_]*$|\$\(|%[A-Za-z_]\w*%|\{\{|<[^<>]*>$)/;
+const SYNTAX = String.raw`\$[A-Z_][A-Z0-9_]*$|\$\(|%[A-Za-z_]\w*%|\{\{|<[^<>]*>$`;
+// Owner text keeps only real placeholder syntax; proposed code also passes an interpolation glued to punctuation or escapes.
+const OWNER_PLACEHOLDER = new RegExp(String.raw`^(?:\$\{[^{}]*\}$|${SYNTAX})`);
+const PLACEHOLDER = new RegExp(String.raw`^(?:(?:\$\{[^{}]*\}|\\[nrt]|[^\w\s${"$"}{}])+$|${SYNTAX})`);
 const PROPERTY = /^[A-Za-z_$][\w$]*(?:\([^()]*\))*(?:\??\.[A-Za-z_$][\w$]*(?:\([^()]*\))*)+(?:\(.*)?$/;
-const isPlaceholder = (value: string) => PLACEHOLDER.test(/^["'`]/.test(value) ? value.slice(1, -1) : value);
-const isReference = (value: string) => isPlaceholder(value) || (!/^["'`]/.test(value) && PROPERTY.test(value));
+const unquoted = (value: string) => (/^["'`]/.test(value) ? value.slice(1, -1) : value);
+const isReference = (value: string) => PLACEHOLDER.test(unquoted(value)) || (!/^["'`]/.test(value) && PROPERTY.test(value));
 
 // `password=…`, `secret: …`, `api_key = "…"`, and a name that only ends in one (`AWS_SECRET_ACCESS_KEY=…`): an assignment to a
 // name holding a credential word, whose value is `min`+ chars (a quoted one may hold anything but its quote). Found in linear
@@ -157,7 +160,7 @@ function maskAssigned(text: string, min: number, hide: Hide, owner = false): str
   for (const { at, value } of assignments(text, min)) {
     const q = /^["'`]/.test(value) ? value.charAt(0) : "";
     const plain = q ? value.slice(1, -1) : value;
-    if (owner ? plain === MASK || isPlaceholder(value) : value.includes(MASK) || text.startsWith(MASK, at)) continue;
+    if (owner ? plain === MASK || OWNER_PLACEHOLDER.test(plain) : value.includes(MASK) || text.startsWith(MASK, at)) continue;
     out += `${text.slice(from, at)}${q}${hide(plain)}${q}`;
     from = at + value.length;
   }
@@ -174,27 +177,36 @@ export const maskAssignments = (text: string, min: number): string => maskAssign
 // A pre-authenticated link (a signed download URL) carries its credential in its query: the value is masked.
 const SIGNED = /((?:^|[?&])(?:sig|signature|tempauth|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|access_token|token|code)=)((?!\[secret masked\])[^&"'\s<>]+)/gi;
 const BEARER = /\b(Bearer|Basic)\s+((?!\[secret masked\])[A-Za-z0-9._~+/=-]{16,})/gi;
-export const SECRET_KEYS = "(?:authori[sz]ation|set-cookie|cookie|passw(?:or)?d|secret|client_secret|api[_-]?key|private[_-]?key|(?:access_|refresh_|auth_|id_)?token)";
+const SECRET_KEYS = "(?:authori[sz]ation|set-cookie|cookie|passw(?:or)?d|secret|client_secret|api[_-]?key|private[_-]?key|(?:access_|refresh_|auth_|id_)?token)";
 const JSON_SECRET = new RegExp(`("${SECRET_KEYS}"\\s*:\\s*)("(?:[^"\\\\]|\\\\.)*?")`, "gi");
 // A JSON document serialized inside a log line's string escapes its members' quotes: `\"password\":\"...\"` is a member too.
 const ESCAPED_JSON_SECRET = new RegExp(String.raw`(\\+"${SECRET_KEYS}\\+"\s*:\s*\\+")((?:[^"\\]|\\.)*?)(\\+")(?=\s*[,}]|$)`, "gi");
 
-/** A bearer or basic credential's value masked. */
-export const maskBearer = (text: string, hide: Hide = () => MASK): string => text.replace(BEARER, (_m, scheme: string, value: string) => `${scheme} ${hide(value)}`);
+// `scheme://user:password@host`: the password only, so the host the line connects to stays readable. A password is
+// printed raw with `/` or `@` in it, so the delimiter is the `@` a host can follow (the last one), not the first. The scheme is
+// bounded so a long hyphenated run is not rescanned from each of its word boundaries.
+const USERINFO = /\b([a-z][a-z0-9+.-]{0,31}:\/\/[^/\s:@"']+:)((?!\[secret masked\])[^\s"']+)(@)(?=(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+)(?::\d+)?(?:[/?#\s"',;)}\]&]|$))/gi;
+// Outside a tape an escaped member's closing escaped quote also ends its value whatever follows it (`]`, `)`, `&`, the end).
+const ESCAPED_ANY_END = new RegExp(String.raw`(\\+"${SECRET_KEYS}\\+"\s*:\s*\\+")((?:[^"\\]|\\.)*?)(\\+")`, "gi");
 
-/** Log text masked: the token shapes (`tape`: the tape scrubber's frozen list), a signed link's parameters, a credential
- *  assignment of 16+ chars, a bearer or basic value and a credential-named JSON member. `found`, when given, hears each
- *  original value masked (a tape uses it to mask the same value wherever it comes back). */
+/** Log text masked: the token shapes, a signed link's parameters, a bearer or basic value, a credential-named JSON member, a
+ *  connection string's password and a credential assignment of 16+ chars. `tape` is the tape scrubber's strength: the frozen
+ *  token list, no connection-string rule and legacy's order (assignments before bearer values and members), which keys the
+ *  recordings. `found`, when given, hears each original value masked (a tape uses it to mask a value wherever it comes back). */
 export function maskLog(text: string, o: { found?: ((original: string) => void) | undefined; tape?: boolean } = {}): string {
   const hide = (original: string) => {
     o.found?.(original);
     return MASK;
   };
-  // A link's signed parameters first, so the assignment rule never swallows the parameters after them.
+  // A link's signed parameters first, so no later rule swallows the parameters after them.
   const out = maskTokens(text, o.tape ? TAPE_TOKENS : VENDOR_TOKENS, hide).replace(SIGNED, (_m, name: string, value: string) => `${name}${hide(value)}`);
-  return maskBearer(maskAssigned(out, 16, hide), hide)
-    .replace(ESCAPED_JSON_SECRET, (_m, name: string, value: string, close: string) => `${name}${hide(value)}${close}`)
-    .replace(JSON_SECRET, (_m, name: string, value: string) => `${name}"${hide(value.slice(1, -1))}"`);
+  const bearer = (t: string) => t.replace(BEARER, (_m, scheme: string, value: string) => `${scheme} ${hide(value)}`);
+  const member = (t: string, p: RegExp) => t.replace(p, (_m, name: string, value: string, close: string) => `${name}${hide(value)}${close}`);
+  const json = (t: string) => t.replace(JSON_SECRET, (_m, name: string, value: string) => `${name}"${hide(value.slice(1, -1))}"`);
+  if (o.tape) return json(member(bearer(maskAssigned(out, 16, hide)), ESCAPED_JSON_SECRET));
+  // Bearer values and members before assignments, so an assigned value never swallows a scheme or an escaped quote.
+  const userinfo = out.replace(USERINFO, (_m, lead: string, pw: string, at: string) => `${lead}${hide(pw)}${at}`);
+  return maskAssigned(json(member(member(bearer(userinfo), ESCAPED_JSON_SECRET), ESCAPED_ANY_END)), 16, hide);
 }
 
 /** Whether `value`, parsed from under the key `name`, is a literal credential: a credential name, and 16 characters or more
