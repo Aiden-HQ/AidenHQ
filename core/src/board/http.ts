@@ -1,7 +1,7 @@
 import { labelRoute } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { Refusal, UserId, WorkspaceId } from "../kinds/index.ts";
-import { setCookies } from "./auth-routes.ts";
+import { setCookies } from "./cookies.ts";
 import { InputError, isRaw, isRefusal, refusalBody, statusOf, type AnyRoute, type Ctx } from "./route.ts";
 
 // The legacy board's headers; `frame-src 'self'` keeps module page frames on this origin.
