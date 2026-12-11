@@ -57,7 +57,7 @@ function branchPrs(r: Seen, prs: (branch: string) => { number: number; repo: str
 const isBranchQuery = (r: Seen) => path(r) === "/graphql" && String(json(r).query).includes("associatedPullRequests");
 
 // GitHub's merge state for a PR at HEAD: open on main, `ci` and the review status as given, mergeable as given.
-function mergeState(o: { checks?: { name: string; conclusion: string | null; required?: boolean }[]; head?: string; merge?: string; fork?: boolean; labels?: string[]; filesCut?: boolean; base?: string; queue?: boolean; queued?: boolean } = {}) {
+function mergeState(o: { checks?: { name: string; conclusion: string | null; required?: boolean }[]; head?: string; merge?: string; fork?: boolean; labels?: string[]; filesCut?: boolean; base?: string; queue?: boolean; queued?: boolean; author?: { login: string; bot?: boolean } } = {}) {
   const nodes = (o.checks ?? [{ name: "ci", conclusion: "SUCCESS" }]).map((c, i) => ({ __typename: "CheckRun", databaseId: 10 + i, name: c.name, status: c.conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: c.conclusion, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z", ...(c.required === undefined ? {} : { isRequired: c.required }) }));
   return {
     data: {
@@ -79,6 +79,7 @@ function mergeState(o: { checks?: { name: string; conclusion: string | null; req
           isInMergeQueue: o.queued ?? false,
           mergeStateStatus: o.merge ?? "CLEAN",
           reviewDecision: null,
+          ...(o.author ? { author: { __typename: o.author.bot ? "Bot" : "User", login: o.author.login } } : {}),
           reviewRequests: { totalCount: 0, nodes: [] },
           labels: { nodes: (o.labels ?? []).map((name) => ({ name })) },
           latestOpinionatedReviews: { nodes: [] },
@@ -286,6 +287,22 @@ test("a branch the kernel records for an app's code, then the PR GitHub confirme
   expect(await published(9)).toBe(true);
   // A record is a repository's owner/name and a branch, nothing else.
   expect(String(await record("not a repo", "fix"))).toContain("invalid");
+}, 60_000);
+
+test("pr_state reads who opened the PR from the author's GraphQL kind, never its login", async () => {
+  g = await world("main", MAIN);
+  const state = (author?: { login: string; bot?: boolean }) => {
+    g!.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState(author ? { author } : {}) } : { status: 404 });
+  };
+  const read = async () => ((await g!.call("pr_state", { repo: "acme/api", number: 7 })) as { result: { author: string; author_bot: boolean } }).result;
+  // A GitHub App's login carries no `[bot]` suffix in GraphQL: its kind says it is one.
+  state({ login: "acme-automation", bot: true });
+  expect(await read()).toMatchObject({ author: "acme-automation", author_bot: true });
+  state({ login: "maya" });
+  expect(await read()).toMatchObject({ author: "maya", author_bot: false });
+  // No author (a deleted account) is no bot.
+  state();
+  expect(await read()).toMatchObject({ author_bot: false });
 }, 60_000);
 
 test("an open whose answer was lost is proved by the PR now open from its branch, and recorded as the task's", async () => {
