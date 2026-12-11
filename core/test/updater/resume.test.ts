@@ -28,7 +28,7 @@ const UP = `up ${TARGET.release}`;
 const OPEN = [`open ${TARGET.release}`, "ready"];
 const SETTLE = [UP, "resumeApps", "verifyRoute", "tidySecrets", "prune"];
 // A running release drains first, while the board serves: the stop follows as soon as nothing runs.
-const UPGRADE = ["selfDigest", "installedSchema", "disk", "missingImageBytes", "dbBytes", "pull", "drain", "busy", "quiesce", "dump", "migrate", UP, "prepared", `heldChecks ${TARGET.release}`, ...OPEN, ...SETTLE];
+const UPGRADE = ["selfDigest", "packages", "installedSchema", "disk", "missingImageBytes", "dbBytes", "pull", "drain", "busy", "quiesce", "dump", "migrate", UP, "prepared", `heldChecks ${TARGET.release}`, ...OPEN, ...SETTLE];
 const AT = (c: string) => UPGRADE.indexOf(c);
 const BACK = [`up ${PREVIOUS.release}`, "ready", "resumeApps"];
 // Before a restore every launcher box stops too, as the manual restore does: the database is dropped under them.
@@ -41,6 +41,26 @@ describe("runUpgrade", () => {
     expect(s).toMatchObject({ phase: "good", settled: true, dumped: true, from: { release: PREVIOUS.release } });
     expect(w.hostCalls()).toEqual(UPGRADE);
     expect(await w.alertIds()).toEqual(["good"]);
+  });
+
+  test("an upgrade converges the package pins once, before the pull; a converged host still reaches good", async () => {
+    const w = setup();
+    expect(await runUpgrade(w.host, w.store, TARGET, opts)).toMatchObject({ phase: "good", settled: true });
+    expect(w.hostCalls()).toEqual(UPGRADE);
+    expect(w.hostCalls().filter((c) => c === "packages")).toHaveLength(1);
+    expect(AT("packages")).toBeLessThan(AT("pull"));
+  });
+
+  test("a package failure ends failed at verified: nothing stops and the previous release keeps running", async () => {
+    const w = setup();
+    w.host.fail.packages = "apt-get install failed (exit 100): the pinned docker-ce is not in the archive";
+    const s = await runUpgrade(w.host, w.store, TARGET, opts);
+    expect(s).toMatchObject({ phase: "failed", last: "verified", from: { release: PREVIOUS.release }, why: expect.stringMatching(/^verified: apt-get install failed/) });
+    expect(w.hostCalls()).toEqual(["selfDigest", "packages"]);
+    expect(w.hostCalls()).not.toContain("stop");
+    expect(w.hostCalls()).not.toContain("quiesce");
+    expect(w.hostCalls()).not.toContain("restoreDump");
+    expect((await w.store.alerts())[0]?.text).toBe(`The update to ${TARGET.release} failed and will not be retried automatically (verified: ${w.host.fail.packages}). ${PREVIOUS.release} keeps running.`);
   });
 
   test("no core migration but other module migrations: the dump is made, and a failed start restores it", async () => {
@@ -141,6 +161,9 @@ describe("runUpgrade", () => {
     expect(w.hostCalls()).toEqual(["selfDigest", "selfReplace"]);
     w.host.digest = TARGET.updater[archKey()];
     expect(await resume(w.host, w.store)).toMatchObject({ phase: "good", settled: true });
+    // The restarted binary converges this release's pins before anything is pulled.
+    expect(w.hostCalls()).toEqual(["selfDigest", "selfReplace", ...UPGRADE]);
+    expect(w.hostCalls().indexOf("packages")).toBeLessThan(w.hostCalls().indexOf("pull"));
   });
 
 });
@@ -348,7 +371,7 @@ describe("resume", () => {
   // Each recorded phase, resumed with a Host where everything succeeds: where it ends and exactly what it calls.
   const fromPhase: [UpdaterState, UpdaterState["phase"], string[]][] = [
     [state("verified"), "good", UPGRADE],
-    [state("preflight"), "good", UPGRADE.slice(1)],
+    [state("preflight"), "good", UPGRADE.slice(AT("installedSchema"))],
     [state("pulled", { dumpDue: true }), "good", UPGRADE.slice(AT("pull"))],
     [state("draining", { dumpDue: true }), "good", UPGRADE.slice(AT("drain"))],
     // Nothing was migrated yet: a resume runs the stop and the dump again and goes on forward.

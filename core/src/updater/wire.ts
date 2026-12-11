@@ -132,6 +132,15 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       const r = await verifyExposure(expo.read());
       return r.ok ? { ok: true } : { ok: false, hop: r.hop };
     },
+    // An update converges the release's pins too, but never adds tailscale this install was told to leave out.
+    packages: async () => {
+      const setup = hostSetup({ run: exec, paths, log: say, tailscale: (await exec(["sh", "-c", "command -v tailscale || command -v tailscaled"])).code === 0 });
+      // The install restarts Docker; rewrite a unit that still requires it before systemd can stop this run mid-apt.
+      await setup.unit(BIN, false);
+      const requires = await exec(["systemctl", "show", "-p", "Requires", "--value", "aidenhq-updater.service"]);
+      if (requires.code === 0 && requires.out.split(/\s+/).includes("docker.service")) throw new Error("the updater unit still requires docker.service: the package step would be stopped when Docker restarts");
+      await setup.packages({ base: false });
+    },
     selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir }),
     // The update's drain reads the kernel's work only: a CI runner's job (the idle reboot counts those) outlives the update.
     drain: (timeoutMs) => kernelDrain(timeoutMs),
@@ -363,6 +372,16 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     }
   };
   const settledJob = <T>(fn: () => Promise<T>): Promise<T> => inTurn(() => withSettled(dir, store, fn));
+  // A package convergence the update deferred (sandbox work was live) runs once no work is running, under the same lock a
+  // settings push takes: the daemon restart then stops no check, build or session.
+  const convergePackages = () =>
+    settledJob(async () => {
+      if (!host.packagesPending()) return;
+      await host.packages();
+      if (!host.packagesPending()) say("updater: converged the host's Docker packages to this release's pins");
+    }).catch((e: unknown) => {
+      if (!(e instanceof Busy)) console.error("updater: converging deferred host packages failed:", errText(e));
+    });
 
   const kernelTried = join(dir, "reboot-kernel");
   const newKernel = installedKernel({ store, tried: kernelTried });
@@ -607,7 +626,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const containerExits: ContainerExits = new Map();
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeTextfile, containerExits, cutover: () => readSecretsCutover(secretsCutoverFile(paths)) });
 
-  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
+  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, newest, verified, forwardVerified, running, verifyExposure, compose, secrets };
 }
 
 export { applyExposure, chooseDefault };

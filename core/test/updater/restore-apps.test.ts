@@ -12,7 +12,7 @@ const host = (exec: Exec, data = Paths.data) => {
     apparmorDir: null,
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
     verifyRoute: async () => ({ ok: true }),
-
+    packages: async () => undefined,
     selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0,
   };
   return dockerHost(o);
@@ -215,7 +215,7 @@ test("a stop loads the AppArmor profile into the running kernel before any servi
     return { code: 0, out: "", err: "" };
   };
   try {
-    const h = dockerHost({ paths: { ...Paths, data: dir }, compose: ["docker", "compose", "-p", "test", "-f", "test.yaml"], exec, apparmorDir: dir, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0 });
+    const h = dockerHost({ packages: async () => undefined, paths: { ...Paths, data: dir }, compose: ["docker", "compose", "-p", "test", "-f", "test.yaml"], exec, apparmorDir: dir, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0 });
     await h.quiesce();
     const load = calls.findIndex((c) => c[0] === "apparmor_parser" && c[1] === "-r");
     const stopKernel = calls.findIndex((c) => c.includes("stop") && c.includes("kernel"));
@@ -225,6 +225,108 @@ test("a stop loads the AppArmor profile into the running kernel before any servi
     expect(readFileSync(join(dir, "aidenhq-kernel"), "utf8")).toContain("signal (receive) peer=runc,");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a package step that restarts Docker brings back the app boxes live-restore did not keep", async () => {
+  const data = mkdtempSync(join(tmpdir(), "aidenhq-host-packages-"));
+  const calls: string[][] = [];
+  let restarted = false;
+  const exec: Exec = async (argv) => {
+    calls.push(argv);
+    if (argv[0] === "docker" && argv[1] === "ps" && argv.includes("label=aidenhq.kind=app")) return { code: 0, out: restarted ? "" : "app1|1|app-one\napp2|0|app-two\n", err: "" };
+    return { code: 0, out: "", err: "" };
+  };
+  try {
+    const h = dockerHost({
+      packages: async () => {
+        restarted = true;
+      },
+      paths: { ...Paths, data },
+      compose: ["docker", "compose", "-p", "test", "-f", "test.yaml"],
+      exec,
+      apparmorDir: null,
+      state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
+      verifyRoute: async () => ({ ok: true }),
+      selfReplace: async () => undefined,
+      drain: async () => undefined,
+      busy: async () => 0,
+    });
+    await h.packages();
+    // In the launcher's start order, not Docker's newest-first listing.
+    expect(calls.filter((c) => c[0] === "docker" && c[1] === "start").map((c) => c[2])).toEqual(["app2", "app1"]);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("a package step waits while sandbox work is live and converges on the idle pass", async () => {
+  const data = mkdtempSync(join(tmpdir(), "aidenhq-host-packages-"));
+  let busy: number | undefined = 1;
+  let packages = 0;
+  const exec: Exec = async (argv) => {
+    if (argv[0] === "docker" && argv[1] === "ps" && argv.includes("label=aidenhq.kind=app")) return { code: 0, out: "", err: "" };
+    return { code: 0, out: "", err: "" };
+  };
+  try {
+    const h = dockerHost({
+      packages: async () => void packages++,
+      paths: { ...Paths, data },
+      compose: ["docker", "compose", "-p", "test", "-f", "test.yaml"],
+      exec,
+      apparmorDir: null,
+      state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
+      verifyRoute: async () => ({ ok: true }),
+      selfReplace: async () => undefined,
+      drain: async () => undefined,
+      busy: async () => busy,
+    });
+    // A check or session is running: restarting Docker now would stop it, so the pins wait and are recorded.
+    await h.packages();
+    expect(packages).toBe(0);
+    expect(h.packagesPending()).toBe(true);
+
+    // The idle pass converges them once that work has ended.
+    busy = 0;
+    await h.packages();
+    expect(packages).toBe(1);
+    expect(h.packagesPending()).toBe(false);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("a failed package step names the app boxes it could not restart and keeps them for a retry", async () => {
+  const data = mkdtempSync(join(tmpdir(), "aidenhq-host-packages-"));
+  let down = false;
+  const exec: Exec = async (argv) => {
+    if (argv[0] === "docker" && argv[1] === "ps" && argv.includes("-aq")) return { code: 0, out: "app1\napp2\n", err: "" };
+    if (argv[0] === "docker" && argv[1] === "ps" && argv.includes("label=aidenhq.kind=app")) return { code: 0, out: down ? "" : "app1|0|app-one\napp2|1|app-two\n", err: "" };
+    if (argv[0] === "docker" && argv[1] === "start" && argv[2] === "app2") return { code: 1, out: "", err: "No such container: app2" };
+    return { code: 0, out: "", err: "" };
+  };
+  try {
+    const h = dockerHost({
+      packages: async () => {
+        down = true;
+        throw new Error("installing the pinned packages failed (exit 100)");
+      },
+      paths: { ...Paths, data },
+      compose: ["docker", "compose", "-p", "test", "-f", "test.yaml"],
+      exec,
+      apparmorDir: null,
+      state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }),
+      verifyRoute: async () => ({ ok: true }),
+      selfReplace: async () => undefined,
+      drain: async () => undefined,
+      busy: async () => 0,
+    });
+    // The package run's own failure stays, and the box it could not bring back is named with Docker's reason.
+    await expect(h.packages()).rejects.toThrow(/installing the pinned packages failed .*app2 \(No such container: app2\)/);
+    // The box stays recorded, so a later restore start brings it back.
+    expect(h.pendingApps()).toEqual(["app2"]);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
   }
 });
 
