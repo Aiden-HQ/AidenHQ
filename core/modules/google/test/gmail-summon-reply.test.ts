@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseManifest, type HostApi } from "@aidenhq/core-sdk";
+import { parseManifest, SEND_HEADER, type HostApi } from "@aidenhq/core-sdk";
 import { checkPlan } from "../../../src/modhost/index.ts";
 import { type Api, GoogleApiError, type Google, GOOGLE } from "../src/client.ts";
 import { gmailWrites } from "../src/gmail-writes.ts";
-import { agentSend, SEND_HEADER } from "../src/mail-map.ts";
+import { agentSend } from "../src/mail-map.ts";
 
 // A summoned agent's answer by email: a reply-all to the message that summoned it, in its thread, with the recipients frozen from that
 // message by the args hook (never the caller's), from the agent's own address for mail that reached one and from the account otherwise.

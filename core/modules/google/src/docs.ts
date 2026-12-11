@@ -1,9 +1,8 @@
 import { z } from "@aidenhq/core-sdk";
 import { fileIdFrom, GoogleApiError, Refused, type Google } from "./client.ts";
 import { cutText, docBlocks, docIdFrom, DocsDocument, docsMarkdown, findTab, flattenTabs, hasSuggestionsDeep, pageText, PARAGRAPH_TEXT_CHARS } from "./doc-text.ts";
-import { read } from "./gmail.ts";
 import { UNTRUSTED } from "./mail.ts";
-import { account, type Ctx, type Read } from "./tool.ts";
+import { account, read, type Ctx, type Read } from "./tool.ts";
 
 // Drive, Docs and Sheets reads. Each answers for the one bound account.
 

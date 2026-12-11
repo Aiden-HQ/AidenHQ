@@ -1,4 +1,5 @@
 import { z, Refused } from "@aidenhq/core-sdk";
+import { fileIdFrom } from "./client.ts";
 
 // A Google Doc as module code reads it: Docs' structural content (parsed loosely), its markdown and paragraph offsets.
 
@@ -180,7 +181,7 @@ export function findTab(tabs: FlatTab[], wanted: string): FlatTab {
 }
 
 export function docIdFrom(input: string): { id: string; tab?: string | undefined } {
-  const id = /\/document\/d\/([A-Za-z0-9_-]+)/.exec(input)?.[1] ?? input.trim();
+  const id = fileIdFrom(input);
   const tab = /[?&#]tab=([A-Za-z0-9._-]+)/.exec(input)?.[1];
   return { id, tab };
 }

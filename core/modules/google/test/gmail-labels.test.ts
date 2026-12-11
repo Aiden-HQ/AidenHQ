@@ -209,7 +209,8 @@ test("a listing cursor saved before the upgrade (`<n>|<token>`) is read as its G
   await mailbox(gm, async (s) => {
     const page = await s.impl.fetch({ account: "acct", scope: "mail" }, { since: "2030-05-01T00:00:00Z", until: "2030-07-01T00:00:00Z", page: "12|100" }, "history", { email: MAIL }, s.ctx);
     expect(gm.seen.some((r) => r.includes("pageToken=100"))).toBe(true);
-    expect(page.next).toBeDefined();
+    // The old form is read as today's and the answer's own cursor is in today's form.
+    expect(page.next).toMatchObject({ page: expect.stringMatching(/^m\|/) });
   });
 }, 60_000);
 

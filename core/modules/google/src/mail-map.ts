@@ -1,11 +1,10 @@
+import { automatedMail, SEND_HEADER } from "@aidenhq/core-sdk";
 import { header, messageText, type GmailMessage, type GmailPart } from "./mail.ts";
 
 // What a Gmail message becomes as an event: the pure mapping half of the mail source, ported unchanged from the legacy
 // mail feed (mailfeed.ts, reach.ts, inbox.ts). Message shapes and body text are the tools' (`mail.ts`); no state, no calls.
 
 export type GmailRef = { id: string; threadId: string; labelIds?: string[] | undefined };
-
-const NO_REPLY = /^(?:.*[-_.+])?(?:no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounces?|notifications?|notify|alerts?)(?:[-_.+].*)?$/i;
 
 const CATEGORIES: Record<string, string> = {
   CATEGORY_PROMOTIONS: "category:promotions",
@@ -19,15 +18,10 @@ export function category(labelIds: readonly string[] | undefined): string | unde
   return undefined;
 }
 
-export function automated(h: (name: string) => string | undefined, keepLists = false): "list" | "bulk" | "auto" | "no-reply" | undefined {
-  // keepLists: a group delivery to an agent's own address (reach.ts) carries list headers and `Precedence: list`: kept, as the person-to-group mail it is.
-  if (!keepLists && (h("List-Unsubscribe") || h("List-Id"))) return "list";
-  if (new RegExp(`^\\s*(bulk|${keepLists ? "" : "list|"}junk)\\b`, "i").test(h("Precedence") ?? "")) return "bulk";
-  const auto = h("Auto-Submitted");
-  if (auto && !/^\s*no\b/i.test(auto)) return "auto";
+/** Why a message is automated, from its headers and its `From` (`keepLists`: see `automatedMail`). */
+export function automated(h: (name: string) => string | undefined, keepLists = false) {
   const addr = /<([^>]+)>/.exec(h("From") ?? "")?.[1] ?? h("From") ?? "";
-  if (NO_REPLY.test(addr.split("@")[0]!.trim())) return "no-reply";
-  return undefined;
+  return automatedMail(h, addr, keepLists);
 }
 
 export const addresses = (s: string | undefined) => new Set((s ?? "").toLowerCase().match(/[^\s<>,;:"']+@[^\s<>,;:"']+/g) ?? []);
@@ -36,9 +30,6 @@ export function ccOnly(me: string, to: string | undefined, cc: string | undefine
   const m = me.toLowerCase();
   return addresses(cc).has(m) && !addresses(to).has(m);
 }
-
-/** The header every agent send carries (reach.ts SendLedger): its token, durable provenance that a message is an agent's own. */
-export const SEND_HEADER = "X-AidenHQ-Token";
 
 export const EMAIL = /^[^\s<>,;:"'()\\]+@[^\s<>,;:"'()\\]+\.[^\s<>,;:"'()\\]+$/;
 export const isEmail = (v: string) => v.length <= 320 && EMAIL.test(v);
