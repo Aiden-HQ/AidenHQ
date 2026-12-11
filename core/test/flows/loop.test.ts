@@ -10,6 +10,7 @@ import { raiseNoComputers } from "../../src/loop/index.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 import type { Executor, ToolResult } from "../../src/writes/index.ts";
+import { boardPorts } from "../board-world.ts";
 
 // An agent's run (a Codex turn in its computer, ADR 0024) as the work a run does: its tools through the kernel's MCP, what it
 // posts, who it tells, and what the task's own settings decide. Each box is scripted (loop-world.ts): its calls are made through
@@ -270,7 +271,8 @@ test("a routine run that found nothing is left out of the agent's Activity; a ru
   await run("quiet", true);
   await run("told the owner", true, calls(fnCall("n", "core__notify", '{"kind":"alert","text":"Prod is down."}'), fnCall("f", "core__task_close", '{"status":"done"}')));
   await run("not a routine", false);
-  const route = boardRoutes({ store: x.core.store, settings: x.core.settings, writes: x.core.writes, work: { engine: x.core.engine, now: () => new Date(), attests: () => false } }).find((r) => !isRaw(r) && r.method === "GET" && r.path === "/api/agents/:key");
+  const work = { engine: x.core.engine, now: () => new Date(), attests: () => false };
+  const route = boardRoutes({ store: x.core.store, settings: x.core.settings, writes: x.core.writes, work, ports: boardPorts(x.core, work) }).find((r) => !isRaw(r) && r.method === "GET" && r.path === "/api/agents/:key");
   if (!route || isRaw(route)) throw new Error("no agent page route");
   const page = AgentPage.parse(JSON.parse(JSON.stringify(await route.handle({ ws: x.ws, user: x.ownerId, via: "board", input: {}, params: { key: "scout" }, req: new Request("http://board.test/") }))));
   const shown = [...new Set(page.runs.map((r) => r.task.title))].sort();

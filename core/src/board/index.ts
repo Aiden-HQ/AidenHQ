@@ -17,7 +17,7 @@ export { reachRoutes } from "./reach.ts";
 export { allowedKeysOf, declaredPages, mcpPagesPort, pageRoutes, type PageDecl, type PagesPort } from "./pages.ts";
 export type { SecretsPort } from "./ports.ts";
 export { OWNER_TOOLS, ownerMcp, ownerTool, type AppSessionsPort, type McpPagesPort, type McpPorts, type ModuleRow } from "./mcp.ts";
-export { bannerRows, connectionRoutes, connectionStatusPort, connectionView, listed, providerReadiness, setupGuide, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type SetupPort } from "./connections.ts";
+export { bannerRows, connectionRoutes, connectionStatusPort, connectionView, listed, providerReadiness, setupGuide, type ConnectionDecl, type ConnectionDeps, type ProviderInfo, type ProviderSignin, type SetupPort } from "./connections.ts";
 export { keyCheck, providerSignin } from "./provider-signin.ts";
 export { AddedTried, Connections, SigninRoutes } from "./contract.ts";
 export { moduleRoutes, type LibraryPort, type SharePort } from "./modules.ts";

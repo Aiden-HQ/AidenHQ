@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { connectionParts } from "../board-world.ts";
 import { ACCOUNT_TOOL, PAIR_CANCEL_TOOL, PAIR_START_TOOL, PAIR_STATUS_TOOL, PAIR_SUBMIT_TOOL, UNPAIR_TOOL } from "@aidenhq/core-sdk/adapter";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -170,6 +171,7 @@ async function setup() {
     signin: { id, label: id, callbackPath: `/${id}/callback`, mode: "qr", ...(phone ? { phone: true } : {}), route: { via: "none", why: "" } },
   });
   const routes = connectionRoutes({
+    ...connectionParts(),
     store: w.core.store,
     settings: { read: (ws, x) => w.core.settings.read(ws, x), ownerSave: (...a) => w.core.settings.ownerSave(...a) },
     signin: w.host.signin,

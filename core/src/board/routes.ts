@@ -21,7 +21,7 @@ import { homeRead } from "./reads/home.ts";
 import { needs } from "./reads/needs.ts";
 import { boardRead, issueRead, type BoardIn } from "./reads/tasks.ts";
 import { trace } from "./reads/trace.ts";
-import { search, searchTasks } from "./search.ts";
+import { searchTasks } from "./search.ts";
 import { NoInput, rawRoute, route, type AnyRoute } from "./route.ts";
 import { settingsRoutes } from "./settings-routes.ts";
 
@@ -119,7 +119,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         if (!got || "kind" in got) return got ?? notFound("task");
         // The modules' lines come from their own reads, outside the read transaction.
         const number = Number((await store.pool.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, id])).rows[0]?.number);
-        return { ...got, lines: ports?.taskLines && Number.isInteger(number) ? await ports.taskLines.lines(ctx.ws, number) : [] };
+        return { ...got, lines: Number.isInteger(number) ? await ports.taskLines.lines(ctx.ws, number) : [] };
       },
     }),
     route({
@@ -536,7 +536,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     }),
   ];
 
-  const registry = (ws: WorkspaceId) => ports?.modules?.registry(ws);
+  const registry = (ws: WorkspaceId) => ports.modules.registry(ws);
   const teammateRow = async (tx: Tx, ws: WorkspaceId, ref: string | undefined) => (await teammates(tx, ws, registry(ws))).rows.find((r) => r.ref === ref);
   const agentRoutes: AnyRoute[] = [
     route({
@@ -692,7 +692,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: NoInput,
       output: Teammates,
-      handle: async (ctx) => store.tx((tx) => teammates(tx, ctx.ws, registry(ctx.ws), ports?.modules?.catalogue?.())),
+      handle: async (ctx) => store.tx((tx) => teammates(tx, ctx.ws, registry(ctx.ws), ports.modules.catalogue())),
     }),
     // Setting a teammate up: once it is on the team, its own paused routines and its staff's in its module resume, as the
     // owner's one settings save (Undo pauses them again).
@@ -705,7 +705,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       async handle(ctx): Promise<unknown> {
         const user = ctx.user;
         // Setting a teammate up waits for a model, as chat does ("Connect a model first"), so its schedules stay paused until then.
-        if (!ports?.status) return refuse("not_wired", "the connection status is not available in this build");
         if (!(await ports.status.facts(ctx.ws)).model.ready) return refuse("model_not_ready", "Connect a model first");
         const found = await store.tx(async (tx) => {
           const row = await teammateRow(tx, ctx.ws, ctx.params.ref);
@@ -784,8 +783,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: Home,
       async handle(ctx) {
         const i = await readIn(ctx);
-        const status = await ports?.status?.facts(ctx.ws).catch(() => undefined);
-        const today = await ports?.today?.today(ctx.ws, i.user);
+        const status = await ports.status.facts(ctx.ws).catch(() => undefined);
+        const today = await ports.today.today(ctx.ws, i.user);
         return store.tx(async (tx) => {
           await tx.query("set transaction isolation level repeatable read read only");
           return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today: today?.today, todayRead: today?.read, order: teammateOrder(registry(ctx.ws)), staff: teammateStaff(registry(ctx.ws)), reg: registry(ctx.ws) });
@@ -827,8 +826,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       // Without the runner nothing is marked, so a later finish with it still runs them.
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
-          const runner = ports?.afterSetup;
-          if (!runner) return refuse("not_wired", "the after-setup runner is not available in this build");
+          const runner = ports.afterSetup;
           const { rows } = await tx.query("select onboarded_at from core.workspaces where id = $1 for no key update", [ctx.ws]);
           if (rows[0]?.onboarded_at) return { ok: true as const };
           await runner.runAfterSetup(tx, ctx.ws, o.by);
@@ -877,9 +875,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: SearchResult,
       // Each call bills its query embedding under its own request id; without an embedder the answer is keyword-only.
       async handle(ctx) {
-        const p = ports?.search;
         const { q, limit, offset, filter } = ctx.input;
-        return p ? searchTasks(store, p, ctx.ws, q, { limit, offset, filter, requestId: randomUUID() }) : store.tx((tx) => search(tx, ctx.ws, q, { limit, offset, filter, vector: null, model: "" }));
+        return searchTasks(store, ports.search, ctx.ws, q, { limit, offset, filter, requestId: randomUUID() });
       },
     }),
     // Graduation's release proof: the owner's session only, for the release that runs (a candidate is proved where it runs).
@@ -890,8 +887,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: BoxProofAsk,
       output: BoxProofs,
       handle: async (ctx) => {
-        const p = ports?.boxProof;
-        if (!p) return refuse("not_wired", "the release proof is not available in this build");
+        const p = ports.boxProof;
         if (ctx.input.release !== p.release) return refuse("wrong_release", `this server runs ${p.release}`);
         const r = await p.ask();
         return { release: p.release, notConfigured: r.notConfigured, routes: r.proofs.map(proofRow) };
@@ -904,8 +900,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: BoxProofQuery,
       output: BoxProofs,
       handle: async (ctx) => {
-        const p = ports?.boxProof;
-        if (!p) return refuse("not_wired", "the release proof is not available in this build");
+        const p = ports.boxProof;
         if (ctx.input.release !== p.release) return refuse("wrong_release", `this server runs ${p.release}`);
         return { release: p.release, notConfigured: false, routes: (await p.results()).map(proofRow) };
       },
@@ -917,8 +912,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: NoInput,
       output: ModelCatalog,
       handle: async (ctx) => {
-        const c = ports?.models?.catalog();
-        if (!c) return refuse("not_wired", "the model catalog is not available in this build");
+        const c = ports.models.catalog();
         if (c === "cold") return refuse("not_ready", "the model list isn't loaded yet; try again in a moment");
         // Newest first (a list with no release time last, by id); a provider's missing field is null or false, not a guess.
         const models = c.models
@@ -974,8 +968,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
   ];
 
   // Sources: phase 4's functions through a port; a function it lacks refuses rather than guessing.
-  const sources = ports?.sources;
-  const unwired = refuse("not_wired", "sources are not connected in this build");
+  const sources = ports.sources;
   const sourceRoutes: AnyRoute[] = [
     route({
       method: "GET",
@@ -984,8 +977,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: WhyInput,
       output: Why,
       handle: async (ctx) => {
-        const whyNot = sources?.whyNot;
-        return !whyNot ? unwired : { hits: await store.tx((tx) => whyNot(tx, ctx.ws, ctx.input.q, { limit: ctx.input.limit })) };
+        return { hits: await store.tx((tx) => sources.whyNot(tx, ctx.ws, ctx.input.q, { limit: ctx.input.limit })) };
       },
     }),
     route({
@@ -996,7 +988,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: Ok,
       // The owner check commits first: the resync calls the vendor, which never runs inside a transaction.
       handle: async (ctx) => {
-        if (!sources) return unwired;
         const o = await asOwner(ctx, async () => ({ ok: true as const }));
         if ("kind" in o) return o;
         return (await sources.resync(ctx.ws, ctx.params.source ?? "", ctx.params.account ?? "", ctx.params.scope ?? "")) ?? { ok: true as const };
@@ -1008,10 +999,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: NoInput,
       output: Ok,
-      handle: async (ctx) => {
-        const resync = sources?.resyncSubscription;
-        return !resync ? unwired : asOwner(ctx, async (tx, o) => (await resync(tx, ctx.ws, ctx.params.id ?? "", o.by)) ?? { ok: true as const });
-      },
+      handle: (ctx) => asOwner(ctx, async (tx, o) => (await sources.resyncSubscription(tx, ctx.ws, ctx.params.id ?? "", o.by)) ?? { ok: true as const }),
     }),
     route({
       method: "POST",
@@ -1020,12 +1008,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: Replay,
       output: Ok,
       handle: async (ctx) => {
-        const replay = sources?.replay;
-        if (!replay) return unwired;
         // The owner check commits first: a replay delivers the event in the consumer's own transactions.
         const o = await asOwner(ctx, async (_tx, owner) => owner);
         if ("kind" in o) return o;
-        return (await replay(ctx.ws, ctx.params.id ?? "", BigInt(ctx.input.position), o.by)) ?? { ok: true as const };
+        return (await sources.replay(ctx.ws, ctx.params.id ?? "", BigInt(ctx.input.position), o.by)) ?? { ok: true as const };
       },
     }),
   ];

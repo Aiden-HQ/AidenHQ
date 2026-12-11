@@ -323,7 +323,7 @@ test("a host setting's failure says why, and a pending one waits on the updater 
   expect(r?.hostDetail).toBeUndefined();
 });
 
-test("the model catalog for the role picker: listed, not loaded yet, or not wired", async () => {
+test("the model catalog for the role picker: listed, or not loaded yet", async () => {
   let list: ReturnType<ModelsPort["catalog"]> = "cold";
   const x = await open({ ports: { models: { catalog: () => list } } });
   expect((await x.call("GET", "/api/models")).body).toMatchObject({ code: "not_ready" });
@@ -345,9 +345,6 @@ test("the model catalog for the role picker: listed, not loaded yet, or not wire
       { id: "plain/unlisted", ...price, name: "plain/unlisted", context: null, created: null, tools: false, reasoning: false },
     ],
   });
-  await x.close();
-  const y = await open();
-  expect((await y.call("GET", "/api/models")).body).toMatchObject({ code: "not_wired" });
 });
 
 test("spend shows the open tasks nearest the per-task cap, and Costs its costliest tasks", async () => {

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { boardHttp } from "../board-world.ts";
+import { boardHttp, boardPorts, mcpParts, stub } from "../board-world.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,7 +32,7 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-type Setup = { on?: { w: Awaited<ReturnType<typeof core>>; cookie: string }; ports?: McpPorts; board?: BoardPorts; routes?: (r: Route[], store: Store) => Route[]; register?: (mcp: ReturnType<typeof ownerMcp>) => void | RawRoute[] };
+type Setup = { on?: { w: Awaited<ReturnType<typeof core>>; cookie: string }; ports?: Partial<McpPorts>; board?: Partial<BoardPorts>; routes?: (r: Route[], store: Store) => Route[]; register?: (mcp: ReturnType<typeof ownerMcp>) => void | RawRoute[] };
 
 // What the "decide" journey's core runs: a destructive send that reaches a reviewer who escalates it.
 const DECIDE: { executor: Executor; review: ReviewHook } = {
@@ -68,10 +68,11 @@ async function setup(o: Setup = {}, kind: Kind = "plain") {
   const user = w.user;
   const enrolled = { uri: w.uri };
   const now = () => new Date(Date.now() + w.clock.offsetMs);
-  const built = [...boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work: { engine: w.core.engine, now, attests: () => false }, ...(o.board ? { ports: o.board } : {}) }), ...pushRoutes({ store: w.core.store, devices: w.core.identity })];
+  const work = { engine: w.core.engine, now, attests: () => false };
+  const built = [...boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work, ports: { ...boardPorts(w.core, work), ...o.board } }), ...pushRoutes({ store: w.core.store, devices: w.core.identity, vault: stub("vault"), notices: stub("notices") })];
   const routes = o.routes ? [...built.filter(isRaw), ...o.routes(built.filter((r): r is Route => !isRaw(r)), w.core.store)] : built;
   let base = "";
-  const mcp = ownerMcp({ store: w.core.store, routes, settings: w.core.settings, origin: () => base, ...(o.ports ? { ports: o.ports } : {}) });
+  const mcp = ownerMcp({ store: w.core.store, routes, settings: w.core.settings, origin: () => base, ports: { ...mcpParts(), ...o.ports } });
   const extra = o.register?.(mcp) ?? [];
   const http = boardHttp({ store: w.core.store, identity: w.core.identity, writes: w.core.writes, ws: w.ws, settingOf: (ws, k) => w.core.view.get(ws, k), login: (tx, ws) => w.core.settings.login(tx, ws), secret: vault, routes: [...routes, ...mcp.routes, ...extra], listen: { port: 0, hostname: "127.0.0.1" } });
   cleanups.push(async () => http.stop());
@@ -152,7 +153,7 @@ const Rows = z.array(Obj);
 
 function fakes() {
   const calls = { afterSetup: 0 };
-  const ports: McpPorts = {
+  const ports: Partial<McpPorts> = {
     modules: {
       list: async () => [{ name: "kit", description: "A kit module", tier: "local", enabled: true, state: "loaded" }],
       browse: async () => [
@@ -173,9 +174,9 @@ function fakes() {
       },
     },
   };
-  const board: BoardPorts = {
+  const board: Partial<BoardPorts> = {
     // The agents door reads teammates from the loaded modules' manifests: `kit` declares the `helper` the team fixture makes live.
-    modules: { registry: (ws) => ({ ws, modules: new Map([["kit", { name: "kit", tier: "official", dir: "/nonexistent", digest: "d", manifest: { agents: { helper: { name: "Helper", teammate: { job: "Helps" } } } }, graphql: new Map() } as never]]), refused: new Map(), attests: () => false, connection: () => undefined, resolve: () => undefined }) },
+    modules: { registry: (ws) => ({ ws, modules: new Map([["kit", { name: "kit", tier: "official", dir: "/nonexistent", digest: "d", manifest: { agents: { helper: { name: "Helper", teammate: { job: "Helps" } } } }, graphql: new Map() } as never]]), refused: new Map(), attests: () => false, connection: () => undefined, resolve: () => undefined }), catalogue: () => [] },
     status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: [] }) },
     // 3a's runAfterSetup, counted: each call would enqueue one run of each after_setup routine.
     afterSetup: {
@@ -397,15 +398,6 @@ test("finishing onboarding runs after_setup routines once", async () => {
   expect(f.calls.afterSetup).toBe(1);
 });
 
-test("without the after-setup runner, finishing onboarding refuses and leaves it open", async () => {
-  const x = await setup();
-  const r = await x.tool("finish_onboarding");
-  expect(r.isError).toBe(true);
-  expect(unfence(r.structuredContent)).toMatchObject({ code: "not_wired" });
-  expect((await x.post("/api/get-started", x.cookie)).status).toBe(422);
-  expect(await x.w.q("select onboarded_at from core.workspaces where id = $1", [x.w.ws])).toEqual([{ onboarded_at: null }]);
-});
-
 test("a revoked MCP client's token is refused", async () => {
   const x = await setup();
   expect((await x.tool("status")).isError ?? false).toBe(false);
@@ -419,7 +411,7 @@ test("a revoked MCP client's token is refused", async () => {
 
 test("module pages are MCP Apps, and later phases register reserved names only", async () => {
   const calls: unknown[] = [];
-  const ports: McpPorts = {
+  const ports: Partial<McpPorts> = {
     pages: {
       pages: () => [
         { id: "ship-desk", module: "ship", title: "Ship", view: "ui://ship/desk", tools: ["ship_repos"] },
@@ -458,14 +450,15 @@ test("module pages are MCP Apps, and later phases register reserved names only",
   expect(unfence(sc)).toMatchObject({ repos: ["a/b"], note: "be nice", link: "http://127.0.0.1/x", id: "00000000-0000-4000-8000-000000000000" });
 
   // registerOwnerTool: only a reserved name, once.
-  const mcp = ownerMcp({ store: x.w.core.store, settings: x.w.core.settings, routes: [...boardRoutes({ store: x.w.core.store, settings: x.w.core.settings, writes: x.w.core.writes, work: { engine: x.w.core.engine, now: () => new Date(), attests: () => false } }), ...pushRoutes({ store: x.w.core.store, devices: x.w.core.identity })], origin: () => x.base });
+  const work = { engine: x.w.core.engine, now: () => new Date(), attests: () => false };
+  const mcp = ownerMcp({ store: x.w.core.store, settings: x.w.core.settings, routes: [...boardRoutes({ store: x.w.core.store, settings: x.w.core.settings, writes: x.w.core.writes, work, ports: boardPorts(x.w.core, work) }), ...pushRoutes({ store: x.w.core.store, devices: x.w.core.identity, vault: stub("vault"), notices: stub("notices") })], origin: () => x.base, ports: mcpParts() });
   const def = (name: (typeof OWNER_TOOLS)[number]) => ownerTool({ name, description: "x", input: z.object({}), access: "read", run: async () => ({ text: "x", data: {} }) });
   expect(() => mcp.registerOwnerTool(def("apps"))).not.toThrow();
   expect(() => mcp.registerOwnerTool(def("apps"))).toThrow(/twice/);
   expect(OWNER_TOOLS).toContain("source_sample");
 });
 
-test("app_session hands the owner's Claude a session, its relay and its header, bare; without the gate it refuses", async () => {
+test("app_session hands the owner's Claude a session, its relay and its header, bare", async () => {
   const minted: unknown[] = [];
   const token = `ahqs_${"a".repeat(43)}`;
   const x = await setup({ ports: { appSessions: { mint: async (_ws, user, app, role) => (minted.push({ user, app, role }), { token, origin: `https://${app}.app-session.invalid`, expiresAt: "2026-12-07T10:00:00.000Z" }) } } });
@@ -473,8 +466,6 @@ test("app_session hands the owner's Claude a session, its relay and its header, 
   expect(minted).toEqual([{ user: x.user, app: "dash", role: "admin" }]);
   expect(r.structuredContent).toEqual({ token, app_origin: "https://dash.app-session.invalid", relay: `${x.base}/mcp/apps/dash`, header: "X-AidenHQ-App-Session", role: "admin", expiresAt: "2026-12-07T10:00:00.000Z" });
   expect((await x.tool("app_session", { app: "dash", role: "blocked" })).isError).toBe(true);
-  const bare = await setup({ on: x });
-  expect((await bare.tool("app_session", { app: "dash" })).structuredContent).toMatchObject({ code: "not_wired" });
 });
 
 // The apps tools: `apps` reads the apps platform through its own page route; `build_guide` is assembled from the product's files.
@@ -483,19 +474,23 @@ const pageTools = (answer: unknown, seen: unknown[] = []) => (rs: Route[]): Rout
   ...rs,
   { method: "POST", path: "/api/pages/:id/tools/:tool", auth: "session", output: z.object({ result: z.unknown() }), handle: async (c) => (seen.push({ params: c.params, input: c.input }), { result: answer }) },
 ];
+// The apps platform's own tools, for a test that reaches only its page route and its files.
+const unreached = async (): Promise<ToolResult> => {
+  throw new Error("the apps platform's tool isn't part of this test");
+};
 const apps = [{ name: "alpha", owner: "app-maintainer", title: "Alpha", status: null, last: null }];
 
 test("apps lists the apps and the builds through the apps page's app_list, as the owner's own call", async () => {
   const seen: unknown[] = [];
-  const x = await setup({ routes: pageTools(apps, seen), register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
+  const x = await setup({ routes: pageTools(apps, seen), register: (m) => appsOwnerTools({ dir: () => APPS_DIR, tool: unreached }).forEach((t) => m.registerOwnerTool(t)) });
   const r = await x.tool("apps");
   expect(seen).toEqual([{ params: { id: "apps", tool: "app_list" }, input: { arguments: {} } }]);
   expect(r.content[0]?.text).toContain("1 apps, 0 builds under way.");
   expect(unfence(r.structuredContent)).toEqual({ apps, builds: [] });
-  const withBuilds = await setup({ on: x, routes: pageTools([...apps, { name: "tracker", status: null, last: null, build_only: true, build: { name: "tracker" } }]), register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
+  const withBuilds = await setup({ on: x, routes: pageTools([...apps, { name: "tracker", status: null, last: null, build_only: true, build: { name: "tracker" } }]), register: (m) => appsOwnerTools({ dir: () => APPS_DIR, tool: unreached }).forEach((t) => m.registerOwnerTool(t)) });
   expect(unfence((await withBuilds.tool("apps")).structuredContent)).toEqual({ apps, builds: [{ name: "tracker" }] });
   // An answer that is no list is a refusal, never an empty list.
-  const odd = await setup({ on: x, routes: pageTools({ error: "x" }), register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
+  const odd = await setup({ on: x, routes: pageTools({ error: "x" }), register: (m) => appsOwnerTools({ dir: () => APPS_DIR, tool: unreached }).forEach((t) => m.registerOwnerTool(t)) });
   expect((await odd.tool("apps")).isError).toBe(true);
 });
 
@@ -517,13 +512,11 @@ test("source_sample and app_build_update reach the apps platform's own tools as 
   // The module's own refusal comes back as one.
   answer = { kind: "ok", result: { ok: false, error: "tracker is already being built by the fleet: one builder per app" } };
   expect((await x.tool("app_build_update", { name: "tracker", stage: "live" })).structuredContent).toMatchObject({ code: "invalid_input", why: expect.stringContaining("one builder per app") });
-  const bare = await setup({ on: x, register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
-  expect((await bare.tool("source_sample", {})).structuredContent).toMatchObject({ code: "not_wired" });
 });
 
 test("build_guide serves the product's files in pages, then the instance's facts, with the base bare", async () => {
   const base = "a".repeat(40);
-  const x = await setup({ routes: pageTools(apps), register: (m) => appsOwnerTools({ dir: () => APPS_DIR, base: async () => base }).forEach((t) => m.registerOwnerTool(t)) });
+  const x = await setup({ routes: pageTools(apps), register: (m) => appsOwnerTools({ dir: () => APPS_DIR, base: async () => base, tool: unreached }).forEach((t) => m.registerOwnerTool(t)) });
   const pages: string[] = [];
   let cursor: string | undefined;
   let facts = 0;
@@ -565,7 +558,7 @@ test("build_guide serves the product's files in pages, then the instance's facts
   expect(joined).toContain("# Source: agent-anatomy.md");
   expect(joined).toContain("# Source: agent-builder/templates/README.md");
   // Without the apps platform the guide is not available.
-  const bare = await setup({ on: x, register: (m) => appsOwnerTools({ dir: () => undefined }).forEach((t) => m.registerOwnerTool(t)) });
+  const bare = await setup({ on: x, register: (m) => appsOwnerTools({ dir: () => undefined, tool: unreached }).forEach((t) => m.registerOwnerTool(t)) });
   expect((await bare.tool("build_guide", { kind: "app" })).structuredContent).toMatchObject({ code: "not_wired" });
 });
 

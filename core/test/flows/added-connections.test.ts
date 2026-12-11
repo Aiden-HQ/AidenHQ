@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { connectionParts } from "../board-world.ts";
 import { randomUUID } from "node:crypto";
 import { AddedTried, Connections, connectionRoutes, isRefusal, refusalBody, statusOf, type Route } from "../../src/board/index.ts";
 import { AgentId, AttemptId, TaskId, type UserId } from "../../src/kinds/index.ts";
@@ -29,7 +30,7 @@ async function setup(allow: string[], credentials: Record<string, Record<string,
   reviewed.length = 0;
   h = await hostWorld({ dirs: { official: "/nonexistent" }, net: netPolicy({ allow, allowHttp: true }), credentials, review });
   const w = h;
-  const routes = connectionRoutes({ store: w.core.store, settings: { read: (ws, s) => w.core.settings.read(ws, s), ownerSave: (...a) => w.core.settings.ownerSave(...a) }, connections: { decls: () => [...w.host.registry.modules.values()].flatMap((m) => Object.keys(m.manifest.connections ?? {}).map((name) => ({ name, module: m.name, title: m.manifest.title, kind: "connection" as const, ...(m.name === "connections" ? { added: true } : {}) }))) }, providers: [], added: w.host.added });
+  const routes = connectionRoutes({ ...connectionParts(), store: w.core.store, settings: { read: (ws, s) => w.core.settings.read(ws, s), ownerSave: (...a) => w.core.settings.ownerSave(...a) }, connections: { decls: () => [...w.host.registry.modules.values()].flatMap((m) => Object.keys(m.manifest.connections ?? {}).map((name) => ({ name, module: m.name, title: m.manifest.title, kind: "connection" as const, ...(m.name === "connections" ? { added: true } : {}) }))) }, providers: [], added: w.host.added });
   const find = (method: string, path: string): Route => {
     const r = routes.find((x) => x.method === method && x.path === path);
     if (!r) throw new Error(`no route ${method} ${path}`);

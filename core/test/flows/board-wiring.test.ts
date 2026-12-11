@@ -10,10 +10,9 @@ import { WriteId } from "../../src/kinds/index.ts";
 import { libraryCredential, libraryFetch } from "../../src/lifecycle/index.ts";
 import { syncModuleSubscriptions } from "../../src/work/index.ts";
 import { boardWorld, client, signIn } from "../board-world.ts";
-import { world } from "../fixture.ts";
-import { hostWorld } from "../modhost-world.ts";
+import { fixtures, hostWorld } from "../modhost-world.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { memVault, testDecl } from "../fixtures/source-world.ts";
+import { memVault } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 import { boardPart } from "../../src/board/index.ts";
 
@@ -40,10 +39,12 @@ test("Why, Replay and a subscription's Resync answer through the mounted Board, 
   let broken = true;
   const handled: number[] = [];
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
-  const w = await world({
+  // The Board runs beside a module host; `pusher` (a fixture module) declares the connection the event arrives on.
+  const w = await hostWorld({
     parts: { board: boardPart },
-    board: { listen: { port: 0, hostname: "127.0.0.1" } },
-    sources: { loaded: [{ module: "watcher", connection: "attesting", decl: testDecl(), reads: ["history"] }], calls: base.calls, vault: memVault() },
+    withBoard: { listen: { port: 0, hostname: "127.0.0.1" } },
+    dirs: { official: join(fixtures, "sources") },
+    sources: { loaded: [], calls: base.calls, vault: memVault() },
     consumer: {
       subscribers: {
         handle: async (_m, _h, events) => {
@@ -60,9 +61,9 @@ test("Why, Replay and a subscription's Resync answer through the mounted Board, 
   if (!http) throw new Error("the board option starts the listener");
   const c = client(http.url, await signIn(w, http.url));
 
-  await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: "attesting", resource: "*" } }]));
-  const sub = z.string().parse((await w.q("select id from core.subscriptions where module = 'watcher'"))[0]?.id);
-  await w.tx((x) => append(x.tx, x.ws, { source: "attesting", sourceId: "p1", kind: "message", actor: { kind: "connector", connection: "attesting", externalId: "U9", attestedOwner: false }, body: { id: "p1", kind: "message", resource: "C1", text: "p1", author: "U9", connection: "attesting" } }));
+  await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "pusher", [{ handler: "on_chat", filter: { connection: "pusher", resource: "*" } }]));
+  const sub = z.string().parse((await w.q("select id from core.subscriptions where module = 'pusher'"))[0]?.id);
+  await w.tx((x) => append(x.tx, x.ws, { source: "pusher", sourceId: "p1", kind: "message", actor: { kind: "connector", connection: "pusher", externalId: "U9", attestedOwner: false }, body: { id: "p1", kind: "message", resource: "C1", text: "p1", author: "U9", connection: "pusher" } }));
   await until("the poison is recorded", async () => (await w.q("select 1 from core.dispositions where outcome = 'poison'")).length === 1);
 
   // Why: the disposition, as the Board's contract reads it.

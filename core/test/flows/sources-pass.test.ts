@@ -13,6 +13,7 @@ import { memVault, objectOf, testDecl } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 import { boardPart, boardRoutes, connectionRoutes, isRaw, type Route } from "../../src/board/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
+import { boardPorts, connectionParts } from "../board-world.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -1115,7 +1116,9 @@ test("a resync on an empty live scope restores the writes its rebuild needs", ()
 // The Board's own routes over this world: the sources listing (with the scope probe the runtime hands it) and the Resync route.
 function boardApi(s: S) {
   const { store, settings, writes, engine } = s.w.core;
-  const routes = [...boardRoutes({ store, settings, writes, work: { engine, now: s.now, attests: () => false }, ports: { sources: { resync: (ws, source, account, scope) => s.api.resync(ws, source, account, scope) } } }), ...connectionRoutes({ store, settings, connections: { decls: () => [], organisations: () => [] }, providers: [], scopesEmpty: async (tx, ws, source, scopes) => (await scopesEmpty(tx, ws, source, scopes, testDecl({}).tables)).empty })];
+  const work = { engine, now: s.now, attests: () => false };
+  const ports = boardPorts(s.w.core, work);
+  const routes = [...boardRoutes({ store, settings, writes, work, ports: { ...ports, sources: { ...ports.sources, resync: (ws, source, account, scope) => s.api.resync(ws, source, account, scope) } } }), ...connectionRoutes({ ...connectionParts(), store, settings, connections: { decls: () => [], organisations: () => [] }, providers: [], scopesEmpty: async (tx, ws, source, scopes) => (await scopesEmpty(tx, ws, source, scopes, testDecl({}).tables)).empty })];
   const call = async (method: string, path: string, params: Record<string, string> = {}) => {
     const r = routes.find((x): x is Route => !isRaw(x) && x.method === method && x.path === path);
     if (!r) throw new Error(`no ${method} ${path}`);

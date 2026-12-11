@@ -22,10 +22,9 @@ type AppsToolsDeps = {
   base?(): Promise<string | null>;
   /**
    * One of the apps platform's own tools as the owner (the module acts for the owner, never for an agent): a read through the
-   * module host's read path, or, given the action's `key`, a write as the owner's own action on the write record. Absent, the
-   * tools that need it refuse.
+   * module host's read path, or, given the action's `key`, a write as the owner's own action on the write record.
    */
-  tool?(ws: WorkspaceId, user: UserId, c: { tool: string; args: Record<string, unknown>; key?: string }): Promise<ToolResult>;
+  tool(ws: WorkspaceId, user: UserId, c: { tool: string; args: Record<string, unknown>; key?: string }): Promise<ToolResult>;
 };
 
 type Source = { title: string; file: string; heading?: string };
@@ -124,7 +123,6 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
 
   // The module's answer, or its refusal: a tool that refuses before changing anything answers `{ ok: false, error }`.
   const own = async (c: ToolCtx, tool: string, args: Record<string, unknown>, write: boolean): Promise<Record<string, unknown> | Refusal> => {
-    if (!d.tool) return refuse("not_wired", "the apps platform is not running");
     // Each write is its own action (a fresh key): a repeated stage update is a new update, never a stale replay.
     const r = await d.tool(c.ws, c.user, { tool, args, ...(write ? { key: `mcp:${tool}:${crypto.randomUUID()}` } : {}) });
     if (r.kind === "refused") return refuse(r.code, r.why);

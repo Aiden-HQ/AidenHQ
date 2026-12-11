@@ -62,7 +62,7 @@ test("startCore with the board serves sign-in, the session, Home, Settings and t
   ac.abort();
   await reader.cancel().catch(() => undefined);
   // Nothing the Board doesn't serve is answered by it as a page.
-  expect((await at("/c/glean/auth/status", { headers: { cookie } })).status).toBe(404);
+  expect((await at("/c/glean/nothing", { headers: { cookie } })).status).toBe(404);
   // The owner MCP is mounted behind its bearer gate; the session cookie never opens it.
   const mcp = await at("/mcp", { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: "{}" });
   expect([mcp.status, mcp.headers.get("www-authenticate")?.startsWith("Bearer ")]).toEqual([401, true]);

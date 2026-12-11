@@ -19,7 +19,7 @@ import type { BoxProofPort, ModelsPort, SecretsPort, SourcesPort } from "./ports
 import type { UpdateStatus, WhyHit } from "./contract.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
-import { isMap, refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
 import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
@@ -50,20 +50,20 @@ export type BoardOpts = {
   // The model providers' labels and terms, in the order shown, and their plan sign-in.
   providers?: ProviderInfo[];
   // Built on the kernel's store once it opens.
-  provider?: (store: Store) => ProviderSignin;
+  provider: (store: Store) => ProviderSignin;
   // Agents › Modules and the Library: where fetched modules land and how git fetches them.
   library?: { root: string; fetch: FetchOpts };
   // Task search's embeddings (`models.embed`; absent, search is keyword-only) and, with `models`, its summaries (setting `search_summaries`).
   search?: { model?: string; embed?: SearchPorts["embed"]; models?: Models; ready?: SearchPorts["ready"] };
-  // The models' catalog (`models.catalog`) for the role picker; absent, its route refuses `not_wired`.
-  models?: ModelsPort;
+  // The models' catalog (`models.catalog`) for the role picker.
+  models: ModelsPort;
   pingMs?: number;
   // More routes on the Board's gate (first run, today), beside sign-in's and the live streams.
   routes?: (p: Parts & { ws: WorkspaceId }) => AnyRoute[];
-  // The update loop (Update now, Retry): absent, the owner's Update tool refuses `not_wired`.
+  // The update loop (Update now, Retry): absent where no updater runs (no updater socket), its routes and tool refuse.
   updates?: OwnerUpdates;
-  // The release proof graduation asks for: absent, its route refuses `not_wired`.
-  boxProof?: BoxProofPort;
+  // The release proof graduation asks for.
+  boxProof: BoxProofPort;
 };
 
 type Parts = {
@@ -76,14 +76,14 @@ type Parts = {
   work: WorkDeps;
   ports: SettingsPorts;
   secret(name: string): string;
-  modules?: ModuleHost;
+  modules: ModuleHost;
   // The vault holding `vapid.json` and the notice queue, for the devices card.
-  vault?: { get(name: string): string | undefined; put(name: string, value: string): void };
-  notices?: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }>; ready(): Promise<{ module: string; up: boolean }[]> };
+  vault: { get(name: string): string | undefined; put(name: string, value: string): void };
+  notices: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }>; ready(): Promise<{ module: string; up: boolean }[]> };
   // The source runner's resync (absent where no runner runs) and the consumer's replay; the rest of `SourcesPort` is built here from the store.
-  sources?: { resync?: SourcesPort["resync"]; scopesEmpty?: ConnectionDeps["scopesEmpty"]; replay: (ws: WorkspaceId, subscription: string, position: bigint, by: Actor) => Promise<void | Refusal> };
+  sources: { resync: SourcesPort["resync"]; scopesEmpty: NonNullable<ConnectionDeps["scopesEmpty"]>; replay: SourcesPort["replay"] };
   // The apps gate's app sessions, for the owner MCP's `app_session`.
-  appSessions?: AppSessionsPort;
+  appSessions: AppSessionsPort;
   // The instance repository's main, for the owner MCP's `build_guide`; absent without an instance repository.
   instanceBase?: () => Promise<string | null>;
   // A local module's files at the instance repository's main, with that commit; and the module put at a commit that landed
@@ -286,16 +286,16 @@ const ConnRow = z.object({ name: z.string(), module: z.string(), status: z.enum(
 
 // The owner MCP's modules and connections: the rows the loader and `reportStatus` keep, titled from the manifests, and the
 // saved marketplaces' modules to browse (the Library's listing).
-function mcpPorts(store: Store, m: ModuleHost | undefined, decls: (ws: WorkspaceId) => ConnectionDecl[], library: BoardOpts["library"], appSessions?: AppSessionsPort, updates?: BoardOpts["updates"]): McpPorts {
+function mcpPorts(store: Store, m: ModuleHost, decls: (ws: WorkspaceId) => ConnectionDecl[], library: BoardOpts["library"], appSessions: AppSessionsPort, updates: BoardOpts["updates"]): Omit<McpPorts, "pages"> {
   return {
-    ...(appSessions ? { appSessions } : {}),
+    appSessions,
     ...(updates ? { updater: { update: async (_ws, to, _by, manifestSha256) => (to === "main" ? { said: await updates.updateNow() } : { said: await updates.retryRefused(manifestSha256) }) } } : {}),
     modules: {
       async list(ws) {
         const { rows } = await store.pool.query("select name, tier, enabled, state, why from core.modules where workspace_id = $1 and digest <> $2 order by name", [ws, KERNEL_DIGEST]);
         return rows.map((raw) => {
           const r = ModRow.parse(raw);
-          return { name: r.name, description: m?.registry.modules.get(r.name)?.manifest.description ?? "", tier: r.tier === "third-party" ? "third_party" : r.tier, enabled: r.enabled, state: r.enabled ? r.state : "off", ...(r.why ? { why: r.why } : {}) };
+          return { name: r.name, description: m.registry.modules.get(r.name)?.manifest.description ?? "", tier: r.tier === "third-party" ? "third_party" : r.tier, enabled: r.enabled, state: r.enabled ? r.state : "off", ...(r.why ? { why: r.why } : {}) };
         });
       },
       ...(library ? { browse: async (ws: WorkspaceId) => (await libraryListings(store, ws, library.fetch)).listings } : {}),
@@ -308,7 +308,7 @@ function mcpPorts(store: Store, m: ModuleHost | undefined, decls: (ws: Workspace
           const r = ConnRow.parse(raw);
           const decl = byName.get(r.name);
           if (!listed(decl, r.status)) return [];
-          return [{ module: r.module, connection: r.name, title: m?.registry.modules.get(r.module)?.manifest.connections?.[r.name]?.title ?? m?.registry.modules.get(r.module)?.manifest.title ?? r.name, row: { status: r.status, problem: r.problem, lastOkAt: r.last_ok_at }, decl: decl ?? {} }];
+          return [{ module: r.module, connection: r.name, title: m.registry.modules.get(r.module)?.manifest.connections?.[r.name]?.title ?? m.registry.modules.get(r.module)?.manifest.title ?? r.name, row: { status: r.status, problem: r.problem, lastOkAt: r.last_ok_at }, decl: decl ?? {} }];
         });
       },
     },
@@ -335,33 +335,28 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   };
   const indexer = startSearchIndexer(store, search);
   const m = p.modules;
+  const updates = o.updates;
   // Home's Today card: its slot is kept by the board's own pass, never by a request.
-  const today = m ? todayPort(store, m) : undefined;
-  today?.start();
+  const today = todayPort(store, m);
+  today.start();
   // The pages of the modules running now: a module turned off leaves the registry, and its pages with it.
-  const pages: PagesPort = m
-    ? {
-        pages: () => declaredPages(m.registry.modules.values()),
-        digestOf: (module) => m.registry.modules.get(module)?.digest,
-        invoke: (module, op, input, ms) => m.workers.invoke(module, op, input, ms),
-        read: (connection, tool, args) => m.readOwner({ connection, tool, args }),
-        registerOpNamespace: (prefix, schema) => m.registerOpNamespace(prefix, schema),
-      }
-    : {
-        pages: () => [],
-        invoke: async () => ({ error: "refused", why: "no module host runs in this build" }),
-        read: async () => ({ kind: "refused", code: "not_wired", why: "no module host runs in this build" }),
-      };
+  const pages: PagesPort = {
+    pages: () => declaredPages(m.registry.modules.values()),
+    digestOf: (module) => m.registry.modules.get(module)?.digest,
+    invoke: (module, op, input, ms) => m.workers.invoke(module, op, input, ms),
+    read: (connection, tool, args) => m.readOwner({ connection, tool, args }),
+    registerOpNamespace: (prefix, schema) => m.registerOpNamespace(prefix, schema),
+  };
   const pageOf = (ws: WorkspaceId, id: string): PageDecl | undefined => pages.pages(ws).find((x) => x.id === id);
   // A module's secrets, in this workspace's vault.
-  const secrets: SecretsPort | undefined = m && {
+  const secrets: SecretsPort = {
     save: async (ws, module, secret, value) => (ws === m.registry.ws ? m.secrets.ownerSave(module, secret, value) : refuse("not_found", "no such workspace")),
     keys: async (ws, module, secret) => (ws === m.registry.ws ? m.secrets.keys(module, secret) : []),
     putEntry: async (ws, module, secret, key, entry) => (ws === m.registry.ws ? m.secrets.ownerSaveEntry(module, secret, key, entry) : refuse("not_found", "no such workspace")),
   };
   // The connection declarations as the Board reads them, for its own routes and the owner MCP alike.
-  const connectionDecls = (ws: WorkspaceId) => (m ? declsOf(m.registry.modules.values(), https, (module, key) => p.view.get(ws, key)) : []);
-  const setup = m ? setupPort(m, settings, p.writes, https, (ws, module, key) => p.view.get(ws, key)) : undefined;
+  const connectionDecls = (ws: WorkspaceId) => declsOf(m.registry.modules.values(), https, (module, key) => p.view.get(ws, key));
+  const setup = setupPort(m, settings, p.writes, https, (ws, module, key) => p.view.get(ws, key));
   const routes = [
     ...boardRoutes({
       store,
@@ -372,39 +367,35 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       ports: {
         search,
         // Home's Today card: the owner's calendar from the module that declares `board.reads` `calendar_today`.
-        ...(today ? { today } : {}),
+        today,
         // Reach is set by a connected owner channel: a loaded module's connection that declares `channel`.
-        status: connectionStatusPort(store, settings, { reach: () => (m ? [...m.registry.modules.values()].flatMap((x) => Object.entries(x.manifest.connections ?? {}).flatMap(([n, c]) => (c.channel ? [n] : []))) : []) }),
+        status: connectionStatusPort(store, settings, { reach: () => [...m.registry.modules.values()].flatMap((x) => Object.entries(x.manifest.connections ?? {}).flatMap(([n, c]) => (c.channel ? [n] : []))) }),
         afterSetup: {
           async runAfterSetup(tx, ws) {
             await runAfterSetup({ ...p.work, tx, ws });
           },
         },
         // Each module's `board.task_lines` read adds a line to a task's detail; one that fails or has nothing to say is left out.
-        ...(m
-          ? {
-              taskLines: {
-                async lines(ws: WorkspaceId, task: number) {
-                  if (ws !== m.registry.ws) return [];
-                  const { rows } = await store.pool.query("select contributor, entry from core.module_contributions where workspace_id = $1 and point = 'board.task_lines' order by contributor, id", [ws]);
-                  const out: { id: string; label: string; text: string; tone?: "ok" | "bad" | "warn" }[] = [];
-                  for (const r of rows) {
-                    const e = TaskLineDecl.safeParse(r.entry);
-                    // The read is the contributing module's own, and a read tool of that connection.
-                    if (!e.success || !m.registry.modules.get(String(r.contributor))?.manifest.connections?.[e.data.connection]?.tools?.read?.includes(e.data.tool)) continue;
-                    const got = await m.readOwner({ connection: e.data.connection, tool: e.data.tool, args: { task } }).catch((err: unknown) => ({ kind: "failed" as const, error: String(err) }));
-                    if (got.kind !== "ok") {
-                      console.error(`board: ${String(r.contributor)}'s task line ${e.data.id} failed`, got.kind === "failed" ? got.error : got.kind);
-                      continue;
-                    }
-                    const line = TaskLineAnswer.safeParse(got.result);
-                    if (line.success && line.data) out.push({ id: `${String(r.contributor)}.${e.data.id}`, label: e.data.label, text: line.data.text, ...(line.data.tone ? { tone: line.data.tone } : {}) });
-                  }
-                  return out;
-                },
-              },
+        taskLines: {
+          async lines(ws: WorkspaceId, task: number) {
+            if (ws !== m.registry.ws) return [];
+            const { rows } = await store.pool.query("select contributor, entry from core.module_contributions where workspace_id = $1 and point = 'board.task_lines' order by contributor, id", [ws]);
+            const out: { id: string; label: string; text: string; tone?: "ok" | "bad" | "warn" }[] = [];
+            for (const r of rows) {
+              const e = TaskLineDecl.safeParse(r.entry);
+              // The read is the contributing module's own, and a read tool of that connection.
+              if (!e.success || !m.registry.modules.get(String(r.contributor))?.manifest.connections?.[e.data.connection]?.tools?.read?.includes(e.data.tool)) continue;
+              const got = await m.readOwner({ connection: e.data.connection, tool: e.data.tool, args: { task } }).catch((err: unknown) => ({ kind: "failed" as const, error: String(err) }));
+              if (got.kind !== "ok") {
+                console.error(`board: ${String(r.contributor)}'s task line ${e.data.id} failed`, got.kind === "failed" ? got.error : got.kind);
+                continue;
+              }
+              const line = TaskLineAnswer.safeParse(got.result);
+              if (line.success && line.data) out.push({ id: `${String(r.contributor)}.${e.data.id}`, label: e.data.label, text: line.data.text, ...(line.data.tone ? { tone: line.data.tone } : {}) });
             }
-          : {}),
+            return out;
+          },
+        },
         pages: {
           keysOf(ws, id) {
             const page = pageOf(ws, id);
@@ -412,44 +403,45 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
           },
         },
         sources: {
-          resync: p.sources?.resync ?? (async () => refuse("not_wired", "this kernel runs no source runner")),
+          resync: p.sources.resync,
           whyNot: async (tx, ws, q, o) => (await whyNot(tx, ws, q, o)).map(whyHit),
           resyncSubscription: async (tx, ws, subscription, by) => (await resyncSubscription({ ...p.work, tx, ws }, subscription, by)) ?? undefined,
-          replay: p.sources?.replay ?? (async () => refuse("not_wired", "no consumer runs in this build")),
+          replay: p.sources.replay,
         },
-        ...(m ? { modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined), catalogue: () => m.catalogue() }, skills: { list: (ws: WorkspaceId) => (ws === m.registry.ws ? [...m.skills().entries()].map(([id, s]) => ({ id, summary: s.summary })).sort((a, b) => a.id.localeCompare(b.id)) : []) } } : {}),
-        ...(o.models ? { models: o.models } : {}),
-        ...(o.boxProof ? { boxProof: o.boxProof } : {}),
+        modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined), catalogue: () => m.catalogue() },
+        skills: { list: (ws: WorkspaceId) => (ws === m.registry.ws ? [...m.skills().entries()].map(([id, s]) => ({ id, summary: s.summary })).sort((a, b) => a.id.localeCompare(b.id)) : []) },
+        models: o.models,
+        boxProof: o.boxProof,
         // The Settings page's Retry: the refused update itself, and the loop's re-run of it as the owner's request.
-        ...(o.updates
+        ...(updates
           ? {
               updates: {
                 refused: async () => {
-                  const r = await o.updates!.refused();
+                  const r = await updates.refused();
                   return r ? { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at.toISOString() } : undefined;
                 },
-                retry: (manifestSha256: string) => o.updates!.retryRefused(manifestSha256),
-                status: () => o.updates!.status(),
-                updateNow: () => o.updates!.updateNow(),
+                retry: (manifestSha256: string) => updates.retryRefused(manifestSha256),
+                status: () => updates.status(),
+                updateNow: () => updates.updateNow(),
               },
             }
           : {}),
       },
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
-    ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, ...(secrets ? { secrets } : {}) }),
+    ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, secrets }),
     ...appAccessRoutes({ store, origin: () => origin }),
     ...auditRoutes({ store }),
-    ...pushRoutes({ store, devices: p.identity, ...(p.vault ? { vault: p.vault } : {}), ...(p.notices ? { notices: p.notices } : {}) }),
+    ...pushRoutes({ store, devices: p.identity, vault: p.vault, notices: p.notices }),
     ...reachRoutes({
       store,
       pages,
       settings,
-      ...(secrets ? { secrets } : {}),
-      status: async (ws, module, view, agent) => (m && ws === m.registry.ws ? m.agentStatus(module, view, agent) : undefined),
+      secrets,
+      status: async (ws, module, view, agent) => (ws === m.registry.ws ? m.agentStatus(module, view, agent) : undefined),
       // A module that offers reach and whose channel connection is connected: its bot takes messages naming any teammate.
       async bot(ws) {
-        if (!m || ws !== m.registry.ws) return false;
+        if (ws !== m.registry.ws) return false;
         const { rows } = await store.pool.query("select distinct contributor from core.module_contributions where workspace_id = $1 and point = 'board.reach'", [ws]);
         const channels = rows.flatMap((r) => Object.entries(m.registry.modules.get(String(r.contributor))?.manifest.connections ?? {}).flatMap(([name, c]) => (c.channel ? [name] : [])));
         if (!channels.length) return false;
@@ -459,33 +451,32 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     ...connectionRoutes({
       store,
       settings,
-      ...(p.vault ? { appState: (ws: WorkspaceId) => appState(store, ws, p.vault) } : {}),
-      ...(p.sources?.scopesEmpty ? { scopesEmpty: p.sources.scopesEmpty } : {}),
-      ...(m ? { signin: m.signin, pairing: m.pairing } : {}),
-      connections: { decls: connectionDecls, organisations: () => m?.organisations() ?? [] },
+      appState: (ws: WorkspaceId) => appState(store, ws, p.vault),
+      scopesEmpty: p.sources.scopesEmpty,
+      signin: m.signin,
+      pairing: m.pairing,
+      connections: { decls: connectionDecls, organisations: () => m.organisations() },
       providers: o.providers ?? [],
-      ...(o.provider ? { provider: o.provider(store) } : {}),
-      ...(m && setup && secrets ? { added: m.added, setup, secrets } : {}),
+      provider: o.provider(store),
+      added: m.added,
+      setup,
+      secrets,
     }),
-    ...setupTripRoutes({ store, ...(setup ? { setup } : {}) }),
+    ...setupTripRoutes({ setup }),
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
-    ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, catalogue: () => m.catalogue(), marketplaces: (ws) => savedMarketplaces(store, ws), advisories: async () => { const got = await m.readOwner({ connection: "library_hub", tool: "advisories", args: {} }); return got.kind === "ok" ? got.result : []; } }, fetch: o.library.fetch, root: o.library.root, share: sharePort(m, p.writes) }) : []),
+    ...(o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, catalogue: () => m.catalogue(), marketplaces: (ws) => savedMarketplaces(store, ws), advisories: async () => { const got = await m.readOwner({ connection: "library_hub", tool: "advisories", args: {} }); return got.kind === "ok" ? got.result : []; } }, fetch: o.library.fetch, root: o.library.root, share: sharePort(m, p.writes) }) : []),
   ];
   const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: { ...mcpPorts(store, m, connectionDecls, o.library, p.appSessions, o.updates), pages: mcpPagesPort(routes, pages, () => origin) } });
   // The apps tools: their text is the apps platform's own files (its folder, wherever the loader found it), the base the instance's main.
   for (const t of appsOwnerTools({
-    dir: () => m?.registry.modules.get("apps-platform")?.dir,
+    dir: () => m.registry.modules.get("apps-platform")?.dir,
     ...(p.instanceBase ? { base: p.instanceBase } : {}),
-    ...(m
-      ? {
-          // Only the apps platform's own `apps` connection: another module that claims the name never gets these calls.
-          tool: async (ws, user, c) =>
-            ws !== m.registry.ws ? { kind: "refused" as const, code: "not_found", why: "no such workspace" }
-            : m.registry.connection("apps")?.module.name !== "apps-platform" ? { kind: "refused" as const, code: "not_wired", why: "the apps platform is not running" }
-            : c.key ? p.writes.ownerWrite(ws, { connection: "apps", tool: c.tool, args: c.args, user, key: c.key })
-            : m.readOwner({ connection: "apps", tool: c.tool, args: c.args }),
-        }
-      : {}),
+    // Only the apps platform's own `apps` connection: another module that claims the name never gets these calls.
+    tool: async (ws, user, c) =>
+      ws !== m.registry.ws ? { kind: "refused" as const, code: "not_found", why: "no such workspace" }
+      : m.registry.connection("apps")?.module.name !== "apps-platform" ? { kind: "refused" as const, code: "not_wired", why: "the apps platform is not running" }
+      : c.key ? p.writes.ownerWrite(ws, { connection: "apps", tool: c.tool, args: c.args, user, key: c.key })
+      : m.readOwner({ connection: "apps", tool: c.tool, args: c.args }),
   }))
     mcp.registerOwnerTool(t);
   // The build handover: the owner's Claude downloads a kit (or a local module's files), edits it and proposes it back as the owner's own
@@ -502,7 +493,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   };
   const kit = buildKit({
     kit: (kind, name) => {
-      const dir = m?.registry.modules.get("library-hub")?.dir;
+      const dir = m.registry.modules.get("library-hub")?.dir;
       const k = KIT_KINDS.find((x) => x === kind);
       const org = p.agentsOrgs?.()[0];
       return dir && k ? kitFiles(dir, k, name, org ? { org } : {}) : { refused: "this instance has no build kits (the library-hub module is off)" };
@@ -553,7 +544,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), catalog: (ws) => settings.catalog(ws), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes, ...kit.routes], build: buildIdOf(o.listen.webDir) });
   return {
     async close() {
-      today?.stop();
+      today.stop();
       await hub.close();
       await indexer.close();
     },

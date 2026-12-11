@@ -18,7 +18,7 @@ afterEach(async () => {
   await w?.close();
   w = undefined;
 });
-const open = async (ports?: BoardPorts) => (w = await boardWorld(ports ? { ports } : {}));
+const open = async (ports?: Partial<BoardPorts>) => (w = await boardWorld(ports ? { ports } : {}));
 
 // The module host's registry as the Board reads it: one loaded module with its manifest's agents.
 function registryOf(ws: WorkspaceId, mods: { name: string; dir?: string; agents: Record<string, { name: string; teammate?: unknown }> }[]): Registry {
@@ -184,7 +184,7 @@ test("a module page's contents: its connections, routines and README", async () 
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   await writeFile(join(dir, "README.md"), "# Probe\n\nWhat it does.");
   let reg: Registry | undefined;
-  const x = await open({ modules: { registry: () => reg } });
+  const x = await open({ modules: { registry: () => reg, catalogue: () => [] } });
   reg = registryOf(x.ws, [{ name: "probe", dir, agents: {} }]);
   await moduleRow(x, "probe");
   await moduleRow(x, "quiet");
@@ -240,7 +240,7 @@ test("the board names who filed a task, and a malformed filer on an old task doe
 
 test("Home's team and the assign picker list teammates as name and job; hidden staff never make the strip", async () => {
   let reg: Registry | undefined;
-  const x = await open({ modules: { registry: () => reg } });
+  const x = await open({ modules: { registry: () => reg, catalogue: () => [] } });
   reg = registryOf(x.ws, [{ name: "crew", agents: { tess: { name: "Tess", teammate: { job: "Follow-up chaser", sample: "Chased Dana.", face: { hair: "short" } } }, scanner: { name: "Scanner" } } }]);
   await moduleRow(x, "crew");
   await x.agent("tess", false, "crew");
