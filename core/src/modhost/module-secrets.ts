@@ -72,6 +72,9 @@ export type ModuleSecrets = {
   // The owner's own value (pasted, or issued by the vendor to the owner's own press), checked first; empty clears it. A
   // connection signing with it holds it as its credential too. An organisation's later return to own apps keeps it.
   ownerSave(module: string, name: string, value: string): Saved;
+  // A value the owner saved before, carried whole from legacy's vault (a map secret's every entry included): the kernel's own
+  // checks only (declared, a credential's length, a declared pattern), never the module's hook, which judges one press.
+  put(module: string, name: string, value: string): Saved;
   // One entry of a JSON-map secret, checked first; null clears the key.
   ownerSaveEntry(module: string, secret: string, key: string, entry: Record<string, string> | null): Saved;
   // An organisation's shared values over the owner's own, all or nothing: `set` keeps the owner's value aside the first
@@ -112,24 +115,6 @@ export function moduleSecrets(d: {
     await d.rebind();
     return { ok: true };
   };
-  // A whole value against its declared shape and the module's own hook. A secret whose shape has fields is a map
-  // (legacy's carried copy): each of its entries is checked as the page checks one.
-  const checked = async (module: string, name: string, value: string): Promise<Refusal | undefined> => {
-    if (!value) return d.check({ module, name, op: "clear" });
-    if (!d.registry.modules.get(module)?.manifest.secrets?.[name]?.shape?.fields) return d.check({ module, name, op: "set", value });
-    let map: unknown;
-    try {
-      map = JSON.parse(value);
-    } catch {
-      map = undefined;
-    }
-    if (!isMap(map)) return { kind: "refused", code: "invalid", why: `${name} is a map of entries, and this value is not one` };
-    for (const [key, entry] of Object.entries(map)) {
-      const bad = await d.check({ module, name, key, op: "set", value: entry });
-      if (bad) return bad;
-    }
-    return undefined;
-  };
   const readMap = (module: string, secret: string): Record<string, unknown> => {
     const raw = get(module, secret);
     if (raw === undefined || raw === "") return {};
@@ -143,8 +128,16 @@ export function moduleSecrets(d: {
     saved: (module, name) => (get(module, name) ?? "") !== "",
     keys: (module, secret) => Object.keys(readMap(module, secret)).filter((k) => MAP_KEY.test(k)),
     async ownerSave(module, name, value) {
-      const bad = undeclared(module, name) ?? (await checked(module, name, value)) ?? shortCredential(module, name, value);
+      const bad = undeclared(module, name) ?? (await d.check(value ? { module, name, op: "set", value } : { module, name, op: "clear" })) ?? shortCredential(module, name, value);
       if (bad) return bad;
+      await d.vault.remove(asideName(module, name));
+      return write(module, name, value);
+    },
+    async put(module, name, value) {
+      const bad = undeclared(module, name) ?? shortCredential(module, name, value);
+      if (bad) return bad;
+      const pattern = d.registry.modules.get(module)?.manifest.secrets?.[name]?.shape?.pattern;
+      if (pattern && value && !new RegExp(pattern).test(value)) return { kind: "refused", code: "invalid", why: `${name} doesn't have its declared shape` };
       await d.vault.remove(asideName(module, name));
       return write(module, name, value);
     },

@@ -605,7 +605,7 @@ function boundTo(b: Binding, stored: z.infer<typeof Stored>, folded: Binding | u
 export function hostCredentials(host: {
   registry: { modules: Map<string, { manifest: Manifest; tier: string }>; connection(name: string): { decl: Connection } | undefined };
   credentials: { put(connection: string, account: string, token: StoredToken): Promise<boolean>; binding(connection: string): Binding; folded(connection: string): Binding | undefined; destination(connection: string): Binding };
-  secrets: { ownerSave(module: string, name: string, value: string): Promise<{ ok: true } | { kind: "refused"; why: string }> };
+  secrets: { put(module: string, name: string, value: string): Promise<{ ok: true } | { kind: "refused"; why: string }> };
   readOwner(c: { connection: string; tool: string; args: unknown }): Promise<{ kind: string; error?: string; why?: string; code?: string }>;
 }): CredentialsPort {
   // Legacy's values go only to the release's own modules: its vault names are flat, and a local or third-party module
@@ -619,7 +619,7 @@ export function hostCredentials(host: {
     folded: (connection) => host.credentials.folded(connection),
     destination: (connection) => host.credentials.destination(connection),
     put: (connection, account, token) => host.credentials.put(connection, account, token),
-    saveSecret: (module, name, value) => host.secrets.ownerSave(module, name, value),
+    saveSecret: (module, name, value) => host.secrets.put(module, name, value),
     // Only a call that reached the vendor answers for the token: a refusal before it (a tool not listed while held, a transport
     // the client does not read) leaves the bound token standing.
     probe: async (connection, tool, args) => {
