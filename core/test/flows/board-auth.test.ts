@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { z } from "zod";
-import { authRoutes, buildIdOf, DEVICE_HEADER, isRaw, NoInput, route, type Route } from "../../src/board/index.ts";
+import { authRoutes, buildIdOf, DEVICE_HEADER, firstRunRoutes, isRaw, issueSetupLink, NoInput, route, type Route } from "../../src/board/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { runReset } from "../../src/lifecycle/index.ts";
 import { newMasterKey, openVault, readMasterKey } from "../../src/modhost/index.ts";
@@ -16,6 +16,9 @@ import { until } from "../until.ts";
 
 
 afterEach(closeBoards);
+
+// A malformed body's 400 names nothing more today.
+const MALFORMED_EXTRA: string[] = [];
 
 
 
@@ -1015,3 +1018,92 @@ test("a password change whose session is being signed out changes nothing", asyn
   expect(await mine.paired()).toBe(true);
   expect((await b.w.db.owner.pool.query(`select 1 from auth.session where "userId" = $1`, [b.user])).rowCount).toBe(0);
 }, 60_000);
+
+// The seven sign-in and first-run doors, as the wire answers them: status, the body's keys and code, a retry hint and whether a
+// session cookie is set. Each case runs on a fresh board (first run needs no owner yet; sign-in an enrolled one).
+test("the sign-in, password and first-run doors answer the same statuses and bodies", async () => {
+  type Ans = { status: number; keys: string[]; code: unknown; retry: string | null; cookie: boolean };
+  const ans = async (r: Response): Promise<Ans> => {
+    const body = (await r.json()) as Record<string, unknown>;
+    return { status: r.status, keys: Object.keys(body).sort(), code: body.code ?? body.ok, retry: r.headers.get("retry-after"), cookie: r.headers.getSetCookie().some((c) => c.startsWith("better-auth.session_token=") && !c.includes("Max-Age=0")) };
+  };
+  const vaultKeys = new Map<string, string>();
+  // First run on a workspace of its own, with no owner yet.
+  const fresh = WorkspaceId.parse(crypto.randomUUID());
+  const b = await setup({ routes: (w) => firstRunRoutes({ store: w.core.store, identity: w.core.identity, ws: fresh, vault: { get: (n) => vaultKeys.get(n) }, setKey: async (key) => (vaultKeys.set("openrouter_key", key), { connected: true as const }) }) });
+  const json = (path: string, body: unknown, headers: Record<string, string> = {}) => b.at(path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  const got: Record<string, Ans> = {};
+
+  // Sign-in and enrolment: the fixture's owner is enrolled by `setup`.
+  got["sign-in from another site's form"] = await ans(await b.at("/api/sign-in", { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ ...owner, totp: "000000" }) }));
+  got["sign-in from another origin"] = await ans(await json("/api/sign-in", { ...owner, totp: "000000" }, { origin: "https://evil.test" }));
+  got["sign-in, malformed"] = await ans(await json("/api/sign-in", { email: owner.email }));
+  got["sign-in, wrong code"] = await ans(await json("/api/sign-in", { ...owner, totp: "000000" }));
+  const burst = await Promise.all(Array.from({ length: 8 }, (_, i) => json("/api/sign-in", { email: `nobody${i}@example.com`, password: "a wrong password", totp: "000000" })));
+  got["sign-in, over the in-flight cap"] = await ans(burst.find((r) => r.status === 429) ?? burst[0]!);
+  const signed = await json("/api/sign-in", { ...owner, totp: await b.totp() });
+  const cookie = cookieOf(signed.clone());
+  got["sign-in, a script with no Origin"] = await ans(signed);
+  got["enroll, malformed"] = await ans(await json("/api/sign-in/enroll", { email: owner.email }));
+  got["enroll, wrong password"] = await ans(await json("/api/sign-in/enroll", { email: owner.email, password: "not the password" }));
+  got["enroll, already enrolled"] = await ans(await json("/api/sign-in/enroll", { email: owner.email, password: owner.password }));
+
+  // A password change needs the session and the board's own page.
+  got["password, signed out"] = await ans(await json("/api/password", { current: owner.password, password: "a new longer password" }, { origin: b.origin }));
+  got["password, malformed"] = await ans(await b.post("/api/password", cookie, { current: owner.password }));
+  got["password, weak"] = await ans(await b.post("/api/password", cookie, { current: owner.password, password: "short" }));
+  got["password, wrong current"] = await ans(await b.post("/api/password", cookie, { current: "not the password", password: "a new longer password" }));
+  got["password, changed"] = await ans(await b.post("/api/password", cookie, { current: owner.password, password: "a new longer password" }));
+
+  // First run: one link, its three steps.
+  await b.w.db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [fresh]));
+  const link = new URL(`http://x${(await issueSetupLink(b.w.core.store, fresh, { email: "first@example.com" })).path}`).searchParams.get("token") ?? "";
+  const first = { token: link, email: "first@example.com", name: "First", password: "first horse battery" };
+  got["state, unknown link"] = await ans(await b.at(`/v1/firstrun/state?token=${"u".repeat(20)}`));
+  got["state, the link"] = await ans(await b.at(`/v1/firstrun/state?token=${link}`));
+  got["account, malformed"] = await ans(await json("/v1/firstrun/account", { token: link }));
+  got["totp, before the account"] = await ans(await json("/v1/firstrun/totp", { token: link, password: first.password }));
+  got["account, another email"] = await ans(await json("/v1/firstrun/account", { ...first, email: "other@example.com" }));
+  got["account, made"] = await ans(await json("/v1/firstrun/account", first));
+  got["account, again with a wrong password"] = await ans(await json("/v1/firstrun/account", { ...first, password: "not the password" }));
+  const t = (await (await json("/v1/firstrun/totp", { token: link, password: first.password })).json()) as { uri: string };
+  got["totp, malformed"] = await ans(await json("/v1/firstrun/totp", { token: link }));
+  const code = () => createOTP(base32.decode(new URL(t.uri).searchParams.get("secret") ?? "")).totp();
+  got["finish from another site's form"] = await ans(await b.at("/v1/firstrun/finish", { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ token: link, password: first.password, totp_code: "000000" }) }));
+  got["finish, malformed"] = await ans(await json("/v1/firstrun/finish", { token: link }));
+  got["finish, wrong code"] = await ans(await json("/v1/firstrun/finish", { token: link, password: first.password, totp_code: "000000", openrouter_key: "a-key-long-enough" }));
+  got["finish, done"] = await ans(await json("/v1/firstrun/finish", { token: link, password: first.password, totp_code: await code(), openrouter_key: "a-key-long-enough" }));
+  got["state, a spent link"] = await ans(await b.at(`/v1/firstrun/state?token=${link}`));
+
+  const refused = (status: number, code: string, extra: string[] = []): Ans => ({ status, keys: ["code", "why", ...extra].sort(), code, retry: null, cookie: false });
+  const ok = (keys: string[], cookie = false): Ans => ({ status: 200, keys: keys.sort(), code: keys.includes("ok") ? true : undefined, retry: null, cookie });
+  expect(got).toEqual({
+    "sign-in from another site's form": refused(403, "cross_site"),
+    "sign-in from another origin": refused(403, "cross_site"),
+    "sign-in, malformed": refused(400, "invalid_input", MALFORMED_EXTRA),
+    "sign-in, wrong code": refused(401, "invalid_credentials"),
+    "sign-in, over the in-flight cap": { ...refused(429, "rate_limited"), retry: "1" },
+    "sign-in, a script with no Origin": ok(["ok"], true),
+    "enroll, malformed": refused(400, "invalid_input", MALFORMED_EXTRA),
+    "enroll, wrong password": refused(401, "invalid_credentials"),
+    "enroll, already enrolled": refused(401, "invalid_credentials"),
+    "password, signed out": refused(401, "signed_out"),
+    "password, malformed": refused(400, "invalid_input", MALFORMED_EXTRA),
+    "password, weak": refused(400, "weak_password"),
+    "password, wrong current": refused(422, "wrong_password", ["error"]),
+    "password, changed": ok(["ok"], true),
+    "state, unknown link": refused(410, "setup_link_used"),
+    "state, the link": ok(["email", "name", "step"]),
+    "account, malformed": refused(400, "invalid_input", MALFORMED_EXTRA),
+    "totp, before the account": refused(422, "account_first"),
+    "account, another email": refused(403, "email_bound"),
+    "account, made": ok(["enrolled", "ok"]),
+    "account, again with a wrong password": refused(401, "invalid_credentials"),
+    "totp, malformed": refused(400, "invalid_input", MALFORMED_EXTRA),
+    "finish from another site's form": refused(403, "cross_site"),
+    "finish, malformed": refused(400, "invalid_input", MALFORMED_EXTRA),
+    "finish, wrong code": refused(401, "invalid_credentials"),
+    "finish, done": ok(["ok"], true),
+    "state, a spent link": refused(410, "setup_link_used"),
+  });
+});

@@ -143,13 +143,13 @@ export async function closeBoards() {
 
 // A Board listener over a fresh core whose owner signs in for real. `sse`: the live streams on the listener, pinging at `pingMs`,
 // with the listener's idle cut at `idleTimeout` seconds. `idleTimeout` and `routes`: the listener's idle cut in seconds, and more routes on it.
-export async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?: number }; idleTimeout?: number; routes?: AnyRoute[] } = {}) {
+export async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?: number }; idleTimeout?: number; routes?: AnyRoute[] | ((w: World) => AnyRoute[]) } = {}) {
   const w: World = await world();
   cleanups.push(() => w.close());
   const { user, totp } = await enrolOwner(w);
   const settings = new Map<string, unknown>();
 
-  const extra: AnyRoute[] = [mcp, ...(o.routes ?? [])];
+  const extra: AnyRoute[] = [mcp, ...(typeof o.routes === "function" ? o.routes(w) : (o.routes ?? []))];
   if (o.sse) {
     const hub = startHub(w.core.store, { pingMs: o.sse.pingMs });
     cleanups.push(() => hub.close());
