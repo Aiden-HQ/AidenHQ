@@ -13,6 +13,7 @@ import { append } from "../../../src/events/index.ts";
 import { routineDue } from "../../../src/runtime/index.ts";
 import { until } from "../../../test/until.ts";
 import { DECLARED } from "../src/worker.ts";
+import { taskFor } from "../src/subscriber.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { meetingsWorld, moduleRoot } from "./world.ts";
 
@@ -31,6 +32,7 @@ const EVENT = {
   title: "Launch review",
   start: "2026-12-07T06:00:00Z",
   end: "2026-12-07T06:45:00Z",
+  organizer: { email: "owner@example.test", self: true },
   attendees: [{ email: "owner@example.test", self: true }, { name: "Dana Example", email: "dana@example.test" }],
   attachments: [],
 };
@@ -1074,6 +1076,83 @@ test("a publication for a meeting older than 14 days files nothing and settles; 
   }, 240_000);
   expect(await filed("evt-old")).toHaveLength(0);
 }, 240_000);
+
+// Who files what: one meeting published, its filing driven to the end, and the labels (with the other person's title) it filed.
+const FOLLOW_UPS = {
+  ...EXTRACTION,
+  actions: [
+    ...EXTRACTION.actions,
+    { owner: "Dana Example", action: "Send the deck", deadline: null, mine: false, owed_to_owner: true },
+    { owner: "Alex", action: "Update the tracker", deadline: null, mine: false, owed_to_owner: true },
+    { owner: "Aiden", action: "Track the KPI", deadline: null, mine: false },
+  ],
+};
+const GUESTS = [{ email: "owner@example.test", self: true }, { name: "Dana Example", email: "dana@example.test" }, { name: "Alex Smith", email: "alex.s@example.test" }, { name: "Alex Jones", email: "alex.j@example.test" }];
+async function filedFor(x: HostWorld, fileId: string, event: Dict | undefined, extraction: Dict, title?: string): Promise<{ labels: string[]; title: string }[]> {
+  const [reg] = await run(x, [{ tool: "source_register_drive_document", args: { file_id: fileId } }]);
+  const id = String(reg?.source_id);
+  const meetingId = event ? String(event.id) : `unscheduled:${id}`;
+  if (event) await run(x, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [event] } }]);
+  else await run(x, [{ tool: "meeting_resolve", args: { source_id: id, choice: "unscheduled", note: "Coffee with Dana about the budget" } }]);
+  await run(x, [{ tool: "meeting_publish", args: { source_id: id, extraction, ...(title ? { title } : {}) } }]);
+  await startedDaysAgo(x, meetingId, 1);
+  const pass = await connect(x);
+  await pass("the publication is announced", async () => (await published(x)).length === 1);
+  await until("the publication settles", async () => {
+    await store(x, "update mod_meetings.publications set next_at = now() where filed_at is null");
+    await tick(x);
+    await x.core.pass();
+    return (await store(x, "select filed_at from mod_meetings.publications"))[0]?.filed_at != null;
+  }, 240_000);
+  return (await x.q("select t.labels, t.title from core.task_markers m join core.tasks t on t.id = m.task_id where m.filer = 'meetings' and m.marker like $1 order by t.number", [`meeting:${meetingId}:%`])) as { labels: string[]; title: string }[];
+}
+
+test("a meeting the owner organised files each other attendee's commitment, but not one whose person is ambiguous", async () => {
+  h = await fresh("owner-organised");
+  const filed = await filedFor(h, "doc-1", { ...EVENT, attendees: GUESTS }, FOLLOW_UPS);
+  expect(filed.map((t) => t.labels[0])).toEqual(["meeting-action", "waiting-on", "waiting-on", "meeting-action"]);
+  expect(filed[3]?.title).toBe("Track the KPI");
+  expect(filed.map((t) => t.title).join("|")).not.toContain("Alex");
+}, 300_000);
+
+test("a meeting someone else organised files only the commitments owed to the owner", async () => {
+  h = await fresh("other-organised");
+  const filed = await filedFor(h, "doc-1", { ...EVENT, organizer: { email: "dana@example.test" }, attendees: GUESTS }, FOLLOW_UPS);
+  expect(filed.map((t) => t.labels[0])).toEqual(["meeting-action", "waiting-on"]);
+  expect(filed[1]?.title).toContain("Send the deck");
+  expect((await store(h, "select organized_by_owner from mod_meetings.meetings where id = 'evt-1'"))[0]?.organized_by_owner).toBe(false);
+}, 300_000);
+
+test("an off-calendar document with no date in its title has an unknown start and files nothing", async () => {
+  h = await fresh("off-calendar-undated");
+  const filed = await filedFor(h, "doc-undated", undefined, EXTRACTION, "Coffee with Dana");
+  expect(filed).toEqual([]);
+  expect((await store(h, "select dated from mod_meetings.meetings"))[0]?.dated).toBe(false);
+}, 300_000);
+
+test("an action the owner gives a teammate by name becomes that agent's task; the same words from someone else in another's meeting file nothing", () => {
+  const owner = { name: "Sam Owner", timezone: "UTC" };
+  const roster = [{ key: "chief-of-staff", name: "Aiden" }, { key: "meetings", name: "Nora" }];
+  const base = { id: "m1", title: "Sync", start_at: new Date(Date.now() - 86_400_000).toISOString(), attendees: [{ name: "Dana Example" }] };
+  const act = (who: string, extra: Dict = {}) => ({ owner: who, action: "Track the KPI", deadline: null, key: "k", mine: false, source_quote: "Aiden, keep track of this KPI", ...extra });
+  const given = taskFor(act("aiden"), { ...base, organized_by_owner: true }, owner, false, null, roster);
+  expect(given).toMatchObject({ kind: "create_task", agent: "chief-of-staff", labels: ["meeting-action"], key: "meeting:m1:k" });
+  expect(String((given as Dict).body)).toContain("Aiden, keep track of this KPI");
+  expect(taskFor(act("Aiden", { asked_by_owner: true }), { ...base, organized_by_owner: false }, owner, false, null, roster)).toMatchObject({ agent: "chief-of-staff" });
+  expect(taskFor(act("Aiden"), { ...base, organized_by_owner: false }, owner, false, null, roster)).toBeUndefined();
+  expect(taskFor(act("Aiden"), { ...base, organized_by_owner: true }, owner, false, null, [...roster, { key: "other", name: "aiden" }])).toBeUndefined();
+  expect(taskFor(act("Aiden"), { ...base, organized_by_owner: true, start_at: "2020-01-01T00:00:00Z" }, owner, false, null, roster)).toBeUndefined();
+});
+
+test("another person's commitment is filed only for the one attendee its owner text names", () => {
+  const owner = { name: "Sam Owner", timezone: "UTC" };
+  const m = { id: "m1", title: "Sync", start_at: new Date(Date.now() - 86_400_000).toISOString(), attendees: [{ name: "Alex Smith" }, { name: "Alex Jones" }, { name: "Dana Example" }], organized_by_owner: true };
+  const act = (who: string) => taskFor({ owner: who, action: "Do it", deadline: null, key: "k", mine: false }, m, owner, false, null);
+  expect(act("Alex")).toBeUndefined();
+  expect(act("Pat")).toBeUndefined();
+  expect(act("Alex Jones")).toMatchObject({ labels: ["waiting-on"] });
+  expect(act("Dana")).toMatchObject({ labels: ["waiting-on"] });
+});
 
 test("a publication that predates `mine` files only the owner's own actions, never another person's commitment", async () => {
   h = await fresh("legacy-pub");

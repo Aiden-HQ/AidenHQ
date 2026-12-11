@@ -3,8 +3,8 @@
 import { createHash } from "node:crypto";
 
 // `mine`: the extractor's judgment that the owner is this action's owner; `due`: the deadline as an ISO date resolved against the
-// meeting's date; `same_as`: the key of a stored action this one restates (a late companion document). `key` is ours.
-export type Action = { owner: string | null; action: string; key?: string; deadline: string | null; source_quote?: string; mine?: boolean; due?: string | null; same_as?: string };
+// meeting's date; `asked_by_owner`: the owner is the one who gave the instruction; `owed_to_owner`: the extractor's judgment that the owner is due the deliverable, or asked for it or agreed to track it; `same_as`: the key of a stored action this one restates (a late companion document). `key` is ours.
+export type Action = { owner: string | null; action: string; key?: string; deadline: string | null; source_quote?: string; mine?: boolean; owed_to_owner?: boolean; asked_by_owner?: boolean; due?: string | null; same_as?: string };
 export type Extraction = {
   summary: string;
   decisions: { text: string; kind: "explicit" | "probable" }[];

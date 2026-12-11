@@ -40,6 +40,8 @@ export type Meeting = {
   timezone?: string;
   attendees: { name?: string; email?: string }[];
   html_link?: string;
+  organized_by_owner?: boolean;
+  dated: boolean;
   extraction?: Extraction;
   note?: string;
   note_hash?: string;
@@ -97,6 +99,8 @@ export function meetingOf(r: Dict): Meeting {
     ...(str(r.timezone) ? { timezone: String(r.timezone) } : {}),
     attendees: Array.isArray(r.attendees) ? r.attendees.filter(isMap).map((a) => ({ ...(str(a.name) ? { name: String(a.name) } : {}), ...(str(a.email) ? { email: String(a.email) } : {}) })) : [],
     ...(str(r.html_link) ? { html_link: String(r.html_link) } : {}),
+    ...(typeof r.organized_by_owner === "boolean" ? { organized_by_owner: r.organized_by_owner } : {}),
+    dated: r.dated !== false,
     ...(isMap(r.extraction) ? { extraction: stored<Extraction>(r.extraction) } : {}),
     ...(typeof r.note === "string" ? { note: r.note } : {}),
     ...(str(r.note_hash) ? { note_hash: String(r.note_hash) } : {}),
@@ -198,17 +202,24 @@ export async function orphan(q: Query, meetingId: string): Promise<void> {
   if (!left.rowCount) await q("update meetings set deleted = true, rev = nextval('meetings_rev'), changed_at = now() where id = $1 and published_at is not null and not deleted", [meetingId]);
 }
 
+/** Whether the owner organised the event: the calendar says so, or the organizer is one of the owner's own addresses; unknown when it names no organizer. */
+export function organizedByOwner(e: CalendarEvent, selfEmails: string[]): boolean | null {
+  if (!e.organizer) return null;
+  return e.organizer.self === true || (e.organizer.email !== undefined && selfEmails.includes(e.organizer.email.toLowerCase()));
+}
+
 /** The meeting row for a calendar occurrence, created or refreshed from the event (a published meeting comes back). */
-export async function upsertMeeting(q: Query, e: CalendarEvent, unscheduled?: { id: string; title: string; start: string; end: string; timezone: string }): Promise<string> {
+export async function upsertMeeting(q: Query, e: CalendarEvent, selfEmails: string[], unscheduled?: { id: string; title: string; start: string; end: string; timezone: string; dated: boolean }): Promise<string> {
   const m = unscheduled
-    ? { id: unscheduled.id, series_id: null, title: unscheduled.title, start: unscheduled.start, end: unscheduled.end, timezone: unscheduled.timezone, attendees: [], html_link: null }
-    : { id: e.id, series_id: e.series_id ?? null, title: e.title || "Untitled meeting", start: e.start, end: e.end, timezone: e.timezone ?? null, attendees: e.attendees.filter((a) => !a.self).map((a) => ({ name: a.name, email: a.email })), html_link: e.html_link ?? null };
+    ? { id: unscheduled.id, series_id: null, title: unscheduled.title, start: unscheduled.start, end: unscheduled.end, timezone: unscheduled.timezone, attendees: [], html_link: null, organized: null, dated: unscheduled.dated }
+    : { id: e.id, series_id: e.series_id ?? null, title: e.title || "Untitled meeting", start: e.start, end: e.end, timezone: e.timezone ?? null, attendees: e.attendees.filter((a) => !a.self).map((a) => ({ name: a.name, email: a.email })), html_link: e.html_link ?? null, organized: organizedByOwner(e, selfEmails), dated: true };
   await lockRevs(q);
   await q(
-    `insert into meetings (id, series_id, title, start_at, end_at, timezone, attendees, html_link) values ($1, $2, $3, $4, $5, $6, $7, $8)
+    `insert into meetings (id, series_id, title, start_at, end_at, timezone, attendees, html_link, organized_by_owner, dated) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (id) do update set series_id = excluded.series_id, title = excluded.title, start_at = excluded.start_at, end_at = excluded.end_at,
-       timezone = excluded.timezone, attendees = excluded.attendees, html_link = excluded.html_link, deleted = false, rev = nextval('meetings_rev'), changed_at = now()`,
-    [m.id, m.series_id, m.title, m.start, m.end, m.timezone, JSON.stringify(m.attendees), m.html_link],
+       timezone = excluded.timezone, attendees = excluded.attendees, html_link = excluded.html_link, organized_by_owner = coalesce(excluded.organized_by_owner, meetings.organized_by_owner),
+       dated = excluded.dated, deleted = false, rev = nextval('meetings_rev'), changed_at = now()`,
+    [m.id, m.series_id, m.title, m.start, m.end, m.timezone, JSON.stringify(m.attendees), m.html_link, m.organized, m.dated],
   );
   return m.id;
 }
