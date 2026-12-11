@@ -11,7 +11,7 @@ RUN go mod download
 COPY modules/whatsapp/adapter/wa/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/wa .
 
-FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS build
+FROM node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS build
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /src
 # core/ is one Bun workspace (its sdk and each adapter are members, one lockfile): only this member's manifest is copied, so only its dependencies install.
@@ -23,7 +23,7 @@ COPY sdk sdk
 COPY modules/whatsapp/adapter/src modules/whatsapp/adapter/src
 RUN cd modules/whatsapp/adapter && bun run build && cd /src && rm -rf node_modules && bun install --frozen-lockfile --ignore-scripts --production --filter whatsapp-adapter
 
-FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+FROM node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143
 ARG SECURITY_REFRESH=unset
 RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && rm -rf /var/lib/apt/lists
 # The workspace layout is kept (the member's node_modules links into the root's store by relative path).

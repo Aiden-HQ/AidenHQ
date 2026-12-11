@@ -8,11 +8,11 @@
 # (an expiring entry in .github/image-scan-exceptions.yaml). image-scan scans the base as published: each path the RUN rm below deletes is an entry there
 # too, conditioned on this rm naming it, so keep it one `rm -rf` with every path as an argument.
 # Node for the jobs sits in setup-node's tool cache (<cache>/node/<version>/<x64|arm64> plus <arch>.complete) so `node-version: 24.x` resolves without a
-# download (setup-node took 9-16 s a job). npm 11.21.2 replaces the bundled 11.19.1 (vulnerable undici and brace-expansion); the exact
+# download (setup-node took 9-16 s a job). npm 11.21.3 keeps the bundled tree the base ships (the vulnerable undici and brace-expansion are fixed); the exact
 # `npm install -g npm@<version>` form, no other flag or argument, is what its image-scan exception accepts.
 # Every base below is a multi-arch index: the core release builds amd64 and arm64 from this one file.
-FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
-RUN npm install -g npm@11.21.2
+FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS node
+RUN npm install -g npm@11.21.3
 
 FROM ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
 ARG TARGETARCH
@@ -28,29 +28,29 @@ RUN rm -rf /home/runner/externals/node20 /home/runner/externals/node20_alpine \
       /home/runner/externals/node24/bin/npx /home/runner/externals/node24/bin/corepack /home/runner/externals/node24/bin/node \
       /usr/bin/containerd /usr/bin/containerd-shim-runc-v2 /usr/bin/ctr /usr/bin/docker /usr/bin/docker-init \
       /usr/bin/docker-proxy /usr/bin/dockerd /usr/bin/runc /usr/local/lib/docker
-# The runner's own node24 (24.22.1, high CVEs fixed in 24.22.3) is deleted above and replaced by the digest-pinned 24.22.3 binary, the one the tool cache gets below.
+# The runner's own node24 (24.22.1, high CVEs fixed in 24.22.3) is deleted above and replaced by the digest-pinned 24.23.0 binary, the one the tool cache gets below.
 COPY --from=node /usr/local/bin/node /home/runner/externals/node24/bin/node
 ENV RUNNER_TOOL_CACHE=/opt/hostedtoolcache
 # The runner owns the tool cache (setup-node downloads versions not baked in here, which fails with EACCES if it is root-owned): the files are copied
 # in as its own and moved under the platform's folder name (setup-node's: x64 or arm64), so no layer rewrites the Node tree a second time.
-COPY --from=node --chown=runner:runner /usr/local/bin/node /opt/hostedtoolcache/node/24.22.3/stage/bin/node
-COPY --from=node --chown=runner:runner /usr/local/lib/node_modules /opt/hostedtoolcache/node/24.22.3/stage/lib/node_modules
-COPY --from=node --chown=runner:runner /usr/local/include/node /opt/hostedtoolcache/node/24.22.3/stage/include/node
+COPY --from=node --chown=runner:runner /usr/local/bin/node /opt/hostedtoolcache/node/24.23.0/stage/bin/node
+COPY --from=node --chown=runner:runner /usr/local/lib/node_modules /opt/hostedtoolcache/node/24.23.0/stage/lib/node_modules
+COPY --from=node --chown=runner:runner /usr/local/include/node /opt/hostedtoolcache/node/24.23.0/stage/include/node
 # grype for the image-scan check (scans directories and base images without building: no Docker here): the security module's pin, a static binary.
 COPY --from=anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c /grype /usr/local/bin/grype
 # /opt/aidenhq/node: the tool cache's node whatever the platform, the one the job-started hook runs.
 RUN case "$TARGETARCH" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) echo "unsupported TARGETARCH '$TARGETARCH'" >&2; exit 1 ;; esac \
- && cd /opt/hostedtoolcache/node/24.22.3 \
+ && cd /opt/hostedtoolcache/node/24.23.0 \
  && mv stage "$arch" \
  && cd "$arch/bin" \
  && ln -s ../lib/node_modules/npm/bin/npm-cli.js npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js npx \
- && touch "/opt/hostedtoolcache/node/24.22.3/$arch.complete" \
- && chown -h runner:runner npm npx /opt/hostedtoolcache /opt/hostedtoolcache/node /opt/hostedtoolcache/node/24.22.3 \
-      "/opt/hostedtoolcache/node/24.22.3/$arch" "/opt/hostedtoolcache/node/24.22.3/$arch.complete" "/opt/hostedtoolcache/node/24.22.3/$arch/bin" \
-      "/opt/hostedtoolcache/node/24.22.3/$arch/lib" "/opt/hostedtoolcache/node/24.22.3/$arch/include" \
+ && touch "/opt/hostedtoolcache/node/24.23.0/$arch.complete" \
+ && chown -h runner:runner npm npx /opt/hostedtoolcache /opt/hostedtoolcache/node /opt/hostedtoolcache/node/24.23.0 \
+      "/opt/hostedtoolcache/node/24.23.0/$arch" "/opt/hostedtoolcache/node/24.23.0/$arch.complete" "/opt/hostedtoolcache/node/24.23.0/$arch/bin" \
+      "/opt/hostedtoolcache/node/24.23.0/$arch/lib" "/opt/hostedtoolcache/node/24.23.0/$arch/include" \
  && mkdir -p /opt/aidenhq \
- && ln -s "/opt/hostedtoolcache/node/24.22.3/$arch/bin/node" /opt/aidenhq/node
+ && ln -s "/opt/hostedtoolcache/node/24.23.0/$arch/bin/node" /opt/aidenhq/node
 # The job-started hook (job-started.sh, .ts) refuses untrusted jobs (fork PRs, other repos) before any step runs. Root-owned and read-only, outside every
 # checkout; /opt/aidenhq/allowed is written once by start.sh, which then makes it read-only.
 COPY --chown=root:root --chmod=0555 job-started.sh /opt/aidenhq/job-started.sh

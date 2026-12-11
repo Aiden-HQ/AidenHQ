@@ -3,7 +3,7 @@
 # Built from the `core/` directory as its context, since the gate is a member of core's Bun workspace:
 #   docker buildx build --file core/modules/apps-platform/gate/Dockerfile core
 # Bun builds one JavaScript file with its dependencies inlined; Node 24 runs it.
-FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS build
+FROM node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS build
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /src
 COPY package.json bun.lock bunfig.toml ./
@@ -13,7 +13,7 @@ RUN bun install --frozen-lockfile --ignore-scripts
 COPY modules/apps-platform/gate/src modules/apps-platform/gate/src
 RUN cd modules/apps-platform/gate && bun run build
 
-FROM node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
+FROM node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143
 ARG SECURITY_REFRESH=unset
 RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && rm -rf /var/lib/apt/lists
 WORKDIR /app
