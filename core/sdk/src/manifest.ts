@@ -231,7 +231,9 @@ const Verify = z.strictObject({
 // refusal or any change sends nothing (a merge whose PR changed while it waited for a decision).
 const Send = z
   .strictObject({
-    signs: text.optional(),
+    // The signed text fields: one path, or a list (`[body, comments[].body]`; `[]` after a key is every item of that list),
+    // kept as one comma-separated string. The first is the tool's main text.
+    signs: z.union([text, z.array(text).min(1)]).transform((v) => (typeof v === "string" ? v : v.join(","))).optional(),
     none: z.string().optional(),
     refuse: z.string().optional(),
     verify: Verify.optional(),

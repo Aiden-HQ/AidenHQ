@@ -55,7 +55,7 @@ cite them) for any change under `core/` that touches them; the other areas are `
   A module's own write tool is recorded with a kernel receipt (`core.module_receipts`), which proves it after a restart.
   Enforced by: `core/test/flows/executor.test.ts`, `core/test/flows/executor-http.test.ts`, `core/test/restart/hung-worker.test.ts`.
 - **[R:core.sends-declared]** Every write and destructive tool declares exactly one send: `signs` (the field the kernel
-  signs), `none` or `refuse`, each with its reason. A vendor tool whose signed field, existence or read hint changes
+  signs; a list when a tool carries more agent text, such as a review's line comments), `none` or `refuse`, each with its reason. A vendor tool whose signed field, existence or read hint changes
   upstream is held off (`core.tools.drift`: never offered, refused by `authorize`) with the connection's problem naming
   it, and is never called unsigned. Enforced by: `core/sdk/test/manifest.test.ts`, `core/test/flows/executor.test.ts`.
 - **[R:core.board-contract]** Every Board API route is one `Route` in `core/src/board`, with a Zod input and output in

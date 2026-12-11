@@ -1,4 +1,4 @@
-import { clipText, fieldAt, type Connection } from "@aidenhq/core-sdk";
+import { clipText, fieldAt, signedPaths, type Connection } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import PostalMime, { type Address } from "postal-mime";
 import { generateRequestDetails } from "web-push";
@@ -455,7 +455,7 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
   if (!verify) return "the tool declares no `verify`, so what it plans cannot be checked";
   if (!isMap(args)) return "the arguments are not an object";
   const signs = tool.signs;
-  if (signs !== undefined && verify.content?.arg !== signs) return `a signing tool's verify.content must name its signed field ${signs}`;
+  if (signs !== undefined && verify.content?.arg !== signedPaths(signs)[0]) return `a signing tool's verify.content must name its first signed field ${signedPaths(signs)[0]}`;
   // A clipped body could cut the signature off: only an unsigned push clips.
   if (signs !== undefined && verify.content?.clip) return "a signing tool's content is sent whole: it declares no clip";
   if ("webpush" in plan) {
