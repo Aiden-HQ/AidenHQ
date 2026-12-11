@@ -98,7 +98,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       // Its conversation's open task (the core's), else for a direct-message line with no thread its chat's newest open task:
       // advisory, the agent judges whether it is the same ask.
       const own = (await markers(ctx.host, [String(r.conv)])).get(String(r.conv));
-      const chat = own?.open ? undefined : await chatTask(ctx.host, ev);
+      const chat = own?.open ? undefined : await chatTask(ctx.host, ev, sources);
       const task = own?.open ? own.number : chat?.number;
       const closed = isMap(r.hint) && typeof r.hint.closed_task === "number" ? r.hint.closed_task : undefined;
       const missed = isMap(r.hint) && isMap(r.hint.missed) ? r.hint.missed : undefined;
@@ -246,7 +246,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       }
       if (kept === "note" && d.task && d.text) {
         // The conversation's open task, or the one `related_task` offered for it (same eligibility): never another task of the channel.
-        const own = (await find(ctx.host, { markers: findingMarkers(ev, [cv]) })).find((t) => String(t.number) === d.task && isOpen(t));
+        const own = (await find(ctx.host, { markers: findingMarkers(ev, [cv], c) })).find((t) => String(t.number) === d.task && isOpen(t));
         const related = own ? undefined : await relatedTask(ctx.host, ev, c);
         const target = own ?? (related && String(related.number) === d.task ? related : undefined);
         if (!target) {

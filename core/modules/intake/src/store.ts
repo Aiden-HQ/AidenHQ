@@ -78,7 +78,10 @@ export async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> 
   return entries(await host("points.read", { point: "sources" })).flatMap((e) => {
     if (!isMap(e.entry)) return [];
     const connection = s(e.entry.connection), prefix = s(e.entry.prefix), label = s(e.entry.label);
-    return connection && prefix && label ? [{ connection, prefix, label, ...(e.entry.channels === false ? { channels: false } : {}) }] : [];
+    if (!connection || !prefix || !label) return [];
+    const conv = s(e.entry.conv);
+    const clear = isMap(e.entry.clear) && s(e.entry.clear.tool) && isMap(e.entry.clear.args) ? { tool: String(e.entry.clear.tool), args: { ...e.entry.clear.args } } : undefined;
+    return [{ connection, prefix, label, ...(e.entry.channels === false ? { channels: false } : {}), ...(conv ? { conv } : {}), ...(clear ? { clear } : {}) }];
   });
 }
 

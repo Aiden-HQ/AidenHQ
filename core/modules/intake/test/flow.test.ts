@@ -313,7 +313,7 @@ test("each revision of a message is settled once: an edit is judged in its place
   // The same revision again settles nothing new.
   await slack("T1:D2:1765000000.000100#1765000100.000000:again", { ...msg, revision: "1765000100.000000", text: "Can you review the deck by Friday?" });
   // The owner's task emoji names no object: its own item, however its message settled.
-  await slack("T1:D2:1765000000.000100:reaction_added:1765000200", { id: "D2:1765000000.000100:reaction_added:1765000200", kind: "reaction_added", text: ":eyes: added to the message", data: { target: { channel: "D2", ts: "1765000000.000100" } } });
+  await slack("T1:D2:1765000000.000100:reaction_added:1765000200", { id: "D2:1765000000.000100:reaction_added:1765000200", kind: "reaction_added", thread: "1765000000.000100", text: ":eyes: added to the message", data: { emoji: "pushpin", target: { channel: "D2", ts: "1765000000.000100" } } });
   // The deletion leaves nothing of the message to judge.
   await slack("T1:D2:1765000000.000100:deleted", { id: "D2:1765000000.000100:deleted", object: msg.object, deleted: true });
   await settledOn(x, "the deletion retires the edit", async () => (await rows(x, "select 1 from intake.items where id = 'slack:D2:1765000000.000100:rev:1765000100.000000' and state = 'dropped'")).length === 1);

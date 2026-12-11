@@ -160,11 +160,13 @@ export function addressingOf(m: { type: string | undefined; text: string; owner:
 }
 
 // What a pin is announced as: one event per observed transition, keyed by the message and the transition's own time. It has no `object` of its
-// own to share with the message it is on (each transition is its own work for Intake); `data.target` names the message.
+// own to share with the message it is on (each transition is its own work for Intake); `thread` is the message it is on, `data.target` names it
+// for the scope's held pins.
 export type Pin = { channel: string; ts: string };
 export const pinEvent = (pin: Pin, kind: "reaction_added" | "reaction_removed", at: string, owner: string, team: string, how: "event" | "seen" = "event"): SourceEvent => ({
   connection: "slack", ns: team, resource: pin.channel, id: `${eventId(pin.channel, pin.ts)}:${kind}:${how === "seen" ? "seen:" : ""}${at}`, kind, author: owner,
-  text: `:${TASK_EMOJI}: ${kind === "reaction_added" ? "added to" : "removed from"} the message ${pin.ts}`, bot: false, url: permalink(pin.channel, pin.ts), data: { target: { channel: pin.channel, ts: pin.ts } },
+  text: `:${TASK_EMOJI}: ${kind === "reaction_added" ? "added to" : "removed from"} the message ${pin.ts}`, bot: false, url: permalink(pin.channel, pin.ts), thread: pin.ts,
+  data: { emoji: TASK_EMOJI, ...(tsDate(pin.ts) ? { sent_at: tsDate(pin.ts) } : {}), target: { channel: pin.channel, ts: pin.ts } },
 });
 
 // The owner's task emoji added or removed on a message; anyone else's reaction or another emoji is no event.
@@ -242,7 +244,7 @@ export function eventOf(body: unknown, owner: string | undefined, route: Route |
     event: {
       connection: "slack", ns: team, resource: channel, id: eventId(channel, ts), ...(revision ? { revision } : {}), object: eventId(channel, ts), kind: target ? "message" : kind, ...(author ? { author } : {}), text: text.slice(0, 2000), bot,
       url: permalink(channel, ts), ...(thread ? { thread } : {}), from_owner: fromOwner, ...(parties.length ? { parties } : {}),
-      ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true } : {}), ...(otherBot ? { data: { other_bot: true } } : {}), addressing,
+      ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true } : {}), data: { ...(tsDate(ts) ? { sent_at: tsDate(ts) } : {}), ...(otherBot ? { other_bot: true } : {}) }, addressing,
     },
   };
 }
