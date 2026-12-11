@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { recordUserAction } from "../events/index.ts";
 import { createOidc, type Identity, type OidcSettings } from "../identity/index.ts";
 import { refuse, UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { tapDecision } from "../notify/index.ts";
@@ -97,6 +98,8 @@ const bad = () => answer(400, { code: "invalid_input", why: "the input doesn't m
 
 /** Sign-in, sessions, devices, the owner MCP's OAuth server, and OIDC, all on the one origin (3a's sign-in routes share the listener). */
 export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: string, path: string, ws: WorkspaceId): (Refusal & { status: number }) | undefined } {
+  const audit = (ws: WorkspaceId, user: UserId, a: { kind: string; target: string; detail: string }) =>
+    d.store.tx((tx) => recordUserAction(tx, ws, user, a));
   const oidcMode = (ws: WorkspaceId) => d.settingOf(ws, "login") === "oidc";
   const oidcSettings = (): OidcSettings | undefined => {
     const s = (k: string) => Str.safeParse(d.settingOf(d.ws, k)).data;
@@ -179,6 +182,9 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         const r = await d.identity.changePassword(req.headers.get("cookie") ?? "", user, b);
         // A wrong current password is 422, not 401: the web reads every 401 as signed out.
         if ("kind" in r) return r.code === "weak_password" ? answer(400, { code: r.code, why: r.why }) : answer(422, { error: "wrong_password", code: "wrong_password", why: r.why });
+        // Better Auth owns the password change's transaction; the audit row follows its commit, as the change has taken effect.
+        const { rows } = await d.store.pool.query("select email from core.users where id = $1", [user]);
+        await audit(ws, user, { kind: "account.password_changed", target: z.string().parse(rows[0]?.email), detail: "Password changed" });
         return answer(200, { ok: true }, setCookies(r.cookie));
       },
     },
@@ -205,8 +211,11 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if (!user) return refuse("not_owner", "sign in");
         // A member signs in with a password and an authenticator, which `login: oidc` closes.
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
-        const id = await d.identity.signUp(ws, input, "member");
-        return typeof id === "string" ? { id } : id;
+        const id = await d.identity.signUp(ws, input, "member", undefined, async (tx) => {
+          await recordUserAction(tx, ws, user, { kind: "account.member_added", target: input.email.toLowerCase(), detail: "Member added" });
+        });
+        if (typeof id !== "string") return id;
+        return { id };
       },
     }),
     route({
@@ -225,7 +234,10 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         const { rows } = await d.store.pool.query("select email, role from core.users where workspace_id = $1 and id = $2", [ws, id.data]);
         if (!rows[0]) return refuse("not_found", "no such person");
         if (rows[0].role === "owner") return refuse("forbidden", "the owner's authenticator is recovered with a setup link from the host");
-        await d.identity.resetAuthenticator(z.string().parse(rows[0].email));
+        const email = z.string().parse(rows[0].email);
+        await d.identity.resetAuthenticator(email, async (tx) => {
+          await recordUserAction(tx, ws, user, { kind: "account.authenticator_reset", target: email, detail: "Authenticator reset" });
+        });
         d.identity.liftLockout(z.string().parse(rows[0].email));
         return { ok: true as const };
       },
@@ -245,10 +257,12 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         return d.store.tx(async (tx) => {
           // The gate checked the caller before this transaction: lock and check again.
           if (!(await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null for update", [ws, user])).rowCount) return refuse("not_owner", "sign in as the owner");
-          const { rows } = await tx.query("select role from core.users where workspace_id = $1 and id = $2 for update", [ws, id.data]);
+          const { rows } = await tx.query("select role, email from core.users where workspace_id = $1 and id = $2 for update", [ws, id.data]);
           if (!rows[0]) return refuse("not_found", "no such person");
           if (rows[0].role === "owner") return refuse("forbidden", "the owner can't be disabled");
           await tx.query("update core.users set disabled_at = case when $3 then coalesce(disabled_at, now()) end, updated_at = now() where workspace_id = $1 and id = $2", [ws, id.data, input.disabled]);
+          const email = z.string().parse(rows[0].email);
+          await recordUserAction(tx, ws, user, { kind: input.disabled ? "account.disabled" : "account.enabled", target: email, detail: input.disabled ? "Turned off" : "Turned on" });
           // Disabling ends what the account held, so re-enabling brings none of it back: a fresh sign-in or pairing.
           if (input.disabled) await d.identity.revokeAll(tx, ws, UserId.parse(id.data));
           return { ok: true as const };
@@ -265,7 +279,9 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if (!user) return refuse("not_owner", "sign in");
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
         const r = await d.identity.invite(ws, input.email);
-        return "kind" in r ? r : { link: `${d.origin()}/#/invite/${r.code}`, expires: r.expires };
+        if ("kind" in r) return r;
+        await audit(ws, user, { kind: "account.invited", target: input.email.toLowerCase(), detail: "Invitation link made" });
+        return { link: `${d.origin()}/#/invite/${r.code}`, expires: r.expires };
       },
     }),
     route({
@@ -284,7 +300,9 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         if (!rows[0]) return refuse("not_found", "no such person");
         if (rows[0].role === "owner") return refuse("forbidden", "the owner's way back in is a setup link from the host");
         const r = await d.identity.resetLink(ws, z.string().parse(rows[0].email));
-        return "kind" in r ? r : { link: `${d.origin()}/#/reset/${r.code}`, expires: r.expires };
+        if ("kind" in r) return r;
+        await audit(ws, user, { kind: "account.password_link", target: z.string().parse(rows[0].email), detail: "Password link made" });
+        return { link: `${d.origin()}/#/reset/${r.code}`, expires: r.expires };
       },
     }),
     route({
@@ -351,7 +369,14 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "session",
       input: NoInput,
       output: Ok,
-      handle: async ({ user, params }) => (user && (await d.identity.revokeSession(user, params.id ?? "")) ? { ok: true } : refuse("not_found", "no such session")),
+      handle: async ({ ws, user, params }) =>
+        user &&
+        (await d.identity.revokeSession(user, params.id ?? "", async (tx) => {
+          const { rows } = await tx.query("select email from core.users where id = $1", [user]);
+          await recordUserAction(tx, ws, user, { kind: "account.session_revoked", target: z.string().parse(rows[0]?.email), detail: "Session revoked" });
+        }))
+          ? { ok: true }
+          : refuse("not_found", "no such session"),
     }),
     route({
       method: "GET",
@@ -367,7 +392,14 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       auth: "session",
       input: NoInput,
       output: Ok,
-      handle: async ({ user, params }) => (user && (await d.identity.revokeMcpClient(user, params.id ?? "")) ? { ok: true } : refuse("not_found", "no such MCP client")),
+      handle: async ({ ws, user, params }) =>
+        user &&
+        (await d.identity.revokeMcpClient(user, params.id ?? "", async (tx) => {
+          const { rows } = await tx.query("select email from core.users where id = $1", [user]);
+          await recordUserAction(tx, ws, user, { kind: "account.mcp_client_revoked", target: z.string().parse(rows[0]?.email), detail: "MCP client access revoked" });
+        }))
+          ? { ok: true }
+          : refuse("not_found", "no such MCP client"),
     }),
     route({
       method: "POST",

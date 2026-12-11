@@ -1182,3 +1182,31 @@ export const AppRoleSet = z.object({
   role: APP_ROLE.nullable(),
 });
 export const AppNameParam = APP_NAME;
+
+// --- Audit log (the event log, read by the owner only) ---
+
+// `after` is the last row's position (a string: positions are bigints on the wire).
+export const AuditQuery = z.object({
+  person: z.uuid().optional(),
+  action: z.string().min(1).max(200).optional(),
+  from: z.string().min(1).max(60).optional(),
+  to: z.string().min(1).max(60).optional(),
+  after: z.string().regex(/^\d+$/).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+});
+export const AuditPerson = z.object({ id: z.string(), email: z.string(), name: z.string() });
+export const AuditRow = z.object({
+  position: z.string(),
+  at: z.string(),
+  // null for the operator's own actions (there is no board account behind them).
+  person: AuditPerson.nullable(),
+  action: z.string(),
+  target: z.string(),
+  detail: z.string(),
+});
+export const AuditRead = z.object({
+  rows: z.array(AuditRow),
+  people: z.array(AuditPerson),
+  actions: z.array(z.string()),
+  windowDays: z.number().int(),
+});

@@ -45,9 +45,17 @@ test("the owner reads and changes an app's sharing; every write lands in the row
   await s.call("POST", "/api/apps/:app/roles", "alpha", { email: "ana@example.com", role: "viewer" });
   const after = await s.call("POST", "/api/apps/:app/roles", "alpha", { email: "bo@example.com", role: null });
   expect(after).toEqual({ app: "alpha", host: "alpha.team.example.com", aud: "aud-1", default_role: "blocked", roles: [{ email: "ana@example.com", role: "viewer" }] });
-  // The owner's changes on the Board are in the Access page's log, under their email, the default's too.
+  // The owner's changes on the Board stay in the Access page's history, and each also writes one audit event.
   expect((await s.x.q("select subject, before, after, by from core.app_access_log where app = 'alpha' order by id")).map((r) => [r.subject, r.before, r.after])).toEqual([
     ["(default)", "blocked", "viewer"], ["ana@example.com", null, "editor"], ["bo@example.com", null, "admin"], ["(default)", "viewer", "blocked"], ["ana@example.com", "editor", "viewer"], ["bo@example.com", "admin", null],
+  ]);
+  expect((await s.x.q("select kind, actor, body from events.log where kind in ('app.access', 'app.role') order by position")).map((r) => [r.kind, r.actor.kind, r.body.target, r.body.detail])).toEqual([
+    ["app.access", "user", "alpha", "host alpha.team.example.com · audience aud-1 · default role viewer"],
+    ["app.role", "user", "alpha", "ana@example.com → editor"],
+    ["app.role", "user", "alpha", "bo@example.com → admin"],
+    ["app.access", "user", "alpha", "default role blocked"],
+    ["app.role", "user", "alpha", "ana@example.com → viewer"],
+    ["app.role", "user", "alpha", "bo@example.com → removed"],
   ]);
   // An audience belongs to its host: a new host with none named drops the old one's; an audience alone keeps the host; null clears.
   await s.call("POST", "/api/apps/:app/access", "alpha", { host: "alpha2.team.example.com" });

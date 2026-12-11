@@ -11,6 +11,7 @@ export const CATEGORIES = [
   { key: "skills", name: "Skills", group: "Agents" },
   { key: "updates", name: "Updates", group: "System" },
   { key: "access", name: "Board access", group: "System" },
+  { key: "audit", name: "Audit log", group: "System" },
 ] as const;
 export type Category = (typeof CATEGORIES)[number]["key"];
 export const isCategory = (s: string | null | undefined): s is Category => CATEGORIES.some((c) => c.key === s);

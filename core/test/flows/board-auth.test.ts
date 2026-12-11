@@ -149,6 +149,9 @@ test("sign-out ends the session everywhere", async () => {
   const cookie = await b.signIn();
   const [{ id }] = (await (await b.at("/api/sessions", { headers: { cookie } })).json()).sessions;
   expect((await b.post(`/api/sessions/${id}`, cookie, {}, "DELETE")).status).toBe(200);
+  expect((await b.w.core.store.pool.query("select body from events.log where kind = 'account.session_revoked' and actor->>'user' = $1", [b.user])).rows.map((r) => r.body)).toEqual([
+    { target: owner.email, detail: "Session revoked" },
+  ]);
   expect((await b.at("/api/session", { headers: { cookie } })).status).toBe(401);
 });
 
@@ -205,6 +208,9 @@ test("a native MCP client authorizes and calls a tool", async () => {
   expect((await b.post(`/api/mcp-clients/${clients[0].id}`, cookie, {}, "DELETE")).status).toBe(200);
   expect((await (await b.at("/api/mcp-clients", { headers: { cookie } })).json()).clients).toEqual([]);
   expect((await callMcp(b, token)).status).toBe(401);
+  expect((await b.w.core.store.pool.query("select body from events.log where kind = 'account.mcp_client_revoked' and actor->>'user' = $1", [b.user])).rows.map((r) => r.body)).toEqual([
+    { target: owner.email, detail: "MCP client access revoked" },
+  ]);
   // A code consented to before the client was revoked gets no use after it.
   const late = await mcpToken(b, cookie, async () => {
     const { clients: now } = await (await b.at("/api/mcp-clients", { headers: { cookie } })).json();
@@ -715,6 +721,9 @@ test("sessions mark this browser, the session names its build, and a new passwor
   expect((await b.post("/api/password", first, { current: owner.password, password: "short" })).status).toBe(400);
   const changed = await b.post("/api/password", first, { current: owner.password, password: "a brand new password" });
   expect(changed.status).toBe(200);
+  expect((await b.w.core.store.pool.query("select body from events.log where kind = 'account.password_changed' and actor->>'user' = $1", [b.user])).rows.map((r) => r.body)).toEqual([
+    { target: owner.email, detail: "Password changed" },
+  ]);
   const fresh = cookieOf(changed);
   expect((await b.at("/api/session", { headers: { cookie: fresh } })).status).toBe(200);
   for (const old of [first, second]) expect((await b.at("/api/session", { headers: { cookie: old } })).status).toBe(401);
