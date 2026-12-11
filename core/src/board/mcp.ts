@@ -13,7 +13,7 @@ import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";
 import { scheduleProblem, Subject, type Settings } from "../settings/index.ts";
 import { RECORD_DAYS } from "../work/index.ts";
 import type { Store } from "../store/index.ts";
-import { InputError, isRaw, isRefusal, refusalBody, type AnyRoute, type Method, type RawRoute, type Route } from "./route.ts";
+import { InputError, isRaw, isRefusal, rawRoute, refusalBody, type AnyRoute, type Method, type RawRoute, type Route } from "./route.ts";
 
 /** Every owner tool name, this phase's and later phases': a module page whose opener or tool takes one fails its manifest load. */
 export const OWNER_TOOLS = ["status", "ask", "tasks", "get_task", "create_task", "update_task", "approvals", "decide", "fleet", "modules", "change_settings", "update", "connect", "attach_file", "teammates", "set_up_teammate", "notify_test", "finish_onboarding", "apps", "app_session", "app_build_update", "costs", "build_guide", "build_kit", "source_sample", "propose_module"] as const;
@@ -46,7 +46,7 @@ type PageAnswer = { content: PageContent[]; structuredContent?: Record<string, u
 /** Module pages as MCP Apps (Task 10's frame source and page-tool route satisfy it): the view's HTML and its declared tools. */
 export type McpPagesPort = {
   pages(ws: WorkspaceId): McpPage[];
-  html(ws: WorkspaceId, page: string): Promise<string>;
+  html(ws: WorkspaceId, user: UserId, page: string): Promise<string>;
   call(ws: WorkspaceId, user: UserId, page: string, tool: string, args: Record<string, unknown>): Promise<PageAnswer | Refusal>;
 };
 /** The apps gate's app sessions (core/src/modhost/gate.ts): one for the owner's own Claude on one running app, as one role. */
@@ -795,6 +795,7 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
   const caller = (ws: WorkspaceId, user: UserId, origin: string): ToolCtx["call"] => async (method, path, c = {}) => {
     const r = table.get(`${method} ${path}`);
     if (!r || r.auth !== "session") throw new Error(`owner MCP: no owner route ${method} ${path}`);
+    if (r.boardOnly) return refuse("board_only", "the owner does this on the Board's own page");
     let out: unknown;
     try {
       out = await r.handle({ ws, user, via: "mcp", input: c.input ?? {}, params: c.params ?? {}, req: new Request(`${origin}${path}`) });
@@ -861,7 +862,7 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
       for (const n of [...names, `page:${p.id}`, `view:${p.view}`]) taken.add(n);
       s.registerResource(p.id, p.view, { mimeType: VIEW_MIME }, async () => {
         try {
-          return { contents: [{ uri: p.view, mimeType: VIEW_MIME, text: await pages.html(ws, p.id) }] };
+          return { contents: [{ uri: p.view, mimeType: VIEW_MIME, text: await pages.html(ws, user, p.id) }] };
         } catch (err) {
           console.error("owner MCP: a page view failed", p.id, err);
           throw new Error("the module page's view could not be read");
@@ -891,12 +892,11 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
 
   const notAllowed: RawRoute["raw"] = async () => new Response(null, { status: 405, headers: { allow: "POST" } });
   const routes: RawRoute[] = [
-    {
+    rawRoute({
       method: "POST",
       path: "/mcp",
       auth: "bearer",
       async raw(req, ctx) {
-        if (!ctx.user) return Response.json({ code: "signed_out", why: "a valid bearer for this resource" }, { status: 401 });
         const s = server(ctx.ws, ctx.user);
         // No session id generator: stateless, one server per request.
         const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true, maxRequestBodySize: MCP_BODY_MAX });
@@ -907,7 +907,7 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
           await s.close();
         }
       },
-    },
+    }),
     // Stateless: no stream to open and no session to end.
     { method: "GET", path: "/mcp", auth: "bearer", raw: notAllowed },
     { method: "DELETE", path: "/mcp", auth: "bearer", raw: notAllowed },

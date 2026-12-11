@@ -22,10 +22,12 @@ import { needs } from "./reads/needs.ts";
 import { boardRead, issueRead, type BoardIn } from "./reads/tasks.ts";
 import { trace } from "./reads/trace.ts";
 import { search, searchTasks } from "./search.ts";
-import { NoInput, route, type AnyRoute, type Ctx } from "./route.ts";
+import { NoInput, rawRoute, route, type AnyRoute } from "./route.ts";
 import { settingsRoutes } from "./settings-routes.ts";
 
 const noOwner = refuse("not_owner", "sign in as the owner");
+// A session route's caller: the gate proved the user.
+type Owned = { ws: WorkspaceId; user: UserId };
 const proofRow = (r: BoxProofRow) => ({ cause: r.cause, task: r.task, number: r.number, verdict: r.verdict ?? null, detail: r.detail ?? null });
 const notFound = (what: string) => refuse("not_found", `no such ${what}`);
 
@@ -50,8 +52,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
   const uuid = (v: string | undefined) => z.uuid().safeParse(v).data;
 
   // Every mutation is the owner's: the session's user must be the workspace's enabled owner.
-  async function ownerOf(tx: Tx, ctx: Ctx<unknown>): Promise<{ user: UserId; by: Actor } | Refusal> {
-    if (!ctx.user) return noOwner;
+  async function ownerOf(tx: Tx, ctx: Owned): Promise<{ user: UserId; by: Actor } | Refusal> {
     const { rows } = await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ctx.ws, ctx.user]);
     return rows[0] ? { user: ctx.user, by: { kind: "user", user: ctx.user } } : noOwner;
   }
@@ -64,7 +65,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       this.refusal = refusal;
     }
   }
-  const asOwner = <T>(ctx: Ctx<unknown>, fn: (tx: Tx, o: { user: UserId; by: Actor }) => Promise<T>): Promise<T | Refusal> =>
+  const asOwner = <T>(ctx: Owned, fn: (tx: Tx, o: { user: UserId; by: Actor }) => Promise<T>): Promise<T | Refusal> =>
     store
       .tx(async (tx) => {
         const o = await ownerOf(tx, ctx);
@@ -89,17 +90,15 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     return rows.length === 1 ? AgentId.parse(rows[0].id) : undefined;
   }
   const identifierOf = async (tx: Tx, ws: WorkspaceId, task: string) => identifier(Num.parse((await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, task])).rows[0]?.number));
-  async function readIn(ctx: Ctx<unknown>): Promise<BoardIn | Refusal> {
-    if (!ctx.user) return noOwner;
+  async function readIn(ctx: Owned): Promise<BoardIn> {
     const [tz, fmt] = await settings.read(ctx.ws, [
       { kind: "setting", key: "timezone" },
       { kind: "setting", key: "time_format" },
     ]).then((r) => [r.find((x) => x.key === "setting:timezone")?.value, r.find((x) => x.key === "setting:time_format")?.value]);
     return { ws: ctx.ws, user: ctx.user, now: d.work.now(), tz: typeof tz === "string" ? tz : "UTC", timeFormat: fmt === "24h" ? "24h" : "12h", limits: undefined };
   }
-  const reading = async <T>(ctx: Ctx<unknown>, fn: (tx: Tx, i: BoardIn) => Promise<T>): Promise<T | Refusal> => {
+  const reading = async <T>(ctx: Owned, fn: (tx: Tx, i: BoardIn) => Promise<T>): Promise<T> => {
     const i = await readIn(ctx);
-    if ("kind" in i) return i;
     return store.tx(async (tx) => {
       await tx.query("set transaction isolation level repeatable read read only");
       return fn(tx, { ...i, limits: await settings.limits(tx, ctx.ws) });
@@ -400,14 +399,14 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           return { id: await attach(w(tx, ctx.ws), t.id, { name: ctx.input.name, mime: ctx.input.mime, bytes, by: o.by }) };
         }),
     }),
-    {
+    rawRoute({
       method: "GET",
       path: "/api/tasks/:id/attachments/:file",
       auth: "session",
       async raw(_req, ctx) {
         const id = uuid(ctx.params.id);
         const file = uuid(ctx.params.file);
-        if (!ctx.user || !id || !file) return new Response("not found", { status: 404 });
+        if (!id || !file) return new Response("not found", { status: 404 });
         const { rows } = await store.pool.query("select name, mime, bytes from core.attachments where workspace_id = $1 and task_id = $2 and id = $3", [ctx.ws, id, file]);
         const f = z.object({ name: z.string(), mime: z.string(), bytes: z.instanceof(Buffer) }).safeParse(rows[0]);
         if (!f.success) return new Response("not found", { status: 404 });
@@ -415,7 +414,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const safe = /^(image\/(png|jpeg|gif|webp)|application\/pdf|text\/plain)$/.test(f.data.mime) ? f.data.mime : "application/octet-stream";
         return new Response(new Uint8Array(f.data.bytes), { headers: { "content-type": safe, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(f.data.name)}`, "x-content-type-options": "nosniff", "content-security-policy": "sandbox" } });
       },
-    },
+    }),
     route({
       method: "POST",
       path: "/api/tasks/:id/recurring",
@@ -446,7 +445,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           { kind: "schedule", schedule: id, field: "tz" },
         ]);
         const changes = rows.flatMap((r) => (r.subject.kind === "schedule" && r.value !== (r.subject.field === "cron" ? cron : tz) ? [{ subject: r.subject, value: r.subject.field === "cron" ? cron : tz, base: r.rev }] : []));
-        if (ctx.user && changes.length) {
+        if (changes.length) {
           const saved = await settings.ownerSave(ctx.ws, ctx.user, changes, ctx.via);
           if ("kind" in saved) return saved;
         }
@@ -491,7 +490,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: z.object({ pending: z.enum(["true", "false"]).optional(), limit: z.coerce.number().int().min(1).max(200).default(50) }),
       output: DecisionsList,
-      handle: async (ctx) => (ctx.user ? store.tx(async (tx) => ({ rows: await decisionRows(tx, ctx.ws, { pending: ctx.input.pending === "true", limit: ctx.input.limit }) })) : noOwner),
+      handle: async (ctx) => store.tx(async (tx) => ({ rows: await decisionRows(tx, ctx.ws, { pending: ctx.input.pending === "true", limit: ctx.input.limit }) })),
     }),
     route({
       method: "GET",
@@ -500,7 +499,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: ExplainQuery,
       output: Explanation,
       async handle(ctx) {
-        if (!ctx.user) return noOwner;
         const raw = ctx.params.id ?? "";
         // An imported write opens by its own id or by the legacy record's id it came from.
         const id = await store.tx(async (tx) =>
@@ -518,7 +516,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: Decided,
       handle: async (ctx): Promise<unknown> => {
         const id = uuid(ctx.params.id);
-        if (!ctx.user || !id) return ctx.user ? notFound("decision") : noOwner;
+        if (!id) return notFound("decision");
         const user = ctx.user;
         return store.tx((tx) => writes.decide(tx, ctx.ws, id, { digest: ctx.input.digest, decision: ctx.input.decision, by: { user }, via: ctx.via, ...(ctx.input.reason ? { reason: ctx.input.reason } : {}), ...(ctx.input.stale ? { stale: true } : {}) }));
       },
@@ -531,7 +529,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: Resolved,
       handle: async (ctx): Promise<unknown> => {
         const id = uuid(ctx.params.id);
-        if (!ctx.user || !id) return ctx.user ? notFound("write") : noOwner;
+        if (!id) return notFound("write");
         const user = ctx.user;
         return store.tx((tx) => writes.resolveUnknown(tx, ctx.ws, id, ctx.input.outcome, { user }));
       },
@@ -547,7 +545,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: NoInput,
       output: Agents,
-      handle: async (ctx) => (ctx.user ? store.tx(async (tx) => ({ roster: await roster(tx, ctx.ws, undefined, registry(ctx.ws)), attention: await attention(tx, ctx.ws, d.work.now()) })) : noOwner),
+      handle: async (ctx) => store.tx(async (tx) => ({ roster: await roster(tx, ctx.ws, undefined, registry(ctx.ws)), attention: await attention(tx, ctx.ws, d.work.now()) })),
     }),
     route({
       method: "GET",
@@ -555,7 +553,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: NoInput,
       output: ConnectionAccess,
-      handle: async (ctx) => (ctx.user ? store.tx((tx) => connectionAccess(tx, ctx.ws, ctx.params.name ?? "", registry(ctx.ws))) : noOwner),
+      handle: async (ctx) => store.tx((tx) => connectionAccess(tx, ctx.ws, ctx.params.name ?? "", registry(ctx.ws))),
     }),
     route({
       method: "GET",
@@ -564,7 +562,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: NoInput,
       output: AgentPageOut,
       async handle(ctx) {
-        if (!ctx.user) return noOwner;
         const user = ctx.user;
         const page = await store.tx((tx) => agentPageRest(tx, ctx.ws, ctx.params.key ?? "", user, d.work.now(), registry(ctx.ws)));
         if (!page) return notFound("agent");
@@ -583,7 +580,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: ChatsPage,
       output: Chats,
       async handle(ctx) {
-        if (!ctx.user) return noOwner;
         return (await store.tx((tx) => chatsOf(tx, ctx.ws, ctx.params.key ?? "", ctx.input))) ?? notFound("agent");
       },
     }),
@@ -645,7 +641,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: NoInput,
       output: AgentMemory,
       async handle(ctx) {
-        if (!ctx.user) return noOwner;
         return store.tx(async (tx) => {
           const id = await teammate(tx, ctx.ws, ctx.params.key ?? "", false);
           if (!id) return notFound("agent");
@@ -674,7 +669,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: AgentStop,
       output: AgentStopped,
       async handle(ctx): Promise<unknown> {
-        if (!ctx.user) return noOwner;
         const id = await store.tx((tx) => teammate(tx, ctx.ws, ctx.params.key ?? "", false));
         if (!id) return notFound("agent");
         const saved = await settings.ownerSave(ctx.ws, ctx.user, [{ subject: { kind: "agent", agent: id, field: "enabled" }, value: false, base: ctx.input.base }], ctx.via);
@@ -698,7 +692,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: NoInput,
       output: Teammates,
-      handle: async (ctx) => (ctx.user ? store.tx((tx) => teammates(tx, ctx.ws, registry(ctx.ws), ports?.modules?.catalogue?.())) : noOwner),
+      handle: async (ctx) => store.tx((tx) => teammates(tx, ctx.ws, registry(ctx.ws), ports?.modules?.catalogue?.())),
     }),
     // Setting a teammate up: once it is on the team, its own paused routines and its staff's in its module resume, as the
     // owner's one settings save (Undo pauses them again).
@@ -709,7 +703,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: NoInput,
       output: TeammateStarted,
       async handle(ctx): Promise<unknown> {
-        if (!ctx.user) return noOwner;
         const user = ctx.user;
         // Setting a teammate up waits for a model, as chat does ("Connect a model first"), so its schedules stay paused until then.
         if (!ports?.status) return refuse("not_wired", "the connection status is not available in this build");
@@ -747,7 +740,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: NoInput,
       output: TeammateTrial,
       async handle(ctx): Promise<unknown> {
-        if (!ctx.user) return noOwner;
         return store.tx(async (tx) => {
           const row = await teammateRow(tx, ctx.ws, ctx.params.ref);
           return row ? trialOf(tx, ctx.ws, [row.key, ...row.staff], row.module) : notFound("teammate");
@@ -762,7 +754,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: NoInput,
       output: TeammateRetried,
       async handle(ctx): Promise<unknown> {
-        if (!ctx.user) return noOwner;
         return store.tx(async (tx) => {
           const row = await teammateRow(tx, ctx.ws, ctx.params.ref);
           if (!row) return notFound("teammate");
@@ -779,7 +770,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: NoInput,
       output: ModuleContents,
       async handle(ctx) {
-        if (!ctx.user) return noOwner;
         return (await store.tx((tx) => moduleContents(tx, ctx.ws, ctx.params.name ?? "", registry(ctx.ws)))) ?? notFound("module");
       },
     }),
@@ -794,7 +784,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: Home,
       async handle(ctx) {
         const i = await readIn(ctx);
-        if ("kind" in i) return i;
         const status = await ports?.status?.facts(ctx.ws).catch(() => undefined);
         const today = await ports?.today?.today(ctx.ws, i.user);
         return store.tx(async (tx) => {
@@ -870,7 +859,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: RefsQuery,
       output: Refs,
       handle: async (ctx) => {
-        if (!ctx.user) return noOwner;
         // A reference is a prefix and this board's task number: an old link's prefix reads as this board's.
         const wanted = [...new Set(ctx.input.ids.split(",").map((s) => s.trim()))].flatMap((id) => {
           const n = /^[A-Za-z][A-Za-z0-9]{0,9}-(\d{1,7})$/.exec(id)?.[1];
@@ -889,7 +877,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: SearchResult,
       // Each call bills its query embedding under its own request id; without an embedder the answer is keyword-only.
       async handle(ctx) {
-        if (!ctx.user) return noOwner;
         const p = ports?.search;
         const { q, limit, offset, filter } = ctx.input;
         return p ? searchTasks(store, p, ctx.ws, q, { limit, offset, filter, requestId: randomUUID() }) : store.tx((tx) => search(tx, ctx.ws, q, { limit, offset, filter, vector: null, model: "" }));
@@ -903,7 +890,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: BoxProofAsk,
       output: BoxProofs,
       handle: async (ctx) => {
-        if (!ctx.user) return noOwner;
         const p = ports?.boxProof;
         if (!p) return refuse("not_wired", "the release proof is not available in this build");
         if (ctx.input.release !== p.release) return refuse("wrong_release", `this server runs ${p.release}`);
@@ -918,7 +904,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: BoxProofQuery,
       output: BoxProofs,
       handle: async (ctx) => {
-        if (!ctx.user) return noOwner;
         const p = ports?.boxProof;
         if (!p) return refuse("not_wired", "the release proof is not available in this build");
         if (ctx.input.release !== p.release) return refuse("wrong_release", `this server runs ${p.release}`);
@@ -932,7 +917,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: NoInput,
       output: ModelCatalog,
       handle: async (ctx) => {
-        if (!ctx.user) return noOwner;
         const c = ports?.models?.catalog();
         if (!c) return refuse("not_wired", "the model catalog is not available in this build");
         if (c === "cold") return refuse("not_ready", "the model list isn't loaded yet; try again in a moment");
@@ -975,7 +959,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: z.object({ days: z.coerce.number().int().min(1).max(14).default(7), limit: z.coerce.number().int().min(1).max(200).default(50) }),
       output: Flow,
-      handle: async (ctx) => (ctx.user ? store.tx((tx) => flow(tx, ctx.ws, { since: new Date(d.work.now().getTime() - ctx.input.days * Day), now: d.work.now(), limit: ctx.input.limit, declared: declaredJourneys(registry(ctx.ws)?.modules.values() ?? []) })) : noOwner),
+      handle: async (ctx) => store.tx((tx) => flow(tx, ctx.ws, { since: new Date(d.work.now().getTime() - ctx.input.days * Day), now: d.work.now(), limit: ctx.input.limit, declared: declaredJourneys(registry(ctx.ws)?.modules.values() ?? []) })),
     }),
     route({
       method: "GET",
@@ -984,7 +968,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: NoInput,
       output: RunTrace,
       async handle(ctx) {
-        if (!ctx.user) return noOwner;
         return (await store.tx((tx) => trace(tx, ctx.ws, ctx.params.id ?? ""))) ?? notFound("attempt");
       },
     }),
@@ -1002,7 +985,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       output: Why,
       handle: async (ctx) => {
         const whyNot = sources?.whyNot;
-        return !ctx.user ? noOwner : !whyNot ? unwired : { hits: await store.tx((tx) => whyNot(tx, ctx.ws, ctx.input.q, { limit: ctx.input.limit })) };
+        return !whyNot ? unwired : { hits: await store.tx((tx) => whyNot(tx, ctx.ws, ctx.input.q, { limit: ctx.input.limit })) };
       },
     }),
     route({

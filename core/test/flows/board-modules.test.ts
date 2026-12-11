@@ -450,7 +450,6 @@ test("a branch or commit of a marketplace resolves to the commit it names and it
   // The address is held to the same rules as a saved marketplace's; a ref can't be an option.
   expect(await resolve({ url: "http://github.com/acme/market" })).toMatchObject({ status: 422, body: { code: "invalid" } });
   await expect(resolve({ url, ref: "--upload-pack=x" })).rejects.toThrow();
-  expect((await resolve({ url }, null)).status).toBe(403);
 
   // A name saved and removed earlier keeps its revision: the resolve answers it, and an add based on it lands (one based on 0 conflicts).
   const save = (value: { url: string; sha: string } | null, base: number) => w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "acme" }, value, base }], "board");

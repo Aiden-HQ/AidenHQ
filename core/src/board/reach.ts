@@ -37,7 +37,6 @@ export function reachRoutes(d: ReachDeps): AnyRoute[] {
       input: NoInput,
       output: TeammateReach,
       async handle(ctx) {
-        if (!ctx.user) return refuse("not_owner", "sign in as the owner");
         const agent = ctx.params.key ?? "";
         if (!AGENT_KEY.test(agent)) return refuse("not_found", `no teammate called ${agent}`);
         const pages = d.pages.pages(ctx.ws);

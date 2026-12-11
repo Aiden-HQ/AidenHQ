@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isRefusal, moduleRoutes } from "../../src/board/index.ts";
+import { moduleRoutes } from "../../src/board/index.ts";
 import type { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import type { ModuleHost } from "../../src/modhost/index.ts";
 import { sharePort } from "../../src/board/index.ts";
@@ -75,12 +75,13 @@ test("the routes answer the owner's Board session only, and Save never through t
   const s = setup();
   const routes = moduleRoutes({ store: {} as never, settings: {} as never, modules: {} as never, fetch: {} as never, root: "", share: s.port });
   const route = (path: string) => routes.find((r) => r.method === "POST" && r.path === path)!;
-  const call = (path: string, over: { user?: UserId | undefined; via?: "board" | "mcp"; input: unknown }) => route(path).handle({ ws, ...(over.user ? { user: over.user } : {}), via: over.via ?? "board", input: over.input, params: {}, req: new Request("http://board.test/") });
-  const stranger = await call("/api/library/share/preview", { user: undefined, input });
-  expect(isRefusal(stranger) && stranger.code).toBe("not_owner");
-  expect(await call("/api/library/share/preview", { user, input })).toMatchObject({ source: SHA });
-  const viaMcp = await call("/api/library/share", { user, via: "mcp", input: save });
-  expect(isRefusal(viaMcp) && viaMcp.code).toBe("board_only");
+  const call = (path: string, input: unknown) => route(path).handle({ ws, user, via: "board", input, params: {}, req: new Request("http://board.test/") });
+  // The owner MCP's caller refuses a board-only route (owner-mcp.test.ts); the gate refuses any other credential (board-auth.test.ts).
+  expect(routes.filter((r) => r.path.startsWith("/api/library/share")).map((r) => [r.path, r.auth, r.boardOnly])).toEqual([
+    ["/api/library/share/preview", "session", undefined],
+    ["/api/library/share", "session", true],
+  ]);
+  expect(await call("/api/library/share/preview", input)).toMatchObject({ source: SHA });
   expect(s.writes).toEqual([]);
-  expect(await call("/api/library/share", { user, input: save })).toEqual({ ok: true, commit: "d".repeat(40) });
+  expect(await call("/api/library/share", save)).toEqual({ ok: true, commit: "d".repeat(40) });
 });

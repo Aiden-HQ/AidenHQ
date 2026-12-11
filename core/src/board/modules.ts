@@ -42,7 +42,6 @@ const MarketSource = z.object({ marketplace: z.string(), url: z.string(), path: 
 const Row = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), state: z.string(), why: z.string().nullable(), enabled: z.boolean(), source: z.unknown() });
 
 export function moduleRoutes(d: ModulesDeps): Route[] {
-  const noOwner = refuse("not_owner", "sign in as the owner");
   const subject = (module: string) => ({ kind: "module" as const, module });
   const marketplaces = async (ws: WorkspaceId): Promise<Marketplace[] | string> => {
     try {
@@ -74,7 +73,6 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       input: NoInput,
       output: ModulesList,
       async handle(ctx) {
-        if (!ctx.user) return noOwner;
         const { rows } = await d.store.pool.query("select name, tier, state, why, enabled, source from core.modules where workspace_id = $1 and digest <> $2 order by name", [ctx.ws, KERNEL_DIGEST]);
         const mods = rows.map((r) => Row.parse(r));
         const revs = new Map((await d.settings.read(ctx.ws, mods.map((m) => subject(m.name)))).map((r) => [r.key, r.rev]));
@@ -121,7 +119,6 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       output: LibrarySuggestions,
       // Official modules only (the catalogue the product ships, not a marketplace): the off ones whose needs are all connected now.
       async handle(ctx) {
-        if (!ctx.user) return noOwner;
         const q = (sql: string) => d.store.pool.query(sql, [ctx.ws]).then((r) => r.rows.map((x) => z.object({ name: z.string() }).parse(x).name));
         const off = new Set(await q("select name from core.modules where workspace_id = $1 and tier = 'official' and not enabled"));
         const connected = new Set(await q("select c.name from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module where c.workspace_id = $1 and c.status = 'connected' and m.enabled and m.state = 'loaded'"));
@@ -140,7 +137,6 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       // A saved marketplace is pinned at a commit, never a ref: this turns the owner's branch or tag into that commit and
       // its date, the way a save checks the address.
       async handle(ctx): Promise<unknown> {
-        if (!ctx.user) return noOwner;
         const bad = urlProblem(ctx.input.url);
         if (bad || !PIN_URL.test(ctx.input.url)) return refuse("invalid", `url: ${bad ?? "an address starting https://"}`);
         const got = await resolveRef(d.fetch, ctx.input.url, ctx.input.ref);
@@ -160,7 +156,6 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       // Moves an installed module to where its marketplace lists it now, keeping it on or off: one `module` save, so Undo works.
       // The page names the pin it showed: a listing that moved since is refused (`moved`) before anything is fetched. A module already there answers `up_to_date`.
       async handle(ctx): Promise<unknown> {
-        if (!ctx.user) return noOwner;
         const name = ctx.params.name ?? "";
         const cur = await current(ctx.ws, name);
         if (!cur) return refuse("unknown_module", `there is no module ${name}`);
@@ -181,7 +176,6 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       input: LibraryInstall,
       output: SettingsSaved,
       async handle(ctx): Promise<unknown> {
-        if (!ctx.user) return noOwner;
         const mkts = await marketplaces(ctx.ws);
         if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
         const got = await fetchShownPin(ctx.ws, mkts, ctx.input.marketplace, ctx.input.name, ctx.input.pin, "install");
@@ -191,11 +185,11 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         return save(ctx.ws, ctx.user, ctx.input.name, { on: true, source: got }, cur.rev, ctx.via);
       },
     }),
-    ...(d.share ? shareRoutes(d.share, noOwner) : []),
+    ...(d.share ? shareRoutes(d.share) : []),
   ];
 }
 
-function shareRoutes(share: SharePort, noOwner: Refusal): Route[] {
+function shareRoutes(share: SharePort): Route[] {
   return [
     route({
       method: "POST",
@@ -205,7 +199,6 @@ function shareRoutes(share: SharePort, noOwner: Refusal): Route[] {
       output: SharePreview,
       // What would leave this instance and where it lands; nothing is sent.
       async handle(ctx): Promise<unknown> {
-        if (!ctx.user) return noOwner;
         return share.preview(ctx.ws, ctx.input);
       },
     }),
@@ -215,10 +208,9 @@ function shareRoutes(share: SharePort, noOwner: Refusal): Route[] {
       auth: "session",
       input: ShareSave,
       output: ShareSaved,
-      // The owner's own save, from the Board's session only: it publishes the instance's files to a public repository.
+      // The owner's own save, on the Board where its preview is shown: it publishes the instance's files to a public repository.
+      boardOnly: true,
       async handle(ctx): Promise<unknown> {
-        if (!ctx.user) return noOwner;
-        if (ctx.via !== "board") return refuse("board_only", "a share is saved from the Board, where its preview is shown");
         const done = await share.publish(ctx.ws, ctx.user, ctx.input);
         return "kind" in done ? done : { ok: true, commit: done.commit };
       },

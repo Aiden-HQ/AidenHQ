@@ -108,7 +108,6 @@ test("an owner-added MCP server: try, save its tools, serve them, refresh, and r
   expect(await w.q("select 1 from core.tools where connection = 'notes'")).toEqual([]);
   expect(await w.q("select 1 from core.grants where connection = 'notes'")).toEqual([]);
   expect(await w.host.tools.read(ref, { connection: "notes", tool: "search", args: {} })).toMatchObject({ kind: "refused" });
-  expect((await call("POST", "/api/connections/added/:name/remove", { params: { name: "notes" }, input: { revision: 2 }, user: null })).status).toBe(403);
 }, 60_000);
 
 test("a name another connection holds is refused and leaves nothing behind; the owner's connections load again on restart", async () => {

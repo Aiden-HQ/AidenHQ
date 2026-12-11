@@ -12,7 +12,7 @@ import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
 import { SourceRow, SourceRows, AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, ConnectionDismiss, SetupSkip, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, PrimaryInput, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
-import { NoInput, route, type Ctx, type RawRoute, type Route } from "./route.ts";
+import { NoInput, rawRoute, route, type RawRoute, type Route } from "./route.ts";
 
 const esc = (v: string) => v.replace(/[&"'<>]/g, (c) => `&#${c.charCodeAt(0)};`);
 const isProvider = (id: string): id is ProviderId => PROVIDER_CONNECTIONS.some((p) => p === id);
@@ -230,7 +230,6 @@ const SIGNIN_LOOPBACK_PAGE = "the tab ends on a page that can't load (`127.0.0.1
 const SigninAnswer = z.object({ signin: z.object({ via: z.string().optional(), redirect: z.string().optional(), why: z.string().optional() }).optional() });
 
 const ORGANISATION = { kind: "setting" as const, key: "organisation" };
-const noOwner = refuse("not_owner", "sign in as the owner");
 const notWired = (what: string) => refuse("not_wired", `${what} isn't available on this install`);
 
 /** `returnTo` is a path on this origin: never a full address, never protocol-relative. */
@@ -240,11 +239,6 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
   const { store } = d;
   const audit = (ws: WorkspaceId, user: UserId, a: { kind: string; target: string; detail: string }) =>
     store.tx((tx) => recordUserAction(tx, ws, user, a));
-  async function owner(ctx: Ctx<unknown>): Promise<boolean> {
-    if (!ctx.user || ctx.via !== "board") return false;
-    const { rows } = await store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ctx.ws, ctx.user]);
-    return rows.length > 0;
-  }
   const decls = (ws: WorkspaceId) => d.connections.decls(ws);
   const exists = async (ws: WorkspaceId, name: string) => (await store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2", [ws, name])).rows.length > 0;
 
@@ -378,10 +372,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/:id/connect",
     auth: "session",
+    boardOnly: true,
     input: ConnectInput,
     output: ConnectStarted,
     async handle(ctx) {
-      if (!(await owner(ctx)) || !ctx.user) return noOwner;
       const id = ctx.params.id ?? "";
       if (!localPath(ctx.input.returnTo)) return refuse("invalid", "return to a page on this board");
       if (id === "chatgpt" || id === "claude") {
@@ -408,10 +402,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/:id/disconnect",
     auth: "session",
+    boardOnly: true,
     input: DisconnectInput,
     output: Disconnected,
     async handle(ctx) {
-      if (!(await owner(ctx)) || !ctx.user) return noOwner;
       const id = ctx.params.id ?? "";
       const said = ctx.input.account ? `Disconnected ${ctx.input.account}` : "Disconnected";
       if (id === "chatgpt" || id === "claude") {
@@ -434,10 +428,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "GET",
     path: "/api/connections/sources",
     auth: "session",
+    boardOnly: true,
     input: NoInput,
     output: SourceRows,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
       const Auth = z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.number() });
       return store.tx(async (tx) => {
         const { rows } = await tx.query(
@@ -494,10 +488,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/:id/primary",
     auth: "session",
+    boardOnly: true,
     input: PrimaryInput,
     output: Ok,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
       const id = ctx.params.id ?? "";
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
       return d.signin ? d.signin.primary(id, ctx.input.account) : notWired("sign-in");
@@ -510,10 +504,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/:id/test",
     auth: "session",
+    boardOnly: true,
     input: ConnectionTestInput,
     output: ConnectionTested,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
       const id = ctx.params.id ?? "";
       if (isProvider(id)) return d.provider ? d.provider.test(ctx.ws, id, ctx.input.code) : notWired("model sign-in");
       if (!(await exists(ctx.ws, id))) return refuse("unknown_connection", `no connection ${id}`);
@@ -548,10 +542,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "GET",
     path: "/api/connections/:id/pair",
     auth: "session",
+    boardOnly: true,
     input: NoInput,
     output: PairState,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
       if (!d.signin) return notWired("sign-in");
       return d.signin.pairStatus(ctx.params.id ?? "");
     },
@@ -561,10 +555,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/:id/pair/submit",
     auth: "session",
+    boardOnly: true,
     input: PairSubmit,
     output: Ok,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
       if (!d.signin) return notWired("sign-in");
       return d.signin.submit(ctx.params.id ?? "", ctx.input.value);
     },
@@ -574,10 +568,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/:id/pair/cancel",
     auth: "session",
+    boardOnly: true,
     input: NoInput,
     output: Ok,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
       if (!d.signin) return notWired("sign-in");
       return d.signin.cancel(ctx.params.id ?? "");
     },
@@ -587,10 +581,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/:id/ingest",
     auth: "session",
+    boardOnly: true,
     input: IngestInput,
     output: Ok,
     async handle(ctx) {
-      if (!(await owner(ctx)) || !ctx.user) return noOwner;
       const user = ctx.user;
       const id = ctx.params.id ?? "";
       return store.tx(async (tx) => {
@@ -623,11 +617,11 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/setup/:module",
     auth: "session",
+    boardOnly: true,
     input: ConnectionSetupStep,
     output: ConnectionSetupDone,
     async handle(ctx) {
       const user = ctx.user;
-      if (!user || !(await owner(ctx))) return noOwner;
       if (!d.setup) return notWired("setup");
       const module = ctx.params.module ?? "";
       if (!d.setup.flows(ctx.ws, module)) return refuse("unknown_module", `no module ${module} with a setup`);
@@ -641,10 +635,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/secrets",
     auth: "session",
+    boardOnly: true,
     input: SecretSave,
     output: Ok,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
       if (!d.secrets) return notWired("secret storage");
       const { module, secret: name, value } = ctx.input;
       // An empty value is a clear, which the module's check may refuse (the secret in use), failing closed.
@@ -660,10 +654,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/added/try",
     auth: "session",
+    boardOnly: true,
     input: AddedTry,
     output: AddedTried,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
       if (!d.added) return notWired("adding connections");
       const { kind, url, auth, value, testPath } = ctx.input;
       return d.added.test({ kind, url, auth, ...(value ? { value } : {}), ...(testPath ? { testPath } : {}) });
@@ -673,10 +667,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/added",
     auth: "session",
+    boardOnly: true,
     input: AddedSave,
     output: AddedSaved,
     async handle(ctx) {
-      if (!(await owner(ctx)) || !ctx.user) return noOwner;
       if (!d.added) return notWired("adding connections");
       const { name, revision, value, clientId, clientSecret, guide, reviewAll, testPath, ...rest } = ctx.input;
       const def = { ...rest, ...(guide ? { guide } : {}), ...(reviewAll ? { reviewAll } : {}), ...(testPath ? { testPath } : {}) };
@@ -690,10 +684,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/added/:name/remove",
     auth: "session",
+    boardOnly: true,
     input: AddedRemove,
     output: Ok,
     async handle(ctx) {
-      if (!(await owner(ctx)) || !ctx.user) return noOwner;
       if (!d.added) return notWired("adding connections");
       const name = ctx.params.name ?? "";
       const r = await d.added.remove(name, ctx.input.revision);
@@ -706,10 +700,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/added/:name/refresh",
     auth: "session",
+    boardOnly: true,
     input: NoInput,
     output: AddedRefreshed,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
       if (!d.added) return notWired("adding connections");
       const r = await d.added.refresh(ctx.params.name ?? "");
       return "kind" in r ? r : { tools: r.tools, revision: r.revision };
@@ -722,10 +716,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/organisation",
     auth: "session",
+    boardOnly: true,
     input: OrganisationChoice,
     output: OrganisationApplied,
     async handle(ctx) {
-      if (!(await owner(ctx)) || !ctx.user) return noOwner;
       const { id } = ctx.input;
       const orgs = d.connections.organisations?.(ctx.ws) ?? [];
       const org = id === null ? undefined : orgs.find((o) => o.id === id);
@@ -743,10 +737,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/models/providers/:id/key",
     auth: "session",
+    boardOnly: true,
     input: ProviderKeyInput,
     output: ConnectionTested,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
       const p = d.providers.find((x) => x.id === ctx.params.id);
       if (!p?.key) return refuse("no_key", `${ctx.params.id ?? ""} takes no pasted key`);
       if (!d.provider) return notWired("model sign-in");
@@ -772,10 +766,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/:id/owner-pairing",
     auth: "session",
+    boardOnly: true,
     input: NoInput,
     output: PairCode,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
       return d.pairing ? d.pairing.mint(ctx.params.id ?? "") : notWired("pairing");
     },
   });
@@ -785,10 +779,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "GET",
     path: "/api/connections/:id/owner-pairing",
     auth: "session",
+    boardOnly: true,
     input: NoInput,
     output: OwnerPaired,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
       return d.pairing ? d.pairing.status(ctx.params.id ?? "") : notWired("pairing");
     },
   });
@@ -799,10 +793,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/:id/dismiss",
     auth: "session",
+    boardOnly: true,
     input: ConnectionDismiss,
     output: Ok,
     async handle(ctx) {
-      if (!(await owner(ctx)) || !ctx.user) return noOwner;
       const user = ctx.user;
       const id = ctx.params.id ?? "";
       return store.tx(async (tx) => {
@@ -818,10 +812,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     method: "POST",
     path: "/api/connections/setup/:module/skip",
     auth: "session",
+    boardOnly: true,
     input: SetupSkip,
     output: Ok,
     async handle(ctx) {
-      if (!(await owner(ctx)) || !ctx.user) return noOwner;
       const user = ctx.user;
       const module = ctx.params.module ?? "";
       return store.tx(async (tx) => {
@@ -842,16 +836,15 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
  * `return` only hops once on this site, to `finish`, which needs the owner's session and the state they pressed.
  */
 export function setupTripRoutes(d: { store: Store; setup?: SetupPort }): RawRoute[] {
-  const owner = async (ws: WorkspaceId, user: UserId) => (await d.store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [ws, user])).rows.length > 0;
   const html = (body: string, extra: Record<string, string> = {}) => new Response(`<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">${body}`, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...extra } });
   const setupBack = (module: string, why: string) => new Response(null, { status: 303, headers: { location: `/#/connections/setup/${encodeURIComponent(module)}?error=${encodeURIComponent(why.slice(0, 400))}`, "cache-control": "no-store" } });
-  const setupGo: RawRoute = {
+  const setupGo = rawRoute({
     method: "GET",
     path: "/api/connections/setup/:module/go/:state",
     auth: "session",
     async raw(_req, ctx) {
       const module = ctx.params.module ?? "";
-      if (!ctx.user || !(await owner(ctx.ws, ctx.user)) || !d.setup?.go) return setupBack(module, "only the owner sets this up");
+      if (!d.setup?.go) return setupBack(module, "only the owner sets this up");
       const to = d.setup.go(ctx.ws, module, ctx.params.state ?? "", ctx.user);
       if ("kind" in to) return setupBack(module, to.why);
       const target = new URL(to.url);
@@ -864,7 +857,7 @@ export function setupTripRoutes(d: { store: Store; setup?: SetupPort }): RawRout
         { "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; form-action ${target.origin}; base-uri 'none'; frame-ancestors 'none'` },
       );
     },
-  };
+  });
   const setupReturn: RawRoute = {
     method: "GET",
     path: "/api/connections/setup/:module/return/:state",
@@ -874,18 +867,18 @@ export function setupTripRoutes(d: { store: Store; setup?: SetupPort }): RawRout
       return html(`<title>Back</title><meta http-equiv="refresh" content="0;url=${esc(to)}"><a href="${esc(to)}">Continue</a>`, { "content-security-policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'" });
     },
   };
-  const setupFinish: RawRoute = {
+  const setupFinish = rawRoute({
     method: "GET",
     path: "/api/connections/setup/:module/finish/:state",
     auth: "session",
     async raw(req, ctx) {
       const module = ctx.params.module ?? "";
-      if (!ctx.user || !(await owner(ctx.ws, ctx.user)) || !d.setup?.back) return setupBack(module, "only the owner sets this up");
+      if (!d.setup?.back) return setupBack(module, "only the owner sets this up");
       const r = await d.setup.back(ctx.ws, module, ctx.params.state ?? "", ctx.user, Object.fromEntries(new URL(req.url).searchParams));
       if ("kind" in r) return setupBack(module, r.why);
       return new Response(null, { status: 303, headers: { location: `/#/connections/setup/${encodeURIComponent(module)}?flow=${encodeURIComponent(r.flow)}&done=${encodeURIComponent(r.step)}`, "cache-control": "no-store" } });
     },
-  };
+  });
 
   return [setupGo, setupReturn, setupFinish];
 }

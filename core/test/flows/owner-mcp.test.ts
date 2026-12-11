@@ -322,6 +322,15 @@ test("decide: a decision that throws fails alone and every outcome comes back", 
   expect(out.outcomes).toMatchObject([{ id: boom, ok: false, code: "internal" }, { id: other, ok: false, code: "not_found" }]);
 });
 
+test("a tool never reaches a board-only route: the caller refuses it before the handler runs", async () => {
+  let ran = false;
+  const x = await setup({
+    routes: (rs) => rs.map((r) => (r.method === "POST" && r.path === "/api/notify/test" ? { ...r, boardOnly: true as const, handle: async (ctx) => ((ran = true), r.handle(ctx)) } : r)),
+  });
+  expect((await x.tool("notify_test", { transport: "slack" })).structuredContent).toMatchObject({ code: "board_only" });
+  expect(ran).toBe(false);
+});
+
 test("a long list pages by size as well as count", async () => {
   const x = await setup();
   for (let i = 0; i < 60; i++) await x.direct("POST", "/api/tasks", { input: { title: `${String(i).padStart(2, "0")} ${"t".repeat(190)}`, assignee: "me", bucket: "today" } });
