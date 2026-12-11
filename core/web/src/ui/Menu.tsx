@@ -1,4 +1,4 @@
-// An overflow menu (⋯): a button that opens a short list of actions. Escape, a click outside or focus leaving closes it; arrows move.
+// An overflow menu (⋯): a button that opens a short list of actions. Escape, a click outside or focus moving to another control closes it (a click inside may blur with no target, as Safari does); arrows move.
 import { useEffect, useRef, useState } from "react";
 
 interface MenuItem { label: string; onSelect: () => void; danger?: boolean }
@@ -23,7 +23,7 @@ export function Menu({ label, items }: { label: string; items: MenuItem[] }) {
     all[(at + (e.key === "ArrowDown" ? 1 : all.length - 1)) % all.length]?.focus();
   };
   return (
-    <div className="ui-menu" ref={root} onKeyDown={keys} onBlur={(e) => !root.current?.contains(e.relatedTarget as Node | null) && setOpen(false)}>
+    <div className="ui-menu" ref={root} onKeyDown={keys} onBlur={(e) => e.relatedTarget instanceof Node && !root.current?.contains(e.relatedTarget) && setOpen(false)}>
       <button ref={button} type="button" className="btn ui-menu-btn" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden><circle cx="3.5" cy="8" r="1.4" fill="currentColor" /><circle cx="8" cy="8" r="1.4" fill="currentColor" /><circle cx="12.5" cy="8" r="1.4" fill="currentColor" /></svg>
       </button>
