@@ -136,7 +136,9 @@ export function classify(f: Facts, rules: Rule[]): { tier: Tier; rule: number; w
 }
 
 /** A PR whose files list GitHub can't give whole: sensitive, unread. */
-export const tooMany = (n: number) => ({ tier: "sensitive" as Tier, rule: -1, why: `too many files to read (${n} changed; GitHub lists at most ${TOO_MANY_FILES})` });
+/** The `rule` of a head whose files could not all be read. */
+export const TOO_MANY_RULE = -1;
+export const tooMany = (n: number) => ({ tier: "sensitive" as Tier, rule: TOO_MANY_RULE, why: `too many files to read (${n} changed; GitHub lists at most ${TOO_MANY_FILES})` });
 
 const by = (author: AuthorKind) => `by ${author === "outsider" ? "an" : "a"} ${author}`;
 

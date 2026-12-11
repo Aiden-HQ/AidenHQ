@@ -495,12 +495,23 @@ test("missed schedule slots fire once", async () => {
   await Promise.all([one.close(), two.close()]);
   // The core's own scheduler races these two for the row and may still be committing the slots it took.
   await until("the slots to commit", async () => (await w.q("select 1 from core.schedules where last_slot is not null")).length === 1);
-  const keys = await w.q("select key from core.inputs where key like 'schedule:%' order by key");
-  expect(keys.length).toBe(5);
-  expect(new Set(keys.map((k) => k.key)).size).toBe(5);
-  expect((await w.q("select 1 from core.tasks where title = 'daily'")).length).toBe(5);
-  expect((await w.q("select 1 from core.tasks t join core.schedules s on s.id = t.schedule_id where t.title = 'daily'")).length).toBe(5);
-  expect(new Date((await w.q("select last_slot from core.schedules"))[0].last_slot).getTime()).toBe(minute);
+  // The schedulers run on the real clock, so a minute rolling over mid-test legitimately adds one more slot: expect every
+  // minute from the first missed slot to the cursor, read in one statement so the cursor and the tasks are one snapshot.
+  const [snap] = await w.q(
+    `select s.id, s.last_slot,
+       (select coalesce(array_agg(i.key order by i.key), '{}') from core.inputs i where i.key like 'schedule:%') as keys,
+       (select count(*)::int from core.tasks t where t.title = 'daily') as tasks,
+       (select count(*)::int from core.tasks t where t.title = 'daily' and t.schedule_id = s.id) as linked
+     from core.schedules s`,
+  );
+  const last = new Date(snap.last_slot).getTime();
+  // The cursor stops at the current real minute: a slot filed early would move it past.
+  expect(last).toBeGreaterThanOrEqual(minute);
+  expect(last).toBeLessThanOrEqual(Math.floor(Date.now() / 60_000) * 60_000);
+  const slots = Array.from({ length: (last - (minute - 4 * 60_000)) / 60_000 + 1 }, (_, n) => new Date(minute - 4 * 60_000 + n * 60_000).toISOString());
+  expect(snap.keys).toEqual(slots.map((slot) => `schedule:${snap.id}:${slot}`).sort());
+  expect(snap.tasks).toBe(slots.length);
+  expect(snap.linked).toBe(slots.length);
 });
 
 test("a wedged earlier step never holds a due routine: its lane files and starts it, and steps record their duration", async () => {
