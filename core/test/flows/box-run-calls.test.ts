@@ -677,3 +677,23 @@ test("every call a box made is recorded with what it was answered, a lost task m
   await s.close();
   expect(await l.q("select count(*)::int as n from core.tool_calls where sandbox = $1", [SBX])).toEqual([{ n: 0 }]);
 }, 30_000);
+
+test("a call whose record the database refuses keeps its answer and marks the record not whole; so does a retry answered anew", async () => {
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, state, onBox } = await waiting(l);
+  await onBox();
+  // jsonb holds no NUL: the box still gets the tool's own answer.
+  const nul = await ac.call(caller(), "gh__nope", { q: "a\u0000b" });
+  expect(nul.text).toStartWith("error: unknown_tool:");
+  expect(await state()).toMatchObject({ calls: 1, unrecorded: true });
+  expect(await l.q("select count(*)::int as n from core.tool_calls where sandbox = $1", [SBX])).toEqual([{ n: 0 }]);
+
+  // A retried request whose first answer is no longer kept runs again: its new answer is not the recorded one.
+  await l.q("update core.sandboxes set run_state = run_state - 'unrecorded' where id = $1", [SBX]);
+  await ac.call(caller(), "gh__pr_read", { q: "x" }, "r1");
+  await l.q("update core.sandbox_answers set text = null where sandbox = $1", [SBX]);
+  await ac.call(caller(), "gh__pr_read", { q: "x" }, "r1");
+  expect(await state()).toMatchObject({ calls: 2, unrecorded: true });
+  expect(await l.q("select count(*)::int as n from core.tool_calls where sandbox = $1", [SBX])).toEqual([{ n: 1 }]);
+}, 30_000);

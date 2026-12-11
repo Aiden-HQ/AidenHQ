@@ -79,6 +79,10 @@ const REPLAY_ANSWERS = 16;
 const REPLAY_BLOCK = 50;
 type Journaled = { applied: boolean; kept?: { text: string; isError: boolean } };
 type Box = { ws: string; sandbox: string; gen: number };
+type Said = { text: string; isError: boolean; images?: string[] };
+// What a call is recorded as (`core.tool_calls`): the tool it reached, by its connection when the run holds it. `step`: a call
+// answered without dispatch (a tail tool's own answer), journaled with its count.
+type Rec = { connection?: string; tool: string; args: unknown; step?: string };
 
 async function lookup(q: Pick<Tx, "query">, c: Box, state: RunState, step: string): Promise<Journaled> {
   const { rows } = await q.query(
@@ -150,7 +154,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     const ctx = await store.tx((tx) => readContext(tx, a));
     return { a, tools: codexTools(ctx.tools, caller.untrusted) };
   };
-  const STALE = { text: "error: stale_authority: this run no longer holds its task", isError: true };
+  const STALE: Said = { text: "error: stale_authority: this run no longer holds its task", isError: true };
   return {
     async tools(caller) {
       const got = await offered(caller);
@@ -250,12 +254,17 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         await tally(caller, call, undefined, rec);
         return { text: REPEATED, isError: true, ...as };
       }
-      const out = await answer(got, caller, before, name, args, id, step);
-      // A retried request already applied (one whose answer was not kept, such as an image) is counted once.
-      if (out !== STALE && !journaled?.applied) await tally(caller, call, out, rec);
+      const out = await answer(got, caller, before, { name, args, id, step, call, rec });
       // The run lost its task mid-call: the box's answer is the core's refusal, not a tool's, so its record is not whole.
-      if (out === STALE) await unrecorded(caller);
-      return out === STALE ? out : { ...out, ...as };
+      if (out === STALE) {
+        await unrecorded(caller);
+        return out;
+      }
+      // A retried request already applied (one whose answer was not kept, such as an image) is counted once, and its new answer
+      // is not the one recorded.
+      if (out.counted === "applied" || (!out.counted && journaled?.applied)) await unrecorded(caller);
+      else if (!out.counted) await tally(caller, call, out, rec);
+      return { text: out.text, isError: out.isError, ...(out.images ? { images: out.images } : {}), ...as };
     },
   };
 
@@ -263,30 +272,53 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
   // `out` undefined: the call was refused as a repeat, and the run is marked looped (its finish fails it).
   // `rec`: what the call is recorded as (`core.tool_calls`), its row written in the same transaction and numbered by the count.
   // `rec.step`: a call answered without dispatch (a tail tool's own answer), kept with its answer like a dispatched one, so its retry reads it back.
-  async function tally(caller: { ws: string; sandbox: string; gen: number }, call: string, out: { text: string; isError: boolean; images?: string[] } | undefined, rec: { connection?: string; tool: string; args: unknown; step?: string }) {
+  async function tally(caller: Box, call: string, out: Said | undefined, rec: Rec) {
     const { step } = rec;
     await store.tx(async (tx) => {
-      const { rows } = await tx.query("select run_state, work_item from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 for update", [caller.ws, caller.sandbox, caller.gen]);
+      const { rows } = await tx.query("select run_state from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 for update", [caller.ws, caller.sandbox, caller.gen]);
       if (!rows[0]) return;
       const s = RunState.parse(rows[0]?.run_state ?? {});
       if (step && out && !(await journal(tx, caller, s, step, out))) return;
-      s.calls += 1;
-      const said = out ?? { text: REPEATED, isError: true };
-      await tx.query(
-        "insert into core.tool_calls (workspace_id, sandbox, seq, gen, work_item, connection, tool, args, text, digest, is_error, images) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
-        [caller.ws, caller.sandbox, s.calls, caller.gen, z.string().parse(rows[0].work_item), rec.connection ?? null, rec.tool, JSON.stringify(rec.args ?? {}), said.text, createHash("sha256").update(said.text).digest("hex"), said.isError, out?.images?.length ?? 0],
-      );
-      s.failing = !out || out.isError ? s.failing + 1 : 0;
-      if (!out) s.looped ??= `the same tool call got the same answer ${REPEAT_MAX - 1} times in a row and was made again`;
-      else {
-        const answer = hashOf(out.text);
-        s.streak = { call, answer, n: s.streak?.call === call && s.streak.answer === answer ? s.streak.n + 1 : 1 };
-      }
+      await counts(tx, caller, s, { call, out, rec });
       await tx.query("update core.sandboxes set run_state = $3 where workspace_id = $1 and id = $2", [caller.ws, caller.sandbox, JSON.stringify(s)]);
     });
   }
 
-  async function answer(got: NonNullable<Awaited<ReturnType<typeof offered>>>, caller: Parameters<AgentCalls["call"]>[0], before: RunState, name: string, args: Record<string, unknown>, id: Parameters<AgentCalls["call"]>[3], step: string) {
+  // The count on `s` and the call's row, in the transaction that holds the box's row. A row the database refuses (arguments
+  // jsonb cannot hold) leaves the answer as it is and marks the record not whole.
+  async function counts(tx: Tx, caller: Box, s: RunState, c: { call: string; out: Said | undefined; rec: Rec }) {
+    const { call, out, rec } = c;
+    s.calls += 1;
+    const said = out ?? { text: REPEATED, isError: true };
+    await tx.query("savepoint tool_call");
+    try {
+      await tx.query(
+        `insert into core.tool_calls (workspace_id, sandbox, seq, gen, work_item, connection, tool, args, text, digest, is_error, images)
+         select $1, $2, $3, $4, work_item, $5, $6, $7, $8, $9, $10, $11 from core.sandboxes where workspace_id = $1 and id = $2`,
+        [caller.ws, caller.sandbox, s.calls, caller.gen, rec.connection ?? null, rec.tool, JSON.stringify(rec.args ?? {}), said.text, createHash("sha256").update(said.text).digest("hex"), said.isError, out?.images?.length ?? 0],
+      );
+      await tx.query("release savepoint tool_call");
+    } catch (e) {
+      await tx.query("rollback to savepoint tool_call");
+      console.error("box call: its record was refused; the run's record is marked not whole", errText(e).slice(0, 200));
+      s.unrecorded = true;
+    }
+    s.failing = !out || out.isError ? s.failing + 1 : 0;
+    if (!out) s.looped ??= `the same tool call got the same answer ${REPEAT_MAX - 1} times in a row and was made again`;
+    else {
+      const answer = hashOf(out.text);
+      s.streak = { call, answer, n: s.streak?.call === call && s.streak.answer === answer ? s.streak.n + 1 : 1 };
+    }
+  }
+
+  // `counted`: the call was counted (and recorded) with its journal entry, or found already applied by an earlier request.
+  async function answer(
+    got: NonNullable<Awaited<ReturnType<typeof offered>>>,
+    caller: Parameters<AgentCalls["call"]>[0],
+    before: RunState,
+    c: { name: string; args: Record<string, unknown>; id: Parameters<AgentCalls["call"]>[3]; step: string; call: string; rec: Rec },
+  ): Promise<Said & { counted?: "counted" | "applied" }> {
+    const { name, args, id, step } = c;
     const { a, tools } = got;
     const tool = tools.find((t) => t.name === name);
     if (!tool) return { text: `error: unknown_tool: no tool named ${name.slice(0, 80)} is offered here.${await didYouMean(store.pool, caller.ws, a.agent, tools, name, caller.untrusted)}`, isError: true };
@@ -322,6 +354,8 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // A call answered from its journal (a retried request) changes nothing a second time.
       // An answer carrying images is not kept: a retried one runs again, and its journaled step keeps its effect from landing twice.
       if (id !== undefined && !(await journal(tx, caller, s, step, r.images?.length ? undefined : { text: r.output, isError: !r.moved }))) return false;
+      // Counted and recorded with its journal entry: a retry after a crash finds both or neither.
+      await counts(tx, caller, s, { call: c.call, out: { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}) }, rec: c.rec });
       // The latest close stands whole: a later one with no note drops an earlier note.
       if (r.close) {
         s.close = r.close;
@@ -346,7 +380,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     // transaction of its own so the box's row is never held while it waits.
     if (counted) await store.tx((tx) => countUse(tx, caller.ws, a.agent, tool, d.now()));
     // Images a tool returned reach Codex beside the text, which already says they are data.
-    return { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}) };
+    return { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}), counted: counted ? "counted" : "applied" };
   }
 
   // The question goes to whoever decides this task, with its one-tap choices; the task waits on the answer, which wakes it.
