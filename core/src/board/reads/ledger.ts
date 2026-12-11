@@ -4,7 +4,7 @@ import type { Tx } from "../../store/index.ts";
 import type { CostLedger, CostTop } from "../contract.ts";
 import { isEnvelope, type Limits } from "../../policy/index.ts";
 import { validZone } from "../../settings/index.ts";
-import { Day, identifier, iso, Num } from "./common.ts";
+import { Day, iso, Num, taskRef } from "./common.ts";
 import { spendNow } from "./tasks.ts";
 
 // Only settled rows reach these sums (every query filters out a reservation); a call closed at its estimate was never priced, as the policy's `COUNTED` has it.
@@ -118,7 +118,7 @@ export async function costLedger(tx: Tx, ws: WorkspaceId, o: Window & { now: Dat
     models: models.map((r) => ({ ...metrics(r), model: z.string().parse(r.m) })),
     agents: agents.map((r) => ({ ...metrics(r), agentId: z.string().parse(r.ag), name: z.string().parse(r.an), model: z.string().parse(r.am), today: todayOf.get(z.string().parse(r.ag)) ?? 0 })),
     features: features.map((r) => ({ ...metrics(r), feature: z.string().parse(r.f) })),
-    tasks: tasks.map((r) => z.object({ id: z.string(), number: Num, title: z.string(), usd: Num, calls: Num }).parse(r)).map((r) => ({ task: { id: r.id, identifier: identifier(r.number), title: r.title }, usd: r.usd, calls: r.calls })),
+    tasks: tasks.map((r) => z.object({ id: z.string(), number: Num, title: z.string(), usd: Num, calls: Num }).parse(r)).map((r) => ({ task: taskRef(r), usd: r.usd, calls: r.calls })),
     series: series.map((r) => ({ t: z.string().parse(r.t), model: z.string().parse(r.m), usd: r.usd, calls: r.calls })),
   };
 }
@@ -145,7 +145,7 @@ export async function costTop(tx: Tx, ws: WorkspaceId, o: Window & { now: Date; 
   return {
     total,
     split: shown,
-    tasks: tasks.map((r) => z.object({ id: z.string(), number: Num, title: z.string(), agent: z.string().nullable(), usd: Num, calls: Num }).parse(r)).map((r) => ({ task: { id: r.id, identifier: identifier(r.number), title: r.title }, agent: r.agent, usd: r.usd, calls: r.calls })),
+    tasks: tasks.map((r) => z.object({ id: z.string(), number: Num, title: z.string(), agent: z.string().nullable(), usd: Num, calls: Num }).parse(r)).map((r) => ({ task: taskRef(r), agent: r.agent, usd: r.usd, calls: r.calls })),
     runs: runs.map((r) => z.object({ id: z.string(), agent: z.string().nullable(), first: z.date(), usd: Num, calls: Num }).parse(r)).map((r) => ({ run: r.id, agent: r.agent, first: iso(r.first), usd: r.usd, calls: r.calls })),
     noTask,
   };

@@ -1,16 +1,14 @@
 // Home (web/src/Home.tsx) on the kernel's contract shapes: the greeting counts what needs the owner, Needs-you rows are acted
 // on from the keyboard (J, K, E, S) with Later and Undo, the approval drawer approves or rejects with a reason, and Since keeps
 // its per-visit window.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { HomeView } from "../src/Home";
 import { clearCache, load } from "../src/cache";
 import { QUERIES } from "../src/queries";
 import type { Home } from "../src/kernel-home";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { stubGlobal } from "./stubs";
+import { mountNode, settle, typeInto, unmount } from "./render";
 
 const task = (n: number, title: string) => ({ id: `t${n}`, identifier: `WOR-${n}`, title });
 const agent = { key: "iris", name: "Iris" };
@@ -33,17 +31,6 @@ const base: Home = {
 
 const answer = (body: unknown, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
 type Sent = { path: string; method: string; body: unknown };
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-  clearCache();
-});
-const settle = async (n = 6) => {
-  for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 25))));
-};
 const key = async (k: string) => (await act(async () => void document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }))), await settle(3));
 
 /** Mounts Home against a stub kernel; `route` answers first (return undefined to fall through). */
@@ -65,10 +52,7 @@ async function mount(route: (path: string, method: string, body: unknown) => unk
   stubGlobal("IntersectionObserver", class { constructor(private cb: (e: { isIntersecting: boolean }[]) => void) {} observe() { this.cb([{ isIntersecting: true }]); } disconnect() {} });
   const toasts: string[] = [];
   const toastActions: { label: string; run: () => void }[] = [];
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement(HomeView, { name: "Alex", onSignIn: () => {}, toast: (t, a) => (toasts.push(t), a && toastActions.push(a)), mobile: false, timezone: "UTC", front: true, ...extra })));
+  const el = await mountNode(createElement(HomeView, { name: "Alex", onSignIn: () => {}, toast: (t, a) => (toasts.push(t), a && toastActions.push(a)), mobile: false, timezone: "UTC", front: true, ...extra }));
   await settle();
   return { el, sent, toasts, toastActions };
 }
@@ -153,10 +137,7 @@ describe("Home", () => {
     expect(drawer.textContent).toContain("You must decide whether your agent may add finished work to the shared main copy.");
     await act(async () => btn("Reject…").click());
     const reason = drawer.querySelector<HTMLInputElement>("input.decide-reason")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(reason, "wrong branch");
-      reason.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(reason, "wrong branch");
     await act(async () => btn("Reject").click());
     expect(btn("Later").disabled).toBe(true);
     await act(async () => release(answer({ id: "d1", state: "rejected" })));
@@ -178,17 +159,20 @@ describe("Home", () => {
     expect([...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Approve")!.disabled).toBe(false);
   });
 
-  it("answers an ask from the drawer as a comment on its task", async () => {
-    const { el, sent } = await mount();
+  /** Opens the ask row's drawer and types `text` into its own-answer field. */
+  const typeAnswer = async (el: HTMLElement, text: string) => {
     await act(async () => el.querySelector<HTMLElement>("#need-answer-t2 .ui-digest-open")!.click());
     await settle();
     const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
-    const input = drawer.querySelector<HTMLInputElement>("input.q-own")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Last week");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send answer")!.click());
+    await typeInto(drawer.querySelector<HTMLInputElement>("input.q-own")!, text);
+    return drawer;
+  };
+  const sendAnswer = (drawer: HTMLElement) => act(async () => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send answer")!.click());
+
+  it("answers an ask from the drawer as a comment on its task", async () => {
+    const { el, sent } = await mount();
+    const drawer = await typeAnswer(el, "Last week");
+    await sendAnswer(drawer);
     await settle();
     expect(post(sent, "/api/tasks/t2/comments")[0]?.body).toEqual({ body: "Last week", wait: "w-t2" });
   });
@@ -208,16 +192,9 @@ describe("Home", () => {
 
   it("says a replaced question changed and reads Home again, keeping the typed answer", async () => {
     const { el, sent, toasts } = await mount((path, method) => (path === "/api/tasks/t2/comments" && method === "POST" ? answer({ code: "stale", why: "the task no longer waits on that" }, 409) : undefined));
-    await act(async () => el.querySelector<HTMLElement>("#need-answer-t2 .ui-digest-open")!.click());
-    await settle();
-    const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
-    const input = drawer.querySelector<HTMLInputElement>("input.q-own")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Last week");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    const drawer = await typeAnswer(el, "Last week");
     const reads = sent.filter((s) => s.path === "/api/home").length;
-    await act(async () => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send answer")!.click());
+    await sendAnswer(drawer);
     await settle();
     expect(toasts).toContain("This question changed: read the new one");
     expect(sent.filter((s) => s.path === "/api/home").length).toBeGreaterThan(reads);
@@ -226,15 +203,8 @@ describe("Home", () => {
   it("shows a follow-up question on an answered task again, with its own form", async () => {
     let asked = base;
     const { el } = await mount(undefined, () => asked);
-    await act(async () => el.querySelector<HTMLElement>("#need-answer-t2 .ui-digest-open")!.click());
-    await settle();
-    const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
-    const input = drawer.querySelector<HTMLInputElement>("input.q-own")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Last week");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send answer")!.click());
+    const drawer = await typeAnswer(el, "Last week");
+    await sendAnswer(drawer);
     await settle();
     expect(el.querySelector("#need-answer-t2")?.textContent).toContain("Sent: Last week");
     // Rhea asks again on the same task: a newer wait.
@@ -291,7 +261,7 @@ describe("Home", () => {
     expect(card.textContent).toContain("Paused:");
     expect(card.textContent).toContain("usage or credit limit is reached");
     expect(card.querySelector("a")?.textContent).toBe("Settings › Model and provider");
-    act(() => root?.unmount());
+    unmount();
     // A ready model shows no pause; Get started is done and stays off Home.
     const ready = await mount(undefined, () => ({ ...base, getStarted: done({ ready: true, state: "ready" }) }));
     expect(ready.el.querySelector(".gs-pause")).toBeNull();
@@ -345,7 +315,7 @@ describe("Home", () => {
     const waiting = await mount(undefined, () => ({ ...base, getStarted: gs(false) }));
     expect(waiting.el.textContent).toContain("Connect a model first");
     expect([...waiting.el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Connect your email")?.disabled).toBe(true);
-    act(() => root?.unmount());
+    unmount();
     const opened: unknown[] = [];
     const onAsk = (e: Event) => opened.push((e as CustomEvent).detail);
     window.addEventListener("aidenhq:ask", onAsk);
@@ -392,7 +362,7 @@ describe("Home", () => {
     it("names the age once the read is old, and a failed read keeps the events with the reason", async () => {
       const old = await mount(undefined, () => ({ ...base, today, todayRead: { at: ago(30 * 60_000), error: null } }));
       expect(card(old.el)?.querySelector(".home-note")?.textContent).toMatch(/^Calendar read at /);
-      act(() => root?.unmount());
+      unmount();
       clearCache();
       const failed = await mount(undefined, () => ({ ...base, today, todayRead: { at: ago(30 * 60_000), error: "Google didn't answer" } }));
       expect(card(failed.el)?.textContent).toContain("Leadership sync");
@@ -401,7 +371,7 @@ describe("Home", () => {
     it("shows a calendar not yet read as waiting, never as an empty day, and a real empty day as no card", async () => {
       const waiting = await mount(undefined, () => ({ ...base, todayRead: { at: null, error: null } }));
       expect(card(waiting.el)?.textContent).toContain("Reading your calendar…");
-      act(() => root?.unmount());
+      unmount();
       clearCache();
       const empty = await mount(undefined, () => ({ ...base, todayRead: { at: ago(60_000), error: null } }));
       expect(card(empty.el)).toBeUndefined();
@@ -492,10 +462,6 @@ describe("Home", () => {
   });
 
   describe("Board API G", () => {
-    const set = (el: HTMLInputElement | HTMLTextAreaElement, v: string) => {
-      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, v);
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-    };
     const withAsk = (extra: object): (() => Home) => () => ({ ...base, needs: { ...base.needs, rows: base.needs.rows.map((r) => (r.kind === "answer" ? { ...r, ...extra } : r)) } });
     const openAsk = async (el: HTMLElement) => {
       await act(async () => el.querySelector<HTMLElement>("#need-answer-t2 .ui-digest-open")!.click());
@@ -522,7 +488,7 @@ describe("Home", () => {
       await act(async () => buttons(drawer).find((b) => b.textContent?.startsWith("Last week"))!.click());
       await act(async () => buttons(drawer).find((b) => b.textContent?.startsWith("Slack"))!.click());
       await act(async () => buttons(drawer).find((b) => b.textContent?.startsWith("Email"))!.click());
-      await act(async () => set(drawer.querySelectorAll<HTMLInputElement>("input.q-own")[1]!, "and DMs"));
+      await typeInto(drawer.querySelectorAll<HTMLInputElement>("input.q-own")[1]!, "and DMs");
       await act(async () => buttons(drawer).find((b) => b.textContent === "Send answers")!.click());
       await settle();
       expect(post(sent, "/api/tasks/t2/comments")[0]?.body).toEqual({ body: "**Which week?**\nLast week\n\n**Which channels?**\nSlack, Email, and DMs", wait: "w-t2" });

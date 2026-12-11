@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { openTape, withToolTape, type ToolRead } from "../../src/sources/index.ts";
+import { openTape, withToolTape, type ToolRead } from "./tape.ts";
 import type { Output } from "./compare-mappers.ts";
 import { sourceWorld } from "./source-world.ts";
 

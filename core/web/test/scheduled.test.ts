@@ -1,31 +1,11 @@
 // Tasks › Scheduled (web/src/Scheduled.tsx): Run now makes one request id per press and resends it on a retry, so a dropped
 // answer never starts a second task; Pause is a live save of the schedule's `paused` field on its own revision.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { ScheduledView } from "../src/Scheduled";
 import type { ScheduledRow } from "../src/kernel-ops";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-class FakeEventSource {
-  static readonly CLOSED = 2;
-  static last: FakeEventSource | undefined;
-  readyState = 0;
-  onerror: (() => void) | null = null;
-  private on = new Map<string, ((e: { data: string }) => void)[]>();
-  constructor(readonly url: string) {
-    FakeEventSource.last = this;
-  }
-  addEventListener(name: string, h: (e: { data: string }) => void) {
-    this.on.set(name, [...(this.on.get(name) ?? []), h]);
-  }
-  emit(name: string) {
-    for (const h of this.on.get(name) ?? []) h({ data: "{}" });
-  }
-  close() {}
-}
+import { stubGlobal } from "./stubs";
+import { fakeEvents, mountNode, settle, typeInto } from "./render";
 
 const row: ScheduledRow = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -46,33 +26,19 @@ const row: ScheduledRow = {
 const board = { buckets: { triage: [], today: [], tomorrow: [], later: [], backlog: [] }, work: [], done: [], schedules: [row], assignees: [], labels: [], projects: [], asOf: "2026-12-07T08:00:00Z", timezone: "UTC", timeFormat: "24h", appHosts: {}, agentsActive: 0, spend: null };
 const reply = (status: number, body: unknown) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
 
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-});
-
 async function mount(post: (path: string, body: unknown) => ReturnType<typeof reply>, rows: ScheduledRow[] = [row], current: { rows: ScheduledRow[] } = { rows }) {
   const posts: { path: string; body: unknown }[] = [];
-  stubGlobal("EventSource", FakeEventSource);
+  fakeEvents();
   stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     if (!init?.method || init.method === "GET") return path === "/api/board" ? reply(200, { ...board, schedules: current.rows }) : reply(404, { code: "not_found", why: path });
     const body: unknown = JSON.parse(String(init.body));
     posts.push({ path, body });
     return post(path, body);
   }));
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement(ScheduledView, { onSignIn: () => {} })));
+  const el = await mountNode(createElement(ScheduledView, { onSignIn: () => {} }));
   await settle();
   return { el, posts };
 }
-const settle = async () => {
-  for (let i = 0; i < 4; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
-};
 const button = (el: HTMLElement, name: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === name)!;
 const requestOf = (b: unknown) => (typeof b === "object" && b !== null && "request" in b ? b.request : undefined);
 
@@ -119,24 +85,20 @@ describe("Scheduled", () => {
     await act(async () => button(el, "Change time").click());
     const box = el.querySelector<HTMLInputElement>(".sched-change input")!;
     expect(box.value).toBe(row.cron);
-    const type = async (v: string) => {
-      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, v);
-      await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
-    };
-    await type("blorp o'clock");
+    await typeInto(box, "blorp o'clock");
     expect(el.querySelector(".sched-preview")?.textContent).toContain("Try");
     expect(button(el, "Save").disabled).toBe(true);
-    await type("every weekday at 9am");
+    await typeInto(box, "every weekday at 9am");
     expect(el.querySelector(".sched-preview")?.textContent).toContain("next:");
     await act(async () => button(el, "Save").click());
     await settle();
     // What is saved is the parsed line, never the typed words; the server's refusal still shows.
     expect(posts.map((p) => (p.body as { changes: { value: string }[] }).changes[0]!.value)).toEqual(["0 9 * * 1-5"]);
     expect(el.textContent).toContain("not a cron expression");
-    await type("0  8 * * 1-5");
+    await typeInto(box, "0  8 * * 1-5");
     expect(el.querySelector(".sched-preview")?.textContent).toContain("next:");
     // The kernel's own aliases still save, as the line they stand for.
-    await type("@daily");
+    await typeInto(box, "@daily");
     expect(button(el, "Save").disabled).toBe(false);
   });
 });

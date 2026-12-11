@@ -310,27 +310,19 @@ test("a checker write binds to the checker App when filed, and a repo it is not 
   expect(mutations(g).length).toBe(before);
 }, 60_000);
 
-test("the checker App's id and key, pasted in the setup flow, are the ones the kernel mints from", async () => {
-  g = await world({});
-  const installed = { "acme/api": { checks: "write", metadata: "read" } };
-  checkerAnswers(g, installed);
-  expect(await g.h.host.saveSecret("github", "github_checker_app_id", "123456")).toEqual({ ok: true });
-  expect(await g.h.host.saveSecret("github", "github_checker_app_key", KEY)).toEqual({ ok: true });
-  const mints = installApps(g.h.vault.vault, { api: g.vendor.url });
-  expect(await mints.checker?.token("acme/api", { checks: "write" })).toEqual({ token: "checker-token", app: "123456" });
-  // The install's own App is not set up here, and is not the checker.
-  expect(await mints.install?.token("acme/api", { checks: "write" })).toBeUndefined();
-});
-
-test("a private key pasted on one line (a single-line box took its line breaks out) still signs", async () => {
-  g = await world({});
-  checkerAnswers(g, { "acme/api": { checks: "write", metadata: "read" } });
-  const flat = KEY.trim().replace(/\n/g, " ");
-  expect(flat).not.toContain("\n");
-  expect(await g.h.host.saveSecret("github", "github_checker_app_id", "123456")).toEqual({ ok: true });
-  expect(await g.h.host.saveSecret("github", "github_checker_app_key", flat)).toEqual({ ok: true });
-  expect(await installApps(g.h.vault.vault, { api: g.vendor.url }).checker?.token("acme/api", { checks: "write" })).toEqual({ token: "checker-token", app: "123456" });
-});
+// The checker App's id and key pasted in the setup flow are the ones the kernel mints from; a private key pasted on one line (a
+// single-line box took its line breaks out) still signs.
+for (const [name, key] of [["as pasted", KEY], ["on one line", KEY.trim().replace(/\n/g, " ")]] as const)
+  test(`the checker App's id and key, ${name}, are the ones the kernel mints from`, async () => {
+    g = await world({});
+    checkerAnswers(g, { "acme/api": { checks: "write", metadata: "read" } });
+    expect(await g.h.host.saveSecret("github", "github_checker_app_id", "123456")).toEqual({ ok: true });
+    expect(await g.h.host.saveSecret("github", "github_checker_app_key", key)).toEqual({ ok: true });
+    const mints = installApps(g.h.vault.vault, { api: g.vendor.url });
+    expect(await mints.checker?.token("acme/api", { checks: "write" })).toEqual({ token: "checker-token", app: "123456" });
+    // The install's own App is not set up here, and is not the checker.
+    expect(await mints.install?.token("acme/api", { checks: "write" })).toBeUndefined();
+  });
 
 test("a direct merge asks for workflows only when its PR changes one: an installation short of it still merges the rest as the App", async () => {
   const installed: Record<string, Record<string, string>> = { "acme/api": { contents: "write", metadata: "read" } };

@@ -1,10 +1,10 @@
 import type { Manifest } from "@aidenhq/core-sdk";
-import { CORE_SETTINGS, CORE_WRITE_TOOLS } from "./core-settings.ts";
-import { SECRET_LOOKING, SETTING_KEY, SettingDecl, type SecretShape, type Tier } from "./decide.ts";
+import type { SecretShape } from "../../sdk/src/manifest.ts";
+import { CORE_SETTINGS } from "./core-settings.ts";
+import { SECRET_LOOKING, SETTING_KEY, SettingDecl, type Tier } from "./decide.ts";
 
 /**
- * What settings needs to know about one loaded module. Phase 3a's `Registry` fills it from each validated manifest; until
- * then tests build it directly. `writeTools` are the module's write and destructive tools as `<connection>.<tool>`;
+ * What settings needs to know about one loaded module. The `Registry` fills it from each validated manifest. `writeTools` are the module's write and destructive tools as `<connection>.<tool>`;
  * `safeguard` is true when the module declares a write check or the fleet's settler: the roles `review_gate`, `publish_facts` and `fleet_ops`.
  */
 const SAFEGUARD_ROLES: readonly string[] = ["review_gate", "publish_facts", "fleet_ops"];

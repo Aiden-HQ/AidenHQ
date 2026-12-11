@@ -3,15 +3,13 @@
 // fenced, and the chat list with New chat, Settle and Bring back.
 import { afterEach, describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { openAsk, resetAskForTest } from "../src/AskAiden";
 import { clearCache } from "../src/cache";
 import { AgentChat } from "../src/ChatPane";
 import { refetchMounted, resetEventsForTest } from "../src/events";
-import { answer, home, key, mountApp, settle, unmountApp } from "./app-fixture";
+import { answer, home, key, mountApp, settle } from "./app-fixture";
 import { stubGlobal } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { mountNode, typeInto } from "./render";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const comment = (id: string, who: "me" | "agent" | "connector", body: string, at = "2026-12-06T08:00:00Z") => ({
@@ -43,16 +41,9 @@ const deferred = <T,>() => {
   return { promise, resolve };
 };
 
-let root: Root | undefined;
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  unmountApp();
   FakeSource.all = [];
   resetAskForTest();
-  resetEventsForTest();
-  clearCache();
-  localStorage.clear();
 });
 
 /** A route table for one chat: the agents, Aiden's chat task and its thread (`state.thread` can change under the page). */
@@ -70,10 +61,6 @@ function routes(state: { thread: unknown }, extra: (path: string, method: string
     return undefined;
   };
 }
-const type = async (box: HTMLTextAreaElement, text: string) => {
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
-  await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
-};
 const enter = (box: HTMLElement) => act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
 const open = async (state: { thread: unknown }, extra?: (path: string, method: string, body: unknown) => unknown, strict = false) => {
   stubGlobal("EventSource", FakeSource);
@@ -107,7 +94,7 @@ describe("Ask Aiden", () => {
     const state = { thread: thread({ comments: [comment("c1", "me", "What needs me today?")] }) };
     const { el, sent } = await open(state);
     expect(el.querySelector("#ask-aiden .msg.owner")?.textContent).toContain("What needs me today?");
-    await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "Thanks");
+    await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "Thanks");
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
     expect(sent.find((s) => s.path === "/api/tasks/t-chat/comments" && s.method === "POST")?.body).toEqual({ body: "Thanks", request: expect.stringMatching(UUID) });
@@ -145,7 +132,7 @@ describe("Ask Aiden", () => {
     await settle();
     expect(box().value).toBe("What can you do?");
     // The owner sends or clears it, then taps Try again: the same words are a new seeding request.
-    await type(box(), "");
+    await typeInto(box(), "");
     await act(async () => openAsk({ text: "What can you do?" }));
     await settle();
     expect(box().value).toBe("What can you do?");
@@ -153,7 +140,7 @@ describe("Ask Aiden", () => {
 
   it("hands '@Max …' to Max's chat and shows it", async () => {
     const { el, sent } = await open({ thread: thread() });
-    await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "@Max look at #821");
+    await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "@Max look at #821");
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
     expect(sent.find((s) => s.path === "/api/agents/max/chat" && s.method === "POST")?.body).toEqual({ body: "look at #821", request: expect.stringMatching(UUID) });
@@ -167,7 +154,7 @@ describe("Ask Aiden", () => {
     const file = new File(["log"], "build.log", { type: "text/plain" });
     Object.defineProperty(input, "files", { value: [file], configurable: true });
     await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
-    await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see the log");
+    await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see the log");
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
     const calls = sent.filter((s) => s.method === "POST").map((s) => s.path);
@@ -180,7 +167,7 @@ describe("Ask Aiden", () => {
 describe("sending", () => {
   it("keeps the words in the saved draft when the send fails, even after the chat was switched away from", async () => {
     const { el } = await open({ thread: thread() }, (path, method) => (path === "/api/tasks/t-chat/comments" && method === "POST" ? answer({ code: "boom", why: "down" }, 500) : undefined));
-    await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "do not lose me");
+    await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "do not lose me");
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
     expect(localStorage.getItem("draft:t-chat")).toBe("do not lose me");
@@ -194,12 +181,12 @@ describe("sending exactly once", () => {
     let calls = 0;
     const { el, sent } = await open({ thread: thread() }, (path, method) => (path === "/api/tasks/t-chat/comments" && method === "POST" && ++calls === 1 ? answer({ code: "boom", why: "down" }, 500) : undefined));
     const box = () => el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!;
-    await type(box(), "pay the invoice");
+    await typeInto(box(), "pay the invoice");
     await enter(box());
     await settle();
     await enter(box());
     await settle();
-    await type(box(), "and the next one");
+    await typeInto(box(), "and the next one");
     await enter(box());
     await settle();
     const [first, retry, next] = chatPosts(sent);
@@ -229,10 +216,7 @@ describe("Not right", () => {
     const reply = el.querySelector("#ask-aiden .msg.agent")!;
     await act(async () => [...reply.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Not right")!.click());
     const input = reply.querySelector<HTMLInputElement>(".not-right input")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "It went to the wrong client");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(input, "It went to the wrong client");
     await act(async () => [...reply.querySelectorAll<HTMLButtonElement>(".not-right button")].find((b) => b.textContent === "Send")!.click());
     await settle();
     expect(sent.find((s) => s.path === "/api/tasks/t-chat/not-right")?.body).toEqual({ text: "It went to the wrong client", reply: "c2" });
@@ -286,10 +270,7 @@ describe("what the thread shows", () => {
   const typeAnswer = async (el: Element, text: string) => {
     const form = el.querySelector("#ask-aiden .qform")!;
     const input = form.querySelector<HTMLInputElement>("input.q-own")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(input, text);
     await act(async () => [...form.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Send answer")!.click());
     await settle();
   };
@@ -325,7 +306,7 @@ describe("a chat that doesn't exist yet", () => {
     await settle();
     const box = el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!;
     expect(box).not.toBeNull();
-    await type(box, "hello");
+    await typeInto(box, "hello");
     await enter(box);
     await settle();
     expect(sent.find((s) => s.path === "/api/agents/chief-of-staff/chat")?.body).toMatchObject({ body: "hello" });
@@ -347,7 +328,7 @@ describe("a chat that doesn't exist yet", () => {
     await key("j", { metaKey: true });
     await settle();
     const box = el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!;
-    await type(box, "hello");
+    await typeInto(box, "hello");
     await enter(box);
     // The kernel hasn't answered: the typed message is already a row, and the composer is read-only behind it.
     const pending = el.querySelector("#ask-aiden .msg.owner.pending.sending")!;
@@ -381,7 +362,7 @@ describe("a chat that doesn't exist yet", () => {
     await key("j", { metaKey: true });
     await settle();
     const box = el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!;
-    await type(box, "hello");
+    await typeInto(box, "hello");
     await enter(box);
     await settle();
     const failed = el.querySelector("#ask-aiden .msg.owner.pending.failed")!;
@@ -419,7 +400,7 @@ describe("a chat that doesn't exist yet", () => {
     const input = el.querySelector<HTMLInputElement>('#ask-aiden input[type="file"]')!;
     Object.defineProperty(input, "files", { value: [new File(["log"], "build.log", { type: "text/plain" }), new File(["shot"], "screenshot.png", { type: "image/png" })], configurable: true });
     await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
-    await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see the logs");
+    await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see the logs");
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
     const failed = el.querySelector("#ask-aiden .msg.owner.pending.failed")!;
@@ -454,7 +435,7 @@ describe("a chat that doesn't exist yet", () => {
     const input = el.querySelector<HTMLInputElement>('#ask-aiden input[type="file"]')!;
     Object.defineProperty(input, "files", { value: [new File(["log"], "build.log", { type: "text/plain" })], configurable: true });
     await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
-    await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see the log");
+    await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see the log");
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
     const failed = el.querySelector("#ask-aiden .msg.owner.pending.failed")!;
@@ -465,23 +446,29 @@ describe("a chat that doesn't exist yet", () => {
     expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("build.log");
   });
 
-  it("starts the chat with a file alone: fixed words open it, then the file attaches", async () => {
-    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "Attached a file")], files: [{ id: "f1", name: "screenshot.png", size: 4 }] }) };
-    stubGlobal("EventSource", FakeSource);
-    const { el, sent } = await mountApp("#/", (path, method) => {
-      if (path === "/api/agents") return answer(freshAgents);
-      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
-      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
-      if (path === "/api/tasks/t-chat/attachments" && method === "POST") return answer({ id: "f1" });
-      if (path === "/api/tasks/t-chat") return answer(state.thread);
-      return undefined;
-    });
+  /** Routes for a chat that does not exist yet: the first post makes it, `attachments` answers the file upload. */
+  const firstChat = (state: { made: boolean; thread: unknown }, attachments: () => unknown) => (path: string, method: string) => {
+    if (path === "/api/agents") return answer(freshAgents);
+    if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
+    if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
+    if (path === "/api/tasks/t-chat/attachments" && method === "POST") return attachments();
+    if (path === "/api/tasks/t-chat") return answer(state.thread);
+    return undefined;
+  };
+  /** Opens Ask Aiden and picks `screenshot.png` in its file input. */
+  const pickScreenshot = async (el: HTMLElement) => {
     await key("j", { metaKey: true });
     await settle();
     const input = el.querySelector<HTMLInputElement>('#ask-aiden input[type="file"]')!;
-    const file = new File(["shot"], "screenshot.png", { type: "image/png" });
-    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    Object.defineProperty(input, "files", { value: [new File(["shot"], "screenshot.png", { type: "image/png" })], configurable: true });
     await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+  };
+
+  it("starts the chat with a file alone: fixed words open it, then the file attaches", async () => {
+    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "Attached a file")], files: [{ id: "f1", name: "screenshot.png", size: 4 }] }) };
+    stubGlobal("EventSource", FakeSource);
+    const { el, sent } = await mountApp("#/", firstChat(state, () => answer({ id: "f1" })));
+    await pickScreenshot(el);
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
     const posts = sent.filter((s) => s.method === "POST").map((s) => s.path);
@@ -500,21 +487,9 @@ describe("a chat that doesn't exist yet", () => {
     let release!: () => void;
     const upload = new Promise<void>((r) => (release = r));
     stubGlobal("EventSource", FakeSource);
-    const { el } = await mountApp("#/", (path, method) => {
-      if (path === "/api/agents") return answer(freshAgents);
-      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
-      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
-      if (path === "/api/tasks/t-chat/attachments" && method === "POST") return upload.then(() => answer({ code: "upload_failed", why: "upload refused" }, 422));
-      if (path === "/api/tasks/t-chat") return answer(state.thread);
-      return undefined;
-    });
-    await key("j", { metaKey: true });
-    await settle();
-    const input = el.querySelector<HTMLInputElement>('#ask-aiden input[type="file"]')!;
-    const file = new File(["shot"], "screenshot.png", { type: "image/png" });
-    Object.defineProperty(input, "files", { value: [file], configurable: true });
-    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
-    await type(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see the log");
+    const { el } = await mountApp("#/", firstChat(state, () => upload.then(() => answer({ code: "upload_failed", why: "upload refused" }, 422))));
+    await pickScreenshot(el);
+    await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see the log");
     await enter(el.querySelector("#ask-aiden textarea")!);
     FakeSource.all.find((s) => s.url === "/api/events")!.emit("chat", { task: "t-chat" });
     await settle(14);
@@ -545,12 +520,9 @@ describe("a chat that doesn't exist yet", () => {
       if (path === "/api/tasks/t-chat") return answer(thread());
       return answer({ error: `no route ${init?.method ?? "GET"} ${path}` }, 404);
     });
-    const el = document.createElement("div");
-    document.body.append(el);
-    root = createRoot(el);
-    await act(async () => root!.render(createElement(AgentChat, { agent: { key: "chief-of-staff", name: "Aiden" }, mobile: false, mates: [], go: () => {}, onSignIn: () => {}, toast: () => {} })));
+    const el = await mountNode(createElement(AgentChat, { agent: { key: "chief-of-staff", name: "Aiden" }, mobile: false, mates: [], go: () => {}, onSignIn: () => {}, toast: () => {} }));
     await settle();
-    await type(el.querySelector<HTMLTextAreaElement>("textarea")!, "keep these words");
+    await typeInto(el.querySelector<HTMLTextAreaElement>("textarea")!, "keep these words");
     expect(localStorage.getItem("draft:first:chief-of-staff")).toBe("keep these words");
     // A message from another view made the chat: the pane reloads and shows the conversation.
     state.current = "t-chat";
@@ -575,7 +547,7 @@ describe("a new chat from a teammate's page", () => {
     });
     await settle();
     const box = el.querySelector<HTMLTextAreaElement>(".mate-chat textarea")!;
-    await type(box, "Where is the offsite?");
+    await typeInto(box, "Where is the offsite?");
     expect(localStorage.getItem("draft:new:chief-of-staff")).toBe("Where is the offsite?");
     await enter(box);
     const pending = el.querySelector(".mate-chat .msg.owner.pending.sending")!;
@@ -632,7 +604,7 @@ describe("a new chat from a teammate's page", () => {
     });
     await settle();
     const box = el.querySelector<HTMLTextAreaElement>(".mate-chat textarea")!;
-    await type(box, "hello");
+    await typeInto(box, "hello");
     await enter(box);
     await settle();
     const retry = [...el.querySelectorAll<HTMLButtonElement>(".mate-chat .msg.owner.pending.failed button")].find((b) => b.textContent === "Retry")!;
@@ -663,11 +635,11 @@ describe("a new chat from a teammate's page", () => {
     const input = el.querySelector<HTMLInputElement>('.mate-chat input[type="file"]')!;
     Object.defineProperty(input, "files", { value: [new File(["log"], "build.log", { type: "text/plain" })], configurable: true });
     await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
-    await type(box, "see the log");
+    await typeInto(box, "see the log");
     await enter(box);
     await settle();
     // The chat exists and only its file was refused. The owner writes more before retrying the file.
-    await type(box, "see the log and the plan");
+    await typeInto(box, "see the log and the plan");
     const retry = [...el.querySelectorAll<HTMLButtonElement>(".mate-chat .msg.owner.pending.failed button")].find((b) => b.textContent === "Retry")!;
     await act(async () => retry.click());
     await settle();
@@ -693,7 +665,7 @@ describe("several chats", () => {
     await act(async () => [...panel(el).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "New chat")!.click());
     await settle();
     const box = panel(el).querySelector<HTMLTextAreaElement>("textarea")!;
-    await type(box, "Where is the offsite?");
+    await typeInto(box, "Where is the offsite?");
     await enter(box);
     await settle();
     expect(sent.find((s) => s.path === "/api/chats")?.body).toEqual({ agent: "chief-of-staff", text: "Where is the offsite?", request: expect.stringMatching(UUID) });
@@ -701,7 +673,7 @@ describe("several chats", () => {
     expect(panel(el).textContent).toContain("Where is the offsite?");
     expect(sent.some((s) => s.path === "/api/agents/chief-of-staff/chat")).toBe(false);
     // A message in it goes to that chat, by its own id.
-    await type(panel(el).querySelector<HTMLTextAreaElement>("textarea")!, "and the date?");
+    await typeInto(panel(el).querySelector<HTMLTextAreaElement>("textarea")!, "and the date?");
     await enter(panel(el).querySelector("textarea")!);
     await settle();
     expect(sent.find((s) => s.path === "/api/tasks/t-new/comments")?.body).toEqual({ body: "and the date?", request: expect.stringMatching(UUID) });

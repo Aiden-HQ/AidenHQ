@@ -6,7 +6,7 @@ import { trialRuns, unarmedSql } from "../../work/index.ts";
 import { validZone } from "../../settings/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { AgentPage, AgentRun, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates, TeammateTrial } from "../contract.ts";
-import { identifier, iso, isoOrNull, Num, revsOf, revsSql } from "./common.ts";
+import { agentRef, identifier, iso, isoOrNull, Num, revsOf, revsSql, taskRef } from "./common.ts";
 import { needs } from "./needs.ts";
 
 // An agent's `teammate:` card, from a loaded manifest or a marketplace listing's (unchecked) one: one that doesn't parse is no teammate.
@@ -86,7 +86,7 @@ export async function teamStrip(tx: Tx, ws: WorkspaceId, reg: Registry | undefin
   return rows.flatMap((x) => {
     const r = TeamState.extend({ module: z.string().nullable() }).parse(x);
     const t = card(teammateOf(declOf(reg, r.module, r.key)?.teammate));
-    return t ? [{ agent: { key: r.key, name: r.name }, job: t.job, face: t.face, state: stateOf(r) }] : [];
+    return t ? [{ agent: agentRef(r), job: t.job, face: t.face, state: stateOf(r) }] : [];
   });
 }
 type HomeTeam = { agent: { key: string; name: string }; job: string; face: TeammateCard["face"]; state: RosterAgent["state"] };
@@ -137,7 +137,6 @@ export async function roster(tx: Tx, ws: WorkspaceId, only?: string, reg?: Regis
 const card = (t: ReturnType<typeof teammateOf>): TeammateCard | null => (t ? { job: t.job, sample: t.sample, face: t.face, staff: t.staff } : null);
 
 const Ref = z.object({ id: z.string(), number: Num, title: z.string(), key: z.string(), name: z.string() });
-const taskRef = (r: { id: string; number: number; title: string }) => ({ id: r.id, identifier: identifier(r.number), title: r.title });
 
 async function behindRows(tx: Tx, ws: WorkspaceId, agent?: string): Promise<BehindRow[]> {
   const { rows } = await tx.query(
@@ -148,7 +147,7 @@ async function behindRows(tx: Tx, ws: WorkspaceId, agent?: string): Promise<Behi
   );
   return rows.map((r) => {
     const s = z.object({ id: z.string(), kinds: z.array(z.string()), sources: z.array(z.string()), position: z.coerce.string(), key: z.string(), name: z.string() }).parse(r);
-    return { id: s.id, agent: { key: s.key, name: s.name }, kinds: s.kinds, sources: s.sources, position: s.position };
+    return { id: s.id, agent: agentRef(s), kinds: s.kinds, sources: s.sources, position: s.position };
   });
 }
 
@@ -172,11 +171,11 @@ export async function attention(tx: Tx, ws: WorkspaceId, now: Date): Promise<Att
   return {
     failed: failed.rows.map((x) => {
       const r = Since.extend({ why: z.string().nullable() }).parse(x);
-      return { task: taskRef(r), agent: { key: r.key, name: r.name }, since: iso(r.since), why: r.why ? { text: r.why, untrusted: true } : null };
+      return { task: taskRef(r), agent: agentRef(r), since: iso(r.since), why: r.why ? { text: r.why, untrusted: true } : null };
     }),
     idle: idle.rows.map((x) => {
       const r = Since.parse(x);
-      return { task: taskRef(r), agent: { key: r.key, name: r.name }, since: iso(r.since) };
+      return { task: taskRef(r), agent: agentRef(r), since: iso(r.since) };
     }),
     behind: await behindRows(tx, ws),
   };
@@ -268,7 +267,7 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, user: 
     runs,
     tasks: tasks.rows.map((x) => {
       const t = z.object({ id: z.string(), number: Num, title: z.string(), status: z.enum(["open", "waiting_owner", "done", "cancelled"]), updated_at: z.date() }).parse(x);
-      return { task: { id: t.id, identifier: identifier(t.number), title: t.title }, status: t.status, updatedAt: iso(t.updated_at) };
+      return { task: taskRef(t), status: t.status, updatedAt: iso(t.updated_at) };
     }),
     needs: await agentNeeds(tx, { ws, user, now }, key),
     behind: await behindRows(tx, ws, key),
@@ -286,7 +285,7 @@ export async function chatsOf(tx: Tx, ws: WorkspaceId, key: string, page: { offs
   const current = z.string().nullable().parse(cur.rows[0].chat_task);
   const row = (x: unknown): ChatRow => {
     const t = ChatSql.parse(x);
-    return { task: { id: t.id, identifier: identifier(t.number), title: t.title }, open: t.status === "open" || t.status === "waiting_owner", settled: t.settled_at !== null, current: t.id === current, updatedAt: iso(t.updated_at), link: t.conversation_url };
+    return { task: taskRef(t), open: t.status === "open" || t.status === "waiting_owner", settled: t.settled_at !== null, current: t.id === current, updatedAt: iso(t.updated_at), link: t.conversation_url };
   };
   const own = current ? await tx.query(`select ${CHAT_COLUMNS} from core.tasks t where t.workspace_id = $1 and t.id = $2`, [ws, current]) : undefined;
   const { rows } = await tx.query(
@@ -428,7 +427,7 @@ export async function scorecard(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { no
   const weekCards = cards.filter((c) => inWeek(c.day));
   return {
     window: { from: iso(day.from), days: 7 },
-    done: { count: thisWeek.length, prior: done.length - thisWeek.length, tasks: thisWeek.slice(0, 20).map((t) => ({ id: t.id, identifier: identifier(t.number), title: t.title })) },
+    done: { count: thisWeek.length, prior: done.length - thisWeek.length, tasks: thisWeek.slice(0, 20).map(taskRef) },
     approvals: { filed: weekCards.length, rejected: weekCards.filter((c) => c.state === "rejected").length, priorRejected: cards.filter((c) => !inWeek(c.day) && c.state === "rejected").length },
     runsFailed: failed,
     cost: { usd: weekUsd, prior: usd((d) => !inWeek(d)), perDone: thisWeek.length ? weekUsd / thisWeek.length : null, billed: spend.filter((s) => inWeek(s.day)).every((s) => s.billed) },

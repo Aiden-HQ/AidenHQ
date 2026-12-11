@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, randomBytes, timingSafeEqual, createPrivateKey, createPublicKey } from "node:crypto";
 import { z } from "zod";
-import type { Http } from "../http/index.ts";
+import { readJson, type Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
 import { errText, type Refusal, refuse, serviceName, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
@@ -382,10 +382,6 @@ export function createGate(d: GateDeps) {
   };
   const json = (status: number, body: unknown) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
   const hidden = () => new Response("not found", { status: 404 });
-  const bodyOf = async <S extends z.ZodType>(req: Request, s: S): Promise<z.infer<S> | undefined> => {
-    const r = s.safeParse(await req.json().catch(() => undefined));
-    return r.success ? r.data : undefined;
-  };
 
   return {
     isGate,
@@ -452,14 +448,14 @@ export function createGate(d: GateDeps) {
       http.route("GET", "/v1/gate/routes", async (req) => (isGate(req) ? json(200, await gateTable(d)) : hidden()));
       http.route("POST", "/v1/gate/who", async (req) => {
         if (!isGate(req)) return hidden();
-        const q = await bodyOf(req, z.object({ host: z.string(), email: z.string().optional(), session: z.string().optional() }));
+        const q = await readJson(req, z.object({ host: z.string(), email: z.string().optional(), session: z.string().optional() }));
         if (!q || (q.email === undefined) === (q.session === undefined)) return json(400, { why: "send host and one of email or session" });
         const w = await whoIs(d, { host: q.host, ...(q.email !== undefined ? { email: q.email } : {}), ...(q.session !== undefined ? { session: q.session } : {}) });
         return "status" in w ? json(w.status, { why: w.why }) : json(200, w);
       });
       http.route("POST", "/v1/gate/mine", async (req) => {
         if (!isGate(req)) return hidden();
-        const q = await bodyOf(req, z.object({ host: z.string(), email: z.string().optional(), session: z.string().optional() }));
+        const q = await readJson(req, z.object({ host: z.string(), email: z.string().optional(), session: z.string().optional() }));
         if (!q || (q.email === undefined) === (q.session === undefined)) return json(400, { why: "send host and one of email or session" });
         const w = await myAppsFor(d, { host: q.host, ...(q.email !== undefined ? { email: q.email } : {}), ...(q.session !== undefined ? { session: q.session } : {}) });
         return "status" in w ? json(w.status, { why: w.why }) : json(200, w);
@@ -469,28 +465,28 @@ export function createGate(d: GateDeps) {
       const named = (q: { email?: string | undefined; session?: string | undefined }) => (q.email === undefined) !== (q.session === undefined);
       http.route("POST", "/v1/gate/access/page", async (req) => {
         if (!isGate(req)) return hidden();
-        const q = await bodyOf(req, AccessQ);
+        const q = await readJson(req, AccessQ);
         if (!q || !named(q)) return json(400, { why: "send host, app and one of email or session" });
         const r = await accessPageFor(d, who(q), q.app);
         return "status" in r ? json(r.status, { why: r.why }) : json(200, r);
       });
       http.route("POST", "/v1/gate/access/role", async (req) => {
         if (!isGate(req)) return hidden();
-        const q = await bodyOf(req, AccessQ.extend({ target: z.string().max(400), role: z.string().regex(ROLE).nullable() }));
+        const q = await readJson(req, AccessQ.extend({ target: z.string().max(400), role: z.string().regex(ROLE).nullable() }));
         if (!q || !named(q)) return json(400, { why: "send host, app, target, role and one of email or session" });
         const r = await accessChangeFor(d, who(q), q.app, { email: q.target, role: q.role });
         return "status" in r ? json(r.status, { why: r.why }) : json(200, r);
       });
       http.route("POST", "/v1/gate/access/default", async (req) => {
         if (!isGate(req)) return hidden();
-        const q = await bodyOf(req, AccessQ.extend({ role: z.string().regex(ROLE) }));
+        const q = await readJson(req, AccessQ.extend({ role: z.string().regex(ROLE) }));
         if (!q || !named(q)) return json(400, { why: "send host, app, role and one of email or session" });
         const r = await accessChangeFor(d, who(q), q.app, { default: q.role });
         return "status" in r ? json(r.status, { why: r.why }) : json(200, r);
       });
       http.route("POST", "/v1/gate/handoff", async (req) => {
         if (!isGate(req)) return hidden();
-        const q = await bodyOf(req, z.object({ code: z.string().max(512), host: z.string(), state: z.string().regex(STATE) }));
+        const q = await readJson(req, z.object({ code: z.string().max(512), host: z.string(), state: z.string().regex(STATE) }));
         if (!q) return json(400, { why: "send code, host and state" });
         // One use, and a session only when the code was good: both in one transaction, so a failed insert spends nothing.
         const token = randomBytes(32).toString("base64url");
@@ -507,14 +503,14 @@ export function createGate(d: GateDeps) {
       });
       http.route("POST", "/v1/gate/sign-out", async (req) => {
         if (!isGate(req)) return hidden();
-        const q = await bodyOf(req, z.object({ host: z.string(), session: z.string() }));
+        const q = await readJson(req, z.object({ host: z.string(), session: z.string() }));
         if (!q) return json(400, { why: "send host and session" });
         await d.store.pool.query("delete from core.gate_sessions where token_hash = $1 and host = $2 and workspace_id = $3", [sha256(q.session), q.host, d.ws]);
         return json(200, { ok: true });
       });
       http.route("POST", "/v1/gate/app-session", async (req) => {
         if (!isGate(req)) return hidden();
-        const q = await bodyOf(req, z.object({ token: z.string(), app: z.string() }));
+        const q = await readJson(req, z.object({ token: z.string(), app: z.string() }));
         if (q?.token.startsWith("ahqb_")) {
           const b = await d.boxSession?.(q.token, q.app);
           return b ? json(200, { ...b, read_only: true }) : json(401, { why: "this app session has ended" });

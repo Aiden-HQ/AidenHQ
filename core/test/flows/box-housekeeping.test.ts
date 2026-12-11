@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { codePart } from "../../src/code/index.ts";
 
-// Codex-runtime housekeeping on real Postgres with a stub launcher: agent volumes are reclaimed on legacy's schedule, and the
+// Box housekeeping on real Postgres with a stub launcher: agent volumes are reclaimed on legacy's schedule, and the
 // reconciler reaches a box that has just committed before the rows it was already tracking.
 
 let w: World | undefined;
@@ -22,6 +22,32 @@ afterEach(async () => {
 });
 
 const DAY = 86_400_000;
+const MIN = 60_000;
+
+// One task with its boxes, as rows: `closed` (ms ago) marks it done; each box has a state, when it ended and when it started (ms
+// ago). Live boxes have not ended. Returns the task's volume.
+type SeedBox = { state: string; ended: number; created?: number };
+type SeedTask = { status?: "done" | "open" | undefined; closed?: number; boxes: SeedBox[] };
+async function seedTask(x: World, a: AgentId, name: string, c: SeedTask, now: Date) {
+  const ago = (ms: number) => new Date(now.getTime() - ms);
+  const task: TaskId = await x.task(a, { title: name });
+  await x.settled(task);
+  const volume = agentVolume(x.ws, a, task);
+  await x.db.owner.tx(async (t) => {
+    if (c.status === "done") await t.query("update core.tasks set status = 'done', updated_at = $3 where workspace_id = $1 and id = $2", [x.ws, task, ago(c.closed ?? 0)]);
+    for (const [i, b] of c.boxes.entries()) {
+      const item = `wi-${name}-${i}`, live = ["launching", "running", "stopping"].includes(b.state);
+      await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, item, a, task]);
+      await t.query(
+        "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) values ($1, $2, 'session', $3, $4, $5, $6, '{}', $7, $8, $8, $9, 1)",
+        [x.ws, `sbx-${name}-${i}`, item, a, task, b.state, live ? null : ago(b.ended), ago(b.created ?? b.ended), volume],
+      );
+    }
+  });
+  return volume;
+}
+const removedVolumes = (launcher: ReturnType<typeof stubLauncher>) => launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call.replace("DELETE /volumes/", ""));
+const clientOf = (launcher: ReturnType<typeof stubLauncher>) => launcherClient({ url: launcher.url, key: () => "k" });
 
 // `inUse`: volumes Docker refuses to remove; `hold`: when set, a tracked row's result read waits for it (a slow launcher call).
 function stubLauncher() {
@@ -84,50 +110,50 @@ async function setup(launcher: ReturnType<typeof stubLauncher>) {
   return w;
 }
 
-test("an agent volume is reclaimed on legacy's schedule and never while a box uses it", async () => {
-  const launcher = stubLauncher();
-  const x = await setup(launcher);
-  const a: AgentId = await x.agent("eng");
-  const now = new Date();
-  const ago = (days: number) => new Date(now.getTime() - days * DAY);
-  // One task per case: its status, when it closed, and its boxes (state, when each ended).
-  const mk = async (name: string, c: { status?: "done" | "open"; closed?: number; boxes: { state: string; ended: number; created?: number }[] }) => {
-    const task: TaskId = await x.task(a, { title: name });
-    await x.settled(task);
-    const volume = agentVolume(x.ws, a, task);
-    await x.db.owner.tx(async (t) => {
-      if (c.status === "done") await t.query("update core.tasks set status = 'done', updated_at = $3 where workspace_id = $1 and id = $2", [x.ws, task, ago(c.closed ?? 0)]);
-      for (const [i, b] of c.boxes.entries()) {
-        const item = `wi-${name}-${i}`, live = ["launching", "running", "stopping"].includes(b.state);
-        await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, item, a, task]);
-        await t.query(
-          "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) values ($1, $2, 'session', $3, $4, $5, $6, '{}', $7, $8, $8, $9, 1)",
-          [x.ws, `sbx-${name}-${i}`, item, a, task, b.state, live ? null : ago(b.ended), ago(b.created ?? b.ended), volume],
-        );
-      }
-    });
-    return volume;
-  };
-  const closed = await mk("closed", { status: "done", closed: 2, boxes: [{ state: "collected", ended: 2 }] });
-  const justClosed = await mk("just-closed", { status: "done", closed: 0.02, boxes: [{ state: "collected", ended: 0.02 }] });
-  const idle = await mk("idle", { boxes: [{ state: "collected", ended: 4 }] });
-  const recent = await mk("recent", { boxes: [{ state: "collected", ended: 1 }] });
+// Each row is one task on its own: whether its volume is reclaimed at `now`. A closed task's volume goes after an hour (a reopen or a
+// run started since keeps it); an idle open task's after three days; never one a live box mounts, and a volume Docker refuses
+// (`busy`) is asked for but stays on its row.
+const reclaimRows: { name: string; task: SeedTask; busy?: boolean; reclaimed: boolean }[] = [
+  { name: "closed two days ago", task: { status: "done", closed: 2 * DAY, boxes: [{ state: "collected", ended: 2 * DAY }] }, reclaimed: true },
+  { name: "closed 61 minutes ago", task: { status: "done", closed: 61 * MIN, boxes: [{ state: "collected", ended: 66 * MIN }] }, reclaimed: true },
+  { name: "closed 55 minutes ago", task: { status: "done", closed: 55 * MIN, boxes: [{ state: "collected", ended: 60 * MIN }] }, reclaimed: false },
+  { name: "just closed", task: { status: "done", closed: 0.02 * DAY, boxes: [{ state: "collected", ended: 0.02 * DAY }] }, reclaimed: false },
+  { name: "idle four days", task: { boxes: [{ state: "collected", ended: 4 * DAY }] }, reclaimed: true },
+  { name: "recent, open", task: { boxes: [{ state: "collected", ended: DAY }] }, reclaimed: false },
+  { name: "reopened after its box ended", task: { status: "open", boxes: [{ state: "collected", ended: 66 * MIN }] }, reclaimed: false },
   // A run started after the task closed: the closed rule no longer applies, and the box's end is recent.
-  const resumed = await mk("resumed", { status: "done", closed: 2, boxes: [{ state: "collected", ended: 3 }, { state: "collected", ended: 0.2, created: 1 }] });
-  const stopping = await mk("stopping", { status: "done", closed: 5, boxes: [{ state: "collected", ended: 5 }, { state: "stopping", ended: 0, created: 4 }] });
-  const busy = await mk("busy", { status: "done", closed: 5, boxes: [{ state: "collected", ended: 5 }] });
-  launcher.inUse.add(busy);
-
-  await reclaimVolumes(x.core.store, launcherClient({ url: launcher.url, key: () => "k" }), now);
-  const removed = launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call.replace("DELETE /volumes/", ""));
-  expect(removed.sort()).toEqual([closed, idle, busy].sort());
-  const volumes = Object.fromEntries((await x.q("select id, volume from core.sandboxes")).map((r) => [r.id, r.volume]));
-  expect(volumes["sbx-closed-0"]).toBeNull();
-  expect(volumes["sbx-idle-0"]).toBeNull();
-  for (const [id, v] of [["sbx-just-closed-0", justClosed], ["sbx-recent-0", recent], ["sbx-resumed-1", resumed], ["sbx-stopping-1", stopping], ["sbx-busy-0", busy]] as const) expect(volumes[id]).toBe(v);
-  expect(removed).not.toContain(stopping);
-  expect(removed).not.toContain(resumed);
+  { name: "resumed after it closed", task: { status: "done", closed: 2 * DAY, boxes: [{ state: "collected", ended: 3 * DAY }, { state: "collected", ended: 0.2 * DAY, created: DAY }] }, reclaimed: false },
+  { name: "run started a minute after it closed", task: { status: "done", closed: 61 * MIN, boxes: [{ state: "collected", ended: 60 * MIN }] }, reclaimed: false },
+  { name: "a box still stopping", task: { status: "done", closed: 5 * DAY, boxes: [{ state: "collected", ended: 5 * DAY }, { state: "stopping", ended: 0, created: 4 * DAY }] }, reclaimed: false },
+  { name: "Docker keeps it (in use)", task: { status: "done", closed: 5 * DAY, boxes: [{ state: "collected", ended: 5 * DAY }] }, busy: true, reclaimed: false },
+];
+// The rows share one world, in order (the volume Docker refuses goes last: it stays due); each reclaims what is due on its own task.
+let reclaim: { x: World; agent: AgentId; launcher: ReturnType<typeof stubLauncher>; stop: (() => void | Promise<void>)[] } | undefined;
+afterAll(async () => {
+  await reclaim?.x.close();
+  for (const f of reclaim?.stop.reverse() ?? []) await f();
 });
+for (const [n, r] of reclaimRows.entries())
+  test(`an agent volume is reclaimed on legacy's schedule and never while a box uses it: ${r.name}`, async () => {
+    if (!reclaim) {
+      const launcher = stubLauncher();
+      const x = await setup(launcher);
+      w = undefined;
+      reclaim = { x, agent: await x.agent("eng"), launcher, stop: cleanup.splice(0) };
+    }
+    const { x, agent, launcher } = reclaim;
+    const now = new Date();
+    const volume = await seedTask(x, agent, `r${n}`, r.task, now);
+    if (r.busy) launcher.inUse.add(volume);
+    launcher.calls.length = 0;
+    await reclaimVolumes(x.core.store, clientOf(launcher), now);
+    // Asked for exactly when due, or when Docker then refuses it.
+    expect(removedVolumes(launcher)).toEqual(r.reclaimed || r.busy ? [volume] : []);
+    // Every seeded box record is still there; its volume is cleared only by a reclaim Docker accepted.
+    const ids = r.task.boxes.map((_, i) => `sbx-r${n}-${i}`).sort();
+    const rows = await x.q("select id, volume from core.sandboxes where id = any($1) order by id", [ids]);
+    expect(rows.map((row) => [row.id, row.volume])).toEqual(ids.map((id) => [id, r.reclaimed ? null : volume]));
+  });
 
 test("a closed task's volume is trimmed once, after its boxes are done, and again after a reopen and a second closing", async () => {
   const launcher = stubLauncher();
@@ -135,25 +161,12 @@ test("a closed task's volume is trimmed once, after its boxes are done, and agai
   const a: AgentId = await x.agent("eng");
   const now = new Date();
   const ago = (days: number) => new Date(now.getTime() - days * DAY);
-  const mk = async (name: string, c: { status: "done" | "open"; state: string }) => {
-    const task: TaskId = await x.task(a, { title: name });
-    await x.settled(task);
-    const volume = agentVolume(x.ws, a, task);
-    await x.db.owner.tx(async (t) => {
-      if (c.status === "done") await t.query("update core.tasks set status = 'done', updated_at = $3 where workspace_id = $1 and id = $2", [x.ws, task, ago(0.1)]);
-      const item = `wi-${name}`, live = c.state === "running";
-      await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, item, a, task]);
-      await t.query(
-        "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) values ($1, $2, 'session', $3, $4, $5, $6, '{}', $7, $8, $8, $9, 1)",
-        [x.ws, `sbx-${name}`, item, a, task, c.state, live ? null : ago(0.2), ago(0.2), volume],
-      );
-    });
-    return volume;
-  };
+  const mk = (name: string, c: { status: "done" | "open"; state: string }) =>
+    seedTask(x, a, name, { status: c.status, closed: 0.1 * DAY, boxes: [{ state: c.state, ended: 0.2 * DAY }] }, now);
   const closed = await mk("closed", { status: "done", state: "collected" });
   await mk("open", { status: "open", state: "collected" });
   await mk("running", { status: "done", state: "running" });
-  const client = launcherClient({ url: launcher.url, key: () => "k" });
+  const client = clientOf(launcher);
   const trims = () => launcher.calls.filter((c) => c.call.startsWith("POST /volumes/")).map((c) => c.call.replace(/^POST \/volumes\/|\/trim.*$/g, ""));
   await trimClosedVolumes(x.core.store, client, "img:1", now);
   expect(trims()).toEqual([closed]);
@@ -164,13 +177,13 @@ test("a closed task's volume is trimmed once, after its boxes are done, and agai
   // Reopened: a new run on the volume; closed again later, it is trimmed again.
   await x.db.owner.tx(async (t) => {
     await t.query(
-      "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) select workspace_id, 'sbx-closed-2', 'session', work_item, agent_id, task_id, 'collected', '{}', $2, $3, $3, volume, 1 from core.sandboxes where workspace_id = $1 and id = 'sbx-closed'",
+      "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) select workspace_id, 'sbx-closed-2', 'session', work_item, agent_id, task_id, 'collected', '{}', $2, $3, $3, volume, 1 from core.sandboxes where workspace_id = $1 and id = 'sbx-closed-0'",
       [x.ws, ago(0.05), ago(0.05)],
     );
   });
   await trimClosedVolumes(x.core.store, client, "img:1", now);
   expect(trims()).toEqual([closed]);
-  await x.db.owner.tx((t) => t.query("update core.tasks set updated_at = $2 where workspace_id = $1 and status = 'done' and id in (select task_id from core.sandboxes where id = 'sbx-closed')", [x.ws, now]));
+  await x.db.owner.tx((t) => t.query("update core.tasks set updated_at = $2 where workspace_id = $1 and status = 'done' and id in (select task_id from core.sandboxes where id = 'sbx-closed-0')", [x.ws, now]));
   await trimClosedVolumes(x.core.store, client, "img:1", now);
   expect(trims()).toEqual([closed, closed]);
 });
@@ -179,7 +192,7 @@ test("the shared package cache is capped only while no session runs", async () =
   const launcher = stubLauncher();
   const x = await setup(launcher);
   const a: AgentId = await x.agent("eng");
-  const client = launcherClient({ url: launcher.url, key: () => "k" });
+  const client = clientOf(launcher);
   const capped = () => launcher.calls.filter((c) => c.call.startsWith("POST /pkg-cache/cap")).length;
   const task: TaskId = await x.task(a, { title: "live" });
   await x.settled(task);
@@ -205,62 +218,13 @@ test("the shared package cache is capped only while no session runs", async () =
   expect(launcher.calls.find((c) => c.call.includes("/pkg-cache/cap"))?.call).toContain("max=20000000000");
 });
 
-test("a closed task's volume goes 1 hour after it closed; a reopen or a run started since keeps it", async () => {
-  const launcher = stubLauncher();
-  const x = await setup(launcher);
-  const a: AgentId = await x.agent("eng");
-  const closedAt = new Date();
-  const MIN = 60_000;
-  const mk = async (name: string, c: { status: "done" | "open"; started: number }) => {
-    const task: TaskId = await x.task(a, { title: name });
-    await x.settled(task);
-    const volume = agentVolume(x.ws, a, task);
-    await x.db.owner.tx(async (t) => {
-      await t.query("update core.tasks set status = $3, updated_at = $4 where workspace_id = $1 and id = $2", [x.ws, task, c.status, closedAt]);
-      await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, `wi-${name}`, a, task]);
-      const at = new Date(closedAt.getTime() + c.started * MIN);
-      await t.query(
-        "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) values ($1, $2, 'session', $3, $4, $5, 'collected', '{}', $6, $6, $6, $7, 1)",
-        [x.ws, `sbx-${name}`, `wi-${name}`, a, task, at, volume],
-      );
-    });
-    return volume;
-  };
-  const closed = await mk("closed", { status: "done", started: -5 });
-  const reopened = await mk("reopened", { status: "open", started: -5 });
-  const reran = await mk("reran", { status: "done", started: 1 });
-  const removed = () => launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call.replace("DELETE /volumes/", ""));
-  const client = launcherClient({ url: launcher.url, key: () => "k" });
-
-  await reclaimVolumes(x.core.store, client, new Date(closedAt.getTime() + 59 * MIN));
-  expect(removed()).toEqual([]);
-  await reclaimVolumes(x.core.store, client, new Date(closedAt.getTime() + 61 * MIN));
-  expect(removed()).toEqual([closed]);
-  expect(removed()).not.toContain(reopened);
-  expect(removed()).not.toContain(reran);
-});
-
 test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, early; never a live one; and stops once there is room", async () => {
   const launcher = stubLauncher();
   const x = await setup(launcher);
   const a: AgentId = await x.agent("eng");
   const now = new Date();
-  const ago = (days: number) => new Date(now.getTime() - days * DAY);
-  const mk = async (name: string, c: { status?: "done" | "open"; closed?: number; state: string; ended: number }) => {
-    const task: TaskId = await x.task(a, { title: name });
-    await x.settled(task);
-    const volume = agentVolume(x.ws, a, task);
-    await x.db.owner.tx(async (t) => {
-      if (c.status === "done") await t.query("update core.tasks set status = 'done', updated_at = $3 where workspace_id = $1 and id = $2", [x.ws, task, ago(c.closed ?? 0)]);
-      const item = `wi-${name}`, live = ["launching", "running", "stopping"].includes(c.state);
-      await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, item, a, task]);
-      await t.query(
-        "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) values ($1, $2, 'session', $3, $4, $5, $6, '{}', $7, $8, $8, $9, 1)",
-        [x.ws, `sbx-${name}`, item, a, task, c.state, live ? null : ago(c.ended), ago(c.ended), volume],
-      );
-    });
-    return volume;
-  };
+  const mk = (name: string, c: { status?: "done" | "open"; closed?: number; state: string; ended: number }) =>
+    seedTask(x, a, name, { status: c.status, closed: (c.closed ?? 0) * DAY, boxes: [{ state: c.state, ended: c.ended * DAY }] }, now);
   // Every one of these is inside its days: with room, none would go.
   const closedNew = await mk("closed-new", { status: "done", closed: 0.01, state: "collected", ended: 0.01 });
   const closedOld = await mk("closed-old", { status: "done", closed: 0.02, state: "collected", ended: 0.02 });
@@ -269,8 +233,8 @@ test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, 
   const idleNewest = await mk("idle-newest", { state: "collected", ended: 0.2 });
   const live = await mk("live", { state: "running", ended: 0 });
   const volumesOf = async () => Object.fromEntries((await x.q("select id, volume from core.sandboxes")).map((r) => [r.id, r.volume]));
-  const removed = () => launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call.replace("DELETE /volumes/", ""));
-  const client = launcherClient({ url: launcher.url, key: () => "k" });
+  const removed = () => removedVolumes(launcher);
+  const client = clientOf(launcher);
 
   await reclaimVolumes(x.core.store, client, now);
   expect(removed()).toEqual([]);
@@ -285,9 +249,9 @@ test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, 
   await reclaimVolumes(x.core.store, client, now, 2);
   expect(removed()).toEqual([closedOld, closedNew, idleLong, idleShort]);
   const after = await volumesOf();
-  expect(after["sbx-closed-old"]).toBe(closedOld);
-  expect(after["sbx-idle-newest"]).toBe(idleNewest);
-  expect(after["sbx-live"]).toBe(live);
+  expect(after["sbx-closed-old-0"]).toBe(closedOld);
+  expect(after["sbx-idle-newest-0"]).toBe(idleNewest);
+  expect(after["sbx-live-0"]).toBe(live);
   expect(launcher.disk.free).toBe(60e9);
 
   // Room again: nothing more goes, though a volume is still unreclaimed.
@@ -326,7 +290,7 @@ test("the branches a run uploaded and never published go when its volume is recl
   await mk("fresh", 1);
   const staged = () => git("for-each-ref", "--format=%(refname)", "refs/aidenhq/box/").split("\n").filter(Boolean);
   expect(staged()).toHaveLength(4);
-  const client = launcherClient({ url: launcher.url, key: () => "k" });
+  const client = clientOf(launcher);
   // While both volumes stand nothing goes; once the idle run's is reclaimed its branches go, the recent run's stay, and a sweep after a lost one makes it up.
   await sweepStaged(x.core.store, cache);
   expect(staged()).toHaveLength(4);
@@ -368,7 +332,7 @@ test("retention keeps a box's record until its volume is reclaimed", async () =>
     await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state, ended_at) values ($1, 'wi-old', $2, $3, 0, 1, 'wi-old', 'done', $4)", [x.ws, a, task, old]);
     await t.query("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, volume, gen) values ($1, 'sbx-old', 'session', 'wi-old', $2, $3, 'collected', '{}', $4, $5, 1)", [x.ws, a, task, old, volume]);
   });
-  const client = launcherClient({ url: launcher.url, key: () => "k" });
+  const client = clientOf(launcher);
   await sandboxRetention(x.core.store, client, new Date());
   expect((await x.q("select id from core.sandboxes where id = 'sbx-old'")).length).toBe(1);
   await reclaimVolumes(x.core.store, client, new Date());

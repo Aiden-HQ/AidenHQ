@@ -131,7 +131,7 @@ changes, so a re-wrap never needs the old password.
   2. The new wrap is derived before the transaction opens.
   3. One transaction then locks the owner's user and credential rows and rechecks that the credential hash is still the
      one verified and the calling session still exists. If either changed (a reset committed in between), it writes
-     nothing and refuses. Otherwise it does K5's revocation (every session of the owner, devices, pairing codes and MCP
+     nothing and refuses. Otherwise it does K5's revocation (every session of the owner, devices and MCP
      tokens), writes the new hash and replaces the password wrap.
      The same transaction also inserts the caller's replacement `auth.session` row (a new random token, the columns
      Better Auth's internal adapter writes). A reset that commits later deletes it with every other session, and one that

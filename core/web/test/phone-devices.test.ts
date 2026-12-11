@@ -1,19 +1,11 @@
 // Settings' Phone app card (web/src/PhoneApp.tsx): each device with its name and last good delivery, renamed in place,
 // removed, and the devices tested together.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { PhoneApp } from "../src/PhoneApp";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
+import { stubGlobal } from "./stubs";
+import { mountNode, typeInto } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  unstubAllGlobals();
-});
 const flush = async () => {
   for (let i = 0; i < 6; i++) await act(async () => void (await Promise.resolve()));
 };
@@ -36,10 +28,7 @@ describe("phone app card", () => {
         return { ok: true, status: 200, text: async () => JSON.stringify(body) };
       }),
     );
-    const el = document.createElement("div");
-    document.body.appendChild(el);
-    root = createRoot(el);
-    await act(async () => root!.render(createElement(PhoneApp, { owner: true, onSignIn: () => {} })));
+    const el = await mountNode(createElement(PhoneApp, { owner: true, onSignIn: () => {} }));
     await flush();
     expect(el.textContent).toContain("Pixel");
     expect(el.textContent).toContain("Last delivered 3h ago");
@@ -48,10 +37,7 @@ describe("phone app card", () => {
 
     await act(async () => button("Rename", 1).click());
     const input = el.querySelector<HTMLInputElement>("input[id=rename-d2]")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Desk laptop");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(input, "Desk laptop");
     await act(async () => button("Save name").click());
     await flush();
     expect(sent[0]).toEqual({ method: "PATCH", path: "/api/push/d2", body: { label: "Desk laptop" } });

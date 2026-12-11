@@ -1,84 +1,54 @@
 // The whole board (web/src/App.tsx) in happy-dom against a stubbed API: Home's tests, Ask Aiden's and the routes'. Every
 // request is recorded (path, method, body) so a test can assert what the page sent.
 import { act, createElement, StrictMode } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { vi } from "bun:test";
 import { App } from "../src/App";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
+import type { C, Of } from "../src/kernel";
+import { answer, mountNode, settle as wait, stubApi, type Routes } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+export { answer };
+/** The whole App settles in 25 ms steps: its event refreshes are debounced for 250 ms. */
+export const settle = (n = 8) => wait(n, 25);
+export type { Sent } from "./render";
 
-export const board = {
+export const board: Of<typeof C.Board> = {
   buckets: { triage: [], today: [], tomorrow: [], later: [], backlog: [] },
-  work: [], asOf: "2026-11-26T00:00:00Z", incomplete: false, projects: [], brief: null, done: [], recurring: [],
-  assignees: [], labels: [], prefix: "WOR", timezone: "UTC", slackTeams: {}, rollsOn: "2026-11-27", rollsTomorrow: false,
-  agentsActive: 0, google: null, signIns: [], schedules: [], timeFormat: "24h", appHosts: {}, spend: null,
+  work: [], done: [], schedules: [], assignees: [], labels: [], projects: [], asOf: "2026-11-26T00:00:00Z", incomplete: false,
+  timezone: "UTC", timeFormat: "24h", appHosts: {}, agentsActive: 0, spend: null,
 };
-
-export const card = {
-  id: "k-00000000000000a1", identifier: "WOR-818", action: "deploy", target: "invoices", digest: "sha256:9f2c", sentence: "Deploy the invoices app",
-  reads: "Read only", changes: "", cost: "", details: "", requestedBy: "Iris", state: "pending", tier: 2, reason: "", review: null, decidedBy: null,
-  outcome: null, outcomeText: null, wait: null, createdAt: "2026-11-26T05:00:00Z", replaced: false,
-};
-export const home = {
+export const home: Of<typeof C.Home> = {
   asOf: "2026-11-26T08:00:00.000Z", greeting: { needs: 0 }, needs: { total: 0, rows: [] }, waiting: { total: 0, rows: [] },
   since: { position: "0", from: "0", clamped: false, total: 0, items: [] }, team: [],
 };
-const roster = [
-  { id: "a1", key: "chief-of-staff", name: "Aiden", model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true, module: null, own: true, title: "", description: "", now: [], lastTask: null },
+const roster: Of<typeof C.RosterAgent>[] = [
+  { id: "a1", key: "chief-of-staff", name: "Aiden", model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true, module: null, own: true, title: "", description: "", now: [], lastTask: null, teammate: null, revs: { enabled: 1, max_parallel: 1, models: 1 } },
 ];
 
-export type Sent = { path: string; method: string; body: unknown; signal?: AbortSignal };
-export const answer = (body: unknown, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
-
 /** Mounts the board at `hash`; `routes` answers first (return undefined to fall through to the defaults). `strict`: under StrictMode, as main.tsx mounts it. */
-export async function mountApp(hash: string, routes: (path: string, method: string, body: unknown, init?: RequestInit) => unknown = () => undefined, o: { strict?: boolean } = {}) {
+export async function mountApp(hash: string, routes: Routes = () => undefined, o: { strict?: boolean } = {}) {
   location.hash = hash;
-  const sent: Sent[] = [];
-  stubGlobal(
-    "fetch",
-    vi.fn(async (path: string, init?: RequestInit) => {
-      const method = init?.method ?? "GET";
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-      sent.push({ path, method, body, signal: init?.signal ?? undefined });
-      const own = routes(path, method, body, init);
-      if (own !== undefined) return own;
-      if (path === "/api/session") return answer({ user: "u1", name: "Alex", role: "owner", ready: true, login: "password" });
-      if (path === "/api/board") return answer(board);
-      if (path.startsWith("/api/home/")) return answer({ seen: body && (body as { as_of?: string }).as_of, until: "2026-11-27T08:00:00Z" });
-      if (path.startsWith("/api/home")) return answer(home);
-      if (path === "/api/get-started") return answer({ getStarted: null });
-      if (path === "/api/agents") return answer({ roster, attention: { failed: [], idle: [], behind: [] } });
-      if (path === "/api/needs-you") return answer({ approvals: 0, items: [], counts: { needs_you: 0, failed: 0, unexplained_idle: 0 } });
-      const chat = /^\/api\/chats\/([^/?]+)/.exec(path)?.[1];
-      if (chat) return answer({ id: `id-${chat}`, identifier: chat, title: "A chat", open: true, agent: { key: "chief-of-staff", name: "Aiden" }, state: null, messages: [], working: null, files: [], approvals: [], handedOut: [], parent: null, runs: [], asks: [] });
-      if (path.startsWith("/api/chats")) return method === "POST" ? answer({ identifier: "WOR-900" }) : answer({ chats: [], agents: [], more: false });
-      if (path === "/api/connections/banner") return answer({ rows: [] });
-      if (path === "/api/lane") return answer({ agents: [] });
-      if (path === "/api/views") return answer({ views: [] });
-      if (path.startsWith("/api/approvals/") && method === "POST") return answer({ ok: true });
-      if (path.startsWith("/api/issues/")) return answer({ error: "no such task" }, 404);
-      return answer({ error: `no route ${path}` }, 404);
-    }),
-  );
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(o.strict ? createElement(StrictMode, null, createElement(App)) : createElement(App)));
+  const sent = stubApi(routes, (path, method, body) => {
+    if (path === "/api/session") return answer({ user: "u1", name: "Alex", role: "owner", ready: true, login: "password" });
+    if (path === "/api/board") return answer(board);
+    if (path.startsWith("/api/home/")) return answer({ seen: body && (body as { as_of?: string }).as_of, until: "2026-11-27T08:00:00Z" });
+    if (path.startsWith("/api/home")) return answer(home);
+    if (path === "/api/get-started") return answer({ getStarted: null });
+    if (path === "/api/agents") return answer({ roster, attention: { failed: [], idle: [], behind: [] } });
+    if (path === "/api/needs-you") return answer({ approvals: 0, items: [], counts: { needs_you: 0, failed: 0, unexplained_idle: 0 } });
+    const chat = /^\/api\/chats\/([^/?]+)/.exec(path)?.[1];
+    if (chat) return answer({ id: `id-${chat}`, identifier: chat, title: "A chat", open: true, agent: { key: "chief-of-staff", name: "Aiden" }, state: null, messages: [], working: null, files: [], approvals: [], handedOut: [], parent: null, runs: [], asks: [] });
+    if (path.startsWith("/api/chats")) return method === "POST" ? answer({ identifier: "WOR-900" }) : answer({ chats: [], agents: [], more: false });
+    if (path === "/api/connections/banner") return answer({ rows: [] });
+    if (path === "/api/lane") return answer({ agents: [] });
+    if (path === "/api/views") return answer({ views: [] });
+    if (path.startsWith("/api/approvals/") && method === "POST") return answer({ ok: true });
+    if (path.startsWith("/api/issues/")) return answer({ error: "no such task" }, 404);
+    return answer({ error: `no route ${path}` }, 404);
+  });
+  const el = await mountNode(o.strict ? createElement(StrictMode, null, createElement(App)) : createElement(App));
   await settle();
   return { el, sent };
 }
 
-let root: Root | undefined;
-export const settle = async (n = 8) => {
-  for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 25))));
-};
-export function unmountApp() {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-}
 export const key = async (k: string, opts: KeyboardEventInit = {}) => {
   const at = (document.activeElement as HTMLElement | null) ?? document.body;
   await act(async () => void at.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...opts })));

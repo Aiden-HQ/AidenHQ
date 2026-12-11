@@ -1,13 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { z } from "zod";
-import { AgentId, AttemptId, SandboxId, type TaskId } from "../../src/kinds/index.ts";
+import { AttemptId, SandboxId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { codeHostFor, localCodeHost, sandboxCaller, sandboxRoutes, stallJudge, WINDOW_MS, KERNEL_ANSWER, SANDBOX_ENDED, type AgentInbox } from "../../src/sandbox/index.ts";
 import { comment, enqueue, resumeWait, startChat } from "../../src/work/index.ts";
-import type { Actor } from "../../src/kinds/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -22,9 +19,15 @@ afterEach(async () => {
   for (const f of cleanup.splice(0).reverse()) await f();
 });
 
+// The world's own stub launcher answers a launch 503 (busy): the box stays launching, its attempt waiting on it.
+async function codexWorld() {
+  w = await loopWorld({ manualBoxes: true });
+  return w;
+}
+
 type Live = { gen: number; startedAt: string };
-function stubLauncher(accept: boolean) {
-  // Boxes the launcher runs once asked, the progress lines each wrote, and the stops it was sent.
+// A launcher that runs the boxes it is asked to: the progress lines each wrote, the pages of them read, and the stops it was sent.
+async function runningWorld(stallMs?: number) {
   const live = new Map<string, Live>();
   const progress = new Map<string, string[]>();
   const reads = new Map<string, number>();
@@ -51,40 +54,21 @@ function stubLauncher(accept: boolean) {
         live.delete(id);
         return Response.json({ ok: true });
       }
-      if (req.method === "PUT" && accept) {
-        const body = z0.parse(await req.json());
+      if (req.method === "PUT") {
+        const { gen } = z.object({ gen: z.number() }).parse(await req.json());
         const startedAt = new Date().toISOString();
-        live.set(id, { gen: body.gen, startedAt });
-        return Response.json({ id, gen: body.gen, state: "running", exitCode: null, oom: false, hasResult: false, startedAt, finishedAt: null });
+        live.set(id, { gen, startedAt });
+        return Response.json({ id, gen, state: "running", exitCode: null, oom: false, hasResult: false, startedAt, finishedAt: null });
       }
       return new Response("{}", { status: 503 });
     },
   });
   cleanup.push(() => void server.stop(true));
-  return { url: `http://127.0.0.1:${server.port}`, live, progress, reads, stops };
-}
-const z0 = z.object({ gen: z.number() });
-
-async function codexWorld(o: { stallMs?: number; running?: boolean } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "codexsteer-"));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  // Without `running` the stub answers 503 to a launch (busy): the box stays launching, its attempt waiting on it.
-  const launcher = stubLauncher(o.running === true);
   w = await loopWorld({
     manualBoxes: true,
-    sandbox: {
-      launcher: { url: launcher.url, key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" },
-      codeHost: codeHostFor({ local: localCodeHost(join(dir, "local")) }),
-      dataDir: dir,
-      scope: { listed: () => false, agentsOrgs: () => [] },
-      price: () => "unlisted",
-      openrouterKey: () => undefined,
-      image: () => "aidenhq-computer:test",
-      backstopMs: o.running ? 150 : 60_000,
-      ...(o.stallMs ? { stallMs: o.stallMs } : {}),
-    },
+    sandbox: { launcher: { url: `http://127.0.0.1:${server.port}`, key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" }, backstopMs: 150, ...(stallMs ? { stallMs } : {}) },
   });
-  return { l: w, launcher };
+  return { l: w, launcher: { live, progress, reads, stops } };
 }
 
 // The newest agent box on a task, once its attempt waits on it, and the caller its token resolves to.
@@ -117,8 +101,36 @@ async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Recor
 }
 const boxes = async (l: LoopWorld, task: TaskId) => Number((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n);
 
+// The box's input routes as the kernel serves them to the launcher's listener, for the tokens `read` resolves.
+function inputRoutes(l: LoopWorld, read: (token: string) => { id: SandboxId; gen: number } | undefined, o: { inbox?: AgentInbox; wake?: () => void } = {}) {
+  const agentInbox = o.inbox ?? l.core.agentInbox;
+  const routes = sandboxRoutes(l.core.store, {
+    launcherKey: () => "launcher-key",
+    read,
+    codeHost: codeHostFor({ local: localCodeHost(tmpdir()) }),
+    git: {} as never,
+    listed: () => false,
+    tokenRefusal: async () => undefined,
+    tools: {} as never,
+    render: () => "",
+    gateway: {} as never,
+    wake: o.wake ?? (() => {}),
+    ...(agentInbox ? { agentInbox } : {}),
+  });
+  const route = (method: string, pattern: string) => {
+    const r = routes.find((x) => x.method === method && x.pattern === pattern);
+    if (!r) throw new Error(`no route ${method} ${pattern}`);
+    return r;
+  };
+  const headers = (token: string, key = "launcher-key") => ({ authorization: `Bearer ${token}`, "x-aidenhq-launcher": key });
+  return {
+    ask: (token: string, query = "?wait=0", key?: string) => route("GET", "/sandbox/input").handler(new Request(`http://k/sandbox/input${query}`, { headers: headers(token, key) }), {}),
+    ack: (ids: string[], token = "good") => route("POST", "/sandbox/input/ack").handler(new Request("http://k/sandbox/input/ack", { method: "POST", headers: headers(token), body: JSON.stringify({ ids }) }), {}),
+  };
+}
+
 test("a comment that arrives mid-run reaches the turn in legacy's words: the owner's raw, anyone else's fenced", async () => {
-  const { l } = await codexWorld();
+  const l = await codexWorld();
   const aiden = await l.agent("aiden");
   const lead = await l.agent("lead");
   // A run on words from outside the owner's own holds no more authority than they do, so what arrives may be anyone's.
@@ -146,7 +158,7 @@ test("a comment that arrives mid-run reaches the turn in legacy's words: the own
 }, 30_000);
 
 test("a run the owner's words authorize never takes words from anyone else mid-run: they wait for the next run", async () => {
-  const { l } = await codexWorld();
+  const l = await codexWorld();
   const aiden = await l.agent("aiden");
   const task = await l.task(aiden, { title: "Check the deploy" });
   const b = await box(l, task);
@@ -159,7 +171,7 @@ test("a run the owner's words authorize never takes words from anyone else mid-r
 }, 30_000);
 
 test("only an unbroken run of comments is handed out: another kind of input waits for the next run", async () => {
-  const { l } = await codexWorld();
+  const l = await codexWorld();
   const aiden = await l.agent("aiden");
   const task = await l.task(aiden, { title: "Look into it" });
   const b = await box(l, task);
@@ -184,7 +196,7 @@ test("only an unbroken run of comments is handed out: another kind of input wait
 }, 30_000);
 
 test("comments the turn read are answered by the run that read them and start no other; the rest still does", async () => {
-  const { l } = await codexWorld();
+  const l = await codexWorld();
   const aiden = await l.agent("aiden");
   const inbox = inboxOf(l);
   const done = { exit: "done", final: "Checked.", harnessSession: "t" };
@@ -203,9 +215,7 @@ test("comments the turn read are answered by the run that read them and start no
   // The run's work grows to cover them only as the box ends done.
   await ends(l, b, done);
   await l.settled(task);
-  await Bun.sleep(600);
-  const after = (await l.q("select to_rev from core.work_items where id = $1", [item]))[0]?.to_rev;
-  expect(Number(after) - Number(before)).toBe(2);
+  await until("the run's work covers both", async () => Number((await l.q("select to_rev from core.work_items where id = $1", [item]))[0]?.to_rev) - Number(before) === 2);
   expect(await boxes(l, task)).toBe(1);
   const pending = await l.pending(aiden, task);
   expect(pending?.acked).toBe(pending?.revision);
@@ -237,7 +247,7 @@ test("comments the turn read are answered by the run that read them and start no
 }, 60_000);
 
 test("a retired generation's late acknowledgement records nothing, and its replacement is handed the comment again", async () => {
-  const { l } = await codexWorld();
+  const l = await codexWorld();
   const aiden = await l.agent("aiden");
   const inbox = inboxOf(l);
   const task = await l.task(aiden, { title: "Check the deploy" });
@@ -254,36 +264,16 @@ test("a retired generation's late acknowledgement records nothing, and its repla
 }, 30_000);
 
 test("the box's input routes answer only an agent box of the live attempt, for the generation its token names", async () => {
-  const { l } = await codexWorld();
+  const l = await codexWorld();
   const aiden = await l.agent("aiden");
   const task = await l.task(aiden, { title: "Check the deploy" });
   const b = await box(l, task);
   const gen = Number((await l.q("select gen from core.sandboxes where id = $1", [b.id]))[0]?.gen);
-  const routes = sandboxRoutes(l.core.store, {
-    launcherKey: () => "launcher-key",
-    read: (token) => (token === "good" ? { id: b.id, gen } : token === "old" ? { id: b.id, gen: gen + 1 } : undefined),
-    codeHost: codeHostFor({ local: localCodeHost(tmpdir()) }),
-    git: {} as never,
-    listed: () => false,
-    tokenRefusal: async () => undefined,
-    tools: {} as never,
-    render: () => "",
-    gateway: {} as never,
-    wake: () => {},
-    ...(l.core.agentInbox ? { agentInbox: l.core.agentInbox } : {}),
-  });
-  const route = (method: string, pattern: string) => {
-    const r = routes.find((x) => x.method === method && x.pattern === pattern);
-    if (!r) throw new Error(`no route ${method} ${pattern}`);
-    return r;
-  };
-  const ask = (token: string, key = "launcher-key", query = "?wait=0") => route("GET", "/sandbox/input").handler(new Request(`http://k/sandbox/input${query}`, { headers: { authorization: `Bearer ${token}`, "x-aidenhq-launcher": key } }), {});
-  const ack = (ids: string[], token = "good") =>
-    route("POST", "/sandbox/input/ack").handler(new Request("http://k/sandbox/input/ack", { method: "POST", headers: { authorization: `Bearer ${token}`, "x-aidenhq-launcher": "launcher-key" }, body: JSON.stringify({ ids }) }), {});
+  const { ask, ack } = inputRoutes(l, (token) => (token === "good" ? { id: b.id, gen } : token === "old" ? { id: b.id, gen: gen + 1 } : undefined));
 
   const said = await l.tx((x) => comment(x, task, { body: "Also check staging.", by: l.owner }));
   // Only the launcher's listener reaches it, and only a token that resolves now, for its own generation.
-  expect((await ask("good", "wrong")).status).toBe(403);
+  expect((await ask("good", "?wait=0", "wrong")).status).toBe(403);
   expect((await ask("nope")).status).toBe(401);
   // A token for a generation that isn't the running one is told its session is over, terminally.
   expect((await ask("old")).status).toBe(410);
@@ -292,7 +282,7 @@ test("the box's input routes answer only an agent box of the live attempt, for t
   expect(await ok.json()).toEqual({ comments: [{ id: said, text: "Also check staging." }] });
   // An answer is held open for the first comment to arrive, and ends when there is none.
   const started = Date.now();
-  const now = await ask("good", "launcher-key", "?wait=1");
+  const now = await ask("good", "?wait=1");
   expect(((await now.json()) as { comments: unknown[] }).comments.length).toBe(1);
   expect(Date.now() - started).toBeLessThan(900);
   expect((await ack([said], "old")).status).toBe(410);
@@ -300,7 +290,7 @@ test("the box's input routes answer only an agent box of the live attempt, for t
   const read = await ack([said]);
   expect(await read.json()).toEqual({ read: 1 });
   const idle = Date.now();
-  expect(((await (await ask("good", "launcher-key", "?wait=1")).json()) as { comments: unknown[] }).comments).toEqual([]);
+  expect(((await (await ask("good", "?wait=1")).json()) as { comments: unknown[] }).comments).toEqual([]);
   expect(Date.now() - idle).toBeGreaterThanOrEqual(900);
 
   // A box that is not an agent's run asks for nothing.
@@ -312,7 +302,7 @@ test("the box's input routes answer only an agent box of the live attempt, for t
 }, 30_000);
 
 test("a held input ask looks once, waits for a comment on its own task, and looks again at the deadline", async () => {
-  const { l } = await codexWorld();
+  const l = await codexWorld();
   const aiden = await l.agent("aiden");
   const task = await l.task(aiden, { title: "Check the deploy" });
   const other = await l.task(aiden, { title: "Another thing" });
@@ -321,15 +311,9 @@ test("a held input ask looks once, waits for a comment on its own task, and look
   const real = inboxOf(l);
   let looks = 0, looked = 0;
   const inbox: AgentInbox = { next: async (c) => { looks++; const r = await real.next(c); looked++; return r; }, read: (c, ids) => real.read(c, ids) };
-  const routes = sandboxRoutes(l.core.store, {
-    launcherKey: () => "launcher-key", read: () => ({ id: b.id, gen }), codeHost: codeHostFor({ local: localCodeHost(tmpdir()) }), git: {} as never, listed: () => false,
-    tokenRefusal: async () => undefined, tools: {} as never, render: () => "", gateway: {} as never, wake: () => {}, agentInbox: inbox,
-  });
-  const route = routes.find((x) => x.method === "GET" && x.pattern === "/sandbox/input");
-  if (!route) throw new Error("no input route");
-  const ask = (wait: number) => route.handler(new Request(`http://k/sandbox/input?wait=${wait}`, { headers: { authorization: "Bearer good", "x-aidenhq-launcher": "launcher-key" } }), {});
+  const { ask } = inputRoutes(l, () => ({ id: b.id, gen }), { inbox });
 
-  const held = ask(20);
+  const held = ask("good", "?wait=20");
   await until("the ask looked once", async () => looked === 1);
   // A comment on another task is no news for this box.
   await l.tx((x) => comment(x, other, { body: "Elsewhere.", by: l.owner }));
@@ -339,7 +323,7 @@ test("a held input ask looks once, waits for a comment on its own task, and look
 
   looks = 0;
   looked = 0;
-  expect(((await (await ask(1)).json()) as { comments: unknown[] }).comments.length).toBe(1);
+  expect(((await (await ask("good", "?wait=1")).json()) as { comments: unknown[] }).comments.length).toBe(1);
   expect(looks).toBe(1);
 }, 30_000);
 
@@ -352,9 +336,9 @@ async function stoppedBefore(l: LoopWorld, from: { id: string }, n: number) {
   );
 }
 
-// A running agent box whose generation started `agoMs` before now, as the launcher reports it, and its progress file.
-async function runningBox(o: { stallMs: number }, agoMs: number) {
-  const { l, launcher } = await codexWorld({ running: true, stallMs: o.stallMs });
+// A running agent box whose generation started `agoMs` before now, as the launcher reports it, judged on a 1 min window.
+async function runningBox(agoMs: number, stallMs = 60_000) {
+  const { l, launcher } = await runningWorld(stallMs);
   const aiden = await l.agent("aiden");
   const task = await l.task(aiden, { title: "Go through the logs" });
   const b = await box(l, task);
@@ -364,57 +348,86 @@ async function runningBox(o: { stallMs: number }, agoMs: number) {
   const live = launcher.live.get(b.id);
   if (!live) throw new Error("the launcher runs no box");
   live.startedAt = new Date(Date.now() - agoMs).toISOString();
-  const fact = (msAgo: number, text: string, kind: "step" | "busy" | "words" = "step") => lines.push(JSON.stringify({ at: new Date(Date.now() - msAgo).toISOString(), line: text, ...(kind === "words" ? {} : { [kind]: true }) }));
+  const fact = (msAgo: number, text: string, kind: Kind = "step") => lines.push(JSON.stringify({ at: new Date(Date.now() - msAgo).toISOString(), line: text, ...(kind === "words" ? {} : { [kind]: true }) }));
   const row = async () => (await l.q("select stop_reason, run_state, state from core.sandboxes where id = $1", [b.id]))[0];
-  return { l, launcher, task, b, lines, fact, row, live };
+  return { l, launcher, task, b, fact, row };
+}
+type Kind = "step" | "busy" | "words";
+type Running = Awaited<ReturnType<typeof runningBox>>;
+
+// The watchdog over (progress signal, elapsed): a box whose generation began `ageMin` ago, the progress lines it wrote
+// (ms ago, text, kind), and how it ends: stopped for no progress with `stalled`, or never stopped.
+const watched: { title: string; ageMin: number; stoppedBefore?: number; facts?: [number, string, Kind?][]; ownerStop?: true; stop: "progress" | "stopped" | null; stalled?: string; then?: (r: Running) => Promise<void> }[] = [
+  {
+    // The generation began 3 min ago: the last finished work 2 min ago, then only the runner's own words and a command that
+    // started and never finished. The item's box before this one was stopped for no progress too: a second stop in a row parks,
+    // so its notice goes out.
+    title: "a box is judged from its generation's start: a kernel that first sees it late (a restart) stops it at once, with its last finished work",
+    ageMin: 3,
+    stoppedBefore: 1,
+    facts: [[120_000, "Editing src/a.ts"], [60_000, "waiting for the run's tools", "words"]],
+    stop: "progress",
+    stalled: "no progress for 1 min; last activity: Editing src/a.ts",
+    then: async (r) => {
+      await r.l.settled(r.task);
+      expect((await r.l.comments(r.task)).map((c) => c.body).join("\n")).toContain("**Stopped:** no progress for 1 min; last activity: Editing src/a.ts");
+    },
+  },
+  {
+    // Started long ago: only work finished within the window keeps it.
+    title: "MCP-only work and a command that keeps printing are progress; a box doing either is never stopped",
+    ageMin: 10,
+    facts: [...Array.from({ length: 12 }, (_, i): [number, string] => [9 * 60_000 - i * 45_000, `aidenhq · task_get: ${i}`]), [5_000, "Running bun run build", "busy"]],
+    stop: null,
+  },
+  {
+    title: "a run the watchdog stopped for the first time resumes its item after a backoff, saying nothing",
+    ageMin: 2,
+    stop: "progress",
+    stalled: "no progress for 1 min; last activity: none",
+    then: async (r) => {
+      await r.l.settled(r.task);
+      // The same item is due again, not parked, with no wake of its own.
+      const due = await r.l.q("select failed_rev, item, extract(epoch from due_at - now()) as secs from core.pending where task_id = $1", [r.task]);
+      expect([due[0]?.failed_rev, due[0]?.item !== null]).toEqual([null, true]);
+      expect(Number(due[0]?.secs)).toBeGreaterThan(0);
+      expect(await r.l.q("select 1 from core.wakes where task_id = $1", [r.task])).toHaveLength(0);
+      // Nothing is said: the first stop is the machinery's.
+      expect((await r.l.comments(r.task)).map((c) => c.body).join("\n")).not.toContain("**Stopped:**");
+      // Due, the same item runs again on a new box.
+      await r.l.q("update core.pending set due_at = now() where task_id = $1", [r.task]);
+      await until("the retry runs", async () => (await r.l.q("select id from core.sandboxes where task_id = $1 and spec->>'mode' = 'agent' and id <> $2 limit 1", [r.task, r.b.id]))[0]);
+    },
+  },
+  { title: "an owner's Stop that came first stands: the watchdog stops nothing already stopping", ageMin: 5, ownerStop: true, stop: "stopped" },
+];
+for (const row of watched) {
+  test(row.title, async () => {
+    const r = await runningBox(row.ageMin * 60_000);
+    if (row.stoppedBefore) await stoppedBefore(r.l, r.b, row.stoppedBefore);
+    for (const [ago, text, kind] of row.facts ?? []) r.fact(ago, text, kind);
+    if (row.ownerStop) {
+      await r.l.q("update core.sandboxes set stop_reason = 'stopped' where id = $1", [r.b.id]);
+      // A pass acts on the owner's Stop: the watchdog had its turn at the box too.
+      await until("the launcher is told to stop it", async () => r.launcher.stops.includes(r.b.id));
+    } else if (row.stop === "progress") {
+      await until("the box is stopped", async () => (await r.row())?.stop_reason === "progress");
+      await until("the launcher is told to stop it", async () => r.launcher.stops.includes(r.b.id));
+    } else {
+      // Watchdog passes have read the whole file (a few lines a page) and then twice more since.
+      const seen = r.launcher.reads.get(r.b.id) ?? 0;
+      await until("two more passes read the box's progress", async () => (r.launcher.reads.get(r.b.id) ?? 0) >= seen + 8);
+    }
+    const after = await r.row();
+    expect(after?.stop_reason ?? null).toBe(row.stop);
+    if (row.stalled) expect(after?.run_state).toMatchObject({ stalled: row.stalled });
+    else expect(after?.run_state ?? {}).not.toHaveProperty("stalled");
+    await row.then?.(r);
+  }, 60_000);
 }
 
-test("a box is judged from its generation's start: a kernel that first sees it late (a restart) stops it at once, with its last finished work", async () => {
-  // The generation began 3 min ago on a 1 min window: the last finished work 2 min ago, then only the runner's own words and a
-  // command that started and never finished.
-  const w = await runningBox({ stallMs: 60_000 }, 3 * 60_000);
-  // The item's box before this one was stopped for no progress too: a second stop in a row parks, so its notice goes out.
-  await stoppedBefore(w.l, w.b, 1);
-  w.fact(120_000, "Editing src/a.ts");
-  w.fact(60_000, "waiting for the run's tools", "words");
-  await until("the box is stopped", async () => (await w.row())?.stop_reason === "progress");
-  expect((await w.row())?.run_state).toMatchObject({ stalled: "no progress for 1 min; last activity: Editing src/a.ts" });
-  await until("the launcher is told to stop it", async () => w.launcher.stops.includes(w.b.id));
-  await w.l.settled(w.task);
-  const notice = (await w.l.comments(w.task)).map((c) => c.body).join("\n");
-  expect(notice).toContain("**Stopped:** no progress for 1 min; last activity: Editing src/a.ts");
-}, 40_000);
-
-test("MCP-only work and a command that keeps printing are progress; a box doing either is never stopped", async () => {
-  // Started long ago: only work finished within the window keeps it.
-  const w = await runningBox({ stallMs: 60_000 }, 10 * 60_000);
-  for (let i = 0; i < 12; i++) w.fact(9 * 60_000 - i * 45_000, `aidenhq · task_get: ${i}`);
-  w.fact(5_000, "Running bun run build", "busy");
-  // Watchdog passes have read the whole file (a few lines a page) and then twice more since: none stopped it.
-  const seen = w.launcher.reads.get(w.b.id) ?? 0;
-  await until("two more passes read the box's progress", async () => (w.launcher.reads.get(w.b.id) ?? 0) >= seen + 8);
-  expect((await w.row())?.stop_reason).toBeNull();
-}, 40_000);
-
-test("a run the watchdog stopped for the first time resumes its item after a backoff, saying nothing", async () => {
-  const w = await runningBox({ stallMs: 60_000 }, 2 * 60_000);
-  await until("the box is stopped", async () => (await w.row())?.stop_reason === "progress");
-  await w.l.settled(w.task);
-  // The same item is due again, not parked, with no wake of its own.
-  const due = await w.l.q("select failed_rev, item, extract(epoch from due_at - now()) as secs from core.pending where task_id = $1", [w.task]);
-  expect([due[0]?.failed_rev, due[0]?.item !== null]).toEqual([null, true]);
-  expect(Number(due[0]?.secs)).toBeGreaterThan(0);
-  expect(await w.l.q("select 1 from core.wakes where task_id = $1", [w.task])).toHaveLength(0);
-  // Nothing is said: the first stop is the machinery's.
-  expect((await w.l.comments(w.task)).map((c) => c.body).join("\n")).not.toContain("**Stopped:**");
-  // Due, the same item runs again on a new box.
-  await w.l.q("update core.pending set due_at = now() where task_id = $1", [w.task]);
-  const again = await until("the retry runs", async () => (await w.l.q("select id from core.sandboxes where task_id = $1 and spec->>'mode' = 'agent' and id <> $2 and id not like 'old%' limit 1", [w.task, w.b.id]))[0]);
-  expect(again).toBeTruthy();
-}, 60_000);
-
 test("a box that went away is replaced by one that resumes the thread its volume holds", async () => {
-  const { l, launcher } = await codexWorld({ running: true });
+  const { l, launcher } = await runningWorld();
   const aiden = await l.agent("aiden");
   const task = await l.task(aiden, { title: "Go through the logs" });
   const b = await box(l, task);
@@ -426,26 +439,11 @@ test("a box that went away is replaced by one that resumes the thread its volume
   expect((await spec())?.spec).toMatchObject({ replaced: true });
 }, 40_000);
 
-test("an owner's Stop that came first stands: the watchdog stops nothing already stopping", async () => {
-  const w = await runningBox({ stallMs: 60_000 }, 5 * 60_000);
-  await w.l.q("update core.sandboxes set stop_reason = 'stopped' where id = $1", [w.b.id]);
-  await Bun.sleep(700);
-  const row = await w.row();
-  expect(row?.stop_reason).toBe("stopped");
-  expect(row?.run_state ?? {}).not.toHaveProperty("stalled");
-}, 30_000);
-
 test("a box whose session record no longer parses is stopped as a fault at its next call, and its attempt resumes with the cause", async () => {
-  const w = await runningBox({ stallMs: 60 * 60_000 }, 0);
-  const gen = Number((await w.l.q("select gen from core.sandboxes where id = $1", [w.b.id]))[0]?.gen);
+  const r = await runningBox(0, 60 * 60_000);
+  const gen = Number((await r.l.q("select gen from core.sandboxes where id = $1", [r.b.id]))[0]?.gen);
   let woken = 0;
-  const routes = sandboxRoutes(w.l.core.store, {
-    launcherKey: () => "launcher-key", read: (token) => (token === "good" ? { id: w.b.id, gen } : token === "old" ? { id: w.b.id, gen: gen - 1 } : undefined), codeHost: codeHostFor({ local: localCodeHost(tmpdir()) }), git: {} as never, listed: () => false,
-    tokenRefusal: async () => undefined, tools: {} as never, render: () => "", gateway: {} as never, wake: () => void woken++, ...(w.l.core.agentInbox ? { agentInbox: w.l.core.agentInbox } : {}),
-  });
-  const input = routes.find((x) => x.method === "GET" && x.pattern === "/sandbox/input");
-  if (!input) throw new Error("no input route");
-  const ask = (token: string) => input.handler(new Request("http://k/sandbox/input?wait=0", { headers: { authorization: `Bearer ${token}`, "x-aidenhq-launcher": "launcher-key" } }), {});
+  const { ask } = inputRoutes(r.l, (token) => (token === "good" ? { id: r.b.id, gen } : token === "old" ? { id: r.b.id, gen: gen - 1 } : undefined), { wake: () => void woken++ });
   // Every answer is the kernel's own, and says so.
   const ok = await ask("good");
   expect(ok.status).toBe(200);
@@ -455,65 +453,79 @@ test("a box whose session record no longer parses is stopped as a fault at its n
   const old = await ask("old");
   expect(old.status).toBe(410);
   expect(await old.json()).toMatchObject({ error: { type: SANDBOX_ENDED } });
-  expect((await w.row())?.stop_reason).toBeNull();
+  expect((await r.row())?.stop_reason).toBeNull();
   // A work item with no live run now (its task handed to another agent) may get one back: the box is told to wait, not that it ended.
   // The reconciler is held off meanwhile (its pass lock taken), so it doesn't stop the box first.
-  const [assignee] = await w.l.q("select assignee_agent_id from core.tasks where id = $1", [w.task]);
-  const other = await w.l.agent("other");
-  const lock = await w.l.core.store.pool.connect();
+  const [assignee] = await r.l.q("select assignee_agent_id from core.tasks where id = $1", [r.task]);
+  const other = await r.l.agent("other");
+  const lock = await r.l.core.store.pool.connect();
   try {
     await lock.query("select pg_advisory_lock(hashtext('sandbox-reconciler'))");
-    await w.l.q("update core.tasks set assignee_agent_id = $2 where id = $1", [w.task, other]);
+    await r.l.q("update core.tasks set assignee_agent_id = $2 where id = $1", [r.task, other]);
     const moved = await ask("good");
     expect([moved.status, moved.headers.get("retry-after")]).toEqual([503, "5"]);
-    await w.l.q("update core.tasks set assignee_agent_id = $2 where id = $1", [w.task, assignee?.assignee_agent_id]);
+    await r.l.q("update core.tasks set assignee_agent_id = $2 where id = $1", [r.task, assignee?.assignee_agent_id]);
     expect((await ask("good")).status).toBe(200);
   } finally {
     await lock.query("select pg_advisory_unlock(hashtext('sandbox-reconciler'))");
     lock.release();
   }
   // The record breaks (a field its reader refuses): the current generation's next call is told it is over, and the box is stopped.
-  await w.l.q("update core.sandboxes set spec = jsonb_set(spec, '{toolCatalogGen}', '\"two\"') where id = $1", [w.b.id]);
+  await r.l.q("update core.sandboxes set spec = jsonb_set(spec, '{toolCatalogGen}', '\"two\"') where id = $1", [r.b.id]);
   const dead = await ask("good");
   expect(dead.status).toBe(410);
   expect(woken).toBe(1);
-  expect((await w.row())?.stop_reason).toBe("fault");
-  expect((await w.row())?.run_state).toMatchObject({ stalled: expect.stringContaining("its session record no longer parses (toolCatalogGen") });
-  await until("the launcher is told to stop it", async () => w.launcher.stops.includes(w.b.id));
-  await w.l.settled(w.task);
-  const notice = (await w.l.comments(w.task)).map((c) => c.body).join("\n");
+  expect((await r.row())?.stop_reason).toBe("fault");
+  expect((await r.row())?.run_state).toMatchObject({ stalled: expect.stringContaining("its session record no longer parses (toolCatalogGen") });
+  await until("the launcher is told to stop it", async () => r.launcher.stops.includes(r.b.id));
+  await r.l.settled(r.task);
+  const notice = (await r.l.comments(r.task)).map((c) => c.body).join("\n");
   expect(notice).toContain("**Stopped:** its session record no longer parses");
   // A fault is never retried by the watchdog's backoff: the same record would fail again.
-  expect(await w.l.q("select 1 from core.wakes where task_id = $1 and kind = 'retry'", [w.task])).toHaveLength(0);
+  expect(await r.l.q("select 1 from core.wakes where task_id = $1 and kind = 'retry'", [r.task])).toHaveLength(0);
 }, 40_000);
 
+// The judge over (progress signal, elapsed): the batches of progress lines fed to it (minutes after the generation's start), and
+// what it says at each minute it is checked (nothing: still making progress).
 const at = (min: number) => new Date(Date.UTC(2026, 11, 8, 12, 0, 0) + min * 60_000).toISOString();
 const start = Date.UTC(2026, 11, 8, 12, 0, 0);
 const t = (min: number) => start + min * 60_000;
-
-test("the judge: 35 minutes with no finished work or running output stops a run, counted from the generation's start", () => {
-  expect(WINDOW_MS).toBe(35 * 60_000);
-  // Nothing at all: judged from the start, whenever it is first looked at.
-  expect(stallJudge({ start: t(0) }).check(t(36))).toBe("no progress for 35 min; last activity: none");
-  // A finished step moves it; a later one moves it again; one fed twice or out of order changes nothing.
-  const j = stallJudge({ start: t(0) });
-  j.add([{ at: at(10), text: "aidenhq · task_get: 4", step: true }, { at: at(2), text: "Editing src/a.ts", step: true }]);
-  j.add([{ at: at(10), text: "aidenhq · task_get: 4", step: true }]);
-  expect(j.check(t(45))).toBeUndefined();
-  expect(j.check(t(46))).toBe("no progress for 35 min; last activity: aidenhq · task_get: 4");
-  // A running command's output keeps it alive, but the words stay those of the last finished work.
-  const busy = stallJudge({ start: t(0) });
-  busy.add([{ at: at(1), text: "Running git push", step: true }, { at: at(30), text: "Running bun run build", busy: true }]);
-  expect(busy.check(t(64))).toBeUndefined();
-  expect(busy.check(t(66))).toBe("no progress for 35 min; last activity: Running git push");
-  // A hung `sleep` (an old image wrote its start as a step) writes nothing after: judged at the window.
-  const hung = stallJudge({ start: t(0) });
-  hung.add([{ at: at(5), text: "Running sleep 3600", step: true }]);
-  expect(hung.check(t(41))).toContain("no progress for 35 min; last activity: Running sleep 3600");
-});
+type Fact = { at: string; text: string; step?: true; busy?: true };
+const judged: { title: string; fed: Fact[][]; said: [number, string | undefined][] }[] = [
+  {
+    // Nothing at all: judged from the start, whenever it is first looked at.
+    title: "the judge: 35 minutes with no finished work or running output stops a run, counted from the generation's start",
+    fed: [],
+    said: [[36, "no progress for 35 min; last activity: none"]],
+  },
+  {
+    title: "the judge: a finished step moves it, and one fed twice or out of order changes nothing",
+    fed: [[{ at: at(10), text: "aidenhq · task_get: 4", step: true }, { at: at(2), text: "Editing src/a.ts", step: true }], [{ at: at(10), text: "aidenhq · task_get: 4", step: true }]],
+    said: [[45, undefined], [46, "no progress for 35 min; last activity: aidenhq · task_get: 4"]],
+  },
+  {
+    title: "the judge: a running command's output keeps it alive, but the words stay those of the last finished work",
+    fed: [[{ at: at(1), text: "Running git push", step: true }, { at: at(30), text: "Running bun run build", busy: true }]],
+    said: [[64, undefined], [66, "no progress for 35 min; last activity: Running git push"]],
+  },
+  {
+    // An old image wrote a command's start as a step.
+    title: "the judge: a hung `sleep` that wrote its start as a step and nothing after is judged at the window",
+    fed: [[{ at: at(5), text: "Running sleep 3600", step: true }]],
+    said: [[41, "no progress for 35 min; last activity: Running sleep 3600"]],
+  },
+];
+for (const row of judged) {
+  test(row.title, () => {
+    expect(WINDOW_MS).toBe(35 * 60_000);
+    const j = stallJudge({ start: t(0) });
+    for (const batch of row.fed) j.add(batch);
+    for (const [min, said] of row.said) expect(j.check(t(min))).toBe(said);
+  });
+}
 
 test("more than a batch of comments read in a run never keeps the next one from the turn", async () => {
-  const { l } = await codexWorld();
+  const l = await codexWorld();
   const aiden = await l.agent("aiden");
   const task = await l.task(aiden, { title: "A busy thread" });
   const b = await box(l, task);
@@ -526,43 +538,42 @@ test("more than a batch of comments read in a run never keeps the next one from 
   expect((await inbox.next(await b.caller()))?.map((c) => c.id)).toEqual(ids.slice(20));
 }, 40_000);
 
-test("a continuation turn on the same thread is not handed the comments an earlier turn of the run read", async () => {
-  const { l } = await codexWorld();
+// A chat whose first turn read the owner's comment, and the run going on in a second box on the same item (the turn promised an answer).
+const SECOND = SandboxId.parse("sbx_0123456789abcdef01234567");
+async function continued(l: LoopWorld) {
   const aiden = await l.agent("aiden");
   const made = await l.tx((x) => startChat(x, aiden, l.owner, "what changed today?"));
   if ("code" in made) throw new Error(made.why);
   const b1 = await box(l, made.task);
   const said = await l.tx((x) => comment(x, made.task, { body: "and yesterday?", by: l.owner }));
   expect(await inboxOf(l).read(await b1.caller(), [said])).toBe(1);
-  // The turn promised an answer, so the run goes on in a second box on the same item.
   const item = String((await l.q("select item from core.pending where task_id = $1", [made.task]))[0]?.item);
-  await l.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec) values ($1, $2, 'session', $3, 'x', $4, $5, 'running', '{\"mode\":\"agent\"}')", [l.ws, "sbx_0123456789abcdef01234567", item, aiden, made.task]);
-  const second = await l.core.store.tx((tx) => sandboxCaller(tx, { id: SandboxId.parse("sbx_0123456789abcdef01234567"), gen: 1 }));
+  await l.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec) values ($1, $2, 'session', $3, 'x', $4, $5, 'running', '{\"mode\":\"agent\"}')", [l.ws, SECOND, item, aiden, made.task]);
+  return { aiden, task: made.task, b1, said, item };
+}
+
+test("a continuation turn on the same thread is not handed the comments an earlier turn of the run read", async () => {
+  const l = await codexWorld();
+  const { b1, said } = await continued(l);
+  const second = await l.core.store.tx((tx) => sandboxCaller(tx, { id: SECOND, gen: 1 }));
   if (!second?.ref) throw new Error("no live attempt");
   expect(await inboxOf(l).next({ ...second, ref: second.ref })).toEqual([]);
   // The earlier box's own next is unchanged by it.
   expect(await inboxOf(l).next(await b1.caller())).toEqual([]);
   // A continuation that starts a fresh thread has none of it, and is handed the comment.
-  await l.q("update core.sandboxes set spec = '{\"mode\":\"agent\",\"fresh\":true}' where id = 'sbx_0123456789abcdef01234567'");
+  await l.q("update core.sandboxes set spec = '{\"mode\":\"agent\",\"fresh\":true}' where id = $1", [SECOND]);
   expect((await inboxOf(l).next({ ...second, ref: second.ref }))?.map((c) => c.id)).toEqual([said]);
 }, 30_000);
 
 test("what an earlier turn of the run read counts as answered when a later turn on its thread finishes", async () => {
-  const { l } = await codexWorld();
-  const aiden = await l.agent("aiden");
-  const made = await l.tx((x) => startChat(x, aiden, l.owner, "what changed today?"));
-  if ("code" in made) throw new Error(made.why);
-  const b1 = await box(l, made.task);
-  const said = await l.tx((x) => comment(x, made.task, { body: "and yesterday?", by: l.owner }));
-  expect(await inboxOf(l).read(await b1.caller(), [said])).toBe(1);
-  const item = String((await l.q("select item from core.pending where task_id = $1", [made.task]))[0]?.item);
-  await l.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec) values ($1, $2, 'session', $3, 'x', $4, $5, 'running', '{\"mode\":\"agent\"}')", [l.ws, "sbx_0123456789abcdef01234567", item, aiden, made.task]);
-  const attempt = String((await l.q("select id from core.attempts where task_id = $1 and state = 'running'", [made.task]))[0]?.id);
+  const l = await codexWorld();
+  const { aiden, task, item } = await continued(l);
+  const attempt = String((await l.q("select id from core.attempts where task_id = $1 and state = 'running'", [task]))[0]?.id);
   const settle = l.core.agentInbox && "settle" in l.core.agentInbox ? l.core.agentInbox.settle : undefined;
   if (typeof settle !== "function") throw new Error("the inbox settles nothing");
-  const a = { ws: l.ws, agent: aiden, task: made.task, attempt, item, authority: "owner" };
+  const a = { ws: l.ws, agent: aiden, task, attempt, item, authority: "owner" };
   const before = (await l.q("select to_rev from core.work_items where id = $1", [item]))[0]?.to_rev;
   // The second turn read nothing itself; the thread it resumed holds the comment the first read.
-  expect(await settle(a, "sbx_0123456789abcdef01234567")).toBe(1);
+  expect(await settle(a, SECOND)).toBe(1);
   expect(Number((await l.q("select to_rev from core.work_items where id = $1", [item]))[0]?.to_rev) - Number(before)).toBe(1);
 }, 30_000);

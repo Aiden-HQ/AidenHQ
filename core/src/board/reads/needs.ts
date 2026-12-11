@@ -3,10 +3,9 @@ import { askForm, type UserId, type WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { NeedRow, Needs } from "../contract.ts";
 import { decisionRows } from "./decisions.ts";
-import { identifier, iso, Num } from "./common.ts";
+import { identifier, iso, Num, PER_CARD } from "./common.ts";
 import { blocksAgentWork, unarmedSql } from "../../work/index.ts";
 
-const PER_CARD = 10;
 const NeedsRow = z.object({ kind: z.enum(["answer", "approval", "open", "failed", "delivery"]), id: z.string(), since: z.date(), task_id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), agent_key: z.string().nullable(), agent_name: z.string().nullable(), extra: z.string().nullable(), wait: z.string().nullable(), total: Num });
 
 // Not snoozed: a snooze names `task:<id>` or `decision:<id>` until a time.

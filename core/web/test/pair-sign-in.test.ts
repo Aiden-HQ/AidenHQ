@@ -2,20 +2,13 @@
 // the vendor's app, and a link that ends. The password goes to the pair route and nowhere else.
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { DeviceSignIn } from "../src/Connect";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
+import { stubGlobal } from "./stubs";
+import { mountNode, typeInto } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const real = globalThis.setTimeout;
 const until = (ms: number) => new Promise<void>((r) => real(r, ms));
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  unstubAllGlobals();
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.restoreAllMocks());
 const flush = async () => {
   for (let i = 0; i < 20; i++) await act(async () => void (await until(5)));
 };
@@ -34,11 +27,8 @@ async function open(routes: Record<string, (body: unknown) => Answer>, phone = f
   // The dialog's 2 s polls run at once: the sequence is what is tested, not the clock.
   const poll = globalThis.setInterval;
   vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void) => poll(fn, 5)) as never);
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
   let closed = false;
-  act(() => root!.render(createElement(DeviceSignIn, { c: { id: "telegram_account", label: "Telegram" }, label: "Telegram", phone, onClose: () => void (closed = true) })));
+  const el = await mountNode(createElement(DeviceSignIn, { c: { id: "telegram_account", label: "Telegram" }, label: "Telegram", phone, onClose: () => void (closed = true) }));
   await flush();
   return { el, sent, closed: () => closed };
 }
@@ -60,10 +50,7 @@ describe("pairing", () => {
     expect(d.el.textContent).toContain("Two-step verification password");
     expect(d.el.textContent).toContain("Hint: pet");
     const type = async (v: string) => {
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v);
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+      await typeInto(input, v);
       await act(async () => d.el.querySelector<HTMLFormElement>("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
       await flush();
     };
@@ -86,10 +73,7 @@ describe("pairing", () => {
     );
     await act(async () => [...d.el.querySelectorAll("button")].find((b) => b.textContent?.includes("phone number"))!.click());
     const number = d.el.querySelector<HTMLInputElement>("input[type=tel]")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(number, "+44 7700 900123");
-      number.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeInto(number, "+44 7700 900123");
     await act(async () => [...d.el.querySelectorAll("button")].find((b) => b.textContent?.includes("Get a code"))!.click());
     await flush();
     expect(d.el.querySelector("output")?.textContent).toBe("ABCD-EFGH");

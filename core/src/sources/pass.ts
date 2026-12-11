@@ -136,16 +136,21 @@ function bounded<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
-// An overrun's finish row must not wait forever on a row lock the pass it is ending may still hold: an abandoned step
-// that is itself stuck in a transaction could park the scope again. A bounded lock wait lets the handler return; the
-// sweep releases the scope once that writer ends (and the engine's run has an outcome).
-const RELEASE_LOCK_MS = 5_000;
-async function releaseTx<T>(store: Store, fn: (tx: Tx) => Promise<T>): Promise<T> {
+// Database work in a pass is bounded on the server, so a transaction queued behind a stalled lock aborts rather than holding a
+// shared connection and the watchdog's release and the sweep can still get a client. A step may wait longer than a release: an
+// overrun's finish row (or a lease renewal) must not wait forever on a row lock the pass it ends may still hold, so a bounded wait
+// lets the handler return; the sweep releases the scope once that writer ends (and the engine's run has an outcome).
+type Bound = { lockMs?: number; statementMs?: number };
+const STEP: Bound = { lockMs: 30_000, statementMs: 2 * 60_000 };
+const RELEASE: Bound = { lockMs: 5_000 };
+async function boundedTx<T>(store: Pick<Store, "tx">, bound: Bound, fn: (tx: Tx) => Promise<T>): Promise<T> {
   return store.tx(async (tx) => {
-    await tx.query(`set local lock_timeout = '${RELEASE_LOCK_MS} ms'`);
+    if (bound.statementMs) await tx.query(`set local statement_timeout = '${bound.statementMs} ms'`);
+    if (bound.lockMs) await tx.query(`set local lock_timeout = '${bound.lockMs} ms'`);
     return fn(tx);
   });
 }
+const passTx = <T>(deps: Pick<SourcesDeps, "store">, fn: (tx: Tx) => Promise<T>): Promise<T> => boundedTx(deps.store, STEP, fn);
 // Postgres raises 55P03 when a bounded lock wait runs out: the row is busy, not the write broken.
 const lockContended = (err: unknown): boolean => {
   const e = z.object({ code: z.string() }).safeParse(err);
@@ -173,21 +178,8 @@ function withPassDeadline<T>(work: Promise<T>, began: Date, label: string, now: 
 // The start row is a diagnostic, never a reason to hold a shared connection: its own transaction bounds the insert on
 // the server, so a lock wait aborts and the client returns to the pool instead of parking the pass's heartbeats.
 async function writeStartRow(store: Pick<Store, "tx">, row: { ws: WorkspaceId; source: string; scope: string; at: Date }): Promise<void> {
-  await store.tx(async (tx) => {
-    await tx.query(`set local statement_timeout = '${START_ROW_MS} ms'`);
+  await boundedTx(store, { statementMs: START_ROW_MS }, async (tx) => {
     await tx.query("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, error, status) values ($1, $2, $3, $4, null, null, 'running')", [row.ws, row.source, row.scope, row.at]);
-  });
-}
-
-// A pass step's database work is bounded on the server: a transaction queued behind a stalled lock aborts rather than
-// holding a shared connection, so the watchdog's release and the sweep can still get a client.
-const STEP_STATEMENT_MS = 2 * 60_000;
-const STEP_LOCK_MS = 30_000;
-async function passTx<T>(deps: Pick<SourcesDeps, "store">, fn: (tx: Tx) => Promise<T>): Promise<T> {
-  return deps.store.tx(async (tx) => {
-    await tx.query(`set local statement_timeout = '${STEP_STATEMENT_MS} ms'`);
-    await tx.query(`set local lock_timeout = '${STEP_LOCK_MS} ms'`);
-    return fn(tx);
   });
 }
 
@@ -331,7 +323,7 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
   const recordOverrun = async (): Promise<boolean> => {
     const error = overrunError(label, began, deps.now());
     try {
-      const r = await releaseTx(deps.store, async (tx) => {
+      const r = await boundedTx(deps.store, RELEASE, async (tx) => {
         const s = await loadScope(tx, input.ws, key, { lock: true });
         return transition(tx, input.ws, key, s, overrunEvent(s, error), { decl: src.decl, now: deps.now(), startedAt: began, rows });
       });
@@ -357,7 +349,6 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
     // A walk that yielded waits on its own clock (a rate floor, a module holding it back): the other walk reads on meanwhile.
     const holds: Partial<Record<Walk, number>> = {};
     const heldWalks = (): Walk[] => (["live", "history"] as const).filter((w) => (holds[w] ?? 0) > deps.now().getTime());
-    // The scope's next pass starts no earlier than the longest wait still running.
     const keepHolds = () => {
       const left = Math.max(0, ...heldWalks().map((w) => (holds[w] ?? 0) - deps.now().getTime()));
       if (left > 0) delayMs = left;
@@ -381,8 +372,7 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
       if (out.measured) measured = out.measured;
       if (out.delayMs !== undefined) {
         // The wait belongs to the walk that asked for it, journaled so a replay holds it the same way.
-        // The account's wait, or one with no walk, ends the pass.
-        if (out.walk && !out.account) {
+          if (out.walk && !out.account) {
           const pause = out.delayMs;
           const hold = await ctx.step(`hold:${k}`, async () => new Date(deps.now().getTime() + pause).toISOString());
           holds[out.walk] = Date.parse(hold);
@@ -396,7 +386,6 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
       if (liveDone && seen !== undefined && (s?.wakes ?? 0) > seen) liveDone = false;
       if (!s || s.liveRun !== ctx.runId) break;
       if (walkOf(s, { liveDone, last, now: deps.now() }) === undefined && !claimable(s)) {
-        // What is left is a finished walk's own wait: the scope's next pass starts no earlier.
         keepHolds();
         break;
       }
@@ -408,7 +397,6 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
       // Every walk left is holding: a wait that fits the budget is slept inside the pass (a journaled timer), a longer one
       // ends the pass and the next starts no earlier than the first walk to be free.
       if (walkOf(s, { liveDone, last, now: deps.now(), held: heldWalks() }) === undefined && !claimable(s)) {
-        // The first moment a walk that still has work is free: a finished walk's wait is no reason to wake.
         const pending: Walk[] = [...(liveDone ? [] : ["live" as const]), ...(walkOf(s, { liveDone: true, now: deps.now() }) === "history" ? ["history" as const] : [])];
         const wakeAt = Math.min(...pending.map((w) => holds[w] ?? 0));
         // Decided once and journaled, so a replay after the timer follows the same branch.
@@ -680,23 +668,19 @@ const DIRECT_PASSES = 16;
 const DIRECT_RESERVE = 32;
 const passes = new WeakMap<SourcesDeps, Set<Promise<void>>>();
 
-// A renewal waits at most RENEW_LOCK_MS on the scope row (the pass itself may hold it), and one at a time, so renewals never
+// A renewal waits only a release's bound on the scope row (the pass itself may hold it), and one at a time, so renewals never
 // pile up on the shared pool; a missed one is retried by the next beat, well inside the claim.
-const RENEW_LOCK_MS = 2_000;
 function directCtx(deps: SourcesDeps, input: z.infer<typeof PassInput>, id: string): PassCtx {
   let renewing: Promise<void> | undefined;
   const renew = () =>
-    deps.store
-      .tx(async (tx) => {
-        await tx.query(`set local lock_timeout = '${RENEW_LOCK_MS} ms'`);
-        await tx.query(
-          "update core.source_scopes set live_until = now() + make_interval(secs => $6) where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and live_run = $5",
-          [input.ws, input.source, input.account, input.scope, id, CLAIM_SECONDS],
-        );
-      })
-      .catch((err: unknown) => {
-        if (!lockContended(err)) throw err;
-      });
+    boundedTx(deps.store, RELEASE, async (tx) => {
+      await tx.query(
+        "update core.source_scopes set live_until = now() + make_interval(secs => $6) where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and live_run = $5",
+        [input.ws, input.source, input.account, input.scope, id, CLAIM_SECONDS],
+      );
+    }).catch((err: unknown) => {
+      if (!lockContended(err)) throw err;
+    });
   return {
     runId: id,
     final: true,
@@ -776,7 +760,7 @@ export async function wake(deps: SourcesDeps, ws: WorkspaceId, source: string, a
 // two passes and there is no second poller loop. An ordinary live poll runs here directly; a scope starting, walking history,
 // waiting on authorization or owing a recovery walk is an engine run, which resumes where it was after a crash. Passes that died
 // without ending release their scope.
-export async function dueSources(deps: SourcesDeps): Promise<void> {
+async function dueSources(deps: SourcesDeps): Promise<void> {
   const now = deps.now();
   // Only loaded sources on connected connections are candidates, so ineligible rows never crowd the batch. A paused account's
   // scopes wait for the pause, and a paced one's start only up to its room (its bound less its passes in flight), oldest due

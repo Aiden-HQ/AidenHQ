@@ -5,10 +5,9 @@ import type { StatusFacts } from "../ports.ts";
 import type { Registry } from "../../modhost/index.ts";
 import type { GetStarted, Home, Question, SinceItem, Today, TodayRead, Waiting } from "../contract.ts";
 import { recommended, teamStrip } from "./agents.ts";
-import { Day, identifier, iso, Num } from "./common.ts";
+import { Day, identifier, iso, modelPauseOf, Num, PER_CARD, taskRef } from "./common.ts";
 import { awake, needs } from "./needs.ts";
 
-const PER_CARD = 10;
 
 async function waiting(tx: Tx, ws: WorkspaceId, user: UserId, now: Date): Promise<Home["waiting"]> {
   const { rows } = await tx.query(
@@ -22,7 +21,7 @@ async function waiting(tx: Tx, ws: WorkspaceId, user: UserId, now: Date): Promis
   for (const x of rows) {
     const r = z.object({ id: z.string(), number: Num, title: z.string(), created_at: z.date(), updated_at: z.date(), total: Num }).parse(x);
     total = r.total;
-    list.push({ id: r.id, task: { id: r.id, identifier: identifier(r.number), title: r.title }, ageDays: Math.floor((now.getTime() - r.created_at.getTime()) / Day), quietDays: Math.floor((now.getTime() - r.updated_at.getTime()) / Day) });
+    list.push({ id: r.id, task: taskRef(r), ageDays: Math.floor((now.getTime() - r.created_at.getTime()) / Day), quietDays: Math.floor((now.getTime() - r.updated_at.getTime()) / Day) });
   }
   return { total, rows: list };
 }
@@ -79,7 +78,7 @@ async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts,
   // A live run sleeping off a provider plan limit is the one truth for a quota pause (the same wait record a chat reads); it
   // overrides the connection rows, which only say ready or not-connected. Home then says so until the cause is fixed.
   const { rows: waits } = await tx.query("select waiting from core.attempts where workspace_id = $1 and state = 'running' and waiting->'pause'->>'kind' = 'model'", [ws]);
-  const paused = waits.some((w) => z.object({ pause: z.object({ state: z.enum(["quota", "auth"]) }) }).safeParse(w.waiting).data?.pause.state === "quota");
+  const paused = waits.some((w) => modelPauseOf(w.waiting)?.state === "quota");
   const model = paused ? { ...f.model, state: "quota" as const } : f.model;
   return { phase: finished ? "done" : "open", steps, model, teammate: t ? { key: t.key, name: t.name, look: t.look } : null, reach: f.reach, tips: { hidden: mine?.tips_hidden === true, dismissed: z.array(z.string()).catch([]).parse(mine?.tips_dismissed) } };
 }
