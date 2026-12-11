@@ -19,7 +19,7 @@ import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir,
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
-import { checkRefusedModules } from "./module-compat.ts";
+import { checkPinDrift, checkRefusedModules } from "./module-compat.ts";
 import { ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
 import { deployPort } from "./updater-client.ts";
 import { envVault } from "./links.ts";
@@ -380,6 +380,9 @@ export async function runKernel(env: Env): Promise<void> {
           await host.signin.attestAdapters().catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err));
           // A module the install added that is refused at load is the fleet's incident, whether or not the updater answers.
           await checkRefusedModules({ store: core.store, ws, run: core.incidents }).catch((err: unknown) => console.error("kernel: checking the refused modules failed", err));
+          // A local module whose folder on the instance's main moved past its running pin is the fleet's to pin, reviewed.
+          const drift = core.pinDrift;
+          if (drift) await checkPinDrift({ store: core.store, ws, run: core.incidents, drift: (names) => drift(ws, names) }).catch((err: unknown) => console.error("kernel: checking the local modules' pins failed", err));
         })().finally(() => (busy = false));
       };
       if (stopping) return;

@@ -47,7 +47,7 @@ test("a refused local module, and one the waiting release would refuse, are the 
   // The exact fix: the loader's own reason, and the one way a local module's files change (a reviewed change that pins it).
   expect(library?.body).toContain("set `core: ^2.0.0` in its manifest.yaml");
   expect(library?.body).toContain("library_change");
-  expect(library?.body).toContain("does not run until a reviewed change pins it");
+  expect(library?.body).toContain("runs only once a reviewed write pins it (`code.pin_module`");
   const ahead = all.find((t) => t.marker.endsWith("next-api:velocity"));
   expect(ahead?.title).toBe("The local module velocity will be refused after the update to core-2026.12.11");
   expect(ahead?.body).toContain("provides module API 3.0.0");

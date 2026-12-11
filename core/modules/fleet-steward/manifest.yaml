@@ -47,6 +47,9 @@ agents:
       # Pausing a looping routine narrows authority (change_settings); resuming it widens it, so the AI reviewer reads it.
       # fleet_operate (stop a run, restart a module's service) is the settler's alone; the AI reviewer reads each one.
       core?: [change_settings, change_authority, fleet_catalog, fleet_operate, source_replay]
+      # A local module whose folder on the instance's main moved past its running pin (the core's drift incident): pinned at main,
+      # landing nothing; the AI reviewer reads the whole change from the running pin.
+      code?: [pin_module]
       monitoring?: [alerts, prometheus_query]
       grafana?: read
       # The host's own Grafana (the monitoring module's mcp-grafana), where Grafana isn't Grafana Cloud.

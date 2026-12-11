@@ -17,7 +17,7 @@ export { capPackageCache, planPause, reclaimVolumes, trimClosedVolumes, sandboxR
 export { checkResult, CheckSpec, KEPT_MAX, runCheck, storedKept, type CheckRequest, type CheckView } from "./check.ts";
 export { Receipt, resultHash, signReceipt, verifyReceipt, type Binding } from "./receipts.ts";
 export { startPrebuilder } from "./prebuild.ts";
-export { MODULE_BOUNDS, proposalRefusal } from "./propose.ts";
+export { MODULE_BOUNDS, pinChange, proposalRefusal } from "./propose.ts";
 export { APP_BOUNDS, appCode, digestOf, ownApp, ownRepo, type AppChanges, type AppCode } from "./app-code.ts";
 export { githubPulls, ownerTickets, PublishArgs, publishApp, publishRefusal, repoRefusal, type OwnerTickets, type PullApi } from "./publish-app.ts";
 export { applyLibrary, filesOf, LibraryArgs, routineModule } from "./library.ts";

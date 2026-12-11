@@ -20,12 +20,14 @@ const WHY_MAX = 1_500;
 type Tier = "local" | "third-party";
 /** A loaded module the install added, with the module API range its manifest declares. */
 export type AddedModule = { name: string; tier: Tier; core: string };
+/** What the instance's main holds for each named local module beyond its running pin (`pinChange`); undefined when this install has no instance repository. */
+export type PinDrift = (names: string[]) => Promise<Map<string, { from: string | null; files: string[] }> | undefined>;
 /** The release waiting to install, and the module API it provides (its manifest's `module_api`). */
 export type NextRelease = { release: string; api: string };
 
 const Row = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), why: z.string().nullable() });
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
-const PINS = "A commit made straight to the instance's main does not run until a reviewed change pins it.";
+const PINS = "A commit made straight to the instance's main runs only once a reviewed write pins it (`code.pin_module` when main already holds the fix).";
 const majorOf = (v: string) => Number(v.replace(/^\^/, "").split(".")[0]);
 
 /**
@@ -74,6 +76,35 @@ export async function checkRefusedModules(d: { store: Store; ws: WorkspaceId; ru
     }
   }
   await reconcile(d.run, d.ws, "refused:", wanted, "the module loads now, or it was removed or turned off");
+}
+
+/**
+ * An incident for each enabled local module that runs (not refused: that is its own incident) while the instance's main holds
+ * changes to its folder beyond its running pin, so they do not run: the fleet's to pin through the reviewed `code.pin_module`,
+ * never pinned here. One task per pin (the episode is the running pin, so more commits on main add nothing), closed once the pin
+ * catches up. A main that can't be read throws before anything is reconciled, so it never closes a task.
+ */
+export async function checkPinDrift(d: { store: Store; ws: WorkspaceId; run: IncidentPort; drift: PinDrift }): Promise<void> {
+  const { rows } = await d.store.pool.query("select name from core.modules where workspace_id = $1 and tier = 'local' and enabled and state <> 'refused' and source->>'sha' is not null order by name", [d.ws]);
+  const names = rows.map((r) => String(r.name));
+  const got = names.length ? await d.drift(names) : new Map<string, { from: string | null; files: string[] }>();
+  if (!got) return;
+  const wanted = new Map<string, Omit<IncidentRaise, "episode"> & { key: string }>();
+  for (const name of names) {
+    const c = got.get(name);
+    if (!c?.files.length) continue;
+    const listed = c.files.slice(0, 10).join(", ") + (c.files.length > 10 ? `, and ${c.files.length - 10} more` : "");
+    wanted.set(`drift:${name}`, {
+      key: hash(c.from ?? "none"),
+      cause: `drift:${name}`,
+      title: `The local module ${name} does not run what the instance's main holds for it`,
+      body: [
+        `The instance's main changes modules/${name}/ beyond the commit the module runs (${(c.from ?? "none").slice(0, 12)}), so these do not run: ${clip(listed, 1_000)}.`,
+        `Pin it with \`code.pin_module\` { "name": "${name}" }: the AI reviewer reads the whole change from the running pin first. If the change on main is wrong, fix or revert it with a reviewed change instead (\`aidenhq apply\` from a computer), which pins the module too.`,
+      ].join("\n\n"),
+    });
+  }
+  await reconcile(d.run, d.ws, "drift:", wanted, "the module runs what the instance's main holds for it now, or it was removed, refused or turned off");
 }
 
 /** An incident for each loaded local module whose `core:` range misses the waiting release's new module API major; resolved once it covers it, or no such release waits. */

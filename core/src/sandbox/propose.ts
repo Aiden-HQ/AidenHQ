@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
 import { literalCredential, secretIn } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
@@ -28,9 +28,34 @@ const WHO = { name: "AidenHQ", email: "aidenhq@users.noreply.github.com" };
 /** What a module proposal may hold, so a download that cannot go back is refused up front: files, a file's and all files' characters, and text only. */
 export const MODULE_BOUNDS = { files: LIMITS.files, file: LIMITS.file, total: LIMITS.total, isText: (s: string) => TEXT.test(s) };
 const ProposeArgs = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string() }).strict();
-export const ProposePrepared = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string(), repo: z.string(), branch: z.string(), expected: z.string() }).strict();
+// `from` and `change`: the pin change the write makes (`pinChange`), bound so the reviewer reads what will run, not only the write's own diff.
+export const ProposePrepared = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string(), repo: z.string(), branch: z.string(), expected: z.string(), from: z.string().nullable(), change: z.string() }).strict();
 export type ProposePrepared = z.infer<typeof ProposePrepared>;
 type ProposeDeps = { store: Store; git: GitCache; codeHost: CodeHost; instanceRepo(): string | undefined };
+// The most a pin change's diff may be: a module folder on both sides, so a proposal within LIMITS is never cut.
+const CHANGE_MAX = 2 * LIMITS.total + 200_000;
+
+/** The commit a local module runs from (its pinned source), or null when it never ran. */
+export async function runningPin(store: Store, ws: WorkspaceId, name: string): Promise<string | null> {
+  const row = (await store.pool.query("select source from core.modules where workspace_id = $1 and name = $2 and tier = 'local'", [ws, name])).rows[0];
+  const source = isMap(row) && isMap(row.source) ? row.source : undefined;
+  return typeof source?.sha === "string" && SHA.test(source.sha) ? source.sha : null;
+}
+
+/**
+ * What pinning the local module `name` at `to` changes in what runs: its folder from the running pin (null: it never ran, so
+ * the empty tree) to `to`. The one measure of a pin: every pinning write binds it for the reviewer, and the drift check reads
+ * it against the instance's main. `cut`: past `max` characters.
+ */
+export async function pinChange(d: { store: Store; git: GitCache }, { ws, repo, name, to, max = CHANGE_MAX }: { ws: WorkspaceId; repo: string; name: string; to: string; max?: number }): Promise<{ from: string | null; files: string[]; diff: string; cut: boolean }> {
+  const from = await runningPin(d.store, ws, name);
+  // A pin the cache lacks (main was rewritten since) is fetched by its sha.
+  if (from && !(await d.git.has(repo, from))) await d.git.fetch(repo, from);
+  const { files, diff, cut } = await d.git.publishes(repo, to, [from], max, [`modules/${name}`]);
+  return { from, files, diff, cut };
+}
+/** A pin change too large for its review to read whole is refused, never reviewed in part. */
+export const changeRefusal = (c: { cut: boolean }): Refusal | undefined => (c.cut ? refuse("too_large_to_review", `what this pin changes is over ${CHANGE_MAX} characters, more than its review reads whole`) : undefined);
 
 // The manifest fields that name a vault secret (in the SDK's grammar for one) or an OAuth endpoint, by path; `*` is any map
 // key or list item.
@@ -124,7 +149,11 @@ export function proposeModule(d: ProposeDeps) {
     const { files } = await d.git.publishes(repo, expected, [p.base], 0);
     const stray = files.find((f) => !f.startsWith(`${dir(p.name)}/`));
     if (stray) return refuse("outside_module", `${stray.slice(0, 120)} is outside ${dir(p.name)}/`);
-    return { repo, branch, expected };
+    // The module runs what it ran before plus everything main holds for it beyond that: the change is measured from the running pin.
+    const change = await pinChange(d, { ws, repo, name: p.name, to: expected });
+    const big = changeRefusal(change);
+    if (big) return big;
+    return { repo, branch, expected, from: change.from, change: change.diff };
   }
 
   return {
@@ -152,6 +181,7 @@ export function proposeModule(d: ProposeDeps) {
       const b = await build(ws, p);
       if ("kind" in b) return b;
       if (b.repo !== p.repo || b.branch !== p.branch || b.expected !== p.expected) return refuse("changed", "the proposal no longer builds the commit it was filed with, on the branch it was filed for");
+      if (b.from !== p.from || b.change !== p.change) return refuse("pin_moved", `${p.name} was pinned again since this change was read, so what it reviewed is not what would run: make the change again`);
       return { already: false };
     },
     // Delivered when the instance's main holds the expected commit, at its tip or anywhere in its history.
