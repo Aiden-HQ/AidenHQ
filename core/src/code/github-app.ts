@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { HostRefused, reportNeed, type ModuleHost, type Vault } from "../modhost/index.ts";
+import { HostRefused, moduleSecretName, reportNeed, type ModuleHost, type Vault } from "../modhost/index.ts";
 import { APP_GAP, APP_SETUP, AppGap, githubCodeHost, type AppGapKind } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import { provides } from "./codehost.ts";
@@ -156,7 +156,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
     z.strictObject({}),
     async (call) => {
       setupOnly(call.op);
-      const pasted = { id: `secrets/${call.module.name}/github_app_id`, key: `secrets/${call.module.name}/github_app_key` };
+      const pasted = { id: moduleSecretName(call.module.name, "github_app_id"), key: moduleSecretName(call.module.name, "github_app_key") };
       const id = vault.get(pasted.id)?.trim() ?? "";
       const key = vault.get(pasted.key) ?? "";
       if (!id || !key) throw new HostRefused("paste the App's ID and its private key first");

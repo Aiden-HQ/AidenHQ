@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import { allowedKeysOf, declaredPages, mcpPagesPort, pageRoutes, type PageDecl, type PagesPort, type SecretsPort } from "./pages.ts";
+import { allowedKeysOf, declaredPages, mcpPagesPort, pageRoutes, type PageDecl, type PagesPort } from "./pages.ts";
 import { appAccessRoutes } from "./app-access.ts";
 import { auditRoutes } from "./audit.ts";
 import { appsOwnerTools } from "./apps-tools.ts";
@@ -15,7 +15,7 @@ import { pushRoutes } from "./push.ts";
 import { reachRoutes } from "./reach.ts";
 import { sseRoutes, startHub, type StreamBus } from "./sse.ts";
 import { startSearchIndexer, type SearchPorts } from "./search.ts";
-import type { BoxProofPort, ModelsPort, SourcesPort } from "./ports.ts";
+import type { BoxProofPort, ModelsPort, SecretsPort, SourcesPort } from "./ports.ts";
 import type { UpdateStatus, WhyHit } from "./contract.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
@@ -161,7 +161,7 @@ export function setupFlows(m: ModuleHost, module: string, setting?: (module: str
   if (!loaded?.manifest.setup_flows) return undefined;
   // `{settings.<key>}`: the module's own setting as saved (empty when unset), such as the app id a step's link opens.
   const fill = (text: string) => text.split("{scopes}").join(scopesOf(loaded.manifest)).replace(/\{settings\.([a-z0-9_]+)\}/g, (_, key: string) => (loaded.manifest.settings?.[key] ? String(setting?.(module, key) ?? "") : ""));
-  return flowsNow(module, loaded.manifest, setting).map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: fill(s.text) } : {}), ...(s.if_unsaved ? { if_unsaved: true } : {}), ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.link ? { link: s.link } : {}), ...(s.confirm ? { confirm: s.confirm } : {}), ...(s.check ? { check: s.check } : {}), ...(s.ask ? { ask: s.ask } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.kind === "paste" && s.secret && m.secretSaved(module, s.secret) ? { saved: true } : {}), ...(s.kind === "redirect" && s.remember && Object.values(s.remember).every((k) => String(setting?.(module, k) ?? "") !== "") ? { saved: true } : {}), ...(s.values ? { values: s.values } : {}) })) }));
+  return flowsNow(module, loaded.manifest, setting).map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: fill(s.text) } : {}), ...(s.if_unsaved ? { if_unsaved: true } : {}), ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.link ? { link: s.link } : {}), ...(s.confirm ? { confirm: s.confirm } : {}), ...(s.check ? { check: s.check } : {}), ...(s.ask ? { ask: s.ask } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.kind === "paste" && s.secret && m.secrets.saved(module, s.secret) ? { saved: true } : {}), ...(s.kind === "redirect" && s.remember && Object.values(s.remember).every((k) => String(setting?.(module, k) ?? "") !== "") ? { saved: true } : {}), ...(s.values ? { values: s.values } : {}) })) }));
 }
 /** An action's fixed arguments with `{signin_url}` filled: where a vendor that refuses an IP host sends the browser back (signinOrigin of the board's https address); an argument that names it is dropped when the board has no https address. */
 export function setupArgs(args: Record<string, unknown> | undefined, https: URL | undefined): Record<string, unknown> {
@@ -191,13 +191,10 @@ function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "owne
     const saved = changes.length ? await settings.ownerSave(ws, user, changes, "board") : undefined;
     if (saved && "kind" in saved) console.error(`setup: ${module} could not remember ${Object.values(fields).join(", ")}: ${saved.why}`);
   };
-  // Every secret write here goes through the module's check first (a clear may be refused: the secret is in use), failing closed.
-  const saveChecked = async (ws: WorkspaceId, module: string, name: string, value: string) =>
-    (await settings.checkSecret(ws, value ? { module, name, op: "set", value } : { module, name, op: "clear" })) ?? m.saveSecret(module, name, value);
   // An action's `forget`: secrets a new identity makes stale (Slack's bot token after Create makes a new app) are cleared, so their paste step asks again.
   const forgetSecrets = async (ws: WorkspaceId, module: string, secrets: string[]) => {
     for (const name of secrets) {
-      const cleared = await saveChecked(ws, module, name, "");
+      const cleared = await m.secrets.ownerSave(module, name, "");
       if ("kind" in cleared) console.error(`setup: ${module} could not forget ${name}: ${cleared.why}`);
     }
   };
@@ -265,7 +262,7 @@ function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "owne
       if (!s.secret) return refuse("invalid", `${flow}.${step} names no secret to store`);
       const value = typeof input.value === "string" ? input.value : "";
       if (!value) return refuse("invalid", `paste the ${s.secret} as value`);
-      const saved = await saveChecked(ws, module, s.secret, value);
+      const saved = await m.secrets.ownerSave(module, s.secret, value);
       return "kind" in saved ? saved : { ok: true, value: { saved: s.secret } };
     },
   };
@@ -356,19 +353,12 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
         read: async () => ({ kind: "refused", code: "not_wired", why: "no module host runs in this build" }),
       };
   const pageOf = (ws: WorkspaceId, id: string): PageDecl | undefined => pages.pages(ws).find((x) => x.id === id);
-  // A module's JSON-map secret, in this workspace's vault; the page route has checked an entry before it is stored.
-  const secrets: SecretsPort = m
-    ? {
-        keys: async (ws, module, secret) => (ws === m.registry.ws ? m.secretMaps.keys(module, secret) : []),
-        put: async (ws, module, secret, key, entry) => {
-          if (ws !== m.registry.ws) return refuse("not_found", "no such workspace");
-          await m.secretMaps.put(module, secret, key, entry);
-          // A connection signed by the map reads connected from its first entry on.
-          await m.settingsChanged();
-          return { ok: true };
-        },
-      }
-    : { keys: async () => [], put: async () => refuse("not_wired", "no module host runs in this build") };
+  // A module's secrets, in this workspace's vault.
+  const secrets: SecretsPort | undefined = m && {
+    save: async (ws, module, secret, value) => (ws === m.registry.ws ? m.secrets.ownerSave(module, secret, value) : refuse("not_found", "no such workspace")),
+    keys: async (ws, module, secret) => (ws === m.registry.ws ? m.secrets.keys(module, secret) : []),
+    putEntry: async (ws, module, secret, key, entry) => (ws === m.registry.ws ? m.secrets.ownerSaveEntry(module, secret, key, entry) : refuse("not_found", "no such workspace")),
+  };
   // The connection declarations as the Board reads them, for its own routes and the owner MCP alike.
   const connectionDecls = (ws: WorkspaceId) => (m ? declsOf(m.registry.modules.values(), https, (module, key) => p.view.get(ws, key)) : []);
   const setup = m ? setupPort(m, settings, p.writes, https, (ws, module, key) => p.view.get(ws, key)) : undefined;
@@ -447,7 +437,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       },
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
-    ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, secrets }),
+    ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, ...(secrets ? { secrets } : {}) }),
     ...appAccessRoutes({ store, origin: () => origin }),
     ...auditRoutes({ store }),
     ...pushRoutes({ store, devices: p.identity, ...(p.vault ? { vault: p.vault } : {}), ...(p.notices ? { notices: p.notices } : {}) }),
@@ -455,7 +445,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       store,
       pages,
       settings,
-      secrets,
+      ...(secrets ? { secrets } : {}),
       status: async (ws, module, view, agent) => (m && ws === m.registry.ws ? m.agentStatus(module, view, agent) : undefined),
       // A module that offers reach and whose channel connection is connected: its bot takes messages naming any teammate.
       async bot(ws) {
@@ -475,7 +465,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       connections: { decls: connectionDecls, organisations: () => m?.organisations() ?? [] },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider(store) } : {}),
-      ...(m && setup ? { added: m.added, setup, secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
+      ...(m && setup && secrets ? { added: m.added, setup, secrets } : {}),
     }),
     ...setupTripRoutes({ store, ...(setup ? { setup } : {}) }),
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),

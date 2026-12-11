@@ -6,6 +6,7 @@ import type { InvokeResult, LoadedModule } from "../modhost/index.ts";
 import { NATIVE_APPS_PAGE, PAGE_ID } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { isMap, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
+import type { SecretsPort } from "./ports.ts";
 import { CORE_CONNECTION, moduleScope, type Catalog, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ToolResult, Writes } from "../writes/index.ts";
@@ -59,20 +60,15 @@ export type PagesPort = {
   read(connection: string, tool: string, args: unknown): Promise<ToolResult>;
   registerOpNamespace?(prefix: string, schema: z.ZodType): void;
 };
-/** Phase 3a's credential store for a module's JSON-map secret, one key at a time; values are never read back. */
-export type SecretsPort = {
-  keys(ws: WorkspaceId, module: string, secret: string): Promise<string[]>;
-  // null clears the key.
-  put(ws: WorkspaceId, module: string, secret: string, key: string, entry: Record<string, string> | null): Promise<{ ok: true } | Refusal>;
-};
 
 export type PagesDeps = {
   store: Store;
   pages: PagesPort;
-  settings: Pick<Settings, "catalog" | "checkSecret" | "read">;
+  settings: Pick<Settings, "catalog" | "read">;
   modules: SettingsPorts["modules"];
   writes: Pick<Writes, "ownerWrite">;
-  secrets: SecretsPort;
+  // Absent: no module host runs, so no page keeps a secret.
+  secrets?: Pick<SecretsPort, "keys" | "putEntry">;
   // How long a page's view may take; a read tool keeps its connection's own timeout.
   frameMs?: number;
 };
@@ -223,7 +219,7 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
       if (!page) return refuse("not_found", "no such page");
       const maps = [];
       for (const sm of page.secret_maps ?? []) {
-        const stored = await d.secrets.keys(ctx.ws, page.module, sm.secret);
+        const stored = (await d.secrets?.keys(ctx.ws, page.module, sm.secret)) ?? [];
         const wanted = mapKeys(sm.keys_from, await secretValue(ctx.ws, sm.keys_from));
         // Every key the setting names, then any stored key it no longer names: that one can only be cleared.
         const keys = [...wanted.map((key) => ({ key, set: stored.includes(key), listed: true })), ...stored.filter((k) => !wanted.includes(k)).map((key) => ({ key, set: true, listed: false }))];
@@ -263,13 +259,7 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
         // A new entry only for a key the setting names; a clear works for any stored key.
         if (!mapKeys(sm.keys_from, await secretValue(ctx.ws, sm.keys_from)).includes(key)) return refuse("invalid", "that isn't one of the keys this page lists");
       }
-      // The declared shape and the module's own check, before anything is stored. A shape with fields describes one entry;
-      // a pattern describes the whole map's text, so the entry is checked as a map holding just this key.
-      const fields = d.modules(ctx.ws).find((m) => m.name === page.module)?.secrets[sm.secret]?.shape?.fields;
-      const value = entry && (fields ? entry : JSON.stringify({ [key]: entry }));
-      const bad = await d.settings.checkSecret(ctx.ws, { module: page.module, name: sm.secret, key, op: entry ? "set" : "clear", ...(value ? { value } : {}) });
-      if (bad) return bad;
-      return d.secrets.put(ctx.ws, page.module, sm.secret, key, entry);
+      return d.secrets ? d.secrets.putEntry(ctx.ws, page.module, sm.secret, key, entry) : refuse("not_wired", "no module host runs in this build");
     },
   });
 

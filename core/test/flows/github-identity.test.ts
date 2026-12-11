@@ -319,8 +319,8 @@ for (const [name, key] of [["as pasted", KEY], ["on one line", KEY.trim().replac
   test(`the checker App's id and key, ${name}, are the ones the kernel mints from`, async () => {
     g = await world({});
     checkerAnswers(g, { "acme/api": { checks: "write", metadata: "read" } });
-    expect(await g.h.host.saveSecret("github", "github_checker_app_id", "123456")).toEqual({ ok: true });
-    expect(await g.h.host.saveSecret("github", "github_checker_app_key", key)).toEqual({ ok: true });
+    expect(await g.h.host.secrets.ownerSave("github", "github_checker_app_id", "123456")).toEqual({ ok: true });
+    expect(await g.h.host.secrets.ownerSave("github", "github_checker_app_key", key)).toEqual({ ok: true });
     const { vault } = g.h.vault;
     const mints = installApps(githubCodeHost((n) => vault.get(n), { api: g.vendor.url }).app, vault, { api: g.vendor.url });
     expect(await mints.checker?.token("acme/api", { checks: "write" })).toEqual({ token: "checker-token", app: "123456" });

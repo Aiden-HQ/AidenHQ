@@ -11,7 +11,7 @@ import type { Settings } from "../settings/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
 import { SourceRow, SourceRows, AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, ConnectionDismiss, SetupSkip, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, PrimaryInput, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
-import type { StatusFacts, StatusPort } from "./ports.ts";
+import type { SecretsPort, StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type RawRoute, type Route } from "./route.ts";
 
 const esc = (v: string) => v.replace(/[&"'<>]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -59,11 +59,6 @@ export type SetupPort = {
   go?(ws: WorkspaceId, module: string, state: string, user: UserId): { url: string; form?: Record<string, string> | undefined } | Refusal;
   /** The vendor's answer to a redirect step, for the owner who pressed it: spent, then read by the step's `finish`. */
   back?(ws: WorkspaceId, module: string, state: string, user: UserId, query: Record<string, string>): Promise<{ flow: string; step: string } | Refusal>;
-};
-/** A module's declared secret, written through 3a's credential store; a stored value is never read back. */
-/** An empty `value` clears the secret. */
-type SecretSavePort = {
-  save(ws: WorkspaceId, module: string, secret: string, value: string): Promise<{ ok: true } | Refusal>;
 };
 export type ProviderSignin = {
   connect(ws: WorkspaceId, id: "chatgpt" | "claude"): Promise<z.infer<typeof ConnectStarted> | Refusal>;
@@ -202,7 +197,7 @@ export async function setupGuide(
 
 export type ConnectionDeps = {
   store: Store;
-  settings: Pick<Settings, "read" | "checkSecret" | "ownerSave">;
+  settings: Pick<Settings, "read" | "ownerSave">;
   /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */
   signin?: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "primary" | "pairStatus" | "submit" | "cancel" | "access">;
   /** Code pairing for an attesting connection (the module host's). */
@@ -213,7 +208,7 @@ export type ConnectionDeps = {
   /** ChatGPT and Claude plan sign-in, and the OpenRouter key check. */
   provider?: ProviderSignin;
   setup?: SetupPort;
-  secrets?: SecretSavePort;
+  secrets?: Pick<SecretsPort, "save">;
   /** The owner's own connections (3a's module host); absent, adding one refuses `not_wired`. */
   added?: Added;
   /** Which of a source's scopes have lost their own rows (the question Resync asks); absent, the whole source is asked. */
@@ -647,9 +642,6 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       if (!(await owner(ctx))) return noOwner;
       if (!d.secrets) return notWired("secret storage");
       const { module, secret: name, value } = ctx.input;
-      // An empty value is a clear, which the module's check may refuse (the secret in use), failing closed.
-      const bad = await d.settings.checkSecret(ctx.ws, value ? { module, name, op: "set", value } : { module, name, op: "clear" });
-      if (bad) return bad;
       return d.secrets.save(ctx.ws, module, name, value);
     },
   });

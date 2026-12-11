@@ -15,10 +15,10 @@ test("a client-bound grant reads as signed out once the owner pastes another app
   expect(await s.status("sgn-bound")).toEqual({ status: "connected", problem: null });
   expect((await s.w.host.credentials.get("sgn-bound"))?.value).toBeTruthy();
   // The same id pasted again changes nothing.
-  expect(await s.w.host.saveSecret("sgnvendor", "bound_id", "app-one")).toEqual({ ok: true });
+  expect(await s.w.host.secrets.ownerSave("sgnvendor", "bound_id", "app-one")).toEqual({ ok: true });
   expect((await s.status("sgn-bound"))?.status).toBe("connected");
   // Another app: the old grant is never sent, and the tile says why.
-  expect(await s.w.host.saveSecret("sgnvendor", "bound_id", "app-two")).toEqual({ ok: true });
+  expect(await s.w.host.secrets.ownerSave("sgnvendor", "bound_id", "app-two")).toEqual({ ok: true });
   expect(await s.status("sgn-bound")).toEqual({ status: "needs_connect", problem: "Your Sign-in vendor app changed since it was connected: Connect again" });
   expect(await s.w.host.credentials.get("sgn-bound")).toBeUndefined();
   // Connect again signs in as the new app, and the connection is whole again.
@@ -28,7 +28,7 @@ test("a client-bound grant reads as signed out once the owner pastes another app
   expect(await s.status("sgn-bound")).toEqual({ status: "connected", problem: null });
   // A tab opened for the app the owner has since replaced never saves over the new grant.
   const staleTab = await s.authorize("sgn-bound");
-  await s.w.host.saveSecret("sgnvendor", "bound_id", "app-three");
+  await s.w.host.secrets.ownerSave("sgnvendor", "bound_id", "app-three");
   const stale = await s.land(staleTab.back);
   expect(stale.status).not.toBe(200);
   expect(await s.status("sgn-bound")).toMatchObject({ status: "needs_connect" });

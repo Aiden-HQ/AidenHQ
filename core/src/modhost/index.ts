@@ -19,10 +19,8 @@ import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { readOrganisations, sharedApp, type OrgEntry } from "./organisations.ts";
 import { catalogue, type Facts } from "./suggest.ts";
-import { tooShort } from "./redact.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
-import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
-import { authOf, signingSecret } from "./connection.ts";
+import { rezoneRoutines, type Seed } from "./declarations.ts";
 import { TIER } from "./module.ts";
 import { claimPass } from "./claims.ts";
 import { codeRefused, KERNEL_DIGEST, loadModules, lockDeclarations, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
@@ -40,8 +38,8 @@ import { accountIdentityFns } from "./account-identity.ts";
 import { ownerCode, pairingFns, type Pairing } from "./owner-code.ts";
 import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
-import { secretMaps, type SecretMaps } from "./secret-maps.ts";
-export { secretMaps, type SecretMaps };
+import { moduleSecrets, type ModuleSecrets, type SecretCheck } from "./module-secrets.ts";
+export { moduleSecretName, moduleSecrets, pasteableSecrets, readModuleSecret, type ModuleSecrets } from "./module-secrets.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
@@ -126,6 +124,8 @@ export type ModuleHostOpts = {
   repos?: RepoTrees;
   // Marketplace heads for advisories (phase 5's pinned fetch binds it); absent, every marketplace reads as unread.
   marketplaces?: MarketplaceHeads;
+  // The settings' check of a pasted or cleared module secret, run before every save of one.
+  checkSecret: SecretCheck;
 };
 export type ModuleHost = {
   registry: Registry;
@@ -162,23 +162,15 @@ export type ModuleHost = {
   // The install's timezone changed: the routines that run in it move to it.
   timezoneChanged(): Promise<void>;
   credentials: CredentialStore;
-  // The modules' JSON-map secrets: which keys are set (never a value) and the owner's write of one entry.
-  secretMaps: SecretMaps;
+  // The modules' pasted secrets: the owner's checked saves, an organisation's shared values, which are set (never a value).
+  secrets: ModuleSecrets;
   signin: Signin;
   // The owner's own connections (an MCP server or an HTTP API), served as one kernel-owned module.
   added: Added;
-  // Writes one of a loaded module's pasteable secrets (`pasteableSecrets`); an empty value clears it. A secret a
-  // connection signs with (its header key or path token) goes to the credential store, bound to that connection.
-  saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | Refusal>;
-  // Whether a pasteable secret holds a value (never the value): the setup page opens past the steps whose secret is saved.
-  secretSaved(module: string, name: string): boolean;
   // The organisations catalogue (`organisations.json` beside the official modules) as the loaded modules resolve it.
   organisations(): OrgEntry[];
   // The official catalogue's manifests (the folder the product ships), read once: what the Library's suggestions choose from.
   catalogue(): Facts[];
-  // An organisation's shared values over the owner's own, all or nothing: `set` keeps the owner's value aside the first
-  // time; `unset` puts it back (one the owner pasted since stays). A failed write restores everything it touched.
-  shareSecrets(set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
   // The account an adapter connection is linked as, which its sources follow: `[account]` while linked, `[]` once unlinked, undefined
   // when the connection is not an adapter's or its state is unknown (a failing health read changes nothing).
   pairedAccounts(connection: string): Promise<string[] | undefined>;
@@ -197,16 +189,6 @@ export type ModuleHost = {
   stop(): Promise<void>;
 };
 
-/** The secrets the owner may paste for a module: its host-bound `secrets`, its sign-in clients' values and its setup
- *  flows' paste steps. */
-export function pasteableSecrets(m: Pick<LoadedModule, "manifest">): string[] {
-  const clients = Object.values(m.manifest.connections ?? {}).flatMap((c) => {
-    const auth = authOf(c);
-    return auth.kind === "oauth" ? [auth.oauth.client?.id_secret, auth.oauth.client?.secret_secret] : [signingSecret(auth)];
-  });
-  const pasted = (m.manifest.setup_flows ?? []).flatMap((f) => f.steps.map((s) => s.secret));
-  return [...new Set([...Object.keys(m.manifest.secrets ?? {}), ...clients, ...pasted].filter((s): s is string => typeof s === "string"))];
-}
 const HUNG_KILLS = 3;
 const SDK = new URL("../../sdk/src/", import.meta.url);
 
@@ -663,55 +645,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   for (const [k, f] of Object.entries(pairingFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   for (const [k, f] of Object.entries(accountIdentityFns({ store, ws: o.ws }))) fns.set(k, f);
   for (const [k, f] of Object.entries(answerFns({ store, ws: o.ws }))) fns.set(k, f);
-  for (const [k, f] of Object.entries(findFns({ store, ws: o.ws }))) fns.set(k, f);
+  for (const [k, f] of Object.entries(findFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   for (const [k, f] of Object.entries(stagedFns({ store, ws: o.ws }))) fns.set(k, f);
-  // The entries other modules contribute to one of the calling module's own points.
-  fns.set("points.read", {
-    db: true,
-    args: z.object({ point: z.string() }),
-    declared: (m) => m.manifest.points !== undefined,
-    run: async (call, a) => {
-      const { point } = z.object({ point: z.string() }).parse(a);
-      if (!call.module.manifest.points || !Object.hasOwn(call.module.manifest.points, point)) throw new HostRefused(`point ${point} is not declared by module ${call.module.name}`);
-      return store.tx((tx) => pointEntries(tx, o.ws, call.module, point));
-    },
-  });
-
-  // The workspace's team directory, for module code that routes work: each agent's key, name, description and whether
-  // it is enabled, with the asked connections whose events it may read. A connection with a declared source is read
-  // through that source's designated read tools; one without, through any of its read tools.
-  const Directory = z.object({ connections: z.array(z.string().min(1)).max(50).default([]) });
-  fns.set("agents.directory", {
-    db: true,
-    args: Directory,
-    declared: (m) => m.manifest.agents !== undefined || m.manifest.calls !== undefined,
-    run: async (_call, a) => {
-      const { connections } = Directory.parse(a);
-      const designated = (c: string): string[] | null => {
-        const owner = [...registry.modules.values()].find((x) => x.manifest.connections?.[c]);
-        const entries = Object.values(owner?.manifest.sources ?? {}).filter((e) => e.connection === c);
-        return entries.length ? entries.flatMap((e) => e.reads) : null;
-      };
-      const { rows } = await store.pool.query(
-        `select a.key, a.name, a.description, a.enabled, coalesce(array_agg(distinct g.connection || '.' || g.tool) filter (where g.tool is not null and t.access = 'read' and t.drift is null), '{}') as reads
-         from core.agents a left join core.grants g on g.workspace_id = a.workspace_id and g.agent_id = a.id and g.connection = any($2)
-         left join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
-         where a.workspace_id = $1 group by a.workspace_id, a.id order by a.key`,
-        [o.ws, connections],
-      );
-      const Agent = z.object({ key: z.string(), name: z.string(), description: z.string(), enabled: z.boolean(), reads: z.array(z.string()) });
-      return rows.map((r) => {
-        const x = Agent.parse(r);
-        const may = connections.filter((c) => {
-          const held = x.reads.filter((t) => t.startsWith(`${c}.`)).map((t) => t.slice(c.length + 1));
-          const d = designated(c);
-          return d === null ? held.length > 0 : held.some((t) => d.includes(t));
-        });
-        return { key: x.key, name: x.name, description: x.description, enabled: x.enabled, reads: may };
-      });
-    },
-  });
-
   // Where the sandbox can't start, the registry refused every module with code, so no worker is spawned at all.
   const workers = startWorkers({
     registry,
@@ -743,7 +678,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
   const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
-  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, ...(o.board ? { board: httpsBoard(o.board).origin } : {}), ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => ownSecret(module, name, value) });
+  const settingsChanged = async () => {
+    registry.resolve();
+    mcp.reset();
+    await toolHost.refresh();
+    await reconcileBindings();
+  };
+  const secrets = moduleSecrets({ vault: o.vault, registry, creds, check: o.checkSecret, rebind: reconcileBindings, changed: settingsChanged });
+  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, ...(o.board ? { board: httpsBoard(o.board).origin } : {}), ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => secrets.ownerSave(module, name, value) });
   const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();
   if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
@@ -768,46 +710,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ...(o.board ? { board: httpsBoard(o.board) } : {}),
     probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
     setting: (module, key) => declaredSetting.get(module, key),
-    saveSecret: (module, name, value) => ownSecret(module, name, value),
+    saveSecret: (module, name, value) => secrets.ownerSave(module, name, value),
     shared: (module, idSecret) => sharedApp({ store, ws: o.ws, vault: o.vault, orgs: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()) }, module, idSecret),
   });
-
-  // The connections of a module that sign with one of its secrets (a key header or a path token).
-  const signingWith = (module: string, name: string) => Object.entries(registry.modules.get(module)?.manifest.connections ?? {}).filter(([, c]) => signingSecret(authOf(c)) === name);
-  // A secret a connection signs with is a credential, held to a credential's shortest length; an empty one clears it.
-  const shortCredential = (module: string, name: string, value: string): Refusal | undefined => {
-    const why = value && signingWith(module, name).length ? tooShort(value) : undefined;
-    return why ? { kind: "refused", code: "invalid", why } : undefined;
-  };
-  // A pasteable secret's one writer; a connection signing with it holds it as its credential too.
-  const writeSecret = async (module: string, name: string, value: string): Promise<{ ok: true }> => {
-    const signs = signingWith(module, name);
-    // Read only by the kernel (a sign-in client, a host-bound header the worker's calls carry); never returned.
-    if (value) await o.vault.put(`secrets/${module}/${name}`, value);
-    // Cleared in place (an empty file reads as unset): a container that mounted the file keeps reading the same inode when a value is pasted again.
-    else if (o.vault.get(`secrets/${module}/${name}`) !== undefined) await o.vault.put(`secrets/${module}/${name}`, "");
-    // A connection signing with it holds it as its credential too, so it reads connected (or, cleared, signed out).
-    for (const [connection] of signs) {
-      if (value) await creds.put(connection, "default", { access_token: value });
-      else for (const a of await creds.accounts(connection)) await creds.remove(connection, a.account);
-    }
-    // A sign-in client's id may be what the saved accounts were granted to.
-    await reconcileBindings();
-    return { ok: true };
-  };
-  const asideOf = (module: string, name: string) => `secrets-aside/${module}/${name}`;
-  // The owner's own value now (pasted, or issued by the vendor to the owner's own press): an organisation's later return to own apps keeps it.
-  const ownSecret = async (module: string, name: string, value: string): Promise<{ ok: true } | Refusal> => {
-    const m = registry.modules.get(module);
-    if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", code: "not_found", why: `${module} declares no secret ${name}` };
-    const short = shortCredential(module, name, value);
-    if (short) return short;
-    // A value of the wrong shape (a rotating `xoxe.xoxb-` where a lasting bot token belongs) is refused, never saved; an empty one clears it.
-    const pattern = m.manifest.secrets?.[name]?.shape?.pattern;
-    if (pattern && value && !new RegExp(pattern).test(value)) return { kind: "refused", code: "invalid", why: `${name} doesn't have its declared shape` };
-    await o.vault.remove(asideOf(module, name));
-    return writeSecret(module, name, value);
-  };
 
   return {
     registry,
@@ -837,12 +742,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const got = await fetchLocal(o.pins.fetch, o.pins.root, { url }, name, sha);
       return "refused" in got ? got : { digest: got.digest };
     },
-    settingsChanged: async () => {
-      registry.resolve();
-      mcp.reset();
-      await toolHost.refresh();
-      await reconcileBindings();
-    },
+    settingsChanged,
     timezoneChanged: () => {
       // In turn with module publishes; the saved zone is read in turn too, so the last of two quick saves wins.
       const run = publishing.then(async () => {
@@ -859,44 +759,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       return run;
     },
     credentials: creds,
-    secretMaps: secretMaps(o.vault),
+    secrets,
     signin,
     added,
-    saveSecret: ownSecret,
-    secretSaved: (module, name) => (o.vault.get(`secrets/${module}/${name}`) ?? "") !== "",
     organisations: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()),
     catalogue: () => (shipped ??= catalogue(o.dirs.official)),
-    async shareSecrets(set, unset) {
-      for (const c of [...set, ...unset]) {
-        const m = registry.modules.get(c.module);
-        if (!m || !pasteableSecrets(m).includes(c.secret)) return { kind: "refused", code: "not_found", why: `${c.module} declares no secret ${c.secret}` };
-      }
-      for (const c of set) {
-        const short = shortCredential(c.module, c.secret, c.value);
-        if (short) return short;
-      }
-      const touched = [...set, ...unset].map((c) => ({ ...c, value: o.vault.get(`secrets/${c.module}/${c.secret}`), aside: o.vault.get(asideOf(c.module, c.secret)) }));
-      try {
-        for (const c of set) {
-          if (o.vault.get(asideOf(c.module, c.secret)) === undefined) await o.vault.put(asideOf(c.module, c.secret), JSON.stringify({ v: o.vault.get(`secrets/${c.module}/${c.secret}`) ?? null }));
-          await writeSecret(c.module, c.secret, c.value);
-        }
-        for (const c of unset) {
-          const aside = o.vault.get(asideOf(c.module, c.secret));
-          if (aside === undefined) continue;
-          await writeSecret(c.module, c.secret, z.object({ v: z.string().nullable() }).parse(JSON.parse(aside)).v ?? "");
-          await o.vault.remove(asideOf(c.module, c.secret));
-        }
-        return { ok: true };
-      } catch (e) {
-        for (const t of touched.reverse()) {
-          await writeSecret(t.module, t.secret, t.value ?? "");
-          if (t.aside === undefined) await o.vault.remove(asideOf(t.module, t.secret));
-          else await o.vault.put(asideOf(t.module, t.secret), t.aside);
-        }
-        return { kind: "refused", code: "refused", why: `the organisation's values could not be saved: ${errText(e)}` };
-      }
-    },
     async pairedAccounts(connection) {
       if (registry.connection(connection)?.transport !== "adapter") return undefined;
       const { rows } = await store.pool.query("select status, account from core.connections where workspace_id = $1 and name = $2", [o.ws, connection]);
