@@ -228,10 +228,16 @@ async function decisionRecheck(q: Query, ctx: HostApi, r: Repo, it: Item, positi
   return [issueTask(position, "maintainer-decision-recheck", ref, `Maintainer: recheck the decision on ${ref}`, body, [it.position])];
 }
 
-/** A quiet issue proposed to the verdict tool, unless its fix is in flight (the verdict's own check also reads its open PRs). */
+/**
+ * A quiet issue proposed to the verdict tool, unless its fix is in flight (the verdict's own check also reads its open PRs) or it
+ * ever carried needs-decision: the verdict refuses such an issue by design, and a refusal here would be recorded as a dead event.
+ */
 async function quiet(ctx: HostApi, r: Repo, it: Item, position: string): Promise<Effect[]> {
   const verdict = it.data.verdict === "no_reply" ? "no_reply" : "quiet";
   if ((await openTask(ctx, [`maintainer-fix:${r.repo}#${it.number}`])) || (await openTask(ctx, [`issue:${r.repo.toLowerCase()}#${it.number}`], ENGINEER))) return [];
+  // Any labeled or unlabeled needs-decision event ever, and an unreadable timeline, mirror the verdict's own check (sweepStep).
+  const events = LabelEvents.parse(await github(ctx, "github_label_events", { repo: r.repo, number: it.number, label: DECISION }));
+  if (events.unreadable || events.events.length > 0) return [];
   return [sweepCall(position, r, it.number, verdict, String(it.data.updated ?? ""))];
 }
 

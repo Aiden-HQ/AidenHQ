@@ -29,8 +29,14 @@ Part 3 of 3; [conventions-code.md](conventions-code.md) (rule ids, how to cite t
   installs at a version, no `curl | sh`). OS packages in our own images are the exception: they are not pinned and carry no
   version floors, because every Dockerfile that installs them runs the distro's package upgrade at build time (every
   installed package, its security fixes included; exempt from the 7-day rule) and the images are rebuilt weekly
-  (`ARG SECURITY_REFRESH` is the one value that re-runs the upgrade); a CVE never needs a Dockerfile edit. Pick versions with `modules/ci/template/.github/supply-chain/best-version.ts` and state the release date of
-  any pin you bump.
+  (`ARG SECURITY_REFRESH` is the one value that re-runs the upgrade); a CVE never needs a Dockerfile edit, except the
+  bounded no-DSA exception below. Pick versions with `modules/ci/template/.github/supply-chain/best-version.ts` and state
+  the release date of any pin you bump.
+  - A package the distro marks no-DSA never reaches its security pocket, so the build-time upgrade cannot clear its
+    CVEs. That package may be pinned from the release's backports pocket in that image's Dockerfile, for that source
+    package only, with its `# apt-source:` line, exact versions and a `.github/supply-chain-exceptions.yaml` entry; its
+    pin, source line and lint allowance are removed once the distro ships the fix. `core/Dockerfile`'s curl pin is the
+    one such exception.
   - Dependabot (cooldown 7), `npm-age.ts` and `pins.ts` (CI; exceptions in `.github/supply-chain-exceptions.yaml`, read
     from the head; a pin that can't be dated is a warning) and gitleaks (`.gitleaks.toml`) enforce it. The scripts live
     once, in the app CI template; `scripts/sync-shared.ts` copies `best-version.ts` to the engineering skill and the
