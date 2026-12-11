@@ -139,10 +139,10 @@ export function restoreSteps(from: CoreManifest): { install: string; build: stri
 const shellArg = (a: string): string => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replaceAll("'", `'\\''`)}'`);
 
 /** Why `restore` refuses a dump of `from` on a server that runs another release (`running`), with the steps that restore it on a
- *  clean server. The install leaves that release's own updater, older than the one reading the dump: the newest goes in after it. */
-export function restoreRefusal(running: string | null, from: CoreManifest, folder: string): string {
+ *  clean server (`install`: the release to install in place of a dev build's base the distro no longer publishes). The install leaves that release's own updater, older than the one reading the dump: the newest goes in after it. */
+export function restoreRefusal(running: string | null, from: CoreManifest, folder: string, install?: string): string {
   const s = restoreSteps(from);
-  const steps = [`\`aidenhq-updater install --release ${s.install}\``, "the newest updater (docs/operations/restore.md, step 3)", ...(s.build ? [`\`aidenhq-updater update --build ${s.build}\``] : []), `\`aidenhq-updater restore ${shellArg(folder)}\``];
+  const steps = [`\`aidenhq-updater install --release ${install ?? s.install}\``, "the newest updater (docs/operations/restore.md, step 3)", ...(s.build ? [`\`aidenhq-updater update --build ${s.build}\``] : []), `\`aidenhq-updater restore ${shellArg(folder)}\``];
   return `the dump is ${from.release}'s database, and this server runs ${running ?? "no release"}: restore it onto a clean server with ${steps.join(", then ")}`;
 }
 

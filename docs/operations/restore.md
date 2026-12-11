@@ -44,7 +44,9 @@ dump holding them before it deletes that folder, so `restore-dump` never returns
 1. Install the release the dump belongs to. Read `from` in the record (`<folder>/$(cat <folder>/current)/release.json`):
    - `from.release` is a core release (`core-…`): `aidenhq-updater install --release <release>`.
    - `from.release` is a dev build (`dev-<sha12>`, from `update --build`): it was never published, so install its base
-     release instead, `aidenhq-updater install --release <from.base>`. The dev build itself is rebuilt in step 4.
+     release instead, `aidenhq-updater install --release <from.base>`. The dev build itself is rebuilt in step 4. If the
+     distro no longer publishes the base (only the stable channel's releases and required stops are kept), install the newest
+     required stop the commit contains; `restore` names it in step 5.
 2. Copy the backup folder and `master.key` into one folder on the new server. (An older backup's files, with
    `codehost-local.tar` and `codehost-local.tar.for` if it has them, go into one folder the same way.)
 3. Install the newest updater. The install in step 1 leaves that release's own updater in place, and an updater older than

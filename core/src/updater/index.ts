@@ -27,7 +27,7 @@ export { FreezeStatus, OPEN_SQL, PC_RESET_SH, QUIESCE_SQL, RESET_SQL, TERMINATE_
 export { LegacyReclaim, ROLLBACK_WINDOW_MS, decideLegacyReclaim, planLegacyReclaim, reclaimLegacy, windowEnd, type LegacyReclaimDeps, type LegacyReclaimStep } from "./legacy-reclaim.ts";
 export { appendInstallLog, INSTALL_LOG, install, type InstallDeps, type InstallFlags } from "./install.ts";
 export { SelfUpdated, wire } from "./wire.ts";
-export { DEV_IMAGES, buildDev, forward, skippedStop, type DevDeps } from "./dev-build.ts";
+export { DEV_IMAGES, buildDev, forward, rebuildBase, skippedStop, type DevDeps } from "./dev-build.ts";
 export { updateRequest, updateWorker, type WorkerDeps } from "./update-cli.ts";
 export { serviceRestart } from "./module-restart.ts";
 export { seedFiles } from "./seed.ts";

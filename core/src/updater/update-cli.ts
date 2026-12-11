@@ -5,10 +5,9 @@
 import { createHash } from "node:crypto";
 import { existsSync, statfsSync } from "node:fs";
 import { join } from "node:path";
-import { z } from "zod";
 import { CORE_NAME, type CoreManifest, type UpdaterState, isDev, phaseSeconds, runningOf, settled } from "./decide.ts";
-import { DEV_IMAGES, buildDev, contains, devOnto, forward, skippedStop } from "./dev-build.ts";
-import { Refused, fetchPublished, github, readChannel } from "./manifest.ts";
+import { DEV_IMAGES, buildDev, devOnto, forward, holdsRelease, skippedStop } from "./dev-build.ts";
+import { Refused, github, readChannel } from "./manifest.ts";
 import { Restart, archKey, runUpgrade, type Host } from "./run.ts";
 import { Busy, withLock, type StateStore } from "./state.ts";
 import { exec } from "./host.ts";
@@ -106,7 +105,7 @@ export function workerDeps(w: ReturnType<typeof wire>): WorkerDeps {
     },
     forward: (running, target) => forward(fetch, running, target),
     stops: async () => (await readChannel(github())).stops,
-    holds: async (sha, release) => contains(fetch, z.object({ kernel: z.string() }).parse((await fetchPublished(github(), release)).raw).kernel, sha),
+    holds: (sha, release) => holdsRelease(fetch, sha, release),
     restartService: async () => {
       const r = await exec(["systemctl", "restart", "aidenhq-updater.service"]);
       if (r.code !== 0) throw new Error(`the updater replaced itself, but restarting its service failed (${(r.err || r.out).trim().slice(0, 300)}): run \`systemctl restart aidenhq-updater\`; it carries the update on`);

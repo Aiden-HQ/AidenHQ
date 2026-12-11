@@ -6,7 +6,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DumpRecord, buildDev, createApi, isDev, releaseChoice, restoreRefusal, restoreSteps, runningOf, skippedStop, fileStore, forward, Refused, resume, runUpgrade, updateRequest, updateWorker, type CoreManifest, type DevDeps, type Exec, type UpdaterState, type WorkerDeps } from "../../src/updater/index.ts";
+import { DumpRecord, buildDev, rebuildBase, createApi, isDev, releaseChoice, restoreRefusal, restoreSteps, runningOf, skippedStop, fileStore, forward, Refused, resume, runUpgrade, updateRequest, updateWorker, type CoreManifest, type DevDeps, type Exec, type UpdaterState, type WorkerDeps } from "../../src/updater/index.ts";
 import { fakeHost, h, manifest, PREVIOUS, source, state } from "./world.ts";
 
 const roots: string[] = [];
@@ -229,6 +229,17 @@ test("a backup taken on a dev build restores via its base release and a rebuild 
   behind.releases["core-2026.12.15"] = manifest({ release: "core-2026.12.15", kernel: DEV_A, schema: 19 });
   behind.stops.push("core-2026.12.15");
   await expect(behind.run(["--build", DEV_B])).rejects.toThrow("the release line's required stop core-2026.12.15 is ahead of this host");
+
+  // A base the distro has pruned gives way to the newest required stop the commit contains; with none, the restore says so.
+  const pruned = { published: async () => false, holds: async (sha: string, r: string) => r === "core-2026.12.10" || r === OLD.release, stops: ["core-2026.12.10", OLD.release, RELEASE.release] };
+  expect(await rebuildBase(PREVIOUS.release, DEV_A, { ...pruned, published: async () => true })).toBe(PREVIOUS.release);
+  expect(await rebuildBase(PREVIOUS.release, DEV_A, pruned)).toBe(OLD.release);
+  await expect(rebuildBase(PREVIOUS.release, DEV_A, { ...pruned, stops: [RELEASE.release] })).rejects.toThrow("is no longer published, and no required stop is in that commit");
+  expect(restoreRefusal(null, dumped, "/b", OLD.release)).toContain(`\`aidenhq-updater install --release ${OLD.release}\`, then the newest updater`);
+  // The clean server on that stop rebuilds the commit all the same.
+  const onStop = world(state("good", { to: OLD, from: null, settled: true, origin: "install" }));
+  expect((await output(() => onStop.run(["--build", DEV_A]))).code).toBe(0);
+  expect(runningOf((await onStop.store.read()) as UpdaterState)).toMatchObject({ release: dumped.release, kernel: DEV_A });
 
   // A commit main does not hold is refused by the rebuild, and a record that cannot name its base or commit is refused at once.
   const unknown = { ...dumped, release: `dev-${h("f", 12)}`, kernel: h("f", 40) };
