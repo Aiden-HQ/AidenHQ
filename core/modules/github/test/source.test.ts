@@ -53,7 +53,8 @@ async function setup(o: Opts = {}) {
   reads.jobs = async (repo, ids) => {
     const r = await reader.read(w.ws, { module: "github" }, validateDecl(source.decl), "jobs_read", [repo, ids], 30_000);
     if ("refused" in r) throw new Error(r.refused);
-    return r.rows.map((x) => ({ run_id: String(x["run_id"]), jobs_attempt: Number(x["jobs_attempt"]) }));
+    // As the worker receives the rows (over the wire, uncoerced), so the assertion holds the types source-op.ts parses.
+    return JSON.parse(JSON.stringify(r.rows)) as { run_id: string; jobs_attempt: number }[];
   };
   const api = w.core.sources;
   if (!api) throw new Error("the sources runner is not wired");
