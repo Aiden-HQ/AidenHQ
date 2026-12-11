@@ -1,7 +1,7 @@
 import type { LinkedFact, LinkedTask } from "@aidenhq/core-sdk";
 import type { FilingGate, RunLogPort } from "../sandbox/index.ts";
 import { z } from "zod";
-import { TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Models } from "../models/index.ts";
 import { PolicyRefused, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -81,10 +81,31 @@ export type CoreResult = { text: string; error?: true; close?: Status; note?: st
 export const error = (code: string, why: string): CoreResult => ({ text: `error: ${code}: ${why}`, error: true });
 export const ok = (text: string): CoreResult => ({ text });
 
-const TaskRef = z.object({ id: TaskId, number: z.coerce.number(), status: z.string(), parent_id: TaskId.nullable() });
-export async function taskByNumber(tx: Tx, ws: string, n: number) {
-  const { rows } = await tx.query("select id, number, status, parent_id from core.tasks where workspace_id = $1 and number = $2", [ws, n]);
-  return rows[0] ? TaskRef.parse(rows[0]) : undefined;
+// A task's who and where, for the authority checks.
+export const Info = z.object({
+  id: TaskId,
+  number: z.coerce.number(),
+  title: z.string(),
+  status: z.string(),
+  parent_id: TaskId.nullable(),
+  assignee_agent_id: AgentId.nullable(),
+  assignee_user_id: UserId.nullable(),
+  created_by: Actor,
+  bucket: z.string().nullable(),
+  schedule_id: z.string().nullable(),
+  owner_held: z.boolean(),
+});
+export type Info = z.infer<typeof Info>;
+const INFO = `select t.id, t.number, t.title, t.status, t.parent_id, t.assignee_agent_id, t.assignee_user_id, t.created_by, t.bucket, t.schedule_id,
+  exists (select 1 from core.users u where u.workspace_id = t.workspace_id and u.id = t.assignee_user_id and u.role = 'owner') as owner_held
+  from core.tasks t where t.workspace_id = $1`;
+export async function infoByNumber(tx: Tx, ws: string, n: number): Promise<Info | undefined> {
+  const { rows } = await tx.query(`${INFO} and t.number = $2`, [ws, n]);
+  return rows[0] ? Info.parse(rows[0]) : undefined;
+}
+export async function infoById(tx: Tx, ws: string, id: string): Promise<Info | undefined> {
+  const { rows } = await tx.query(`${INFO} and t.id = $2`, [ws, id]);
+  return rows[0] ? Info.parse(rows[0]) : undefined;
 }
 export const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority, ...(a.box ? { box: a.box } : {}) });
 // Thrown inside a local step when the attempt lost its task: the run ends as superseded, and nothing acts.

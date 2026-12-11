@@ -9,9 +9,11 @@ import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx, Unfinished } from "../work/index.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
+import { codexPrompt } from "./codex-prompt.ts";
 import { catalogTools, codexTools, RunState, threadTools } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
-import { checkedNote, scheduled } from "./dispatch.ts";
+import { checkedNote } from "./dispatch.ts";
+import { scheduled } from "./scheduled.ts";
 import { resultText } from "../tool-text/index.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { fence, head } from "./fence.ts";
@@ -67,14 +69,10 @@ const stalledWhy = (state: RunState) => `stopped for making no progress${state.s
 export const AGENT_PROVIDERS: ReadonlySet<ProviderId> = new Set(["openrouter", "chatgpt", "claude"]);
 const agentProvider = (p: ProviderId): p is AgentRunAsk["provider"] => AGENT_PROVIDERS.has(p);
 
-/** The turn input a Codex run gets, from its work item's context (legacy's `buildPrompt`). */
-export type CodexPrompt = (c: Context, o: { agentName: string; number: number; held: string[] }) => { prompt: string; fullPrompt: string };
-export type CodexBodyDeps = ContextDeps &
+type CodexBodyDeps = ContextDeps &
   EnvDeps & {
     runs: AgentRuns;
     ackAfterMs: number;
-    // The turn input as legacy built it (`buildPrompt`): the full first-turn form, and the short form a resumed thread gets.
-    prompt: CodexPrompt;
     // The comments the box's turn read mid-run become part of the run's work item when it ends done (codex-input.ts).
     inbox: Pick<ReturnType<typeof codexInbox>, "settle">;
     // The live text of the run's turn (its box's agent messages as they stream), cleared when the run finishes.
@@ -237,7 +235,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           const { context } = await loadContext(tx, a, d, ctx.at);
           const meta = await tx.query("select g.name, t.number from core.agents g, core.tasks t where g.workspace_id = $1 and g.id = $2 and t.workspace_id = $1 and t.id = $3", [a.ws, a.agent, a.task]);
           const name = String(meta.rows[0]?.name);
-          return { ...d.prompt(context, { agentName: name, number: Number(meta.rows[0]?.number), held }), name };
+          return { ...codexPrompt(context, { agentName: name, taskNumber: Number(meta.rows[0]?.number), ...(held.length ? { notes: held } : {}) }), name };
         }),
       ),
     );

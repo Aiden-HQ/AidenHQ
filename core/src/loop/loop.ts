@@ -12,8 +12,7 @@ import { createStream, type StreamBus } from "./stream.ts";
 import type { DeployPort, LinkedState, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import { coreTools, type BilledCall } from "./tools.ts";
 import { codexCalls } from "./codex-tools.ts";
-import { createCodexBody, settleAsked, type CodexBodyDeps } from "./codex-body.ts";
-import { codexPrompt } from "./codex-prompt.ts";
+import { createCodexBody, settleAsked } from "./codex-body.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, FilingGate } from "../sandbox/index.ts";
 import { codexInbox } from "./codex-input.ts";
 import { clearNoComputers, raiseNoComputers } from "./no-computers.ts";
@@ -34,14 +33,6 @@ type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   // How `web.fetch` reaches the public web (the module host's net policy); without it no page is read.
   fetchPage?: PageFetch;
   searchTasks?: TaskSearch;
-  // The turn input a run gets; legacy's `buildPrompt` (codex-prompt.ts) unless a test scripts its own.
-  codexPrompt?: CodexBodyDeps["prompt"];
-};
-
-// Both forms of legacy's job prompt: the short one a resumed thread gets, and the full one a fresh thread (or a stale one) gets.
-const legacyTurn: CodexBodyDeps["prompt"] = (c, o) => {
-  const opts = { agentName: o.agentName, taskNumber: o.number, ...(o.held.length ? { notes: o.held } : {}) };
-  return { prompt: codexPrompt(c, { ...opts, resumed: true }).prompt, fullPrompt: codexPrompt(c, { ...opts, resumed: false }).fullPrompt };
 };
 
 // Every install runs agents in their computers (legacy ran every job in one, kernel/src/sandbox.ts): a kernel with no launcher
@@ -70,7 +61,7 @@ export function createLoop(d: LoopDeps): {
     build: ({ store, billing, host, deploy, runs }) => {
       const inbox = codexInbox({ store, attests: d.attests, facts: d.facts });
       const runLog = runs ? runs.log.bind(runs) : undefined;
-      const run = runs ? createCodexBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, ...(runLog ? { runLog } : {}), inbox, prompt: d.codexPrompt ?? legacyTurn, ...(deploy ? { deploy } : {}) }) : undefined;
+      const run = runs ? createCodexBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, ...(runLog ? { runLog } : {}), inbox, ...(deploy ? { deploy } : {}) }) : undefined;
       if (!run) d.log("loop: this kernel runs no agent computers: no agent can run", {});
       const WAITS_FOR_COMPUTERS = "**Waiting:** this server runs no agent computers right now, and every agent runs in its computer. This answer comes once they run again (see Needs you).";
 // A kernel with computers closes the owner's "need agent computers" task with its first run in each workspace.

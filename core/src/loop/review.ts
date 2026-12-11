@@ -4,8 +4,9 @@ import { ModelError, type Models, type TurnRequest } from "../models/index.ts";
 import type { Store } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
 import { evidenceOf, line, settle, verdictOf, type Block } from "@aidenhq/core-sdk/reviewer";
-import { cap, stripHidden } from "./fence.ts";
+import { cap } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
+import { taskText } from "./render.ts";
 import { billedTurn } from "./billing.ts";
 import type { BilledCall } from "./core-kit.ts";
 
@@ -20,7 +21,6 @@ const WRITE_MAX = 200_000;
 const INPUTS_MAX = 48_000;
 const THREAD_LINES = 20;
 const LINE_MAX = 2_000;
-const TASK_MAX = 12_000;
 // A verdict is one short JSON object.
 const VERDICT_TOKENS = 2_000;
 
@@ -117,15 +117,14 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
     if (payload.length > WRITE_MAX) return { decision: "reject", reason: `too_large: the write is ${payload.length} characters, too large to review whole: split it into smaller writes` };
     const action = `${write.connection}.${write.tool}${write.account ? ` on account ${write.account}` : ""}`;
     const listed = await listedFact(d.store, ref.ws, write);
-    const taskText = (title: string, body: string) => cap(`Title: ${title}\n\n${stripHidden(body).trim()}`, TASK_MAX);
     // The run's own input is reviewed whole, since an injection it followed may sit anywhere in it; earlier comments
     // fill what room is left, newest first.
     const inputs = r.inputs.map(inputLine);
     const inputSize = inputs.reduce((n, b) => n + b.shown.length + 2, 0);
     if (inputSize > INPUTS_MAX) return { decision: "reject", reason: `too_large: this run's input is ${inputSize} characters, too large to review whole: file the write as its own task (task_create) holding only what it needs, and make it there` };
     const chain = [...newest(await thread(d.store, ref.ws, t.id, write.id), INPUTS_MAX - inputSize), ...inputs];
-    const task = taskText(t.title, t.body);
-    const parent = t.ptitle !== null ? taskText(t.ptitle, t.pbody ?? "") : undefined;
+    const task = taskText(t);
+    const parent = t.ptitle !== null ? taskText({ title: t.ptitle, body: t.pbody ?? "" }) : undefined;
     const { text, quotable } = evidenceOf({ action, authority: r.authority, ...(listed ? { facts: [listed] } : {}), payload, task, ...(parent !== undefined ? { parent } : {}), chain });
     const pick = d.models.resolve("role:checker");
     const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions: d.prompts.reviewer.text, input: [{ role: "user", content: text }], tools: [], affinity: ref.agent, maxOutput: VERDICT_TOKENS };

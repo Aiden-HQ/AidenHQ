@@ -4,7 +4,7 @@ import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
 import { agentReview, close, comment, connectionGrants, createTask, fleetStatus, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
-import { isLocalCore } from "../../src/loop/index.ts";
+import { coreTools } from "../../src/loop/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { settingsWorld } from "../settings-fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -1008,8 +1008,9 @@ test("the settler pauses a failing routine with change_settings from what fleet_
     await sw.close();
   }
   // On the loop, a granted settings tool goes to the writes executor, not to the loop's own core tools.
-  expect(isLocalCore("change_settings")).toBe(false);
-  expect(isLocalCore("fleet_status")).toBe(true);
+  const local = coreTools().map((t) => t.view.tool);
+  expect(local).not.toContain("change_settings");
+  expect(local).toContain("fleet_status");
 }, 60_000);
 
 const asked = async () => {
