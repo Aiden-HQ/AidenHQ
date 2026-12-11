@@ -38,8 +38,9 @@ export async function sourceEmpty(q: RowsQuery, ws: string, source: string): Pro
  * Which of the requested scopes have lost their own data rows. A table answers per scope when it declares a text scope column
  * that holds the source's scheduler scopes (Slack's channel ids): a scope with no row in any such table is gone. A table with no
  * scope column (`users`, a change log), or whose scope column holds something else (Jira's integer `board_id`, Linear's team),
- * says nothing about one scope. When no table answers per scope, the whole source is asked, as `sourceEmpty` does. One query per
- * scoped table, whatever the number of scopes.
+ * says nothing about one scope. Rows in a scope column that match no scheduler scope mean the column is not keyed by them: the
+ * whole source is asked, as `sourceEmpty` does. Scope tables that hold no row at all are emptied, whatever a shared table holds.
+ * Two queries per scoped table, whatever the number of scopes.
  */
 export async function scopesEmpty(q: RowsQuery, ws: string, source: string, scopes: readonly string[], tables: readonly Pick<Table, "name" | "scope" | "cols">[]): Promise<{ applied: boolean; empty: Map<string, boolean> }> {
   const whole = async () => {
@@ -53,10 +54,12 @@ export async function scopesEmpty(q: RowsQuery, ws: string, source: string, scop
   if (typeof schema !== "string") return { applied: false, empty: new Map(scopes.map((s) => [s, false])) };
   const known = [...new Set([...scopes, ...(await q.query("select distinct scope from core.source_scopes where workspace_id = $1 and source = $2", [ws, source])).rows.map((r) => z.string().parse(r.scope))])];
   const held = new Set<string>();
+  let anyRows = false;
   for (const t of scoped) {
+    if ((await q.query(`select exists (select 1 from ${ident(schema)}.${ident(t.name)} where workspace_id = $1) as has`, [ws])).rows[0]?.has === true) anyRows = true;
     const { rows: present } = await q.query(`select distinct ${ident(t.scope)} as scope from ${ident(schema)}.${ident(t.name)} where workspace_id = $1 and ${ident(t.scope)} = any($2::text[])`, [ws, known]);
     for (const r of present) held.add(z.string().parse(r.scope));
   }
-  if (!held.size) return whole();
+  if (!held.size && anyRows) return whole();
   return { applied: true, empty: new Map(scopes.map((s) => [s, !held.has(s)])) };
 }

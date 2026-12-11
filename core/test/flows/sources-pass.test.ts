@@ -1199,11 +1199,13 @@ test("a scope probe never compares a non-text scope column, and a column that is
     expect(await probe(["c1"], [sprint])).toEqual({ c1: true });
     await pool.query("insert into src_test.sprint (workspace_id, board_id) values ($1, 7)", [s.w.ws]);
     expect(await probe(["c1"], [sprint])).toEqual({ c1: false });
-    expect(await probe(["c1"], [sprint, message])).toEqual({ c1: false });
     // Beside a table keyed by scheduler scopes (message.channel_id), the unkeyed rows are not data for a scope: c1 is gone, c2 is not.
     await pool.query("insert into src_test.message (workspace_id, channel_id, ts, sent_at, deleted, baseline) values ($1, 'c2', 'm1', now(), false, false)", [s.w.ws]);
     await pool.query("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live_since, live, history_days, every_ms) values ($1, 'test', 'acct', 'c2', 'live', 'keep', now(), '{}', 0, 60000) on conflict do nothing", [s.w.ws]);
     expect(await probe(["c1", "c2"], [sprint, message])).toEqual({ c1: true, c2: false });
+    // Every scope's rows gone while a shared table still holds some: the scoped table is empty, so the scopes are gone.
+    await pool.query("delete from src_test.message");
+    expect(await probe(["c1", "c2"], [sprint, message])).toEqual({ c1: true, c2: true });
   }), 30_000);
 
 test("a gap resync commits its bulk restore and its debt under one claim check", () =>
