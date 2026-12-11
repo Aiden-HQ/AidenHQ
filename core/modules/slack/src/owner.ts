@@ -96,11 +96,14 @@ async function onOutcome(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
   if (t) await redraw(q, ctx, str(t.trigger), t);
 }
 
+// Slack's own failures (a status with no error name, or the names it gives a service that is down): retried, never read as "no".
+const TRANSIENT = /^(\d+|internal_error|fatal_error|service_unavailable|request_timeout|ratelimited)$/;
+
 // Whether the DM is the bot's own with this person: the bot can open only its own DMs, so a DM the owner sent someone else
 // (delivered through their account's events) is not one.
 async function botDmWith(ctx: HostApi, channel: string, user: string): Promise<boolean> {
   // Slack refusing the question (the bot is not in that conversation) answers no; its own failure (a status, a rate limit) is retried.
-  const info = await botCall(ctx, "conversations.info", { channel }).catch((err: unknown) => (err instanceof SlackError && !/^\d+$/.test(err.code) ? undefined : Promise.reject(err)));
+  const info = await botCall(ctx, "conversations.info", { channel }).catch((err: unknown) => (err instanceof SlackError && !TRANSIENT.test(err.code) ? undefined : Promise.reject(err)));
   const c = isMap(info?.channel) ? info.channel : undefined;
   return c?.is_im === true && c.user === user;
 }

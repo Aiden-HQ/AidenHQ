@@ -217,7 +217,8 @@ function decide(ev: Ev, ctx: Ctx): Settled {
     const label = str(ev.data?.label);
     if (isLabel(ev)) {
       const m = ctx.marker(c);
-      const source = `${src.prefix}:label:${threadOf(ev)}`;
+      // The label route's key is the conversation's, with `label:` after the prefix (`gmail:label:<thread>`).
+      const source = `${src.prefix}:label:${c.slice(src.prefix.length + 1)}`;
       if (ev.kind === "label_added") {
         if (m?.open) return { action: "leave", task: m.task, keys: m.keys, why: `Labelled \`${label ?? "?"}\` in ${src.type}; its task is already open.` };
         return { action: "route", target: "owner", why: `Labelled \`${label ?? "?"}\` in ${src.type}.`, source, labels: ["todo", src.type.toLowerCase()] };

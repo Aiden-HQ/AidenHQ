@@ -45,7 +45,7 @@
       "properties": {
         "tool": {
           "type": "string",
-          "description": "a tool of the source's connection that takes what asked for the agents off a conversation whose task closed"
+          "description": "a tool of the source's connection that takes what asked for the agents off a conversation whose task closed (it must be one Intake's manifest `calls` grants)"
         },
         "args": {
           "type": "object",

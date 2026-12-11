@@ -2,7 +2,7 @@
 // change in how Intake reads an event must leave each of them byte-identical.
 import { expect, test } from "bun:test";
 import { alertScope, conv, itemId, messageAt, objectOf, pinnedThread, settle, type Ctx, type Ev, type SourceDecl } from "../src/rules.ts";
-import { evidenceOf, filingMarkers, findingMarkers } from "../src/subscriber.ts";
+import { evidenceOf, filingMarkers, findingMarkers, itemOf } from "../src/subscriber.ts";
 
 const SOURCES: SourceDecl[] = [
   { connection: "google_workspace", prefix: "gmail", label: "Email", channels: false, conv: "{thread}" },
@@ -81,4 +81,24 @@ test("markers: a label on a thread routes under the thread's label key, a remova
   expect(settle({ ...add, kind: "label_removed" }, ctx())).toMatchObject({ action: "close", source: "gmail:label:t1" });
   const pin = rows["the task emoji on a message pins that message"]!.ev;
   expect(settle(pin, ctx())).toMatchObject({ action: "route", target: "owner", source: `slack:pin:C1:${TS}`, labels: ["todo"] });
+});
+
+test("markers: an event logged before sources went neutral is read as today's (it is replayed for a week after an upgrade)", () => {
+  const delivered = (connection: string, kind: string, body: Record<string, unknown>) => ({ position: "1", source: connection, connection, kind, actor: {}, body });
+  const label = itemOf(delivered("google_workspace", "label_change", { resource: "me@example.com", id: "me@example.com:t1:label:L5:+:77", object: "me@example.com:t1", thread: "t1", data: { added: ["Aiden"], removed: [] } }));
+  expect(label).toMatchObject({ kind: "label_added", data: { label: "Aiden" } });
+  expect(settle(label as Ev, ctx())).toMatchObject({ action: "route", source: "gmail:label:t1" });
+  const gone = itemOf(delivered("google_workspace", "label_change", { resource: "me@example.com", id: "me@example.com:t1:label:L5:-:78", object: "me@example.com:t1", thread: "t1", data: { added: [], removed: ["Aiden"] } }));
+  expect(settle(gone as Ev, ctx())).toMatchObject({ action: "close", source: "gmail:label:t1" });
+  const pin = itemOf(delivered("slack", "reaction_removed", { resource: "C1", id: `C1:${TS}:reaction_removed:1701000600.000200`, author: "U1", data: { target: { channel: "C1", ts: TS } } }));
+  expect(conv(pin as Ev, ctx())).toBe(`slack:pin:C1:${TS}`);
+  expect(pinnedThread(pin as Ev, ctx())).toBe(`slack:C1:${TS}`);
+});
+
+test("markers: a label route's key follows the conversation, so a source whose threads repeat across resources keeps them apart", () => {
+  const two: SourceDecl[] = [{ connection: "chat", prefix: "chat", label: "Chat" }];
+  const added = (resource: string): Ev => ({ connection: "chat", resource, id: `${resource}:label:1`, kind: "label_added", thread: "t1", data: { label: "Aiden" } });
+  const c = { ...ctx(), sources: two };
+  expect(settle(added("r1"), c)).toMatchObject({ source: "chat:label:r1:t1" });
+  expect(settle(added("r2"), c)).toMatchObject({ source: "chat:label:r2:t1" });
 });

@@ -61,11 +61,27 @@ function isDelivered(v: unknown): v is Delivered {
 }
 
 /** The item a delivered event carries: the source event in its body; the kernel's attestation says when the owner sent it. */
+/**
+ * An event logged before sources went neutral is replayed for up to 7 days after an upgrade (the replay contract): a label
+ * crossing was one `label_change` (`data.added`, `data.removed`) and a pin named its message in `data.target`. Read as today's.
+ */
+function neutral(ev: Ev): void {
+  if (ev.kind === "label_change") {
+    const added = Array.isArray(ev.data?.added) ? ev.data.added.filter((l) => typeof l === "string") : [];
+    const removed = Array.isArray(ev.data?.removed) ? ev.data.removed.filter((l) => typeof l === "string") : [];
+    ev.kind = added.length ? "label_added" : "label_removed";
+    ev.data = { ...ev.data, label: added[0] ?? removed[0] ?? "" };
+  }
+  const target = isMap(ev.data?.target) ? ev.data.target.ts : undefined;
+  if (ev.kind.startsWith("reaction_") && !ev.thread && typeof target === "string") ev.thread = target;
+}
+
 export function itemOf(e: Delivered): Ev | undefined {
   if (!isMap(e.body)) return undefined;
   // The kernel's connection and kind win over anything the body carries.
   const ev = asEv({ ...e.body, connection: e.connection ?? e.source, kind: e.kind });
   if (!ev) return undefined;
+  neutral(ev);
   // The message's time is when it happened at the vendor (a recovered Day 0 message is older than its log entry); answered
   // asks compare them. Without one, the log's.
   if (ev.at === undefined) {
