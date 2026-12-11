@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { DOCKER_DF_TIMEOUT_MS, Paths, TEXTFILE_VOLUME, moduleVolume, refreshDockerDf, renderCompose, renderContainers, textfileDir, writeAtomic, writeHostMetrics, type ContainerExits, type DockerDfState, type Exposure, type Result } from "../../src/updater/index.ts";
+import { VENDOR_TOKEN_SAMPLES } from "../vendor-tokens.ts";
 import { manifest } from "./world.ts";
 
 const monitoring = new URL("../../modules/monitoring/", import.meta.url).pathname;
@@ -295,6 +296,14 @@ test("the log tail masks credentials and the values a SQL error repeats before i
   expect(crashed).toContain("Failing row contains ([secret masked])");
   expect(crashed).toContain("already exists");
   expect(crashed).toContain("keeping this ordinary line");
+});
+
+test("every vendor token shape is masked in a published log tail", async () => {
+  for (const token of VENDOR_TOKEN_SAMPLES) {
+    const text = await renderContainers([inspect({ id: "c1", name: "crashed", running: true, exitCode: 1, finishedAt: "2026-12-10T19:09:20Z", labels: compose("kernel") })], async () => ({ code: 0, out: `before ${token} after`, err: "" }), new Map());
+    const tail = containerLine(text, "aidenhq_container_last_exit", "c1");
+    expect([token, tail.includes(token.split(/\s/).at(-1) ?? token), tail.includes("before [secret masked] after")]).toEqual([token, false, true]);
+  }
 });
 
 test("a connection string's password holding / or @ is masked, and an escaped JSON secret ends at its closing quote", async () => {
