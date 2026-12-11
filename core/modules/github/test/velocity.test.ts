@@ -392,46 +392,37 @@ test("a live walk with an unread node keeps its watermark at the window, so the 
   expect(next && "high" in next ? next.high : undefined).toBe(iso(T - 3 * 3_600_000));
 });
 
-test("a null search page is unread, not a missing connection: it is retried, recorded lost, and the walk completes", async () => {
-  for (const data of [{ search: null }, null]) {
-    const s = setup();
-    let reads = 0;
-    s.gh.gql("pr_window", () => {
-      reads++;
-      return { data, errors: [{ type: "INTERNAL", message: "timeout" }] };
-    });
-    // The read is retried its bounded number of times inside the fetch; a still-null page is recorded lost rather than failed
-    // forever, and the walk completes without claiming its pull requests done.
-    const pages = await drain(s, { since: YEAR, until: iso(T) }, "history");
-    expect(reads).toBe(3);
-    expect(pages.at(-1)?.done).toBe(true);
+// A search that answers null (an unreadable page, whatever the error says) is unread, never a missing connection.
+const NULLED = { errors: [{ type: "INTERNAL", message: "timeout" }] };
+const EMPTY_PAGE = { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } };
+const NULL_PAGES: { name: string; mode: "history" | "live"; answer: (read: number) => unknown; reads?: number; lost?: boolean; baselined?: boolean }[] = [
+  // The read is retried its bounded number of times inside the fetch; a still-null page is recorded lost rather than failed forever,
+  // and the walk completes without claiming its pull requests done.
+  { name: "a null search connection is retried, recorded lost, and the walk completes", mode: "history", answer: () => ({ data: { search: null }, ...NULLED }), reads: 3, lost: true },
+  { name: "a null data is the same", mode: "history", answer: () => ({ data: null, ...NULLED }), reads: 3, lost: true },
+  { name: "an answer that is null once is read again, and a healthy retry completes the walk", mode: "history", answer: (n) => (n === 1 ? { data: { search: null }, ...NULLED } : EMPTY_PAGE), reads: 2, baselined: true },
+  { name: "a live walk keeps its watermark at the window", mode: "live", answer: () => ({ data: { search: null }, ...NULLED }) },
+];
+test.each(NULL_PAGES)("a null search page: $name", async ({ mode, answer, reads, lost, baselined }) => {
+  const s = setup();
+  let read = 0;
+  s.gh.gql("pr_window", () => answer(++read));
+  const live = mode === "live";
+  const pages = await drain(s, live ? { since: iso(T - 5 * 3_600_000) } : { since: YEAR, until: iso(T) }, mode);
+  if (reads) expect(read).toBe(reads);
+  expect(pages.at(-1)?.done).toBe(true);
+  const merged = Object.assign({}, ...pages.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
+  if (lost) {
     expect(pages.flatMap((p) => p.lost ?? [])).toContainEqual(expect.objectContaining({ from: YEAR, to: iso(T) }));
-    const merged = Object.assign({}, ...pages.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
     expect(merged["prs_done"]).toBeUndefined();
     expect(s.state()).toEqual({});
   }
-});
-
-test("a search answer that is null once is read again, and a healthy retry completes the walk", async () => {
-  const s = setup();
-  let reads = 0;
-  s.gh.gql("pr_window", () => (++reads === 1
-    ? { data: { search: null }, errors: [{ type: "INTERNAL", message: "timeout" }] }
-    : { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }));
-  const pages = await drain(s, { since: YEAR, until: iso(T) }, "history");
-  expect(reads).toBe(2);
-  const merged = Object.assign({}, ...pages.flatMap((p) => p.items.filter((x) => x.table === "coverage_repo").map((x) => x.row ?? {})));
-  expect(merged).toMatchObject({ prs_done: true, details_done: true, baselined: true });
-});
-
-test("a live walk with a null search page keeps its watermark at the window", async () => {
-  const s = setup();
-  s.gh.gql("pr_window", () => ({ data: { search: null }, errors: [{ type: "INTERNAL", message: "timeout" }] }));
-  const since = iso(T - 5 * 3_600_000);
-  const pages = await drain(s, { since }, "live");
-  expect(pages.at(-1)?.done).toBe(true);
-  const next = pages.at(-1)?.next;
-  expect(next && "high" in next ? next.high : undefined).toBe(iso(T - 3 * 3_600_000));
+  if (baselined) expect(merged).toMatchObject({ prs_done: true, details_done: true, baselined: true });
+  if (live) {
+    // The cursor stays two hours behind its high, not moved up to now.
+    const next = pages.at(-1)?.next;
+    expect(next && "high" in next ? next.high : undefined).toBe(iso(T - 3 * 3_600_000));
+  }
 });
 
 test("a file list shorter than the PR's file count was cut and replaces nothing", async () => {
