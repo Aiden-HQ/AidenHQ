@@ -998,8 +998,8 @@ test("the settler pauses a failing routine with change_settings from what fleet_
     });
     const t = await sw.task(steward);
     await sw.settled(t);
-    expect(results).toEqual([expect.objectContaining({ kind: "refused", message: expect.stringContaining("changes.0.subject.schedule") }), expect.objectContaining({ kind: "ok" })]);
-    expect(JSON.stringify(results[0])).toContain('"kind":"schedule","schedule":"<full uuid>","field":"paused"');
+    expect(results).toEqual([expect.objectContaining({ kind: "refused", why: expect.stringContaining("changes.0.subject.schedule") }), expect.objectContaining({ kind: "ok" })]);
+    expect(results[0]).toEqual(expect.objectContaining({ why: expect.stringContaining('"kind":"schedule","schedule":"<full uuid>","field":"paused"') }));
     expect((await sw.q("select paused from core.schedules where key = 'm.flaky'"))[0].paused).toBe(true);
     const after = await sw.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
     expect(after.paused_routines.items).toEqual([{ routine: "m.flaky", agent: "steward", schedule: r, paused_rev: 1, paused_by: expect.stringContaining("agent steward via agent") }]);
