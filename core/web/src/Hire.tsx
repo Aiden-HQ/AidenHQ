@@ -27,7 +27,7 @@ import { Button, Dialog, Disclosure, EmptyState, Face, Input, LinkButton, Page, 
 import "./hire.css";
 
 /** The teammate a deep link (`?install=<module>` or a `<module>:<key>` ref) names: the one its module declares, first not-yet-added. */
-export const teammateFor = (rows: TeammateRow[], ref: string) => rows.find((r) => r.ref === ref) ?? rows.find((r) => r.module === ref && !r.onTeam) ?? rows.find((r) => r.module === ref);
+const teammateFor = (rows: TeammateRow[], ref: string) => rows.find((r) => r.ref === ref) ?? rows.find((r) => r.module === ref && !r.onTeam) ?? rows.find((r) => r.module === ref);
 
 export function Hire({ setup, install, onSignIn }: { setup?: string; install?: string; onSignIn: () => void }) {
   const q = useQuery(QUERIES.modules, onSignIn);

@@ -2,7 +2,7 @@
 
 How a new-core install finds, trusts and takes a release. The updater code is `core/src/updater/manifest.ts` (discovery and
 verification) and `core/src/updater/wire.ts` (`check`, `newest`). Cutting, graduating and promoting live in the distro
-(`Aiden-HQ/aidenhq-distro` README, "New-core releases"). The legacy line is `release-updates.md`.
+(`Aiden-HQ/aidenhq-distro` README, "New-core releases").
 
 ## The contract
 

@@ -18,7 +18,7 @@ Engineer can copy) and the closest agents in `team`. The design has:
   delegating agent lists `tasks.delegate-work`); `max_parallel` only if the same work comes in bursts; and, when the person
   talks to it or reads its results, a `teammate:` block (`job`, `sample`, `face`; [modules/teammates.md](../../../teammates.md)
   "Teammates") plus a `face` kit spec you propose (`{ hair, accessory, body, skin, hair_color, palette }`, enums in
-  `docs/configuration.md` "teammate"). An agent only other agents hand work to has none and stays hidden staff.
+  the Board's `core/web/src/ui/face-kit.ts`). An agent only other agents hand work to has none and stays hidden staff.
 - **Grants** (`connections:`): the smallest set that does the job, from connection names the chief of staff confirms (`ask`) only, written
   `<connection>: read` or `<connection>: write` (a connection the owner added on the board, as its `grant_as`: `myapi?: read`); name single tools only when sure (the build fails on a wrong one, and you
   fix it). The AI reviewer reads the grants when the change applies.
@@ -67,7 +67,7 @@ Engineer can copy) and the closest agents in `team`. The design has:
 - **An app** only if the job truly needs a page people use. Its code lives in its own private repo in the agents org
   (`<agents org>/<app-name>`; the Engineer's task asks it to create it with its repo-creation tool, which needs no approval),
   never the AidenHQ product repo. The task also asks it to start from the app starter (`modules/apps-platform/starter/`),
-  build as the product's `docs/setup.md` "What a shared app must do" says, and publish with `aidenhq publish` (the runner
+  and publish with `aidenhq publish` (the runner
   merges the PR itself once its named checks are green; review it while CI runs, and ask for fixes on the Engineer's task).
   The app builder then creates and runs the app from the merged repo: hand that step to the chief of staff
   (`task_create`, naming the repo), who routes it to the app builder; you don't create apps yourself. Sharing an app is

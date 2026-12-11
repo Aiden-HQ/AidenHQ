@@ -1,8 +1,7 @@
 // A legacy tailnet install served its agent-built apps on a tailnet node of their own, `https://<node>.<tailnet>.ts.net:<port>` (legacy's
 // `apps-edge`). The core opens each app at its door instead, but old links and bookmarks name the node, so its identity is kept and does
 // one thing: each old port answers with a redirect to the app's door (caddy.ts, a site per port on the host's tailnet address). The node
-// is the host's own tailscale package as a second userspace daemon over the carried state (docs/operations/migrate-host.md, "Moving onto
-// the core: addresses"). A userspace daemon hands a connection to any port it does not serve to 127.0.0.1, so the unit may not reach
+// is the host's own tailscale package as a second userspace daemon over the carried state. A userspace daemon hands a connection to any port it does not serve to 127.0.0.1, so the unit may not reach
 // loopback at all: legacy's container had an empty loopback of its own, and the host's holds the board, the gate and Postgres.
 import { cpSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";

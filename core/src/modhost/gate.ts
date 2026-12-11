@@ -15,7 +15,7 @@ import { mountTestSessions, testUserOf } from "./test-sessions.ts";
 
 export const GATE_HEADER = "x-aidenhq-gate";
 /** The vault file the gate mounts: the secret that proves a call is the gate's. */
-export const GATE_SECRET = "gate/secret";
+const GATE_SECRET = "gate/secret";
 /** The gate's Ed25519 signing key (PKCS#8 PEM), mounted into the gate; its public half is in every app's keys. */
 const GATE_KEY = "identity/gate.pem";
 /** The apps platform's own key, for agent identity tokens (iss aidenhq-apps); never mounted into the gate. */

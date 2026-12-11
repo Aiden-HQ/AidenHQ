@@ -28,19 +28,12 @@ test("every official module setting parses", async () => {
       if (!r.success) failures.push(`${where} ${key}: ${r.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}`);
     }
   };
-  for (const m of dirs("modules/")) {
-    const file = `modules/${m}/module.yaml`;
-    if (!existsSync(new URL(file, root))) continue;
-    const doc = await read(file);
-    if (isMap(doc)) check(file, doc.settings);
-  }
   for (const m of dirs("core/modules/")) {
     const file = `core/modules/${m}/manifest.yaml`;
     if (!existsSync(new URL(file, root))) continue;
     const doc = await read(file);
     if (isMap(doc)) check(file, doc.settings);
   }
-  check("kernel/settings.json", JSON.parse(await Bun.file(new URL("kernel/settings.json", root)).text()));
   expect(failures).toEqual([]);
 });
 

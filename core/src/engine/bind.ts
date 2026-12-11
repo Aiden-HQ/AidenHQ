@@ -7,14 +7,14 @@ const QUEUE = "runs";
 export type Json = JsonValue;
 
 // The persisted envelope: decoded and its contract compared before the version-specific input is parsed.
-export const RunSpec = z.object({
+const RunSpec = z.object({
   kind: z.string(),
   key: z.string(),
   input: z.unknown(),
   contract: z.number().int(),
   origKey: z.string().optional(),
 });
-export type RunSpec = z.infer<typeof RunSpec>;
+type RunSpec = z.infer<typeof RunSpec>;
 
 export type Engine = {
   spawn(tx: Tx, run: RunSpec): Promise<string>;

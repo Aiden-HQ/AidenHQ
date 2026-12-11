@@ -58,7 +58,7 @@ const named = (rest: string, side: string) => {
  * `diff --git` and the runner's `### ` headings start at column 0, which no content line does (each starts with +, - or a
  * space). A diff with no `diff --git` line is one file, path "".
  */
-export function diffFiles(diff: unknown) {
+function diffFiles(diff: unknown) {
   const files: DiffFile[] = [];
   let cur: DiffFile | undefined;
   let header = false;

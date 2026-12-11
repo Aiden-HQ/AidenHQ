@@ -22,26 +22,7 @@ const RULE_OF: Record<string, string> = { "typescript(no-explicit-any)": "code.n
 // core/web is the Board web, ported from services/board/web: it has its own lint config and is exempt here
 // until phase 5 ports it onto the Board contract (its last PR removes this line).
 const source = (f: string) => /\.tsx?$/.test(f) && !/(^|\/)(node_modules|vendor|dist)\//.test(f) && !f.startsWith("core/web/");
-// A skill script the port codemod copied byte for byte from the legacy module (core/modules/<m>/skills/... and
-// modules/<m>/skills/...) keeps its legacy lint level until phase 9 deletes the legacy copy; any edit makes it judged.
-const verbatimSkill = (f: string) => {
-  const m = /^core\/modules\/([^/]+)\/skills\/(.+)$/.exec(f);
-  if (!m) return false;
-  try {
-    const mine = staged ? git("show", `:${f}`) : readFileSync(join(cwd, f), "utf8");
-    const legacy = `modules/${m[1] ?? ""}/skills/${m[2] ?? ""}`;
-    return mine === (staged ? git("show", `:${legacy}`) : readFileSync(join(cwd, legacy), "utf8"));
-  } catch {
-    // ignore: no legacy counterpart means the file is new code, judged like any other.
-    return false;
-  }
-};
-// A box program ported from the legacy module (the code-review recipe, the reviewer eval's pass rule and case padding, the ui-review engine) keeps its
-// legacy lint level until phase 9 deletes the legacy copy (the app starter is the same kit as the legacy one, under its own lint config); the only edits are the optional-property types core's tsconfig needs, and the ui-review engine's job tools moving onto the design module's box ops.
-const legacyBox = (f: string) => /^core\/modules\/(code-review\/recipe|apps-platform\/starter)\//.test(f) || /^core\/modules\/(approval-carry|ship)\/recipe\/(responses|provider)\.ts$/.test(f) || /^core\/modules\/ai-reviewer\/recipe\/(case-pad|pass-rule)\.ts$/.test(f) || f.startsWith("core/image/ui-review/");
-// The app CI template is the legacy one, byte for byte (scripts/sync-shared.ts keeps it so until the legacy copy goes).
-const ciTemplate = (f: string) => f.startsWith("core/modules/ci/template/");
-const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f) && !verbatimSkill(f) && !legacyBox(f) && !ciTemplate(f);
+const judged = (f: string) => source(f) && !/(\.test\.tsx?$|(^|\/)(test|fixtures)\/)/.test(f);
 
 // Fixed prefixes and no external diff or colour: the user's git config must not change the format parsed below.
 const DIFF = ["--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-color", "-U0", "--diff-filter=ACMR"];

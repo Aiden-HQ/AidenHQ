@@ -113,10 +113,10 @@ export function sameOrigin(req: IncomingMessage, origin: string) {
   return req.headers["sec-fetch-site"] === "same-origin";
 }
 /** An app's Cache-Control made private: `public`, `private` and `s-maxage` go, a bare `private` leads, the rest is kept. */
-export const privateCache = (v: string | undefined) =>
+const privateCache = (v: string | undefined) =>
   ["private", ...(String(v ?? "").match(/(?:[^,"]|"[^"]*")+/g) ?? []).map((d) => d.trim()).filter((d) => d && !["public", "private", "s-maxage"].includes((d.split("=")[0] ?? "").trim().toLowerCase()))].join(", ");
 /** A Set-Cookie without any Domain attribute: host-only, so no app's cookie reaches a sibling host. */
-export const hostOnly = (c: string) => c.replace(/;\s*domain\s*=[^;]*/gi, "");
+const hostOnly = (c: string) => c.replace(/;\s*domain\s*=[^;]*/gi, "");
 /** The app's own Set-Cookies: never an auth cookie, always host-only. */
 const appCookies = (v: string | string[] | undefined) => [v ?? []].flat().filter((c) => !AUTH_COOKIE.test(cookieName(c))).map(hostOnly);
 /** Under the gate's own `/.<name>` prefix, judged on the normalised path; an encoded spelling counts too (and is refused). */
@@ -194,7 +194,7 @@ const PAGE = { "content-type": "text/html; charset=utf-8", "cache-control": "no-
 const ACCESS_PATH = "/access";
 const FORM_MAX = 8 * 1024;
 /** The My apps page: the apps this visitor may open, each with their role. */
-export function myAppsPage(m: Mine): string {
+function myAppsPage(m: Mine): string {
   const items = m.apps.map((a) => `<li><a href="https://${esc(a.host)}/">${esc(a.app)}</a> <span class="muted">${esc(a.role)}</span>${a.role === "admin" ? ` · <a class="muted" href="${ACCESS_PATH}?app=${encodeURIComponent(a.app)}">Access</a>` : ""}</li>`).join("");
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>My apps</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:2rem auto;padding:0 1rem}a{color:inherit}.muted{color:#777;font-size:14px}</style></head><body><h1>My apps</h1><p>Signed in as ${esc(m.email)}.</p>${items ? `<ul>${items}</ul>` : "<p>No apps are shared with you yet.</p>"}</body></html>\n`;
 }
@@ -210,7 +210,7 @@ type AccessPage = { app: string; host: string; roles: { name: string; meaning: s
 /** A stored UTC instant on a page with no script: stated as UTC, the instant kept in `datetime`. */
 const utc = (at: string) => { const t = Date.parse(at); return Number.isFinite(t) ? `<time datetime="${new Date(t).toISOString()}">${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC</time>` : ""; };
 /** One app's Access page (its admins only): the roles, the default, who has which role, and the last changes. */
-export function accessPage(p: AccessPage): string {
+function accessPage(p: AccessPage): string {
   const app = esc(p.app);
   const hidden = `<input type="hidden" name="app" value="${app}">`;
   const options = (pick: string, omit: string[] = []) => p.roles.filter((r) => !omit.includes(r.name)).map((r) => `<option value="${esc(r.name)}"${r.name === pick ? " selected" : ""}>${esc(r.name)}</option>`).join("");

@@ -24,7 +24,7 @@ type DraftAuth = In<typeof C.AddedTry>["auth"];
 const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
 
 /** The one-line "what it's for" and the pasted docs are one guide: the first line is the purpose. */
-export const guideOf = (purpose: string, docs: string) => [purpose.trim(), docs.trim()].filter(Boolean).join("\n\n");
+const guideOf = (purpose: string, docs: string) => [purpose.trim(), docs.trim()].filter(Boolean).join("\n\n");
 
 /** The tools an HTTP connection serves, as the kernel classes them: `get` reads, `request` (any other method) is reviewed. */
 const HTTP_TOOLS = [{ name: "get", class: "read" as ToolClass, on: true }, { name: "request", class: "destructive" as ToolClass, on: true }];

@@ -30,7 +30,7 @@ type OAuthDecl = Extract<Extract<Connection["transport"], { kind: "mcp" }>["auth
 type Shared = { read_only: boolean; desktop: boolean } | undefined;
 type Target = { m: LoadedModule; decl: Decl; oauth: OAuthDecl; mcpUrl?: string; headers?: Record<string, string> };
 
-export type DeviceState = { state: "pending" | "ok" | "ended"; code?: string; verifyUrl?: string; why?: string; endedAt?: number };
+type DeviceState = { state: "pending" | "ok" | "ended"; code?: string; verifyUrl?: string; why?: string; endedAt?: number };
 type StartResult = { url: string; route: Route } | { device: { code: string; verifyUrl: string } } | { pair: PairStarted };
 /** A live sign-in check: `waiting` means a carried session is reconnecting or the service is still starting, so retry it. */
 export type SigninCheck = { ok: true } | { ok: false; problem: string; fix: string; outage?: true; waiting?: true };

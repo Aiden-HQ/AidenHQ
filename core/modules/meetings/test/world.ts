@@ -8,7 +8,7 @@ import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 
-export const TRANSCRIPT = [
+const TRANSCRIPT = [
   "Launch review transcript.",
   "Dana Example: The launch checklist is ready for review.",
   "Sam Owner: I will send the budget to finance by Friday.",

@@ -5,7 +5,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 // app's admins) and the maintaining agent. Each change is logged with who made it, for the Access page's Changes list.
 
 type Q = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> };
-export const CORE_ROLES = ["blocked", "member", "admin"] as const;
+const CORE_ROLES = ["blocked", "member", "admin"] as const;
 const ROLE_MEANING: Record<string, string> = {
   blocked: "Can't open the app; it's hidden from their apps list.",
   member: "Opens the app; the app decides what members may do.",

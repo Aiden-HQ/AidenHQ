@@ -183,13 +183,7 @@ describe("manifest", () => {
   });
 
   test("every legacy key has a home", () => {
-    const dir = join(import.meta.dir, "../../../modules");
     const found = new Set<string>();
-    for (const m of readdirSync(dir, { withFileTypes: true })) {
-      const file = join(dir, m.name, "module.yaml");
-      if (!m.isDirectory() || !existsSync(file)) continue;
-      for (const hit of readFileSync(file, "utf8").matchAll(/^([a-z_]+):/gm)) found.add(hit[1] ?? "");
-    }
     for (const k of ["model_as_caller", "tool_timeout_sec", "remote", "url", "auth", "engines", "jobtools"]) found.add(k);
     expect([...found].filter((k) => !(k in KEY_HOMES))).toEqual([]);
     const strict = errorsOf(base({ nonsense: 1 })).join("\n");

@@ -93,7 +93,7 @@ function ScopePicker({ c, onCancel, onContinue }: { c: Connectable; onCancel: ()
 }
 
 /** Shows what the person does next for the sign-in the press started (`launch`), and closes itself once the connection is in. */
-export function ConnectDialog({ c, launch, onClose }: { c: Connectable; launch?: Launch; onClose: () => void }) {
+function ConnectDialog({ c, launch, onClose }: { c: Connectable; launch?: Launch; onClose: () => void }) {
   return c.signin?.mode === "qr" || !launch ? <DeviceSignIn c={c} label={c.label} phone={c.signin?.mode === "qr" ? c.signin.phone : false} onClose={onClose} /> : <BrowserConnect c={c} launch={launch} onClose={onClose} />;
 }
 

@@ -8,7 +8,7 @@ const LOCKFILES = ["bun.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock
 // The repair's plan limits (pr_apply_repair's `globs`, the check's `plan`).
 const MAX_GLOBS = 200, MAX_GLOB_LEN = 300, MAX_COMMANDS = 20, MAX_DIR_LEN = 300, MAX_CMD_LEN = 500;
 
-export type Discovered = { globs: string[]; commands: { dir: string; cmd: string }[]; ambiguous: string[] };
+type Discovered = { globs: string[]; commands: { dir: string; cmd: string }[]; ambiguous: string[] };
 
 const dirOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ".");
 const base = (p: string) => p.slice(p.lastIndexOf("/") + 1);

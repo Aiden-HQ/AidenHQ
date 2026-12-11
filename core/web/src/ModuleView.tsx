@@ -77,7 +77,7 @@ const TOKENS: Record<string, string> = {
  * `box` is the board's scrolling box and `vv` the top-level visual viewport (a phone's keyboard shrinks it without changing the
  * layout viewport): the slice is the frame's rect cut by both, all in the top-level viewport's coordinates.
  */
-export function visibleSlice(frame: { top: number; height: number; width: number }, box: { top: number; bottom: number }, vv?: { offsetTop: number; height: number } | null): { top: number; height: number; width: number } {
+function visibleSlice(frame: { top: number; height: number; width: number }, box: { top: number; bottom: number }, vv?: { offsetTop: number; height: number } | null): { top: number; height: number; width: number } {
   const lo = Math.max(box.top, vv?.offsetTop ?? -Infinity), hi = Math.min(box.bottom, vv ? vv.offsetTop + vv.height : Infinity);
   const top = Math.max(0, lo - frame.top), bottom = Math.min(frame.height, hi - frame.top);
   return { top: Math.round(top), height: Math.round(Math.max(0, bottom - top)), width: Math.round(frame.width) };

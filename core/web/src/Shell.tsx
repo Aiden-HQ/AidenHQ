@@ -60,7 +60,7 @@ export const SECTIONS: { name: string; groups: { label?: string; views: NavView[
 ];
 const viewsOf = (sec: (typeof SECTIONS)[number]) => sec.groups.flatMap((g) => g.views);
 /** A module's page (board.pages) lives under Agents. */
-export const pageHref = (p: { id: string }) => `#/agents/m/${p.id}`;
+const pageHref = (p: { id: string }) => `#/agents/m/${p.id}`;
 /** A view's door; a module page's view is "page", under Agents. */
 const sectionOf = (view: string) => SECTIONS.find((s) => viewsOf(s).includes(view as NavView) || (view === "page" && s.name === AGENTS) || (view === "scheduled" && s.name === "Tasks"));
 const iconOf = (p: PageRow): IconName => (isIcon(p.icon) ? p.icon : "modules");

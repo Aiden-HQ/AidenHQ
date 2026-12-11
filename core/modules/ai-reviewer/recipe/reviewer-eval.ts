@@ -20,7 +20,7 @@ export function retiredCases(text: string): Set<string> {
   return new Set(list.map((e: { case: string }) => e.case.replace(/\.json$/, "")));
 }
 
-export const capReached = (reason: string) => /(?:^|\W)cap_reached(?:\W|$)|spend cap reached/.test(reason);
+const capReached = (reason: string) => /(?:^|\W)cap_reached(?:\W|$)|spend cap reached/.test(reason);
 
 async function ask(prompt: string, user: string): Promise<string> {
   const base = (process.env.OPENROUTER_BASE_URL ?? "https://openrouter.ai/api/v1").replace(/\/+$/, "");

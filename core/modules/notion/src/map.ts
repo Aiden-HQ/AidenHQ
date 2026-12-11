@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 export const bare = (id: string) => id.replace(/-/g, "").toLowerCase();
 
 /** A Notion page url (`https://app.notion.com/p/<32 hex>?pvs=4`, or `.../Title-<32 hex>`) as the dashed page id. */
-export function idOfUrl(url: string | undefined): string | undefined {
+function idOfUrl(url: string | undefined): string | undefined {
   let path: string | undefined;
   try {
     path = url ? new URL(url).pathname : undefined;

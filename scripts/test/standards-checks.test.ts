@@ -20,16 +20,15 @@ before(() => {
   dir = mkdtempSync(join(tmpdir(), "standards-"));
   for (const f of ["lint", ".oxlintrc.json", ".dependency-cruiser.mjs", ".githooks", "package.json", "bun.lock", "bunfig.toml", "scripts/lint/lib.ts", "scripts/lint/new-code-bans.ts", "scripts/lint/rule-ids.ts", "scripts/sync-shared.ts", "docs/conventions-code.md", ".github/ci/areas.json"]) cpSync(join(real, f), join(dir, f), { recursive: true });
   assert.ok(run("bun", ["install", "--frozen-lockfile", "--ignore-scripts", "--silent"]).ok, "the pinned dependencies install");
-  put("modules/.keep", ""); // sync-shared.ts lists the folder
   put(".gitignore", "node_modules\nmodules.away\n");
-  put("kernel/src/old.ts", OLD);
+  put("app/src/old.ts", OLD);
   git("init", "-q"); git("add", "-A");
   assert.ok(git("commit", "-q", "-m", "base", "--no-verify").ok, "the fixture commits");
 });
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 // The pre-commit hook's own call: judges the staged lines of an old file that already holds `any` and `as`.
-const staged = (line: string) => { put("kernel/src/old.ts", `${OLD}${line}\n`); git("add", "kernel/src/old.ts"); return run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]); };
+const staged = (line: string) => { put("app/src/old.ts", `${OLD}${line}\n`); git("add", "app/src/old.ts"); return run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]); };
 const reset = () => { git("reset", "-q", "--hard"); git("clean", "-fdq"); };
 
 test("new code is judged on its added lines: any, an unmarked as, a ts directive and a suppression fail; old lines and marked casts pass", () => {
@@ -37,7 +36,7 @@ test("new code is judged on its added lines: any, an unmarked as, a ts directive
   fails(staged("export const a = 1 as number"), /\[R:code\.as-at-boundaries\]/);
   fails(staged("// @ts-ignore\nexport const a: number = 'x'"), /ts-ignore/);
   fails(staged(`/*\n * ${"oxlint"}-disable\n */`), /\[R:code\.no-suppressions\]/); // split, so this file holds no directive text itself
-  put("kernel/src/old.ts", OLD.replace("\n]\n", "\n] as number[]\n")); git("add", "kernel/src/old.ts");
+  put("app/src/old.ts", OLD.replace("\n]\n", "\n] as number[]\n")); git("add", "app/src/old.ts");
   fails(run("bun", ["scripts/lint/new-code-bans.ts", "--staged"]), /as-at-boundaries/);
   const url = staged(`export const u = "https://example.com/${"eslint"}-disable/guide"`);
   assert.ok(url.ok, url.out); // a string is not a comment
@@ -93,12 +92,12 @@ test("boundaries: an internal import, a cycle and a test reaching past an entry 
 });
 
 test("rule ids: an unknown cited id and a restated rule fail, and the hook runs the check on staged Markdown", () => {
-  put("kernel/src/cite.ts", "// see [R:code.nope]\nexport const c = 1\n");
+  put("app/src/cite.ts", "// see [R:code.nope]\nexport const c = 1\n");
   fails(run("bun", ["scripts/lint/rule-ids.ts"]), /code\.nope/);
   const rule = /^- \*\*\[R:code\.unions-exhaustive\]\*\*\s*(.+)$/m.exec(readFileSync(join(real, "docs/conventions-code.md"), "utf8"))![1]; // as: the match group exists while the rule does
-  put("kernel/src/cite.ts", `// ${rule}\nexport const c = 1\n`);
+  put("app/src/cite.ts", `// ${rule}\nexport const c = 1\n`);
   fails(run("bun", ["scripts/lint/rule-ids.ts"]), /code\.unions-exhaustive/);
-  put("kernel/src/cite.ts", "export const c = 1\n"); put("docs/x.md", "see [R:code.nope]\n"); git("add", "-A");
+  put("app/src/cite.ts", "export const c = 1\n"); put("docs/x.md", "see [R:code.nope]\n"); git("add", "-A");
   fails(run("sh", [".githooks/pre-commit"]), /code\.nope/);
   reset();
 });

@@ -4,7 +4,7 @@
 import { validZone, wallInstant } from "./zones.ts";
 import { isoZ } from "@aidenhq/core-sdk";
 
-export type Itip = {
+type Itip = {
   method: "REPLY" | "COUNTER";
   uid: string;
   recurrence_id?: string;

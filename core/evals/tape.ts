@@ -100,7 +100,7 @@ function inferSchema(examples: readonly unknown[]): Record<string, unknown> {
 
 export type Recorded = { connection: string; tool: string; args: unknown };
 /** A connection read the replay could not answer as recorded: the tape lacked it (`not_recorded`), or the recorded call failed. */
-export type Unanswered = { at: number; tool: string; why: string };
+type Unanswered = { at: number; tool: string; why: string };
 /** A side effect (an external write, an owner ask) the agent made in a turn after a read came back unanswered: maybe only because of it, so it is for review. */
 export type Marked = { action: string; after: string[] };
 /** A Codex run's shell: its command lines (a recording of the same line, a skill read, run in the box; `missed`: lines with an

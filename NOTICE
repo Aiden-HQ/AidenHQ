@@ -6,8 +6,8 @@ AidenHQ is licensed under the GNU Affero General Public License, version 3 only
 (see LICENSE). Other licensing arrangements are available from the copyright
 holder.
 
-Exception: the app starter (modules/apps-platform/starter/) and the design system
-(modules/apps-platform/design-system/) are licensed under the MIT
+Exception: the app starter (core/modules/apps-platform/starter/) and the design system
+(core/modules/apps-platform/design-system/) are licensed under the MIT
 License (see the LICENSE file in each). Apps built from them carry no AGPL
 obligations.
 
@@ -19,34 +19,21 @@ Third-party software
 
 This product includes code from Pennyworth (https://github.com/taylanpince/pennyworth),
 Copyright (c) 2026 Taylan Pince, used under the MIT License (see LICENSES/pennyworth-MIT.txt).
-AidenHQ began as a fork of Pennyworth. Files derived from it, wholly or in part, include:
-- what was ported from its runner: modules/github/ (the merge queue and git rules), modules/dispatch/
-  services/computer/image/bin/
-- services/board/ (the board server and web UI, including web/public/icon.png, which is Pennyworth's own)
-- services/paperclip-tasks-mcp/
-- modules/meetings/connections/ops-mcp/, modules/google/connections/google-workspace-mcp/,
-  modules/clickhouse/connections/clickhouse-mcp/, modules/grafana/connections/grafana-mcp/,
-  services/remote-mcp/ (what was modules/glean/connections/glean-mcp/), modules/primer/connections/primer-mcp/,
-  modules/slack/connections/slack-mcp/, modules/github/connections/github-mcp/, parts of
-  modules/jira/connections/jira-mcp/, and kernel/sdk/src/vendor/ (the vendor connections' shared proxy)
-- scripts/ (paperclip-setup.ts, healthcheck.sh, bootstrap.sh, verify-security.sh, the
-  *-auth.sh scripts, trigger-meeting-scan.sh, dev/mcp-call.ts)
-- config/*.example.yaml, compose.yaml, .env.example
-- the handbooks of the researcher, meeting-librarian, slack-scout and inbox-agent agents
-- fixtures/
+AidenHQ began as a fork of Pennyworth. Files derived from it, wholly or in part, include the Board web
+(core/web/, including public/icon.png, which is Pennyworth's own) and the parts of core/ ported from Pennyworth-derived
+code: the github module's merge queue and git rules (core/modules/github/) and the connection modules ported from its MCP
+servers (core/modules/google/, slack/, primer/, clickhouse/, grafana/, glean/, jira/, meetings/). The earlier files
+themselves are on the `legacy` branch.
 Modifications to these files are Copyright (C) 2026 Mudit Gupta and the AidenHQ
 contributors, under the AGPL as above.
 
-This product runs Paperclip (https://github.com/paperclipai/paperclip) as a separate component,
-Copyright (c) 2025 Paperclip AI, used under the MIT License (see LICENSES/paperclip-MIT.txt).
-
-The telegram module (modules/telegram/) links TDLib (https://github.com/tdlib/td, Copyright Aliaksei Levin and Arseny
+The telegram module (core/modules/telegram/) links TDLib (https://github.com/tdlib/td, Copyright Aliaksei Levin and Arseny
 Smirnov), used under the Boost Software License 1.0, through the tdl and prebuilt-tdlib npm packages (MIT).
 
-The app starter (modules/apps-platform/starter/) includes code and designs from shadcn/ui, Origin UI,
+The app starter (core/modules/apps-platform/starter/) includes code and designs from shadcn/ui, Origin UI,
 Radix Colors, cmdk, react-day-picker (MIT), Tremor and tweakcn (Apache-2.0); its THIRD_PARTY.md
 lists each file and its licence. npm, container and other dependencies keep their own licences.
 
-The monitoring module's node dashboard (modules/monitoring/grafana/dashboards/node-exporter-full.json) is "Node Exporter
+The monitoring module's node dashboard (core/modules/monitoring/grafana/dashboards/node-exporter-full.json) is "Node Exporter
 Full" from https://github.com/rfmoz/grafana-dashboards (commit 974cb9ef), Copyright the grafana-dashboards authors, used
 unmodified under the Apache License 2.0 (see LICENSES/grafana-dashboards-Apache-2.0.txt).

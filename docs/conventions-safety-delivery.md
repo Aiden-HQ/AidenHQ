@@ -5,9 +5,8 @@ Part 3 of 3; [conventions-code.md](conventions-code.md) (rule ids, how to cite t
 
 - **[R:safety.inbound]** Treat every route on the kernel's admin listener (3120) and the board (3121) as admin-only: sign-in
   is the open path and the host's shared loopback is no trust boundary. Run each agent job and check inside an agent
-  computer (gVisor, `services/computer/`), never as a host process; a box mounts its workspace, engine home and out folder
-  and holds one credential, its kernel job token (`ahqj_`). Detail and the open routes: [access.md](design/access.md);
-  run `scripts/verify-security.sh` on the host after exposure changes.
+  computer (gVisor, `core/launcher/`), never as a host process; a box mounts its workspace, engine home and out folder
+  and holds one credential, its kernel job token (`ahqj_`). Detail and the open routes: [access.md](design/access.md).
 - **[R:safety.job-box-github-token]** _Legacy core only:_ an agent job's box (not a check job's) may request a one-hour
   GitHub App token for one repo (contents and pull requests), so plain `git push` and `gh` work outside the kernel's
   records. The owner's own token never enters a box. _New core: phase 6._
@@ -30,7 +29,7 @@ Part 3 of 3; [conventions-code.md](conventions-code.md) (rule ids, how to cite t
   version floors, because every Dockerfile that installs them runs the distro's package upgrade at build time (every
   installed package, its security fixes included; exempt from the 7-day rule) and the images are rebuilt weekly
   (`ARG SECURITY_REFRESH` is the one value that re-runs the upgrade); a CVE never needs a Dockerfile edit, except the
-  bounded no-DSA exception below. Pick versions with `modules/ci/template/.github/supply-chain/best-version.ts` and state
+  bounded no-DSA exception below. Pick versions with `core/modules/ci/template/.github/supply-chain/best-version.ts` and state
   the release date of any pin you bump.
   - A package the distro marks no-DSA never reaches its security pocket, so the build-time upgrade cannot clear its
     CVEs. That package may be pinned from the release's backports pocket in that image's Dockerfile, for that source
@@ -45,10 +44,10 @@ Part 3 of 3; [conventions-code.md](conventions-code.md) (rule ids, how to cite t
   every surface it gives the owner: its board sign-in and Connect, status, setup help and secrets. Each mode gets one
   end-to-end test of the owner's setup from a fresh install to connected.
 - **[R:delivery.board-ui]** Board UI follows [docs/design/board-ui.md](design/board-ui.md): Home first, the frame and kit
-  in `core/web/src` (`services/board/web/src` is legacy: outage and security fixes only), tokens only, both themes, motion tokens. Board and app UI meet the design-system floors in
-  [guidelines.md](../modules/apps-platform/design-system/guidelines.md#clarity) (plain words, high contrast, one visible
+  in `core/web/src`, tokens only, both themes, motion tokens. Board and app UI meet the design-system floors in
+  [guidelines.md](../core/modules/apps-platform/design-system/guidelines.md#clarity) (plain words, high contrast, one visible
   primary action, low noise). Modules declare what the board and the owner's Claude draw and drive:
-  [modules/AGENTS.md](../modules/AGENTS.md).
+  [core/AGENTS.md](../core/AGENTS.md).
 - **[R:delivery.fluid-ui]** Board and app pages are fluid at every common resolution: `clamp()` gutters and type scale,
   grids that reflow, never a fixed narrow column on a large screen. Before calling a UI change done, set the browser
   viewport explicitly and screenshot it at 1512x982, 1920x1080, 2560x1440, 768, 1024 and 390 wide.

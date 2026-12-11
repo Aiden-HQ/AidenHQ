@@ -20,8 +20,8 @@ const isProvider = (id: string): id is ProviderId => PROVIDER_CONNECTIONS.some((
 type SigninRoute = { via: "callback" | "loopback" | "none"; origin?: string; why: string };
 /** A module's declared sign-in, as phase 3a's registry holds it, with its `Route` for the current exposure. */
 /** `groups`: the optional scope groups a Connect may ask for besides the always-asked scopes (`on`: the picker starts it ticked). */
-export type ScopeGroup = { id: string; label: string; scopes: string[]; on: boolean };
-export type SigninDecl = { id: string; label: string; callbackPath: string; mode: "redirect" | "device" | "qr" | "none"; offer?: boolean; groups?: ScopeGroup[]; /** A qr sign-in that can also link by a code typed in the vendor's app. */ phone?: boolean; route: SigninRoute };
+type ScopeGroup = { id: string; label: string; scopes: string[]; on: boolean };
+type SigninDecl = { id: string; label: string; callbackPath: string; mode: "redirect" | "device" | "qr" | "none"; offer?: boolean; groups?: ScopeGroup[]; /** A qr sign-in that can also link by a code typed in the vendor's app. */ phone?: boolean; route: SigninRoute };
 export type ConnectionDecl = {
   name: string;
   module: string;

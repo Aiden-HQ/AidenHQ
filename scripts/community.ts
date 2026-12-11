@@ -5,7 +5,7 @@ const API = "https://api.github.com";
 const MARKER = "<!-- aidenhq-triage -->";
 const LABEL = "community";
 const TITLE = /^(feat|fix|docs|chore|test|refactor|perf|ci|build|style|revert)(\([a-z0-9][a-z0-9._/-]*\))?!?: \S/;
-const GATE = [/^services\/runner\/src\/(tiers|review)\./, /^kernel\//, /^modules\/apps-platform\/gate\//, /^ops\//, /^scripts\/paperclip-setup\.ts$/, /^\.github\//];
+const GATE = [/^core\/src\//, /^core\/modules\/(github|apps-platform)\//, /^ops\//, /^\.github\//];
 
 interface Pr { number: number; updated_at?: string; labels?: { name?: string }[]; title: string; body?: string | null; user?: { type?: string }; head: { repo?: { full_name?: string } | null } }
 

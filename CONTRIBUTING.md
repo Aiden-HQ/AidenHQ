@@ -10,8 +10,8 @@ Thanks for helping. Contributors have read access to this repository; the mainta
 3. Make the change, with tests where they prove something (see below), and run the checks for every package you
    touched.
 4. **Open a pull request** against `main` here. Fill in the template. CI must be green.
-5. The maintainer reviews and merges. Your own instance picks the change up when you bump `product:` in your instance
-   repo to a commit on `main` (see [docs/setup.md](docs/setup.md), "Upgrading the product").
+5. The maintainer reviews and merges. Your own instance picks the change up with the next release
+   ([docs/design/core-releases.md](docs/design/core-releases.md)).
 
 ### Pull requests and commits
 
@@ -22,26 +22,21 @@ Thanks for helping. Contributors have read access to this repository; the mainta
 - **The PR title follows [Conventional Commits](https://www.conventionalcommits.org/)** and becomes the squash
   commit's subject: `type(scope): summary`, lower-case type, the scope optional, `!` before the colon for a breaking
   change. Types: `feat`, `fix`, `docs`, `chore`, `test`, `refactor`, `perf`, `ci`, plus `build`, `style` and `revert`.
-  The scope is the area touched: `kernel`, `board`, `gate`, `computer`, `apps-mcp`, `scripts`, `ops`, a module's name.
-  For example `feat(kernel): retry a job after a flaky check`, `fix(board): keep the drawer open on refresh`,
-  `docs: explain instance pins`. The `pr-title` CI check enforces it; after fixing a title, re-run the failed jobs.
+  The scope is the area touched: `core`, `board`, `gate`, `launcher`, `scripts`, `ops`, a module's name.
+  For example `feat(core): retry a job after a flaky check`, `fix(board): keep the drawer open on refresh`,
+  `docs: explain the restore steps`. The `pr-title` CI check enforces it; after fixing a title, re-run the failed jobs.
 - **The PR body says why**: the problem, and why this is the fix. The diff already shows what.
 - **Changes that must deploy together land together.** A contract and the code that uses it (a kernel change and the
-  connectors that call it) go in one PR. Otherwise split them so each PR is safe on `main` alone, and merge them strictly in
+  modules that call it) go in one PR. Otherwise split them so each PR is safe on `main` alone, and merge them strictly in
   dependency order. `main` must be deployable after every merge.
 - Commits on your branch may be as granular as you like; they are squashed.
 
-To set up your own instance to test on, follow [SETUP.md](SETUP.md), or ask Claude Code to "set up AidenHQ" (the
-`setup-aidenhq` skill).
-
-Running your instance from your fork is fine while you test, but `ops/apply-config.sh` only accepts a pinned
-`product:` commit that is on the checkout's `origin/main`, so point your checkout's `origin` at whichever repo holds
-that commit.
+To set up your own instance to test on, follow [SETUP.md](SETUP.md).
 
 ## Licence and the CLA
 
 AidenHQ is under the GNU Affero General Public License, version 3 only ([LICENSE](LICENSE)); the app starter
-(`modules/apps-platform/starter/`) and the design system (`modules/apps-platform/design-system/`) are MIT (their own `LICENSE`), so
+(`core/modules/apps-platform/starter/`) and the design system (`core/modules/apps-platform/design-system/`) are MIT (their own `LICENSE`), so
 apps built from them carry no AGPL obligations. Every pull request from outside the maintainers must tick the CLA box in the template,
 which means you agree to [CLA.md](CLA.md): you keep your copyright, grant a patent licence, and let the maintainer
 license your contribution under other terms too, including commercial ones. If your employer has rights in your work,
@@ -82,8 +77,8 @@ Read [CLAUDE.md](CLAUDE.md) and the conventions ([code](docs/conventions-code.md
 
 - **Generic core** (`[R:design.generic-core]`).
 - **Gates in code.** Writes, approvals and access checks are enforced below the model. Don't move a gate into a
-  prompt. Changes to gate files (`kernel/src/tier.ts`, `kernel/`, `modules/apps-platform/gate/`,
-  `ops/`, `scripts/paperclip-setup.ts`) get extra review.
+  prompt. Changes to gate files (`core/src/`, `core/modules/github/`, `core/modules/apps-platform/`, `ops/`, `.github/`, as
+  `.github/CODEOWNERS` lists them) get extra review.
 - **Minimal tests** (`[R:code.seam-tests]`) and **simple** code (`[R:design.simplest]`, `[R:design.one-way]`).
 - **Commits** (`[R:delivery.commits]`): one focused change per PR, titled as a Conventional Commit.
 
@@ -100,9 +95,9 @@ The rule is `[R:safety.supply-chain]`; the working detail:
 Pin everything: lockfiles, images by digest (`name:tag@sha256:…`, the tag kept for reading), GitHub Actions by commit
 SHA with the tag in a comment, apt packages from vendor repos as `name=version` (held), `npm i -g name@1.2.3`,
 `pip install name==1.2.3`, downloads by checksum, never `curl … | sh`. Pick a version with
-`node modules/ci/template/.github/supply-chain/best-version.ts <npm|pypi|docker|github-action|github-release|apt|apt-gvisor> <name>`: the
+`node core/modules/ci/template/.github/supply-chain/best-version.ts <npm|pypi|docker|github-action|github-release|apt|apt-gvisor> <name>`: the
 newest one 7+ days old (or the security fix, below), with the digest or SHA to pin.
-Dependabot waits 7 days before proposing a version. CI (`modules/ci/template/.github/supply-chain/npm-age.ts` and `pins.ts`) fails anything
+Dependabot waits 7 days before proposing a version. CI (`core/modules/ci/template/.github/supply-chain/npm-age.ts` and `pins.ts`) fails anything
 unpinned, and any lockfile entry, image, action, apt or global package a change adds or alters that is under 7 days old.
 Images are dated by the registry's own record (Docker Hub's push time, ghcr.io's GitHub Packages publish time), never by
 the image's `created` field, which its author sets; a pin no record dates (a Debian package, an image with no push record) is a printed warning, not a failure. A security
@@ -136,7 +131,7 @@ checks.
 
 - **Use the forms.** Issues use `.github/ISSUE_TEMPLATE/` (bug report, feature request or module request); blank issues are off. Write the
   body in the form's layout (`### <Field label>` then the value) so it parses, and fill every required field: product
-  version or sha (`product:` in `instance.yaml`), module and version, reproduction, evidence, origin and fingerprint.
+  release or sha, module and version, reproduction, evidence, origin and fingerprint.
   PRs fill `.github/pull_request_template.md`.
 - **Name where it came from.** Origin is `instance=<instance_name> agent=<agent_key>` (or `human`), in the issue's Origin
   field and the PR's `## Origin` section. Instance and agent names are fine to share; nothing else about the owner is.

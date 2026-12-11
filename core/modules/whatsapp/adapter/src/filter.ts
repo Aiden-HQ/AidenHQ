@@ -2,7 +2,7 @@
 // (Which messages wake triage is the source's, not the adapter's.)
 import type { Store } from "./store.js";
 
-export type ChatKind = "dm" | "group";
+type ChatKind = "dm" | "group";
 
 export const stripDevice = (jid: string): string => jid.replace(/:\d+@/, "@");
 const server = (jid: string) => jid.slice(jid.indexOf("@") + 1);

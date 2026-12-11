@@ -7,9 +7,8 @@
 # environment-heavy tiers (the sandbox on real Docker, the release image, restart, bench: areas.json `tiers`) run only for a
 # change under their own paths, in the nightly (which posts `nightly-required`) and in a manual run. A diff that can't be
 # computed runs everything.
-# Nothing is ever re-run: a flaky test is removed (owner, 2026-11-20). Offline: no secrets are used. The retired legacy tree
-# (kernel/, modules/, services/) has no suites here: areas.json `retired`. Every job runs on GitHub-hosted runners (the
-# organization's Team plan runs 60 at once).
+# Nothing is ever re-run: a flaky test is removed (owner, 2026-11-20). Offline: no secrets are used. Every job runs on
+# GitHub-hosted runners (the organization's Team plan runs 60 at once).
 name: ci
 
 on:
@@ -24,7 +23,7 @@ on:
   # A full run by hand on main, tiers included, like the nightly.
   workflow_dispatch:
   push:
-    # merge-train/<n>: the merge queue's trains (modules/github merge-gate.ts), main plus the PRs it tests together.
+    # merge-train/<n>: the merge queue's trains (core/modules/github), main plus the PRs it tests together.
     branches: [main, "merge-train/**"]
 
 permissions:
@@ -319,8 +318,6 @@ jobs:
       contents: read
     outputs:
       dockerfiles: ${{ steps.find.outputs.dockerfiles }}
-      services: ${{ steps.find.outputs.services }}
-      contexts: ${{ steps.find.outputs.contexts }}
     env:
       HEAD_SHA: ${{ github.sha }}
     steps:
@@ -350,8 +347,8 @@ jobs:
 
   # The 7-day rule (lockfile entries, images, actions, apt packages and global installs this change adds or alters must be
   # 7+ days old, unless an owner-approved security exception in .github/supply-chain-exceptions.yaml (read from the head)
-  # covers them, and every one is pinned: modules/ci/template/.github/supply-chain/pins.ts), the secret scan, the SDK version
-  # bump and the monitoring rules (promtool). Beside the tests: only ci-required waits for it.
+  # covers them, and every one is pinned: core/modules/ci/template/.github/supply-chain/pins.ts), the secret scan and the
+  # monitoring rules (promtool). Beside the tests: only ci-required waits for it.
   policy:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -465,30 +462,15 @@ jobs:
           status=0
           # the checks run from the base commit's template copy, so a PR can't change code that runs with the token
           d="$RUNNER_TEMP/supply-chain"; mkdir -p "$d"
-          for f in best-version npm-age pins; do git show "$base:modules/ci/template/.github/supply-chain/$f.ts" > "$d/$f.ts"; done
+          for f in best-version npm-age pins; do git show "$base:core/modules/ci/template/.github/supply-chain/$f.ts" > "$d/$f.ts"; done
           node "$d/npm-age.ts" "$base" "$HEAD_SHA" || status=1
           node "$d/pins.ts" "$base" "$HEAD_SHA" || status=1
           exit $status
-      # Services install @aidenhq/sdk from npm at an exact pin, so a source change merged without a new version never reaches them.
-      # The first parent of the PR's merge commit is main's tip.
-      - name: SDK changes bump the version
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        run: |
-          if git diff --quiet HEAD^1 HEAD -- kernel/sdk/src kernel/sdk/bin kernel/sdk/assets kernel/sdk/package.json kernel/sdk/tsconfig.json scripts/sdk-pack.ts; then exit 0; fi
-          now=$(jq -r .version kernel/sdk/package.json)
-          if [ "$now" = "$(git show HEAD^1:kernel/sdk/package.json | jq -r .version)" ]; then
-            echo "::error::kernel/sdk changed: bump its version so the merge publishes it"
-            exit 1
-          fi
-          if [ -n "$(npm view "@aidenhq/sdk@$now" version 2>/dev/null)" ]; then
-            echo "::error::kernel/sdk changed but @aidenhq/sdk@$now is already on npm: bump to an unpublished version"
-            exit 1
-          fi
 
   # The `image-scan` check: for each image this change could alter, grype scans its directory (lock files, manifests) and
   # every base image its FROM and COPY --from lines name, pulled from the registry, and fails on a high or critical
   # vulnerability that has a fix. Nothing is built and no PR code runs (a build would run the PR's RUN steps on our
-  # runner): modules/ci/template/.github/supply-chain/image-scan.ts reads each Dockerfile as text and passes grype only digest-pinned
+  # runner): core/modules/ci/template/.github/supply-chain/image-scan.ts reads each Dockerfile as text and passes grype only digest-pinned
   # references. Not covered: packages RUN steps install, so only base-image and lock-file changes are proven here. It is
   # the evidence for image and CVE work (Engineers have no Docker); skipped when no image could change. grype is
   # installed below, at the version the security module pins. Findings are advisory (owner, 2026-11-22): the scan runs with
@@ -498,14 +480,12 @@ jobs:
   # let image changes merge unscanned for 9 hours).
   image-scan:
     needs: images
-    if: needs.images.outputs.dockerfiles != '' || needs.images.outputs.services != ''
+    if: needs.images.outputs.dockerfiles != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       PR_BASE: ${{ github.event.pull_request.base.sha }}
       DOCKERFILES: ${{ needs.images.outputs.dockerfiles }}
-      SERVICES: ${{ needs.images.outputs.services }}
-      CONTEXTS: ${{ needs.images.outputs.contexts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -532,36 +512,25 @@ jobs:
           src="$PR_BASE"
           case "$GITHUB_REF" in refs/heads/merge-train/*) src=$(git rev-parse origin/main) ;; refs/heads/main) src="" ;; esac
           if [ -n "$src" ]; then
-            git show "$src:modules/ci/template/.github/supply-chain/image-scan.ts" > "$RUNNER_TEMP/image-scan.ts" \
-              || { echo "::error::the base commit has no modules/ci/template/.github/supply-chain/image-scan.ts: the PR that adds the scanner can't run it"; exit 1; }
+            git show "$src:core/modules/ci/template/.github/supply-chain/image-scan.ts" > "$RUNNER_TEMP/image-scan.ts" \
+              || { echo "::error::the base commit has no core/modules/ci/template/.github/supply-chain/image-scan.ts: the PR that adds the scanner can't run it"; exit 1; }
             git show "$src:.github/image-scan-exceptions.yaml" > "$RUNNER_TEMP/exceptions.yaml" 2>/dev/null || : > "$RUNNER_TEMP/exceptions.yaml"
             git show "$src:.github/image-scan-accepted.yaml" > "$RUNNER_TEMP/accepted.yaml" 2>/dev/null || : > "$RUNNER_TEMP/accepted.yaml"
           else
-            cp modules/ci/template/.github/supply-chain/image-scan.ts "$RUNNER_TEMP/image-scan.ts"
+            cp core/modules/ci/template/.github/supply-chain/image-scan.ts "$RUNNER_TEMP/image-scan.ts"
             cp .github/image-scan-exceptions.yaml "$RUNNER_TEMP/exceptions.yaml"
             cp .github/image-scan-accepted.yaml "$RUNNER_TEMP/accepted.yaml"
           fi
-          # The computer images' named build contexts (scripts/computers.ts COMPUTER_CONTEXTS): files of this checkout, not images.
-          # They are the find step's own mapping (its `contexts` output), so the scan reads the same paths the selection did.
-          contexts=()
-          set -f # CONTEXTS is split on spaces below, never globbed
-          for entry in $CONTEXTS; do contexts+=(--context "$entry"); done
           mkdir -p "$RUNNER_TEMP/grype-db"
-          # A service builds FROM the shared service base (ARG BASE=aidenhq/service-base), scanned through its own Dockerfile, never
-          # pulled from a registry image of the same name. DOCKERFILES is split on spaces, never globbed (set -f above); the find step
-          # refused any path with whitespace or a leading -, and -- ends the options.
-          # SERVICES is a module's changed service images (services.run.<service>.image), each a digest-pinned ref the find step
-          # already grammar-checked; split on spaces like DOCKERFILES and passed one --service-image each, so a ref is one argv word.
-          service_args=()
-          for ref in $SERVICES; do service_args+=(--service-image "$ref"); done
-          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" --advisory --exceptions "$RUNNER_TEMP/exceptions.yaml" --accepted "$RUNNER_TEMP/accepted.yaml" "${contexts[@]}" \
-            "${service_args[@]}" \
-            --local aidenhq/service-base=services/service-base/Dockerfile -- $DOCKERFILES
+          # DOCKERFILES is split on spaces, never globbed: the find step refused any path with whitespace or a leading -, and --
+          # ends the options.
+          set -f
+          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" --advisory --exceptions "$RUNNER_TEMP/exceptions.yaml" --accepted "$RUNNER_TEMP/accepted.yaml" -- $DOCKERFILES
 
   # The one result a merge waits for, and the one the release cut reads on main: every job above passed (a job with nothing to do
   # passes; image-scan is skipped when no image could change, and fails only when it couldn't scan: its findings exit 0). Jobs
   # that need another appear only once it finishes, so without this a PR can look all green for a moment before its tests
-  # exist; the code host treats this check as required once the base branch has it (modules/github/service/src/merge-gate.ts withGate).
+  # exist; the code host treats this check as required once the base branch has it (core/modules/github/src/merge-rule.ts).
   # The hosted core chart (deploy/helm/core): rendered with Polygon's values through kubeconform -strict, and the rules the hosted
   # design depends on asserted (tests/render.sh). Seconds; runs PR code with no token or secret.
   helm-core:

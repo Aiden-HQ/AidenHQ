@@ -64,7 +64,7 @@ type Row = z.infer<typeof Row>;
 
 /** The repair's plan: the repo's `generated` setting, else discovery on the target branch. `ci`: the repo's CI regenerates
  *  those paths, so the box takes their base side and runs no generator for them. */
-export function repairPlan(s: Settings, d: { globs: string[]; commands: { dir: string; cmd: string }[] }): { globs: string[]; commands: { dir: string; cmd: string }[]; ci_regenerates?: true; protected?: string[] } {
+function repairPlan(s: Settings, d: { globs: string[]; commands: { dir: string; cmd: string }[] }): { globs: string[]; commands: { dir: string; cmd: string }[]; ci_regenerates?: true; protected?: string[] } {
   // The repo's protected paths bind the model's resolutions as they bind its fix tasks: a conflict there is the Engineer's.
   const guard = s.protected.length ? { protected: s.protected } : {};
   if (s.generated?.ci) return { globs: s.generated.globs, commands: [], ci_regenerates: true, ...guard };

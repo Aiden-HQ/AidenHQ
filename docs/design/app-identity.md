@@ -11,11 +11,11 @@ A JWT (compact JWS), EdDSA (Ed25519) via `node:crypto`, sent to the app in `X-Ai
 |---|---|
 | `iss` | `aidenhq-gate` (people) or `aidenhq-apps` (agents) |
 | `aud` | the app's name (registry `name`) |
-| `sub` | a stable opaque id: people `u_` + 22 chars of base64url(sha256(`aidenhq-user:` + lowercased verified email), `subOf` in the gate); agents `agent:<key>` |
+| `sub` | a stable opaque id: people `u_` + 22 chars of base64url(sha256(`aidenhq-user:` + lowercased verified email), `subOf` in `core/modules/apps-platform/gate/src/identity.ts`); agents `agent:<key>` |
 | `kind` | `person` or `agent` |
 | `email`, `name` | display and contact (agents: no email; `name` is the agent key) |
 | `role` | the gate's resolved role on this app (people); `admin` (`app_api`, default) or `member` (`app_view`, or `app_api` with `role: "member"`) for agents |
-| `idp` | `access`, `password`, `header-jwt` (people), `apps-mcp` (agents) |
+| `idp` | `access`, `password`, `header-jwt` (people), `aidenhq-apps` (agents) |
 | `iat`, `exp` | `exp = iat + 300` |
 | `methods`, `path` | agents only: what the token may do (below) |
 
@@ -29,19 +29,19 @@ would mean migrating apps' stored `sub`s.
 
 ## Identity providers (the gate's adapters)
 
-`modules/apps-platform/gate/gate.ts` has one adapter per sign-in method:
+`core/modules/apps-platform/gate/src/gate.ts` has one adapter per sign-in method:
 `authenticate(req, cfg, host, aud) → { email, idp } | null | { status, msg }`, with an email the provider verified.
 
 - `access`: the Cloudflare Access JWT for the host's audience tag (RS256, team JWKS).
-- `header-jwt`: a front door's signed identity header (`cfg.identity`: header, issuer, JWKS, optional `auth_method`), see access.md.
-- `password`: the board's Better Auth session through the auth listener (3129).
+- `header-jwt`: a front door's signed identity header (`cfg.identity`: header, issuer, JWKS, optional `auth_method`), see [access.md](access.md).
+- `password`: the board's Better Auth session, which the gate asks the kernel about (`core/src/modhost/gate.ts`).
 
-The gate's `login` setting (`settings.app_login`, `LOGINS` in `scripts/edge.ts`: `access`, `password`, `header-jwt`) and
+The gate's `login` setting (`app_login`: `access`, `password`, `header-jwt`) and
 the host's `aud` decide which adapters run, and all of them must pass: a `password` host with an `aud` still needs Access
 (checked before `/.auth` routing), then the session. When both run, Access only admits and the password session
-identifies; the two emails may differ. The gate then maps the email to the account and role (accounts.json), refuses
+identifies; the two emails may differ. The gate then asks the kernel for the email's account and role, refuses
 `blocked`, and mints. A new method is one more adapter object, a `settings.app_login` value and its place in
-`authorize()`; the token, the middleware and the apps don't change. The provider's own token (the Access JWT and cookie,
+the gate's authorisation; the token, the middleware and the apps don't change. The provider's own token (the Access JWT and cookie,
 Better Auth cookies) never reaches an app: the gate strips `cf-access-*`, `x-aidenhq-*`, `tailscale-*` and auth cookies inbound.
 
 ## What stays the gate's job
@@ -52,8 +52,7 @@ versus write, per-user data and history, keyed by `req.user.sub` and `req.user.r
 
 ## The middleware
 
-`modules/apps-platform/starter/aidenhq-identity.mjs` (the starter, which the computer image takes as a build context,
-carries it; every app copies it unchanged). No dependencies:
+`core/modules/apps-platform/starter/aidenhq-identity.mjs` (the starter carries it; every app copies it unchanged). No dependencies:
 
 - reads the public keys from `/run/secrets/AIDENHQ_IDENTITY_KEYS` (re-read when its mtime changes);
 - verifies `alg` EdDSA, a known `kid`, the signature, that the key's issuer equals `iss` (never anything in the token),
@@ -67,42 +66,21 @@ carries it; every app copies it unchanged). No dependencies:
   the exact health path passes without a token. Long-lived connections (SSE, WebSocket) are checked once, at request or
   upgrade time.
 
-**Tailnet-only apps** (`expose: true`, no `share.host`) are reached by tailnet browsers through apps-edge, which cannot
-mint tokens. For them only, and only when the apps' tailnet node really is the instance's door (`exposure: tailscale`,
-the node's join key in the vault, so compile writes `config/apps-node` = `tailnet`, and `APPS_URL_BASE` set; apps-mcp
-re-reads it at every deploy and probe, anything else fails closed), apps-mcp sets `AIDENHQ_ANONYMOUS=tailnet` and
-`identify` returns `null` for a request with no token (a bad token still fails). The app treats `null` as an anonymous
-caller who gets only what it gives anyone (reads, a public form); every privileged route (agent API, admin writes) still
-needs a valid token. apps-mcp sets `AIDENHQ_APP` and `AIDENHQ_ANONYMOUS` itself after the sandbox, overwriting anything
-the app's compose declared; the platform opts an app out, never the app itself. Adding `share.host` takes a redeploy,
-which drops it. In every other mode (`local`, `public`, `cloudflare`, or tailscale without the node) the only ways to an
-app's port are the host's loopback and Docker bridges, so the app requires a signed identity and the deploy's identity
-probe requires it to refuse a token-less request.
-
-**An app that is not expected to serve HTTP** (not exposed, not shared, no `health.url`, no `api`; a database is the shape)
-does not have its ports fail the deploy for silence. A database answers its own protocol and hangs up on an HTTP request, so
-its `closed`/`silent` socket is recorded as a non-hard "not probed" finding naming that app-level reason, and the deploy is
-not rolled back for it. The skip is refused for any app that is exposed, shared, has a `health.url` or has an `api`: those
-apps could serve HTTP, and their silence fails closed exactly as before.
-
-The plaintext look cannot tell a database from a TLS listener that hangs up on a GET, so every socket that answered no HTTP
-gets a TLS ClientHello, on every app shape. A socket that answers with a TLS record is "answers HTTPS" and hard before any
-skip; only a socket that answered **neither HTTP nor TLS** is skipped, and only on an app the skip may cover. A socket that
-answered HTTP bytes at all — plaintext, over TLS, or without a counted status — is judged, never skipped, on every app shape.
-Every skipped port is a recorded non-hard finding, never a silent pass.
-
-**New installs.** Nothing to configure: the skip is decided from the registry alone, so it applies to an app the moment its
-registry entry has no `expose`, no `share.host`, no `health.url` and no `api`. An existing app that gains any of them takes
-the ordinary gate on its next deploy. There is no migration and no field to add.
+**The deploy's identity check** (`core/src/apps/app-identity.ts`). A new generation is not routed until its own door refuses a
+request with a forged identity or none: the check sends `/`, every declared agent API prefix and HEAD on its health path, each
+with a forged token (well formed, signed by a throwaway key) and with none. An answer under 400 served the request without a valid
+identity and is a hard finding (the image is never routed); a request with no answer, or no request refused by the middleware at
+all, is unconfirmed. An app that serves no HTTP people or agents reach (not exposed, no health path, no agent API) is recorded as
+a non-hard "not probed" finding.
 
 ## Agents (app_api, app_view)
 
-apps-mcp mints the agent's token itself (`modules/apps-platform/apps-mcp/src/identity.ts`) with its own Ed25519 key
-(`iss` `aidenhq-apps`, `sub` `agent:<key>`, `kind` agent, `idp` `apps-mcp`), in the same header; it is never shown to the
+The kernel mints the agent's token itself (`core/src/modhost/app-identity.ts`) with its own Ed25519 key
+(`iss` `aidenhq-apps`, `sub` `agent:<key>`, `kind` agent, `idp` `aidenhq-apps`), in the same header; it is never shown to the
 agent and is redacted from any response that echoes it.
 
 - `app_api`: `role: admin` (the default), `methods` the call's one method, `path` the exact path. Only agent keys in the app's
-  `api.callers` and only under `api.paths`, enforced in apps-mcp. `api` is `{ callers, paths, member_paths? }`; there is no
+  `api.callers` and only under `api.paths`, enforced by the apps platform. `api` is `{ callers, paths, member_paths? }`; there is no
   static `api.token` (the registry refuses one). With `role: "member"` it reuses `app_view`'s signed-in member identity for
   that one method and path: the same `api.callers` gate and the app's read-access policy (`access.roles`), and a caller's
   own `paths` grant still applies. `member_paths` (plain prefixes, empty by default) widens only an object-form caller, and
@@ -111,34 +89,27 @@ agent and is redacted from any response that echoes it.
   test user and read the app's real status, headers and body (session headers such as `Set-Cookie` are withheld).
 - `app_view`: `role: member`, `methods: [GET, HEAD]`.
 
-The key is separate from the gate's because apps-mcp holds the Docker socket and sits on bridge networks the gate's
-loopback listener doesn't reach, so a key hidden from it would not be hidden. The middleware accepts it for agent
-identities only, so apps-mcp cannot impersonate people. An agent's role is fixed by the tool, not granted per caller.
+The key is separate from the gate's, so the gate's key never leaves the gate. The middleware accepts it for agent
+identities only, so the apps platform cannot impersonate people. An agent's role is fixed by the tool, not granted per caller.
 
-## Keys and rotation
+## Keys
 
-The vault dir `identity/` holds `gate.pem` and `apps.pem` (Ed25519 private keys, PKCS#8, mode 600) and `keys.json` (the
-public keys as a JWK set; each key has `kid` = first 16 characters of the base64url SHA-256 of its raw public key and
-`iss`). `scripts/identity.ts` (run by `scripts/compile.ts` on every apply) creates a missing private key and rewrites
-`keys.json` in place (a single-file bind mount pins the inode) from every `gate*.pem` and `apps*.pem` in the dir. Mounts:
+The vault holds `identity/gate.pem` and `identity/apps.pem` (Ed25519 private keys, PKCS#8), created on first use. The kernel
+publishes their public halves as a JWK set (`identityKeys`, `core/src/modhost/gate.ts`; each key has `kid` = first 16 characters
+of the base64url SHA-256 of its raw public key, and `iss`). Mounts:
 
-- the gate: `identity/gate.pem` (read-only), nothing else of the dir;
-- apps-mcp: `identity/apps.pem` (read-only), plus the host path of `keys.json` to mount into apps;
-- every app: `keys.json` as the compose secret `AIDENHQ_IDENTITY_KEYS`, and `AIDENHQ_APP=<name>` in its environment.
+- the gate: `identity/gate.pem`, nothing else of the dir;
+- every app: the JWK set as the secret `AIDENHQ_IDENTITY_KEYS`, and `AIDENHQ_APP=<name>` in its environment.
 
-Rotation: rename `gate.pem` to `gate.old.pem`; apply (a new `gate.pem`; `keys.json` lists both; the gate reads its key
-on start, so recreate it); after five minutes delete `gate.old.pem` and apply again. The same for `apps.pem` (restart
-apps-mcp). A compromised key is deleted, never renamed (or `keys.json` keeps trusting it), then apply and restart the
-signer. There is no JWKS over HTTP: apps cannot reach the host's loopback, and the mounted file works offline. Public
-keys are not secret; the file sits in the vault only to share its mount path.
+There is no JWKS over HTTP: apps cannot reach the host's loopback, and the mounted file works offline. Public keys are not
+secret.
 
 ## Failure modes
 
 - `keys.json` missing, unreadable or torn mid-write: the middleware refuses (401, or 503 for its own unavailable keys) and
   re-reads on the next request. The identity gate treats a 503 as unconfirmed (an answer that proves nothing), not as proof
   the app checks identity: only a refused request (401/403) shows the middleware ran.
-- The gate's key missing: the gate answers 503 for app hosts. apps-mcp's key missing: `app_api`/`app_view` fail with a clear error.
+- The gate's key missing: the gate answers 503 for app hosts.
 - An app without the middleware: anything that reaches its port is trusted. Shared apps sit on loopback and their own
-  networks (no app may `connects` to a shared app). Fleet Steward's agent review flags an app that doesn't verify
-  `X-AidenHQ-Identity` with the shared middleware, and `scripts/verify-security.sh` checks that every shared app's port
-  (and each door's app) refuses a request with a forged token and that the gate drops a forged `X-AidenHQ-Identity`.
+  networks (no app may `connects` to a shared app), and the deploy's identity check (above) keeps an app that doesn't verify
+  `X-AidenHQ-Identity` with the shared middleware from being routed.

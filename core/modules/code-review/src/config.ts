@@ -20,7 +20,7 @@ export const RUN_EFFORTS: Record<RunEngine, readonly string[]> = { codex: ENGINE
 
 /** One review run's reviewer. A mandatory combo's review gates the repo's merges. */
 export type Combo = { engine: Engine; model: string; effort: string; mandatory: boolean; harness?: string };
-export const MOMENTS = ["on_open", "on_push"] as const;
+const MOMENTS = ["on_open", "on_push"] as const;
 export type Moment = "open" | "push";
 export type TierCfg = {
   on_open: Combo[];

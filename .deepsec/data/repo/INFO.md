@@ -1,44 +1,44 @@
 # AidenHQ
 
 ## What this codebase does
-- Self-hosted platform that runs AI agents (chief of staff Aiden, crews, Engineers) on one Docker Compose host, reached through Telegram, Slack or a web board.
-- `kernel/` (aidenhq-kernel) is the trust hub: model gateway, tool proxy for MCP connections (`/c/<connection>/mcp`), identity and grants, write records tiered in code, job admission, and the code-host broker.
-- Agents run as jobs inside gVisor agent computers launched by `services/computer/launcher.ts`. A box holds only its job token and mounted workspace.
-- `services/board` is the owner UI (loopback 3121, reached through a front door). `services/paperclip-events` is the Paperclip plugin with a signed `post` action.
-- `modules/*` holds agents, MCP connections (tasks, jira, glean, primer...), the GitHub code host (`modules/github/service`), dispatch (wakes into jobs), the security scanner, and the apps platform (`apps-mcp`, `gate`).
-- Ingress families: HTTP (kernel admin 3120 and backplane 3130, board 3121, app gate 3129/front door, computer launcher gateway), RPC (module MCP servers, codehost ops, Paperclip post action), agent tools (every MCP tool call through the proxy), queue/poll (dispatch wake inbox, polling loops), cron (security scanner hourly, apps-mcp loops), CLI (`scanner once`). No inbound GitHub or Slack webhooks (ours are outbound and HMAC-signed); monitoring's Alertmanager posts to Fleet Steward's bearer-checked `POST /alerts` (`modules/fleet-steward/service/src/server.ts`).
+- Self-hosted platform that runs AI agents (chief of staff Aiden, crews, Engineers) on one host, reached through Telegram, Slack or a web board. One kernel (TypeScript on Bun) on one Postgres 18 (`core/`).
+- `core/src/<area>/` is the kernel: store, identity (Better Auth), policy and the write record (`policy`, `writes`), the durable engine, the module host (`modhost`), the sandbox gateway and launcher client (`sandbox`), sources, settings, the Board API (`board`), the apps registry (`apps`) and the updater (`updater`).
+- Agents run as Codex turns inside gVisor agent computers started by the launcher (`core/launcher/`). A box holds only its own token and mounted workspace; the kernel's gateway meters every model call.
+- `core/modules/*` holds the official modules (agents, connections, channels, the GitHub code host, code review, Ship, the security scanner, the apps platform and its gate). Their code runs in `bwrap`-sandboxed workers under the kernel's supervisor; `core/modules/*/adapter/` are foreign-runtime adapters (Telegram, WhatsApp) in their own images.
+- `core/web/` is the Board web. The kernel serves the Board API, web, module pages, vendor sign-in callbacks and `/mcp` on one listener (`core/src/board/`).
+- `deploy/helm/core/` is the hosted chart; the same updater engine runs as the host pod on Kubernetes (`core/src/kube/`).
+- Ingress families: HTTP (the Board listener, the gate's visitor, app and test doors, the updater's private API, the launcher's control and box servers), the owner MCP (`/mcp`, OAuth bearer), the operator kill switch (`core/src/ops/routes.ts`, bearer `ops_key`), module host calls over a local socket, agent tool calls (every one through `policy.authorize`), cron-like schedules and source polls, and the CLI (`aidenhq` verbs, `aidenhq-updater`). No inbound GitHub or Slack webhooks: sources poll or hold an outbound socket.
 
 ## Auth shape
-- Admin listener (3120) and gate sign-in listener (3129): Better Auth accounts in the kernel (argon2id passwords, TOTP, lockouts). `EXPOSED` in `kernel/src/auth-rules.ts` allowlists only the paths forwarded to Better Auth (404 for any other `/api/auth` call); the listeners' own pages and gate handoff/app-access requests live in `kernel/src/admin.ts` and `kernel/src/signin.ts` and check their route's credential.
-- Board (`services/board/src/app.ts`): a session per origin from a one-time kernel handoff, re-checked with the kernel (`kernel-auth.ts`). `/mcp` accepts only an OAuth bearer (`mcp-auth.ts`, `mcpGrant`). Internal routes use `bearerMatches`.
-- Module and backplane calls: per-module bearer tokens compared with timingSafeEqual or `secretIs`. Tool and module calls also carry a kernel-signed EdDSA caller assertion (`X-AidenHQ-Caller`, 60 s, `aud` = module), checked with `verifyCaller` and `kernelJwks` (`kernel/sdk/src/caller.ts`).
-- Job boxes: one job token (`ahqj_`), looked up by hash. Launcher routes use separate secrets (`launcher_kernel_key`, `computer_progress_token`).
-- Paperclip `post` action: HMAC-SHA256 over the company, agent and params with `paperclip_post_key`, skew of 60 s, each signature used once (`services/paperclip-events/sign.js`, `post.js`).
-- Code host: only `modules/github` holds the owner's GitHub token. Other callers use typed ops under a `codehost:` grant (`covers`, `resolveRepo`, `routeKind`).
-- Gate (`modules/apps-platform/gate`): Cloudflare Access JWT, or the board session on the auth listener. Identity is an Ed25519 JWT minted per request. Inbound identity headers are stripped.
+- Owner sign-in is Better Auth in the kernel (`core/src/identity/`): password, TOTP and backup codes, or OIDC (`login: oidc` closes the password, TOTP and first-run doors). One session class: a cookie for the Board, an OAuth access token for the owner's MCP clients. Device decisions use a paired device key (`ahqd_`).
+- Run credentials are HMAC tokens bound to a row and a fence (`core/src/identity/tokens.ts`): agent tokens (`ahqa_`, valid only while the attempt runs at that fence), module worker capability tokens (`ahqm_`, per worker generation), sandbox tokens (`ahqs_`, per box id and generation) and invites (`ahqi_`). Each MAC covers its own prefix or domain string, so one kind never verifies as another.
+- Module workers hold no credentials. Host calls are checked against the worker's current capability token and a live invoke (`core/src/modhost/`). A request carrying a connection credential may only read; the signed write executor (`core/src/modhost/executor.ts`) sends writes with the credential held in the kernel.
+- Secrets are sealed rows of `core.secrets` under one master key (`core/src/modhost/vault.ts` is the module-facing side).
+- Gate (`core/modules/apps-platform/gate/`): holds no state; the visitor door, app door (the only way an app reaches the kernel, with the gate secret) and test door. Visitor identity is signed per request and inbound identity headers are stripped.
+- Operator routes (`core/src/ops/routes.ts`) check `ops_key` with `bearerIs` (timing-safe); with no key every call is refused.
 
 ## Threat model
-- A prompt-injected or misbehaving agent exceeding its grants: tool grants checked in the proxy, writes filed as kernel records tiered by `computeTier`, the AI reviewer, and untrusted text fenced (`fence`, `fenceAnswer`).
-- An internet visitor reaching the front door or gate: password plus TOTP, per-address and per-account limits, and origin checks on writes.
-- Confused deputy between modules: caller assertions bound to `aud`, per-module tokens, and grants resolved in the kernel rather than from module settings.
-- Escape from agent computers into host secrets or the Docker socket: launcher mounts limited to workspace, engine home and out folder.
-- Token leakage: codehost ops must never return the GitHub token, and errors are scrubbed.
-- Shared-app cross-talk: preview hosts, host-only cookies, and identity tokens scoped per app.
+- A prompt-injected or misbehaving agent exceeding its grants: `policy.authorize` before every tool call, the write record and its digest-bound decisions, signatures appended in code, and untrusted text fenced (`fence` in `core/sdk/src/fence.ts`).
+- Module code reaching host secrets or the network: the `bwrap` sandbox (no network, cleared environment, schema-confined database login) and the net policy that refuses private, link-local and metadata addresses on the resolved socket address (`core/src/modhost/netpolicy.ts`).
+- An internet visitor reaching the front door or gate: password plus TOTP, sign-in lockouts, origin checks on writes.
+- Confused deputy between agents, modules and boxes: tokens bound to attempt, worker generation or box generation, and grants resolved in the kernel.
+- Escape from agent computers into host secrets or the Docker socket: the launcher decides each box's mounts, and boxes sit on a bridge network with no traffic between them (`core/launcher/computer-net.sh`).
+- Token leakage: a box never holds the GitHub token (the kernel pushes for it); vendor errors and logs are redacted (`core/src/modhost/redact.ts`).
+- Shared-app cross-talk: preview hosts, host-only cookies and identity tokens scoped per app.
 
 ## Project-specific patterns to flag
-- Handlers on 3120, 3121, 3129 or 3130 that lack a bearer, admin or module check; Better Auth paths missing from `EXPOSED` in `kernel/src/auth-rules.ts` (that set governs only requests forwarded to Better Auth).
-- Secret comparison with `===`, `==` or `!==` instead of `timingSafeEqual`, `secretIs` or `sameKey`.
-- Trust in `X-Forwarded-For`, `CF-Connecting-IP` or `x-aidenhq-*` headers without the proxy secret (`ipOr`, `NAMED_HEADER`, `GATE_HEADER`).
-- Module MCP tools that take the caller from arguments or headers rather than `verifyCaller`.
-- Writes that bypass kernel records (`writes.ts`, `computeTier`), or GitHub or Paperclip calls from agent-facing code outside the broker.
-- Tool or connection answers returned to agents without `fence` or `fenceAnswer`.
-- New `codehost` ops without `covers` checks, or launcher routes that mount secret dirs, the data dir or the Docker socket.
-- Unbounded body reads (compare `readBody` and `readAll` limits).
+- HTTP handlers on the Board, gate, updater or launcher listeners with no session, bearer or token check.
+- Secret or token comparison with `===`, `==` or `!==` instead of `timingSafeEqual` (see `bearerIs`, `core/src/identity/tokens.ts`).
+- Trust in `X-Forwarded-For`, `CF-Connecting-IP` or identity headers without the proxy secret.
+- Writes that bypass `core.writes` (a vendor call outside the executor), or GitHub calls from agent-facing code outside the code host module.
+- Tool or connection answers returned to agents without `fence`.
+- New host functions or op namespaces (`registerHostFn`, `registerOpNamespace`) without the capability check, and launcher routes that mount secret folders, the data folder or the Docker socket.
+- Module code that takes the caller or workspace from arguments instead of the host call's bound invoke.
+- Unbounded body reads and unbounded SQL built from module-declared tables or views (they are validated before any SQL).
 
 ## Known false-positives
-- `aidenhq-sdk/` copies under `modules/*/connections/*` and `vendor/` folders are byte-identical copies of `kernel/sdk`, synced by `scripts/sync-shared.ts`.
-- Unauthenticated by design: `/healthz`, `/v1/jwks`, the launcher's `/health`, and on 3120 OAuth's discovery and `POST /oauth2/register`. `/oauth2/authorize` and `/oauth/consent` need an admin session; `POST /oauth2/token` and `/oauth2/revoke` need a registered OAuth client (`kernel/src/admin.ts` ROUTES).
-- Loopback listeners (3120, 3121, 3129) are reached only by host processes and the front door; their route credentials are in `kernel/src/auth-rules.ts`, `kernel/src/admin.ts` and `services/board/src/mcp-auth.ts`.
-- Tailnet peers are rate-limited and never locked; `o.now` disables Better Auth rate limits in tests.
-- Agent tool calls are checked against their grants in the kernel's tool proxy before they run; `computeTier` and the AI reviewer then decide each write.
-- Sign-in passwords are verified by Better Auth's argon2 `verify`.
+- `core/modules/*/adapter/` packages and `core/sdk/` are MIT and carry their own copies of small shared files, synced by `scripts/sync-shared.ts`.
+- Unauthenticated by design: health and readiness routes, the JWKS and OAuth discovery routes, and the vendor sign-in callbacks (each is bound to a single-use `state` an owner's page made).
+- Loopback and private-network listeners (the launcher's control server, the gate's app and test doors) are reached only by host processes and boxes; their route credentials are the box or gate secrets.
+- Agent tool calls are checked against their grants by `policy.authorize` before they run; the autonomy setting and the AI reviewer then decide each write.
+- Sign-in passwords are verified by Better Auth's own `verify`, not by code here.

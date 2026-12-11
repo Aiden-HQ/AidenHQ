@@ -144,7 +144,7 @@ function whereOf(s: Stream, f: Filter, cursor: number | null, p: (x: unknown) =>
 }
 
 /** Rows after the cursor (or, with none yet, ingested in the last day), oldest first, filtered, baseline rows left out unless asked. */
-export function newRowsSql(s: Stream, f: Filter, cursor: number | null, limit: number): { text: string; values: unknown[] } {
+function newRowsSql(s: Stream, f: Filter, cursor: number | null, limit: number): { text: string; values: unknown[] } {
   const values: unknown[] = [];
   const p = (x: unknown) => (values.push(x), `$${values.length}`);
   const view = `${ident(s.schema)}.${ident(s.view)}`;

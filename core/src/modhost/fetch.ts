@@ -26,7 +26,7 @@ const NAME = /^[a-z][a-z0-9-]{0,62}$/;
 const MARKET = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 export const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** Hosts a marketplace may point a module at: https only, never a local path, never the host's credentials. */
-export const THIRD_PARTY_HOSTS: readonly string[] = ["github.com"];
+const THIRD_PARTY_HOSTS: readonly string[] = ["github.com"];
 const NET_MS = 120_000;
 const short = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 // A repository's address may carry `.git` or a trailing slash, and equal addresses must compare equal.
@@ -144,7 +144,7 @@ export async function libraryListings(store: Store, ws: WorkspaceId, f: FetchOpt
 }
 
 /** A marketplace.json's named entries; other fields are ignored. An entry without a kebab-case name is left out, and its source is checked (`sourceOf`) only where it is used, so one bad entry never hides the others. */
-export function marketplaceEntries(json: unknown, where: string): { name: string; source: unknown }[] {
+function marketplaceEntries(json: unknown, where: string): { name: string; source: unknown }[] {
   if (!isMap(json) || !Array.isArray(json.plugins)) throw new Error(`${where}: plugins must be a list`);
   return json.plugins.flatMap((p) => (isMap(p) && typeof p.name === "string" && NAME.test(p.name) ? [{ name: p.name, source: p.source }] : []));
 }

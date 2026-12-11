@@ -77,17 +77,17 @@ them), `conventions-safety-delivery.md` follows.
     is promoted after reviewing those entries. Security gates (`HARD_GATES`: secrets, outbound sends,
     unapproved merges and pushes, credential scoping) enforce from day one.
   - Writes are kernel records tiered by `computeTier` only; Tier 0 runs, Tier 1 the AI reviewer decides, Tier 2 is the
-    owner's own veto, settings save, autonomy off and foreign authority (`docs/design/approvals.md`). Agents are
+    owner's own veto, settings save, autonomy off and foreign authority. Agents are
     trusted: the reviewer blocks only explicit malice, fails open after one retry, and a reject goes back to the agent. A
-    reviewer false reject becomes a planted case in `modules/ai-reviewer/test/reviewer-cases/`.
+    reviewer false reject becomes a planted case in `core/modules/ai-reviewer/cases/`.
   - With `auto_update` on, the updater installs each verified release without the owner: turning it on accepts that risk
-    (`docs/design/release-updates.md`).
+   .
 - **[R:design.cross-agent-in-module]** Cross-agent behaviour goes in a module, not in each handbook. Before changing an
-  agent, skill, routine or memory, read `modules/agent-anatomy.md`. A skill (`modules/<m>/skills/<name>/SKILL.md`) is the
+  agent, skill, routine or memory, read `core/modules/agent-anatomy.md`. A skill (`core/modules/<m>/skills/<name>/SKILL.md`) is the
   on-demand mechanism (an agent gets the skills its `skills:` lists; each one-line description is in its handbook index); a
   module `prompts:` entry is for always-on text. The kernel's own sections stay in `scripts/prompts/`;
   `node scripts/compile.ts --sizes` prints a handbook's bytes per section. Fix behaviour at the source.
-- **[R:design.event-log]** New items flow through the event log (`kernel/src/events.ts`). One source finds what's new and
+- **[R:design.event-log]** New items flow through the event log (`core/src/events/`). One source finds what's new and
   posts it; every reader subscribes (`subscribes:`, a routine's `event:`): never a second poller or a hand-kept cursor.
   - A poller re-reads an overlap behind its position with id dedupe and never jumps to the newest item seen.
   - The log carries only news: what a source reads forward from its saved position. History (a first connect, a new scope)

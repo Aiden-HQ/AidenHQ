@@ -46,7 +46,7 @@ export const decl: SourceDecl = {
   everyMs: 5 * 60_000,
 };
 
-export function commentsEvent(self: Self, page: { id: string; title: string | null; url: string | null }, s: CommentSignal) {
+function commentsEvent(self: Self, page: { id: string; title: string | null; url: string | null }, s: CommentSignal) {
   return {
     resource: self.workspaceId,
     id: `comments:${page.id}:${s.hash}`,

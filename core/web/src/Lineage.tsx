@@ -32,7 +32,7 @@ const under = (rows: Row[], r: Row): Row[] => rows.filter((x) => x.parent === r.
 /** What waits on the owner comes first; the rest keep their order. */
 const needsFirst = (rows: Row[]) => [...rows].sort((a, b) => Number(b.state === "needs_you") - Number(a.state === "needs_you"));
 
-export function FeatureCostStrip({ lineage, now = Date.now() }: { lineage: Lineage; now?: number }) {
+function FeatureCostStrip({ lineage, now = Date.now() }: { lineage: Lineage; now?: number }) {
   const t = lineage.total;
   const elapsed = t.firstAt ? (t.running || !t.lastAt ? now : Date.parse(t.lastAt)) - Date.parse(t.firstAt) : null;
   return (
@@ -46,7 +46,7 @@ export function FeatureCostStrip({ lineage, now = Date.now() }: { lineage: Linea
   );
 }
 
-export function LineageStrip({ lineage, now = Date.now() }: { lineage: Lineage; now?: number }) {
+function LineageStrip({ lineage, now = Date.now() }: { lineage: Lineage; now?: number }) {
   const [table, setTable] = useState<boolean | null>(null);
   const [unfolded, setUnfolded] = useState<Set<string>>(new Set());
   const top = useMemo(() => needsFirst(lineage.rows.filter((r) => r.depth === 1)), [lineage]);

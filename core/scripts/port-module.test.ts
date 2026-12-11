@@ -37,40 +37,7 @@ const tree = (dir: string): Record<string, string> => {
 };
 const get = (o: unknown, ...path: (string | number)[]): unknown => path.reduce<unknown>((v, k) => (typeof v === "object" && v !== null ? Reflect.get(v, k) : undefined), o);
 
-const legacyModules = (): string[] =>
-  readdirSync(join(product, "modules"), { withFileTypes: true }).filter((e) => e.isDirectory() && existsSync(join(product, "modules", e.name, "module.yaml"))).map((e) => e.name).sort();
-
 describe("port-module", () => {
-  test("porting chief-of-staff twice is a no-op", () => {
-    const root = join(tmp, "cos");
-    mkdirSync(join(root, "modules"), { recursive: true });
-    cpSync(join(product, "modules/chief-of-staff"), join(root, "modules/chief-of-staff"), { recursive: true });
-    const first = portModule({ root, module: "chief-of-staff" });
-    expect(first.status).toBe("written");
-    const before = tree(join(root, "core"));
-    expect(Object.keys(before).some((f) => f.endsWith("prompts/how-we-work.md"))).toBe(true);
-    expect(Object.keys(before).some((f) => f.endsWith("agents/chief-of-staff/AGENTS.md"))).toBe(true);
-    const second = portModule({ root, module: "chief-of-staff" });
-    expect(second.status).toBe("unchanged");
-    expect(tree(join(root, "core"))).toEqual(before);
-    expect(portModule({ root, module: "chief-of-staff", check: true }).status).toBe("unchanged");
-  });
-
-  test("every agent-module key has a home", () => {
-    const found = new Set<string>();
-    for (const m of legacyModules()) for (const k of Object.keys(YAML.parse(readFileSync(join(product, "modules", m, "module.yaml"), "utf8")) ?? {})) found.add(k);
-    expect([...found].filter((k) => !(k in KEY_TABLE))).toEqual([]);
-    // Nested keys are held by the same walk: every module ports with no unmapped key and a manifest the schema accepts apart from steps left for a person.
-    const root = join(tmp, "all");
-    mkdirSync(root, { recursive: true });
-    cpSync(join(product, "modules"), join(root, "modules"), { recursive: true });
-    for (const m of legacyModules()) {
-      const r = portModule({ root, module: m });
-      expect(r.status).toBe("written");
-      expect(r.findings.filter((f) => f.level === "unmapped" || f.level === "invalid").map((f) => `${m} ${f.path}: ${f.message}`)).toEqual([]);
-    }
-  });
-
   test("an unknown key stops the port, writes nothing and names the fix", () => {
     const root = checkout({ odd: "name: odd\ndescription: x\nmystery: 1\nagents:\n  a:\n    name: A\n    nonsense: true\n" });
     const r = portModule({ root, module: "odd" });

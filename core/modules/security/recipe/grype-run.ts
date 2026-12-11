@@ -3,7 +3,7 @@
 // first, so scan.ts's 300-character slice keeps them and trims only the stderr tail.
 import { statSync } from "node:fs";
 
-export type GrypeExec = (file: string, timeoutMs: number) => Promise<string>;
+type GrypeExec = (file: string, timeoutMs: number) => Promise<string>;
 
 const CAP = 300;
 const MIN_RETRY_MS = 1_000;

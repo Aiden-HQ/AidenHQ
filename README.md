@@ -30,8 +30,7 @@ and keeps the list of what is open. Here is a day.
   Steward unsticks stalled work and fixes the cause, and Engineers add a missing skill, agent or app as a reviewed change.
 
 Connect your accounts first: each routine starts once the connections it needs are connected (see
-[docs/setup.md](docs/setup.md#slack) and [docs/design/featureful-start.md](docs/design/featureful-start.md)). Day to day:
-[docs/USAGE.md](docs/USAGE.md).
+[docs/design/featureful-start.md](docs/design/featureful-start.md)). Day to day: [docs/USAGE.md](docs/USAGE.md).
 
 ## Add any agent in one sentence
 
@@ -45,7 +44,7 @@ Aiden leads a team, and the team is yours to extend.
 
 What makes the agents powerful is the Agent OS under them. Each agent gets its own computer, its own memory, only the tools
 you grant it, and a team to hand work to. Every write an agent makes (a push, a deploy, a message, a config change)
-goes through approval gates that code enforces, below the model ([details](docs/design/approvals.md)).
+goes through approval gates that code enforces, below the model.
 
 ## Trust
 
@@ -53,22 +52,21 @@ goes through approval gates that code enforces, below the model ([details](docs/
 - **Its own computer.** Every agent job runs in an isolated container.
 - **Only the tools you grant.** Each tool is read or write, and every call is checked against the agent's grants.
 - **One spend limit.** Model calls stop at the install's limit (default $50 a day, $1000 a month) until you raise it.
-- **Your data stays on your server,** and your secrets sit in an encrypted vault. The
+- **Your data stays on your server,** and your secrets are sealed in the database under one master key. The
   prompts a model reads go to your model provider (OpenRouter by default, with zero data retention); choose it before you
   connect sensitive accounts.
-- **Everything in git.** Agents, handbooks and settings live in your private instance repo, so every change can be read and
-  rolled back.
+- **Every change can be read and rolled back.** Your local modules (agents, handbooks, skills, apps) live in your private
+  instance repo, and settings are revisioned, with undo.
 - **One door in.** HTTPS on the server's public IP, Tailscale, a Cloudflare tunnel or an SSH tunnel, behind your
   board sign-in (password and authenticator, or your own identity provider). Text from the outside world is data, never instructions.
 
 ## How it works
 
-- Everything runs on one host: Docker Compose for the services, plus the kernel and the computer launcher as systemd user
-  units.
-- The kernel runs every agent as a job in its own computer, gates every tool call and write, and meters every model call.
-- [Paperclip](https://github.com/paperclipai/paperclip) keeps the tasks, routines, approvals and run history.
-- Agents, connections, apps and channels are modules in `modules/`; your own live in a private instance repo, with
-  `instance.yaml` pinning the product version.
+- One kernel on one Postgres, with the services and the agents' computers beside it on one host.
+- The kernel stores the tasks, schedules and approvals, runs every agent as a Codex turn in its own computer, gates every
+  tool call and write, and meters every model call.
+- Agents, connections, apps and channels are modules in `core/modules/`; your own live in a private instance repo, and
+  settings are saved live from the board.
 - Shared connections (Google, Slack, GitHub and more) hold one sign-in each; agents call their tools.
 - You use it through Telegram or Slack, and the board for tasks, approvals, apps and costs.
 
@@ -81,14 +79,11 @@ Contribute: [CONTRIBUTING.md](CONTRIBUTING.md). Contributors have read access: f
 | [SETUP.md](SETUP.md) | Install your own instance: the one-prompt install |
 | [docs/USAGE.md](docs/USAGE.md) | Your day with Aiden, and how to run the fleet |
 | [docs/concepts.md](docs/concepts.md) | The building blocks in one page |
-| [docs/setup.md](docs/setup.md) | Manual setup, step by step, and reference: connections, shared access |
-| [docs/configuration.md](docs/configuration.md) | Modules, the instance repo, models and cost, settings, grants, the compile pipeline |
-| [docs/modules.md](docs/modules.md) | The kernel contract a module author builds against: tasks, wakes, jobs and typed code host operations |
-| [docs/architecture.md](docs/architecture.md) | Components, data flow, trust boundaries and the architecture diagram |
-| [docs/core-components.md](docs/core-components.md) | Our core components and what each adds over Paperclip |
-| [docs/operations.md](docs/operations.md) | Apply, upgrade, rollback, health, backups, pruning, debugging |
+| [docs/architecture.md](docs/architecture.md) | Components, data flow and trust boundaries |
+| [docs/adr/](docs/adr/) | Decision records: why the core is built the way it is |
+| [docs/operations/restore.md](docs/operations/restore.md) | Back up and restore an install |
+| [docs/hosting/kubernetes.md](docs/hosting/kubernetes.md) | Hosting core on Kubernetes |
 | [docs/design/](docs/design/) | Notes for features being built, and short references for how shipped subsystems work (approvals, access, sources); a shipped note keeps no history |
-| [ops/vault/README.md](ops/vault/README.md) | The secret vault |
 | [CONTRIBUTING.md](CONTRIBUTING.md), [CLAUDE.md](CLAUDE.md) | How to contribute; the guide for coding agents |
 
 ## Licence
@@ -99,3 +94,5 @@ network, offer them its source under the same licence. The official modules, the
 MIT, so the apps your agents build carry no AGPL obligations. Contributions are accepted under the [CLA](CLA.md). Other
 licensing arrangements, including commercial licences, are available on request. Third-party notices are in
 [NOTICE](NOTICE) and [LICENSES/](LICENSES/).
+
+The Paperclip-era product's history lives on the `legacy` branch.

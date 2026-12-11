@@ -14,14 +14,14 @@
 // A file counts when it is under an entry of the map's `markdown` list (Markdown and docs the checks read), when it is a module's
 // runtime content (a handbook, skill or prompt under core/modules/<name>/, which the loader reads and the suites assert), or is
 // neither under docs/ nor Markdown. A counted file under `everything` (CI's own definition) or under no suite's paths selects every
-// suite; `retired` (the legacy tree) and the tiers' paths are known. A suite's `ignore` lists paths under its paths it does not need.
+// suite; `elsewhere` (paths with a job of their own or no checks) and the tiers' paths are known. A suite's `ignore` lists paths under its paths it does not need.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export interface Suite { name: string; dir?: string; paths: string[]; ignore?: string[]; noClaim?: boolean; secs?: number; run?: string }
-export interface AreaMap { markdown: string[]; everything: string[]; retired?: string[]; tiers?: Record<string, string[]>; suites: Suite[] }
+export interface AreaMap { markdown: string[]; everything: string[]; elsewhere?: string[]; tiers?: Record<string, string[]>; suites: Suite[] }
 export interface Selection { all: boolean; why?: string; names: string[] }
 
 const under = (f: string, p: string) => f === p || f.startsWith(`${p}/`);
@@ -30,9 +30,9 @@ const paths = (s: Suite) => [...s.paths, ...testFiles(s)];
 const runtimeMarkdown = (f: string) => /^core\/modules\/[^/]+\/(?:agents|skills|prompts|kits)\//.test(f) || /^core\/modules\/[^/]+\/(?:AGENTS|README|REVIEW)\.md$/.test(f);
 const counted = (map: AreaMap, f: string) => map.markdown.some((p) => under(f, p)) || runtimeMarkdown(f) || (!under(f, "docs") && !f.endsWith(".md"));
 
-/** The first counted file no suite, tier or retired path claims: an input CI does not know, so everything runs. */
+/** The first counted file no suite, tier or `elsewhere` path claims: an input CI does not know, so everything runs. */
 function strayFile(map: AreaMap, files: string[]) {
-  const known = map.suites.filter((s) => !s.noClaim).flatMap(paths).concat(map.markdown, map.retired ?? [], ...Object.values(map.tiers ?? {}));
+  const known = map.suites.filter((s) => !s.noClaim).flatMap(paths).concat(map.markdown, map.elsewhere ?? [], ...Object.values(map.tiers ?? {}));
   return files.find((f) => counted(map, f) && !known.some((p) => under(f, p)));
 }
 
@@ -73,9 +73,9 @@ export function coreScope(map: AreaMap, files: string[] | null): "none" | "some"
 
 // A module whose flow tests are not named for it: apps-platform's are test/flows/apps*.test.ts.
 const FLOW_ALIASES: Record<string, string[]> = { "apps-platform": ["apps"] };
-// Flows that guard an upgrade across every module, so any module change runs them: the real modules' load, the upgrade matrix and
+// Flows that guard an upgrade across every module, so any module change runs them: the real modules' load and
 // the check that reports an upgrade's problems.
-const UPGRADE_GUARDS = ["test/flows/real-modules-load.test.ts", "test/flows/upgrade-matrix.test.ts", "test/flows/upgrade-problems.test.ts"];
+const UPGRADE_GUARDS = ["test/flows/real-modules-load.test.ts", "test/flows/upgrade-problems.test.ts"];
 
 /**
  * The flow test files (core-relative) a "some" change runs besides Bun's import graph: each changed test file, and for each module

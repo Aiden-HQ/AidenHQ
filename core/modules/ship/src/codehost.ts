@@ -64,7 +64,7 @@ export const DISMISS = approvalCarry("approval_carry_dismiss");
 const VERIFY = approvalCarry("approval_carry_verify");
 const CARRY_STATUS = approvalCarry("approval_carry_status");
 /** The required check approval-carry posts; its observe twin (`… (observe)`) is neutral and never read as a result. */
-export const HOLDS = "aidenhq/approval-holds";
+const HOLDS = "aidenhq/approval-holds";
 const SWEEP = githubTool("branch_sweep");
 export const DELETE_BRANCH = githubTool("branch_delete");
 const PERMISSION = githubTool("repo_permission");

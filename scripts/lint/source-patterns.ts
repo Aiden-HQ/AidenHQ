@@ -1,12 +1,12 @@
 // Server code keeps times as UTC instants and never reads the host's timezone ([R:safety.utc-times]): a
-// static scan of the kernel, services, modules, scripts and ops for the patterns that do. Browser code (the board's web app,
+// static scan of core, scripts and ops for the patterns that do. Browser code (the board's web app,
 // the app starter's src, the design system, page kits, module pages) formats in the viewer's zone and is not scanned.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { check as test, assert, read } from "./lib.ts";
+import { check as test, assert } from "./lib.ts";
 import { listFiles, repo } from "../sync-shared.ts";
 
-const ROOTS = ["kernel", "services", "modules", "scripts", "ops"];
+const ROOTS = ["core", "scripts", "ops"];
 const CODE = /\.(ts|mts|mjs|js)$/;
 const BROWSER = [
   /(^|\/)web\//, /(^|\/)starter\/(src|e2e)\//, /app-starter\/(src|e2e)\//, /(^|\/)design-system\//, /page-kit\.js$/, /(^|\/)public\//,
@@ -77,29 +77,19 @@ test("server code keeps UTC instants and never reads the host's timezone", () =>
   assert.deepEqual(found, [], `times on the server are UTC instants ([R:safety.utc-times]):\n${found.join("\n")}`);
 });
 
-// kernel/test/main-order: // main.ts runs afterPrevious callbacks at once when no previous kernel is alive (after a crash), while the module body is
-// // still evaluating. checkJobs.recover reads a lost run's cost from the gateway, so it must be asked only once `gw` exists;
-// // asked earlier, every start crash-looped on "Cannot access 'gw' before initialization" (generation 399).
-test("main.ts recovers the previous kernel's checks only after the gateway exists", () => {
-  const src = read("kernel/src/main.ts");
-  const gw = src.indexOf("const gw = createGateway(");
-  const recover = src.indexOf("checkJobs.recover()");
-  assert.ok(gw > 0 && recover > 0, "both are in main.ts");
-  assert.ok(recover > gw, "checkJobs.recover() is wired after const gw");
-});
-
-// Nothing reads the Claude login: the model adapter never touches the owner's own credentials file.
+// Nothing reads the Claude login: code mounts the owner's login for the CLI and never opens the file itself. The image's build
+// check (core/image/claude-check.ts) only writes a canary file of that name to prove the CLI never sends it.
+const LOGIN_CANARY = new Set(["core/image/claude-check.ts"]);
 test("no code reads the Claude login", () => {
-  const root = repo;
   const hits: string[] = [];
   const walk = (dir: string) => {
-    for (const n of readdirSync(dir)) {
+    for (const n of readdirSync(join(repo, dir))) {
       if (n === "node_modules" || n.startsWith(".") || n === "test") continue;
-      const p = join(dir, n);
-      if (statSync(p).isDirectory()) walk(p);
-      else if (/\.(ts|mjs|js|sh)$/.test(n) && /(readFile|createReadStream|\bcat\b|\bcp\b)[^\n]*\.credentials\.json/.test(readFileSync(p, "utf8"))) hits.push(p);
+      const p = `${dir}/${n}`;
+      if (statSync(join(repo, p)).isDirectory()) walk(p);
+      else if (!LOGIN_CANARY.has(p) && /\.(ts|mjs|js|sh)$/.test(n) && /(readFile|createReadStream|\bcat\b|\bcp\b)[^\n]*\.credentials\.json/.test(readFileSync(join(repo, p), "utf8"))) hits.push(p);
     }
   };
-  for (const d of ["kernel", "modules", "services"]) walk(join(root, d));
+  walk("core");
   assert.deepEqual(hits, []);
 });

@@ -56,7 +56,7 @@ const SLOW = [
  * The page may frame its own host name on any port: the module door (Primer's server) is at the board's host on its own port,
  * and the Studio's Plan pane shows a plan's document there. Only a plain DNS name or IPv4 address is put in the policy.
  */
-export function pageCsp(req: Request): string {
+function pageCsp(req: Request): string {
   const host = (() => {
     try {
       return new URL(req.url).hostname;

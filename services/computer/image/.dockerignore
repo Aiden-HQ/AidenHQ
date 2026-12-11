@@ -1,3 +1,0 @@
-# A checkout with installed dependencies must not overwrite the image's lockfile installs: the Dockerfile installs them from bun.lock
-# first and copies the sources after (ui-review/ and codegenie-zod/ are copied whole).
-**/node_modules

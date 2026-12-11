@@ -5,7 +5,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 
 interface PickItem { id: string; node: ReactNode; title?: string; disabled?: boolean }
-export interface PickSection { /** empty: no heading (a first entry) */ title: string; items: PickItem[] }
+interface PickSection { /** empty: no heading (a first entry) */ title: string; items: PickItem[] }
 
 interface Place { left: number; width: number; top?: number; bottom?: number; maxHeight: number }
 

@@ -13,7 +13,7 @@ import { releaseUnstarted, stampGeneration } from "../policy/index.ts";
 import { SearchableResult, type Searchable } from "@aidenhq/core-sdk";
 import { fence } from "@aidenhq/core-sdk/fence";
 
-export type DocInput = {
+type DocInput = {
   identifier: string;
   title: string;
   labels: string[];
@@ -51,11 +51,11 @@ const SUMMARY_TIMEOUT_MS = 60_000;
 const head = (s: string, n: number) => (s.length <= n ? s : [...s].slice(0, n).join(""));
 const tail = (s: string, n: number) => (s.length <= n ? s : [...s].slice(-n).join(""));
 
-export const headLine = (d: Pick<DocInput, "identifier" | "title">) => `${d.identifier} ${d.title}`;
+const headLine = (d: Pick<DocInput, "identifier" | "title">) => `${d.identifier} ${d.title}`;
 
 // Keyword-only terms, never embedded: the status, each path's segments and basenames without extension (Postgres keeps
 // `kernel/src/jobs.ts` as one token) and the identifier's bare number (`T-12` tokenizes as `t`, `-12`).
-export function keywordTerms(d: Pick<DocInput, "identifier" | "paths"> & { status?: string }): string {
+function keywordTerms(d: Pick<DocInput, "identifier" | "paths"> & { status?: string }): string {
   const out = new Set<string>(d.status ? [d.status] : []);
   for (const p of d.paths.slice(0, PATHS)) {
     for (const seg of p.split("/").filter(Boolean)) {
@@ -89,11 +89,11 @@ function fields(d: DocInput, extra: Extra): [marker: string, text: string][] {
   return out;
 }
 
-export const buildDoc = (d: DocInput, extra: Extra = null) => [headLine(d), ...fields(d, extra).map(([m, t]) => (m ? `${m}: ${t}` : t))].join("\n");
-export const keywordText = (d: DocInput, extra: Extra = null) => fields(d, extra).map(([, t]) => t).join("\n");
-export const embedText = (doc: string) => head(doc, EMBED_CHARS);
+const buildDoc = (d: DocInput, extra: Extra = null) => [headLine(d), ...fields(d, extra).map(([m, t]) => (m ? `${m}: ${t}` : t))].join("\n");
+const keywordText = (d: DocInput, extra: Extra = null) => fields(d, extra).map(([, t]) => t).join("\n");
+const embedText = (doc: string) => head(doc, EMBED_CHARS);
 // What an embedding was made from: a row is embedded when its `embed_hash` equals this.
-export const contentHash = (doc: string, model: string) => createHash("sha256").update(`${model}\n${embedText(doc)}`).digest("hex");
+const contentHash = (doc: string, model: string) => createHash("sha256").update(`${model}\n${embedText(doc)}`).digest("hex");
 
 // What a delivered write's result names for search (the SDK's `searchable`), directly or in an MCP result's
 // `structuredContent`; a malformed part is left out.

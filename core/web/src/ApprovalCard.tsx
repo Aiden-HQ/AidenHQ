@@ -37,11 +37,11 @@ function Clamped({ f }: { f: Fenced }) {
 }
 
 /** A tool's name as words: "slack_post_message" is "slack post message". */
-export const toolWords = (tool: string) => tool.replace(/[_.:-]+/g, " ").trim();
+const toolWords = (tool: string) => tool.replace(/[_.:-]+/g, " ").trim();
 /** What the card asks, in one line. */
 export const asks = (d: DecisionRow) => `${toolWords(d.tool)} on ${d.connection}`;
 /** Waiting for the owner: a pending decision. */
-export const forOwner = (d: DecisionRow) => d.decision?.state === "pending";
+const forOwner = (d: DecisionRow) => d.decision?.state === "pending";
 
 const OUTCOME: Record<DecisionRow["state"], string> = {
   intent: "Waiting",

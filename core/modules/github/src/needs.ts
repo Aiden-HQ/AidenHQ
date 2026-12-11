@@ -31,7 +31,7 @@ function words(body: string): string {
 const sso = (org: string): Need => ({ key: `sso:${org.toLowerCase()}`, label: org, value: `GitHub: the ${org} organization needs you to authorize single sign-on for AidenHQ's sign-in`, hint: `https://github.com/orgs/${org}/sso` });
 
 /** The need GitHub's answer to a request on `path` names, if any. */
-export function needOf(path: string, r: Answer): Need | undefined {
+function needOf(path: string, r: Answer): Need | undefined {
   if (r.status !== 403 && r.status !== 422) return undefined;
   const said = words(r.body);
   const header = r.headers["x-github-sso"] ?? "";

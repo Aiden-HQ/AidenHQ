@@ -62,7 +62,7 @@ export function titleSimilarity(hint: string[], target: string[]): number {
   return Math.max(dice, containment);
 }
 
-export function escapeRegExp(s: string): string {
+function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 

@@ -59,7 +59,7 @@ const inText = (text?: string) => (text?.match(/https?:\/\/[^\s<>"')\],;]+/gi) ?
 const callUrl = (e: Pick<NormalizedEvent, "meet_link" | "location" | "html_link">) => httpUrl(e.meet_link) ?? inText(e.location) ?? httpUrl(e.html_link);
 
 /** The owner's day on the primary calendar: declined and cancelled events left out. */
-export async function calendarToday(c: Ctx, zone: string, now = Date.now()) {
+async function calendarToday(c: Ctx, zone: string, now = Date.now()) {
   const today = dateIn(now, zone);
   const [from, to] = dayBounds(today, zone).map((t) => Date.parse(t));
   const events = await listEvents(c, zone, { start: new Date(from!).toISOString(), end: new Date(to!).toISOString(), max: 50 });

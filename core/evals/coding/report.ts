@@ -2,7 +2,7 @@
 import { textFree } from "../report.ts";
 import type { Graded } from "./judge.ts";
 
-export const TIE = 2;
+const TIE = 2;
 const median = (xs: readonly number[]) => {
   const s = [...xs].sort((a, b) => a - b);
   if (!s.length) return 0;

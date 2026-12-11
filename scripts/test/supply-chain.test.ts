@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { bunfigProblem, changedEntries, check, lockProblems, npmChangedEntries, parseBunLock } from "../../modules/ci/template/.github/supply-chain/npm-age.ts";
+import { bunfigProblem, changedEntries, check, lockProblems, npmChangedEntries, parseBunLock } from "../../core/modules/ci/template/.github/supply-chain/npm-age.ts";
 
 const now = Date.parse("2026-11-13T00:00:00Z");
 const day = (n) => new Date(now - n * 86400000).toISOString();

@@ -188,7 +188,7 @@ type Block = { id: string; name: string; glyph: Glyph; groups: { label?: string;
  * A quick-add that failed restores its title only when the draft is still empty: `getDraft` reads the page's draft now (a column
  * that unmounted and came back has a stale copy), checked and restored in one updater so a title typed meanwhile is never lost.
  */
-export async function restoreFailedAdd(onAdd: (title: string) => Promise<boolean>, title: string, getDraft: () => string, setDraft: (f: (cur: string) => string) => void) {
+async function restoreFailedAdd(onAdd: (title: string) => Promise<boolean>, title: string, getDraft: () => string, setDraft: (f: (cur: string) => string) => void) {
   const ok = await onAdd(title);
   if (!ok) setDraft((cur) => (cur || getDraft() ? cur : title));
   return ok;

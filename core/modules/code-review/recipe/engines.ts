@@ -86,7 +86,7 @@ function shellDiff(command: unknown, base: string): Call[] {
   return paths.length ? paths.map((path) => ({ tool: "diff", path, whole: true })) : [{ tool: "diff", whole: true }];
 }
 /** A tool call's coverage arguments from the call's own input; undefined for a wrong-typed argument, which the tools refuse (review-tools argsProblem), so a refused call never counts as a read. */
-export const callOf = (tool: string, a: Record<string, unknown> | undefined): Call | undefined => {
+const callOf = (tool: string, a: Record<string, unknown> | undefined): Call | undefined => {
   const wrong = (a?.path !== undefined && typeof a.path !== "string") || (a?.from !== undefined && !Number.isInteger(a.from)) || (a?.stat !== undefined && typeof a.stat !== "boolean");
   return wrong ? undefined : { tool, ...(typeof a?.path === "string" ? { path: a.path } : {}), ...(Number(a?.from) > 1 ? { from: Number(a!.from) } : {}), ...(a?.stat === true ? { stat: true } : {}) };
 };
@@ -142,7 +142,7 @@ export const REPAIR_MINUTES = 5;
 const SKILLS_ROOT = "/opt/review";
 
 /** One catalog skill spec read: `<owner>/<repo>:<name>` (that repo's skill), `/<plugin>:<command>` (a Claude Code plugin's) or `/<name>`. Throws on any other form. */
-export function parseSkill(skill: string) {
+function parseSkill(skill: string) {
   const repo = /^([\w.-]+)\/([\w.-]+):([\w.-]+)$/.exec(skill);
   const cmd = /^\/([\w.-]+)(?::([\w.-]+))?$/.exec(skill);
   if (!repo && !cmd) throw new Error(`skill "${skill}" is /<name>, /<plugin>:<command> or <owner>/<repo>:<name>`);
@@ -150,7 +150,7 @@ export function parseSkill(skill: string) {
 }
 
 /** The catalog's `run.skills` as installed skills, run in order in one session; in a whole-repo review (`at.target` tree) each with its `tree` arguments, a skill whose `tree` is false left out. `/<plugin>:<command>` is a Claude Code plugin (plugins/<plugin>); `/<name>` a skill under skills/ (or, when none is installed, the harness's own command, e.g. `/code-review`); `<owner>/<repo>:<name>` that repo's skill (names repeat across repos), invoked as `/<name>` (`$<name>` in codex). Only what the image installed is ever loaded: never a skill, plugin or setting of the repo under review. */
-export function resolveSkills(skills: SkillRef[], harness: string, at: { base: string; root: string; target?: "tree" | "pr" | undefined }, root = SKILLS_ROOT): Skill {
+function resolveSkills(skills: SkillRef[], harness: string, at: { base: string; root: string; target?: "tree" | "pr" | undefined }, root = SKILLS_ROOT): Skill {
   const all: Skill = { invocations: [], uncommitted: [], skillDirs: [], pluginDirs: [] };
   const sigil = harness === "codex" ? "$" : "/";
   const install = (skill: string) => {
@@ -259,7 +259,7 @@ const gateway = () => String(process.env.OPENROUTER_BASE_URL || "").replace(/\/$
 const DEAD_SHELL = /^(?:bwrap: \S[^\n]*|sandbox (?:failed|is unavailable|could not start|is required)\b[^\n]*)$/i;
 const SAME_FAILS = 3;
 /** One run's shell watch, fed each shell command's outcome across the run's turns: the reason to end the run now, or undefined. It ends a run whose shell can't start a command: its sandbox's own error before any command worked, or the first SAME_FAILS commands all failing with one same non-empty output. A command that worked, or a failure unlike the first (a grep with no match exits 1, quietly), disarms it. */
-export function shellGuard() {
+function shellGuard() {
   let off = false, n = 0, first = "";
   return (ok: boolean, output: string): string | undefined => {
     if (off) return undefined;

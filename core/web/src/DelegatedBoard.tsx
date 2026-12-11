@@ -10,7 +10,7 @@ import { hueClass } from "./ui/hue";
 import { Icon } from "./ui/icons";
 import { ago } from "./util";
 
-export type LayoutMode = "list" | "board";
+type LayoutMode = "list" | "board";
 
 /** A view's List | Board choice, kept per browser under its own key; `fallback` until picked. */
 export function useLayoutMode(key: string, fallback: LayoutMode): [LayoutMode, (m: LayoutMode) => void] {

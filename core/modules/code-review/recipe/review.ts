@@ -80,7 +80,7 @@ const MAX_PRE = 5;
 /** Findings per recheck call (few enough that one answer covers them all) and calls in flight at once. */
 const RECHECK_CHUNK = 15, RECHECK_PARALLEL = 3;
 /** The check's own timeout_min (module.yaml): no recheck wave starts that could outlast it. */
-export const CHECK_MINUTES = 180;
+const CHECK_MINUTES = 180;
 /** What deepsec leaves of the check's time: reading its records, the findings' places and writing the result. */
 const RESERVE_MINUTES = 10;
 const LENSES = [

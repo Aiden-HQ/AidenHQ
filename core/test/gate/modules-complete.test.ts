@@ -4,9 +4,8 @@ import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseManifest } from "@aidenhq/core-sdk";
 
-// The phase 3b completeness gate. Every legacy module folder (and every local module of the instance repo) has a row
-// here: ported to a protocol 2 manifest (3b), owned by another phase, or retired onto the phase 9 deletion list. A new
-// legacy module with no row fails CI, so a module can never fall between phases.
+// The module inventory: each row is ported to a protocol 2 manifest (3b), owned by another phase, or retired. A landed row
+// has a loading manifest, a pending one has none, and the default bundle names only landed rows.
 
 type Disposition = "3b" | "owned:2" | "owned:3a" | "owned:4" | "owned:6" | "retired";
 type Row = { dispositions: Disposition[]; task: string };
@@ -154,41 +153,9 @@ const LANDED = new Set<string>([
 ]);
 const pending = (m: string): boolean => !LANDED.has(m);
 
-/** The phase 9 deletion list's module folders: every retired row is on it. */
-const PHASE_9_FOLDERS = new Set(["engine-opencode", "sessions", "dispatch", "chat-lane", "owner-channel", "warehouse"]);
-
 const product = join(import.meta.dir, "../../..");
-const folders = (dir: string): string[] =>
-  existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && existsSync(join(dir, e.name, "module.yaml"))).map((e) => e.name).sort() : [];
-
-/** What is wrong between the folders found and the rows: a folder with no row, a row with no folder. */
-function inventoryProblems(found: string[], inventory: Record<string, Row> = INVENTORY): string[] {
-  const problems: string[] = [];
-  for (const m of found) {
-    if (!(m in inventory) && !(m in NEW_MODULES)) {
-      problems.push(`${m} has no row: add it to INVENTORY in core/test/gate/modules-complete.test.ts as 3b (with its port task), owned:<phase> or retired`);
-    }
-  }
-  for (const m of Object.keys(inventory)) {
-    if (!found.includes(m)) problems.push(`the row ${m} names no folder: delete the row, or restore modules/${m}/module.yaml (or the instance's modules/${m}/)`);
-  }
-  return problems;
-}
-
 const manifestOf = (m: string): string => join(product, "core/modules", m, "manifest.yaml");
-const instanceFolders = (): string[] => {
-  const dirs = [join(import.meta.dir, "../fixtures/instance")];
-  const live = process.env.AIDENHQ_INSTANCE_DIR;
-  if (live) dirs.push(live);
-  return [...new Set(dirs.flatMap((d) => folders(join(d, "modules"))))];
-};
-
 describe("phase 3b completeness gate", () => {
-  test("every legacy module is ported, owned or retired", () => {
-    const found = [...new Set([...folders(join(product, "modules")), ...instanceFolders()])];
-    expect(inventoryProblems(found)).toEqual([]);
-  });
-
   test("a landed row has a loading manifest and a pending row has none", () => {
     for (const [m, r] of Object.entries({ ...INVENTORY, ...NEW_MODULES })) {
       if (!r.dispositions.includes("3b")) continue;

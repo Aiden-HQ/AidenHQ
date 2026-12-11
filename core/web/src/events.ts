@@ -5,7 +5,7 @@
 import { useEffect, useRef } from "react";
 import { reloadMounted } from "./cache";
 
-export type EventName = "approvals" | "tasks" | "chat" | "fleet" | "connections" | "setup" | "home" | "settings" | "updates" | "apps";
+type EventName = "approvals" | "tasks" | "chat" | "fleet" | "connections" | "setup" | "home" | "settings" | "updates" | "apps";
 /** What an event names besides its task: a `connections` event names the connection and its module. */
 type EventInfo = { connection?: string; module?: string };
 type Handler = (task?: string, info?: EventInfo) => void;

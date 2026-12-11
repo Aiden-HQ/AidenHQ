@@ -82,7 +82,7 @@ function sourceOf(change: string, page: string, root?: string | undefined) {
 }
 
 /** The engine's report as the shared Review (a tree's, version 1). `listed`: every page the run was to capture (the engine's queue); `routes`: the route check's report, whose blocking hits and verified bugs are findings too; `root`: the checkout, to confirm a source file a change names (existence only, never run). */
-export function toReview(report: UiReport, o: { model: string; effort?: string | undefined; repo?: string | undefined; head?: string | undefined; listed?: string[] | undefined; routes?: UiReport | undefined; root?: string | undefined; option?: string | undefined }) {
+function toReview(report: UiReport, o: { model: string; effort?: string | undefined; repo?: string | undefined; head?: string | undefined; listed?: string[] | undefined; routes?: UiReport | undefined; root?: string | undefined; option?: string | undefined }) {
   const option = o.option ?? "ui.scan";
   // A page the model's review failed on or the spend cap skipped (the engine's notes say which) is not reviewed: a gap.
   const notes = Array.isArray(report.notes) ? report.notes.filter((n): n is string => typeof n === "string") : [];

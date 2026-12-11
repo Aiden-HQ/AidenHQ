@@ -2,9 +2,8 @@
 
 Status: approved by the owner 2026-12-10 (nested app hosts, one disk per person, outreach). Revised after approval, my
 call after Codex Astra's gate: sections 1, 3, 5, 5b and 7 (the host is the existing updater in its own pod, not a
-sidecar in the kernel pod; first boot reuses the installer's seed; a content-free metrics route). Replaces draft PR #3628's spec (2026-12-09) and the legacy hosted path
-(`deploy/helm/aidenhq`, `kernel/src/kube/`, `docs/design/hosted.md`), which still sit on main and carry Paperclip.
-Goal (owner, 2026-12-10): the Polygon platform version goes live on core directly; nothing hosted ever runs legacy.
+sidecar in the kernel pod; first boot reuses the installer's seed; a content-free metrics route). Replaces draft PR #3628's spec (2026-12-09).
+Goal (owner, 2026-12-10): the Polygon platform version goes live on core directly.
 
 ## Sources
 

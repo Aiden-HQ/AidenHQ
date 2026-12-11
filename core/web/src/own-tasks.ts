@@ -3,7 +3,7 @@
 import { BUCKETS, type Assignee, type Board, type Bucket, type Card, type Lane, type WorkCard } from "./kernel-tasks";
 import { SOURCE_NAMES, addDays, ago } from "./util";
 
-export type Buckets = Board["buckets"];
+type Buckets = Board["buckets"];
 
 /** Every task of Mine: the tab's count and Home's. */
 export const mineCount = (mine: Buckets) => BUCKETS.reduce((n, b) => n + mine[b].length, 0);
@@ -65,7 +65,7 @@ export function waitingOf(c: Pick<Card, "labels" | "title" | "createdAt">, now =
 }
 
 /** A task's one chip: its project, else its first label. */
-export function chipOf(card: Card, projects: Board["projects"]): string | undefined {
+function chipOf(card: Card, projects: Board["projects"]): string | undefined {
   const project = projects.find((p) => p.id === card.projectId)?.name;
   const label = card.labels.find((l) => l.name !== "daily-brief")?.name;
   return project ?? (label && (SOURCE_NAMES[label] ?? label)) ?? undefined;

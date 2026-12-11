@@ -12,7 +12,7 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
   `typescript` as a library uses `@typescript/typescript6`. JavaScript stays only where something loads a fixed `.js`/`.mjs`
   name (a plugin entry point, a git credential helper, linter configs, the app starter's runtime files).
 - **[R:code.lint]** Lint is Oxlint (Stylelint for the board's CSS). Project rules are small JS-plugin rules in
-  `lint/aidenhq-plugin.mjs` (repo-wide) and beside each `.oxlintrc.json` (`services/board`, `modules/apps-platform/starter`).
+  `lint/aidenhq-plugin.mjs` (repo-wide) and beside each `.oxlintrc.json` (`core/web`, `core/modules/apps-platform/starter`).
 - **[R:code.no-any]** Type every value; use `unknown` and narrow it. `any` is banned in new and changed lines. Enforced by: `typescript/no-explicit-any` (`scripts/lint/new-code-bans.ts`, `.oxlintrc.json` for `core/`).
 - **[R:code.no-suppressions]** Fix the type or the code. `@ts-ignore`, `@ts-expect-error` without a reason and lint-disable
   comments are banned in new and changed lines. Enforced by: `typescript/ban-ts-comment`, `aidenhq/no-lint-suppress`, `scripts/lint/new-code-bans.ts`.

@@ -178,7 +178,7 @@ export const parse = (s: string): unknown => {
 };
 
 /** How GitHub attributes a comment or issue to an author: the App whose bot wrote it, else a sign-in. */
-export type Authored = { user?: { login?: string | null } | null | undefined; performed_via_github_app?: { id: number } | null | undefined };
+type Authored = { user?: { login?: string | null } | null | undefined; performed_via_github_app?: { id: number } | null | undefined };
 
 /**
  * Whether this connection wrote a comment or issue, whatever identity the read that showed it went as: GitHub refuses an

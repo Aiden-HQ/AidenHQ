@@ -20,7 +20,7 @@ Part of the modules' `AGENTS.md` (building a module). Read this before changing 
   the range). A connection adds an event kind by listing it in its `events: { kinds: [...] }` (modules/slack/module.yaml) and
   mapping the vendor event to a logged event in its service (slack-live `map.ts` `toSourceEvent`, which sends the owner's
   `reaction_added` and `reaction_removed` for the task emoji); a routine's `kind` then names it.
-- **Recipes** (`kind: recipe`, docs/configuration.md): a module that is one routine on an existing agent, whose
+- **Recipes** (`kind: recipe`, core/AGENTS.md): a module that is one routine on an existing agent, whose
   description is the run's instructions. Its `uses` lists every tool the run calls; the kernel gives the run only those.
 - **Scheduled work is a declared routine, never a service clock.** A module that runs something on a schedule declares a
   routine in module.yaml: `schedules: [{ schedule: "0 8 * * 1-5", timezone: "${settings.timezone}", label }]`. Each schedule is

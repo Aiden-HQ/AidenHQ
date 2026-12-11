@@ -153,7 +153,7 @@ const wgetStdout = (w: readonly string[]) => w.some((a, j) => (a === "-O" && w[j
 /** A remote as a key: `o/r` for GitHub, else the URL itself (scheme and host lower-cased, no `.git`). */
 const remoteKey = (remote: string) => (/^(https?:\/\/(www\.)?github\.com\/|git@github\.com:)/i.test(remote) || !/[:/]/.test(remote) ? repoOf(remote) : URL_RE.test(remote) ? normUrl(remote).replace(/\.git$/, "") : undefined);
 /** The objects one simple command reads outside the box, as keys: `sub:` GitHub objects, `url:` a URL, `git:` a remote's refs or the commits a read names. */
-export function readKeys(words: readonly string[], ghRepo?: string): { subjects: Subject[]; keys: string[] } {
+function readKeys(words: readonly string[], ghRepo?: string): { subjects: Subject[]; keys: string[] } {
   const w = bare(words);
   const [head = "", ...args] = w;
   const subjects: Subject[] = [];

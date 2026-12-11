@@ -198,8 +198,3 @@ export async function cover(tx: Tx, at: Ref & { head: string }): Promise<void> {
   } else if (rows.some((r) => r.status === "done" && r.partial)) await tx.query("delete from covered where repo = $1 and number = $2 and head = $3", [at.repo, at.number, at.head]);
 }
 
-/** The repo, PR number and head a run reviews (undefined for an unknown run). */
-export async function runHead(tx: Tx, run: string): Promise<(Ref & { head: string }) | undefined> {
-  const r = (await tx.query("select repo, number, head from runs where id = $1", [run])).rows[0];
-  return r ? { repo: text(r.repo), number: num(r.number), head: text(r.head) } : undefined;
-}

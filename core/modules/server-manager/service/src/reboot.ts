@@ -17,7 +17,7 @@ export function pendingId(i: { boot_id: string; kernel: string; kernel_awaiting:
   return createHash("sha256").update([i.boot_id.trim(), i.kernel.trim(), i.kernel_awaiting.trim(), pkgs].join("\n")).digest("hex");
 }
 
-export interface RebootState { boot_id: string; kernel: string; kernel_awaiting: string; reboot_pkgs: RebootPackage[]; needed: boolean }
+interface RebootState { boot_id: string; kernel: string; kernel_awaiting: string; reboot_pkgs: RebootPackage[]; needed: boolean }
 
 const REBOOT_READ = {
   bootId: ["cat", "/proc/sys/kernel/random/boot_id"],

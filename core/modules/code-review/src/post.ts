@@ -17,7 +17,7 @@ const BODY_MAX = 59_000;
 type Sev = keyof typeof ICON;
 /** A stored finding; `place` is where the review run read it can sit on the PR (`line`, `file`), none for the body alone. */
 export type Stored = { id: string; severity: Sev; path: string; line: number; title: string; why: string; evidence: string; place?: "line" | "file" | undefined };
-export type PostArgs = { repo: string; number: number; commit_id: string; event: "comment"; body: string; comments?: { finding: string; path: string; line?: number; body: string }[] };
+type PostArgs = { repo: string; number: number; commit_id: string; event: "comment"; body: string; comments?: { finding: string; path: string; line?: number; body: string }[] };
 
 const code = (s: string) => `\`${s.replace(/[`\r\n]/g, "")}\``;
 const fence = (s: string) => {

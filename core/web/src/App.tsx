@@ -258,7 +258,7 @@ export type View = NavView | "page" | "design";
 /** The phone's top bar title for each page. */
 const TITLES: Record<View, string> = { home: "Home", tasks: "Tasks", scheduled: "Scheduled", teammates: "Agents", agents: "All agents", hire: "Hire", modules: "Modules", library: "Library", costs: "Costs", flow: "Flow", decisions: "Decisions", page: "Agents", connections: "Connections", settings: "Settings", design: "Design" };
 /** The page under a route; null for an overlay (a task, a run, help, a setup flow), which keeps the page under it. */
-export function viewOf(r: Route): View | null {
+function viewOf(r: Route): View | null {
   switch (r.kind) {
     case "home":
     case "tasks":

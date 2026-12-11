@@ -30,7 +30,7 @@ const INSTRUCTIONS =
 
 export type ModuleRow = { name: string; description: string; tier: "official" | "local" | "third_party"; enabled: boolean; state: "loaded" | "refused" | "off"; why?: string };
 /** A module a saved marketplace lists at its pin and that isn't installed (the Library's listing). */
-export type LibraryRow = { name: string; marketplace: string; title: string; description: string; sha: string };
+type LibraryRow = { name: string; marketplace: string; title: string; description: string; sha: string };
 /** 3a's `Registry` and Task 7's catalog: the installed modules, and the saved marketplaces' modules to browse. */
 type ModulesPort = { list(ws: WorkspaceId): Promise<ModuleRow[]>; browse?(ws: WorkspaceId): Promise<LibraryRow[]> };
 type ConnectRow = { module: string; connection: string; title: string; status: "connected" | "needs_connect" | "problem" | "disabled"; problem?: string; /** When it last worked (ISO): present for a connection that stopped, absent for one never set up. */ since?: string };

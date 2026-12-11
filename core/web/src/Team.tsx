@@ -16,7 +16,7 @@ import { ago } from "./util";
 import "./team.css";
 
 /** The agents the owner can talk to, Aiden first. */
-export const teammatesOf = (roster: RosterAgent[]) => roster.filter(isTeammate).sort((a, b) => Number(b.key === "chief-of-staff") - Number(a.key === "chief-of-staff"));
+const teammatesOf = (roster: RosterAgent[]) => roster.filter(isTeammate).sort((a, b) => Number(b.key === "chief-of-staff") - Number(a.key === "chief-of-staff"));
 
 /** One line on what a teammate is doing: what needs you, what it works on, or how long it has been idle. */
 export function statusLine(a: RosterAgent, needs: number): string {

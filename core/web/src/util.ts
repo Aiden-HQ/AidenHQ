@@ -46,7 +46,7 @@ export const SOURCE_NAMES: Record<string, string> = {
 };
 
 /** "Oct 15" for a YYYY-MM-DD date (as written) or an instant (local). */
-export function shortDate(d: string): string {
+function shortDate(d: string): string {
   const date = /^\d{4}-\d{2}-\d{2}$/.test(d) ? new Date(`${d}T12:00:00`) : new Date(d);
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }

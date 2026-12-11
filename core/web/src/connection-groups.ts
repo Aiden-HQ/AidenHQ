@@ -4,7 +4,7 @@ import type { ConnectionTile } from "./kernel-connections";
 
 const NEEDS = new Set(["needs_reconnect", "problem", "needs_setup"]);
 
-export interface Groups {
+interface Groups {
   needs: ConnectionTile[];
   connected: ConnectionTile[];
   notConnected: ConnectionTile[];

@@ -1,4 +1,4 @@
-// A migrated install keeps its board origin and redirects its other addresses (docs/operations/migrate-host.md, "Moving onto the core: addresses").
+// A migrated install keeps its board origin and redirects its other addresses.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";

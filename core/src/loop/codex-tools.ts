@@ -120,7 +120,7 @@ export const threadTools = (tools: readonly ToolView[]): { name: string; core: b
   ...tools.filter((t) => t.tail).map((t) => ({ name: `tail:${t.name}`, core: t.connection === "core" })),
 ];
 /** What a Codex run lists: its direct tools, and the tail tools when it has a tail (tail.ts). */
-export const listedTools = (tools: readonly ToolView[]): ToolView[] => {
+const listedTools = (tools: readonly ToolView[]): ToolView[] => {
   const direct = tools.filter((t) => !t.tail);
   return direct.length < tools.length ? [...direct, ...TAIL_TOOLS] : direct;
 };

@@ -18,7 +18,7 @@ interface PatchRequest {
 }
 
 /** The record one run is judged against: the set this run derived from the host, checked again by the simulation. */
-export interface PatchArgs {
+interface PatchArgs {
   machine: string;
   mode: "security" | "full";
   fingerprint: string;

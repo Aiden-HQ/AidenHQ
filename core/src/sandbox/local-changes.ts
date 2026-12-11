@@ -14,7 +14,7 @@ const ZERO = "0".repeat(40);
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*@\{)(?!.*\/\/)(?!.*\.lock$)[\w./-]{1,200}$/;
 
-export type LocalChange = { number: number; head: string; base: string; state: "open" | "merged" | "closed"; branch: string; title: string };
+type LocalChange = { number: number; head: string; base: string; state: "open" | "merged" | "closed"; branch: string; title: string };
 export type LocalChanges = {
   create(repo: string): Promise<{ created: boolean }>;
   // The open change of `branch` moves to the branch's tip; else a new change opens from it.

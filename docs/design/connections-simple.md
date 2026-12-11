@@ -24,23 +24,22 @@ bot is never shared (a bot token is the app's one install in a workspace), so ad
    the module.
 2. **One client path per connection.** Each OAuth connection reads its client from its own fields (`client_id`, optional
    public secret; `vendor/oauth.ts` `client()`). Three ways fill them: nothing (vendors that self-register); **choosing your
-   organisation** in setup (`modules/marketplace.json` `organisations`: name, email domains, per-connection client IDs;
-   `services/board/src/organisations.ts` pre-selects the one matching the admin's email domain and, on choosing it, writes
+   organisation** in setup (`core/modules/organisations.json`: name, email domains, per-connection client IDs;
+   `core/src/modhost/organisations.ts` pre-selects the one matching the admin's email domain and, on choosing it, writes
    only the compiled catalog's values through the admin secret write); or the guided own-app flow, which ends by writing the
    same fields. Orgs join by PR. Safe to publish (owner rule): a client ID is public, no secret is listed (Slack uses PKCE;
    Google's Desktop secret is non-confidential by Google's definition) and the vendor refuses anyone outside the org. Never
    bot credentials. "Use my own app" replaces the client explicitly; a failed sign-in never switches clients silently.
 3. **Headless sign-in.** Connect opens the vendor in the laptop browser; the redirect lands on the board's callback
-   (`http://localhost:3121/<vendor>/callback`), or the person pastes the redirected address back. GitHub uses device flow (a
+   (`<board origin>/<vendor>/callback`), or the person pastes the redirected address back. GitHub uses device flow (a
    code typed at github.com) with the AidenHQ OAuth App's public client ID shipped in the product.
-4. **Slack.** One app for both modes, made from `modules/slack/slack-app-manifest.yml` (the "create app" and "upgrade"
+4. **Slack.** One app for both modes, made from the manifests in `core/modules/slack/src/app-manifests.ts` (the "create app" and "upgrade"
    links come from it). Basic: user scopes for search and history, `pkce_enabled`, `is_mcp_enabled`; no secret anywhere.
    Advanced adds bot scopes, Socket Mode, DM and mention events and `/aiden`.
 5. **Google.** `google-workspace-mcp` with a Desktop client, loopback or paste-back, pasted on the board at
    `#/setup/google`. The guide shows Internal vs External and the 7-day testing expiry before starting. Multi-account.
-6. **GitHub.** One device sign-in (spec 2026-11-20-github-owner-identity). The token is the bearer to GitHub's official
-   MCP, read-only (every tool outside the module's read list is refused in
-   `modules/github/connections/github-mcp/src/official.ts`), and the code host's: code reaches GitHub only through its
+6. **GitHub.** One device sign-in. The token is the bearer to GitHub's official
+   MCP, read-only (every tool outside the module's read list is refused), and the code host's: code reaches GitHub only through its
    reviewed push, PR and merge records, as the owner and labelled as AidenHQ (trailer and footer).
 7. **An outage is not a sign-out.** A token refresh that has run out and that the vendor can't answer (502, 503, 504 or a
    timeout) is retried three times within one ~18 s budget, then reads "<vendor> is unavailable"; a token not yet run out is
@@ -52,9 +51,8 @@ manifest link, with the organisation pre-selected from the email domain when lis
 
 ## Add connection: any MCP server or web API, from a form
 
-For a system no module covers, Settings, Connections, **Add connection** (`#/settings/connections/add`,
-`services/board/web/src/AddConnection.tsx`) is one screen; the kernel keeps the list and the connector service serves it
-(`docs/superpowers/specs/2026-12-03-add-connection-design.md`). Top to bottom:
+For a system no module covers, Connections, **Add connection** (`#/connections/add`,
+`core/web/src/AddConnection.tsx`) is one screen; the kernel keeps the list. Top to bottom:
 
 1. **What it is.** A name (2 to 31 lower-case letters, digits and underscores, free of every module's name) and a kind: an MCP server
    address or a web API's base address.
@@ -81,10 +79,8 @@ tools" after **Refresh tools**: a tool the owner hasn't confirmed arrives off), 
 **Remove**. A connection a module ships (Glean, Lightdash) shows the same dialog read-only, from its own tile's "See its
 tools", with Refresh only: its tools and grants change in git.
 
-A listed OAuth connection signs in through the one sign-in mechanism: the board reads the kernel's list (kept five seconds)
-and adds each as a sign-in beside the compiled `board.signins`, on `/connections/<name>/connect` and
-`/connections/<name>/callback` (`services/board/src/listed-connections.ts`), through the kernel's `/v1/signin/<name>`. The
-redirect is `register` without an own client and `preregistered` with one.
+A listed OAuth connection signs in through the one sign-in mechanism, on `/api/connections/:id/connect`
+(`core/src/board/connections.ts`). The redirect is `register` without an own client and `preregistered` with one.
 
 
 ## Fits what you've connected (owner, 2026-12-08)
@@ -94,5 +90,4 @@ Connections shows up to three modules that fit what is connected, each with **Tu
 (`ModuleDirs.official`, which the host reads for manifests because an off module is not loaded): never a marketplace listing, so a
 third-party or local module is never offered. A module qualifies when its row is off, one of its routines is not shipped paused,
 and it declares required `needs` (a connection, or a module meaning all its connections; `name?` is optional) that are all
-connected (an optional `name?` need counts once its provider is on), the scheduler's own reading. Legacy offered the same set once each in a chat message; here the section stays until the
-module is on, and nothing is recorded as offered.
+connected (an optional `name?` need counts once its provider is on), the scheduler's own reading. The section stays until the module is on, and nothing is recorded as offered.

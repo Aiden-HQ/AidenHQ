@@ -13,7 +13,7 @@ The vendor returns the browser to `<board origin><callback path>`. The path is a
 `/<sign-in id>/callback`; a connection the owner adds themselves uses `/connection/callback`. Today: `/slack/callback`,
 `/google/callback`, `/github/callback`, `/microsoft/callback`, `/hubspot/callback`, `/notion/callback`, `/linear/callback`,
 `/jira/callback`, `/primer/callback`, `/grafana/callback`, `/clickhouse/callback`, `/lightdash/callback`, `/callback`
-(Glean) and `/connection/callback`. A module's sign-in id is part of its public API (modules.md); renaming one is a breaking
+(Glean) and `/connection/callback`. A module's sign-in id is part of its public API; renaming one is a breaking
 change. Slack and HubSpot refuse an IP host, so on a public install they return to the `0-signin.<ip>.sslip.io` name with the same path
 ([app-doors](app-doors.md#the-sign-in-name)).
 

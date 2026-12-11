@@ -4,7 +4,7 @@ import { isMap } from "@aidenhq/core-sdk";
 import { listProblems, withDefaults } from "../service/src/config.ts";
 
 /** The positions of the saved entries the module refuses (a non-object, a bad field, a repeated name): never listed as servers. */
-export function refusedAt(saved: unknown[]): number[] {
+function refusedAt(saved: unknown[]): number[] {
   const at = new Set(listProblems(saved).map((p) => /\[(\d+)\]/.exec(p.field)?.[1]).filter((x): x is string => x !== undefined).map(Number));
   return [...at].sort((a, b) => a - b);
 }

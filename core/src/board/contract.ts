@@ -190,8 +190,8 @@ export const CommentView = z.object({
   createdAt: At,
 });
 export type CommentView = z.infer<typeof CommentView>;
-export const FileView = z.object({ id: Id, name: z.string(), type: z.string(), size: z.number() });
-export type FileView = z.infer<typeof FileView>;
+const FileView = z.object({ id: Id, name: z.string(), type: z.string(), size: z.number() });
+type FileView = z.infer<typeof FileView>;
 /** `questions`: the form the waiting ask offered (its options, for one-tap answers); one typed question when it offered none. Only a `reply` wait has it. */
 const TaskWait = z.object({ kind: z.enum(["reply", "decision", "delivery"]), wait: Id, since: At, toOwner: z.boolean(), write: Id.optional(), questions: z.array(z.lazy(() => Question)).optional() });
 const AttemptRow = z.object({ id: Id, agent: z.string(), state: z.string(), startedAt: At, endedAt: At.nullable(), why: z.string().nullable() });
@@ -623,9 +623,9 @@ export const Explanation = z.object({
 export type Explanation = z.infer<typeof Explanation>;
 
 // --- Costs (main views only) ---
-export const LedgerMetrics = z.object({ usd: z.number(), calls: z.number(), input: z.number(), cached: z.number(), output: z.number() });
-export type LedgerMetrics = z.infer<typeof LedgerMetrics>;
-export const LedgerPeriod = z.object({ usd: z.number(), calls: z.number(), prev: z.number().nullable() });
+const LedgerMetrics = z.object({ usd: z.number(), calls: z.number(), input: z.number(), cached: z.number(), output: z.number() });
+type LedgerMetrics = z.infer<typeof LedgerMetrics>;
+const LedgerPeriod = z.object({ usd: z.number(), calls: z.number(), prev: z.number().nullable() });
 export const CostLedger = z.object({
   from: At,
   to: At,

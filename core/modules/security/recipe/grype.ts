@@ -28,7 +28,7 @@ export function exploitation(vulns: unknown[]): Exploitation {
   return { kev: kevs.length ? true : null, kev_added: dates[0] ?? null, epss: top ? num(top.epss) : null, epss_percentile: top && Number.isFinite(num(top.percentile)) ? num(top.percentile) : null };
 }
 
-export function mergeExploitation(a: Exploitation, b: Exploitation): Exploitation {
+function mergeExploitation(a: Exploitation, b: Exploitation): Exploitation {
   const dates = [a.kev_added, b.kev_added].flatMap((d) => (d ? [d] : [])).sort();
   const hi = (b.epss ?? -1) > (a.epss ?? -1) ? b : a;
   return { kev: a.kev || b.kev ? true : null, kev_added: dates[0] ?? null, epss: hi.epss, epss_percentile: hi.epss_percentile };

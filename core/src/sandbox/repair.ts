@@ -10,7 +10,7 @@ import { z } from "zod";
 // writes onto the PR's branch.
 
 // The lockfiles a package manager rewrites: taken only where git couldn't merge them, even when a glob names them.
-export const REPAIR_LOCKS = ["bun.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum", "Cargo.lock", "poetry.lock", "uv.lock"];
+const REPAIR_LOCKS = ["bun.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum", "Cargo.lock", "poetry.lock", "uv.lock"];
 
 /** A glob as the repair's plan writes it: `*` within a folder, `**` across folders, `**\/` any folders or none. A leading `!`
  *  is an exclusion (see `generatedPath`). */

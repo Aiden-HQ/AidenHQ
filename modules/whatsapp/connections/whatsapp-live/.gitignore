@@ -1,3 +1,0 @@
-# `wa` is the Go child this module builds (`go build` in wa/), never a checked-in file:
-# the Dockerfile builds it from source. A local build must not be committed.
-/wa/wa

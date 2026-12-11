@@ -9,7 +9,7 @@ import { ACCOUNT_TABLES, type Store } from "./store.js";
 import { WaError, type WaClient, type WaEvent } from "./wa.js";
 
 export type Log = { info(f: object, msg?: string): void; warn(f: object, msg?: string): void; error(f: object, msg?: string): void };
-export type AuthStatus = { state: "missing" | "ok" | "expired"; configured: true; since: string; detail?: string; login?: string };
+type AuthStatus = { state: "missing" | "ok" | "expired"; configured: true; since: string; detail?: string; login?: string };
 type DeviceView = { state: "idle" | "reconnecting" | "pending" | "ok" | "expired" | "denied" | "cancelled" | "failed"; detail?: string; qr?: string; /** The phone-number link's code, until that attempt ends. */ code?: string; /** Paired, with the account still being read: no QR or code is waited on. */ linking?: boolean };
 
 export class AuthInputError extends Error {

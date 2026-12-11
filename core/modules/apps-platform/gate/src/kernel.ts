@@ -43,7 +43,7 @@ const AppSession = z.union([
 export type AppSession = z.infer<typeof AppSession>;
 // A canary's test-user session: what it may do on the live app (`read` or `test-write`), and until when.
 const TestSession = z.object({ email: z.string(), app: z.string(), expires: z.string(), mode: z.enum(["read", "test-write"]).catch("read") });
-export type TestSession = z.infer<typeof TestSession>;
+type TestSession = z.infer<typeof TestSession>;
 
 export class KernelUnavailable extends Error {}
 

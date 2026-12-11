@@ -12,7 +12,7 @@ body:
     id: version
     attributes:
       label: Product version
-      description: "A release tag or the product sha from `instance.yaml` (`product:`)."
+      description: "The release (`core-…`, shown in Settings > Instance)."
     validations:
       required: true
   - type: input

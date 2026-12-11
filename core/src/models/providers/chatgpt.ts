@@ -28,7 +28,7 @@ const InputItem = z.looseObject({ role: z.string().optional(), type: z.string().
 const textOf = (i: z.infer<typeof InputItem>) => (typeof i.content === "string" ? i.content : (i.content ?? []).map((p) => p.text ?? "").join(""));
 
 /** The body the Codex backend takes: `instructions` required, the leading system items folded into it, refused fields stripped. */
-export function toCodex(body: RequestBody): RequestBody {
+function toCodex(body: RequestBody): RequestBody {
   const b: RequestBody = { ...body };
   for (const k of STRIP) delete b[k];
   const items: Item[] = Array.isArray(b["input"]) ? b["input"].filter((i): i is Item => typeof i === "object" && i !== null) : [];
